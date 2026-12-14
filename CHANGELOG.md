@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-14
+
+### Fixed
+
+- Server: funding in the public venue follows the continuing sim clock. The `seconds` and `short` presets put funding instants and premium samples on the epoch grid (00:00, 08:00 and 16:00 UTC for 8 h); a run that starts on an instant pays it one second in, so an instant on a run boundary is paid exactly once. Recorded as fundamental block version 14; version 12 records replay as before. Goldens unchanged.
+- REST: `GET /api/v1/funding/{id}` returns the perpetual's `predicted` funding (rate, premium, interest, next funding instant), the same value as the WS mark.
+- Frontend: the order ticket's controls never move after an action: one fixed status line with the full text in its title.
+- Frontend: on narrow or short charts the legend folds to one line and the price pane keeps at least 240 px; order tags sit against the price axis.
+- Frontend: the account tab row shows whole tabs only, the rest in the "+N" menu.
+- Frontend: the header keeps Mark, Index and Funding visible without an order session.
+
 ## [1.0.4] - 2026-12-14
 
 ### Fixed
