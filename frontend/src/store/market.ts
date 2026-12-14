@@ -676,6 +676,17 @@ export class MarketStore {
   }
 
   /**
+   * A mark or funding message: as `accept`, and one at the held `instSeq`
+   * is the instrument's last mark or funding rate that a snapshot sends
+   * right after its book (13.8.2): applied without moving the counter.
+   */
+  private acceptValue(id: InstrumentId, instSeq: bigint): boolean {
+    const s = this.state.get(id);
+    if (s && s.instSeq !== null && s.sync === 'live' && instSeq === s.instSeq) return true;
+    return this.accept(id, instSeq);
+  }
+
+  /**
    * `defSeq` rules (13.7). A definition is full state, so one at or below
    * the counter is applied again (an instrument subscription re-sends it)
    * without moving the counter; a status at or below it is old and dropped.
@@ -864,7 +875,7 @@ export class MarketStore {
         return;
       }
       case 'mark':
-        if (!this.accept(m.instrument, m.instSeq)) return;
+        if (!this.acceptValue(m.instrument, m.instSeq)) return;
         {
           const s = this.entry(m.instrument);
           s.mark = m.value;
@@ -886,7 +897,7 @@ export class MarketStore {
         this.notify(`mark:${m.instrument}`);
         return;
       case 'fundingRate': {
-        if (!this.accept(m.instrument, m.instSeq)) return;
+        if (!this.acceptValue(m.instrument, m.instSeq)) return;
         const s = this.entry(m.instrument);
         s.funding = {
           eventT: m.eventT,
@@ -895,7 +906,12 @@ export class MarketStore {
           interest: m.interest,
           mark: m.mark,
         };
-        push(s.fundingSeries, { t: m.eventT, value: m.rate });
+        // A snapshot's last funding rate, seen again after a resync, is
+        // no new point.
+        const lastFunding = s.fundingSeries[s.fundingSeries.length - 1];
+        if (lastFunding === undefined || m.eventT > lastFunding.t) {
+          push(s.fundingSeries, { t: m.eventT, value: m.rate });
+        }
         this.notify(`funding:${m.instrument}`);
         return;
       }

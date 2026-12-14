@@ -2890,7 +2890,9 @@ The same rules on SBE and WS, after Option-Chain-OrderBook-FrontEnd.md
   `live` at its definition, with an empty book at `instSeq` 0 (13.2);
 - a delta, trade, mark or funding message is applied only when its
   `instSeq` is the held `instSeq + 1`; one with `instSeq <=` held is a
-  duplicate and dropped; one with a larger `instSeq` is a gap: the
+  duplicate and dropped, except a mark or funding message at the held
+  `instSeq` (the last mark and funding rate a WS snapshot sends after
+  its book, 13.8.2), which is applied without moving the counter; one with a larger `instSeq` is a gap: the
   client marks the instrument `syncing` and re-subscribes to it, which
   sends a fresh snapshot (from the released view; I19). The same holds
   for `refSeq` and the reference stream, re-subscribed on its scope;
@@ -2982,7 +2984,9 @@ both on one connection for other clients, and states the risk.
   scopes as 13.5.1 (`instruments`, `all`, `reference`, `definitions`),
   answered by `subscribed` or `error` with the request `id`, then the
   snapshots, written as they are rendered (one instrument's book at a
-  time); the `instruments` list is deduplicated, and one longer than the
+  time; after an instrument's last `bookSnapshot` part, its last `mark`
+  and `fundingRate` the view holds, each at the snapshot's `instSeq`, so
+  a perpetual shows its funding rate before the next funding event); the `instruments` list is deduplicated, and one longer than the
   feed's instrument count is refused `Unsupported:instruments`;
 - `unsubscribe` likewise;
 - `heartbeat`, `runStatus` and `runEnded` as 13.4.
@@ -3183,7 +3187,12 @@ session per WS connection:
   views): each pushes `SlowConsumer`. The edge never blocks its
   connection on its own waits (the open's answer, the account snapshot):
   it reads frames and sends pings meanwhile, so a slow open or a long
-  recovery is not a heartbeat timeout. A `closeSession` sent while the open is
+  recovery is not a heartbeat timeout. The open and the account view's
+  snapshot wait apart: a client may send `subscribe {scope:"account"}`
+  and `openSession` back to back and gets both answers; a second
+  `openSession` while one is pending is `SessionLimit` and a second
+  account `subscribe` while one is pending `Unsupported`, as after their
+  answers. A `closeSession` sent while the open is
   pending closes the session right after it opens. After 64 hub wakes in
   a row the connection gives its tick and its snapshot or recovery step a
   turn, so a busy feed cannot starve the heartbeat.

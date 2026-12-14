@@ -23,6 +23,9 @@ pub struct Client {
     /// The `releaseT` of the last `releaseEnd`.
     pub last_release_t: u128,
     pub releases: usize,
+    /// The instrument whose last `bookSnapshot` part was the last frame,
+    /// with the frames since being its last mark and funding rate.
+    pub after_snapshot: Option<u32>,
 }
 
 fn digits(v: &Value) -> u128 {
@@ -49,20 +52,30 @@ impl Client {
             assert_eq!(got, *held + 1, "I27: instSeq contiguous for {id}");
             *held = got;
         };
+        // Right after a book snapshot, its instrument's last mark and
+        // funding rate at the snapshot's `instSeq` (13.8.2): snapshot
+        // frames, applied without moving the counter.
+        let snapshot_value = matches!(ty, "mark" | "fundingRate")
+            && inst.is_some()
+            && inst == self.after_snapshot
+            && inst.and_then(|i| self.inst_seq.get(&i).copied())
+                == Some(u64::try_from(digits(&v["instSeq"])).expect("u64"));
         // I19, I17: a live frame goes out with its release, carrying that
         // release's `feedSeq` and `releaseT`, before its `releaseEnd`.
-        if matches!(
-            ty,
-            "bookDelta"
-                | "trade"
-                | "mark"
-                | "fundingRate"
-                | "instrumentStatus"
-                | "indexValue"
-                | "optionForward"
-                | "fixing"
-                | "settlement"
-        ) {
+        if !snapshot_value
+            && matches!(
+                ty,
+                "bookDelta"
+                    | "trade"
+                    | "mark"
+                    | "fundingRate"
+                    | "instrumentStatus"
+                    | "indexValue"
+                    | "optionForward"
+                    | "fixing"
+                    | "settlement"
+            )
+        {
             self.live
                 .push((digits(&v["feedSeq"]), digits(&v["releaseT"])));
         }
@@ -136,6 +149,7 @@ impl Client {
                     }
                 }
             }
+            "mark" | "fundingRate" if snapshot_value => {}
             "trade" | "mark" | "fundingRate" => {
                 let id = inst.expect("id");
                 next(
@@ -151,6 +165,11 @@ impl Client {
             }
             "refSnapshot" => self.ref_seq = u64::try_from(digits(&v["refSeq"])).expect("u64"),
             _ => {}
+        }
+        if ty == "bookSnapshot" && v["lastPart"] == json!(true) {
+            self.after_snapshot = inst;
+        } else if !snapshot_value {
+            self.after_snapshot = None;
         }
     }
 }

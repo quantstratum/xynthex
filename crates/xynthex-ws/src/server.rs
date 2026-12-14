@@ -117,6 +117,16 @@ pub trait RunControl: Send + Sync + 'static {
     ) -> Result<(), RunControlRefused> {
         Err(RunControlRefused::RunEnded)
     }
+
+    /// An account `admin/account/open` queued (ADR 0019), with its session
+    /// terms and feed: kept for the runs after this one, which declare it
+    /// from their start, so a client that reconnects to the next run with
+    /// the token it holds finds its account there. The default keeps none.
+    fn keep_account(&self, _account: &xynthex_gateway::registry::ExternalAccount) {}
+
+    /// A retired account (`admin/revoke` naming it): no later run declares
+    /// it. The default keeps none.
+    fn forget_account(&self, _account: xynthex_types::AccountId) {}
 }
 
 /// Why a run control was not queued.
@@ -880,6 +890,20 @@ enum Waited {
 
 type Wait = std::pin::Pin<Box<dyn std::future::Future<Output = Waited> + Send>>;
 
+/// A connection's edge waits, one slot per kind: the open of its one
+/// order session and its account view's snapshot can be pending together,
+/// as a client sends `subscribe {scope:"account"}` and `openSession`
+/// back to back (gateway.md 13.8.4). A second request of a kind whose
+/// wait is pending is refused as it would be after the answer: a second
+/// open is `SessionLimit`, a second account subscribe `Unsupported`.
+#[derive(Default)]
+struct Waits {
+    /// The open's answer.
+    open: Option<Wait>,
+    /// The account snapshot's answer.
+    snapshot: Option<Wait>,
+}
+
 async fn connection(shared: Arc<Shared>, socket: WebSocket, accepted: tokio::time::Instant) {
     let (tx, rx) = socket.split();
     connection_io(shared, tx, rx, accepted).await;
@@ -960,7 +984,7 @@ async fn connection_io<S, R>(
     };
     let mut orders = OrderConn::new(auth);
     let mut subscribed: Option<u32> = None;
-    let mut waiting: Option<Wait> = None;
+    let mut waits = Waits::default();
     let end = run_connection(
         &shared,
         &mut session,
@@ -972,14 +996,17 @@ async fn connection_io<S, R>(
         &mut tx,
         rx,
         &mut subscribed,
-        &mut waiting,
+        &mut waits,
     )
     .await;
     // An edge wait still pending when the connection ended: an open is
     // finished and its session closed with the end's reason, so a slow
     // consumer during a pending open closes as `SlowConsumer`, not as the
-    // guard's `Disconnect`.
-    if let Some(w) = waiting.take() {
+    // guard's `Disconnect`; an account snapshot's queues are unsubscribed.
+    for w in [waits.open.take(), waits.snapshot.take()]
+        .into_iter()
+        .flatten()
+    {
         finish_after_end(&shared, end, w.await);
     }
     unsubscribe(&shared, subscribed, &queue);
@@ -1039,13 +1066,18 @@ async fn run_connection<S, R>(
     tx: &mut S,
     mut rx: R,
     subscribed: &mut Option<u32>,
-    waiting: &mut Option<Wait>,
+    waits: &mut Waits,
 ) -> End
 where
     S: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
 {
     let cfg = &shared.cfg;
+    // One slot per kind of edge wait, polled in the select below.
+    let Waits {
+        open: opening,
+        snapshot: snapping,
+    } = waits;
     let hb = Duration::from_millis(u64::from(cfg.heartbeat_ms.max(1)));
     let mut tick = tokio::time::interval(hb);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1130,19 +1162,22 @@ where
                             Ok(req) if !market && session.ready() => {
                                 match orders.on_client(req, tokio::time::Instant::now(), cfg.close_drain) {
                                     OrderAction::Send(frames) => out = frames,
-                                    // One edge-side wait at a time: a second open
-                                    // or account subscribe meanwhile is refused.
-                                    OrderAction::Open { id, .. } if waiting.is_some() => {
-                                        out = vec![wait_refused(id, "SessionLimit")];
+                                    // One wait per kind: an open and an account
+                                    // subscribe may be pending together; a second
+                                    // of a kind meanwhile is refused as after its
+                                    // answer (`OrderConn` already refuses a second
+                                    // open once the first took the token's proof).
+                                    OrderAction::Open { id, .. } if opening.is_some() => {
+                                        out = vec![wait_refused(id, S1::SessionLimit.name())];
                                     }
-                                    OrderAction::Snapshot { id, .. } if waiting.is_some() => {
-                                        out = vec![wait_refused(id, "Unsupported")];
+                                    OrderAction::Snapshot { id, .. } if snapping.is_some() => {
+                                        out = vec![wait_refused(id, S1::Unsupported.name())];
                                     }
                                     OrderAction::Open { id, cod } => {
-                                        *waiting = Some(open_session(shared, orders, id, cod, notify.clone()));
+                                        *opening = Some(open_session(shared, orders, id, cod, notify.clone()));
                                     }
                                     OrderAction::Snapshot { id, proof } => {
-                                        *waiting = Some(account_snapshot(shared, id, proof, notify.clone()));
+                                        *snapping = Some(account_snapshot(shared, id, proof, notify.clone()));
                                     }
                                 }
                             }
@@ -1186,8 +1221,12 @@ where
                     out.push(frame.to_json());
                 }
             }
-            done = async { waiting.as_mut().expect("a wait").await }, if waiting.is_some() => {
-                *waiting = None;
+            done = async { opening.as_mut().expect("a wait").await }, if opening.is_some() => {
+                *opening = None;
+                out = finish_wait(shared, orders, done);
+            }
+            done = async { snapping.as_mut().expect("a wait").await }, if snapping.is_some() => {
+                *snapping = None;
                 out = finish_wait(shared, orders, done);
             }
             _ = tick.tick() => {
@@ -2454,22 +2493,28 @@ async fn rest_admin_account_open(
         cash: req.cash,
         base: req.base,
     };
+    let ext = xynthex_gateway::registry::ExternalAccount {
+        account,
+        cash: xynthex_types::CashQ(req.cash),
+        base: xynthex_types::BaseQ(req.base),
+        inbound_latency_ns: 0,
+        max_sessions,
+        cancel_on_disconnect: req.cancel_on_disconnect.unwrap_or(true),
+        feed: xynthex_types::FeedId(
+            req.feed
+                .unwrap_or_else(|| s.cfg.feeds.first().copied().unwrap_or(0)),
+        ),
+    };
+    // Registered before the open is pushed: the hub reads the account's
+    // feed from the registry at its `AccountOpened` (collateral views).
     if let Some(orders) = &s.orders {
-        let ext = xynthex_gateway::registry::ExternalAccount {
-            account,
-            cash: xynthex_types::CashQ(req.cash),
-            base: xynthex_types::BaseQ(req.base),
-            inbound_latency_ns: 0,
-            max_sessions,
-            cancel_on_disconnect: req.cancel_on_disconnect.unwrap_or(true),
-            feed: xynthex_types::FeedId(
-                req.feed
-                    .unwrap_or_else(|| s.cfg.feeds.first().copied().unwrap_or(0)),
-            ),
-        };
         orders.registry.register_account(ext);
     }
-    control_answer(&s, control.open_account(open))
+    let answer = control.open_account(open);
+    if answer.is_ok() {
+        control.keep_account(&ext);
+    }
+    control_answer(&s, answer)
 }
 
 #[derive(serde::Deserialize)]
@@ -2533,6 +2578,11 @@ async fn rest_admin_revoke(
         if let Some(account_id) = req.account_id {
             verifier.revoke_account(xynthex_types::AccountId(account_id));
         }
+    }
+    // A retired account (a guest's logout or expiry) is not declared by
+    // the next runs.
+    if let (Some(account_id), Some(control)) = (req.account_id, &s.control) {
+        control.forget_account(xynthex_types::AccountId(account_id));
     }
     (StatusCode::OK, axum::Json(json!({ "revoked": true }))).into_response()
 }
@@ -2763,7 +2813,7 @@ mod tests {
                     &mut tx,
                     rx,
                     &mut subscribed,
-                    &mut None,
+                    &mut Waits::default(),
                 )
                 .await;
             });
@@ -2805,6 +2855,226 @@ mod tests {
                     break;
                 }
             }
+            conn.abort();
+        });
+    }
+
+    /// QA batch 2, bug A: the frontend sends `subscribe {scope:"account"}`
+    /// and `openSession` back to back. While the account snapshot waits
+    /// for the hub (held by the test), the open is pushed and answered
+    /// `sessionInfo`, not refused `SessionLimit`; a second account
+    /// subscribe meanwhile is `Unsupported`, as after the answer; the
+    /// held snapshot is answered `accountSnapshot` afterwards.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one scenario
+    fn an_open_is_served_while_the_account_snapshot_is_pending() {
+        use xynthex_core::venue::VenueOutput;
+        use xynthex_driver::scheduler::{HubNotice, IngressLimits};
+        use xynthex_gateway::registry::ExternalAccount;
+        use xynthex_types::{AccountId, BaseQ, CashQ, FeedId, SessionId, SimTime};
+        struct Holding {
+            reply: std::sync::Mutex<
+                Option<std::sync::mpsc::SyncSender<Result<AccountSnapshot, SnapshotRefused>>>,
+            >,
+        }
+        impl HubPort for Holding {
+            fn request(&self, r: HubRequest) -> Result<(), RequestRefused> {
+                if let HubRequest::AccountSnapshot { reply, .. } = r {
+                    *self.reply.lock().expect("lock") = Some(reply);
+                }
+                Ok(())
+            }
+        }
+        struct Out(tokio::sync::mpsc::UnboundedSender<Message>);
+        impl futures_util::Sink<Message> for Out {
+            type Error = ();
+            fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn start_send(self: Pin<&mut Self>, m: Message) -> Result<(), ()> {
+                self.0.send(m).map_err(|_| ())
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        const ACCOUNT: AccountId = AccountId(9);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            // A registry with the account declared; the ingress stays alive
+            // so the logon is pushed. Its first trace is 1.
+            let (_ingress, registry) = Registry::with_ingress(
+                IngressLimits::default(),
+                SimTime(0),
+                (),
+                [ExternalAccount {
+                    account: ACCOUNT,
+                    cash: CashQ(0),
+                    base: BaseQ(0),
+                    inbound_latency_ns: 0,
+                    max_sessions: 1,
+                    cancel_on_disconnect: true,
+                    feed: FeedId(1),
+                }],
+            );
+            let credentials =
+                Arc::new(Credentials::new([(ACCOUNT, b"acct".to_vec())]).expect("credentials"));
+            let tokens = crate::config::Tokens::new([(
+                "acct".to_owned(),
+                crate::config::Role::Account {
+                    account: ACCOUNT,
+                    feed: 1,
+                },
+            )])
+            .expect("tokens");
+            let hub = Arc::new(Holding {
+                reply: std::sync::Mutex::new(None),
+            });
+            let run = RunInfo {
+                run_id: "r".to_owned(),
+                cash_decimals: 6,
+                xyz_quantum: Published::new("0.001").expect("decimal"),
+                clock: None,
+                economics: None,
+            };
+            let shared = Arc::new(Shared::new(
+                WsConfig {
+                    tokens: tokens.clone(),
+                    hub_answer_timeout: Duration::from_secs(3_600),
+                    open_wait: Duration::from_secs(3_600),
+                    ..WsConfig::default()
+                },
+                run.clone(),
+                Arc::clone(&hub) as Arc<dyn HubPort>,
+                Some(OrderPort {
+                    registry: Arc::clone(&registry),
+                    credentials: Arc::clone(&credentials),
+                }),
+                None,
+                BTreeMap::new(),
+            ));
+            let mut session = Session::new(
+                SessionConfig {
+                    heartbeat_ms: 1_000,
+                    snapshot_part_levels: 16,
+                    trades_kept: 10,
+                    run,
+                },
+                Arc::new(tokens),
+            );
+            let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"acct"}"#);
+            let _ = session.on_snapshot(ViewState::default());
+            let mut orders = OrderConn::new(credentials.authenticate(ACCOUNT, b"acct"));
+            let wake = Arc::new(Notify::new());
+            let notify = {
+                let wake = Arc::clone(&wake);
+                move || wake.notify_one()
+            };
+            let queue = Outbound::new(ConnectionKind::Subscriber, 64, notify.clone());
+            let (to_server, from_client) =
+                tokio::sync::mpsc::unbounded_channel::<Result<Message, axum::Error>>();
+            let rx = Box::pin(futures_util::stream::unfold(
+                from_client,
+                |mut r| async move { r.recv().await.map(|m| (m, r)) },
+            ));
+            let (out, mut sent) = tokio::sync::mpsc::unbounded_channel::<Message>();
+            let conn = tokio::spawn(async move {
+                let mut tx = Out(out);
+                let mut subscribed = Some(1);
+                let _ = run_connection(
+                    &shared,
+                    &mut session,
+                    &mut orders,
+                    &queue,
+                    &wake,
+                    notify,
+                    Vec::new(),
+                    &mut tx,
+                    rx,
+                    &mut subscribed,
+                    &mut Waits::default(),
+                )
+                .await;
+            });
+            let text = |t: &str| Ok(Message::Text(t.to_owned().into()));
+            // The next frame naming `needle`; the timeout only turns a hang
+            // into a failure, passing never waits on it.
+            async fn frame(
+                sent: &mut tokio::sync::mpsc::UnboundedReceiver<Message>,
+                needle: &str,
+            ) -> String {
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    loop {
+                        match sent.recv().await {
+                            Some(Message::Text(t)) if t.contains(needle) => return t.to_string(),
+                            Some(_) => {}
+                            None => panic!("the connection ended before {needle}"),
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("no {needle}"))
+            }
+            // Back to back, as the frontend sends them.
+            to_server
+                .send(text(r#"{"type":"subscribe","id":2,"scope":"account"}"#))
+                .expect("send");
+            to_server
+                .send(text(r#"{"type":"openSession","id":3,"cod":"off"}"#))
+                .expect("send");
+            // The open reaches the registry while the snapshot is held.
+            let pushed = tokio::time::timeout(Duration::from_secs(30), async {
+                while registry.sessions_of(ACCOUNT) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(pushed.is_ok(), "the open was pushed, not refused");
+            while hub.reply.lock().expect("lock").is_none() {
+                tokio::task::yield_now().await;
+            }
+            // A second account subscribe while the first waits.
+            to_server
+                .send(text(r#"{"type":"subscribe","id":4,"scope":"account"}"#))
+                .expect("send");
+            let second = frame(&mut sent, r#""id":4"#).await;
+            assert!(second.contains(r#""reason":"Unsupported""#), "{second}");
+            // The core opens the session: `sessionInfo`, the snapshot still held.
+            registry.on_notice(&HubNotice::<VenueOutput>::Dispatched { trace: 1, seq: 1 });
+            registry.on_notice(&HubNotice::Committed {
+                seq: 1,
+                t: SimTime(1),
+                outputs: vec![VenueOutput::SessionOpened {
+                    session: SessionId(1),
+                    account: ACCOUNT,
+                }],
+            });
+            let info = frame(&mut sent, "sessionInfo").await;
+            assert!(info.contains(r#""account":9"#), "{info}");
+            assert!(hub.reply.lock().expect("lock").is_some(), "still waiting");
+            // Release the snapshot: `accountSnapshot` for the first subscribe.
+            let reply = hub.reply.lock().expect("lock").take().expect("reply");
+            let _ = reply.send(Ok(AccountSnapshot {
+                acct_seq: 0,
+                seq: 0,
+                t: SimTime(0),
+                orders: Vec::new(),
+                triggers: Vec::new(),
+                positions: BTreeMap::new(),
+                liquidation: None,
+                settled: Vec::new(),
+                collateral: None,
+                equity: Vec::new(),
+            }));
+            let snap = frame(&mut sent, "accountSnapshot").await;
+            assert!(snap.contains(r#""id":2"#), "{snap}");
             conn.abort();
         });
     }
@@ -3023,7 +3293,7 @@ mod tests {
                     &mut tx,
                     futures_util::stream::pending(),
                     &mut subscribed,
-                    &mut None,
+                    &mut Waits::default(),
                 )
                 .await;
             });

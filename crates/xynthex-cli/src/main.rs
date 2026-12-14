@@ -326,7 +326,7 @@ fn resimulate(path: &Path) -> ExitCode {
 
 fn serve(config: &Path) -> ExitCode {
     use xynthex_scenarios::serve::{
-        Continued, Control, continue_from_carry, parse_config, serve_with,
+        Continued, Control, continue_from_carry, parse_config, restore_accounts, serve_with,
     };
     let mut cfg = match std::fs::read_to_string(config)
         .map_err(|_| "cannot read the configuration file".to_owned())
@@ -358,6 +358,12 @@ fn serve(config: &Path) -> ExitCode {
                 eprintln!("serve: WARNING: no continuity, the run starts as configured ({why})");
             }
         }
+    }
+    // The accounts opened during earlier runs (ADR 0019): declared from
+    // this run's start, so a client that reconnects with its token finds
+    // its account, its account view and its collateral views.
+    for w in restore_accounts(&mut cfg) {
+        eprintln!("serve: {w}");
     }
     let (tx, rx) = std::sync::mpsc::channel();
     // SIGINT and SIGTERM (gateway.md 6.4): the first is the operator's

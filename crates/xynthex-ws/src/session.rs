@@ -381,7 +381,15 @@ impl Session {
             };
             let frames: Vec<Server> = match step {
                 Step::Definition(i) => mirror.definition(i).into_iter().collect(),
-                Step::Book(i) => mirror.book(i, parts).unwrap_or_default(),
+                // The book, then the last mark and funding rate at the
+                // book's `instSeq` (13.8.2).
+                Step::Book(i) => {
+                    let mut frames = mirror.book(i, parts).unwrap_or_default();
+                    if !frames.is_empty() {
+                        frames.extend(mirror.last_values(i));
+                    }
+                    frames
+                }
                 Step::Reference => vec![mirror.reference()],
                 Step::DefinitionsEnd(id) => vec![Server::DefinitionsEnd {
                     id,
@@ -524,5 +532,134 @@ impl Session {
                 self.send(out, Server::Subscribed { id });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, VecDeque};
+    use xynthex_core::funding::FundingRecord;
+    use xynthex_core::ledger::{Cause, LedgerInput, Refs};
+    use xynthex_core::orders::Side;
+    use xynthex_core::reference::{MarkBranch, MarkEvent};
+    use xynthex_core::router::InstrumentStatus;
+    use xynthex_gateway::feeds::InstrumentView;
+    use xynthex_types::{
+        AssetCode, CashQuantum, Decimal, FeeScheduleId, InstrumentKind, InstrumentSpec, Lots, Seq,
+        SimTime, Ticks,
+    };
+
+    const PERP: InstrumentId = InstrumentId(1);
+
+    /// A feed view at a release with the perpetual's book, its last mark
+    /// and its last funding rate, at `instSeq` 7.
+    fn state() -> ViewState {
+        let mut spec = InstrumentSpec {
+            id: PERP,
+            symbol: String::new(),
+            kind: InstrumentKind::Perpetual,
+            underlying: AssetCode::new("XYZ").expect("code"),
+            quote: AssetCode::new("USDC").expect("code"),
+            settlement: AssetCode::new("USDC").expect("code"),
+            contract_size: Decimal::ONE,
+            tick: Decimal::new(1, 2),
+            lot: Decimal::ONE,
+            min_qty: Lots(1),
+            max_qty: Lots(1_000),
+            fee_schedule: FeeScheduleId(0),
+            dated: None,
+        };
+        spec.symbol = spec.canonical_symbol().expect("symbol");
+        let t = SimTime(5);
+        let view = InstrumentView {
+            spec: spec.validate(CashQuantum::MICRO).expect("spec"),
+            status: InstrumentStatus::Active,
+            levels: BTreeMap::from([((Side::Buy, Ticks(100)), Lots(2))]),
+            mark: Some(MarkEvent {
+                instrument: PERP,
+                t,
+                value: Decimal::from(101),
+                branch: MarkBranch::Model,
+                forward: None,
+            }),
+            open_interest: Some(4),
+            funding: Some(FundingRecord {
+                instrument: PERP,
+                t,
+                premium: Decimal::ZERO,
+                valid_samples: 1,
+                interest: Decimal::ZERO,
+                rate: Decimal::new(1, 4),
+                mark: Decimal::from(101),
+                input: LedgerInput::CcpFlows {
+                    seq: Seq(1),
+                    t,
+                    cause: Cause::Funding,
+                    refs: Refs::FundingInstant(t),
+                    flows: Vec::new(),
+                },
+            }),
+            trades: VecDeque::new(),
+            inst_seq: 7,
+        };
+        ViewState {
+            feed_seq: 3,
+            release_t: Some(SimTime(9)),
+            instruments: BTreeMap::from([(PERP, view)]),
+            ..ViewState::default()
+        }
+    }
+
+    /// QA batch 2, bug C: a subscribe between two funding events showed
+    /// no funding rate (and no mark) until the next one. After the book
+    /// snapshot, the view's last mark and funding rate follow at the
+    /// snapshot's `instSeq`, so a client applies them at once (13.7).
+    #[test]
+    fn a_book_snapshot_is_followed_by_the_last_mark_and_funding_rate() {
+        let tokens = Tokens::new([("op".to_owned(), Role::Operator { feed: 1 })]).expect("tokens");
+        let mut session = Session::new(
+            SessionConfig {
+                heartbeat_ms: 1_000,
+                snapshot_part_levels: 16,
+                trades_kept: 10,
+                run: RunInfo {
+                    run_id: "r".to_owned(),
+                    cash_decimals: 6,
+                    xyz_quantum: Published::new("0.001").expect("decimal"),
+                    clock: None,
+                    economics: None,
+                },
+            },
+            Arc::new(tokens),
+        );
+        let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"op"}"#);
+        let _ = session.on_snapshot(state());
+        let mut actions = session
+            .on_client(r#"{"type":"subscribe","id":1,"scope":"instruments","instruments":[1]}"#);
+        actions.extend(session.pump_all());
+        let frames: Vec<serde_json::Value> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Send(f) => serde_json::from_str(&f.to_json()).ok(),
+                _ => None,
+            })
+            .filter(|v: &serde_json::Value| {
+                matches!(
+                    v["type"].as_str(),
+                    Some("bookSnapshot" | "mark" | "fundingRate")
+                )
+            })
+            .collect();
+        let kinds: Vec<&str> = frames.iter().filter_map(|v| v["type"].as_str()).collect();
+        assert_eq!(kinds, ["bookSnapshot", "mark", "fundingRate"], "{frames:?}");
+        for v in &frames {
+            assert_eq!(v["instSeq"], "7", "the snapshot's instSeq: {v}");
+            assert_eq!(v["feedSeq"], "3", "{v}");
+        }
+        assert_eq!(frames[1]["value"], "101");
+        assert_eq!(frames[1]["openInterest"], "4");
+        assert_eq!(frames[2]["rate"], "0.0001");
+        assert_eq!(frames[2]["eventT"], "5");
     }
 }
