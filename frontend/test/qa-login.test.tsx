@@ -25,8 +25,13 @@ describe('login card (QA batch 1)', () => {
     const { venueEndpoints } = await import('../src/ui/TokenGate');
     const loc = { protocol: 'https:', host: 'x.example', origin: 'https://x.example' };
     expect(venueEndpoints(loc, null)).toEqual([
-      { label: 'REST', value: 'https://x.example/api/v1' },
-      { label: 'WebSocket', value: 'wss://x.example/ws' },
+      { protocol: 'WebSocket', url: 'x.example/ws', transport: 'WSS', copy: 'wss://x.example/ws' },
+      {
+        protocol: 'REST',
+        url: 'x.example/api/v1',
+        transport: 'HTTPS',
+        copy: 'https://x.example/api/v1',
+      },
     ]);
     const cfg = {
       googleEnabled: false,
@@ -36,11 +41,11 @@ describe('login card (QA batch 1)', () => {
       sbeOeEndpoint: 'x.example:9879',
       sbeMdEndpoint: '',
     };
-    expect(venueEndpoints(loc, cfg).map((e) => e.label)).toEqual([
-      'REST',
-      'WebSocket',
-      'FIX 4.4 · TLS',
-      'SBE order entry · TLS',
+    expect(venueEndpoints(loc, cfg).map((e) => `${e.protocol} ${e.transport}`)).toEqual([
+      'FIX 4.4 TLS',
+      'SBE Order Entry TLS',
+      'WebSocket WSS',
+      'REST HTTPS',
     ]);
   });
 

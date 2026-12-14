@@ -60,31 +60,47 @@ function gatewayLabel(loc: Pick<Location, 'hostname' | 'port' | 'protocol'>): st
 
 /** One public endpoint of the venue, as the landing lists it. */
 export interface Endpoint {
-  readonly label: string;
-  readonly value: string;
+  readonly protocol: string;
+  /** As shown: without the scheme. */
+  readonly url: string;
+  readonly transport: string;
+  /** What Copy puts on the clipboard: the full URL, with its scheme. */
+  readonly copy: string;
 }
 
+const withoutScheme = (u: string): string => u.replace(/^[a-z]+:\/\//, '');
+
 /**
- * The venue's endpoints for the landing: REST and WebSocket from the API
- * origin (this page's origin when none is configured), FIX and SBE from
- * the auth service's public config when it names them.
+ * The venue's endpoints for the landing: FIX and SBE from the auth
+ * service's public config when it names them, then WebSocket and REST
+ * from the API origin (this page's origin when none is configured).
  */
 export function venueEndpoints(
   loc: Pick<Location, 'protocol' | 'host' | 'origin'>,
   cfg: AuthPublicConfig | null,
 ): Endpoint[] {
+  const out: Endpoint[] = [];
+  const tls = (protocol: string, at: string) => {
+    if (at !== '') out.push({ protocol, url: at, transport: 'TLS', copy: at });
+  };
+  tls('FIX 4.4', cfg?.fixEndpoint ?? '');
+  tls('SBE Order Entry', cfg?.sbeOeEndpoint ?? '');
+  tls('SBE Market Data', cfg?.sbeMdEndpoint ?? '');
   const apiOrigin = cfg?.apiOrigin ?? '';
-  const api = apiOrigin === '' ? loc.origin : apiOrigin.replace(/\/+$/, '');
-  const out: Endpoint[] = [
-    { label: 'REST', value: `${api}/api/v1` },
-    { label: 'WebSocket', value: wsUrl(loc, apiOrigin) },
-  ];
-  if (cfg !== null && cfg.fixEndpoint !== '')
-    out.push({ label: 'FIX 4.4 · TLS', value: cfg.fixEndpoint });
-  if (cfg !== null && cfg.sbeOeEndpoint !== '')
-    out.push({ label: 'SBE order entry · TLS', value: cfg.sbeOeEndpoint });
-  if (cfg !== null && cfg.sbeMdEndpoint !== '')
-    out.push({ label: 'SBE market data · TLS', value: cfg.sbeMdEndpoint });
+  const ws = wsUrl(loc, apiOrigin);
+  const rest = `${apiOrigin === '' ? loc.origin : apiOrigin.replace(/\/+$/, '')}/api/v1`;
+  out.push({
+    protocol: 'WebSocket',
+    url: withoutScheme(ws),
+    transport: ws.startsWith('wss:') ? 'WSS' : 'WS',
+    copy: ws,
+  });
+  out.push({
+    protocol: 'REST',
+    url: withoutScheme(rest),
+    transport: rest.startsWith('https:') ? 'HTTPS' : 'HTTP',
+    copy: rest,
+  });
   return out;
 }
 
@@ -93,7 +109,7 @@ const canWriteClipboard = (): boolean =>
   typeof navigator !== 'undefined' &&
   typeof (navigator.clipboard as Clipboard | undefined)?.writeText === 'function';
 
-/** Copy one endpoint; "Copied" for a moment after. */
+/** Copy one endpoint's full URL; "Copied" for a moment after. */
 function CopyEndpoint({ endpoint }: { endpoint: Endpoint }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -110,15 +126,49 @@ function CopyEndpoint({ endpoint }: { endpoint: Endpoint }) {
     <button
       type="button"
       className={styles.copy}
-      aria-label={`copy the ${endpoint.label} endpoint`}
+      aria-label={`copy the ${endpoint.protocol} endpoint`}
       onClick={() => {
-        void navigator.clipboard.writeText(endpoint.value).then(() => {
+        void navigator.clipboard.writeText(endpoint.copy).then(() => {
           setCopied(true);
         });
       }}
     >
       {copied ? 'Copied' : 'Copy'}
     </button>
+  );
+}
+
+/**
+ * "Connect your client": every protocol's endpoint, one token for all.
+ * Drawn twice on the landing (beside the card, and under it on a phone);
+ * CSS shows one, so only one is ever in the accessibility tree.
+ */
+function Endpoints({
+  list,
+  className,
+}: {
+  list: readonly Endpoint[];
+  className: string | undefined;
+}) {
+  return (
+    <section className={`${styles.endpoints} ${className ?? ''}`} aria-label="connect your client">
+      <span className={styles.endpointsHead}>
+        <span className={`${ui.overline} ${ui.muted}`}>Connect your client</span>
+        <span className={`${ui.caption} ${ui.secondary}`}>
+          One account token for every protocol
+        </span>
+      </span>
+      <ul>
+        {list.map((e) => (
+          <li key={e.protocol}>
+            <span className={styles.endpointProtocol}>{e.protocol}</span>
+            <code title={e.copy}>{e.url}</code>
+            <span className={styles.endpointTransport}>{e.transport}</span>
+            <CopyEndpoint endpoint={e} />
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -371,7 +421,7 @@ export function TokenGate({
       >
         <div className={styles.cardHead}>
           <h1 className={`${ui.title} ${styles.cardTitle}`}>Connect to the market</h1>
-          <p>Paste the account token you were given.</p>
+          <p>Start with a temporary account, sign in with Google, or paste an account token.</p>
         </div>
         <div className={ui.field}>
           <span className={ui.fieldLabel}>
@@ -389,15 +439,6 @@ export function TokenGate({
         </div>
         {authConfig !== null && (authConfig.googleEnabled || authConfig.guestEnabled) && (
           <div className={ui.field}>
-            {authConfig.googleEnabled && (
-              <a
-                href="/auth/google/login"
-                className={`${ui.button} ${ui.block} ${ui.large}`}
-                style={{ textAlign: 'center', textDecoration: 'none' }}
-              >
-                Continue with Google
-              </a>
-            )}
             {authConfig.guestEnabled && onGuestLogin !== undefined && (
               <button
                 type="button"
@@ -408,6 +449,15 @@ export function TokenGate({
                 {authBusy ? 'Creating temporary account…' : 'Continue with Temporary Account (24h)'}
               </button>
             )}
+            {authConfig.googleEnabled && (
+              <a
+                href="/auth/google/login"
+                className={`${ui.button} ${ui.secondaryButton} ${ui.block} ${ui.large}`}
+                style={{ textAlign: 'center', textDecoration: 'none' }}
+              >
+                Continue with Google
+              </a>
+            )}
             <span className={`${ui.caption} ${ui.muted}`}>
               Temporary accounts expire on logout or after 24 hours of inactivity.
             </span>
@@ -416,7 +466,7 @@ export function TokenGate({
                 {authError}
               </span>
             )}
-            <hr className={styles.rule} />
+            <span className={styles.orRule}>or use an account token</span>
           </div>
         )}
         <div className={ui.field}>
@@ -634,6 +684,7 @@ export function TokenGate({
     );
   }
 
+  const endpoints = venueEndpoints(location, authConfig);
   return (
     <main className={styles.gatePage}>
       <LoginBackdrop />
@@ -652,7 +703,6 @@ export function TokenGate({
               ['647', 'order books'],
               ['20 min', 'run segments'],
               ['under 30 min', 'sealing, usually'],
-              ['FIX · SBE · WS', 'access'],
             ] as const
           ).map(([value, label]) => (
             <div key={label}>
@@ -661,22 +711,10 @@ export function TokenGate({
             </div>
           ))}
         </dl>
-        <section className={styles.endpoints} aria-label="endpoints">
-          <span className={`${ui.overline} ${ui.muted}`}>Endpoints</span>
-          <dl>
-            {venueEndpoints(location, authConfig).map((e) => (
-              <div key={e.label}>
-                <dt>{e.label}</dt>
-                <dd>
-                  <code title={e.value}>{e.value}</code>
-                  <CopyEndpoint endpoint={e} />
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        <Endpoints list={endpoints} className={styles.endpointsWide} />
       </section>
       {card}
+      <Endpoints list={endpoints} className={styles.endpointsNarrow} />
       <SiteFooter />
     </main>
   );

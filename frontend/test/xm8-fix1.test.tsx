@@ -164,7 +164,11 @@ describe('the login card', () => {
     const onToken = vi.fn();
     render(<TokenGate onToken={onToken} error={null} />);
     expect(screen.getByLabelText('Account token')).toBeTruthy();
-    expect(screen.getByText('Paste the account token you were given.')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Start with a temporary account, sign in with Google, or paste an account token.',
+      ),
+    ).toBeTruthy();
     expect(screen.getByLabelText<HTMLSelectElement>('Gateway').value).toMatch(/· WS\/REST$/);
     expect(screen.getByText(/one perpetual, dated futures and eight option chains/)).toBeTruthy();
     // The seal's length depends on the host and the run: no fixed range.
@@ -195,7 +199,11 @@ describe('the login card', () => {
 
   it('the connecting card has the four steps of the design, from the handshake', () => {
     render(<TokenGate onToken={() => undefined} error={null} connecting handshake="hello" />);
-    const steps = screen.getAllByRole('listitem').map((li) => [li.textContent, li.dataset.step]);
+    // The steps only: the landing's endpoint rows are list items too.
+    const steps = [...document.querySelectorAll<HTMLElement>('li[data-step]')].map((li) => [
+      li.textContent,
+      li.dataset.step,
+    ]);
     expect(steps).toEqual([
       ['Socket open', 'done'],
       ['hello · protocol 1', 'done'],

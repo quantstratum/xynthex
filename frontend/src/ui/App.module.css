@@ -405,7 +405,7 @@
   gap: 48px;
   min-height: 100vh;
   box-sizing: border-box;
-  padding: 0 120px 56px;
+  padding: 0 120px 88px;
   background: var(--bg-canvas);
   overflow: hidden;
 }
@@ -481,33 +481,40 @@
   line-height: 14px;
   letter-spacing: 0.2px;
 }
-/* The venue's endpoints under the stats: label, value, copy. */
+/* "Connect your client": one row per protocol (design: EndpointRow). */
 .endpoints {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
-.endpoints dl {
-  display: grid;
-  grid-template-columns: max-content minmax(0, max-content) max-content;
-  justify-content: start;
-  align-items: center;
-  column-gap: 16px;
-  row-gap: 4px;
+.endpointsHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.endpoints ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.endpoints dl > div {
-  display: contents;
+.endpoints li {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) max-content max-content;
+  align-items: center;
+  column-gap: 12px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
 }
-.endpoints dt {
-  color: var(--text-muted);
-  font-size: 11px;
+.endpointProtocol {
+  color: var(--text-secondary);
+  font-size: 12px;
   font-weight: 500;
-  line-height: 14px;
-  letter-spacing: 0.2px;
-}
-.endpoints dd {
-  display: contents;
 }
 .endpoints code {
   overflow: hidden;
@@ -515,25 +522,59 @@
   color: var(--text-primary);
   font-family: var(--font-num);
   font-size: 12px;
-  line-height: 22px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.endpointTransport {
+  color: var(--text-muted);
+  font-family: var(--font-num);
+  font-size: 11px;
+}
 .copy {
-  flex: none;
-  padding: 0 6px;
-  border: 1px solid var(--border-default);
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
   border-radius: var(--radius-xs);
   background: none;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
 }
-.copy:hover {
+.copy:hover,
+.copy:focus-visible {
+  background: var(--bg-hover);
   color: var(--text-primary);
-  border-color: var(--border-strong);
+}
+.endpointsNarrow {
+  display: none;
+}
+@media (width < 768px) {
+  .endpointsWide {
+    display: none;
+  }
+  .endpointsNarrow {
+    display: flex;
+  }
+}
+/* "or use an account token": a rule with its words in the middle. */
+.orRule {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.orRule::before,
+.orRule::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border-default);
 }
 .cardText {
   margin: 0;
@@ -1273,7 +1314,7 @@
 .footer {
   position: absolute;
   right: 120px;
-  bottom: 16px;
+  bottom: 32px;
   left: 120px;
   display: flex;
   align-items: center;
@@ -1296,19 +1337,20 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-secondary);
-  text-decoration: none;
-}
-.footerMaker:hover,
-.footerMaker:focus-visible {
-  color: var(--text-primary);
+  color: var(--text-muted);
 }
 .footerMaker strong {
   color: var(--text-primary);
   font-weight: 600;
 }
-.footerUrl {
+.footerMaker a {
   color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.footerMaker a:hover,
+.footerMaker a:focus-visible {
+  color: var(--text-primary);
 }
 .footerVersion {
   font-family: var(--font-num);

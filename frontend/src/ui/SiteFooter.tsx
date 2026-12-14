@@ -9,21 +9,18 @@ export const XYNTHEX_VERSION: string = __XYNTHEX_VERSION__;
  * and the Xynthex release. `compact` is the terminal's one-line strip.
  */
 export function SiteFooter({ compact = false }: { compact?: boolean }) {
-  const size = compact ? 14 : 18;
+  const size = compact ? 14 : 24;
   return (
     <footer className={compact ? `${styles.footer} ${styles.footerCompact}` : styles.footer}>
-      <a
-        className={styles.footerMaker}
-        href="https://quantstratum.com"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
+      <span className={styles.footerMaker}>
         <img src={quantstratumLogo} alt="" width={size} height={size} />
         <span>
-          Built by <strong>QuantStratum</strong>
+          Built by <strong>QuantStratum</strong> ·{' '}
+          <a href="https://quantstratum.com" target="_blank" rel="noopener noreferrer">
+            quantstratum.com ↗
+          </a>
         </span>
-        <span className={styles.footerUrl}>quantstratum.com</span>
-      </a>
+      </span>
       <span className={styles.footerVersion}>Xynthex v{XYNTHEX_VERSION}</span>
     </footer>
   );
