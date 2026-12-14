@@ -471,7 +471,7 @@ export function Ladder({
           </span>
           {/* The scale in words: a bar this size spans 70% of the row. */}
           <span className={`${ui.num} ${styles.barsScale}`} data-testid="bars-scale">
-            max {showQuantity(reference, instrument.lot)} = {BAR_MAX_PERCENT.toString()}%
+            max {showQuantity(reference, step)} = {BAR_MAX_PERCENT.toString()}%
           </span>
         </div>
       )}

@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-14
+
+### Fixed
+
+- Account modal: balance cards show the full amount with the unit beside the label; amounts too long for the card switch to compact notation with the full value in the tooltip, never an ellipsis.
+- Ladder: the "max" reference is in XYZ, like the rows.
+- Chain: the IV smile, skew and greeks panels fit a 757 px tall window, so the strike labels ("1,000") are no longer clipped.
+- Copy buttons (endpoints, new API token) say "Copied ✓", or select the text and say "Press ⌘C" when the browser refuses the clipboard; announced to screen readers.
+- Portfolio: the Collateral note says what counts: "USDC · XYZ (not collateral)" and the positions part when there is one.
+
 ## [1.0.1] - 2026-12-14
 
 ### Fixed

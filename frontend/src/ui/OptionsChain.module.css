@@ -289,10 +289,12 @@
      the chain: they grow to its bottom on a tall screen and shrink on a
      short one (the term rows scroll under the chart), down to the
      smile's floor, under which the column scrolls rather than cutting
-     them. */
+     them. The floor is the smile's tabs, legend and 120 px plot with its
+     axis: 240 px overflowed a 1440 x 757 screen by 39 px, and the edge
+     cut the strikes' commas ("1,000" read "1.000", QA 39). */
   flex: 1 1 0;
   grid-template-rows: minmax(0, 1fr);
-  min-height: 240px;
+  min-height: 200px;
 }
 .smile,
 .term {

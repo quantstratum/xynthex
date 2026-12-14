@@ -35,7 +35,7 @@ import {
   type Quanta,
 } from '../units';
 import type { InstrumentId } from '../wire/messages';
-import type { OrderSide, PositionMargin } from '../wire/orders';
+import type { CollateralView, OrderSide, PositionMargin } from '../wire/orders';
 import { PORTFOLIO_TITLE, portfolioMargined } from './Trading';
 import { exactGeometry } from './chart/geometry';
 import { XYChart } from './chart/XYChart';
@@ -72,7 +72,6 @@ function Card({
   label,
   value,
   note,
-  noteLead,
   derived = false,
   tone,
   title,
@@ -80,8 +79,6 @@ function Card({
   label: string;
   value: string;
   note?: string;
-  /** Read before the note by screen readers only (no visible width). */
-  noteLead?: string;
   derived?: boolean;
   /** The figure's sign as shown: its colour (`signTone`). */
   tone?: -1 | 0 | 1 | undefined;
@@ -101,12 +98,34 @@ function Card({
       </span>
       {note !== undefined && (
         <span className={styles.cardNote} title={note}>
-          {noteLead !== undefined && <span className={ui.srOnly}>{noteLead} </span>}
           {note}
         </span>
       )}
     </div>
   );
+}
+
+/**
+ * What the Collateral figure is made of (ECON 11.1): the cash, then the
+ * positions' part when it shows (futures and perps' uPnL less the marks of
+ * short options), then the XYZ held, which counts in equity but gives no
+ * collateral credit on any profile (ADR 0014 D6: zero collateral in v1, no
+ * haircut). So the parts shown add up to the figure, and the XYZ is not
+ * read as one of them.
+ */
+export function collateralNote(
+  c: Pick<CollateralView, 'cash' | 'collateral' | 'xyz'>,
+  money: (v: bigint) => string,
+  xyz: string,
+): string {
+  const positions = c.collateral - c.cash;
+  const shown = money(positions < 0n ? -positions : positions);
+  const cash = `${money(c.cash)} USDC`;
+  const head =
+    positions === 0n || shown === money(0n)
+      ? cash
+      : `${cash} ${positions < 0n ? '−' : '+'} ${shown} positions`;
+  return c.xyz === 0n ? head : `${head} · ${xyz} XYZ (not collateral)`;
 }
 
 // From the money as shown (2 decimals, half to even): 0.00 is neither a gain nor a loss.
@@ -137,11 +156,8 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
         note={
           c === null
             ? ''
-            : // Cash plus the XYZ held, short enough for one line at 1600 px;
-              // "cash" is read out, not shown (it wrapped the card).
-              `${q(c.cash)} + ${xyz === null ? c.xyz.toString() : formatAmount(c.xyz, xyz)} XYZ`
+            : collateralNote(c, q, xyz === null ? c.xyz.toString() : formatAmount(c.xyz, xyz))
         }
-        noteLead="cash"
       />
       <Card
         label="Initial margin"

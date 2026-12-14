@@ -24,7 +24,8 @@ import {
 } from '../client/auth';
 import type { OrdersClient } from '../client/orders';
 import { available } from '../store/portfolio';
-import { formatAmount, showMoney, type Quanta } from '../units';
+import { compactShown, formatAmount, showMoney, type Quanta } from '../units';
+import { CopyButton } from './CopyButton';
 import { Endpoints, venueEndpoints } from './Endpoints';
 import { Icon } from './Icon';
 import { loopTab } from './popover';
@@ -140,6 +141,7 @@ export function AccountModal({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
+  const tokenBox = useRef<HTMLElement>(null);
   const ids = useId();
   const titleId = `${ids}-title`;
   const panelId = `${ids}-panel`;
@@ -622,19 +624,17 @@ export function AccountModal({
                     <strong>API key “{createdKey.key.label}” created</strong>
                     <span className={`${ui.badge} ${ui.badgeBuy}`}>Shown once</span>
                   </div>
-                  <code className={styles.tokenBox}>{createdKey.token}</code>
+                  <code ref={tokenBox} className={styles.tokenBox}>
+                    {createdKey.token}
+                  </code>
                   <div className={styles.createdFoot}>
-                    <button
-                      type="button"
+                    <CopyButton
+                      text={createdKey.token}
+                      target={tokenBox}
+                      what="the token"
+                      label="Copy token"
                       className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                      onClick={() => {
-                        void navigator.clipboard.writeText(createdKey.token).then(() => {
-                          setNotice(info('Token copied to clipboard.'));
-                        });
-                      }}
-                    >
-                      Copy token
-                    </button>
+                    />
                     <span className={`${ui.caption} ${ui.secondary}`}>
                       Use it as the bearer token (REST, WS), the FIX Password (554) with
                       SenderCompID <span className={ui.num}>{createdKey.senderCompId}</span>, or the
@@ -773,16 +773,36 @@ function Balance({ orders }: { orders: OrdersClient }) {
   );
 }
 
+/**
+ * The longest amount a balance card shows in full: 8 integer digits and 2
+ * decimals ("99,999,999.99") fit its width in the number font at 16 px.
+ */
+export const CARD_FULL_CHARS = 13;
+
 function BalanceCards({ c }: { c: BalanceView | null }) {
-  const card = (label: string, value: string, unit: string, extra = '') => (
-    <div className={styles.card}>
-      <span className={`${ui.caption} ${ui.muted}`}>{label}</span>
-      <span className={`${ui.num} ${styles.cardValue} ${extra}`}>
-        {value}
-        {value !== '—' && <span className={`${ui.unit} ${styles.cardUnit}`}> {unit}</span>}
-      </span>
-    </div>
-  );
+  // Two rows (Figma "Account", Balance): the label with the unit on the
+  // right, then the amount alone across the card. An amount longer than
+  // CARD_FULL_CHARS shows compact ("123.46M") with the full value in its
+  // title and for screen readers: a money value is never cut.
+  const card = (label: string, value: string, unit: string, extra = '') => {
+    const compact = compactShown(value, CARD_FULL_CHARS);
+    return (
+      <div className={styles.card}>
+        <span className={styles.cardHead}>
+          <span className={`${ui.caption} ${ui.muted}`}>{label}</span>
+          <span className={`${ui.overline} ${ui.muted}`}>{unit}</span>
+        </span>
+        {compact === null ? (
+          <span className={`${ui.num} ${styles.cardValue} ${extra}`}>{value}</span>
+        ) : (
+          <span className={`${ui.num} ${styles.cardValue} ${extra}`} title={`${value} ${unit}`}>
+            <span aria-hidden="true">{compact}</span>
+            <span className={ui.srOnly}>{value}</span>
+          </span>
+        )}
+      </div>
+    );
+  };
   return (
     <div className={styles.cards}>
       {card('Equity', c?.equity ?? '—', 'USDC')}

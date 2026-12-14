@@ -21,6 +21,12 @@ export interface XYSeries {
   readonly fill?: string;
 }
 
+/**
+ * The x axis' height in px: uPlot's 5 px gap, an 11 px label (its comma's
+ * tail included) and room below it.
+ */
+export const X_AXIS_SIZE = 26;
+
 /** A design token's value on `el` (`var(--x)` resolved), for the canvas. */
 function resolve(el: HTMLElement, colour: string): string {
   const m = /^var\((--[\w-]+)\)$/.exec(colour);
@@ -138,6 +144,9 @@ export function XYChart({
               grid: { stroke: grid, width: 1 },
               ticks: { show: false },
               space: xSpace ?? 50,
+              // As tall as a label and its gap (uPlot's 50 left 30 px blank
+              // under the strikes, which pushed them off a short panel).
+              size: X_AXIS_SIZE,
               ...(xSplits === undefined ? {} : { splits: () => [...xSplits] }),
               values: (_u, s) => (ticks.current === undefined ? s.map(xLabel) : s.map(() => '')),
             },
