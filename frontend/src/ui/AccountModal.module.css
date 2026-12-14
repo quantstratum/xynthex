@@ -429,6 +429,9 @@
   outline: none;
   border: 1.5px solid var(--focus-ring);
 }
+.input[aria-invalid='true'] {
+  border-color: var(--status-error);
+}
 
 @media (width < 560px) {
   .cards,

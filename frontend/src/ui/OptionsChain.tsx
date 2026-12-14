@@ -214,6 +214,19 @@ interface RowProps {
   forwardIndex?: PublishedDecimal | null;
   /** With `forwardBelow`: the next strike shown, under the line (null after the last). */
   nextStrike?: PublishedDecimal | null;
+  /**
+   * The edge of this row the forward line runs along ('bottom' on the row
+   * over it, 'top' on the row under it), or null: the ATM pill keeps 2 to
+   * 3 px from the line's label (QA 74).
+   */
+  forwardEdge?: 'top' | 'bottom' | null;
+  /**
+   * The id of the line's label, whose name is the whole detail (forward,
+   * index, the strikes around it), or null while no line is drawn: the ATM
+   * strike cell is described by it (QA 74), so the detail is reachable
+   * without a pointer.
+   */
+  forwardDetail?: string | null;
   now: bigint | null;
   atm: boolean;
   columns: readonly Column[];
@@ -235,7 +248,10 @@ function SideCells({
   selected,
   onSelect,
   onTrade,
-}: Omit<RowProps, 'row' | 'atm' | 'forwardBelow' | 'forwardIndex' | 'nextStrike'> & {
+}: Omit<
+  RowProps,
+  'row' | 'atm' | 'forwardBelow' | 'forwardIndex' | 'nextStrike' | 'forwardEdge' | 'forwardDetail'
+> & {
   i: Instrument | null;
   side: 'call' | 'put';
   strike: PublishedDecimal;
@@ -390,16 +406,20 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
   useStoreKey(store, 'connection');
   useAccount(orders.account, 'positions');
   const selected = p.selected !== null && (p.selected === c || p.selected === q);
-  const { forwardBelow, forwardIndex, nextStrike, ...cells } = p;
+  const { forwardBelow, forwardIndex, nextStrike, forwardEdge: edge, forwardDetail, ...cells } = p;
   const fwd = forwardBelow === true ? p.forward : null;
+  // The ATM strike cell names the forward line's detail when one is drawn.
+  const detail = p.atm ? (forwardDetail ?? undefined) : undefined;
   return (
     <tr data-atm={p.atm} data-selected={selected} data-forward-below={fwd !== null}>
       <SideCells {...cells} i={row.call} side="call" strike={row.strike} />
       <td
         className={styles.strike}
         data-sticky="both"
+        data-forward-edge={p.atm ? (edge ?? undefined) : undefined}
+        aria-describedby={detail}
         // The forward label shows "F" and the forward only (QA 71): the whole
-        // text is this cell's tooltip.
+        // text is this cell's tooltip, and the label's own (QA 74).
         title={
           fwd === null
             ? undefined
@@ -422,6 +442,7 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
             forward={fwd}
             strike={row.strike}
             line={{ index: forwardIndex ?? null, next: nextStrike ?? null }}
+            detailId={forwardDetail ?? null}
           />
         )}
       </td>
@@ -1311,6 +1332,8 @@ export function CompactChain({
   onTrade: (id: InstrumentId, side: OrderSide, price: Ticks) => void;
 }) {
   const store = market.store;
+  // The forward label's id: the ATM strike cell is described by it (QA 74).
+  const detailId = useId();
   const version = useStoreKey(store, 'instruments');
   useStoreKey(store, 'reference');
   const now = useMinute(store);
@@ -1449,6 +1472,10 @@ export function CompactChain({
                 forwardBelow={n === fAfter}
                 forwardIndex={n === fAfter ? index : null}
                 nextStrike={n === fAfter ? underLine : null}
+                forwardEdge={
+                  fAfter < 0 ? null : n === fAfter ? 'bottom' : n === fAfter + 1 ? 'top' : null
+                }
+                forwardDetail={fAfter < 0 ? null : detailId}
                 now={now}
                 atm={from + n === atm}
                 columns={NO_COLUMNS}
@@ -1496,6 +1523,8 @@ export function OptionsChain({
   ticket: ReactNode;
 }) {
   const store = market.store;
+  // The forward label's id: the ATM strike cell is described by it (QA 74).
+  const detailId = useId();
   const version = useStoreKey(store, 'instruments');
   useStoreKey(store, 'reference');
   const now = useMinute(store);
@@ -1693,6 +1722,10 @@ export function OptionsChain({
                     forwardBelow={n === fAfter}
                     forwardIndex={n === fAfter ? index : null}
                     nextStrike={n === fAfter ? underLine : null}
+                    forwardEdge={
+                      fAfter < 0 ? null : n === fAfter ? 'bottom' : n === fAfter + 1 ? 'top' : null
+                    }
+                    forwardDetail={fAfter < 0 ? null : detailId}
                     now={now}
                     atm={from + n === atm}
                     columns={columns}
@@ -1827,14 +1860,27 @@ function ForwardTag({
   forward,
   strike,
   line,
+  detailId,
 }: {
   forward: PublishedDecimal;
   strike: PublishedDecimal;
   line: ForwardLine;
+  /** The label's id: the ATM strike cell is described by it. */
+  detailId: string | null;
 }) {
   const l = forwardLabel(forward, strike, line);
   return (
-    <span className={styles.forwardTag} role="note" aria-label={l.aria} data-testid="forward-line">
+    <span
+      className={styles.forwardTag}
+      role="note"
+      aria-label={l.aria}
+      // The pointer on the label gets the whole text (QA 74: it went
+      // through to the strike cell under the line, which had no tooltip).
+      title={l.title}
+      // The ATM strike cell is described by it: its name, the whole detail.
+      id={detailId ?? undefined}
+      data-testid="forward-line"
+    >
       <span aria-hidden="true">{l.text}</span>
     </span>
   );
