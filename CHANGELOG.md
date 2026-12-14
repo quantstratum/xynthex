@@ -28,8 +28,13 @@ the project uses [Semantic Versioning](https://semver.org/).
   in a neutral colour; accessible names that match the visible values.
 - Frontend: the order ticket's and stop form's submit never move under the
   pointer; kit selects in the stop form; "Edit trigger" / "Place anyway".
-- Frontend: the Account modal has its panel, styled inputs and a proper
-  modal dialog (focus, Escape, name).
+- Frontend: the Account modal is redesigned: opaque panel, balance cards,
+  a Retail | Market Maker control that reads as selected, deposits with
+  units and quick adds, an API key table (label, profile, last 4
+  characters, created, expires) with an inline revoke confirmation, the
+  new token cleared once revoked, and a proper modal dialog.
+- Frontend: Trade and Portfolio share the account events timeline.
+- Auth: the API key list returns the token's last 4 characters.
 - Frontend: login card buttons share one width; an empty Connect says so;
   the sign-in buttons hold their place while the auth config loads.
 
