@@ -47,14 +47,42 @@ export function tpSlDefaultQty(i: Instrument, lots: bigint): Lots {
   return (size > i.maxQty ? i.maxQty : size) as Lots;
 }
 
-/** The quantity field as the app writes a quantity, or "the quantity" while it is not one. */
-function capText(i: Instrument, qty: string): string {
+/**
+ * The most a leg closes, as the app writes a quantity: the quantity field,
+ * never more than the position (QA 47: "at most 2", not the 10,052 typed
+ * on a position of 2); "the quantity" while the field is not one.
+ */
+export function capText(i: Instrument, lots: bigint, qty: string): string {
+  const size = (lots < 0n ? -lots : lots) as Lots;
   try {
-    return showQuantity(parseQuantity(qty, i.lot), i.lot);
+    const q = parseQuantity(qty, i.lot);
+    return showQuantity(q > size ? size : q, i.lot);
   } catch (e) {
     if (e instanceof UnitsError) return 'the quantity';
     throw e;
   }
+}
+
+/**
+ * Why the quantity field can't be sent for a position of `lots` (signed),
+ * or `null`: blank, not a multiple of the lot, more than the position
+ * (QA 47), or outside the size limits.
+ */
+export function tpSlQtyProblem(i: Instrument, lots: bigint, qtyText: string): string | null {
+  if (qtyText.trim() === '') return 'Enter a quantity';
+  let qty: Lots;
+  try {
+    qty = parseQuantity(qtyText, i.lot);
+  } catch (e) {
+    if (e instanceof UnitsError)
+      return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
+    throw e;
+  }
+  const size = (lots < 0n ? -lots : lots) as Lots;
+  if (qty > size) return `Quantity must be at most the position (${showQuantity(size, i.lot)})`;
+  // The venue checks the size limits at placement (CORE 8.3.5): the
+  // popover never sends a pair it would refuse.
+  return sizeProblem(i, qty, { position: lots, side: lots > 0n ? 'sell' : 'buy', atMarket: false });
 }
 
 /** Said when the venue refused one leg of a TP/SL pair: the other leg is cancelled. */
@@ -84,21 +112,10 @@ export function tpSlTickets(
 ): TriggerTicket[] | string {
   if (lots === 0n) return 'No position to protect';
   const side = lots > 0n ? 'sell' : 'buy';
-  let qty: Lots = (lots > 0n ? lots : -lots) as Lots;
-  if (qtyText !== null) {
-    if (qtyText.trim() === '') return 'Enter a quantity';
-    try {
-      qty = parseQuantity(qtyText, i.lot);
-    } catch (e) {
-      if (e instanceof UnitsError)
-        return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
-      throw e;
-    }
-  }
-  // The venue checks the size limits at placement (CORE 8.3.5): the
-  // popover never sends a pair it would refuse.
-  const size = sizeProblem(i, qty, { position: lots, side, atMarket: false });
-  if (size !== null) return size;
+  const whole = formatQuantity((lots > 0n ? lots : -lots) as Lots, i.lot);
+  const problem = tpSlQtyProblem(i, lots, qtyText ?? whole);
+  if (problem !== null) return problem;
+  const qty = parseQuantity(qtyText ?? whole, i.lot);
   const leg = (text: string, kind: 'stop' | 'takeProfit'): TriggerTicket | string | null => {
     if (text.trim() === '') return null;
     let level: Ticks;
@@ -143,7 +160,9 @@ export function legsAcross(
     const now = sourceValue(market, i, t.source);
     if (now === null || !triggerCrossed(t.op, t.level, i, now)) continue;
     const kind = t.op === triggerOp('takeProfit', t.side) ? 'Take profit' : 'Stop loss';
-    out.push(`${kind} ${showPrice(t.level, i.tick)}: ${t.source} ${showValue(now, i)} now`);
+    out.push(
+      `${kind} ${showPrice(t.level, i.tick)}: ${t.source} ${showValue(now, i, t.level)} now`,
+    );
   }
   return out;
 }
@@ -172,6 +191,7 @@ export function TpSlFields({
   const [sl, setSl] = useState('');
   const [qty, setQty] = useState(() => formatQuantity(tpSlDefaultQty(i, lots), i.lot));
   const qtyId = useId();
+  const qtyProblemId = useId();
   const parts = tpSlPartsNote(i, lots);
   const [note, setNote] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string[] | null>(null);
@@ -184,6 +204,8 @@ export function TpSlFields({
     orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
   const t = tpSlTickets(i, lots, tp, sl, source, qty);
   const across = typeof t === 'string' ? [] : legsAcross(market, i, t);
+  // Said under the field as it is typed (a blank field waits for Place).
+  const qtyBad = qty.trim() === '' ? null : tpSlQtyProblem(i, lots, qty);
   const send = () => {
     setConfirm(null);
     if (typeof t === 'string') {
@@ -260,12 +282,19 @@ export function TpSlFields({
             id={qtyId}
             aria-label="TP/SL quantity"
             inputMode="decimal"
+            aria-invalid={qtyBad !== null}
+            aria-describedby={qtyBad === null ? undefined : qtyProblemId}
             value={qty}
             onChange={(e) => {
               setQty(e.target.value);
             }}
           />
         </span>
+        {qtyBad !== null && (
+          <span id={qtyProblemId} className={`${ui.caption} ${ui.fieldError}`} role="status">
+            {qtyBad}
+          </span>
+        )}
       </div>
       {parts !== null && (
         <span className={ui.caption} role="status">
@@ -273,7 +302,7 @@ export function TpSlFields({
         </span>
       )}
       <span className={ui.caption}>
-        Each leg closes up to the position at fire time, at most {capText(i, qty)}.
+        Each leg closes up to the position at fire time, at most {capText(i, lots, qty)}.
       </span>
       {across.length > 0 && confirm === null && (
         <strong className={ui.noticeError} role="alert">
@@ -320,24 +349,45 @@ export function TpSlFields({
   );
 }
 
-/** Where the popover goes for its button: below, or above near the bottom; never past the window. */
-function placeFor(r: DOMRect): CSSProperties {
-  const below = window.innerHeight - r.bottom - 12;
+/**
+ * Where the popover goes for its button: below, or above near the bottom;
+ * never past the window. Above, it is first laid out from its bottom edge
+ * (its height unknown); once measured (`height`) its top is pinned, so a
+ * line that comes or goes inside it (the "Already across" warning, a
+ * field's problem) grows it downward and never moves the fields under the
+ * pointer (QA 47).
+ */
+export function tpSlPlace(
+  r: Pick<DOMRect, 'top' | 'bottom' | 'right'>,
+  win: { readonly innerWidth: number; readonly innerHeight: number },
+  height: number | null = null,
+): CSSProperties {
+  const below = win.innerHeight - r.bottom - 12;
   const above = r.top - 12;
   const up = below < 280 && above > below;
-  return {
+  const box = {
     position: 'fixed',
-    top: up ? 'auto' : r.bottom + 4,
-    bottom: up ? window.innerHeight - r.top + 4 : 'auto',
     left: 'auto',
-    right: Math.max(8, window.innerWidth - r.right),
+    right: Math.max(8, win.innerWidth - r.right),
     width: 240,
     maxWidth: 'calc(100vw - 16px)',
-    maxHeight: Math.max(120, up ? above : below),
     overflowY: 'auto',
     padding: 12,
-  };
+  } as const;
+  if (!up) return { ...box, top: r.bottom + 4, bottom: 'auto', maxHeight: Math.max(120, below) };
+  if (height === null)
+    return {
+      ...box,
+      top: 'auto',
+      bottom: win.innerHeight - r.top + 4,
+      maxHeight: Math.max(120, above),
+    };
+  const top = Math.max(8, r.top - 4 - Math.min(height, above));
+  return { ...box, top, bottom: 'auto', maxHeight: Math.max(120, win.innerHeight - top - 8) };
 }
+
+const placeFor = (r: DOMRect, height: number | null = null): CSSProperties =>
+  tpSlPlace(r, window, height);
 
 /** True when `el` is in the window and not scrolled out of a clipping ancestor. */
 function inView(el: HTMLElement): boolean {
@@ -425,6 +475,20 @@ export function TpSl({
   }, [setAt]);
   usePopover(at !== null, close, button, panel);
   const open = at !== null;
+  // The height it opened with, above its button: its top stays where that
+  // put it (`tpSlPlace`).
+  const opened = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!open) {
+      opened.current = null;
+      return;
+    }
+    const p = panel.current;
+    const b = button.current;
+    if (p === null || b === null || opened.current !== null) return;
+    opened.current = p.offsetHeight;
+    setAt(placeFor(b.getBoundingClientRect(), opened.current));
+  }, [open, setAt]);
   useEffect(() => {
     if (!open) return;
     const follow = () => {
@@ -435,7 +499,7 @@ export function TpSl({
         if (had) b?.focus({ preventScroll: true });
         return;
       }
-      setAt(placeFor(b.getBoundingClientRect()));
+      setAt(placeFor(b.getBoundingClientRect(), opened.current));
     };
     // Capture: a scroll of any panel moves the row.
     window.addEventListener('scroll', follow, true);
