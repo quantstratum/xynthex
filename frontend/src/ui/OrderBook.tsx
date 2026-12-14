@@ -21,7 +21,11 @@ import {
   showExact,
   formatPublished,
   priceDecimals,
+  showQuantity,
+  showUnderlyingSize,
+  type Lots,
 } from '../units';
+import { contractHint } from './contract';
 import type { InstrumentId } from '../wire/messages';
 import type { Instrument } from '../store/market';
 import { useStoreKey } from './hooks';
@@ -29,7 +33,8 @@ import { underlyingStep } from './contract';
 import { Ladder, LADDER_DEPTH } from './Ladder';
 import { StaleBadge } from './RunStates';
 import { StreamBadge } from './StreamBadge';
-import { useThemeName } from './theme';
+import { readBookPrefs, writeBookPrefs, type BarMode } from './bookPrefs';
+import { themeStorage, useThemeName } from './theme';
 import { onTabKeys, tabProps } from './tabs';
 import styles from './Book.module.css';
 import ui from './ui.module.css';
@@ -171,6 +176,15 @@ function DepthFooter({
   const bids = groupLevels(book.bids, 'bid', group, LADDER_DEPTH * 2);
   const asks = groupLevels(book.asks, 'ask', group, LADDER_DEPTH * 2);
   const share = bidShare(bids, asks);
+  const shownBids = show === 'asks' ? [] : cumulative(bids);
+  const shownAsks = show === 'bids' ? [] : cumulative(asks);
+  // The sizes in the underlying (a contract's size times the lots), as the ladder's heads.
+  const sizeOf = (q: Lots) =>
+    contractHint(i) === null
+      ? showQuantity(q, i.lot)
+      : showUnderlyingSize(q, i.lot, i.contractSize);
+  const unit = i.underlying ?? '';
+  const depthTitle = unit === '' ? 'Cumulative depth' : `Cumulative depth · ${unit}`;
   return (
     <>
       {share !== null && !large && (
@@ -185,31 +199,56 @@ function DepthFooter({
       )}
       {chart && (
         <div className={large ? `${styles.depth} ${styles.depthLarge}` : styles.depth}>
-          <span className={`${ui.caption} ${ui.muted} ${styles.depthLabel}`}>Cumulative depth</span>
+          {large ? (
+            // The Depth tab: the title with the sizes' unit, and each
+            // side's visible total.
+            <div className={styles.depthHead}>
+              <span className={`${ui.caption} ${styles.depthTitle}`}>{depthTitle}</span>
+              <span className={`${ui.num} ${styles.depthLegend}`} data-testid="depth-legend">
+                {shownBids.length > 0 && (
+                  <span className={styles.legendBid}>
+                    Bids {sizeOf(shownBids.at(-1)?.qty ?? (0n as Lots))}
+                  </span>
+                )}
+                {shownAsks.length > 0 && (
+                  <span className={styles.legendAsk}>
+                    Asks {sizeOf(shownAsks.at(-1)?.qty ?? (0n as Lots))}
+                  </span>
+                )}
+              </span>
+            </div>
+          ) : (
+            <span className={`${ui.caption} ${ui.muted} ${styles.depthLabel}`}>{depthTitle}</span>
+          )}
           <Suspense fallback={null}>
             <DepthChart
               key={theme}
-              bids={show === 'asks' ? [] : cumulative(bids)}
-              asks={show === 'bids' ? [] : cumulative(asks)}
+              bids={shownBids}
+              asks={shownAsks}
               tick={i.tick}
               lot={underlyingStep(i)}
               version={version}
               detail={large}
+              contractSize={i.contractSize}
+              unit={i.underlying ?? ''}
             />
           </Suspense>
-          <span
-            className={`${ui.num} ${ui.muted} ${styles.depthAxis}`}
-            data-testid="depth-price-range"
-          >
-            <AxisPrice
-              price={show === 'asks' ? asks[0]?.price : bids.at(-1)?.price}
-              tick={i.tick}
-            />
-            <AxisPrice
-              price={show === 'bids' ? bids[0]?.price : asks.at(-1)?.price}
-              tick={i.tick}
-            />
-          </span>
+          {/* The Depth tab's chart has its own price axis. */}
+          {!large && (
+            <span
+              className={`${ui.num} ${ui.muted} ${styles.depthAxis}`}
+              data-testid="depth-price-range"
+            >
+              <AxisPrice
+                price={show === 'asks' ? asks[0]?.price : bids.at(-1)?.price}
+                tick={i.tick}
+              />
+              <AxisPrice
+                price={show === 'bids' ? bids[0]?.price : asks.at(-1)?.price}
+                tick={i.tick}
+              />
+            </span>
+          )}
         </div>
       )}
     </>
@@ -257,6 +296,12 @@ export function OrderBook({
   useStoreKey(store, 'connection');
   const [group, setGroup] = useState<bigint>(1n);
   const [show, setShow] = useState<'both' | 'bids' | 'asks'>('both');
+  // What the bars measure: a display preference, kept across reloads.
+  const [bars, setBars] = useState<BarMode>(() => readBookPrefs(themeStorage()).bars);
+  const pickBars = (b: BarMode) => {
+    setBars(b);
+    writeBookPrefs(themeStorage(), { bars: b });
+  };
   const [tab, setTab] = useState<'book' | 'trades' | 'depth'>('book');
   const tabs =
     trades === undefined ? (['book', 'depth'] as const) : (['book', 'trades', 'depth'] as const);
@@ -344,6 +389,8 @@ export function OrderBook({
                 {...(onPick === undefined || stale ? {} : { onPick })}
                 {...(own === undefined ? {} : { own })}
                 middle={<Middle store={store} id={id} />}
+                bars={bars}
+                onBars={pickBars}
               />
             </div>
             {/* With a Trades tab (compact) the depth strip goes: the Depth tab has it. */}

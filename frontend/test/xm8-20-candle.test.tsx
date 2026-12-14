@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The candle chart takes the theme's colours when it is first mounted, not
 // only on a theme change: the palette is applied once the chart exists.
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { CandleSeries } from '../src/store/candles';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrdersClient } from '../src/client/orders';
@@ -12,6 +12,7 @@ import {
   PRINT_CHART_H,
   PRINT_CHART_W,
   SHOT_INTERVAL_MS,
+  TIME_LABEL_ROOM_PX,
   printScale,
 } from '../src/ui/chart/CandleChart';
 import { FakeNet, FakeTimers } from './fake';
@@ -331,5 +332,58 @@ describe('the candle chart and the candle history', () => {
     series.unavailable(series.generation());
     charted(series);
     expect(screen.getByText('History unavailable')).toBeTruthy();
+  });
+});
+
+describe('QA: order lines, the time axis and the indicator chips', () => {
+  beforeEach(() => {
+    seen.chart.length = 0;
+    seen.series.length = 0;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      {} as unknown as CanvasRenderingContext2D,
+    );
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+  const orders = () =>
+    new OrdersClient({
+      url: 'u',
+      token: 't',
+      socket: new FakeNet().factory,
+      timers: new FakeTimers(),
+    });
+
+  it('the price range is the candles alone: no order price widens it (14)', () => {
+    render(<CandleChart store={store} orders={orders()} id={42} />);
+    const candles = seen.series.find((s) => s.kind === 'candles');
+    const options = Object.assign({}, ...(candles?.options ?? [])) as Record<string, unknown>;
+    expect(options['autoscaleInfoProvider']).toBeUndefined();
+  });
+
+  it('the newest bar stands clear of the price scale by half a time label (9)', () => {
+    render(<CandleChart store={store} orders={orders()} id={42} />);
+    const t = seen.chart[0]?.['timeScale'] as { barSpacing: number; rightOffset: number };
+    expect(t.rightOffset * t.barSpacing).toBe(TIME_LABEL_ROOM_PX);
+    // Half of "09:33:15" at the axis's 11 px mono (about 6.6 px a digit).
+    expect(TIME_LABEL_ROOM_PX).toBeGreaterThanOrEqual(Math.ceil((8 * 6.6) / 2));
+  });
+
+  it('chips that do not fit are in a "+N" menu, none goes silently (30)', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      // RSI 14 and MACD wrapped onto the group's hidden second line.
+      return this.textContent === 'RSI 14' || this.textContent === 'MACD' ? 36 : 0;
+    });
+    render(<CandleChart store={store} orders={orders()} id={42} />);
+    const more = screen.getByRole('button', { name: '2 more indicators' });
+    expect(more.textContent).toContain('+2');
+    fireEvent.click(more);
+    const menu = screen.getByRole('menu', { name: '2 more indicators' });
+    expect(
+      [...menu.querySelectorAll('[role="menuitemcheckbox"]')].map((b) => b.textContent),
+    ).toEqual(['RSI 14', 'MACD']);
   });
 });

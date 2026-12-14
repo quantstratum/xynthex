@@ -311,14 +311,11 @@ function SideCells({
     </td>
   );
   const bid = price(top?.bid?.price, 'bid', 'sell', styles.bid ?? '');
-  const ask = price(
-    top?.ask?.price,
-    'ask',
-    'buy',
-    `${styles.ask ?? ''} ${isSelected ? (styles.selectedCell ?? '') : ''}`,
-  );
+  const ask = price(top?.ask?.price, 'ask', 'buy', styles.ask ?? '');
+  // The selection box is on the mark, the cell that selects the contract
+  // (it was on the ask: a click on 13.22 boxed 13.48).
   const markCell = (
-    <td className={styles.mark}>
+    <td className={`${styles.mark ?? ''} ${isSelected ? (styles.selectedCell ?? '') : ''}`}>
       <button
         type="button"
         className={styles.priceButton}

@@ -1,9 +1,10 @@
-import { memo, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { groupLevels, type BookLevel } from '../store/book';
 import { contractHint, underlyingStep } from './contract';
 import type { MarketStore } from '../store/market';
 import {
-  percentOf,
+  lotsNineTenths,
+  percentOfMax,
   showPrice,
   showQuantity,
   ticksFromText,
@@ -12,19 +13,84 @@ import {
   type Ticks,
 } from '../units';
 import type { InstrumentId, Side } from '../wire/messages';
+import type { BarMode } from './bookPrefs';
 import { useStoreKey } from './hooks';
 import { StreamBadge } from './StreamBadge';
 import styles from './Book.module.css';
+import ui from './ui.module.css';
 
 /** Levels shown per side (the book is held at full depth, gateway.md 13.2). */
 export const LADDER_DEPTH = 20;
+
+/**
+ * The widest bar, in percent of the row: the scale's reference level draws
+ * this wide, so a bar never reaches the price column and a book of equal
+ * levels does not read as one solid block.
+ */
+export const BAR_MAX_PERCENT = 70n;
+
+/** How long the bars' scale holds a larger level that left the view, before it steps down. */
+export const BAR_SCALE_STEP_MS = 2_000;
+
+/** The bars' reference and when it last moved (ms, on the clock it was given). */
+export interface HeldScale {
+  readonly lots: Lots;
+  readonly at: number;
+}
+
+/**
+ * The bars' reference: the largest value shown (a level's size, or the
+ * deepest running total), held when that level shrinks or leaves the view
+ * and let down a tenth every `BAR_SCALE_STEP_MS` towards the largest shown.
+ * Against the largest visible level alone, every delta to it rescaled every
+ * bar and a book of equal levels was all full bars; a held reference keeps
+ * the widths steady between deltas. It is never below the largest shown, so
+ * no bar is wider than `BAR_MAX_PERCENT`.
+ */
+export function holdScale(prev: HeldScale | null, largest: Lots, now: number): HeldScale {
+  if (prev === null || largest >= prev.lots) return { lots: largest, at: now };
+  let lots = prev.lots;
+  let at = prev.at;
+  while (now - at >= BAR_SCALE_STEP_MS && lots > largest) {
+    lots = lotsNineTenths(lots);
+    at += BAR_SCALE_STEP_MS;
+  }
+  if (lots <= largest) return { lots: largest, at: now };
+  return lots === prev.lots ? prev : { lots, at };
+}
+
+/** A bar's CSS width: `value / reference` of `BAR_MAX_PERCENT`, whole percent. */
+export function barWidth(value: Lots, reference: Lots): string {
+  return percentOfMax(value, reference, BAR_MAX_PERCENT);
+}
+
+/**
+ * One ladder's held scale, reset when what it measures changes (another
+ * instrument, grouping, sides or bar mode). An object kept for the
+ * component's life: reading it twice in one render gives the same reference.
+ */
+class BarScale {
+  private key = '';
+  private held: HeldScale | null = null;
+
+  constructor(private readonly now: () => number) {}
+
+  reference(key: string, largest: Lots): Lots {
+    if (key !== this.key) {
+      this.key = key;
+      this.held = null;
+    }
+    this.held = holdScale(this.held, largest, this.now());
+    return this.held.lots;
+  }
+}
 
 interface RowProps {
   readonly level: BookLevel;
   readonly side: Side;
   readonly tick: PublishedDecimal;
   readonly lot: PublishedDecimal;
-  /** The level's bar: its size against the largest visible level (`0%` to `100%`). */
+  /** The level's bar: its size, or its running total, against the bars' scale (`0%` to `70%`). */
   readonly width: string;
   /** The running total from the best level to this one. */
   readonly total: Lots;
@@ -54,7 +120,11 @@ export const LadderRow = memo(function LadderRow({
 }: RowProps) {
   const price = showPrice(level.price, tick);
   return (
-    <tr className={side === 'bid' ? styles.bid : styles.ask} style={{ ['--w' as string]: width }}>
+    <tr
+      className={side === 'bid' ? styles.bid : styles.ask}
+      style={{ ['--w' as string]: width }}
+      data-own={own}
+    >
       <td className={styles.price}>
         {own && (
           <span
@@ -102,6 +172,12 @@ export interface LadderProps {
   readonly own?: { readonly bid: readonly Ticks[]; readonly ask: readonly Ticks[] };
   /** Levels per side (default `LADDER_DEPTH`, twice that with one side). */
   readonly depth?: number;
+  /** What the bars measure: each level's size (default) or the running total. */
+  readonly bars?: BarMode;
+  /** With it, the ladder shows the bar mode switch and the bars' scale above its heads. */
+  readonly onBars?: (bars: BarMode) => void;
+  /** The bars' clock, in ms (tests give their own). */
+  readonly now?: () => number;
 }
 
 /**
@@ -196,7 +272,11 @@ export function Ladder({
   middle,
   own,
   depth: rows,
+  bars = 'level',
+  onBars,
+  now = () => performance.now(),
 }: LadderProps) {
+  const [scale] = useState(() => new BarScale(now));
   useStoreKey(store, `book:${id}`);
   useStoreKey(store, `instrument:${id}`);
   const ready = store.instrument(id) !== undefined && store.heldBook(id) !== undefined;
@@ -255,10 +335,17 @@ export function Ladder({
     show === 'bids' ? [] : withTotals(groupLevels(book.asks, 'ask', group, depth).slice(0, depth));
   const bids =
     show === 'asks' ? [] : withTotals(groupLevels(book.bids, 'bid', group, depth).slice(0, depth));
-  // Bars against the largest level shown, so a thin book still shows them
-  // (the instrument's maxQty is far above any level).
+  // Bars against the largest value shown on both sides (held, see
+  // `holdScale`), so a thin book still shows them (the instrument's maxQty
+  // is far above any level). Cumulative: the running totals, so the bars
+  // step out from the best level.
+  const measure = (r: Shown): Lots => (bars === 'cumulative' ? r.total : r.level.qty);
   let largest = 0n;
-  for (const r of [...asks, ...bids]) if (r.level.qty > largest) largest = r.level.qty;
+  for (const r of [...asks, ...bids]) if (measure(r) > largest) largest = measure(r);
+  const reference = scale.reference(
+    `${id.toString()} ${group.toString()} ${show} ${bars} ${depth.toString()}`,
+    largest as Lots,
+  );
   const ownAt = (side: Side) => new Set((own?.[side] ?? []).map((p) => bucket(p, side, group)));
   const ownAsk = ownAt('ask');
   const ownBid = ownAt('bid');
@@ -271,7 +358,7 @@ export function Ladder({
       side={side}
       tick={instrument.tick}
       lot={step}
-      width={percentOf(r.level.qty, largest as Lots)}
+      width={barWidth(measure(r), reference)}
       total={r.total}
       own={(side === 'ask' ? ownAsk : ownBid).has(r.level.price)}
       onPick={onPick}
@@ -357,6 +444,37 @@ export function Ladder({
         next?.focus();
       }}
     >
+      {onBars !== undefined && (
+        <div className={styles.barsRow}>
+          <span className={styles.barsLabel} aria-hidden="true">
+            Bars
+          </span>
+          <span role="group" aria-label="bars" className={styles.barsToggle}>
+            {(['level', 'cumulative'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={ui.segmentTab}
+                aria-pressed={bars === m}
+                title={
+                  m === 'level'
+                    ? "Each bar is its level's size"
+                    : 'Each bar is the running total from the best level'
+                }
+                onClick={() => {
+                  onBars(m);
+                }}
+              >
+                {m === 'level' ? 'Size' : 'Total'}
+              </button>
+            ))}
+          </span>
+          {/* The scale in words: a bar this size spans 70% of the row. */}
+          <span className={`${ui.num} ${styles.barsScale}`} data-testid="bars-scale">
+            max {showQuantity(reference, instrument.lot)} = {BAR_MAX_PERCENT.toString()}%
+          </span>
+        </div>
+      )}
       {/* The visible column heads; each side's table carries its own (hidden)
           heads for screen readers, so this one is hidden from them. */}
       <table className={styles.table} aria-hidden="true">

@@ -35,6 +35,14 @@ the project uses [Semantic Versioning](https://semver.org/).
   new token cleared once revoked, and a proper modal dialog.
 - Frontend: Trade and Portfolio share the account events timeline.
 - Auth: the API key list returns the token's last 4 characters.
+- Frontend: the order book reads as a ladder: one bar per level on a scale
+  that does not saturate, with a Size | Total switch and own orders marked.
+- Frontend: the Depth tab shows price levels, the mid, a size axis with its
+  unit and a crosshair with price and total.
+- Frontend: order lines no longer flatten the candle chart (edge tags for
+  orders out of range); chart labels are no longer clipped; toolbar chips
+  that do not fit go to a "+N" menu; the chain selects the clicked cell and
+  the smile legend matches its markers.
 - Frontend: login card buttons share one width; an empty Connect says so;
   the sign-in buttons hold their place while the auth config loads.
 

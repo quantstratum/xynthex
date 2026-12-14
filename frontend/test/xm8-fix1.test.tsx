@@ -1237,13 +1237,16 @@ describe('the Depth tab', () => {
     });
     render(<OrderBook store={market.store} id={42} />);
     fireEvent.click(screen.getByRole('tab', { name: 'Depth' }));
-    const range = () => screen.getByTestId('depth-price-range').textContent;
-    expect(range()).toBe('995.001,005.00');
+    // The Depth tab's chart has its own price axis; its head gives each
+    // drawn side's visible total.
+    const legend = () => screen.getByTestId('depth-legend').textContent;
+    expect(legend()).toBe('Bids 1.50Asks 3.10');
     fireEvent.click(screen.getByRole('button', { name: 'show asks' }));
-    // From the best ask to the deepest: no bid in the chart's span.
-    expect(range()).toBe('1,002.001,005.00');
+    // No bid in the chart.
+    expect(legend()).toBe('Asks 3.10');
     fireEvent.click(screen.getByRole('button', { name: 'show bids' }));
-    expect(range()).toBe('995.001,000.00');
+    expect(legend()).toBe('Bids 1.50');
+    expect(screen.queryByTestId('depth-price-range')).toBeNull();
   });
 
   it('the hover readout: the level under the cursor, its running total, exact', () => {
@@ -1648,7 +1651,8 @@ describe('the ladder', () => {
       ['999.50', '5.00', '15.00'],
     ]);
     const width = [...rows].map((r) => (r as HTMLElement).style.getPropertyValue('--w'));
-    expect(width).toEqual(['25%', '100%', '50%']);
+    // The largest level draws 70% (Ladder.tsx BAR_MAX_PERCENT), the others in proportion.
+    expect(width).toEqual(['17%', '70%', '35%']);
     expect(rows[2]?.querySelector('[aria-label="your order"]')).not.toBeNull();
     expect(rows[1]?.querySelector('[aria-label="your order"]')).toBeNull();
     // A thin book (10 lots a side against maxQty 1000 lots) still shows bars.

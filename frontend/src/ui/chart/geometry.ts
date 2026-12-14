@@ -185,6 +185,95 @@ export function sizeTicks(max: number, s: Scale): { readonly at: number; readonl
   return out;
 }
 
+/** The places a 1, 2, 2.5 or 5 x 10^n step needs (0.5: 1, 0.25: 2, 20: 0). */
+export function stepDecimals(step: number): number {
+  for (let d = 0; d < 12; d++) {
+    const v = step * 10 ** d;
+    if (Math.abs(v - Math.round(v)) < 1e-6) return d;
+  }
+  return 12;
+}
+
+/**
+ * The depth chart's price axis over `lo` to `hi` (chart prices): the
+ * smallest 1, 2, 2.5 or 5 x 10^n step, in whole ticks, with at most
+ * `most` marks; the domain is the range widened by half a step each side,
+ * so the first and last marks stand inside it and no label is cut. Each
+ * mark carries its price in ticks (a whole number), for `units.ts`.
+ */
+export function priceAxis(
+  lo: number,
+  hi: number,
+  s: Scale,
+  most = 7,
+): {
+  readonly step: number;
+  readonly decimals: number;
+  readonly domain: readonly [number, number];
+  readonly marks: readonly { readonly at: number; readonly ticks: number }[];
+} | null {
+  if (!(s.tick > 0) || !Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo) return null;
+  const span = Math.max(hi - lo, s.tick);
+  let step = s.tick;
+  search: for (let p = 10 ** Math.floor(Math.log10(s.tick)); p < span * 10 + 1; p *= 10) {
+    for (const m of [1, 2, 2.5, 5]) {
+      const v = m * p;
+      const inTicks = v / s.tick;
+      // A step that is not a whole number of ticks would label prices
+      // that cannot trade.
+      if (v < s.tick - 1e-12 || Math.abs(inTicks - Math.round(inTicks)) > 1e-6) continue;
+      step = v;
+      if (Math.floor(span / v + 1e-9) + 1 <= most) break search;
+    }
+  }
+  const stepTicks = Math.round(step / s.tick);
+  const out: { at: number; ticks: number }[] = [];
+  const first = Math.ceil(lo / step - 1e-9);
+  for (let k = first; k * step <= hi + step * 1e-9; k++) {
+    const ticks = k * stepTicks;
+    if (!Number.isSafeInteger(ticks)) return null;
+    out.push({ at: ticks * s.tick, ticks });
+  }
+  return {
+    step,
+    decimals: stepDecimals(step),
+    domain: [lo - step / 2, hi + step / 2],
+    marks: out,
+  };
+}
+
+/**
+ * The depth chart's size axis: a 1, 2, 2.5 or 5 x 10^n step in lots for
+ * at most six marks up to the largest total and a twentieth more, and the
+ * top of the range on a whole step (88 lots: 20, 40, 60, 80, 100).
+ */
+export function depthSizeAxis(
+  max: number,
+  s: Scale,
+): { readonly top: number; readonly step: number; readonly marks: readonly number[] } | null {
+  if (!(max > 0) || !(s.lot > 0)) return null;
+  const want = (max * 1.05) / s.lot;
+  const raw = want / 6;
+  const p = 10 ** Math.floor(Math.log10(Math.max(raw, 1)));
+  // Whole lots only: a 2.5 step under 10 lots is skipped.
+  const stepLots =
+    [1, 2, 2.5, 5, 10].map((m) => m * p).find((v) => v >= raw && Number.isInteger(v)) ?? 10 * p;
+  const topLots = Math.ceil(want / stepLots) * stepLots;
+  if (!Number.isSafeInteger(topLots)) return null;
+  const marks: number[] = [];
+  for (let k = stepLots; k <= topLots; k += stepLots) marks.push(k * s.lot);
+  return { top: topLots * s.lot, step: stepLots * s.lot, marks };
+}
+
+/** A contract size as a factor on chart sizes (lots x lot): the depth chart's sizes in the underlying. */
+export const sizeFactor = (contractSize: PublishedDecimal): number => Number(contractSize);
+
+/** A quantity in lots as a chart size. */
+export const lotsGeometry = (lots: bigint, s: Scale): number => Number(lots) * s.lot;
+
+/** A chart price as the nearest whole tick count (the depth hover's level is exact instead). */
+export const ticksAt = (x: number, s: Scale): number => Math.round(x / s.tick);
+
 /**
  * Where the chart draws value tags (true y in px, any order): a tag closer
  * than `tagPx` to its neighbour is moved, the one farther from the pane's
@@ -208,18 +297,29 @@ export function placedTags(tagYs: readonly number[], mid: number, tagPx: number)
  * label for a tick whose y (`at`, in px) is within `clearPx` of where a tag
  * is drawn (`placedTags`). Half a tag plus half a label's digits is where
  * they touch, so `clearPx` is about that: a label clear of every tag stays.
+ * With `height` (the pane's, px), a label whose centre is within `edgePx`
+ * of the pane's top or bottom is left out too: the pane cuts it ("-1.00"
+ * showed its top half at the MACD pane's foot).
  */
 export function tickLabelsClearOf(
   prices: readonly number[],
   at: (price: number) => number | null,
   tagYs: readonly number[],
-  o: { readonly tagPx: number; readonly clearPx: number; readonly mid: number },
+  o: {
+    readonly tagPx: number;
+    readonly clearPx: number;
+    readonly mid: number;
+    readonly height?: number;
+    readonly edgePx?: number;
+  },
   decimals: number,
 ): string[] {
   const spots = placedTags(tagYs, o.mid, o.tagPx);
+  const edge = o.edgePx ?? 0;
+  const cut = (y: number) => o.height !== undefined && (y < edge || y > o.height - edge);
   return prices.map((p) => {
     const y = at(p);
-    return y !== null && spots.some((t) => Math.abs(y - t) < o.clearPx)
+    return y !== null && (cut(y) || spots.some((t) => Math.abs(y - t) < o.clearPx))
       ? ''
       : formatGeometry(p, decimals);
   });
