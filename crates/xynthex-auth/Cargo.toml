@@ -21,12 +21,15 @@ serde_json.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+utoipa.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 xynthex-gateway.workspace = true
 xynthex-types.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# The schema check of the OpenAPI test (tests/openapi.rs).
+xynthex-ws.workspace = true
 
 [lints]
 workspace = true

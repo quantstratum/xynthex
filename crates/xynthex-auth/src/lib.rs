@@ -3,4 +3,5 @@
 //! for Xynthex (ADR 0019).
 
 pub mod db;
+pub mod openapi;
 pub mod server;
