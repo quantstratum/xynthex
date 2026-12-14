@@ -206,6 +206,8 @@ export function TokenGate({
   const [remember, setRemember] = useState(true);
   const [cod, setCod] = useState(true);
   const [pasteHint, setPasteHint] = useState(false);
+  // Connect with an empty field: say so on the field instead of doing nothing.
+  const [empty, setEmpty] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   // The refusal this field was edited after: the field is invalid until the
   // user edits it (a new submit starts clean).
@@ -217,7 +219,13 @@ export function TokenGate({
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     setEditedAfter(null);
-    if (token.trim() !== '') onToken(token.trim(), { remember, cod: cod ? 'on' : 'off' });
+    if (token.trim() === '') {
+      setEmpty(true);
+      field.current?.focus();
+      return;
+    }
+    setEmpty(false);
+    onToken(token.trim(), { remember, cod: cod ? 'on' : 'off' });
   };
 
   let card;
@@ -376,7 +384,7 @@ export function TokenGate({
               Paste
             </button>
           </span>
-          <span className={styles.tokenField} data-error={rejected}>
+          <span className={styles.tokenField} data-error={rejected || empty}>
             <Icon name="lock" />
             <input
               id="token"
@@ -385,10 +393,15 @@ export function TokenGate({
               autoComplete="off"
               spellCheck={false}
               value={token}
-              aria-invalid={invalid}
-              aria-describedby={described ? 'token-note token-error' : 'token-note'}
+              aria-invalid={invalid || empty}
+              aria-describedby={[
+                'token-note',
+                ...(empty ? ['token-empty'] : []),
+                ...(described ? ['token-error'] : []),
+              ].join(' ')}
               onChange={(e) => {
                 setToken(e.target.value);
+                setEmpty(false);
                 setEditedAfter(error);
               }}
             />
@@ -410,6 +423,11 @@ export function TokenGate({
               ? 'The clipboard needs HTTPS here: press Ctrl+V or ⌘V in the field.'
               : 'The account is read from welcome.account after hello.'}
           </span>
+          {empty && (
+            <span id="token-empty" className={`${ui.caption} ${styles.error}`} role="alert">
+              Paste your account token.
+            </span>
+          )}
         </div>
         {rejected && (
           <div

@@ -119,6 +119,9 @@
 
 /* Buttons. */
 .button {
+  /* An <a> styled as a button is content-box by default: with .block its
+     padding put it 24 px wider than the <button>s beside it. */
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;

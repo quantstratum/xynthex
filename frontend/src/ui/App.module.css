@@ -423,6 +423,18 @@
   max-width: 520px;
   align-self: start;
   margin-top: max(24px, calc(50vh - 200px));
+  position: relative;
+}
+/* A soft scrim behind the pitch: the candles rise through it on short
+   viewports, and the 11 px stat labels must keep their contrast. */
+.pitch::before {
+  content: '';
+  position: absolute;
+  inset: -16px -24px;
+  z-index: -1;
+  background: color-mix(in srgb, var(--bg-canvas) 88%, transparent);
+  filter: blur(20px);
+  pointer-events: none;
 }
 .pitchBrand {
   display: flex;

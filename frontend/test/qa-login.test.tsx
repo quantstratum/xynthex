@@ -1,0 +1,35 @@
+// @vitest-environment jsdom
+// QA batch 1: the login card's findings.
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { TokenGate } from '../src/ui/TokenGate';
+
+afterEach(cleanup);
+
+describe('login card (QA batch 1)', () => {
+  it('Connect with an empty token says so on the field and sends nothing', () => {
+    const onToken = vi.fn();
+    render(<TokenGate onToken={onToken} error={null} />);
+    const field = screen.getByLabelText<HTMLInputElement>('Account token');
+    fireEvent.change(field, { target: { value: '   ' } });
+    fireEvent.click(screen.getByText('Connect'));
+    expect(onToken).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe('Paste your account token.');
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(field.getAttribute('aria-describedby')).toBe('token-note token-empty');
+    expect(document.activeElement).toBe(field);
+    fireEvent.change(field, { target: { value: 'tok' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(field.getAttribute('aria-invalid')).toBe('false');
+    fireEvent.click(screen.getByText('Connect'));
+    expect(onToken).toHaveBeenCalledWith('tok', { remember: true, cod: 'on' });
+  });
+
+  it('buttons are border-box, so an <a> button is as wide as a <button>', () => {
+    const css = readFileSync(join(__dirname, '../src/ui/ui.module.css'), 'utf8');
+    const rule = /\.button \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toMatch(/box-sizing: border-box/);
+  });
+});
