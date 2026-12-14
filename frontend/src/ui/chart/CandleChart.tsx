@@ -58,6 +58,7 @@ import {
   priceDecimals,
 } from '../../units';
 import type { InstrumentId } from '../../wire/messages';
+import { underlyingStep } from '../contract';
 import { useStoreKey } from '../hooks';
 import { Icon, type IconName } from '../Icon';
 import { Dropdown } from '../popover';
@@ -602,7 +603,9 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                       </span>{' '}
                       <span className={styles.wide}>
                         <span className={ui.muted}>Vol</span>{' '}
-                        <span data-figure="">{showQuantity(shown.volume, instrument.lot)}</span>
+                        <span data-figure="">
+                          {showQuantity(shown.volume, underlyingStep(instrument))}
+                        </span>
                       </span>
                     </span>
                   )}

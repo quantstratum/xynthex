@@ -25,8 +25,9 @@ import {
   formatAmount,
   formatExact,
   showMoney,
-  exactSign,
+  MONEY_DECIMALS,
   quantaExact,
+  shownSign,
   showExact,
   showSignedMoney,
   type Exact,
@@ -62,6 +63,7 @@ import { rejectLine } from './rejects';
 import styles from './Portfolio.module.css';
 import { noteText, OpenTriggers } from './OpenTriggers';
 import { settledText } from './settledText';
+import { signTone } from './tone';
 import ui from './ui.module.css';
 import { useStoreKey } from './hooks';
 import { clockOf, formatGeometryShort } from '../store/volMath';
@@ -86,7 +88,8 @@ function Card({
   /** Read before the note by screen readers only (no visible width). */
   noteLead?: string;
   derived?: boolean;
-  tone?: 'buy' | 'sell' | undefined;
+  /** The figure's sign as shown: its colour (`signTone`). */
+  tone?: -1 | 0 | 1 | undefined;
   title?: string;
 }) {
   return (
@@ -96,7 +99,7 @@ function Card({
         {derived && <span className={`${ui.badge} ${styles.derived}`}>Derived</span>}
       </span>
       <span
-        className={`${styles.cardValue} ${tone === 'buy' ? ui.buy : tone === 'sell' ? ui.sell : ''}`}
+        className={`${styles.cardValue} ${tone === undefined ? '' : signTone(tone)}`}
         style={{ ['--chars' as string]: String(value.length) }}
       >
         {value}
@@ -111,8 +114,9 @@ function Card({
   );
 }
 
-const toneOf = (e: Exact | null): 'buy' | 'sell' | undefined =>
-  e === null || exactSign(e) === 0 ? undefined : exactSign(e) > 0 ? 'buy' : 'sell';
+// From the money as shown (2 decimals, half to even): 0.00 is neither a gain nor a loss.
+const toneOf = (e: Exact | null): -1 | 0 | 1 | undefined =>
+  e === null ? undefined : shownSign(e, MONEY_DECIMALS);
 
 function Summary({ market, orders }: { market: MarketClient; orders: OrdersClient }) {
   const store = market.store;
@@ -190,6 +194,9 @@ function EquityCurve({ orders }: { orders: OrdersClient }) {
   const d = orders.account.decimals();
   const last = h[h.length - 1];
   const change = equityChange(h);
+  // The change as shown: under half a cent it reads 0.00, with no arrow or colour.
+  const changeSign =
+    change === null || d === null ? 0 : shownSign(quantaExact(change.delta, d), MONEY_DECIMALS);
   const geo = (v: bigint) => (d === null ? 0 : exactGeometry(quantaExact(v, d)));
   const secs = (t: bigint) => {
     const s = exactDiv(exactInt(t), exactInt(NS_PER_S), 3);
@@ -215,8 +222,11 @@ function EquityCurve({ orders }: { orders: OrdersClient }) {
           {last === undefined || d === null ? '—' : showMoney(last.equity, d)}
         </span>
         {change !== null && d !== null && (
-          <span className={change.delta >= 0n ? ui.buy : ui.sell}>
-            {change.delta >= 0n ? '▲' : '▼'} {signed(showMoney(change.delta as Quanta, d))}
+          <span className={signTone(changeSign)}>
+            {changeSign > 0 ? '▲ ' : changeSign < 0 ? '▼ ' : ''}
+            {changeSign === 0
+              ? showMoney(change.delta as Quanta, d)
+              : signed(showMoney(change.delta as Quanta, d))}
             {change.percent !== null && ` ${showChangePercent(change.delta, change.percent)}`}
           </span>
         )}

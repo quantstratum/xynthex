@@ -25,6 +25,7 @@ import {
 import type { InstrumentId } from '../wire/messages';
 import type { Instrument } from '../store/market';
 import { useStoreKey } from './hooks';
+import { underlyingStep } from './contract';
 import { Ladder, LADDER_DEPTH } from './Ladder';
 import { StaleBadge } from './RunStates';
 import { StreamBadge } from './StreamBadge';
@@ -191,7 +192,7 @@ function DepthFooter({
               bids={show === 'asks' ? [] : cumulative(bids)}
               asks={show === 'bids' ? [] : cumulative(asks)}
               tick={i.tick}
-              lot={i.lot}
+              lot={underlyingStep(i)}
               version={version}
               detail={large}
             />

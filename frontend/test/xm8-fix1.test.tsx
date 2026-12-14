@@ -2801,7 +2801,7 @@ describe('review: the held book, the ticket fieldset and the menus', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('the header Mark and Index carry their exact values', () => {
+  it('the header Mark title is the text on screen, not the published digits', () => {
     const { market, orders } = live();
     render(
       <TopBar
@@ -2812,7 +2812,8 @@ describe('review: the held book, the ticket fieldset and the menus', () => {
         phase="live"
       />,
     );
-    expect(screen.getByTitle('Mark 1000.4567')).toBeTruthy();
+    expect(screen.getByTitle('Mark 1,000.46')).toBeTruthy();
+    expect(screen.queryByTitle('Mark 1000.4567')).toBeNull();
   });
 });
 

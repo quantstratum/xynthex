@@ -526,6 +526,14 @@ export const quantaExact = (amount: bigint, decimals: number): Exact => ({
 export const showMoneyExact = (a: Exact): string =>
   groupThousands(formatScaled(exactRoundEven(a, MONEY_DECIMALS)));
 
+/**
+ * The sign of a value as shown at `scale` decimals: money (2) half to
+ * even as `showMoneyExact`, any other scale half away from zero as
+ * `showExact`. A fee of -0.000004 USDC shows 0.00 and its sign is 0.
+ */
+export const shownSign = (a: Exact, scale: number): -1 | 0 | 1 =>
+  exactSign(scale === MONEY_DECIMALS ? exactRoundEven(a, scale) : exactRound(a, scale));
+
 /** As `showMoneyExact`, with a `+` on a positive value. */
 export const showSignedMoney = (a: Exact): string => {
   const r = exactRoundEven(a, MONEY_DECIMALS);

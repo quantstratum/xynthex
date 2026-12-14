@@ -252,8 +252,16 @@ table td.sideCell {
 .ticketFields {
   display: contents;
 }
-.ticketFields:disabled > :not(.closedButton, [role='alert'], [role='status']) {
+.ticketFields:disabled > :not(.closedButton, .sendBar, [role='alert'], [role='status']) {
   opacity: 0.55;
+}
+/* The send bar: the closed state's button in it keeps its own look. */
+.sendBar {
+  padding-bottom: 0;
+}
+/* Why Send cannot send yet, under it: one line kept even when empty. */
+.sendNote {
+  min-height: 14px;
 }
 
 /* Compact (up to 1563 px): the ticket drops the needs-backend estimate rows. */
@@ -381,6 +389,11 @@ table td.sideCell {
   overflow-x: auto;
   scrollbar-width: none;
 }
+/* One row at every width (the kit's tab bars wrap under 1024 px): three
+   rows of tabs and actions ate the table's height at 768. */
+.account > .accountBar {
+  flex-wrap: nowrap;
+}
 .accountActions {
   display: flex;
   flex: none;
@@ -388,17 +401,6 @@ table td.sideCell {
   align-items: center;
   margin-left: 8px;
   white-space: nowrap;
-}
-
-/* A narrow account panel (Trade under 1400 px): its tabs and actions wrap
-   onto more rows instead of scrolling out of sight. */
-@media (width < 1400px) {
-  .accountTabs {
-    overflow-x: visible;
-  }
-  .tabGroup {
-    flex-wrap: wrap;
-  }
 }
 
 /* A ticket field's own problem, under it (the field is aria-invalid). */

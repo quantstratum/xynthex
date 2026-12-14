@@ -3,12 +3,27 @@
 
 import {
   compareDecimal,
+  exact,
+  exactMul,
+  formatExact,
   formatPublished,
   publishedFromWire,
   type PublishedDecimal,
 } from '../units';
 
 const ONE = publishedFromWire('1');
+
+/**
+ * One lot in the underlying (`lot x contractSize`): the step the book, the
+ * tape and the depth chart show sizes in, so a perpetual and a future of
+ * 0.01 XYZ contracts both read in XYZ (250 contracts are 2.50 XYZ).
+ */
+export function underlyingStep(i: {
+  readonly lot: PublishedDecimal;
+  readonly contractSize: PublishedDecimal;
+}): PublishedDecimal {
+  return publishedFromWire(formatExact(exactMul(exact(i.lot), exact(i.contractSize))));
+}
 
 /** "1 = 0.01 XYZ" when a contract is not one unit of the underlying; `null` when it is. */
 export function contractHint(i: {
