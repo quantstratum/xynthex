@@ -3,6 +3,7 @@ import type { Handshake } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import { PROTOCOL_VERSION } from '../wire/messages';
 import type { Cod } from '../wire/orders';
+import { GoogleG } from './GoogleG';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { LoginBackdrop } from './LoginBackdrop';
@@ -216,7 +217,10 @@ export function TokenGate({
   onGuestLogin,
   authBusy = false,
   authError = null,
+  authLoading = false,
 }: {
+  /** The auth config has not answered yet: the sign-in buttons hold their place. */
+  authLoading?: boolean;
   /** Public auth capabilities from `xynthex-auth`, if deployed. */
   authConfig?: AuthPublicConfig | null;
   /** Create a temporary 24h guest account and connect immediately. */
@@ -437,24 +441,37 @@ export function TokenGate({
             <Icon name="chevron-down" />
           </span>
         </div>
-        {authConfig !== null && (authConfig.googleEnabled || authConfig.guestEnabled) && (
-          <div className={ui.field}>
-            {authConfig.guestEnabled && onGuestLogin !== undefined && (
+        {(authLoading ||
+          (authConfig !== null && (authConfig.googleEnabled || authConfig.guestEnabled))) && (
+          // While the auth config loads, both buttons hold their place
+          // (disabled), so the card does not jump under the pointer.
+          <div className={ui.field} aria-busy={authLoading}>
+            {(authLoading || (authConfig?.guestEnabled === true && onGuestLogin !== undefined)) && (
               <button
                 type="button"
                 className={`${ui.button} ${ui.block} ${ui.large}`}
-                disabled={authBusy}
+                disabled={authBusy || authLoading}
                 onClick={onGuestLogin}
               >
                 {authBusy ? 'Creating temporary account…' : 'Continue with Temporary Account (24h)'}
               </button>
             )}
-            {authConfig.googleEnabled && (
+            {authLoading && (
+              <button
+                type="button"
+                className={`${ui.button} ${ui.block} ${ui.large} ${styles.googleButton}`}
+                disabled
+              >
+                <GoogleG />
+                Continue with Google
+              </button>
+            )}
+            {!authLoading && authConfig?.googleEnabled === true && (
               <a
                 href="/auth/google/login"
-                className={`${ui.button} ${ui.secondaryButton} ${ui.block} ${ui.large}`}
-                style={{ textAlign: 'center', textDecoration: 'none' }}
+                className={`${ui.button} ${ui.block} ${ui.large} ${styles.googleButton}`}
               >
+                <GoogleG />
                 Continue with Google
               </a>
             )}

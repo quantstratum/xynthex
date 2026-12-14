@@ -558,6 +558,20 @@
     display: flex;
   }
 }
+/* Sign in with Google in Google's dark theme (branding guidelines):
+   #131314 fill, #8e918f border, #e3e3e3 text, the multicolour G. */
+.googleButton {
+  gap: 10px;
+  border-color: #8e918f;
+  background: #131314;
+  color: #e3e3e3;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.googleButton:hover:not(:disabled) {
+  background: #1f1f20;
+}
 /* "or use an account token": a rule with its words in the middle. */
 .orRule {
   display: flex;

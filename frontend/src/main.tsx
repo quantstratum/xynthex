@@ -105,6 +105,8 @@ function Root() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  // Until /auth/config answers, the login keeps room for its sign-in buttons.
+  const [authLoaded, setAuthLoaded] = useState(false);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -112,6 +114,7 @@ function Root() {
     void Promise.all([fetchAuthConfig(), fetchMe()]).then(async ([cfg, user]) => {
       if (isAborted()) return;
       setAuthConfig(cfg);
+      setAuthLoaded(true);
       if (user === null) return;
       setAuthUser(user);
       if (initialClients !== null) return;
@@ -205,6 +208,7 @@ function Root() {
         {...connectingProps(clients?.market ?? null)}
         onCancel={leave}
         authConfig={authConfig}
+        authLoading={!authLoaded}
         onGuestLogin={handleGuestLogin}
         authBusy={authBusy}
         authError={authError}

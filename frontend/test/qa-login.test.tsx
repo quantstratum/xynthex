@@ -67,6 +67,34 @@ describe('login card (QA batch 1)', () => {
     expect(onToken).toHaveBeenCalledWith('tok', { remember: true, cod: 'on' });
   });
 
+  it('holds the sign-in buttons disabled while the auth config loads', () => {
+    const { rerender } = render(<TokenGate onToken={() => undefined} error={null} authLoading />);
+    const guest = screen.getByText<HTMLButtonElement>('Continue with Temporary Account (24h)');
+    expect(guest.closest('button')?.disabled).toBe(true);
+    expect(screen.getByText('Continue with Google').closest('button')?.disabled).toBe(true);
+    rerender(
+      <TokenGate
+        onToken={() => undefined}
+        error={null}
+        onGuestLogin={() => undefined}
+        authConfig={{
+          googleEnabled: true,
+          guestEnabled: true,
+          apiOrigin: '',
+          fixEndpoint: '',
+          sbeOeEndpoint: '',
+          sbeMdEndpoint: '',
+        }}
+      />,
+    );
+    expect(
+      screen.getByText('Continue with Temporary Account (24h)').closest('button')?.disabled,
+    ).toBe(false);
+    expect(screen.getByText('Continue with Google').closest('a')?.getAttribute('href')).toBe(
+      '/auth/google/login',
+    );
+  });
+
   it('buttons are border-box, so an <a> button is as wide as a <button>', () => {
     const css = readFileSync(join(__dirname, '../src/ui/ui.module.css'), 'utf8');
     const rule = /\.button \{([^}]*)\}/.exec(css)?.[1] ?? '';
