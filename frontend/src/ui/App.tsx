@@ -310,6 +310,7 @@ export function App({
         <AccountModal
           user={authUser}
           authConfig={authConfig}
+          orders={orders}
           onUserChange={(u) => {
             onAuthUserChange?.(u);
           }}
