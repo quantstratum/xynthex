@@ -28,7 +28,7 @@ import {
 import { contractHint } from './contract';
 import type { InstrumentId } from '../wire/messages';
 import type { Instrument } from '../store/market';
-import { useStoreKey } from './hooks';
+import { useShort, useStoreKey } from './hooks';
 import { underlyingStep } from './contract';
 import { Ladder, LADDER_DEPTH } from './Ladder';
 import { StaleBadge } from './RunStates';
@@ -291,6 +291,7 @@ export function OrderBook({
   trades?: ReactNode;
 }) {
   const own = useOwnPrices(orders, id);
+  const short = useShort();
   useStoreKey(store, `instrument:${id}`);
   useStoreKey(store, `state:${id}`);
   useStoreKey(store, 'connection');
@@ -391,6 +392,7 @@ export function OrderBook({
                 middle={<Middle store={store} id={id} />}
                 bars={bars}
                 onBars={pickBars}
+                fit={short}
               />
             </div>
             {/* With a Trades tab (compact) the depth strip goes: the Depth tab has it. */}

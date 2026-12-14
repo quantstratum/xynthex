@@ -29,6 +29,21 @@ export const LADDER_DEPTH = 20;
  */
 export const BAR_MAX_PERCENT = 70n;
 
+/** The fewest and most levels a side the short layout's fitted ladder shows (QA 37). */
+export const FIT_MIN_LEVELS = 4;
+export const FIT_MAX_LEVELS = 12;
+
+/**
+ * The whole levels a side that fit a pane `pane` px tall, rows `row` px
+ * tall, between `FIT_MIN_LEVELS` and `FIT_MAX_LEVELS`. With the tabs (36),
+ * the heads (24), the spread row (40) and the imbalance row (26) around
+ * the two panes, a book panel `h` px tall gives (h - 126) / 40 a side.
+ */
+export function fitLevels(pane: number, row: number): number {
+  const n = row > 0 ? Math.floor(pane / row) : FIT_MIN_LEVELS;
+  return Math.min(FIT_MAX_LEVELS, Math.max(FIT_MIN_LEVELS, n));
+}
+
 /** How long the bars' scale holds a larger level that left the view, before it steps down. */
 export const BAR_SCALE_STEP_MS = 2_000;
 
@@ -176,6 +191,12 @@ export interface LadderProps {
   readonly bars?: BarMode;
   /** With it, the ladder shows the bar mode switch and the bars' scale above its heads. */
   readonly onBars?: (bars: BarMode) => void;
+  /**
+   * The short layout (QA 37): each side shows the whole levels its pane
+   * fits (`fitLevels`, measured), and the bar mode switch is the Size and
+   * Total heads themselves, with no row of its own.
+   */
+  readonly fit?: boolean;
   /** The bars' clock, in ms (tests give their own). */
   readonly now?: () => number;
 }
@@ -274,6 +295,7 @@ export function Ladder({
   depth: rows,
   bars = 'level',
   onBars,
+  fit = false,
   now = () => performance.now(),
 }: LadderProps) {
   const [scale] = useState(() => new BarScale(now));
@@ -317,11 +339,40 @@ export function Ladder({
       ro.disconnect();
     };
   }, [show, ready]);
+  // The short layout's levels a side: measured from the panes, which share
+  // the ladder's height whatever they hold (flex 1 1 0), so no loop.
+  const [fitted, setFitted] = useState<number | null>(null);
+  useEffect(() => {
+    if (!fit || show !== 'both' || typeof ResizeObserver === 'undefined') return;
+    const asks = asksPaneRef.current;
+    const bids = bidsPaneRef.current;
+    if (asks === null || bids === null) return;
+    const measure = () => {
+      // A level's height as drawn (the dense row, 20 px), or that before any row is in.
+      const tr = asks.querySelector('tbody tr') ?? bids.querySelector('tbody tr');
+      const drawn = tr === null ? 0 : tr.getBoundingClientRect().height;
+      const row = drawn > 0 ? drawn : 20;
+      setFitted(fitLevels(Math.min(asks.clientHeight, bids.clientHeight), row));
+    };
+    // The observer reports each pane once as it starts, then on every resize.
+    const ro = new ResizeObserver(measure);
+    ro.observe(asks);
+    ro.observe(bids);
+    return () => {
+      ro.disconnect();
+    };
+  }, [fit, show, ready]);
   useStoreKey(store, 'connection');
   const instrument = store.instrument(id);
   // The last book, live or stale: kept through a disconnect or the seal.
   const book = store.heldBook(id);
-  const depth = rows ?? (show === 'both' ? LADDER_DEPTH : LADDER_DEPTH * 2);
+  const depth =
+    rows ??
+    (fit && show === 'both' && fitted !== null
+      ? fitted
+      : show === 'both'
+        ? LADDER_DEPTH
+        : LADDER_DEPTH * 2);
   if (instrument === undefined || book === undefined) {
     return (
       <section className={styles.ladder} aria-label="depth ladder">
@@ -375,18 +426,46 @@ export function Ladder({
       ? undefined
       : `In ${unit === '' ? 'the underlying' : unit}; on the ticket ${instrument.kind === 'Option' ? 'Contracts' : 'Quantity'} counts contracts: ${hint}`;
   const unitOf = () => <span className={styles.unit}>{unit}</span>;
+  // The scale in words: a bar this size spans 70% of the row.
+  const scaleText = `max ${showQuantity(reference, step)} = ${BAR_MAX_PERCENT.toString()}%`;
+  const barsTitle = (m: BarMode) =>
+    m === 'level'
+      ? "Each bar is its level's size"
+      : 'Each bar is the running total from the best level';
+  // The short layout's switch: the Size and Total heads are its buttons,
+  // the one pressed in the accent and underlined, the scale in its title.
+  const headBars = fit && onBars !== undefined;
+  const headCell = (m: BarMode, label: string) =>
+    headBars ? (
+      <button
+        type="button"
+        className={styles.headToggle}
+        aria-pressed={bars === m}
+        title={`${barsTitle(m)}${bars === m ? `: ${scaleText}` : ''}${sizeTitle === undefined ? '' : `. ${sizeTitle}`}`}
+        onClick={() => {
+          onBars(m);
+        }}
+      >
+        {label} {unitOf()}
+      </button>
+    ) : (
+      <>
+        {label} {unitOf()}
+      </>
+    );
   const heads = (className?: string) => {
+    const visible = className === undefined;
     return (
       <thead className={className}>
         <tr>
           <th scope="col">
             Price <span className={styles.unit}>{quote}</span>
           </th>
-          <th scope="col" title={sizeTitle}>
-            Size {unitOf()}
+          <th scope="col" title={visible && headBars ? undefined : sizeTitle}>
+            {visible ? headCell('level', 'Size') : <>Size {unitOf()}</>}
           </th>
-          <th scope="col" title={sizeTitle}>
-            Total {unitOf()}
+          <th scope="col" title={visible && headBars ? undefined : sizeTitle}>
+            {visible ? headCell('cumulative', 'Total') : <>Total {unitOf()}</>}
           </th>
         </tr>
       </thead>
@@ -444,7 +523,7 @@ export function Ladder({
         next?.focus();
       }}
     >
-      {onBars !== undefined && (
+      {onBars !== undefined && !headBars && (
         <div className={styles.barsRow}>
           <span className={styles.barsLabel} aria-hidden="true">
             Bars
@@ -456,11 +535,7 @@ export function Ladder({
                 type="button"
                 className={ui.segmentTab}
                 aria-pressed={bars === m}
-                title={
-                  m === 'level'
-                    ? "Each bar is its level's size"
-                    : 'Each bar is the running total from the best level'
-                }
+                title={barsTitle(m)}
                 onClick={() => {
                   onBars(m);
                 }}
@@ -469,17 +544,24 @@ export function Ladder({
               </button>
             ))}
           </span>
-          {/* The scale in words: a bar this size spans 70% of the row. */}
           <span className={`${ui.num} ${styles.barsScale}`} data-testid="bars-scale">
-            max {showQuantity(reference, step)} = {BAR_MAX_PERCENT.toString()}%
+            {scaleText}
           </span>
         </div>
       )}
       {/* The visible column heads; each side's table carries its own (hidden)
-          heads for screen readers, so this one is hidden from them. */}
-      <table className={styles.table} aria-hidden="true">
-        {heads()}
-      </table>
+          heads for screen readers, so this one is hidden from them. With the
+          bar mode switch in it (short layout) its buttons stay reachable: a
+          layout table, not a hidden one. */}
+      {headBars ? (
+        <table className={styles.table} role="presentation" data-heads="bars">
+          {heads()}
+        </table>
+      ) : (
+        <table className={styles.table} aria-hidden="true">
+          {heads()}
+        </table>
+      )}
       {show !== 'bids' && (
         <div className={styles.asksPane} ref={asksPaneRef}>
           <table className={styles.table}>

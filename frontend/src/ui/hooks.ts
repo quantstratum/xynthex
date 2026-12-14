@@ -212,19 +212,40 @@ export function useStartingHold(phase: RunPhase, now: () => number = Date.now): 
 export const COMPACT_MAX_PX = 1563;
 const COMPACT = `(max-width: ${String(COMPACT_MAX_PX)}px)`;
 
-/** The compact layout (windows up to 1563 px wide; the 1280 x 800 frame is one). */
-export function useCompact(): boolean {
+/** Whether a media query matches now, re-read when it changes (false without `matchMedia`). */
+function useMedia(query: string): boolean {
   return useSyncExternalStore(
     (l) => {
       if (typeof matchMedia !== 'function') return () => undefined;
-      const m = matchMedia(COMPACT);
+      const m = matchMedia(query);
       m.addEventListener('change', l);
       return () => {
         m.removeEventListener('change', l);
       };
     },
-    () => typeof matchMedia === 'function' && matchMedia(COMPACT).matches,
+    () => typeof matchMedia === 'function' && matchMedia(query).matches,
   );
+}
+
+/** The compact layout (windows up to 1563 px wide; the 1280 x 800 frame is one). */
+export function useCompact(): boolean {
+  return useMedia(COMPACT);
+}
+
+/** The tallest window of the short layout (QA 37): the ticket keeps its height, the book yields. */
+export const SHORT_MAX_PX = 800;
+/**
+ * The compact layout in a window 800 px tall or less, with its columns
+ * side by side (760 px wide and up; under that the page scrolls): the
+ * ticket is pinned at its own height under the book and never scrolls,
+ * the book shows the whole levels that fit, and the Stop form is a tab of
+ * the ticket (App.module.css holds the same query).
+ */
+export const SHORT = `(min-width: 760px) and (max-width: ${String(COMPACT_MAX_PX)}px) and (max-height: ${String(SHORT_MAX_PX)}px)`;
+
+/** The short compact layout (`SHORT`): 1440 x 757 and 1024 x 768 are. */
+export function useShort(): boolean {
+  return useMedia(SHORT);
 }
 
 /** Between `beforeprint` and `afterprint` (a print dialog's preview). */
