@@ -2742,6 +2742,7 @@ mod tests {
                 xyz_quantum: Published::new("0.001").expect("decimal"),
                 clock: None,
                 economics: None,
+                funding: None,
             };
             let shared = Arc::new(Shared::new(
                 WsConfig {
@@ -2943,6 +2944,7 @@ mod tests {
                 xyz_quantum: Published::new("0.001").expect("decimal"),
                 clock: None,
                 economics: None,
+                funding: None,
             };
             let shared = Arc::new(Shared::new(
                 WsConfig {
@@ -3116,6 +3118,7 @@ mod tests {
                     xyz_quantum: Published::new("0.001").expect("decimal"),
                     clock,
                     economics: None,
+                    funding: None,
                 },
                 Arc::new(Gone),
                 None,
@@ -3212,6 +3215,7 @@ mod tests {
                 xyz_quantum: Published::new("0.001").expect("decimal"),
                 clock: None,
                 economics: None,
+                funding: None,
             };
             let shared = Arc::new(Shared::new(
                 cfg,

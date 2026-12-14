@@ -192,6 +192,23 @@ export interface Mark extends Released {
   readonly value: PublishedDecimal;
   /** Open interest in lots at this release (XM8-14); absent for spot and older servers. */
   readonly openInterest?: bigint;
+  /**
+   * A perpetual's predicted funding at this release (gateway.md 13.8.2, WS
+   * only): absent for every other kind and from older servers.
+   */
+  readonly predictedFunding?: PredictedFunding;
+}
+
+/**
+ * The rate the perpetual's next funding event would publish if the premium
+ * of the view at this release held until then (ECON 15.2), and that
+ * event's instant. An estimate; the record is the `fundingRate` message.
+ */
+export interface PredictedFunding {
+  readonly rate: PublishedDecimal;
+  readonly premium: PublishedDecimal;
+  readonly interest: PublishedDecimal;
+  readonly nextFundingT: bigint;
 }
 
 export interface FundingRate extends Released {

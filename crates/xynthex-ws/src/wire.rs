@@ -170,6 +170,24 @@ pub struct ForwardPoint {
     pub value: Published,
 }
 
+/// The edge's predicted funding of a perpetual (13.8.2), carried by its
+/// `mark` on WS only: the rate the next funding event would publish if the
+/// premium of the view at this release held to it (ECON 15.2), and the
+/// instant of that event. An estimate, never a record: the record is the
+/// `fundingRate` of the funding event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PredictedFunding {
+    /// The predicted rate, 10 decimals as a funding record's.
+    pub rate: Published,
+    /// The premium sample of the view (ECON 15.1), 10 decimals.
+    pub premium: Published,
+    /// The interest component `i`.
+    pub interest: Published,
+    /// The next funding instant (simulated).
+    pub next_funding_t: Digits,
+}
+
 /// A fixing in a reference snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -301,6 +319,10 @@ pub enum Server {
         /// Open interest in lots at this release (XM8-14); absent for spot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         open_interest: Option<Digits>,
+        /// A perpetual's predicted funding (13.8.2), WS only; absent for
+        /// every other kind, or before the view has an index.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        predicted_funding: Option<PredictedFunding>,
     },
     FundingRate {
         feed_seq: Digits,

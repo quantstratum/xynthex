@@ -84,6 +84,7 @@ fn server(control: Option<Arc<dyn RunControl>>) -> WsServer {
             xyz_quantum: Published::new("0.001").expect("decimal"),
             clock: None,
             economics: None,
+            funding: None,
         },
         Arc::new(NoHub),
         None,

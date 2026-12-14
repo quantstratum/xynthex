@@ -28,12 +28,15 @@ import {
   formatExpiryShort,
   formatPercentGeometry,
   formatTimeLeft,
+  formatCountdown,
+  formatSimTime,
   showSigned,
   exactMul,
   exact,
   exactInt,
   priceDecimals,
   settlementText,
+  type PublishedDecimal,
 } from '../units';
 import type { InstrumentId } from '../wire/messages';
 import { chainRows, optionExpiries } from './chainRows';
@@ -314,13 +317,30 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
   const mark = store.mark(id);
   const index = store.indexValue();
   const funding = store.funding(id);
+  const predicted = store.predictedFunding(id);
   const tone = (v: bigint) => (v > 0n ? ui.buy : v < 0n ? ui.sell : '');
   // A stat's title is its accessible name: the text on screen, at the
   // tick's decimals, never the published value's full digits (996.548502).
   const markText = mark === null ? null : showPublished(mark, priceDecimals(i.tick));
   const indexText = index === null ? null : showPublished(index.value, priceDecimals(i.tick));
+  const pctText = (rate: PublishedDecimal) =>
+    `${showSigned(exactMul(exact(rate), exactInt(100n)), 4)}%`;
+  // The predicted rate of the next funding with its countdown (13.8.2),
+  // as venues show it; else the last published rate; a dash only before
+  // the first mark of a server that sends neither.
+  const now = store.simulatedTime() ?? predicted?.releaseT ?? null;
+  const countdown =
+    predicted === null || now === null ? null : formatCountdown(predicted.nextFundingT, now);
   const fundingText =
-    funding === null ? null : `${showSigned(exactMul(exact(funding.rate), exactInt(100n)), 4)}%`;
+    predicted !== null ? pctText(predicted.rate) : funding === null ? null : pctText(funding.rate);
+  const fundingTitle =
+    predicted !== null
+      ? `Funding ${fundingText ?? ''}: predicted for the next funding at ${formatSimTime(
+          predicted.nextFundingT,
+        )}, in ${countdown ?? ''}, from the current premium${
+          funding === null ? '' : `; last published ${pctText(funding.rate)}`
+        }`
+      : `Funding ${fundingText ?? ''}: the last published rate`;
   return (
     <span className={styles.quote}>
       <span
@@ -339,13 +359,9 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
         </Stat>
         {/* Funding next to Mark: the narrow header drops the later stats first, whole. */}
         {i.kind === 'Perpetual' && (
-          <Stat
-            label="Funding"
-            {...(fundingText === null
-              ? {}
-              : { title: `Funding ${fundingText}: the last published rate` })}
-          >
+          <Stat label="Funding" {...(fundingText === null ? {} : { title: fundingTitle })}>
             {fundingText ?? '—'}
+            {countdown !== null && <span className={ui.muted}> · {countdown}</span>}
           </Stat>
         )}
         <Stat label="Index" {...(indexText === null ? {} : { title: `Index ${indexText}` })}>

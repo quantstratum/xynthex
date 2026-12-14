@@ -228,3 +228,56 @@ fn a_dated_future_does_not_fund() {
         FundingError::Book(PERP)
     );
 }
+
+/// QA item 10: the edge's predicted rate uses the venue's own formula.
+/// `premium_sample` and `rate_of` are what `sample` and `fund` compute,
+/// so a prediction from the same premium is the rate a funding event
+/// would publish.
+#[test]
+fn the_shared_formula_is_the_funding_events() {
+    use xynthex_core::funding::{premium_sample, rate_of};
+    // ECON 15.1: IBP 101 over an index of 100, the ask above it.
+    assert_eq!(
+        premium_sample(dec!(101), dec!(101.2), dec!(100)).unwrap(),
+        dec!(0.01)
+    );
+    // Both impact prices inside the index: no premium.
+    assert_eq!(
+        premium_sample(dec!(99.5), dec!(100.5), dec!(100)).unwrap(),
+        Decimal::ZERO
+    );
+    // IAP below the index: a negative premium.
+    assert_eq!(
+        premium_sample(dec!(98), dec!(99), dec!(100)).unwrap(),
+        dec!(-0.01)
+    );
+    assert_eq!(
+        premium_sample(dec!(1), dec!(1), Decimal::ZERO),
+        Err(FundingError::InvalidParam("index"))
+    );
+    // ECON 15.2, as the two funding tests above: the interest alone, and
+    // a premium clamped at c_1 then capped.
+    let (interest, rate) = rate_of(&params(), Decimal::ZERO).unwrap();
+    assert_eq!(rate, dec!(0.0000365297));
+    assert_eq!(rate, interest.round_dp(10));
+    assert_eq!(rate_of(&params(), dec!(0.01)).unwrap().1, dec!(0.0075));
+    // c_1 binds, the cap does not: P + (i - P) clamped at -0.0005.
+    assert_eq!(rate_of(&params(), dec!(0.002)).unwrap().1, dec!(0.0015));
+    // And a funding event with that one sample publishes the same rate.
+    let mut v = venue();
+    order(&mut v, 1, C, Side::Buy, 10_100, 1);
+    order(&mut v, 2, C, Side::Sell, 10_120, 1);
+    let mut f = FundingEngine::new(params(), &[PERP]).unwrap();
+    f.sample(v.exchange().router(), dec!(100)).unwrap();
+    let r = f
+        .fund(v.ledger(), PERP, Seq(3), SimTime(0), dec!(100))
+        .unwrap();
+    assert_eq!(
+        (r.interest, r.rate),
+        rate_of(
+            &params(),
+            premium_sample(dec!(101), dec!(101.2), dec!(100)).unwrap()
+        )
+        .unwrap()
+    );
+}

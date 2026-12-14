@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use xynthex_gateway::feeds::{MdMessage, ViewState};
-use xynthex_types::{AccountId, InstrumentId};
+use xynthex_types::{AccountId, InstrumentId, SimTime};
 
 use crate::config::{Role, Tokens};
 use crate::view::{Mirror, frame, instrument_of};
@@ -54,6 +54,9 @@ pub struct RunInfo {
     /// The run's fee schedules and margin parameters (XM8-14), when the
     /// edge runs under `serve`: the welcome and `/api/v1/run` carry them.
     pub economics: Option<crate::economics::Economics>,
+    /// The run's funding terms, when the edge runs under `serve`: a
+    /// perpetual's `mark` then carries its predicted funding (13.8.2).
+    pub funding: Option<crate::funding::FundingTerms>,
 }
 
 /// The settings of one connection.
@@ -152,7 +155,31 @@ impl Session {
 
     fn send(&mut self, out: &mut Vec<Action>, s: Server) {
         self.sent_since_tick = true;
+        let s = self.with_prediction(s);
         out.push(Action::Send(s));
+    }
+
+    /// A perpetual's `mark` with its predicted funding (13.8.2; QA item
+    /// 10), from the mirror at the release the frame belongs to: a live
+    /// mark is written at its release end, a snapshot's at the boundary
+    /// it is served from. Any other frame is unchanged.
+    fn with_prediction(&self, mut s: Server) -> Server {
+        if let Server::Mark {
+            instrument,
+            release_t,
+            predicted_funding,
+            ..
+        } = &mut s
+            && let Some(terms) = &self.cfg.run.funding
+            && let Some(mirror) = &self.mirror
+        {
+            let st = mirror.state();
+            if let Some(view) = st.instruments.get(&InstrumentId(*instrument)) {
+                *predicted_funding =
+                    terms.predict(view, st.index.map(|i| i.value), SimTime(release_t.0));
+            }
+        }
+        s
     }
 
     fn close_with(&mut self, out: &mut Vec<Action>, reason: &str) {
@@ -629,6 +656,7 @@ mod tests {
                     xyz_quantum: Published::new("0.001").expect("decimal"),
                     clock: None,
                     economics: None,
+                    funding: None,
                 },
             },
             Arc::new(tokens),
@@ -661,5 +689,131 @@ mod tests {
         assert_eq!(frames[1]["openInterest"], "4");
         assert_eq!(frames[2]["rate"], "0.0001");
         assert_eq!(frames[2]["eventT"], "5");
+        assert!(
+            frames[1].get("predictedFunding").is_none(),
+            "no funding terms, no prediction: {}",
+            frames[1]
+        );
+    }
+
+    /// QA item 10: a run shorter than the funding interval never publishes
+    /// a funding record, so a perpetual had no rate to show. With the run's
+    /// funding terms, its mark carries the predicted rate and the next
+    /// funding instant, in the snapshot and live, at the release's view.
+    #[test]
+    fn a_perpetual_mark_carries_its_predicted_funding() {
+        use xynthex_core::funding::FundingParams;
+        use xynthex_core::reference::IndexEvent;
+        use xynthex_types::SimDuration;
+        const HOUR: u64 = 3_600_000_000_000;
+        let tokens = Tokens::new([("op".to_owned(), Role::Operator { feed: 1 })]).expect("tokens");
+        let terms = crate::funding::FundingTerms {
+            params: FundingParams {
+                interval: SimDuration(8 * HOUR),
+                premium_interval: SimDuration(60_000_000_000),
+                impact_qty: Lots(1),
+                r: Decimal::new(5, 2),
+                q: Decimal::ZERO,
+                c1: Decimal::new(5, 4),
+                cap: Decimal::new(75, 4),
+            },
+            first: SimTime(8 * HOUR),
+        };
+        let mut session = Session::new(
+            SessionConfig {
+                heartbeat_ms: 1_000,
+                snapshot_part_levels: 16,
+                trades_kept: 10,
+                run: RunInfo {
+                    run_id: "r".to_owned(),
+                    cash_decimals: 6,
+                    xyz_quantum: Published::new("0.001").expect("decimal"),
+                    clock: None,
+                    economics: None,
+                    funding: Some(terms),
+                },
+            },
+            Arc::new(tokens),
+        );
+        let mut st = state();
+        // No funding record yet: the run has not reached its first instant.
+        if let Some(v) = st.instruments.get_mut(&PERP) {
+            v.funding = None;
+        }
+        st.index = Some(IndexEvent {
+            t: SimTime(5),
+            value: Decimal::ONE,
+            stale: false,
+            stale_count: 0,
+        });
+        let marks = |actions: &[Action]| -> Vec<serde_json::Value> {
+            actions
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Send(f) => serde_json::from_str(&f.to_json()).ok(),
+                    _ => None,
+                })
+                .filter(|v: &serde_json::Value| v["type"] == "mark")
+                .collect()
+        };
+        let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"op"}"#);
+        let _ = session.on_snapshot(st);
+        let mut actions = session
+            .on_client(r#"{"type":"subscribe","id":1,"scope":"instruments","instruments":[1]}"#);
+        actions.extend(session.pump_all());
+        let snap = marks(&actions);
+        assert_eq!(snap.len(), 1, "{snap:?}");
+        // The book has bids only: no valid sample, the interest's rate.
+        assert_eq!(
+            snap[0]["predictedFunding"],
+            serde_json::json!({
+                "rate": "0.0000456621",
+                "premium": "0",
+                "interest": "0.0000456621004566210045662100",
+                "nextFundingT": (8 * HOUR).to_string(),
+            }),
+            "{}",
+            snap[0]
+        );
+        // A live release just past the first funding instant: a bid at
+        // 1.01 and an ask at 1.02 over an index of 1, then a new mark.
+        let ask = Arc::new(MdMessage::BookDelta {
+            inst_seq: 8,
+            instrument: PERP,
+            levels: vec![
+                (Side::Buy, Ticks(101), Lots(1)),
+                (Side::Sell, Ticks(102), Lots(1)),
+            ],
+        });
+        let t = SimTime(8 * HOUR + 1);
+        let mark = Arc::new(MdMessage::Mark {
+            inst_seq: 9,
+            event_t: t,
+            mark: MarkEvent {
+                instrument: PERP,
+                t,
+                value: Decimal::from(101),
+                branch: MarkBranch::Model,
+                forward: None,
+            },
+            open_interest: Some(4),
+        });
+        let end = Arc::new(MdMessage::ReleaseEnd {
+            feed_seq: 4,
+            release_t: t,
+        });
+        let mut live = Vec::new();
+        for m in [ask, mark, end] {
+            live.extend(session.on_hub(m));
+        }
+        let live = marks(&live);
+        assert_eq!(live.len(), 1, "{live:?}");
+        let p = &live[0]["predictedFunding"];
+        // P = (1.01 - 1) / 1; the clamp at c_1 gives 0.0095, capped at
+        // 0.0075. The next instant is the one after the first.
+        assert_eq!(p["premium"], "0.01", "{p}");
+        assert_eq!(p["rate"], "0.0075", "{p}");
+        assert_eq!(p["nextFundingT"], (16 * HOUR).to_string(), "{p}");
+        assert_eq!(live[0]["instSeq"], "9");
     }
 }

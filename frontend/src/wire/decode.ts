@@ -20,6 +20,7 @@ import type {
   Kind,
   Level,
   Phase,
+  PredictedFunding,
   PreviousRun,
   PutCall,
   Released,
@@ -136,6 +137,16 @@ function economics(o: Obj): Economics {
               linearSpreadFloorMm: published(pm, 'linearSpreadFloorMm'),
             },
     },
+  };
+}
+
+/** A perpetual mark's `predictedFunding` (gateway.md 13.8.2). */
+function predictedFunding(p: Obj): PredictedFunding {
+  return {
+    rate: published(p, 'rate'),
+    premium: published(p, 'premium'),
+    interest: published(p, 'interest'),
+    nextFundingT: u64(p, 'nextFundingT'),
   };
 }
 
@@ -314,6 +325,9 @@ export function decodeServer(text: string): ServerMessage {
         eventT: u64(o, 'eventT'),
         value: published(o, 'value'),
         ...optU64(o, ['openInterest'] as const),
+        ...(has(o, 'predictedFunding')
+          ? { predictedFunding: predictedFunding(obj(o.predictedFunding, 'predictedFunding')) }
+          : {}),
       };
     case 'fundingRate':
       return {
