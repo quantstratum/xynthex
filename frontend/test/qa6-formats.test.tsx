@@ -208,7 +208,7 @@ describe("QA 39: the smile's strikes read as the chain's", () => {
     expect(readFileSync(join(__dirname, '../src/ui/chart/XYChart.tsx'), 'utf8')).toMatch(
       /size: X_AXIS_SIZE,/,
     );
-    expect(ruleOf(css('OptionsChain.module.css'), '.lower')).toMatch(/min-height: 200px;/);
+    expect(ruleOf(css('OptionsChain.module.css'), '.lower')).toMatch(/min-height: 150px;/);
     const chain = readFileSync(join(__dirname, '../src/ui/OptionsChain.tsx'), 'utf8');
     expect(chain.match(/xLabel=\{strikeLabel\}/g)).toHaveLength(3);
   });

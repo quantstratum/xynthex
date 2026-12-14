@@ -20,7 +20,6 @@ import {
 } from './hooks';
 import { OrderBook } from './OrderBook';
 import { readRoute, writeRoute, type Route, type Screen } from './selection';
-import { VerifyMismatchBanner } from './PreviousRun';
 import { NavRail, TopBar, type View } from './Shell';
 import { installReveal } from './reveal';
 import { Tape } from './Tape';
@@ -383,11 +382,6 @@ export function App({
         />
       )}
       <div>
-        <VerifyMismatchBanner
-          previous={store.runStatus()?.previous ?? publicStatus?.previous}
-          mismatches={store.runStatus()?.verifyMismatch ?? publicStatus?.verifyMismatch}
-          unverifiable={store.runStatus()?.verifyUnverifiable ?? publicStatus?.verifyUnverifiable}
-        />
         {phase !== 'sealing' && <ReconnectBanner market={market} orders={orders} />}
         {phase !== 'sealing' && <RunChangeNotice orders={orders} />}
         {phase !== 'sealing' && <LostTriggers orders={orders} market={market.store} />}

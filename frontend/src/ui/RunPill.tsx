@@ -2,7 +2,7 @@
 // bar and the login card. Kept apart from the top bar so the login
 // screen's bundle does not pull the trading screen in.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { PublicStatus } from '../client/status';
 import type { RunPhase } from '../store/run';
 import { wallAheadNs, wallCountdown } from '../units';
@@ -27,6 +27,7 @@ export function RunStatePill({
   runId,
   endWall,
   onEnd,
+  mark,
 }: {
   phase: RunPhase;
   runId: string | null;
@@ -39,6 +40,11 @@ export function RunStatePill({
    * key.
    */
   onEnd?: (() => void) | undefined;
+  /**
+   * Right after the phase, outside the live region: the verification mark
+   * of past runs (QA 55), a button with its popover.
+   */
+  mark?: ReactNode;
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const counting = phase === 'live' && endWall !== undefined;
@@ -105,13 +111,14 @@ export function RunStatePill({
       <span className={styles.runStatus} role="status" aria-label={`run ${phase}`}>
         <span className={styles.dot} />
         <span className={ui.overline}>{PHASE_LABEL[phase]}</span>
-        {runId !== null && (
-          <>
-            <span className={styles.sep} />
-            <span className={`${ui.num} ${styles.runId}`}>run {shortRunId(runId)}</span>
-          </>
-        )}
       </span>
+      {mark}
+      {runId !== null && (
+        <>
+          <span className={styles.sep} />
+          <span className={`${ui.num} ${styles.runId}`}>run {shortRunId(runId)}</span>
+        </>
+      )}
       {left !== null && (
         <span
           role="group"

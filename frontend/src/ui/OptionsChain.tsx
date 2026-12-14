@@ -108,13 +108,6 @@ const WINDOWS: readonly { id: ChainWindow; label: string; n: number | null }[] =
 
 const NS_PER_MINUTE = 60_000_000_000n;
 
-/**
- * The term structure chart's height: uPlot's height holds the x axis
- * (50 px) and its padding too, so this leaves a plot area of about 90 px,
- * room for three y labels.
- */
-export const TERM_HEIGHT = 165;
-
 /** The least room between the term structure's y labels: three or more fit the plot. */
 export const TERM_Y_SPACE = 22;
 
@@ -963,47 +956,51 @@ const Smile = memo(function Smile({
             </>
           )}
           {tab === 'skew' && (
-            <XYChart
-              label={`IV skew for ${label}: call IV minus put IV by strike, in vol points (as the risk reversal)`}
-              x={x}
-              height={206}
-              markX={forward === null ? null : geometryOf(forward)}
-              xLabel={strikeLabel}
-              yLabel={(v, step) => formatAxis(v, step, 1)}
-              yRange={skewRange}
-              series={[
-                {
-                  label: 'skew',
-                  values: sr.map((r) => skewPoints(r.callIv, r.putIv)),
-                  stroke: 'var(--chart-vwap)',
-                  points: true,
-                },
-              ]}
-            />
+            <div className={styles.chartHost}>
+              <XYChart
+                label={`IV skew for ${label}: call IV minus put IV by strike, in vol points (as the risk reversal)`}
+                x={x}
+                height="fill"
+                markX={forward === null ? null : geometryOf(forward)}
+                xLabel={strikeLabel}
+                yLabel={(v, step) => formatAxis(v, step, 1)}
+                yRange={skewRange}
+                series={[
+                  {
+                    label: 'skew',
+                    values: sr.map((r) => skewPoints(r.callIv, r.putIv)),
+                    stroke: 'var(--chart-vwap)',
+                    points: true,
+                  },
+                ]}
+              />
+            </div>
           )}
           {tab === 'greeks' && (
-            <XYChart
-              label={`${pick} by strike for ${label}: calls and puts`}
-              x={x}
-              height={206}
-              markX={forward === null ? null : geometryOf(forward)}
-              xLabel={strikeLabel}
-              yLabel={(v, step) => formatAxis(v, step, pick === 'gamma' ? 4 : 2)}
-              series={[
-                {
-                  label: `calls-${pick}`,
-                  values: sr.map((r) => greekOf(r.call)),
-                  stroke: 'var(--buy-default)',
-                  points: true,
-                },
-                {
-                  label: `puts-${pick}`,
-                  values: sr.map((r) => greekOf(r.put)),
-                  stroke: 'var(--sell-default)',
-                  points: true,
-                },
-              ]}
-            />
+            <div className={styles.chartHost}>
+              <XYChart
+                label={`${pick} by strike for ${label}: calls and puts`}
+                x={x}
+                height="fill"
+                markX={forward === null ? null : geometryOf(forward)}
+                xLabel={strikeLabel}
+                yLabel={(v, step) => formatAxis(v, step, pick === 'gamma' ? 4 : 2)}
+                series={[
+                  {
+                    label: `calls-${pick}`,
+                    values: sr.map((r) => greekOf(r.call)),
+                    stroke: 'var(--buy-default)',
+                    points: true,
+                  },
+                  {
+                    label: `puts-${pick}`,
+                    values: sr.map((r) => greekOf(r.put)),
+                    stroke: 'var(--sell-default)',
+                    points: true,
+                  },
+                ]}
+              />
+            </div>
           )}
         </div>
         <dl className={styles.smileStats}>
@@ -1087,33 +1084,37 @@ export const TermStructure = memo(function TermStructure({
   return (
     <section className={`${ui.panel} ${styles.term}`} aria-label="term structure">
       <h2 className={styles.panelTitle}>Term structure &amp; forwards</h2>
-      <XYChart
-        label="ATM IV by days to expiry"
-        x={points.map((p) => days(p.e))}
-        height={TERM_HEIGHT}
-        xSplits={points.map((p) => days(p.e))}
-        xTicks={points.map((p) => ({
-          x: days(p.e),
-          label: now === null ? '—' : formatDaysTo(p.e, now),
-          strong: p.e === chosen,
-        }))}
-        point={(() => {
-          const c = points.find((p) => p.e === chosen);
-          const v = c === undefined ? null : volPoints(c.iv);
-          return c === undefined || v === null ? null : { x: days(c.e), y: v };
-        })()}
-        xLabel={formatDaysGeometry}
-        ySpace={TERM_Y_SPACE}
-        yLabel={(v, step) => `${formatAxis(v, step)}%`}
-        series={[
-          {
-            label: 'atm',
-            values: points.map((p) => volPoints(p.iv)),
-            stroke: 'var(--chart-vwap)',
-            points: true,
-          },
-        ]}
-      />
+      {/* As tall as the panel lets it be (QA 55): the plot and its x axis are
+          drawn in the space there is, never cut by the panel's edge. */}
+      <div className={styles.termChart}>
+        <XYChart
+          label="ATM IV by days to expiry"
+          x={points.map((p) => days(p.e))}
+          height="fill"
+          xSplits={points.map((p) => days(p.e))}
+          xTicks={points.map((p) => ({
+            x: days(p.e),
+            label: now === null ? '—' : formatDaysTo(p.e, now),
+            strong: p.e === chosen,
+          }))}
+          point={(() => {
+            const c = points.find((p) => p.e === chosen);
+            const v = c === undefined ? null : volPoints(c.iv);
+            return c === undefined || v === null ? null : { x: days(c.e), y: v };
+          })()}
+          xLabel={formatDaysGeometry}
+          ySpace={TERM_Y_SPACE}
+          yLabel={(v, step) => `${formatAxis(v, step)}%`}
+          series={[
+            {
+              label: 'atm',
+              values: points.map((p) => volPoints(p.iv)),
+              stroke: 'var(--chart-vwap)',
+              points: true,
+            },
+          ]}
+        />
+      </div>
       <div className={styles.termRows}>
         <table className={styles.termTable}>
           <thead>

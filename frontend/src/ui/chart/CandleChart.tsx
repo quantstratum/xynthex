@@ -31,7 +31,15 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react';
 import type { OrdersClient } from '../../client/orders';
 import {
   aggregate,
@@ -302,6 +310,8 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
   const [tf, setTf] = useState<Timeframe>(initial.tf);
   const [on, setOn] = useState<ReadonlySet<Overlay>>(() => new Set<Overlay>(initial.overlays));
   const [hover, setHover] = useState<number | null>(null);
+  /** The legend over the price pane: the order tags keep clear of it (QA 56). */
+  const readoutRef = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<ChartKind>(initial.kind);
   useEffect(() => {
     writeChartPrefs(themeStorage(), {
@@ -595,6 +605,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
           <div className={styles.canvasWrap}>
             <div
               role="group"
+              ref={readoutRef}
               className={styles.readout}
               aria-label="chart readout"
               data-chart-figures=""
@@ -699,6 +710,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                 store={store}
                 onHover={setHover}
                 at={at}
+                legend={readoutRef}
               />
             )}
           </div>
@@ -722,6 +734,8 @@ interface CanvasProps {
   readonly onHover: (t: number | null) => void;
   /** The bar the legends read (hovered or last), from 0, or -1. */
   readonly at: number;
+  /** The legend (the readout over the price pane): the order tags stand clear of it (QA 56). */
+  readonly legend: RefObject<HTMLDivElement | null>;
 }
 
 /** The theme's colours, read once per theme (not per trade or per fill). */
@@ -893,12 +907,16 @@ function PositionLegend({
   const p = positionLine(orders, store, instrument);
   if (p === null) return null;
   return (
-    <span className={ui.num} data-testid="chart-position" data-chart-figures="">
+    <span
+      className={`${ui.num} ${styles.position}`}
+      data-testid="chart-position"
+      data-chart-figures=""
+    >
       <span data-figure="">{p.text}</span>
       {p.upnl !== null && (
         <>
-          {' · '}
-          <span className={ui.muted}>uPnL</span>{' '}
+          {' '}
+          <span className={ui.muted}>· uPnL</span>{' '}
           <span className={signTone(shownSign(p.upnl, MONEY_DECIMALS))} data-figure="">
             {showSignedMoney(p.upnl)}
           </span>
@@ -931,6 +949,7 @@ function Canvas({
   store,
   onHover,
   at,
+  legend,
 }: CanvasProps) {
   const el = useRef<HTMLDivElement>(null);
   const h = useRef<Handles | null>(null);
@@ -1473,12 +1492,22 @@ function Canvas({
         text: string;
         side: string;
       }[] = [];
+      // The legend's box (QA 56): a tag never stands over its lines.
+      const lg = legend.current;
+      const floor =
+        lg === null
+          ? 0
+          : tagFloor(
+              { bottom: lg.offsetTop + lg.offsetHeight, right: lg.offsetLeft + lg.offsetWidth },
+              el.current?.clientWidth ?? 0,
+              x.chart.priceScale('right').width(),
+            );
       for (const o of orders.account.openOrders()) {
         if (o.instrument !== i.id || typeof o.side !== 'string') continue;
         const at = x.candles.priceToCoordinate(priceGeometry(o.price, scale));
         const height = x.chart.panes().at(0)?.getHeight() ?? 0;
         if (at === null || height <= 0) continue;
-        const { y, edge } = orderTagSpot(at, height);
+        const { y, edge } = orderTagSpot(at, height, floor);
         const arrow = edge === 'above' ? '↑ ' : edge === 'below' ? '↓ ' : '';
         out.push({
           id: o.orderId,
@@ -1494,6 +1523,8 @@ function Canvas({
       const ys = stackTags(
         out.map((t) => t.y),
         x.chart.panes().at(0)?.getHeight() ?? 0,
+        ORDER_TAG_PX,
+        floor,
       );
       out.forEach((t, n) => {
         t.y = ys[n] ?? t.y;
@@ -1543,7 +1574,7 @@ function Canvas({
     return () => {
       clearInterval(handle);
     };
-  }, [instrument, scale, orders, ordersVersion]);
+  }, [instrument, scale, orders, ordersVersion, legend]);
   return (
     <>
       <div ref={el} className={styles.canvas} />
@@ -1690,6 +1721,28 @@ export type OrderTagEdge = 'above' | 'below' | null;
 
 /** An order tag's height (CandleChart.module.css `.orderTag`): its top is `y - 10`. */
 const ORDER_TAG_PX = 20;
+/**
+ * The width an order tag takes left of the price axis: a long one,
+ * "↑ LMT SELL 1,000 @ 1,015.00 ×" in 11 px figures, and its margins.
+ */
+export const ORDER_TAG_ROOM_PX = 220;
+
+/**
+ * The y under which the order tags stand (QA 56): the legend's bottom when
+ * the legend reaches into the tags' column (right of `width` less the
+ * price axis and a tag's room), else 0 (no floor: a wide chart's tags
+ * stand beside the legend, on their lines). `legend` is its box in the
+ * chart's coordinates, `null` when not laid out.
+ */
+export function tagFloor(
+  legend: { readonly bottom: number; readonly right: number } | null,
+  width: number,
+  axis: number,
+  room = ORDER_TAG_ROOM_PX,
+): number {
+  if (legend === null || legend.bottom <= 0 || width <= 0) return 0;
+  return legend.right > width - axis - room ? legend.bottom + 2 : 0;
+}
 
 /** The scroll to real time button's size (CandleChart.module.css `.realtime`). */
 const REALTIME_BUTTON_PX = 24;
@@ -1707,13 +1760,20 @@ export function lastBarOutOfView(
 
 /**
  * The tags' centres (`ys`, in any order) moved apart so none overlaps
- * another: each at least `px` below the one above it, and pushed back up
- * from the pane's bottom edge (`height`) when the stack runs past it.
+ * another: each at least `px` below the one above it, none above `top`
+ * (the legend's bottom, QA 56), and pushed back up from the pane's bottom
+ * edge (`height`) when the stack runs past it.
  */
-export function stackTags(ys: readonly number[], height: number, px = ORDER_TAG_PX): number[] {
+export function stackTags(
+  ys: readonly number[],
+  height: number,
+  px = ORDER_TAG_PX,
+  top = 0,
+): number[] {
   const order = ys.map((y, n) => ({ y, n })).sort((a, b) => a.y - b.y || a.n - b.n);
   const placed: number[] = [];
-  let prev = -Infinity;
+  // Under `top` (the legend's bottom, `tagFloor`): the first tag whole below it.
+  let prev = top > 0 ? top + px / 2 + 2 - px : -Infinity;
   for (const o of order) {
     prev = Math.max(o.y, prev + px);
     placed.push(prev);
@@ -1736,11 +1796,16 @@ export function stackTags(ys: readonly number[], height: number, px = ORDER_TAG_
 /**
  * Where an order line's tag stands in a price pane `height` px tall: on
  * its line (`at`, the price's y), or, when the price is out of the pane's
- * range, whole at the edge it is beyond, 2 px in.
+ * range, whole at the edge it is beyond, 2 px in; above the range, under
+ * `top` (the legend's bottom, `tagFloor`) rather than over the legend.
  */
-export function orderTagSpot(at: number, height: number): { y: number; edge: OrderTagEdge } {
+export function orderTagSpot(
+  at: number,
+  height: number,
+  top = 0,
+): { y: number; edge: OrderTagEdge } {
   const inset = ORDER_TAG_PX / 2 + 2;
-  if (at < 0) return { y: inset, edge: 'above' };
+  if (at < 0) return { y: top + inset, edge: 'above' };
   if (at > height) return { y: height - inset, edge: 'below' };
   return { y: at, edge: null };
 }

@@ -49,6 +49,7 @@ import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { Navigator } from './Navigator';
 import { RunStatePill } from './RunPill';
+import { RunVerificationMark, verificationNote } from './PreviousRun';
 import { applyTheme, isTheme, themeStorage, THEMES, useThemeName, type Theme } from './theme';
 import type { Screen } from './selection';
 export { RunStatePill, shortRunId } from './RunPill';
@@ -575,6 +576,14 @@ export function TopBar({
     () => orders.account.version('session'),
   );
   const account = orders.accountId();
+  // Past runs that failed or could not be verified: a mark on the run pill
+  // (QA 55), from the stream's runStatus, else the public status.
+  const rs = store.runStatus();
+  const note = verificationNote(
+    rs?.previous ?? publicStatus?.previous,
+    rs?.verifyMismatch ?? publicStatus?.verifyMismatch,
+    rs?.verifyUnverifiable ?? publicStatus?.verifyUnverifiable,
+  );
   const marketShown = marketDisplay(
     streamDisplay(store.connectionState(), market.nextRetryAt(), market.sealWait()),
     phase,
@@ -613,6 +622,7 @@ export function TopBar({
         phase={phase}
         runId={market.welcomeMessage()?.runId ?? null}
         endWall={store.runStatus()?.endWall}
+        mark={note === null ? null : <RunVerificationMark note={note} />}
       />
       <span className={styles.streams}>
         <StreamIndicator

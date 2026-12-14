@@ -8,7 +8,8 @@ import { decodeServer } from '../src/wire/decode';
 import {
   PreviousRunNote,
   previousRunText,
-  VerifyMismatchBanner,
+  RunVerificationMark,
+  verificationNote,
   waitingText,
 } from '../src/ui/PreviousRun';
 
@@ -84,26 +85,25 @@ describe('what the client shows', () => {
     );
   });
 
-  it('a mismatch or an unverifiable run is a polite banner, not a caption', () => {
+  it('a mismatch or an unverifiable run is a mark on the run pill, not a caption nor a banner (QA 55)', () => {
     for (const previous of [
       { runId: RUN, verification: 'mismatch' },
       { runId: RUN, verification: 'unverifiable', reason: 'inputs' },
     ] as const) {
+      const note = verificationNote(previous, undefined, undefined);
       render(
         <>
           <PreviousRunNote previous={previous} />
-          <VerifyMismatchBanner previous={previous} />
+          {note !== null && <RunVerificationMark note={note} />}
         </>,
       );
-      const banner = screen.getByRole('status');
-      expect(banner.getAttribute('aria-live')).toBe('polite');
-      expect(banner.textContent).toBe(previousRunText(previous));
-      // Only the banner: no caption beside it.
-      expect(document.body.textContent).toBe(previousRunText(previous));
+      // No caption and no banner: the mark alone, named as its popover's title.
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(document.body.textContent).toBe('');
+      expect(screen.getByRole('button').getAttribute('aria-label')).toBe(note?.title);
       cleanup();
     }
-    render(<VerifyMismatchBanner previous={{ runId: RUN, verification: 'verified' }} />);
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(verificationNote({ runId: RUN, verification: 'verified' }, 0, 0)).toBeNull();
   });
 
   it('names the run the next one waits for', () => {
@@ -118,32 +118,15 @@ describe('what the client shows', () => {
     expect(waitingText(undefined)).toMatch(/^The next run starts once a past run is verified/);
   });
 
-  it('a failed earlier run is in the banner too, beside the previous one', () => {
-    render(
-      <VerifyMismatchBanner
-        previous={{ runId: RUN, verification: 'verified' }}
-        mismatches={1}
-        unverifiable={2}
-      />,
+  it('a failed earlier run is in the mark too, beside the previous one', () => {
+    expect(verificationNote({ runId: RUN, verification: 'verified' }, 1, 2)?.title).toBe(
+      '1 earlier run failed verification; 2 earlier runs could not be verified',
     );
-    expect(screen.getByRole('status').textContent).toBe(
-      '1 earlier run failed verification; 2 earlier runs could not be verified: their results are not final',
-    );
-    cleanup();
     // The previous run is not counted twice.
-    render(
-      <VerifyMismatchBanner
-        previous={{ runId: RUN, verification: 'mismatch' }}
-        mismatches={1}
-        unverifiable={0}
-      />,
+    expect(verificationNote({ runId: RUN, verification: 'mismatch' }, 1, 0)?.title).toBe(
+      'Run 7f3a·0142 failed verification',
     );
-    expect(screen.getByRole('status').textContent).toBe(
-      previousRunText({ runId: RUN, verification: 'mismatch' }),
-    );
-    cleanup();
-    render(<VerifyMismatchBanner previous={undefined} mismatches={0} unverifiable={0} />);
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(verificationNote(undefined, 0, 0)).toBeNull();
   });
 
   it('runStatus carries the counts of failed runs, and a bad count is no information', () => {

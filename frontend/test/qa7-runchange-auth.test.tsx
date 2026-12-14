@@ -423,11 +423,12 @@ describe('QA 46: a run change says what does not carry over', () => {
   });
 
   it('counts what the account held', () => {
-    expect(heldText(null)).toBe('');
-    expect(heldText({ positions: 0, orders: 0 })).toBe('');
-    expect(heldText({ positions: 1, orders: 1 })).toBe('You had 1 open position and 1 order.');
-    expect(heldText({ positions: 2, orders: 0 })).toBe('You had 2 open positions.');
-    expect(heldText({ positions: 0, orders: 3 })).toBe('You had 3 open orders.');
+    expect(heldText(null)).toBeNull();
+    expect(heldText({ positions: 0, orders: 0 })).toBeNull();
+    expect(heldText({ positions: 1, orders: 1 })).toBe('1 position and 1 order');
+    expect(heldText({ positions: 2, orders: 0 })).toBe('2 positions');
+    expect(heldText({ positions: 0, orders: 3 })).toBe('3 orders');
+    expect(heldText({ positions: 12, orders: 37 })).toBe('12 positions and 37 orders');
   });
 
   const E = '1806048000000000000';
@@ -482,7 +483,7 @@ describe('QA 46: a run change says what does not carry over', () => {
     });
     const notice = screen.getByRole('status', { name: 'run changed' });
     expect(notice.textContent).toContain(
-      'Run aaaa·1111 ended. Positions and open orders do not carry over; your account starts run bbbb·2222 with its balances. You had 1 open position and 1 order.',
+      'Run aaaa·1111 ended: your 1 position and 1 order were closed · your account starts run bbbb·2222 with its balances',
     );
     // No settlement price: the client has none.
     expect(notice.textContent).not.toMatch(/settle|price/i);
@@ -505,10 +506,10 @@ describe('QA 46: a run change says what does not carry over', () => {
     act(() => {
       net.last().emit(welcome('cccc3333'));
     });
+    // Nothing known held, no session opened in this tab: no count, no
+    // Reopen, only Dismiss (QA 54).
     const notice = screen.getByRole('status', { name: 'run changed' });
-    expect(notice.textContent).toBe(
-      'Run aaaa·1111 ended. Positions and open orders do not carry over; your account starts run cccc·3333 with its balances.Dismiss',
-    );
+    expect(notice.textContent).toBe('New run startedDismiss');
   });
 
   it('no notice without an account (the operator token)', () => {

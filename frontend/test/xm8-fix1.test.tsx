@@ -45,6 +45,7 @@ import {
   csvField,
   fillsCsv,
   ReconnectBanner,
+  RunChangeNotice,
   SealingModal,
   AFTER_RELOAD,
   StartingOverlay,
@@ -3805,8 +3806,8 @@ describe('money on screen is rounded half to even, on every panel', () => {
   });
 });
 
-describe('a new run says so in the reopen banner', () => {
-  it('names the new run, the closed orders and positions, and the COD of the reopen', () => {
+describe('a new run says so in the run change notice, not the reopen banner (QA 54)', () => {
+  it('one notice with Reopen and the COD of the reopen; the reconnect banner says nothing', () => {
     const { net, timers, market, orders, ms, os } = clients();
     ms.open();
     ms.emit(welcome());
@@ -3814,7 +3815,12 @@ describe('a new run says so in the reopen banner', () => {
     os.emit(welcome());
     orders.openSession('off');
     os.emit(sessionInfo('off'));
-    render(<ReconnectBanner market={market} orders={orders} />);
+    render(
+      <>
+        <ReconnectBanner market={market} orders={orders} />
+        <RunChangeNotice orders={orders} />
+      </>,
+    );
     act(() => {
       orders.newRun('r2');
       timers.advance(0);
@@ -3824,13 +3830,13 @@ describe('a new run says so in the reopen banner', () => {
       next.open();
       next.emit(welcome('r2'));
     });
+    // One status: the run change notice; the reconnect banner stays out.
     const banner = screen.getByRole('status');
-    expect(banner.textContent).toContain('A new run started');
-    expect(banner.textContent).toContain(
-      'Orders and positions from the previous run are closed. Reopen the order session to trade',
-    );
-    expect(banner.textContent).toContain('Cancel on disconnect off');
-    expect(banner.textContent).not.toContain('closed by the reconnect');
+    expect(banner.getAttribute('aria-label')).toBe('run changed');
+    expect(document.body.textContent).not.toContain('A new run started');
+    expect(document.body.textContent).not.toContain('closed by the reconnect');
+    const reopen = screen.getByRole('button', { name: 'Reopen order session' });
+    expect(reopen.title).toContain('Cancel on disconnect off');
   });
 });
 
