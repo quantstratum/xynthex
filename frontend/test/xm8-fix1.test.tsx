@@ -78,6 +78,12 @@ import {
 import { depthAt, depthData, scaleOf } from '../src/ui/chart/geometry';
 import { definition, FakeNet, FakeTimers, released, SEND } from './fake';
 
+/** TIF and the COD choice are under the ticket's More (QA 57): open them. */
+function moreOptions() {
+  const more = screen.queryByRole('button', { name: /^More options/ });
+  if (more !== null) fireEvent.click(more);
+}
+
 afterEach(cleanup);
 
 const welcome = (runId = 'r', account: number | null = 7) => ({
@@ -327,7 +333,9 @@ describe('the order session opens from Connect, and only then', () => {
     act(() => {
       os.emit(sessionInfo('on'));
     });
-    expect(screen.getByLabelText<HTMLInputElement>(/Cancel on disconnect \(on\)/).disabled).toBe(
+    moreOptions();
+    const ticket = within(screen.getByRole('form', { name: 'order ticket' }));
+    expect(ticket.getByLabelText<HTMLInputElement>(/Cancel on disconnect \(on\)/).disabled).toBe(
       true,
     );
     expect(screen.getByRole('button', { name: SEND })).toBeTruthy();
@@ -1470,10 +1478,12 @@ describe('the Mark shortcut is on the tick grid', () => {
         market={market.store}
       />,
     );
-    fireEvent.click(screen.getByText('Mark'));
+    // The ticket's own Mark (the Stop tab's trigger source is under it, hidden).
+    const ticket = within(screen.getByRole('form', { name: 'order ticket' }));
+    fireEvent.click(ticket.getByText('Mark'));
     expect(screen.getByLabelText<HTMLInputElement>('price').value).toBe('1003.0');
     fireEvent.click(screen.getByText('Sell / Short'));
-    fireEvent.click(screen.getByText('Mark'));
+    fireEvent.click(ticket.getByText('Mark'));
     expect(screen.getByLabelText<HTMLInputElement>('price').value).toBe('1003.5');
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '0.10' } });
     fireEvent.click(screen.getByRole('button', { name: SEND }));
@@ -1802,6 +1812,7 @@ describe('Close is a one-step flatten', () => {
     const { orders, os } = trading();
     const { rerender } = render(<TicketPanel orders={orders} instrument={instrument} />);
     fireEvent.change(screen.getByLabelText('price'), { target: { value: '1001.5' } });
+    moreOptions();
     fireEvent.change(screen.getByLabelText('time in force'), { target: { value: 'ioc' } });
     fireEvent.click(screen.getByText('Sell / Short'));
     rerender(
@@ -1838,6 +1849,7 @@ describe('the Close prefill is for that one order', () => {
         prefill={{ n: 1, side: 'buy', qty: 100n as never, close: true }}
       />,
     );
+    moreOptions();
     return { orders, os };
   };
 
@@ -2081,9 +2093,11 @@ describe('a spot sell is capped by the XYZ balance', () => {
       });
     });
     render(<TicketPanel orders={orders} instrument={spot} />);
-    expect(screen.queryByText('100.000 XYZ')).toBeNull();
+    // Under the submit, on the ticket (the Stop tab's copy is hidden under it).
+    const ticket = within(screen.getByRole('form', { name: 'order ticket' }));
+    expect(ticket.queryByText(/100\.000 XYZ$/)).toBeNull();
     fireEvent.click(screen.getByText('Sell / Short'));
-    expect(screen.getByText('100.000 XYZ')).toBeTruthy();
+    expect(ticket.getByText('Available 100.000 XYZ')).toBeTruthy();
     fireEvent.click(screen.getByText('Market'));
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '150' } });
     expect(screen.getByText('Quantity is above your balance of 100.000 XYZ')).toBeTruthy();
@@ -2185,6 +2199,7 @@ describe('second delta review edges', () => {
         prefill={{ n: 1, side: 'buy', qty: 100n as never, close: true }}
       />,
     );
+    moreOptions();
     fireEvent.change(screen.getByLabelText('time in force'), { target: { value: 'fok' } });
     fireEvent.click(screen.getByText('Limit'));
     expect(screen.getByLabelText<HTMLSelectElement>('time in force').value).toBe('fok');
@@ -2445,11 +2460,13 @@ describe('a closed market disables the whole ticket', () => {
         closed="Market closed · sealing"
       />,
     );
+    moreOptions();
     for (const name of ['price', 'quantity', 'time in force']) {
       expect(screen.getByLabelText<HTMLInputElement>(name).matches(':disabled'), name).toBe(true);
     }
-    for (const text of ['Buy / Long', 'Sell / Short', 'Limit', 'Market', 'Mark', '25%']) {
-      expect(screen.getByText(text).closest('button')?.matches(':disabled'), text).toBe(true);
+    const ticket = within(screen.getByRole('form', { name: 'order ticket' }));
+    for (const text of ['Buy / Long', 'Sell / Short', 'Limit', 'Market', 'Stop', 'Mark', '25%']) {
+      expect(ticket.getByText(text).closest('button')?.matches(':disabled'), text).toBe(true);
     }
     expect(
       screen

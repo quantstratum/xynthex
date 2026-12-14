@@ -171,17 +171,21 @@ describe('ladder bars (owner request L)', () => {
   it('BARS: Size | Total in the book, with the scale in words, kept across reloads', () => {
     const { client } = simBook();
     const view = render(<OrderBook store={client.store} id={42} />);
-    const size = screen.getByRole('button', { name: 'Size' });
-    const total = screen.getByRole('button', { name: 'Total' });
+    // The book is fitted at every size (QA 57): the Size and Total heads are the switch,
+    // the scale in words in the pressed one's title.
+    const size = screen.getByRole('button', { name: /^Size/ });
+    const total = screen.getByRole('button', { name: /^Total/ });
     expect(size.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('bars-scale').textContent).toBe('max 0.40 = 70%');
+    expect(size.title).toMatch(/: max 0\.40 = 70%/);
     fireEvent.click(total);
     expect(total.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('bars-scale').textContent).toBe('max 0.60 = 70%');
+    expect(total.title).toMatch(/: max 0\.60 = 70%/);
     expect(localStorage.getItem(BOOK_PREFS_KEY)).toBe('{"bars":"cumulative"}');
     view.unmount();
     render(<OrderBook store={client.store} id={42} />);
-    expect(screen.getByRole('button', { name: 'Total' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /^Total/ }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
   });
 
   it('book prefs: an unknown or unreadable value is the default', () => {

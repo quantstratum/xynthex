@@ -163,7 +163,7 @@ function Preview({
   market: MarketStore;
   i: Instrument;
   t: TriggerTicket;
-  /** The short layout's one line ("Market order at mark ≥ 990.00 · ≈ 9,900 USDC"), the rest in its title. */
+  /** The Stop tab's one line ("Market order at mark ≥ 990.00 · ≈ 9,900 USDC"), the rest in its title. */
   short?: boolean;
 }) {
   useStoreKey(market, `trades:${i.id}`);
@@ -261,7 +261,7 @@ function KitSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
   );
 }
 
-/** The Stop form as the short layout's ticket tab (QA 37): what the ticket gives it. */
+/** The Stop form as the ticket's Stop tab (QA 37, 57): what the ticket gives it. */
 export interface StopEmbed {
   /** The ticket's side toggle, in place of the form's Side select. */
   readonly side: OrderSide;
@@ -281,7 +281,7 @@ export function StopTab({
   orders: OrdersClient;
   instrument: Instrument;
   market?: MarketStore | undefined;
-  /** The ticket's Stop tab (the short layout): always open, the ticket's side, tighter. */
+  /** The ticket's Stop tab: always open, the ticket's side, tighter. */
   embedded?: StopEmbed | undefined;
 }) {
   useOrdersVersion(orders);

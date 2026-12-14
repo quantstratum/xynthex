@@ -8,6 +8,12 @@ import { TokenGate } from '../src/ui/TokenGate';
 import { TicketPanel } from '../src/ui/Trading';
 import { FakeNet, FakeTimers, SEND } from './fake';
 
+/** TIF and the COD choice are under the ticket's More (QA 57): open them. */
+function moreOptions() {
+  const more = screen.queryByRole('button', { name: /^More options/ });
+  if (more !== null) fireEvent.click(more);
+}
+
 afterEach(cleanup);
 
 const instrument = {
@@ -86,6 +92,7 @@ describe('the ticket (XM8-02)', () => {
     fireEvent.click(screen.getByLabelText('quantity down'));
     expect(screen.getByLabelText<HTMLInputElement>('quantity').value).toBe('0.01');
     fireEvent.click(screen.getByText('Market'));
+    moreOptions();
     fireEvent.change(screen.getByLabelText('time in force'), { target: { value: 'ioc' } });
     act(() => {
       fireEvent.click(screen.getByRole('button', { name: SEND }));

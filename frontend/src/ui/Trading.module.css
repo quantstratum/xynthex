@@ -11,12 +11,6 @@
 .ticket p {
   margin: 0;
 }
-.stops {
-  padding: 0 12px 12px;
-}
-.stops p {
-  margin: 0;
-}
 .side {
   display: flex;
   gap: 4px;
@@ -288,16 +282,7 @@ table td.sideCell {
   flex-direction: column;
   gap: 10px;
 }
-.compactOnly {
-  display: none;
-}
 @media (max-width: 1563px) {
-  .compactHide {
-    display: none;
-  }
-  .compactOnly {
-    display: flex;
-  }
   .fieldPair {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -318,9 +303,9 @@ table td.sideCell {
   }
 }
 
-/* The short layout's ticket (QA 37): pinned under the book at its own
-   height, so laid out tighter; at 1440 x 757 it is about 330 px in Limit
-   and 370 px in Stop with the options open, and nothing scrolls. */
+/* The ticket at every width and height (QA 37, 57): pinned under the book
+   at its own height, so laid out tight; at 1440 x 757 it is about 330 px
+   in Limit and 370 px in Stop with the options open, and nothing scrolls. */
 .ticket.ticketShort {
   gap: 6px;
 }
@@ -480,10 +465,6 @@ table td.sideCell {
   margin: 4px 8px;
 }
 
-.optionHide {
-  display: none;
-}
-
 .tabGroup {
   display: flex;
   align-items: stretch;
@@ -557,6 +538,19 @@ table td.sideCell {
    rows of tabs and actions ate the table's height at 768. */
 .account > .accountBar {
   flex-wrap: nowrap;
+}
+/* Close all and Cancel all, on every tab (QA 57): under 1280 px the verb
+   alone shows, so the action stays in the tab row with room for the tabs;
+   the scope ("on XYZ-PERP") stays in the button's name and its tooltip. */
+@media (width < 1280px) {
+  .bulkScope {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 .accountActions {
   display: flex;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The XM8-02 review: one test per finding that a test can hold.
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OrdersClient } from '../src/client/orders';
 import { BASE_KEPT, bucketOf, CandleSeries, NS_PER_SECOND } from '../src/store/candles';
@@ -140,24 +140,26 @@ describe('H1: the price shortcuts follow the book, the trades and the mark', () 
     const { orders } = session();
     const m = fakeMarket();
     render(<TicketPanel orders={orders} instrument={instrument} market={m.store} />);
-    expect(screen.getByText<HTMLButtonElement>('Bid').disabled).toBe(true);
+    // The ticket's own shortcuts (the Stop tab's are under it, hidden).
+    const ticket = within(screen.getByRole('form', { name: 'order ticket' }));
+    expect(ticket.getByText<HTMLButtonElement>('Bid').disabled).toBe(true);
     act(() => {
       m.state.top = { bid: { price: 3000n }, ask: { price: 3002n } };
       m.bump('book:42');
     });
-    fireEvent.click(screen.getByText('Bid'));
+    fireEvent.click(ticket.getByText('Bid'));
     expect(screen.getByLabelText<HTMLInputElement>('price').value).toBe('1500.0');
     act(() => {
       m.state.trades = [{ price: 3010n }];
       m.bump('trades:42');
     });
-    fireEvent.click(screen.getByText('Last'));
+    fireEvent.click(ticket.getByText('Last'));
     expect(screen.getByLabelText<HTMLInputElement>('price').value).toBe('1505.0');
     act(() => {
       m.state.mark = '1499.5';
       m.bump('mark:42');
     });
-    fireEvent.click(screen.getByText('Mark'));
+    fireEvent.click(ticket.getByText('Mark'));
     expect(screen.getByLabelText<HTMLInputElement>('price').value).toBe('1499.5');
   });
 
