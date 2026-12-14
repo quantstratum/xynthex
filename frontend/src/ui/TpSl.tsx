@@ -15,7 +15,6 @@ import { createPortal } from 'react-dom';
 import type { OrdersClient, TriggerTicket } from '../client/orders';
 import type { Instrument, MarketStore } from '../store/market';
 import {
-  formatPublished,
   formatQuantity,
   parsePrice,
   parseQuantity,
@@ -25,6 +24,7 @@ import {
   type Lots,
   type Ticks,
 } from '../units';
+import { priceProblem, qtyShapeProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
 import type { TriggerSource } from '../wire/orders';
 import { ConfirmBar } from './ConfirmBar';
@@ -70,14 +70,11 @@ export function capText(i: Instrument, lots: bigint, qty: string): string {
  */
 export function tpSlQtyProblem(i: Instrument, lots: bigint, qtyText: string): string | null {
   if (qtyText.trim() === '') return 'Enter a quantity';
-  let qty: Lots;
-  try {
-    qty = parseQuantity(qtyText, i.lot);
-  } catch (e) {
-    if (e instanceof UnitsError)
-      return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
-    throw e;
-  }
+  // The ticket's checks and sentences first (QA 77): not a number, 0 or
+  // below, off the lot.
+  const shape = qtyShapeProblem(i, qtyText);
+  if (shape !== null) return shape;
+  const qty = parseQuantity(qtyText, i.lot);
   const size = (lots < 0n ? -lots : lots) as Lots;
   if (qty > size) return `Quantity must be at most the position (${showQuantity(size, i.lot)})`;
   // The venue checks the size limits at placement (CORE 8.3.5): the
@@ -86,20 +83,18 @@ export function tpSlQtyProblem(i: Instrument, lots: bigint, qtyText: string): st
 }
 
 /**
- * Whether a TP or SL price field can be sent: blank (no leg) or a positive
- * multiple of the tick, read exactly as typed (thousands separators only as
- * the app writes them, "1,000.50"; never a sign, an exponent or a comma
- * decimal).
+ * Why a TP or SL price field can't be sent, or `null`: blank is no leg;
+ * otherwise the ticket's price check and sentence (QA 77), the text read
+ * exactly as typed (thousands separators only as the app writes them,
+ * "1,000.50"; never a sign, an exponent or a comma decimal).
  */
+export function tpSlPriceProblem(i: Instrument, text: string): string | null {
+  return text.trim() === '' ? null : priceProblem(i, text);
+}
+
+/** Whether a TP or SL price field can be sent: blank (no leg) or a price on the tick above 0. */
 export function tpSlPriceOk(i: Instrument, text: string): boolean {
-  if (text.trim() === '') return true;
-  try {
-    parsePrice(text, i.tick);
-    return true;
-  } catch (e) {
-    if (e instanceof UnitsError) return false;
-    throw e;
-  }
+  return tpSlPriceProblem(i, text) === null;
 }
 
 /** Said when the venue refused one leg of a TP/SL pair: the other leg is cancelled. */
@@ -135,13 +130,10 @@ export function tpSlTickets(
   const qty = parseQuantity(qtyText ?? whole, i.lot);
   const leg = (text: string, kind: 'stop' | 'takeProfit'): TriggerTicket | string | null => {
     if (text.trim() === '') return null;
-    let level: Ticks;
-    try {
-      level = parsePrice(text, i.tick);
-    } catch (e) {
-      if (e instanceof UnitsError) return 'Prices must be positive multiples of the tick';
-      throw e;
-    }
+    const problem = priceProblem(i, text);
+    if (problem !== null) return problem;
+    // On the tick and above 0: checked just above.
+    const level: Ticks = parsePrice(text, i.tick);
     return {
       instrument: i.id,
       side,
@@ -192,6 +184,7 @@ export function TpSlFields({
   lots,
   source = 'mark',
   onSent,
+  paired = false,
 }: {
   orders: OrdersClient;
   market: MarketStore;
@@ -199,6 +192,8 @@ export function TpSlFields({
   lots: bigint;
   source?: TriggerSource;
   onSent?: () => void;
+  /** Take profit and Stop loss side by side (the Stop tab). */
+  paired?: boolean;
 }) {
   useOrdersVersion(orders);
   useStoreKey(market, `trades:${i.id}`);
@@ -209,6 +204,8 @@ export function TpSlFields({
   const [qty, setQty] = useState(() => formatQuantity(tpSlDefaultQty(i, lots), i.lot));
   const qtyId = useId();
   const qtyProblemId = useId();
+  const tpProblemId = useId();
+  const slProblemId = useId();
   const parts = tpSlPartsNote(i, lots);
   const [note, setNote] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string[] | null>(null);
@@ -221,12 +218,27 @@ export function TpSlFields({
     orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
   const t = tpSlTickets(i, lots, tp, sl, source, qty);
   const across = typeof t === 'string' ? [] : legsAcross(market, i, t);
-  // Said under the field as it is typed (a blank field waits for Place).
+  // Each field is checked as it is typed, with the ticket's checks and
+  // sentences, and its problem said on its own line under it (QA 77); a
+  // blank field waits for Place. A price is kept as typed (QA 73: "-5.5e3"
+  // or "1,0.5" is refused, never read as another number).
   const qtyBad = qty.trim() === '' ? null : tpSlQtyProblem(i, lots, qty);
-  // A price is kept as typed and marked as it is typed when it is not one
-  // (QA 73: "-5.5e3" or "1,0.5" is refused, never read as another number).
-  const tpBad = !tpSlPriceOk(i, tp);
-  const slBad = !tpSlPriceOk(i, sl);
+  const tpBad = tpSlPriceProblem(i, tp);
+  const slBad = tpSlPriceProblem(i, sl);
+  // Place waits while a field holds text that is wrong, as the ticket's submit does.
+  const fieldBad = tpBad ?? slBad ?? qtyBad;
+  // A field's line, kept when empty: one line high, so nothing under it
+  // moves as a problem comes and goes; the whole sentence is its title.
+  const line = (id: string, problem: string | null) => (
+    <span
+      id={id}
+      className={`${ui.caption} ${ui.fieldError} ${ui.fieldLine}`}
+      aria-live="polite"
+      {...(problem === null ? {} : { title: problem })}
+    >
+      {problem}
+    </span>
+  );
   const send = () => {
     setConfirm(null);
     if (typeof t === 'string') {
@@ -247,6 +259,53 @@ export function TpSlFields({
     );
     if (sent === t.length) onSent?.();
   };
+  // The two prices: stacked in the row's popover; side by side in the
+  // Stop tab (`paired`), where each keeps its problem line and the form
+  // still fits the ticket at 1440 x 757.
+  const prices = (
+    <>
+      <div className={ui.field}>
+        <label className={ui.fieldLabel} htmlFor={tpId}>
+          <span>Take profit</span>
+          <span className={ui.fieldHint}>{source}</span>
+        </label>
+        <span className={ui.inputBox}>
+          <input
+            id={tpId}
+            aria-label="take profit price"
+            inputMode="decimal"
+            aria-invalid={tpBad !== null}
+            aria-describedby={tpBad === null ? undefined : tpProblemId}
+            value={tp}
+            onChange={(e) => {
+              setTp(e.target.value);
+            }}
+          />
+        </span>
+        {line(tpProblemId, tpBad)}
+      </div>
+      <div className={ui.field}>
+        <label className={ui.fieldLabel} htmlFor={slId}>
+          <span>Stop loss</span>
+          <span className={ui.fieldHint}>{source}</span>
+        </label>
+        <span className={ui.inputBox}>
+          <input
+            id={slId}
+            aria-label="stop loss price"
+            inputMode="decimal"
+            aria-invalid={slBad !== null}
+            aria-describedby={slBad === null ? undefined : slProblemId}
+            value={sl}
+            onChange={(e) => {
+              setSl(e.target.value);
+            }}
+          />
+        </span>
+        {line(slProblemId, slBad)}
+      </div>
+    </>
+  );
   return (
     <div
       role="group"
@@ -260,42 +319,7 @@ export function TpSlFields({
         place.current?.click();
       }}
     >
-      <div className={ui.field}>
-        <label className={ui.fieldLabel} htmlFor={tpId}>
-          <span>Take profit</span>
-          <span className={ui.fieldHint}>{source}</span>
-        </label>
-        <span className={ui.inputBox}>
-          <input
-            id={tpId}
-            aria-label="take profit price"
-            inputMode="decimal"
-            aria-invalid={tpBad}
-            value={tp}
-            onChange={(e) => {
-              setTp(e.target.value);
-            }}
-          />
-        </span>
-      </div>
-      <div className={ui.field}>
-        <label className={ui.fieldLabel} htmlFor={slId}>
-          <span>Stop loss</span>
-          <span className={ui.fieldHint}>{source}</span>
-        </label>
-        <span className={ui.inputBox}>
-          <input
-            id={slId}
-            aria-label="stop loss price"
-            inputMode="decimal"
-            aria-invalid={slBad}
-            value={sl}
-            onChange={(e) => {
-              setSl(e.target.value);
-            }}
-          />
-        </span>
-      </div>
+      {paired ? <div className={ui.fieldRow}>{prices}</div> : prices}
       <div className={ui.field}>
         <label className={ui.fieldLabel} htmlFor={qtyId}>
           <span>Quantity</span>
@@ -313,11 +337,7 @@ export function TpSlFields({
             }}
           />
         </span>
-        {qtyBad !== null && (
-          <span id={qtyProblemId} className={`${ui.caption} ${ui.fieldError}`} role="status">
-            {qtyBad}
-          </span>
-        )}
+        {line(qtyProblemId, qtyBad)}
       </div>
       {parts !== null && (
         <span className={ui.caption} role="status">
@@ -336,10 +356,11 @@ export function TpSlFields({
         ref={place}
         type="button"
         className={`${ui.button} ${ui.small}`}
-        aria-disabled={!live || orders.pending('placeTrigger')}
-        disabled={!live}
+        aria-disabled={!live || orders.pending('placeTrigger') || fieldBad !== null}
+        disabled={!live || fieldBad !== null}
+        title={fieldBad ?? undefined}
         onClick={() => {
-          if (orders.pending('placeTrigger')) return;
+          if (orders.pending('placeTrigger') || fieldBad !== null) return;
           if (across.length > 0) setConfirm(across);
           else send();
         }}

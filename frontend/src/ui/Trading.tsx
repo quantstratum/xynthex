@@ -22,7 +22,7 @@ import {
 import type { ConnectionState } from '../client/connection';
 import type { OrdersClient } from '../client/orders';
 import type { AccountStore, FillEvent } from '../store/account';
-import { type DustContext, sizeProblem } from './sizeLimits';
+import type { DustContext } from './sizeLimits';
 import type { Instrument, MarketStore } from '../store/market';
 import {
   averagePrice,
@@ -80,9 +80,8 @@ import {
   affordableLots,
   quantaExact,
   exactDiv,
-  plainDecimal,
-  textSign,
 } from '../units';
+import { priceProblem, qtyProblem } from './fieldProblems';
 import { derivedNow } from '../store/greeks';
 import { scaledDelta } from '../store/volMath';
 import { fitTabs, onTabKeys, tabProps, useTabRoom } from './tabs';
@@ -836,11 +835,15 @@ export function TicketPanel({
                       <Icon name="plus" />
                     </button>
                   </span>
-                  {priceBad !== null && (
-                    <span id={priceProblemId} className={`${ui.caption} ${styles.fieldProblem}`}>
-                      {priceBad}
-                    </span>
-                  )}
+                  {/* Kept when empty, one line high (QA 77): nothing under the
+                      fields moves as a problem comes and goes while typing. */}
+                  <span
+                    id={priceProblemId}
+                    className={`${ui.caption} ${styles.fieldProblem} ${ui.fieldLine}`}
+                    {...(priceBad === null ? {} : { title: priceBad })}
+                  >
+                    {priceBad}
+                  </span>
                 </div>
                 {market !== undefined && !trim && !compact && (
                   <Shortcuts
@@ -911,11 +914,13 @@ export function TicketPanel({
                       {contract}
                     </span>
                   )}
-                  {qtyBad !== null && (
-                    <span id={qtyProblemId} className={`${ui.caption} ${styles.fieldProblem}`}>
-                      {qtyBad}
-                    </span>
-                  )}
+                  <span
+                    id={qtyProblemId}
+                    className={`${ui.caption} ${styles.fieldProblem} ${ui.fieldLine}`}
+                    {...(qtyBad === null ? {} : { title: qtyBad })}
+                  >
+                    {qtyBad}
+                  </span>
                 </div>
               </div>
               {!trim && (
@@ -1493,55 +1498,6 @@ export interface TicketProblems {
   readonly price: string | null;
 }
 
-interface FieldProblems {
-  readonly price: string | null;
-  readonly qty: string | null;
-}
-const NO_FIELD_PROBLEM: FieldProblems = { price: null, qty: null };
-
-function qtyProblem(
-  i: Instrument,
-  qty: string,
-  balance: { readonly lots: bigint; readonly text: string } | null,
-  dust: DustContext | null = null,
-): string | null {
-  if (qty.trim() === '') return 'Enter a quantity';
-  if (plainDecimal(qty) === null) return 'Quantity is not a number';
-  // The sign first: 0 or below is a multiple of any lot.
-  const qtySign = textSign(qty);
-  if (qtySign !== null && qtySign <= 0) {
-    return `Quantity must be at least one lot (${formatPublished(i.lot)})`;
-  }
-  try {
-    const lots = parseQuantity(qty, i.lot);
-    const size = sizeProblem(i, lots, dust);
-    if (size !== null) return size;
-    if (balance !== null && lots > balance.lots) {
-      return `Quantity is above your balance of ${balance.text}`;
-    }
-  } catch (e) {
-    if (e instanceof UnitsError)
-      return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
-    throw e;
-  }
-  return null;
-}
-
-function priceProblem(i: Instrument, price: string): string | null {
-  if (price.trim() === '') return 'Enter a price';
-  if (plainDecimal(price) === null) return 'Price is not a number';
-  const priceSign = textSign(price);
-  if (priceSign !== null && priceSign <= 0) return 'Price must be above 0';
-  try {
-    if (parsePrice(price, i.tick) <= 0n) return 'Price must be above 0';
-  } catch (e) {
-    if (e instanceof UnitsError)
-      return `Price must be a multiple of the tick ${formatPublished(i.tick)}`;
-    throw e;
-  }
-  return null;
-}
-
 /**
  * Each field's problem: the quantity (and the price of a limit order) must
  * be a number on the grid. A number may carry thousands separators, as the
@@ -1890,8 +1846,16 @@ function OpenOrderRow({
   const closed = entryClosed(phase, i?.status);
   const [edit, setEdit] = useState<{ price: string; qty: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  // A field's problem, worded as the ticket words it and tied to its input.
-  const [bad, setBad] = useState<FieldProblems>(NO_FIELD_PROBLEM);
+  // Checked as it is typed, with the ticket's checks and sentences (QA 77):
+  // a field holding text that is wrong is marked and its sentence, tied to
+  // it, is on the row's line; a blank one is a prompt in Save's title. Save
+  // waits until both are right, as the ticket's submit does.
+  const typed =
+    edit !== null && i !== null ? ticketProblems(i, 'limit', edit.price, edit.qty) : null;
+  const saveProblem =
+    edit !== null && i !== null ? ticketProblem(i, 'limit', edit.price, edit.qty) : null;
+  const priceBad = edit !== null && edit.price.trim() !== '' ? (typed?.price ?? null) : null;
+  const qtyBad = edit !== null && edit.qty.trim() !== '' ? (typed?.qty ?? null) : null;
   const fieldIds = useId();
   const priceErrId = `${fieldIds}-price`;
   const qtyErrId = `${fieldIds}-qty`;
@@ -1936,13 +1900,7 @@ function OpenOrderRow({
     }
   };
   const save = () => {
-    if (i === null || edit === null || closed !== null) return;
-    const problems = { price: priceProblem(i, edit.price), qty: qtyProblem(i, edit.qty, null) };
-    setBad(problems);
-    if (problems.price !== null || problems.qty !== null) {
-      setNote(null);
-      return;
-    }
+    if (i === null || edit === null || closed !== null || saveProblem !== null) return;
     // Both fields passed the checks above, so they parse.
     const r = orders.replace(
       o.orderId,
@@ -1985,7 +1943,6 @@ function OpenOrderRow({
             if (i === null) return;
             setNote(null);
             setLastReplace(null);
-            setBad(NO_FIELD_PROBLEM);
             setEdit({
               price: formatPrice(o.price, i.tick),
               qty: formatQuantity(o.leaves, i.lot),
@@ -2000,8 +1957,8 @@ function OpenOrderRow({
             type="button"
             className={`${ui.button} ${ui.small}`}
             aria-label={`save ${o.orderId.toString()}`}
-            disabled={closed !== null}
-            title={closed ?? undefined}
+            disabled={closed !== null || saveProblem !== null}
+            title={closed ?? saveProblem ?? undefined}
             onClick={save}
           >
             Save
@@ -2033,11 +1990,12 @@ function OpenOrderRow({
           className={styles.cellInput}
           aria-label={`new price ${o.orderId.toString()}`}
           autoFocus
-          aria-invalid={bad.price !== null}
-          aria-describedby={bad.price === null ? undefined : priceErrId}
+          aria-invalid={priceBad !== null}
+          aria-describedby={priceBad === null ? undefined : priceErrId}
           onKeyDown={onKey}
           value={edit.price}
           onChange={(e) => {
+            setNote(null);
             setEdit({ ...edit, price: e.target.value });
           }}
         />
@@ -2056,11 +2014,12 @@ function OpenOrderRow({
         <input
           className={styles.cellInput}
           aria-label={`new quantity ${o.orderId.toString()}`}
-          aria-invalid={bad.qty !== null}
-          aria-describedby={bad.qty === null ? undefined : qtyErrId}
+          aria-invalid={qtyBad !== null}
+          aria-describedby={qtyBad === null ? undefined : qtyErrId}
           onKeyDown={onKey}
           value={edit.qty}
           onChange={(e) => {
+            setNote(null);
             setEdit({ ...edit, qty: e.target.value });
           }}
         />
@@ -2080,30 +2039,38 @@ function OpenOrderRow({
   const cancelPending = orders.pendingRequest('cancelOrder', o.orderId);
   const cancelWaited = useWaited(orders, cancelPending);
   const noAnswer = cancelPending !== undefined && cancelWaited;
-  const priceBad = edit !== null && bad.price !== null;
-  const qtyBad = edit !== null && bad.qty !== null;
+  const said = (
+    <>
+      {note !== null && (
+        <span className={ui.sell} title={note}>
+          {note}{' '}
+        </span>
+      )}
+      {priceBad !== null && (
+        <span id={priceErrId} className={ui.sell} title={priceBad}>
+          {priceBad}
+        </span>
+      )}
+      {qtyBad !== null && (
+        <span id={qtyErrId} className={ui.sell} title={qtyBad}>
+          {qtyBad}
+        </span>
+      )}
+      {noAnswer && <span id={noAnswerId}>No answer yet; the order may still be live. </span>}
+      {/* Said by the action cell's live region; shown here. */}
+      <span className={rowTone} aria-hidden="true">
+        {rowText}
+      </span>
+    </>
+  );
+  // While the order is modified its line is kept, one line high whatever
+  // it says (QA 76): a field's problem comes and goes as it is typed and
+  // nothing under the row moves; each sentence's whole text is its title.
   const problems =
-    note !== null || priceBad || qtyBad || noAnswer || rowText.trim() !== '' ? (
+    editing || note !== null || noAnswer || rowText.trim() !== '' ? (
       <tr className={styles.rowProblems}>
         <td colSpan={wide ? 11 : 9}>
-          <InBox>
-            {note !== null && <span className={ui.sell}>{note} </span>}
-            {priceBad && (
-              <span id={priceErrId} className={ui.sell}>
-                Refused: {bad.price}{' '}
-              </span>
-            )}
-            {qtyBad && (
-              <span id={qtyErrId} className={ui.sell}>
-                Refused: {bad.qty}{' '}
-              </span>
-            )}
-            {noAnswer && <span id={noAnswerId}>No answer yet; the order may still be live. </span>}
-            {/* Said by the action cell's live region; shown here. */}
-            <span className={rowTone} aria-hidden="true">
-              {rowText}
-            </span>
-          </InBox>
+          <InBox>{editing ? <div className={styles.editLine}>{said}</div> : said}</InBox>
         </td>
       </tr>
     ) : null;
@@ -3780,8 +3747,15 @@ export function AccountTabs({
     pickFocus.current = false;
     tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
   });
+  const collapsed = collapsible && !expanded && !printing;
   return (
-    <section className={`${ui.panel} ${styles.account}`} aria-label="account">
+    // One height whatever the tab holds or says (QA 76: the layout's, or
+    // the summary line's while collapsed); the rows scroll inside.
+    <section
+      className={`${ui.panel} ${styles.account}`}
+      aria-label="account"
+      {...(collapsed ? { 'data-collapsed': '' } : {})}
+    >
       <div className={`${ui.tabs} ${styles.accountBar}`}>
         {/* Whole tabs only (QA 61): the ones that do not fit leave the row
             for the "+N" menu, the selected one always stays. */}
@@ -3832,6 +3806,9 @@ export function AccountTabs({
               bulkOpenerRef.current = e.currentTarget;
               setNote(null);
               setConfirm(true);
+              // The confirm is in the panel's body: a collapsed panel opens
+              // (the summary line keeps its height, never a bar under it).
+              if (collapsible) setExpanded(true);
             }}
           >
             <span>
@@ -3841,7 +3818,7 @@ export function AccountTabs({
           </button>
         </span>
       </div>
-      {confirm && !bulk.disabled && (
+      {!collapsed && confirm && !bulk.disabled && (
         <ConfirmBar
           openerRef={bulkOpenerRef}
           action={bulk.full}
@@ -3878,12 +3855,12 @@ export function AccountTabs({
           }}
         />
       )}
-      {note !== null && (
+      {!collapsed && note !== null && (
         <p className={styles.note} role="status">
           {note}
         </p>
       )}
-      {collapsible && !expanded && !printing ? (
+      {collapsed ? (
         <AccountSummary
           orders={orders}
           market={market}
@@ -3910,6 +3887,7 @@ export function AccountTabs({
               ref={toggleRef}
               onClick={() => {
                 refocus.current = true;
+                setConfirm(false);
                 setExpanded(false);
               }}
             >
