@@ -578,6 +578,47 @@ impl Mirror {
         )
     }
 
+    /// The last mark and the last funding rate of `id`, if the view holds
+    /// them, sent right after its book snapshot (13.8.2) with the
+    /// snapshot's `instSeq`: a client that subscribes between two funding
+    /// events (every 8 simulated hours by default) or two marks shows them
+    /// at once. A client applies a mark or funding message at the held
+    /// `instSeq` without moving it (13.7).
+    #[must_use]
+    pub fn last_values(&self, id: InstrumentId) -> Vec<Server> {
+        let (feed_seq, release_t) = self.release();
+        let Some(i) = self.state.instruments.get(&id) else {
+            return Vec::new();
+        };
+        let inst_seq = Digits(i.inst_seq);
+        let mut out = Vec::new();
+        if let Some(mark) = &i.mark {
+            out.push(Server::Mark {
+                feed_seq,
+                release_t,
+                instrument: id.0,
+                inst_seq,
+                event_t: t(mark.t),
+                value: mark.value.into(),
+                open_interest: i.open_interest.map(Digits),
+            });
+        }
+        if let Some(funding) = &i.funding {
+            out.push(Server::FundingRate {
+                feed_seq,
+                release_t,
+                instrument: id.0,
+                inst_seq,
+                event_t: t(funding.t),
+                rate: funding.rate.into(),
+                premium: funding.premium.into(),
+                interest: funding.interest.into(),
+                mark: funding.mark.into(),
+            });
+        }
+        out
+    }
+
     /// The reference snapshot.
     #[must_use]
     pub fn reference(&self) -> Server {

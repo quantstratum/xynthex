@@ -358,6 +358,7 @@ impl Hub {
                 for feed in self.feeds.values_mut() {
                     feed.on_committed(*seq, *t, outputs.iter().map(VenueOutputs::venue_output));
                 }
+                self.open_accounts(outputs.iter().map(VenueOutputs::venue_output));
                 self.held
                     .on_committed(*seq, *t, outputs.iter().map(VenueOutputs::venue_output));
                 self.release_held();
@@ -378,6 +379,25 @@ impl Hub {
             }
             HubNotice::Status(status) => self.driver = Some(*status),
             HubNotice::Dispatched { .. } => {}
+        }
+    }
+
+    /// Accounts opened during the run (ADR 0019): each `AccountOpened` the
+    /// registry knows (the edge registers the account, with its feed,
+    /// before it pushes the open) gets collateral views from this input
+    /// on, as a declared account, when its feed is declared; otherwise it
+    /// has none (fail closed, as [`Self::with_feeds`] refuses such a feed).
+    fn open_accounts<'a>(&mut self, outputs: impl IntoIterator<Item = &'a VenueOutput>) {
+        let Some(registry) = &self.registry else {
+            return;
+        };
+        for out in outputs {
+            if let VenueOutput::AccountOpened(open) = out
+                && let Some(account) = registry.account(open.account)
+                && self.feeds.contains_key(&account.feed.0)
+            {
+                let _ = self.held.add_account(open.account, account.feed.0);
+            }
         }
     }
 
@@ -985,5 +1005,130 @@ impl<O: VenueOutputs + Clone> HubSink<O> for InlineHub {
         self.hub
             .on_notice::<O>(&HubNotice::Sealed { results: *results });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+    use xynthex_core::ledger::collateral::{AccountState, CollateralView};
+    use xynthex_core::venue::AccountOpen;
+    use xynthex_driver::external::FeedSet;
+    use xynthex_driver::feed::{Conflation, LatencyModel};
+    use xynthex_driver::scheduler::IngressLimits;
+    use xynthex_types::{BaseQ, CashQ, FeedId, SimDuration};
+
+    use crate::auth::Credentials;
+    use crate::feeds::{COLLATERAL_HELD, TRADES_KEPT};
+    use crate::outbound::{ConnectionKind, OutboundState};
+    use crate::registry::ExternalAccount;
+
+    const GUEST: AccountId = AccountId(42);
+
+    fn view(equity: i128) -> VenueOutput {
+        VenueOutput::Collateral(CollateralView {
+            account: GUEST,
+            cash_usdc: equity,
+            xyz: 0,
+            equity,
+            collateral: equity,
+            im: 0,
+            mm: 0,
+            state: AccountState::Healthy,
+            debt: 0,
+        })
+    }
+
+    fn committed(seq: u64, outputs: Vec<VenueOutput>) -> HubNotice<VenueOutput> {
+        HubNotice::Committed {
+            seq,
+            t: SimTime(seq),
+            outputs,
+        }
+    }
+
+    const fn release(seq: u64) -> HubNotice<VenueOutput> {
+        HubNotice::Release {
+            feed: 1,
+            seq,
+            t: SimTime(seq),
+        }
+    }
+
+    /// QA batch 2, bug B: an account opened during the run (a guest or a
+    /// sign up through `admin/account/open`, ADR 0019) is not in the
+    /// declared accounts `with_feeds` took. From its `AccountOpened` on,
+    /// its collateral views are held and released, so its account
+    /// snapshot carries the last one and its views queue the next ones.
+    #[test]
+    fn an_account_opened_during_the_run_gets_collateral_views() {
+        let (_ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), SimTime(0), (), []);
+        let feed = ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Listed,
+            latency: LatencyModel::Fixed(SimDuration(0)),
+            conflation: Conflation::EveryDelta,
+        };
+        let mut hub = Hub::new(Arc::clone(&registry))
+            .with_feeds(&[feed], [], TRADES_KEPT, COLLATERAL_HELD)
+            .expect("feeds");
+        // What the admin route does before it pushes the open.
+        assert!(registry.register_account(ExternalAccount {
+            account: GUEST,
+            cash: CashQ(5),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions: 2,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }));
+        // A view before the open is no view of a known account.
+        hub.on_notice(&committed(1, vec![view(1)]));
+        hub.on_notice(&release(1));
+        assert!(!hub.held().has_feed(GUEST));
+        hub.on_notice(&committed(
+            2,
+            vec![
+                VenueOutput::AccountOpened(AccountOpen {
+                    account: GUEST,
+                    max_sessions: 2,
+                    cash: 5,
+                    base: 0,
+                }),
+                view(5),
+            ],
+        ));
+        hub.on_notice(&release(2));
+        assert!(hub.held().has_feed(GUEST));
+        let proof = Credentials::new([(GUEST, b"guest".to_vec())])
+            .expect("credentials")
+            .authenticate(GUEST, b"guest")
+            .expect("proof")
+            .view_proof();
+        let records = Outbound::new(ConnectionKind::Subscriber, 8, || {});
+        let views = Outbound::new(ConnectionKind::Subscriber, 8, || {});
+        let (tx, rx) = sync_channel(1);
+        hub.on_request(HubRequest::AccountSnapshot {
+            proof,
+            queue: records,
+            views: Some(views.clone()),
+            reply: tx,
+        });
+        let snap = rx.try_recv().expect("answered").expect("a snapshot");
+        let collateral = snap.collateral.expect("the last released view");
+        assert_eq!((collateral.seq, collateral.view.equity), (2, 5));
+        assert_eq!(views.state(), OutboundState::Open, "subscribed to views");
+        // The next view reaches the account view connection.
+        hub.on_notice(&committed(3, vec![view(7)]));
+        hub.on_notice(&release(3));
+        let live: Vec<i128> = views.drain().iter().map(|h| h.view.equity).collect();
+        assert_eq!(live, [7]);
+        // A second open of the same account changes nothing.
+        let mut held = HeldViews::new([(GUEST, 1)], 4);
+        assert!(!held.add_account(GUEST, 2));
+        held.seal();
+        assert!(!held.add_account(AccountId(43), 1), "after the seal");
     }
 }
