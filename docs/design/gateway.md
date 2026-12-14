@@ -2993,10 +2993,16 @@ both on one connection for other clients, and states the risk.
 
 **Predicted funding (QA item 10).** A funding record exists only at a
 funding instant, every `H` (8 h by default, ECON 15.3), so a run shorter
-than `H`, as every live run of the `seconds` preset, never publishes one
+than `H`, as a live run of the `seconds` preset (20 minutes) that reaches no
+funding instant, publishes none
 and a perpetual had no rate to show. Under `serve` the edge knows the
 run's funding terms (the venue's `FundingParams` and its first funding
-instant, `RFullConfig::first_funding`, the one the scheduler arms), and
+instant, `RFullConfig::first_funding`, the one the scheduler arms; for
+the `seconds` and `short` presets on the epoch grid of `H`, 00:00, 08:00
+and 16:00 UTC, so across runs that continue the simulated clock the next
+instant stays put; one that falls on a run's end is paid one second into
+the next run, which starts on it, and announced so there; ECON 15.3 as
+implemented, QA item 58), and
 every `mark` of a perpetual, live or after a book snapshot, carries an
 optional object:
 
@@ -3018,6 +3024,10 @@ It is WS only: the SBE `Mark` (13.5) and FIX are unchanged, and an
 older client ignores the field (13.8.1). The frontend's perpetual header
 shows the predicted rate with the time to `nextFundingT`, the last
 published rate in its title once a funding event happened.
+`GET /api/v1/funding/{id}` answers the same prediction, at the REST
+view's release, as `predicted` beside the last record `funding` (QA item
+58); `null` for an instrument that is not a perpetual or without the
+run's funding terms.
 
 **`runStatus` (XM8-BE1).** The edge reads the hub's status (the driver's
 last status notice, section 3.3, and the time of the last committed
@@ -3112,7 +3122,7 @@ rule):
 | `/api/v1/trades/{id}?limit=n` | the last trades kept (13.2), newest first, `n <= trades_kept` |
 | `/api/v1/reference` | index, live forwards, open fixings, last settlements |
 | `/api/v1/marks` | the last mark of every instrument, with `instSeq`, and `openInterest` for a future, perpetual or option (XM8-14) |
-| `/api/v1/funding/{id}` | the last funding record of the perpetual |
+| `/api/v1/funding/{id}` | the last funding record of the perpetual (`funding`, null before the first), and its predicted funding at the view's release (`predicted`: `rate`, `premium`, `interest`, `nextFundingT`, as the WS `mark`'s `predictedFunding`, 13.8.2; null for another instrument) |
 | `/api/v1/run` | `runId`, `sealed`, `k`, `lagNs`, `lateCount`, the run's `phase`, `t`, `startT`, `endT`, `startWall` and `endWall` (as the WS `runStatus`, 13.8.2), the last `feedSeq` and `releaseT`, and `cashDecimals` and `xyzQuantum`, so a REST-only client learns the scale of amounts, and `economics` as the WS `welcome` (XM8-14) (the tier and clock mode are not answered); with `previous`, `verifyMismatch`, `verifyUnverifiable`, `waitingFor` and `waitingOn` as `/api/v1/status` (XM8-21) |
 | `/api/v1/status` | **public, no token** (XM8-BE1): `phase`, `runId`, `sealed`, `k`, `t`, `startT`, `endT`, `startWall`, `endWall` and `previous` as the WS `runStatus` (13.8.2), with `verifyMismatch` and `verifyUnverifiable` (the run directories whose verification failed, and those that could not be verified; also on the WS `runStatus`), and `waitingFor: "verification"` and `waitingOn` (the run id it waits for) while the backlog cap holds the run (XM8-21). With the history store, `history`: `state` (`ok`, `warning` after `restart_warn` runs in a row went back in time, `failed`), `written`, `dropped`, `skipped`, `restartStreak` and `failed` (XM9-M1b). It reads only memory: `serve` reads the run directories every 2 s. It reads no feed and names no account, for a login screen |
 | `/api/v1/account/orders` | the token's account: open orders (13.8.4) |

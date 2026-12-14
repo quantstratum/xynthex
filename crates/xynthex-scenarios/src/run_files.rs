@@ -3287,6 +3287,29 @@ pub const RFULL_CONFIG_SCHEMA_MARKET: u16 = 12;
 /// agent top up thresholds. Only the fundamental block carries it.
 pub const RFULL_CONFIG_SCHEMA_CONTINUOUS: u16 = 13;
 
+/// The R-FULL fundamental block version of a run with a market profile
+/// that funds on the epoch grid (QA item 58,
+/// [`crate::rfull::RFullConfig::funding_on_grid`]): the block of
+/// [`RFULL_CONFIG_SCHEMA_MARKET`] field by field, whose version says that
+/// the premium samples and the funding instants are on the epoch grid of
+/// their intervals (ECON 15.3) rather than counted from the start, a grid
+/// instant at the start paid one second in
+/// ([`crate::rfull::RFullConfig::first_funding`]). Written
+/// by the `serve` presets `seconds` and `short`; a version 12 block keeps
+/// its funding `H` after the start, so every run recorded before replays
+/// as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_GRID: u16 = 14;
+
+/// The fundamental block version of a run with a market profile: `grid`
+/// is [`crate::rfull::RFullConfig::funding_on_grid`].
+const fn market_version(grid: bool) -> u16 {
+    if grid {
+        RFULL_CONFIG_SCHEMA_MARKET_GRID
+    } else {
+        RFULL_CONFIG_SCHEMA_MARKET
+    }
+}
+
 /// True for the R-FULL versions with controlled slots: 10 and 11.
 const fn rfull_slotted(version: u16) -> bool {
     version == RFULL_CONFIG_SCHEMA_LOCKSTEP || version == RFULL_CONFIG_SCHEMA_BASELINE
@@ -4039,14 +4062,15 @@ fn rfull_blocks(cfg: &RFullConfig) -> Result<[Block; 3], XencError> {
 }
 
 /// The fundamental block version of `cfg`: [`RFULL_CONFIG_SCHEMA_MARKET`]
-/// with a market profile, [`RFULL_CONFIG_SCHEMA_FEEDBACK`] with feedback,
+/// with a market profile ([`RFULL_CONFIG_SCHEMA_MARKET_GRID`] when it funds
+/// on the epoch grid), [`RFULL_CONFIG_SCHEMA_FEEDBACK`] with feedback,
 /// its base version otherwise.
 fn rfull_fundamental_version(cfg: &RFullConfig) -> u16 {
     if cfg.continuous.is_some() {
         return RFULL_CONFIG_SCHEMA_CONTINUOUS;
     }
     match (cfg.market, cfg.feedback) {
-        (Some(_), _) => RFULL_CONFIG_SCHEMA_MARKET,
+        (Some(_), _) => market_version(cfg.funding_on_grid),
         (None, Feedback::Exogenous) => rfull_base_version(cfg),
         (None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
     }
@@ -4075,6 +4099,11 @@ fn rfull_blocks_at(cfg: &RFullConfig, version: u16) -> Result<[Block; 3], XencEr
     let invalid = || XencError::Invalid {
         what: "R-FULL config schema version",
     };
+    // The grid is recorded only beside a market profile (version 14); a
+    // continuous run funds on it whatever the flag says (version 13).
+    if cfg.funding_on_grid && (cfg.market.is_none() || cfg.continuous.is_some()) {
+        return Err(invalid());
+    }
     if let Some(c) = cfg.continuous {
         if version != RFULL_CONFIG_SCHEMA_CONTINUOUS {
             return Err(invalid());
@@ -4094,7 +4123,7 @@ fn rfull_blocks_at(cfg: &RFullConfig, version: u16) -> Result<[Block; 3], XencEr
         );
     }
     match (cfg.market, cfg.feedback, version) {
-        (Some(m), _, RFULL_CONFIG_SCHEMA_MARKET) => {
+        (Some(m), _, v) if v == market_version(cfg.funding_on_grid) => {
             let base = rfull_base_version(cfg);
             let feedback = feedback_record(cfg, base);
             rfull_blocks_base(cfg, base, feedback, Some(MarketRecord::of(&m)), None)
@@ -4102,6 +4131,7 @@ fn rfull_blocks_at(cfg: &RFullConfig, version: u16) -> Result<[Block; 3], XencEr
         (None, Feedback::Exogenous, v)
             if v != RFULL_CONFIG_SCHEMA_FEEDBACK
                 && v != RFULL_CONFIG_SCHEMA_MARKET
+                && v != RFULL_CONFIG_SCHEMA_MARKET_GRID
                 && v != RFULL_CONFIG_SCHEMA_CONTINUOUS =>
         {
             rfull_blocks_base(cfg, version, None, None, None)
@@ -4300,7 +4330,7 @@ fn rfull_blocks_base(
         )?,
         (feedback, Some(market), None) => block(
             SCHEMA_RFULL_FUNDAMENTAL,
-            RFULL_CONFIG_SCHEMA_MARKET,
+            market_version(cfg.funding_on_grid),
             &FundamentalConfigMarket {
                 v1: FundamentalConfig {
                     mode: if feedback.is_some() {
@@ -4541,6 +4571,8 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         baselines,
         market,
         continuous,
+        // Version 14 is version 12 with the funding on the epoch grid.
+        funding_on_grid: manifest.fundamental.version == RFULL_CONFIG_SCHEMA_MARKET_GRID,
     };
     cfg.validate()
         .map_err(|field| RunFileError::InvalidConfig { field })?;
@@ -4552,7 +4584,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
     }
     let at = match (cfg.continuous, cfg.market, cfg.feedback) {
         (Some(_), _, _) => RFULL_CONFIG_SCHEMA_CONTINUOUS,
-        (None, Some(_), _) => RFULL_CONFIG_SCHEMA_MARKET,
+        (None, Some(_), _) => market_version(cfg.funding_on_grid),
         (None, None, Feedback::Exogenous) => version,
         (None, None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
     };
@@ -4599,7 +4631,10 @@ fn rfull_fundamental_of(
     }
     if b.version == RFULL_CONFIG_SCHEMA_CONTINUOUS {
         // Version 13 is the fundamental block only, as version 12.
-        if version == RFULL_CONFIG_SCHEMA_CONTINUOUS || version == RFULL_CONFIG_SCHEMA_MARKET {
+        if version == RFULL_CONFIG_SCHEMA_CONTINUOUS
+            || version == RFULL_CONFIG_SCHEMA_MARKET
+            || version == RFULL_CONFIG_SCHEMA_MARKET_GRID
+        {
             return Err(schema());
         }
         let f: FundamentalConfigContinuous = decode_block(b, "fundamental")?;
@@ -4629,10 +4664,10 @@ fn rfull_fundamental_of(
             }),
         ));
     }
-    if b.version == RFULL_CONFIG_SCHEMA_MARKET {
-        // Version 12 is the fundamental block only; the other blocks carry
-        // the base version.
-        if version == RFULL_CONFIG_SCHEMA_MARKET {
+    if b.version == RFULL_CONFIG_SCHEMA_MARKET || b.version == RFULL_CONFIG_SCHEMA_MARKET_GRID {
+        // Versions 12 and 14 are the fundamental block only; the other
+        // blocks carry the base version.
+        if version == RFULL_CONFIG_SCHEMA_MARKET || version == RFULL_CONFIG_SCHEMA_MARKET_GRID {
             return Err(schema());
         }
         let f: FundamentalConfigMarket = decode_block(b, "fundamental")?;
@@ -5376,6 +5411,62 @@ mod tests {
         assert_eq!(m.agents.version, RFULL_CONFIG_SCHEMA_LOCKSTEP);
         assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET);
         assert_eq!(rfull_config_of(&m).unwrap(), lockstep);
+    }
+
+    /// QA item 58: a profile that funds on the epoch grid writes the same
+    /// fundamental block at version 14, and each version reads back to its
+    /// own config: 14 funds on the grid, 12 (every run recorded before)
+    /// `H` after its start, so both replay as they ran. Without a profile,
+    /// or in a continuous run, the flag is refused rather than dropped.
+    #[test]
+    fn a_market_profile_funding_on_the_grid_round_trips_at_version_14() {
+        use crate::rfull::MarketProfile;
+        const H: u64 = 8 * 3_600 * 1_000_000_000;
+        let plain = RFullConfig::seconds(7, 1).with_market(MarketProfile::LIQUID);
+        let before = rfull_manifest(&plain, fingerprint_input()).unwrap();
+        assert_eq!(before.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET);
+        let grid = plain.clone().with_funding_on_grid();
+        let m = rfull_manifest(&grid, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_GRID);
+        assert_eq!(m.fundamental.bytes, before.fundamental.bytes);
+        assert_eq!(m.initial_config, before.initial_config);
+        assert_eq!(m.agents, before.agents);
+        assert_ne!(m.run.run_id, before.run.run_id);
+        let read = rfull_config_of(&m).unwrap();
+        assert_eq!(read, grid);
+        assert!(read.funds_on_epoch_grid());
+        let old = rfull_config_of(&before).unwrap();
+        assert_eq!(old, plain);
+        assert!(!old.funds_on_epoch_grid());
+        // From the preset's 09:00 UTC start: 16:00 on the grid, 17:00 from
+        // the start.
+        let start = grid.start;
+        assert_eq!(read.first_funding(start).unwrap().0, start.0 + 7 * H / 8);
+        assert_eq!(old.first_funding(start).unwrap().0, start.0 + H);
+        // A version 14 block over a foreign base is refused as 12's.
+        let mut f: FundamentalConfigMarket = decode_block(&m.fundamental, "fundamental").unwrap();
+        f.base = RFULL_CONFIG_SCHEMA_MARKET;
+        let mut bad = m.clone();
+        bad.fundamental = block(
+            SCHEMA_RFULL_FUNDAMENTAL,
+            RFULL_CONFIG_SCHEMA_MARKET_GRID,
+            &f,
+        )
+        .unwrap();
+        assert!(matches!(
+            rfull_config_of(&bad),
+            Err(RunFileError::InvalidConfig {
+                field: "market.base"
+            })
+        ));
+        // The flag needs a profile, and a continuous run has its own.
+        let bare = RFullConfig::seconds(7, 1).with_funding_on_grid();
+        assert_eq!(bare.validate(), Err("funding_on_grid"));
+        assert!(rfull_manifest(&bare, fingerprint_input()).is_err());
+        let continuous = RFullConfig::continuous(7, Some(1)).with_funding_on_grid();
+        assert_eq!(continuous.validate(), Err("funding_on_grid"));
+        assert!(rfull_manifest(&continuous, fingerprint_input()).is_err());
+        assert!(RFullConfig::continuous(7, Some(1)).funds_on_epoch_grid());
     }
 
     /// The refusals of an R-M2 feedback block over a
