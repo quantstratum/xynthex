@@ -3,11 +3,18 @@
 // is in the tab order, and the arrow keys (with Home and End) move between
 // tabs and select the one they land on.
 
-import { useEffect, useState, type KeyboardEvent, type RefObject } from 'react';
+import { useLayoutEffect, useState, type KeyboardEvent, type RefObject } from 'react';
 
-/** The tablist's key handler: Left / Right wrap, Home and End go to the ends. */
+/**
+ * The tablist's key handler: Left / Right wrap, Home and End go to the
+ * ends; a tab left out of the row (`data-cut`, in its "+N" menu) is skipped.
+ */
 export function onTabKeys(e: KeyboardEvent<HTMLElement>): void {
-  const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]:not([disabled])')];
+  const tabs = [
+    ...e.currentTarget.querySelectorAll<HTMLElement>(
+      '[role="tab"]:not([disabled]):not([data-cut])',
+    ),
+  ];
   const at = tabs.findIndex((t) => t === document.activeElement);
   if (at === -1 || tabs.length === 0) return;
   const to =
@@ -36,68 +43,74 @@ export const tabProps = (selected: boolean, panel: string) => ({
 });
 
 /**
- * A tab row that scrolls sideways (the account panel's at 1024 px and
- * under, QA 41): which edges have tabs past them, for the fade, and the
- * names of the tabs not wholly in view, for the "+N" hint.
+ * A tab row that shows whole tabs only (QA 61): the account panel's at
+ * 1024 px and under had a sliver of the next tab ("Order history 1 A")
+ * before its "+N". The tabs that do not fit leave the row (they stay in
+ * the DOM, laid out off the row so their width is still measured) and
+ * the "+N" menu lists them.
  */
-export interface TabOverflow {
-  /** `left`, `right`, `both` or `none`: the edges with tabs past them. */
-  readonly fade: 'none' | 'left' | 'right' | 'both';
-  /** The tabs cut or out of view, in order, by their names. */
-  readonly hidden: readonly string[];
-  /** The first of them past the right edge, by name (none: they are all past the left). */
-  readonly next: string | null;
+export interface TabRoom {
+  /** The width the tabs and the "+N" button share. */
+  readonly room: number;
+  /** Each tab's own width, in order. */
+  readonly widths: readonly number[];
 }
 
-export const NO_OVERFLOW: TabOverflow = { fade: 'none', hidden: [], next: null };
+/** The room kept for the "+N" button (and its gap) when a tab is left out. */
+export const MORE_TABS_WIDTH = 44;
 
-/** A tab's name: its label without its count (the first text in it). */
-export function tabName(tab: Element): string {
-  const first = tab.firstChild;
-  return (first?.nodeType === 3 ? first.textContent : tab.textContent)?.trim() ?? '';
-}
-
-/** Measure a tab row: what is past its edges now. */
-export function tabOverflow(list: HTMLElement): TabOverflow {
-  const box = list.getBoundingClientRect();
-  const hidden: string[] = [];
-  let next: string | null = null;
-  for (const t of list.querySelectorAll('[role="tab"]')) {
-    const r = t.getBoundingClientRect();
-    const pastRight = r.right > box.right + 0.5;
-    if (r.left < box.left - 0.5 || pastRight) {
-      hidden.push(tabName(t));
-      if (pastRight && next === null) next = tabName(t);
-    }
+/**
+ * Which tabs are shown whole in `room`: every one when all fit; else the
+ * leading ones that fit beside the "+N" button (`more` px), and the
+ * selected one always, in its place among them.
+ */
+export function fitTabs(
+  widths: readonly number[],
+  room: number,
+  selected: number,
+  more: number = MORE_TABS_WIDTH,
+): boolean[] {
+  const total = widths.reduce((a, w) => a + w, 0);
+  if (total <= room + 0.5) return widths.map(() => true);
+  const shown = widths.map((_, k) => k === selected);
+  let used = widths[selected] ?? 0;
+  for (const [k, w] of widths.entries()) {
+    if (k === selected) continue;
+    // The leading tabs only: one that does not fit ends the row.
+    if (used + w > room - more + 0.5) break;
+    used += w;
+    shown[k] = true;
   }
-  const left = list.scrollLeft > 0.5;
-  const right = list.scrollLeft + list.clientWidth < list.scrollWidth - 0.5;
-  const fade = left && right ? 'both' : left ? 'left' : right ? 'right' : 'none';
-  return { fade, hidden, next };
+  return shown;
 }
 
-const same = (a: TabOverflow, b: TabOverflow) =>
-  a.fade === b.fade && a.next === b.next && a.hidden.join('\n') === b.hidden.join('\n');
-
-/** `tabOverflow` of the row, kept as it scrolls and resizes. */
-export function useTabOverflow(ref: RefObject<HTMLElement | null>): TabOverflow {
-  const [state, setState] = useState<TabOverflow>(NO_OVERFLOW);
-  useEffect(() => {
-    const list = ref.current;
-    if (list === null || typeof ResizeObserver === 'undefined') return;
+/** The row's room and its tabs' widths, kept as they resize (`null` before the first measure). */
+export function useTabRoom(
+  box: RefObject<HTMLElement | null>,
+  list: RefObject<HTMLElement | null>,
+): TabRoom | null {
+  const [state, setState] = useState<TabRoom | null>(null);
+  useLayoutEffect(() => {
+    const b = box.current;
+    const l = list.current;
+    if (b === null || l === null || typeof ResizeObserver === 'undefined') return;
     const measure = () => {
-      const now = tabOverflow(list);
-      setState((s) => (same(s, now) ? s : now));
+      const now: TabRoom = {
+        room: b.clientWidth,
+        widths: [...l.querySelectorAll('[role="tab"]')].map((t) => t.getBoundingClientRect().width),
+      };
+      setState((s) =>
+        s !== null && s.room === now.room && s.widths.join() === now.widths.join() ? s : now,
+      );
     };
-    // The observer reports the row once as it starts, then on every resize.
+    // The observer reports each box once as it starts, then on every resize
+    // (a tab's count growing a digit too, shown or not).
     const ro = new ResizeObserver(measure);
-    ro.observe(list);
-    for (const t of list.children) ro.observe(t);
-    list.addEventListener('scroll', measure, { passive: true });
+    ro.observe(b);
+    for (const t of l.children) ro.observe(t);
     return () => {
       ro.disconnect();
-      list.removeEventListener('scroll', measure);
     };
-  }, [ref]);
+  }, [box, list]);
   return state;
 }

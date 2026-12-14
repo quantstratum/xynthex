@@ -399,11 +399,12 @@ describe('27: the header titles read as the screen', () => {
 });
 
 describe('32: the account tab bar keeps one row', () => {
-  it('no wrap at any width: the tabs scroll, the actions stay at the right', () => {
+  it('no wrap at any width: the tabs that do not fit leave the row, the actions stay at the right', () => {
     const t = css('Trading.module.css');
     expect(t).not.toMatch(/\.tabGroup \{\s*flex-wrap: wrap;/);
     expect(rule(t, '.account > .accountBar')).toMatch(/flex-wrap: nowrap;/);
-    expect(rule(t, '.accountTabs')).toMatch(/overflow-x: auto;/);
+    // QA 61: whole tabs only, the rest in the "+N" menu (no sideways scroll).
+    expect(rule(t, '.accountTabs')).toMatch(/overflow: hidden;/);
     expect(rule(t, '.accountActions')).toMatch(/white-space: nowrap;/);
   });
 });
