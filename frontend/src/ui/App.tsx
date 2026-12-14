@@ -27,6 +27,7 @@ import { Tape } from './Tape';
 import {
   notifyIfLive,
   ReconnectBanner,
+  RunChangeNotice,
   SealingModal,
   StaleBadge,
   StartingOverlay,
@@ -200,8 +201,11 @@ export function App({
     ended: store.runEnded(),
   };
   // Between runs the stream is down or ended: the public status says when the next one starts.
+  // While the run is starting it is read too: only it says what the start waits for
+  // (`waitingFor`, a verification backlog), which the WS runStatus does not carry.
+  const startingNow = runPhase({ ...input, runPhase: store.runStatus()?.phase }) === 'starting';
   const publicStatus = usePublicStatus(
-    store.connectionState() !== 'open' || store.runEnded(),
+    store.connectionState() !== 'open' || store.runEnded() || startingNow,
     undefined,
     undefined,
     market.welcomeMessage()?.runId ?? null,
@@ -385,6 +389,7 @@ export function App({
           unverifiable={store.runStatus()?.verifyUnverifiable ?? publicStatus?.verifyUnverifiable}
         />
         {phase !== 'sealing' && <ReconnectBanner market={market} orders={orders} />}
+        {phase !== 'sealing' && <RunChangeNotice orders={orders} />}
         {phase !== 'sealing' && <LostTriggers orders={orders} market={market.store} />}
       </div>
       {/* Under a modal overlay the app is inert: no focus, no clicks (the top bar stays, for logout). */}

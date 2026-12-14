@@ -106,7 +106,14 @@ export function TokenGate({
   authBusy = false,
   authError = null,
   authLoading = false,
+  onRenew,
 }: {
+  /**
+   * A cookie session (guest or Google, QA 45): its gateway token is minted
+   * from the session cookie, so "Try again" renews it here instead of
+   * asking for a pasted token, and no copy sends the user to the operator.
+   */
+  onRenew?: (() => void) | undefined;
   /** The auth config has not answered yet: the sign-in buttons hold their place. */
   authLoading?: boolean;
   /** Public auth capabilities from `xynthex-auth`, if deployed. */
@@ -227,6 +234,11 @@ export function TokenGate({
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     setEditedAfter(null);
+    if (token.trim() === '' && error !== null && onRenew !== undefined) {
+      // A cookie session refused: renew its token, nothing to paste.
+      onRenew();
+      return;
+    }
     if (token.trim() === '') {
       setEmpty(true);
       field.current?.focus();
@@ -304,6 +316,8 @@ export function TokenGate({
     // token marks it invalid (another refusal may leave the token good).
     const described = rejected && editedAfter !== error;
     const invalid = tokenRefused && described;
+    // A cookie session's refusal: its token is renewed, never pasted.
+    const cookie = onRenew !== undefined;
     card = (
       <form
         className={styles.card}
@@ -462,7 +476,9 @@ export function TokenGate({
             <span>
               <strong className={`${ui.heading} ${styles.error}`}>
                 {tokenRefused && revoked !== null
-                  ? 'Session ended'
+                  ? cookie
+                    ? 'Session token refused'
+                    : 'Session ended'
                   : tokenRefused
                     ? 'Token not accepted'
                     : 'Connection refused'}
@@ -471,8 +487,9 @@ export function TokenGate({
               <span className={`${ui.caption} ${ui.secondary}`}>
                 {tokenRefused && revoked !== null ? (
                   <>
-                    Your token was refused when reconnecting (reason {error}): it has expired or was
-                    revoked.{' '}
+                    {cookie
+                      ? `Your session's token was refused when reconnecting (reason ${error}), and so was a renewed one.`
+                      : `Your token was refused when reconnecting (reason ${error}): it has expired or was revoked.`}{' '}
                     {revoked.hadSession
                       ? revoked.cod === 'on'
                         ? 'Your order session has ended; with Cancel on disconnect on, the venue cancels your resting orders. '
@@ -480,13 +497,17 @@ export function TokenGate({
                           ? 'Your order session has ended; Cancel on disconnect was off, so your resting orders stay. '
                           : 'Your order session has ended; if Cancel on disconnect was on, the venue cancels your resting orders. '
                       : ''}
-                    Paste a new token, or ask the operator for one.
+                    {cookie
+                      ? 'Try again to renew it from your sign in.'
+                      : 'Paste a new token, or ask the operator for one.'}
                   </>
                 ) : (
                   <>
                     The gateway answered error · reason {error}.{' '}
                     {tokenRefused
-                      ? 'Check the token or ask the operator for a new one.'
+                      ? cookie
+                        ? "Try again to renew your session's token."
+                        : 'Check the token or ask the operator for a new one.'
                       : 'The gateway gave this reason; the token may still be good.'}
                   </>
                 )}
@@ -520,8 +541,16 @@ export function TokenGate({
           />
           Cancel my orders if I disconnect (COD)
         </label>
-        <button type="submit" className={`${ui.button} ${ui.block} ${ui.large}`}>
-          {rejected ? 'Try again' : 'Connect'}
+        <button
+          type="submit"
+          className={`${ui.button} ${ui.block} ${ui.large}`}
+          disabled={rejected && cookie && authBusy}
+        >
+          {rejected && cookie && authBusy
+            ? 'Renewing the session…'
+            : rejected
+              ? 'Try again'
+              : 'Connect'}
         </button>
         <hr className={styles.rule} />
         <span className={styles.runRow}>
@@ -600,7 +629,8 @@ export function TokenGate({
         </span>
         <p className={styles.pitchText}>
           A deterministic exchange with deep, tight books: one perpetual, dated futures and eight
-          option chains on XYZ, settled in USDC. Each run picks up where the last one ended.
+          option chains on XYZ, settled in USDC. Prices carry on from one run to the next; your
+          account starts each run fresh, with its balances.
         </p>
         <dl className={styles.stats}>
           {(

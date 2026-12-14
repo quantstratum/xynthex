@@ -14,6 +14,7 @@ import {
 import {
   NO_ANSWER_MS,
   OPEN_TIMEOUT_MS,
+  BUSY_RETRIES,
   type RequestEntry,
   type Ticket,
   refusalKind,
@@ -1212,14 +1213,28 @@ function SessionRefusal({ orders, reason }: { orders: OrdersClient; reason: stri
       <span role="status" aria-label="session busy">
         Session busy ({reason}): {busyCause(reason)}.
       </span>{' '}
-      {left > 0 ? (
+      {orders.busyRetrying() ? (
+        // QA 52: retried by itself, with Retry as the manual fallback.
+        <>
+          {`Retrying in ${String(left)} s (attempt ${String(orders.busyRetryCount())} of ${String(BUSY_RETRIES)}).`}{' '}
+          <button
+            type="button"
+            className={`${ui.button} ${ui.small}`}
+            onClick={() => {
+              orders.retryOpenNow();
+            }}
+          >
+            Retry now
+          </button>
+        </>
+      ) : left > 0 ? (
         `Try again in ${String(left)} s.`
       ) : (
         <button
           type="button"
           className={`${ui.button} ${ui.small}`}
           onClick={() => {
-            orders.openSession(orders.preferredCod());
+            orders.retryOpenNow();
           }}
         >
           Retry

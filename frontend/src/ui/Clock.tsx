@@ -23,12 +23,16 @@ export function Clock({
   useStoreKey(store, 'clock');
   useStoreKey(store, 'run');
   const run = store.runStatus();
-  const t = store.simulatedTime() ?? (run === null ? (fallback?.t ?? null) : null);
+  const raw = store.simulatedTime() ?? (run === null ? (fallback?.t ?? null) : null);
+  // Before the run has a time the frames say 0 (the epoch), or a time
+  // before the run's start: no real time yet (QA r8 c).
+  const start = run?.startT ?? fallback?.startT;
+  const t = raw === null || raw === 0n || (start !== undefined && raw < start) ? null : raw;
   const k = run === null ? fallback?.k : undefined;
   return (
     <span role="group" aria-label="clock">
       <span title="simulated time (UTC)">
-        sim {t === null ? 'none' : <SimTime text={formatSimTime(t)} />}
+        sim {t === null ? '—' : <SimTime text={formatSimTime(t)} />}
       </span>{' '}
       <span className={styles.wall} title="wall time, not simulated">
         {run === null && k !== undefined ? (
