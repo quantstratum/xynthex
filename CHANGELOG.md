@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-15
+
+### Fixed
+
+- Frontend: the account panel under the chart has a fixed height whatever the active tab or message; its content scrolls inside, the tab bar and the chart never move, and a refused Modify reports on a fixed line in the row with the field outlined.
+- Frontend: the ticket, Modify and TP/SL validate the same way and with the same messages: inline while typing, one fixed line per field, and the action button disabled while a field is invalid; prices of 0 or below are refused in TP/SL too.
+- Frontend: the options chain forward detail (forward, index, neighbouring strikes) reaches assistive technology; the label keeps 2.5 px from the ATM badge by every box.
+
 ## [1.0.9] - 2026-12-15
 
 ### Fixed
