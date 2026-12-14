@@ -8,6 +8,38 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-14
+
+### Fixed
+
+- Server: a new account's order session opened right after the welcome was
+  refused with `SessionLimit` (the account snapshot and the open now have
+  separate wait slots).
+- Server: accounts opened at runtime (guest and Google sign-ups) got no
+  collateral views; they are added to the hub's held views, and are kept
+  and declared again across runs (no more `NotExternal` after a run change).
+- Server: the subscribe snapshot carries the instrument's last mark and
+  funding rate, so the perpetual's funding no longer shows a dash until the
+  next funding event.
+- Frontend: after a run change the market stream remaps what was watched by
+  symbol and subscribes once the new run's definitions arrive (no more
+  permanent "No book yet · Error"); deep links use the symbol (`#s=`).
+- Frontend: sizes in XYZ everywhere (book, trades, depth, volume); zero PnL
+  in a neutral colour; accessible names that match the visible values.
+- Frontend: the order ticket's and stop form's submit never move under the
+  pointer; kit selects in the stop form; "Edit trigger" / "Place anyway".
+- Frontend: the Account modal has its panel, styled inputs and a proper
+  modal dialog (focus, Escape, name).
+- Frontend: login card buttons share one width; an empty Connect says so;
+  the sign-in buttons hold their place while the auth config loads.
+
+### Added
+
+- Landing: "Connect your client" with every protocol's endpoint and Copy,
+  Google's G on its sign-in button, and a footer with QuantStratum's mark,
+  a link to quantstratum.com and the Xynthex release.
+- Open Graph and Twitter tags with a preview image, and a favicon.
+
 ## [1.0.0] - 2026-12-14
 
 ### Public auth service, admin endpoints & web account UI (ADR 0019)
