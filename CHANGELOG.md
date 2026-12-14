@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-15
+
+### Fixed
+
+- Frontend: the Add funds amounts keep exactly what was typed or pasted; anything other than a whole number is marked "Whole numbers only" and Deposit, the steppers and the quick adds stay disabled (1.0.8 stripped characters and could turn 1.5 into 15). Every numeric field was audited: none changes the magnitude of what was entered; TP/SL prices are flagged while typing; the admin bot counts are validated text fields instead of number inputs.
+- Frontend: the options chain forward label keeps clear of the ATM badge, shows its detail on hover, and the ATM strike cell describes it for assistive technology.
+
 ## [1.0.8] - 2026-12-14
 
 ### Fixed
