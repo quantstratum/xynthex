@@ -2218,15 +2218,36 @@ cost of carry that rule 3 uses for dated futures.
 - Each funding event records `Pbar`, the number of valid samples, `i`,
   `rate`, `mark_P` and the per-account amounts, and is part of the tape.
 
-**As implemented (QA item 58).** The epoch grid above is what a
-continuous run (XM9-M4) and the `serve` presets `seconds` and `short`
-(`RFullConfig::funding_on_grid`) use, premium samples included: each
-`serve` run continues the simulated clock of the one before, so the next
-funding instant stays put from run to run and the run that reaches it
-funds. B4, R-M3, the library and every run recorded before keep their
-first funding `H` after `t_0` (and premium samples from `t_0`), so
-their records replay as they ran; the fundamental block version says
-which (`docs/design/core-sequencer.md`, R-FULL groups).
+**As implemented (QA item 58).** A continuous run (XM9-M4) and the
+`serve` presets `seconds` and `short` (`RFullConfig::funding_on_grid`)
+take their premium samples and funding instants on the epoch grid above.
+B4, R-M3, the library and every run recorded before keep their first
+funding `H` after `t_0` (and premium samples from `t_0`), so their
+records replay as they ran; the fundamental block version says which
+(`docs/design/core-sequencer.md`, R-FULL groups).
+
+The `serve` presets run 20 minute runs, each continuing the simulated
+clock of the one before, so a grid instant is usually held by one run,
+and two cases differ from a single long run:
+
+- A run's stop comes first at its end instant (class 0), so a run never
+  pays a grid instant on its end. The next run starts at the previous
+  one's last instant aligned up to the minute, so it starts on that grid
+  instant (also after an early stop in the last minute before it), and
+  at its own start the funding sub-step would come before the listing and
+  the first mark. Such a run pays the grid instant at `t_0 + 1 s`, its
+  first mark instant, and the next ones on the grid. Each grid instant is
+  therefore paid once: at `t_f` inside the run that holds it, or one
+  second into the run that starts on it. A continuous run keeps its rule
+  (its first instant strictly after `t_0`). A run whose start is not
+  continued from the run before (the first on a fresh volume, a declared
+  start, a carry refused, or a start moved past an expiry) may skip one.
+- The premium samples are not carried from run to run: the funding of a
+  grid instant averages only the valid samples its run took in
+  `(t_f - H, t_f]`, at most one a minute since the run's start (at most 20
+  for a 20 minute run) rather than the whole interval of 15.1; one paid a
+  second into a run has none, so its premium is 0 and its rate is the
+  interest's.
 
 ## 16. Futures PnL mode for v1
 

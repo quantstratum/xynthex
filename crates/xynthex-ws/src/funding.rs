@@ -28,13 +28,19 @@ pub struct FundingTerms {
     /// The venue's funding parameters (ECON 15).
     pub params: FundingParams,
     /// The run's first funding instant; the next ones follow every
-    /// `params.interval`.
+    /// `params.interval` from it, or on the epoch grid of the interval
+    /// with `grid`.
     pub first: SimTime,
+    /// The funding instants after `first` are the multiples of the
+    /// interval (ECON 15.3), as a run that funds on the epoch grid pays
+    /// them; `first` itself may be off it, one second into a run that
+    /// starts on a grid instant (QA item 58).
+    pub grid: bool,
 }
 
 impl FundingTerms {
     /// The first funding instant after `t`: `first`, or the next one on its
-    /// grid of `H`. `None` past the clock.
+    /// grid of `H` (the epoch grid with `grid`). `None` past the clock.
     #[must_use]
     pub fn next_after(&self, t: SimTime) -> Option<SimTime> {
         let h = self.params.interval.0;
@@ -43,6 +49,12 @@ impl FundingTerms {
         }
         if t < self.first {
             return Some(self.first);
+        }
+        if self.grid {
+            return (t.0 / h)
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(h))
+                .map(SimTime);
         }
         let n = (t.0 - self.first.0) / h + 1;
         n.checked_mul(h)
@@ -154,6 +166,7 @@ mod tests {
                 cap: Decimal::new(75, 4),
             },
             first: SimTime(100 * HOUR),
+            grid: false,
         }
     }
 
@@ -221,6 +234,28 @@ mod tests {
             Some(SimTime(f.first.0 + 2 * h))
         );
         assert_eq!(f.next_after(SimTime(u64::MAX)), None);
+    }
+
+    /// QA item 58: a run that starts on a grid instant pays it one second
+    /// in; the next instants are the multiples of `H` again.
+    #[test]
+    fn on_the_grid_the_instants_after_the_first_are_multiples_of_h() {
+        let h = 8 * HOUR;
+        let f = FundingTerms {
+            first: SimTime(96 * HOUR + 1_000_000_000),
+            grid: true,
+            ..terms(Decimal::ZERO)
+        };
+        assert_eq!(f.next_after(SimTime(96 * HOUR)), Some(f.first));
+        assert_eq!(f.next_after(f.first), Some(SimTime(96 * HOUR + h)));
+        assert_eq!(
+            f.next_after(SimTime(96 * HOUR + h)),
+            Some(SimTime(96 * HOUR + 2 * h))
+        );
+        assert_eq!(f.next_after(SimTime(u64::MAX)), None);
+        // Counted from the first, the same terms would drift off the grid.
+        let counted = FundingTerms { grid: false, ..f };
+        assert_eq!(counted.next_after(f.first), Some(SimTime(f.first.0 + h)));
     }
 
     /// ECON 15.1 and 15.2 on the view: P = (98.50 - 98) / 98, the clamp of

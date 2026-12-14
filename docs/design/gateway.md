@@ -2998,10 +2998,11 @@ funding instant, publishes none
 and a perpetual had no rate to show. Under `serve` the edge knows the
 run's funding terms (the venue's `FundingParams` and its first funding
 instant, `RFullConfig::first_funding`, the one the scheduler arms; for
-the `seconds` and `short` presets, as for a continuous run, on the epoch
-grid of `H`, 00:00, 08:00 and 16:00 UTC, ECON 15.3, so across runs that
-continue the simulated clock the next instant stays put and the run that
-reaches it funds; QA item 58), and
+the `seconds` and `short` presets on the epoch grid of `H`, 00:00, 08:00
+and 16:00 UTC, so across runs that continue the simulated clock the next
+instant stays put; one that falls on a run's end is paid one second into
+the next run, which starts on it, and announced so there; ECON 15.3 as
+implemented, QA item 58), and
 every `mark` of a perpetual, live or after a book snapshot, carries an
 optional object:
 

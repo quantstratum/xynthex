@@ -115,13 +115,22 @@ hash and run id, and a replay rebuilds them.
 
 Funding follows the simulated clock, not the run: the `seconds` and
 `short` presets fund the perpetual on the grid of its 8 hour interval,
-at 00:00, 08:00 and 16:00 UTC simulated (ECON 15.3), as the `continuous`
-preset does. The perpetual's header counts down to the next instant
-across runs, and the 20 minute run that reaches it funds every open
-perpetual position (about one run in 24). The grid is recorded in the
-manifest (fundamental block version 14), so a replay funds at the same
-instants; a run recorded before it, whose funding came 8 hours after its
-start, replays as it ran.
+at 00:00, 08:00 and 16:00 UTC simulated (ECON 15.3). The perpetual's
+header counts down to the next instant across runs, and each instant is
+paid once, to every open perpetual position (about one run in 24). From
+the preset's 09:00 start the 20 minute runs end exactly on those
+instants; a run's stop comes first at its end, so the run that ends on
+one does not pay it, and the next run, which starts there, pays it at its
+first mark one second in (the countdown reaches 0 and the next run shows
+one second left). The same holds after an early stop in the last minute
+before an instant. The premium samples are not carried between runs, so
+the rate averages only the samples of the run that pays (at most 20; none
+for a payment one second into a run, whose rate is then the interest
+rate). A run that does not continue from the previous one (a fresh
+volume, a declared start, a refused carry) may skip an instant. The grid
+is recorded in the manifest (fundamental block version 14), so a replay
+funds at the same instants; a run recorded before it, whose funding came
+8 hours after its start, replays as it ran.
 
 The roll is not supported yet, so no listed expiry may fall inside a run:
 if the options listed at the carried start include one before the run's

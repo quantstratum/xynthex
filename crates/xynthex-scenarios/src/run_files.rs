@@ -3292,7 +3292,9 @@ pub const RFULL_CONFIG_SCHEMA_CONTINUOUS: u16 = 13;
 /// [`crate::rfull::RFullConfig::funding_on_grid`]): the block of
 /// [`RFULL_CONFIG_SCHEMA_MARKET`] field by field, whose version says that
 /// the premium samples and the funding instants are on the epoch grid of
-/// their intervals (ECON 15.3) rather than counted from the start. Written
+/// their intervals (ECON 15.3) rather than counted from the start, a grid
+/// instant at the start paid one second in
+/// ([`crate::rfull::RFullConfig::first_funding`]). Written
 /// by the `serve` presets `seconds` and `short`; a version 12 block keeps
 /// its funding `H` after the start, so every run recorded before replays
 /// as it ran.

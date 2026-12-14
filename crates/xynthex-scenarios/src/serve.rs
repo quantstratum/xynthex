@@ -771,6 +771,7 @@ pub fn run_funding(scenario: &RFullConfig) -> Option<xynthex_ws::FundingTerms> {
     Some(xynthex_ws::FundingTerms {
         params: crate::rfull::funding_params(scenario),
         first: scenario.first_funding(scenario.start)?,
+        grid: scenario.funds_on_epoch_grid(),
     })
 }
 
@@ -1785,7 +1786,8 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // QA item 58: each run continues the simulated clock of the one
         // before (soft continuity), so funding follows the epoch grid of
         // `H` (ECON 15.3) rather than the start, or no run would ever
-        // reach it.
+        // reach it; an instant on a run's end is paid one second into the
+        // next run (`RFullConfig::first_funding`).
         "seconds" => RFullConfig::seconds(seed, length()?)
             .with_market(MarketProfile::LIQUID)
             .with_funding_on_grid(),
@@ -2865,8 +2867,10 @@ mod tests {
     /// countdown restarted at every run. The preset funds on the epoch grid
     /// of `H` (ECON 15.3) and records it (fundamental block version 14):
     /// over consecutive 20 minute runs continued from their carries, the
-    /// next funding instant stays put, the countdown goes down from run to
-    /// run, and the run that reaches 16:00 UTC holds the funding instant.
+    /// next funding instant stays put and the countdown goes down from run
+    /// to run. From 09:00 every 21st run ends on a grid instant, which it
+    /// cannot pay (its stop comes first at its end), and the next run
+    /// starts there and pays it at its first mark, one second in.
     #[test]
     fn the_seconds_preset_funds_on_the_grid_across_continued_runs() {
         const H: u64 = 8 * 3_600 * 1_000_000_000;
@@ -2927,8 +2931,9 @@ mod tests {
             assert!(matches!(continued, Continued::Carried(..)), "{continued:?}");
             let s = &cfg.scenario;
             let terms = run_funding(s).expect("terms");
-            if terms.first <= s.end() {
-                funded = Some((run, terms.first));
+            // A run's end is exclusive: its stop comes first there.
+            if terms.first < s.end() {
+                funded = Some((run, s.start, terms.first));
                 break;
             }
             // The same instant as the run before, closer: the countdown
@@ -2939,8 +2944,11 @@ mod tests {
             left = now;
             end = s.end();
         }
-        let (run, at) = funded.expect("a run reaches the funding instant");
-        assert_eq!(at, first, "the 16:00 instant, run {run}");
+        let (run, start, at) = funded.expect("a run pays the funding instant");
+        // Run 20 ends on 16:00; run 21 starts there and pays at 16:00:01.
+        assert_eq!(run, 21);
+        assert_eq!(start, first, "the run that starts on 16:00");
+        assert_eq!(at.0, first.0 + 1_000_000_000, "one second in");
         let _ = std::fs::remove_dir_all(&runs);
     }
 

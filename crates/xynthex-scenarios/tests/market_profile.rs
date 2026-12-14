@@ -290,6 +290,10 @@ fn a_run_on_the_funding_grid_funds_inside_it_and_replays() {
         &mut hub,
     );
     assert_eq!(hub.at, vec![at], "one funding, at 16:00");
+    // The carry a continued run starts from is past the instant paid, so
+    // the next run (aligned up to the minute, 16:01) never pays it again.
+    let final_t = live.results.as_ref().and_then(|r| r.final_t).unwrap();
+    assert!(final_t > at, "{final_t:?}");
     let dir = support::RunDir::new("market-profile-funding-grid");
     let m = write_rfull_run(&dir, &cfg, &live, fingerprint_input()).unwrap();
     assert_eq!(

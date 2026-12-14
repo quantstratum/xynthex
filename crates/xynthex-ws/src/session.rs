@@ -718,6 +718,7 @@ mod tests {
                 cap: Decimal::new(75, 4),
             },
             first: SimTime(8 * HOUR),
+            grid: false,
         };
         let mut session = Session::new(
             SessionConfig {
