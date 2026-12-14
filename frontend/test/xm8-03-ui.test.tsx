@@ -152,9 +152,15 @@ const chain = (c: ReturnType<typeof setup>) => (
 );
 
 const STRIKES = Array.from({ length: 30 }, (_, n) => 700 + 25 * n);
+/** A cell's text, less the forward line's chip that floats over a strike cell's edge (QA 68). */
+const ownText = (td: HTMLElement) => {
+  const copy = td.cloneNode(true) as HTMLElement;
+  copy.querySelector('[data-testid="forward-line"]')?.remove();
+  return copy.textContent.trim();
+};
 /** The strike cells shown: whole numbers, the ATM one with its pill. */
 const strikeCells = () =>
-  screen.getAllByRole('cell').filter((td) => /^[\d,]+\s*(ATM)?$/.test(td.textContent.trim()));
+  screen.getAllByRole('cell').filter((td) => /^[\d,]+\s*(ATM)?$/.test(ownText(td)));
 
 describe('the chain renders one row per mark', () => {
   it('a mark re-renders the strike row of its contract only', () => {
