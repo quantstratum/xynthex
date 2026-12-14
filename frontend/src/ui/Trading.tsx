@@ -299,7 +299,7 @@ export function TicketPanel({
   const [tif, setTif] = useState<Tif>('gtc');
   const [price, setPriceText] = useState('');
   // A far-price confirm asked about one price: an edit drops it.
-  const [farAsk, setFarAsk] = useState<string | null>(null);
+  const [farAsk, setFarAsk] = useState<FarPrice | null>(null);
   const setPrice = (v: string) => {
     setPriceText(v);
     setFarAsk(null);
@@ -325,6 +325,21 @@ export function TicketPanel({
   const priceRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
   const focusNext = useRef<'send' | 'field' | 'close' | null>(null);
+  // The Stop tab keeps the height the ticket had in Limit or Market (QA
+  // 65): the ticket is pinned under the book at its own height, so a
+  // shorter Stop form moved the side and type rows down (4 px). Measured
+  // at the switch; a taller Stop form (a stop limit, TP/SL) still grows.
+  const [orderHeight, setOrderHeight] = useState<number | null>(null);
+  const stopRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const s = stopRef.current;
+    const f = formRef.current;
+    if (s === null || f === null) return;
+    s.style.minHeight = '';
+    if (!onStop || orderHeight === null) return;
+    const room = orderHeight - f.getBoundingClientRect().height;
+    if (room > 0) s.style.minHeight = `${String(room)}px`;
+  }, [onStop, orderHeight]);
   // Bumped by a Close prefill (applied during render): the effect below
   // takes it as a request to focus the prefilled order.
   const [closeFocus, setCloseFocus] = useState(0);
@@ -499,7 +514,7 @@ export function TicketPanel({
     }
     if (!farOk && ordType !== 'market') {
       try {
-        const far = farPriceNote(instrument, parsePrice(price, instrument.tick), market);
+        const far = farPriceNote(instrument, parsePrice(price, instrument.tick), side, market);
         if (far !== null) {
           setFarAsk(far);
           return;
@@ -559,12 +574,19 @@ export function TicketPanel({
   const farNote = (() => {
     if (ordType === 'market' || priceBad !== null || price.trim() === '') return null;
     try {
-      return farPriceNote(i, parsePrice(price, i.tick), market);
+      return farPriceNote(i, parsePrice(price, i.tick), side, market);
     } catch (err) {
       if (err instanceof UnitsError) return null;
       throw err;
     }
   })();
+  // Under Send, on its one kept line (QA 64): a refusal that is not a
+  // field's own comes first (nothing can be sent), else the far price.
+  const sendProblem =
+    problem !== null && problem !== priceBad && problem !== qtyBad && message === null
+      ? problem
+      : null;
+  const farShown = sendProblem === null ? farNote : null;
   const qtyProblemId = `${fieldIds}-qty-problem`;
   const contractId = `${fieldIds}-contract`;
   const contract = contractHint(i);
@@ -697,6 +719,7 @@ export function TicketPanel({
               className={buy ? styles.buyOn : ''}
               onClick={() => {
                 setSide('buy');
+                setFarAsk(null);
               }}
             >
               {isOption ? 'Buy' : 'Buy / Long'}
@@ -707,6 +730,7 @@ export function TicketPanel({
               className={!buy ? styles.sellOn : ''}
               onClick={() => {
                 setSide('sell');
+                setFarAsk(null);
               }}
             >
               {isOption ? 'Sell' : 'Sell / Short'}
@@ -727,6 +751,7 @@ export function TicketPanel({
                     setBefore(null);
                   }
                   setOrdType(t);
+                  setFarAsk(null);
                 }}
               >
                 {t === 'limit' ? 'Limit' : 'Market'}
@@ -738,7 +763,10 @@ export function TicketPanel({
               aria-pressed={onStop}
               title="Stop and trigger orders: the venue holds them until the level is crossed"
               onClick={() => {
+                if (!onStop)
+                  setOrderHeight(formRef.current?.getBoundingClientRect().height ?? null);
                 setStopTab(true);
+                setFarAsk(null);
               }}
             >
               Stop
@@ -777,7 +805,7 @@ export function TicketPanel({
                       aria-describedby={
                         priceBad !== null
                           ? priceProblemId
-                          : farNote !== null
+                          : farShown !== null
                             ? priceFarId
                             : undefined
                       }
@@ -805,11 +833,6 @@ export function TicketPanel({
                   {priceBad !== null && (
                     <span id={priceProblemId} className={`${ui.caption} ${styles.fieldProblem}`}>
                       {priceBad}
-                    </span>
-                  )}
-                  {priceBad === null && farNote !== null && (
-                    <span id={priceFarId} className={`${ui.caption} ${styles.fieldWarn}`}>
-                      {farNote}
                     </span>
                   )}
                 </div>
@@ -1041,9 +1064,7 @@ export function TicketPanel({
                     title={problem ?? undefined}
                     aria-describedby={
                       [
-                        problem !== null && problem !== priceBad && problem !== qtyBad
-                          ? 'ticket-problem'
-                          : null,
+                        sendProblem === null ? null : 'ticket-problem',
                         qtyBad === null ? null : qtyProblemId,
                         priceBad === null ? null : priceProblemId,
                         liqWarning === null ? null : liqWarningId,
@@ -1062,13 +1083,52 @@ export function TicketPanel({
                         : `@ ${sendPrice(price, i.tick)}`}
                   </button>
                 )}
+                {/* One line, kept when empty, so nothing under it moves when a
+                warning comes or goes (QA 64); the whole text is in its title. */}
                 {open && closed === null && connected && (
-                  <p className={`${ui.caption} ${ui.muted} ${styles.sendNote}`}>
-                    {problem !== null &&
-                      problem !== priceBad &&
-                      problem !== qtyBad &&
-                      message === null && <span id="ticket-problem">{problem}</span>}
+                  <p
+                    className={`${ui.caption} ${ui.muted} ${styles.sendNote} ${styles.oneLine}`}
+                    {...(sendProblem !== null
+                      ? { title: sendProblem }
+                      : farShown !== null
+                        ? { title: `${farShown.text} (${farShown.detail})` }
+                        : {})}
+                  >
+                    {sendProblem !== null ? (
+                      <span id="ticket-problem">{sendProblem}</span>
+                    ) : (
+                      farShown !== null && (
+                        <span
+                          id={priceFarId}
+                          className={farShown.through ? ui.sell : styles.fieldWarn}
+                        >
+                          <Icon name="warning" size={12} /> {farShown.text}
+                        </span>
+                      )
+                    )}
                   </p>
+                )}
+                {/* Over the rows above Send, not in the flow: no control of the
+                ticket moves when it comes or goes (QA 64), and Send stays where
+                it was (a second click asks again, never sends). */}
+                {farAsk !== null && open && closed === null && connected && (
+                  <ConfirmBar
+                    className={styles.confirmOver}
+                    text={`${farAsk.text}.`}
+                    openerRef={sendRef}
+                    detail={[farAsk.detail]}
+                    // The safe answer (and Escape) goes back to the price to fix it.
+                    cancel="Edit price"
+                    action="Send anyway"
+                    label="Send the order anyway"
+                    onConfirm={() => {
+                      submit(null, true);
+                    }}
+                    onCancel={() => {
+                      setFarAsk(null);
+                      priceRef.current?.focus();
+                    }}
+                  />
                 )}
               </div>
               {availRow}
@@ -1081,20 +1141,6 @@ export function TicketPanel({
               <p id={liqWarningId} className={`${ui.caption} ${ui.sell}`}>
                 {liqWarning}
               </p>
-            )}
-            {farAsk !== null && (
-              <ConfirmBar
-                text={`Send at a price far from the market? ${farAsk}.`}
-                openerRef={sendRef}
-                detail={[]}
-                action="Send anyway"
-                onConfirm={() => {
-                  submit(null, true);
-                }}
-                onCancel={() => {
-                  setFarAsk(null);
-                }}
-              />
             )}
             {/* The last result on one line of its own, kept when empty, so no
             control of the ticket moves when an order is sent, accepted, filled,
@@ -1128,7 +1174,7 @@ export function TicketPanel({
       </form>
       {/* The Stop form is its own form after the ticket: Enter in it never sends the ticket's order.
           It is the ticket's Stop tab, kept (hidden) under the other tabs so what was typed in it stays. */}
-      <div className={styles.stopsTab} hidden={!onStop}>
+      <div ref={stopRef} className={styles.stopsTab} hidden={!onStop}>
         <StopTab
           orders={orders}
           instrument={i}
@@ -3345,20 +3391,36 @@ const FULL_NAME: Readonly<Record<string, string>> = {
 /** A symbol up to this length goes in the filtered bulk button; a longer one is in its title. */
 const SHORT_SYMBOL = 10;
 
-/**
- * A fat-finger guard: a limit more than 50% away from the mark (or the mid
- * when there is no mark) is said under the price and asks for a confirm
- * before Send ("2,500.00 is far from the mark 57.98"). `null` when the
- * price is near, or there is nothing to compare it with.
- */
 /** The floor, in ticks, under which an option's limit is never "far" (see farPriceNote). */
 export const OPTION_FAR_TICKS = 20n;
 
+/** How far from the mark, in percent, a limit may be before the ticket warns and asks (QA 64). */
+export const FAR_PERCENT = 5n;
+
+/** A limit far from the market: the ticket's warning and the confirm's detail. */
+export interface FarPrice {
+  /** "Limit 48.6% through the market: fills like a market order", or "Limit 30.0% away from the market". */
+  readonly text: string;
+  /** "1,500.00 against the mark 1,009.00". */
+  readonly detail: string;
+  /** On the side that takes: it fills at once, like a market order. */
+  readonly through: boolean;
+}
+
+/**
+ * A fat-finger guard (QA 64): a limit more than FAR_PERCENT from the mark
+ * (or the mid when there is no mark) is said under Send and asks for a
+ * confirm before it goes. On the side that takes (a buy above the market,
+ * a sell under it) it fills at once like a market order, and says so; on
+ * the other side it rests far away. `null` when the price is near, or
+ * there is nothing to compare it with.
+ */
 export function farPriceNote(
   i: Instrument,
   ticks: Ticks,
+  side: OrderSide,
   market: MarketStore | undefined,
-): string | null {
+): FarPrice | null {
   if (market === undefined) return null;
   const mark = market.mark(i.id);
   const [ref, what] = ((): [Exact | null, string] => {
@@ -3374,9 +3436,10 @@ export function farPriceNote(
   if (ref === null || exactSign(ref) <= 0) return null;
   const d = exactSub(priceExact(ticks, i.tick), ref);
   const away = exactSign(d) < 0 ? exactSub(exactInt(0n), d) : d;
-  if (exactSign(exactSub(exactMul(away, exactInt(2n)), ref)) <= 0) return null;
-  // An option's premium is small: 50% of a 0.10 mark is a tick or two, and
-  // a buy at the ask would ask every time. An option is far only when it is
+  const hundredth = exactMul(away, exactInt(100n));
+  if (exactCmp(hundredth, exactMul(ref, exactInt(FAR_PERCENT))) <= 0) return null;
+  // An option's premium is small: 5% of a 0.10 mark is not a tick, and a
+  // buy at the ask would ask every time. An option is far only when it is
   // also more than OPTION_FAR_TICKS ticks away.
   if (
     i.kind === 'Option' &&
@@ -3384,8 +3447,15 @@ export function farPriceNote(
   ) {
     return null;
   }
-  const dp = priceDecimals(i.tick);
-  return `${showPrice(ticks, i.tick)} is far from the ${what} ${showExact(ref, dp)}`;
+  const share = showExact(exactDiv(hundredth, ref, 1) ?? exactInt(0n), 1);
+  const through = side === 'buy' ? exactSign(d) > 0 : exactSign(d) < 0;
+  return {
+    text: through
+      ? `Limit ${share}% through the market: fills like a market order`
+      : `Limit ${share}% away from the market`,
+    detail: `${showPrice(ticks, i.tick)} against the ${what} ${showExact(ref, priceDecimals(i.tick))}`,
+    through,
+  };
 }
 
 type Tab = 'positions' | 'orders' | 'fills' | 'history' | 'events';

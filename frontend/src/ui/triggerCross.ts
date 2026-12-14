@@ -11,6 +11,7 @@ import {
   priceDecimals,
   priceExact,
   showExact,
+  snapToTick,
   type Exact,
   type Ticks,
 } from '../units';
@@ -54,6 +55,35 @@ export function showValue(v: Exact, i: Instrument, level: Ticks | null = null): 
     if (exactCmp(exactRound(v, d), at) === side) return showExact(v, d);
   }
   return showExact(v, Math.max(least, v.scale));
+}
+
+/**
+ * Where the market child of a trigger already across fills (QA 63): near
+ * the last trade, else near the mark (on the side's worse tick), not at
+ * the level the price has passed. `null` when neither is known.
+ */
+export function fillNear(
+  market: MarketStore,
+  i: Instrument,
+  up: boolean,
+): { readonly at: Ticks; readonly what: 'last' | 'mark' } | null {
+  if (market.connectionState() !== 'open') return null;
+  const last = market.trades(i.id)[0]?.price;
+  if (last !== undefined) return { at: last, what: 'last' };
+  const m = market.mark(i.id);
+  const at = m === null ? null : snapToTick(m, i.tick, up);
+  return at === null ? null : { at, what: 'mark' };
+}
+
+/**
+ * `acrossText` for the Stop tab's one line, short enough to show whole in
+ * the narrowest ticket (312 px at 768 and 1024 wide; QA 63): the full
+ * sentence is in the line's title.
+ */
+export function acrossShort(source: TriggerSource): string {
+  return source === 'last'
+    ? 'Already across: fires on the next trade'
+    : `Already across: fires at the next ${source} update`;
 }
 
 /** When a trigger already across fires, in words: last waits for a trade. */

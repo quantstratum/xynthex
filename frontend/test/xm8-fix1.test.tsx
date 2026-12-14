@@ -3963,17 +3963,20 @@ describe('a limit far from the mark asks before Send', () => {
     const price = screen.getByLabelText<HTMLInputElement>('price');
     fireEvent.change(price, { target: { value: '2,500' } });
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '0.01' } });
-    expect(screen.getByText('2,500.00 is far from the mark 1,000.46')).toBeTruthy();
+    // Under Send (QA 64), on its kept line.
+    expect(
+      screen.getByText('Limit 149.9% through the market: fills like a market order'),
+    ).toBeTruthy();
     const before = os.sent.length;
     fireEvent.click(screen.getByRole('button', { name: SEND }));
     // Nothing sent yet: the confirm asks first.
     expect(os.sent.length).toBe(before);
-    expect(screen.getByText(/Send at a price far from the market\?/)).toBeTruthy();
+    expect(screen.getByText('2,500.00 against the mark 1,000.46')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
     expect(os.sent.at(-1)).toMatchObject({ type: 'newOrder', price: '25000' });
     // A price near the mark sends at once.
     fireEvent.change(price, { target: { value: '1001' } });
-    expect(screen.queryByText(/is far from the mark/)).toBeNull();
+    expect(screen.queryByText(/through the market/)).toBeNull();
   });
 });
 

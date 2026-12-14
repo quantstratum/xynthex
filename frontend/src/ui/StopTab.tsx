@@ -28,7 +28,14 @@ import {
 import type { OrderSide, Tif, TriggerOp, TriggerSource } from '../wire/orders';
 import { TpSlFields } from './TpSl';
 import { cancelText, rejectText } from './triggerText';
-import { acrossText, showValue, sourceValue, triggerCrossed } from './triggerCross';
+import {
+  acrossShort,
+  acrossText,
+  fillNear,
+  showValue,
+  sourceValue,
+  triggerCrossed,
+} from './triggerCross';
 import { ConfirmBar } from './ConfirmBar';
 import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
@@ -171,26 +178,41 @@ function Preview({
   useStoreKey(market, 'reference');
   useStoreKey(market, 'connection');
   const now = sourceValue(market, i, t.source);
-  const at = t.ordType === 'limit' ? t.price : t.level;
-  const cash = notional(at, t.qty, i);
   const crossed = now !== null && triggerCrossed(t.op, t.level, i, now);
+  // A market child across the level fires now and fills near the market,
+  // not at the level (QA 63: "≈ 900.00 USDC" for a buy stop at 900 with
+  // the last at 1,008); a limit child is bounded by its limit.
+  const near = crossed && t.ordType === 'market' ? fillNear(market, i, t.side === 'buy') : null;
+  const at = t.ordType === 'limit' ? t.price : (near?.at ?? t.level);
+  const cash = notional(at, t.qty, i);
+  const where =
+    t.ordType === 'limit'
+      ? ''
+      : near === null
+        ? ' at the level'
+        : ` near the ${near.what === 'last' ? 'last trade' : 'mark'} ${showPrice(near.at, i.tick)}`;
   if (short) {
     const op = t.op === 'atOrAbove' ? '≥' : '≤';
     const what = `${t.ordType === 'limit' ? 'Limit' : 'Market'} order at ${t.source} ${op} ${showPrice(t.level, i.tick)}`;
+    const across = crossed ? `${acrossText(t.source)}. ` : '';
+    // Across the level, the warning comes first, in the sell colour: on
+    // one line the rest is what the ellipsis cuts, and all of it is in
+    // the title (QA 63).
     return (
       <p
         role="group"
         className={`${ui.caption} ${styles.oneLine} ${styles.previewLine}`}
         aria-label="trigger preview"
-        title={`${what}${now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about ${showMoneyExact(cash)} USDC${t.ordType === 'market' ? ' at the level' : ''}.`}
+        title={`${across}${what}${now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about ${showMoneyExact(cash)} USDC${where}.`}
       >
-        {sideBadge(t.side)} {what} · ≈ {showMoneyExact(cash)} USDC
         {crossed && (
-          <strong className={ui.noticeError} role="alert">
-            {' '}
-            <Icon name="warning" size={12} /> {acrossText(t.source)}.
-          </strong>
+          <>
+            <strong className={ui.sell} role="alert">
+              <Icon name="warning" size={12} /> {acrossShort(t.source)}.
+            </strong>{' '}
+          </>
         )}
+        {sideBadge(t.side)} {what} · ≈ {showMoneyExact(cash)} USDC
       </p>
     );
   }
@@ -199,7 +221,7 @@ function Preview({
       {sideBadge(t.side)} {t.ordType === 'limit' ? 'limit' : 'market'} when {t.source}{' '}
       {t.op === 'atOrAbove' ? '≥' : '≤'} {showPrice(t.level, i.tick)}
       {now === null ? ' (no value yet)' : ` (now ${showValue(now, i, t.level)})`}; child about{' '}
-      {showMoneyExact(cash)} USDC{t.ordType === 'market' ? ' at the level' : ''}.
+      {showMoneyExact(cash)} USDC{where}.
       {crossed && (
         <strong className={ui.noticeError} role="alert">
           {' '}
@@ -604,6 +626,28 @@ export function StopTab({
                 >
                   Place {label}
                 </button>
+                {/* The Stop tab's confirm, over the rows above Place: nothing
+                    of the ticket moves when it comes or goes (QA 64). */}
+                {short && confirm !== null && (
+                  <ConfirmBar
+                    className={styles.confirmOver}
+                    text={acrossText(source)}
+                    detail={confirm}
+                    // "Keep" said nothing here: the safe answer goes back to the level.
+                    cancel="Edit trigger"
+                    action="Place anyway"
+                    label={`Place ${label} anyway`}
+                    openerRef={placeRef}
+                    onConfirm={send}
+                    onCancel={() => {
+                      setConfirm(null);
+                    }}
+                    onCancelClick={() => {
+                      setConfirm(null);
+                      levelRef.current?.focus();
+                    }}
+                  />
+                )}
               </div>
               {short && embedded.foot}
               <div className={`${ui.submitNotes} ${short ? styles.notesShort : ''}`}>
@@ -615,7 +659,7 @@ export function StopTab({
                     {shut}
                   </p>
                 )}
-                {confirm !== null && (
+                {!short && confirm !== null && (
                   <ConfirmBar
                     text={acrossText(source)}
                     detail={confirm}

@@ -231,6 +231,21 @@ table td.sideCell {
   flex: none;
   gap: 6px;
 }
+/* A ticket's confirm (a far limit, a trigger already across) over the
+   rows above its submit, out of the flow (QA 64): the ticket keeps its
+   height, so no control moves under the pointer, and the submit stays
+   in view where it was. Opaque, over what it covers. */
+.confirm.confirmOver {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 2;
+  margin: 0;
+  background:
+    linear-gradient(var(--status-sealing-subtle), var(--status-sealing-subtle)), var(--bg-panel);
+  box-shadow: 0 0 0 1px var(--border-default);
+}
 .runRealized {
   margin: 0;
   padding: 6px 12px 0;
@@ -271,9 +286,13 @@ table td.sideCell {
 .sendBar {
   padding-bottom: 0;
 }
-/* Why Send cannot send yet, under it: one line kept even when empty. */
+/* Why Send cannot send yet, or a limit far from the market (QA 64),
+   under it: one line of its own height, kept even when empty, so a
+   warning that comes or goes (its icon is taller than the text) moves
+   nothing. */
 .sendNote {
-  min-height: 14px;
+  flex: none;
+  height: 14px;
 }
 
 /* Compact (up to 1563 px): the ticket drops the needs-backend estimate rows. */
@@ -329,6 +348,7 @@ table td.sideCell {
 }
 /* The Stop tab: the Stop form under the ticket's side and type rows. */
 .stopsTab {
+  box-sizing: border-box;
   padding: 0 12px 12px;
 }
 .stopsTab p {

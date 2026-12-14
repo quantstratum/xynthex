@@ -232,7 +232,8 @@ describe('23: the submit never moves and stays in view', () => {
     expect(rule(kit, '.stickySubmit')).toMatch(/position: sticky;[^]*bottom: 0;/);
     expect(rule(kit, '.stickySubmit')).toMatch(/background: var\(--bg-panel\);/);
     expect(rule(kit, '.submitNotes')).toMatch(/min-height: 32px;/);
-    expect(rule(css('Trading.module.css'), '.sendNote')).toMatch(/min-height: 14px;/);
+    // One line of its own height (QA 64): a warning with its icon moves nothing.
+    expect(rule(css('Trading.module.css'), '.sendNote')).toMatch(/\sheight: 14px;/);
   });
 
   it('the ticket: Send and why it cannot send yet share the sticky bar; the line stays when empty', () => {
