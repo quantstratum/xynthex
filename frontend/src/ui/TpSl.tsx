@@ -85,6 +85,23 @@ export function tpSlQtyProblem(i: Instrument, lots: bigint, qtyText: string): st
   return sizeProblem(i, qty, { position: lots, side: lots > 0n ? 'sell' : 'buy', atMarket: false });
 }
 
+/**
+ * Whether a TP or SL price field can be sent: blank (no leg) or a positive
+ * multiple of the tick, read exactly as typed (thousands separators only as
+ * the app writes them, "1,000.50"; never a sign, an exponent or a comma
+ * decimal).
+ */
+export function tpSlPriceOk(i: Instrument, text: string): boolean {
+  if (text.trim() === '') return true;
+  try {
+    parsePrice(text, i.tick);
+    return true;
+  } catch (e) {
+    if (e instanceof UnitsError) return false;
+    throw e;
+  }
+}
+
 /** Said when the venue refused one leg of a TP/SL pair: the other leg is cancelled. */
 export const pairRefusalText = (reason: string): string =>
   `TP/SL not placed: the venue refused one leg (${rejectText(reason)}), so the other leg is cancelled`;
@@ -206,6 +223,10 @@ export function TpSlFields({
   const across = typeof t === 'string' ? [] : legsAcross(market, i, t);
   // Said under the field as it is typed (a blank field waits for Place).
   const qtyBad = qty.trim() === '' ? null : tpSlQtyProblem(i, lots, qty);
+  // A price is kept as typed and marked as it is typed when it is not one
+  // (QA 73: "-5.5e3" or "1,0.5" is refused, never read as another number).
+  const tpBad = !tpSlPriceOk(i, tp);
+  const slBad = !tpSlPriceOk(i, sl);
   const send = () => {
     setConfirm(null);
     if (typeof t === 'string') {
@@ -249,6 +270,7 @@ export function TpSlFields({
             id={tpId}
             aria-label="take profit price"
             inputMode="decimal"
+            aria-invalid={tpBad}
             value={tp}
             onChange={(e) => {
               setTp(e.target.value);
@@ -266,6 +288,7 @@ export function TpSlFields({
             id={slId}
             aria-label="stop loss price"
             inputMode="decimal"
+            aria-invalid={slBad}
             value={sl}
             onChange={(e) => {
               setSl(e.target.value);

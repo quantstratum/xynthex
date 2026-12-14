@@ -1,6 +1,8 @@
-// The Add funds form of the Account modal (QA 72): what its two amount
-// fields keep of what is typed or pasted, and the rule that xynthex-auth's
-// POST /auth/deposit enforces, checked before the request is sent.
+// The Add funds form of the Account modal (QA 72): how its two amount
+// fields read what is typed or pasted, and the rule that xynthex-auth's
+// POST /auth/deposit enforces, checked before the request is sent. A field
+// keeps its text exactly as entered (QA 73: stripping "1.5" to "15" sent
+// ten times the intent); text that is not a whole number is refused.
 import {
   formatAmount,
   groupThousands,
@@ -24,14 +26,15 @@ export const MAX_DEPOSIT_USDC = wholeCashOf(MAX_DEPOSIT_QUANTA as Quanta, USDC_D
 /** The most XYZ lots one deposit takes: a lot is one base quantum (the run's `xyzQuantum`). */
 export const MAX_DEPOSIT_LOTS = MAX_DEPOSIT_QUANTA;
 
-/** What an amount field keeps of typed or pasted text: its ASCII digits, no leading zeros. */
-export function digitsOnly(raw: string): string {
-  return raw.replace(/[^0-9]/g, '').replace(/^0+(?=[0-9])/, '');
-}
-
-/** A field's amount moved by `by`, never below 0; an empty field counts as 0. */
-export function stepAmount(text: string, by: bigint): string {
-  const next = (wholeCount(text) ?? 0n) + by;
+/**
+ * A field's amount moved by `by`, never below 0; an empty field counts as
+ * 0. `null` while the field is not a whole number: a step never replaces
+ * text the user entered with another number (QA 73).
+ */
+export function stepAmount(text: string, by: bigint): string | null {
+  const now = text === '' ? 0n : wholeCount(text);
+  if (now === null) return null;
+  const next = now + by;
   return (next < 0n ? 0n : next).toString();
 }
 
@@ -43,6 +46,8 @@ export const LOTS_LIMIT_TEXT = `At most ${grouped(MAX_DEPOSIT_LOTS)} lots per de
 export const USDC_EMPTY_TEXT = 'Enter a whole USDC amount (0 for none)';
 export const LOTS_EMPTY_TEXT = 'Enter a whole number of lots (0 for none)';
 export const ZERO_TEXT = 'Enter an amount above 0 here or in XYZ';
+/** A field with any character but an ASCII digit: a sign, a point, a separator, an exponent, a space. */
+export const WHOLE_ONLY_TEXT = 'Whole numbers only';
 /** The USDC field's note while it has no problem. */
 export const USDC_NOTE = `Whole USDC; up to ${grouped(MAX_DEPOSIT_USDC)} per deposit`;
 
@@ -56,14 +61,37 @@ export interface DepositCheck {
   readonly send: { readonly usdc: bigint; readonly cash: bigint; readonly base: bigint } | null;
 }
 
+/** One field's problem: empty, not a whole number, or above the limit; `null` when none. */
+function amountProblem(
+  text: string,
+  value: bigint | null,
+  empty: string,
+  max: bigint,
+  limit: string,
+): string | null {
+  if (text === '') return empty;
+  if (value === null) return WHOLE_ONLY_TEXT;
+  return value > max ? limit : null;
+}
+
 /** The fields' text against the rule of POST /auth/deposit. */
 export function checkDeposit(usdcText: string, lotsText: string): DepositCheck {
   const usdc = wholeCount(usdcText);
   const lots = wholeCount(lotsText);
-  const usdcProblem =
-    usdc === null ? USDC_EMPTY_TEXT : usdc > MAX_DEPOSIT_USDC ? USDC_LIMIT_TEXT : null;
-  const lotsProblem =
-    lots === null ? LOTS_EMPTY_TEXT : lots > MAX_DEPOSIT_LOTS ? LOTS_LIMIT_TEXT : null;
+  const usdcProblem = amountProblem(
+    usdcText,
+    usdc,
+    USDC_EMPTY_TEXT,
+    MAX_DEPOSIT_USDC,
+    USDC_LIMIT_TEXT,
+  );
+  const lotsProblem = amountProblem(
+    lotsText,
+    lots,
+    LOTS_EMPTY_TEXT,
+    MAX_DEPOSIT_LOTS,
+    LOTS_LIMIT_TEXT,
+  );
   const zero = usdc === 0n && lots === 0n;
   return {
     usdc: usdcProblem,

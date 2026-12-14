@@ -32,15 +32,7 @@ import {
   type Quanta,
 } from '../units';
 import { CopyButton } from './CopyButton';
-import {
-  checkDeposit,
-  depositText,
-  digitsOnly,
-  lotsNote,
-  stepAmount,
-  USDC_NOTE,
-  ZERO_TEXT,
-} from './deposit';
+import { checkDeposit, depositText, lotsNote, stepAmount, USDC_NOTE, ZERO_TEXT } from './deposit';
 import { Endpoints, venueEndpoints } from './Endpoints';
 import { Icon } from './Icon';
 import { loopTab } from './popover';
@@ -81,6 +73,23 @@ function parseWholeInt(raw: string): number | null {
     if (!Number.isSafeInteger(n)) return null;
   }
   return n;
+}
+
+/** The most bots of each kind xynthex-auth keeps (db.rs set_admin_config clamps to these). */
+export const MAX_MAKERS = 50;
+export const MAX_TAKERS = 2000;
+/** Said when Save meets a bot count that is not a whole number in range. */
+export const BOT_COUNT_TEXT = `Market makers: a whole number from 1 to ${String(MAX_MAKERS)}; takers: from 1 to ${String(MAX_TAKERS)}.`;
+
+/**
+ * A bot count field's number: a whole number from 1 to `max`, or `null`.
+ * The text is kept as typed (QA 73): a sign, a point, a separator or an
+ * exponent is refused, never dropped, and a count above `max` is refused
+ * rather than sent for the service to clamp.
+ */
+export function botCount(text: string, max: number): number | null {
+  const n = parseWholeInt(text);
+  return n === null || n < 1 || n > max ? null : n;
 }
 
 /** A profile as the owner reads it. */
@@ -330,10 +339,10 @@ export function AccountModal({
   };
 
   const handleSaveBots = async (applyNow: boolean) => {
-    const makers = parseWholeInt(makersInput);
-    const takers = parseWholeInt(takersInput);
-    if (makers === null || takers === null || makers < 1 || takers < 1) {
-      setNotice(failure(null, 'Makers and takers must each be at least 1.'));
+    const makers = botCount(makersInput, MAX_MAKERS);
+    const takers = botCount(takersInput, MAX_TAKERS);
+    if (makers === null || takers === null) {
+      setNotice(failure(null, BOT_COUNT_TEXT));
       return;
     }
     setBusy(true);
@@ -403,9 +412,10 @@ export function AccountModal({
     </h3>
   );
 
-  // An amount field: digits only (a "-", "." or letter is never taken, a
-  // paste keeps its digits), and one line under it, kept when empty, for
-  // its problem or its note.
+  // An amount field: it keeps what is typed or pasted exactly (QA 73: a
+  // stripped "1.5" became 15 lots, ten times the intent); anything but a
+  // whole number is said on the one line under it ("Whole numbers only"),
+  // kept when empty, for its problem or its note, and Deposit stays off.
   const amountField = (
     label: string,
     unit: string,
@@ -424,8 +434,10 @@ export function AccountModal({
           type="button"
           className={ui.stepper}
           aria-label={`${unit} down`}
+          disabled={stepAmount(value, -step) === null}
           onClick={() => {
-            set(stepAmount(value, -step));
+            const next = stepAmount(value, -step);
+            if (next !== null) set(next);
           }}
         >
           <Icon name="minus" />
@@ -438,15 +450,8 @@ export function AccountModal({
           pattern="[0-9]*"
           autoComplete="off"
           value={value}
-          onKeyDown={(e) => {
-            // A typed character that is not a digit is never inserted (the
-            // caret stays put); shortcuts and editing keys pass.
-            if (e.key.length === 1 && !/[0-9]/.test(e.key) && !e.ctrlKey && !e.metaKey) {
-              e.preventDefault();
-            }
-          }}
           onChange={(e) => {
-            set(digitsOnly(e.target.value));
+            set(e.target.value);
           }}
         />
         <span className={ui.unit}>{unit}</span>
@@ -454,8 +459,10 @@ export function AccountModal({
           type="button"
           className={ui.stepper}
           aria-label={`${unit} up`}
+          disabled={stepAmount(value, step) === null}
           onClick={() => {
-            set(stepAmount(value, step));
+            const next = stepAmount(value, step);
+            if (next !== null) set(next);
           }}
         >
           <Icon name="plus" />
@@ -626,8 +633,11 @@ export function AccountModal({
                           type="button"
                           className={ui.chip}
                           aria-label={`Add ${String(by)} USDC`}
+                          // Only on a whole number: never over text that is not one (QA 73).
+                          disabled={stepAmount(usdcInput, by) === null}
                           onClick={() => {
-                            setUsdc(stepAmount(usdcInput, by));
+                            const next = stepAmount(usdcInput, by);
+                            if (next !== null) setUsdc(next);
                           }}
                         >
                           {text}
@@ -786,12 +796,15 @@ export function AccountModal({
               </div>
               <div className={styles.row}>
                 <label className={styles.field}>
-                  <span className={ui.caption}>Market Makers (min 1)</span>
+                  <span className={ui.caption}>Market Makers (1 to 50)</span>
+                  {/* Text, not a browser number field: that one drops
+                      what it cannot read (a "," typed) or reads "1e1" as 10;
+                      here the text stays and a bad count is marked (QA 73). */}
                   <input
                     className={styles.input}
-                    type="number"
-                    min={1}
-                    max={50}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    aria-invalid={botCount(makersInput, MAX_MAKERS) === null}
                     value={makersInput}
                     onChange={(e) => {
                       setMakersInput(e.target.value);
@@ -799,12 +812,12 @@ export function AccountModal({
                   />
                 </label>
                 <label className={styles.field}>
-                  <span className={ui.caption}>Takers / Noise Traders (min 1)</span>
+                  <span className={ui.caption}>Takers / Noise Traders (1 to 2000)</span>
                   <input
                     className={styles.input}
-                    type="number"
-                    min={1}
-                    max={2000}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    aria-invalid={botCount(takersInput, MAX_TAKERS) === null}
                     value={takersInput}
                     onChange={(e) => {
                       setTakersInput(e.target.value);

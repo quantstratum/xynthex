@@ -159,9 +159,10 @@ describe('71: the forward label covers no cell text', () => {
   it('the chip fits the gap between the strikes over and under the line, and the ATM pill leaves it', () => {
     const s = css('OptionsChain.module.css');
     const tag = rule(s, '.forwardTag');
-    // An overlay: no height, click through (68 still holds).
+    // An overlay: no height (68 still holds); it takes the pointer for its
+    // own tooltip (QA 74), over strike cells only.
     expect(tag).toMatch(/position: absolute;/);
-    expect(tag).toMatch(/pointer-events: none;/);
+    expect(tag).not.toMatch(/pointer-events: none;/);
     // 8 px tall: rows are 24 px with 16 px of text, so 9 px between the
     // text over and under the line; centred on the line.
     expect(tag).toMatch(/height: 8px;/);
@@ -174,11 +175,12 @@ describe('71: the forward label covers no cell text', () => {
     expect(tag).toMatch(/overflow: hidden;/);
     // No ring that would reach past the chip.
     expect(tag).not.toMatch(/box-shadow/);
-    // The ATM pill no taller than the strikes' text: 14 px of line and its
-    // 1 px border, no vertical padding (it was 22 px and met the chip).
+    // The ATM pill inside the strikes' text: 12 px of line and its 1 px
+    // border, no vertical padding (it was 22 px and met the chip; at 16 px
+    // its border still met it, QA 74).
     const pill = rule(s, '.atmPill');
     expect(pill).toMatch(/padding: 0 8px;/);
-    expect(pill).toMatch(/line-height: 14px;/);
+    expect(pill).toMatch(/line-height: 12px;/);
     expect(pill).toMatch(/border: 1px solid var\(--option-atm\);/);
   });
 });
