@@ -58,13 +58,17 @@ import {
   priceDecimals,
   formatExact,
   ratioOf,
+  shownSign,
+  MONEY_DECIMALS,
+  type Exact,
   type PublishedDecimal,
   type Ticks,
 } from '../../units';
 import type { InstrumentId } from '../../wire/messages';
 import { underlyingStep } from '../contract';
 import { useStoreKey } from '../hooks';
-import { Icon, type IconName } from '../Icon';
+import { Icon } from '../Icon';
+import { signTone } from '../tone';
 import { Dropdown } from '../popover';
 import { themeStorage, useThemeName } from '../theme';
 import {
@@ -120,19 +124,6 @@ const OVERLAYS: readonly { id: Overlay; label: string; title?: string }[] = [
   { id: 'vol', label: 'Vol' },
   { id: 'rsi', label: 'RSI 14' },
   { id: 'macd', label: 'MACD' },
-];
-
-const TOOLS: readonly { icon: IconName; label: string }[] = [
-  { icon: 'crosshair', label: 'Crosshair' },
-  { icon: 'trendline', label: 'Trend line' },
-  { icon: 'horizontal-line', label: 'Horizontal line' },
-  { icon: 'rectangle', label: 'Rectangle' },
-  { icon: 'fib', label: 'Fibonacci' },
-  { icon: 'measure', label: 'Measure' },
-  { icon: 'text', label: 'Text' },
-  { icon: 'magnet', label: 'Magnet' },
-  { icon: 'eye', label: 'Hide drawings' },
-  { icon: 'trash', label: 'Remove drawings' },
 ];
 
 /**
@@ -298,7 +289,11 @@ export interface CandleChartProps {
   readonly id: InstrumentId;
 }
 
-/** The chart panel: toolbar, drawing tools placeholder, candles and panes. */
+/**
+ * The chart panel: toolbar, candles and panes. No drawing tools column:
+ * the tools do not exist yet, and disabled buttons read as working ones
+ * (QA 50); the chart takes the width.
+ */
 export function CandleChart({ store, orders, id }: CandleChartProps) {
   const version = useStoreKey(store, `trades:${id}`);
   useStoreKey(store, `instrument:${id}`);
@@ -596,21 +591,6 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
         </button>
       </div>
       <div className={styles.body}>
-        <div className={styles.tools} role="toolbar" aria-label="drawing tools (not available yet)">
-          {TOOLS.map((t) => (
-            <button
-              key={t.icon}
-              type="button"
-              className={styles.tool}
-              title={`${t.label}: drawing tools are not available yet`}
-              aria-label={t.label}
-              aria-pressed={t.icon === 'crosshair'}
-              disabled={t.icon !== 'crosshair'}
-            >
-              <Icon name={t.icon} />
-            </button>
-          ))}
-        </div>
         <div className={styles.printBox}>
           <div className={styles.canvasWrap}>
             <div
@@ -694,6 +674,9 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                     </span>
                   )}
                 </span>
+              )}
+              {instrument !== undefined && (
+                <PositionLegend orders={orders} store={store} instrument={instrument} />
               )}
             </div>
             {!drawable ||
@@ -827,6 +810,12 @@ interface Handles {
   readonly bbLower: LineApi;
   readonly bbMid: LineApi;
   readonly markers: ISeriesMarkersPluginApi<Time>;
+  /**
+   * The last price's pill on the axis, one per price series (a hidden
+   * series hides its lines): the newest bar's close always, where the
+   * series' own pill shows the last visible bar's (QA 49).
+   */
+  readonly lastPills: readonly [IPriceLine, IPriceLine];
   rsi: { line: LineApi; levels: IPriceLine[] } | null;
   macd: MacdHandles | null;
 }
@@ -849,6 +838,73 @@ function useAccountVersion(orders: OrdersClient, key: string): number {
   return useSyncExternalStore(
     (l) => orders.account.subscribe(key, l),
     () => orders.account.version(key),
+  );
+}
+
+/** The position as the chart shows it: its average on the axis, and its label. */
+export interface PositionLine {
+  /** The average price, two decimals finer than the tick: the line's price. */
+  readonly avg: Exact;
+  /** `LONG 2 · avg 999.38`: the average rounded once, at the tick. */
+  readonly text: string;
+  /** Unrealised PnL at the mark, or `null` with no mark. */
+  readonly upnl: Exact | null;
+}
+
+/** The position on `i` at its fill-derived average, only when the fills add up (the same rule as the table); else `null`. */
+export function positionLine(
+  orders: OrdersClient,
+  store: MarketStore,
+  i: Instrument,
+): PositionLine | null {
+  const lots = orders.account.positionLots(i.id);
+  if (lots === 0n) return null;
+  const { stats, complete } = positionStats(orders.account, i.id, lots);
+  if (!complete) return null;
+  const avg = averagePrice(stats, i, priceDecimals(i.tick) + 2);
+  const shown = averagePrice(stats, i, priceDecimals(i.tick));
+  if (avg === null || shown === null) return null;
+  const mark = store.mark(i.id);
+  return {
+    avg,
+    text: `${lots > 0n ? 'LONG' : 'SHORT'} ${showQuantity((lots < 0n ? -lots : lots) as Lots, i.lot)} · avg ${showExact(shown, priceDecimals(i.tick))}`,
+    upnl: mark === null ? null : unrealized(stats, mark, i),
+  };
+}
+
+/**
+ * The position's label in the chart's legend, under the OHLC line: never
+ * on the canvas over the newest candles or under an order's tag (QA 48).
+ * The line itself keeps its price on the axis, as the last price's pill.
+ */
+function PositionLegend({
+  orders,
+  store,
+  instrument,
+}: {
+  orders: OrdersClient;
+  store: MarketStore;
+  instrument: Instrument;
+}) {
+  useAccountVersion(orders, 'events');
+  useAccountVersion(orders, 'positions');
+  useAccountVersion(orders, 'session');
+  useStoreKey(store, `mark:${instrument.id}`);
+  const p = positionLine(orders, store, instrument);
+  if (p === null) return null;
+  return (
+    <span className={ui.num} data-testid="chart-position" data-chart-figures="">
+      <span data-figure="">{p.text}</span>
+      {p.upnl !== null && (
+        <>
+          {' · '}
+          <span className={ui.muted}>uPnL</span>{' '}
+          <span className={signTone(shownSign(p.upnl, MONEY_DECIMALS))} data-figure="">
+            {showSignedMoney(p.upnl)}
+          </span>
+        </>
+      )}
+    </span>
   );
 }
 
@@ -894,7 +950,10 @@ function Canvas({
   const eventsVersion = useAccountVersion(orders, 'events');
   const positionsVersion = useAccountVersion(orders, 'positions');
   const sessionVersion = useAccountVersion(orders, 'session');
-  const markVersion = useStoreKey(store, `mark:${instrument.id}`);
+  /** The bars pushed to the chart: the newest one's logical index is this less one. */
+  const barCount = useRef(0);
+  /** The newest bar is out of view (scrolled back): the scroll to real time button shows. */
+  const [away, setAway] = useState(false);
 
   // Build the chart and the main pane's series once.
   useLayoutEffect(() => {
@@ -928,6 +987,8 @@ function Canvas({
     };
     const candles = chart.addSeries(CandlestickSeries, {
       borderVisible: false,
+      // Its pill is `lastPills`: the library's follows the last visible bar.
+      lastValueVisible: false,
       // The range is the candles' alone: a price line (an order far from
       // the price) never takes part, or the candles flattened to a line to
       // keep it in view. An order out of range has a tag at the pane's edge.
@@ -955,9 +1016,16 @@ function Canvas({
       lineWidth: 2,
       visible: false,
       priceLineVisible: true,
-      lastValueVisible: true,
+      lastValueVisible: false,
       priceFormat,
     });
+    const pill = (s: ISeriesApi<'Candlestick'> | LineApi) =>
+      s.createPriceLine({
+        price: 0,
+        lineVisible: false,
+        axisLabelVisible: false,
+        title: '',
+      });
     h.current = {
       chart,
       candles,
@@ -970,6 +1038,7 @@ function Canvas({
       bbLower: line(LineStyle.Dashed),
       bbMid: line(LineStyle.Dotted),
       markers: createSeriesMarkers(candles, []),
+      lastPills: [pill(candles), pill(closeLine)],
       rsi: null,
       macd: null,
     };
@@ -982,6 +1051,7 @@ function Canvas({
     const frame = macdFrame;
     const onRange = () => {
       scheduleMacdTicks(h, macdKey, frame);
+      setAway(lastBarOutOfView(chart.timeScale().getVisibleLogicalRange(), barCount.current));
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
     return () => {
@@ -1201,6 +1271,8 @@ function Canvas({
     const p = palette;
     const panes = `${x.rsi === null ? '' : 'r'}${x.macd === null ? '' : 'm'}`;
     const now: Pushed = { tf, shape, first: g[0]?.time, n: g.length, panes };
+    // Before the data: the range change it causes reads it.
+    barCount.current = g.length;
     const was = pushed.current;
     const incremental =
       was !== null &&
@@ -1213,6 +1285,19 @@ function Canvas({
     pushed.current = now;
     // The MACD value tags move with the data: its tick labels follow, once drawn.
     scheduleMacdTicks(h, macdKey, macdFrame);
+    // The last price's pill: the newest bar's close, in its colour (the line's accent in line mode).
+    const newest = g.at(-1);
+    const [candlePill, linePill] = x.lastPills;
+    candlePill.applyOptions({
+      price: newest?.close ?? 0,
+      axisLabelVisible: newest !== undefined,
+      color: newest === undefined || newest.close >= newest.open ? p.buy : p.sell,
+    });
+    linePill.applyOptions({
+      price: newest?.close ?? 0,
+      axisLabelVisible: newest !== undefined,
+      color: p.accent,
+    });
     const bar = (b: BarGeometry) => ({
       time: ts(b.time),
       open: b.open,
@@ -1299,43 +1384,27 @@ function Canvas({
     };
   }, [instrument, scale, orders, ordersVersion, palette]);
 
-  // The position at its fill-derived average, only when the fills add up (the same rule as the table).
+  // The position at its fill-derived average (`positionLine`): the line
+  // and its price on the axis; its label is in the legend (QA 48), so no
+  // title is drawn on the canvas over the newest candles.
   useEffect(() => {
     const x = h.current;
     if (x === null) return;
-    const i = instrument;
-    const lots = orders.account.positionLots(i.id);
-    if (lots === 0n) return;
-    const { stats, complete } = positionStats(orders.account, i.id, lots);
-    if (!complete) return;
-    // The axis position at two decimals finer; the label rounded once, at the tick.
-    const avg = averagePrice(stats, i, priceDecimals(i.tick) + 2);
-    const shown = averagePrice(stats, i, priceDecimals(i.tick));
-    if (avg === null || shown === null) return;
-    const mark = store.mark(i.id);
-    const upnl = mark === null ? null : unrealized(stats, mark, i);
+    const p = positionLine(orders, store, instrument);
+    if (p === null) return;
     const line = x.candles.createPriceLine({
-      price: exactGeometry(avg),
+      price: exactGeometry(p.avg),
       color: palette.secondary,
       lineStyle: LineStyle.Dotted,
       lineWidth: 1,
       axisLabelVisible: true,
-      title: `${lots > 0n ? 'LONG' : 'SHORT'} ${showQuantity((lots < 0n ? -lots : lots) as Lots, i.lot)} · avg ${showExact(shown, priceDecimals(i.tick))}${upnl === null ? '' : ` · uPnL ${showSignedMoney(upnl)}`}`,
+      title: '',
     });
     return () => {
       if (h.current === null) return;
       x.candles.removePriceLine(line);
     };
-  }, [
-    instrument,
-    orders,
-    eventsVersion,
-    positionsVersion,
-    sessionVersion,
-    palette,
-    store,
-    markVersion,
-  ]);
+  }, [instrument, orders, eventsVersion, positionsVersion, sessionVersion, palette, store]);
 
   // Your fills as markers, in the bar of the timeframe that holds them.
   const first = g[0]?.time;
@@ -1379,10 +1448,17 @@ function Canvas({
   >([]);
   // Where the oscillator panes start and how wide the price scale is (the
   // in-pane legends and the × inside each order line's label).
-  const [frame, setFrame] = useState<{ rsi: number | null; macd: number | null; axis: number }>({
+  const [frame, setFrame] = useState<{
+    rsi: number | null;
+    macd: number | null;
+    axis: number;
+    /** The price pane's height (the scroll to real time button stands at its bottom). */
+    main: number;
+  }>({
     rsi: null,
     macd: null,
     axis: 0,
+    main: 0,
   });
   useEffect(() => {
     const x = h.current;
@@ -1413,6 +1489,15 @@ function Canvas({
           side: o.side,
         });
       }
+      // Stacked: two tags never overlap (two orders beyond the same edge,
+      // or two near prices).
+      const ys = stackTags(
+        out.map((t) => t.y),
+        x.chart.panes().at(0)?.getHeight() ?? 0,
+      );
+      out.forEach((t, n) => {
+        t.y = ys[n] ?? t.y;
+      });
       setTags((prev) =>
         prev.length === out.length &&
         prev.every((t, n) => {
@@ -1441,9 +1526,12 @@ function Canvas({
         rsi: x.rsi === null ? null : top(x.rsi.line.getPane().paneIndex()),
         macd: x.macd === null ? null : top(x.macd.macd.getPane().paneIndex()),
         axis: x.chart.priceScale('right').width(),
+        main: panes.at(0)?.getHeight() ?? 0,
       };
       setFrame((f) =>
-        f.rsi === next.rsi && f.macd === next.macd && f.axis === next.axis ? f : next,
+        f.rsi === next.rsi && f.macd === next.macd && f.axis === next.axis && f.main === next.main
+          ? f
+          : next,
       );
     };
     place();
@@ -1497,6 +1585,27 @@ function Canvas({
             {studyText(lines.macd.histogram[at], 2, 34, at)}
           </span>
         </span>
+      )}
+      {away && (
+        // Scrolled back: the newest bar is out of view (QA 49).
+        <button
+          type="button"
+          className={styles.realtime}
+          aria-label="Scroll to real time"
+          title="Scroll to real time: the newest bar"
+          style={{
+            top: `${String(Math.max(4, frame.main - REALTIME_BUTTON_PX - 8))}px`,
+            right: `${String(frame.axis + 8)}px`,
+          }}
+          onClick={() => {
+            // At once, not animated: the library's animation stopped part
+            // way while trades updated the newest bar.
+            const ts = h.current?.chart.timeScale();
+            ts?.scrollToPosition(ts.options().rightOffset, false);
+          }}
+        >
+          <Icon name="chevron-down" />
+        </button>
       )}
       {tags.map((t) => {
         // Disabled as the Open orders Cancel is: no open session, a cancel
@@ -1581,6 +1690,48 @@ export type OrderTagEdge = 'above' | 'below' | null;
 
 /** An order tag's height (CandleChart.module.css `.orderTag`): its top is `y - 10`. */
 const ORDER_TAG_PX = 20;
+
+/** The scroll to real time button's size (CandleChart.module.css `.realtime`). */
+const REALTIME_BUTTON_PX = 24;
+
+/**
+ * True when the newest of `n` bars is out of the visible logical range
+ * (the chart scrolled back): the scroll to real time button shows.
+ */
+export function lastBarOutOfView(
+  range: { readonly from: number; readonly to: number } | null,
+  n: number,
+): boolean {
+  return range !== null && n > 0 && range.to < n - 1;
+}
+
+/**
+ * The tags' centres (`ys`, in any order) moved apart so none overlaps
+ * another: each at least `px` below the one above it, and pushed back up
+ * from the pane's bottom edge (`height`) when the stack runs past it.
+ */
+export function stackTags(ys: readonly number[], height: number, px = ORDER_TAG_PX): number[] {
+  const order = ys.map((y, n) => ({ y, n })).sort((a, b) => a.y - b.y || a.n - b.n);
+  const placed: number[] = [];
+  let prev = -Infinity;
+  for (const o of order) {
+    prev = Math.max(o.y, prev + px);
+    placed.push(prev);
+  }
+  if (height > 0) {
+    let lowest = height - px / 2 - 2;
+    for (let k = placed.length - 1; k >= 0; k--) {
+      const y = Math.min(placed[k] ?? lowest, lowest);
+      placed[k] = y;
+      lowest = y - px;
+    }
+  }
+  const out: number[] = Array.from(ys);
+  order.forEach((o, k) => {
+    out[o.n] = placed[k] ?? o.y;
+  });
+  return out;
+}
 
 /**
  * Where an order line's tag stands in a price pane `height` px tall: on

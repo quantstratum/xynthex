@@ -46,34 +46,6 @@
   flex: 1 1 auto;
   min-height: 0;
 }
-.tools {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  width: 36px;
-  padding: 6px 0;
-  border-right: 1px solid var(--border-subtle);
-}
-.tool {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--text-muted);
-}
-.tool[aria-pressed='true'] {
-  background: var(--accent-subtle);
-  color: var(--accent-text);
-}
-.tool:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
 .canvasWrap {
   position: relative;
   /* The readout's width rule below (XM8-27) measures the chart, not the
@@ -330,4 +302,36 @@
   color: var(--text-muted);
   font-size: 0.85em;
   white-space: nowrap;
+}
+
+/* Scroll to real time (QA 49): at the price pane's bottom right, left of
+   the axis, while the newest bar is out of view. */
+.realtime {
+  position: absolute;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+}
+.realtime:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+/* The chevron points right: toward the newest bar. */
+.realtime > * {
+  transform: rotate(-90deg);
+}
+@media print {
+  .realtime {
+    display: none;
+  }
 }

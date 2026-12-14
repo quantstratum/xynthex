@@ -618,6 +618,24 @@
   gap: 6px;
   padding: 8px 12px;
 }
+/* Each metric on one row, its label left and its value right: the four
+   fit the smile panel of a 1440 x 757 screen whole ("Change since run
+   open" was cut in half by the panel's edge, QA 53); the note under them
+   scrolls with the panel. */
+.smileStats > div:not(:last-child) {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.smileStats > div:not(:last-child) > dt {
+  min-width: 0;
+}
+.smileStats > div:not(:last-child) > dd {
+  flex: none;
+  margin: 0;
+  white-space: nowrap;
+}
 .statValue {
   font-size: 14px;
   line-height: 18px;

@@ -2824,6 +2824,9 @@ export function AccountEvents({ orders, market }: { orders: OrdersClient; market
 }
 
 /** Recent fills of the account, from the fill reports (13.8.4). */
+/** A sim time cell's title: the full date and time, as the cell shows the time only (QA 51). */
+export const simTimeTitle = (t: bigint): string => `${formatSimTime(t)} UTC`;
+
 export function Fills({
   orders,
   market,
@@ -2925,8 +2928,8 @@ export function Fills({
               const i = lookup(market, f.instrument);
               return (
                 <tr key={f.acctSeq.toString()}>
-                  {/* The time only, as the tape and Portfolio; the date is in the title. */}
-                  <td title={formatSimTime(f.t)}>{formatSimTime(f.t).slice(11)}</td>
+                  {/* The time only, as the tape, Portfolio and Order history; the date is in the title. */}
+                  <td title={simTimeTitle(f.t)}>{formatSimClock(f.t)}</td>
                   <td className={ui.text}>{i?.symbol ?? f.instrument}</td>
                   <td>{sideBadge(name(f.side))}</td>
                   <td>{i ? showPrice(f.price, i.tick) : f.price.toString()}</td>
@@ -3045,7 +3048,7 @@ function WideFills({
                 f.fee === undefined || decimals === null ? null : quantaExact(f.fee, decimals);
               return (
                 <tr key={f.acctSeq.toString()}>
-                  <td>{formatSimClock(f.t)}</td>
+                  <td title={simTimeTitle(f.t)}>{formatSimClock(f.t)}</td>
                   <td className={ui.text}>{i?.symbol ?? f.instrument}</td>
                   <td>{sideBadge(name(f.side))}</td>
                   <td>{i ? showPrice(f.price, i.tick) : f.price.toString()}</td>
@@ -3135,14 +3138,15 @@ export function OrderHistory({
               const i = lookup(market, h.instrument);
               return (
                 <tr key={h.acctSeq.toString()}>
+                  {/* The time only, as Fills (QA 51); the date is in the title. */}
                   <td
                     title={
                       h.sentWall === null
-                        ? undefined
-                        : `Submitted ${new Date(h.sentWall).toISOString().slice(11, 19)} UTC (this browser’s clock)`
+                        ? simTimeTitle(h.t)
+                        : `${simTimeTitle(h.t)}; submitted ${new Date(h.sentWall).toISOString().slice(11, 19)} UTC (this browser’s clock)`
                     }
                   >
-                    {formatSimTime(h.t)}
+                    {formatSimClock(h.t)}
                   </td>
                   <td className={ui.text}>{i?.symbol ?? h.instrument}</td>
                   <td>{sideBadge(name(h.side))}</td>

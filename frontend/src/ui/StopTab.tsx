@@ -198,7 +198,7 @@ function Preview({
     <p role="group" className={ui.caption} aria-label="trigger preview">
       {sideBadge(t.side)} {t.ordType === 'limit' ? 'limit' : 'market'} when {t.source}{' '}
       {t.op === 'atOrAbove' ? '≥' : '≤'} {showPrice(t.level, i.tick)}
-      {now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about{' '}
+      {now === null ? ' (no value yet)' : ` (now ${showValue(now, i, t.level)})`}; child about{' '}
       {showMoneyExact(cash)} USDC{t.ordType === 'market' ? ' at the level' : ''}.
       {crossed && (
         <strong className={ui.noticeError} role="alert">
@@ -356,7 +356,7 @@ export function StopTab({
     if (kind === 'tpsl' || pending || !live) return;
     if (across) {
       setConfirm([
-        `${ticket.source} ${showValue(now, i)} now, level ${showPrice(ticket.level, i.tick)}`,
+        `${ticket.source} ${showValue(now, i, ticket.level)} now, level ${showPrice(ticket.level, i.tick)}`,
       ]);
     } else send();
   };

@@ -7,6 +7,7 @@ import type { Instrument, MarketStore } from '../store/market';
 import {
   exact,
   exactCmp,
+  exactRound,
   priceDecimals,
   priceExact,
   showExact,
@@ -36,9 +37,23 @@ export function triggerCrossed(op: TriggerOp, level: Ticks, i: Instrument, v: Ex
   return op === 'atOrAbove' ? c >= 0 : c <= 0;
 }
 
-/** A source value on screen: as published (never floored), at least the price's decimals, grouped. */
-export function showValue(v: Exact, i: Instrument): string {
-  return showExact(v, Math.max(priceDecimals(i.tick), v.scale));
+/**
+ * A source value on screen, grouped, at the decimals of the instrument's
+ * prices: "mark 999.85", not "mark 999.849254" (QA 47). Next to a
+ * `level`, a value the rounding would put on the level (or past it) while
+ * the exact value is not gets the further decimals that tell them apart
+ * ("999.849" by a level of 999.85), at most the published ones: the
+ * check itself (`triggerCrossed`) compares the exact value.
+ */
+export function showValue(v: Exact, i: Instrument, level: Ticks | null = null): string {
+  const least = priceDecimals(i.tick);
+  if (level === null) return showExact(v, least);
+  const at = priceExact(level, i.tick);
+  const side = exactCmp(v, at);
+  for (let d = least; d < v.scale; d++) {
+    if (exactCmp(exactRound(v, d), at) === side) return showExact(v, d);
+  }
+  return showExact(v, Math.max(least, v.scale));
 }
 
 /** When a trigger already across fires, in words: last waits for a trade. */
