@@ -232,17 +232,19 @@
 .segmentTab {
   flex: 1 1 0;
   height: 26px;
+  padding: 0 var(--space-12);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: none;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
+/* The selected option reads as chosen (Figma Tab Style=Segment 4:208). */
 .segmentTab[aria-pressed='true'] {
-  background: var(--bg-elevated);
-  border-color: var(--border-default);
+  background: var(--accent-subtle);
+  border-color: var(--accent-default);
   color: var(--text-primary);
 }
 .segmentTab:disabled {
