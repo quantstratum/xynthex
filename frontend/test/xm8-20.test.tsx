@@ -650,9 +650,11 @@ describe('the ticket in liquidation, rendered', () => {
         atMark: true,
       });
     });
-    expect(
-      screen.getByText(/ADL closed 3\.00 of a long XYZ-PERP position at the mark/).textContent,
-    ).toMatch(/cash \+2,018\.76 USDC; 2\.00 left$/);
+    // The same row as Portfolio's: an ADL close chip, then the close in words.
+    expect(screen.getByText('ADL close')).toBeTruthy();
+    expect(screen.getByText(/^3\.00 of a long XYZ-PERP position at the mark/).textContent).toMatch(
+      /cash \+2,018\.76 USDC; 2\.00 left$/,
+    );
   });
 
   it('skips spot, and announces the start once', () => {

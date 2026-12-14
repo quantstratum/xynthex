@@ -66,6 +66,8 @@ function connect(token: string, choice: LoginChoice | null, apiOrigin = ''): Cli
   // session (gateway.md 13.8.1).
   const market = new MarketClient(options);
   const orders = new OrdersClient(options);
+  // The order stream's session open carries no time: Account events date it by the market's clock.
+  orders.account.setSimClock(() => market.store.simulatedTime());
   // A new run seen on the market stream ends the orders side's ended state at once.
   market.onNewRun((runId) => {
     orders.newRun(runId);

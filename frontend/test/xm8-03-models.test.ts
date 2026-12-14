@@ -138,6 +138,7 @@ describe('the account timeline', () => {
       settlements: () => [],
       liquidationView: () => null,
       currentSession: () => 12,
+      sessionOpenedAt: () => null,
       sessionCod: () => 'on',
     };
     const orders = { account, accountId: () => 417 } as unknown as OrdersClient;

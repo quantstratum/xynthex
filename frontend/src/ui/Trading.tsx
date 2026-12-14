@@ -3,6 +3,7 @@ import {
   useId,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -20,7 +21,6 @@ import {
 import type { ConnectionState } from '../client/connection';
 import type { OrdersClient } from '../client/orders';
 import type { AccountStore, FillEvent } from '../store/account';
-import { settledText } from './settledText';
 import { type DustContext, sizeProblem } from './sizeLimits';
 import type { Instrument, MarketStore } from '../store/market';
 import {
@@ -99,10 +99,10 @@ import { LiquidationPrice, specOf, TicketPreview } from './TicketPreview';
 import { kCash, SCENARIO_RULE } from '../store/preview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import ui from './ui.module.css';
-import { adlText, liquidationText } from './liquidation';
-import { rejectLine, rejectText, rejectTitle } from './rejects';
+import { rejectText, rejectTitle } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
+import { accountTimeline, TimelineList } from './AccountTimeline';
 import { StopTab } from './StopTab';
 import { sideBadge } from './sideBadge';
 import { TpSl } from './TpSl';
@@ -1593,6 +1593,17 @@ export function fillNote(
   return `Partially filled ${q}${of}${avgAt}, ${rest} cancelled${s?.tif === 'ioc' ? ' (IOC)' : ''}${modified}`;
 }
 
+/**
+ * How an accepted order ended with nothing filled, from its history row
+ * ("cancelled", "cancelled: SelfTrade"), or `null` while it is open.
+ */
+function endedNote(orders: OrdersClient, orderId: bigint): string | null {
+  if (!orders.orderEnded(orderId)) return null;
+  const h = orders.account.orderHistory().find((e) => e.orderId === orderId);
+  if (h === undefined) return 'ended';
+  return h.reason === null || h.reason === 'requested' ? h.status : `${h.status}: ${h.reason}`;
+}
+
 /** What a request's note says: its ClOrdId and session, and its state. */
 function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): string {
   const who = `ClOrdId ${r.clOrdId.toString()}, session ${r.session ?? 'none'}`;
@@ -1604,7 +1615,11 @@ function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): st
         orders !== undefined && i !== undefined && r.kind === 'newOrder' && r.orderId !== 0n
           ? fillNote(orders, i, r.orderId, r.clOrdId, r.session)
           : null;
-      return filled === null ? `Accepted (${who})` : `${filled} (${who})`;
+      if (filled !== null) return `${filled} (${who})`;
+      // An order that ended with nothing filled is no longer "Accepted": the
+      // note says how it ended (it read Accepted after the order was cancelled).
+      const ended = orders !== undefined && r.orderId !== 0n ? endedNote(orders, r.orderId) : null;
+      return ended === null ? `Accepted (${who})` : `Accepted, then ${ended} (${who})`;
     }
     case 'rejected': {
       const { text, code } = rejectText(r.reason ?? '');
@@ -2666,54 +2681,26 @@ export function Collateral({
   );
 }
 
-/** Liquidation status, ADL closes and rejections with their S1 reason. */
+/**
+ * The account's events, the same rows as Portfolio's (`accountTimeline`),
+ * each with its time; the fills are in the Fills tab beside it.
+ */
 export function AccountEvents({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
-  useAccount(orders.account, 'liquidation');
-  useAccount(orders.account, 'events');
+  const liq = useAccount(orders.account, 'liquidation');
+  const events = useAccount(orders.account, 'events');
   // The replay's end (the history loaded) is a session change.
-  useAccount(orders.account, 'session');
+  const session = useAccount(orders.account, 'session');
+  const instruments = useStoreKey(market, 'instruments');
   const a = orders.account;
-  const liq = a.liquidationView();
-  const d = a.decimals();
+  // Built and sorted once per change of what it reads, not on every render.
+  const list = useMemo(
+    () => accountTimeline(orders, market, 50, { fills: false }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the versions are the stores' change signals
+    [orders, market, events, liq, session, instruments],
+  );
   return (
     <section className={styles.events} aria-label="account events">
-      {liq !== null && (
-        <p>
-          {formatSimTime(liq.t)} {liquidationText(liq)}
-        </p>
-      )}
-      {a.settlements().map((s) => (
-        <p key={`s${s.seq.toString()}:${String(s.instrument)}`}>
-          {formatSimTime(s.t)} {settledText(market, s, d)}
-        </p>
-      ))}
-      {a.adlCloses().map((x) => {
-        const i = lookup(market, x.instrument);
-        return (
-          <p key={x.acctSeq.toString()}>
-            {formatSimTime(x.t)} ADL closed {adlText(x, i ?? undefined, d)}
-            {x.replayed ? ' (recovered)' : ''}
-          </p>
-        );
-      })}
-      {a.rejectionList().map((r, k) => (
-        <p key={k} className={ui.sell}>
-          {r.replayed && 'recovered: '}
-          {r.t !== null && `${formatSimTime(r.t)} `}
-          {r.kind} rejected:{' '}
-          {typeof r.reason === 'string'
-            ? rejectLine(r.reason, r.text)
-            : `unknown ${r.reason.unknown}`}
-          {typeof r.reason !== 'string' && r.text !== '' && ` (${r.text})`}
-          {r.clOrdId !== 0n && `, ClOrdId ${r.clOrdId.toString()}`}
-          {r.orderId !== 0n && `, order ${r.orderId.toString()}`}
-        </p>
-      ))}
-      {liq === null && a.adlCloses().length === 0 && a.rejectionList().length === 0 && (
-        <p className={ui.muted}>
-          {a.historyLoaded() ? 'No account events yet.' : HISTORY_NOT_LOADED}
-        </p>
-      )}
+      <TimelineList list={list} loaded={a.historyLoaded()} />
       <KeptNote shown={a.rejectionList().length} total={a.rejectionCount()} />
     </section>
   );

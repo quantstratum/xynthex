@@ -204,7 +204,8 @@ describe('account events word a rejection as the ticket does', () => {
     });
     render(<AccountEvents orders={orders} market={market} />);
     const line = screen.getByRole('region', { name: 'account events' }).textContent;
-    expect(line).toMatch(/order rejected: Not enough collateral/);
+    // The same rows as Portfolio's: the kind, then the reason in words.
+    expect(line).toMatch(/Order rejectedNot enough collateral/);
     expect(line).not.toMatch(/rejected: InsufficientCollateral/);
     expect(line).toMatch(/· InsufficientCollateral/);
   });

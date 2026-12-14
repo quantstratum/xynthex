@@ -32,16 +32,13 @@ import {
   type Exact,
   type Lots,
   type Quanta,
-  formatSimTime,
-  showPrice,
-  showQuantity,
 } from '../units';
 import type { InstrumentId } from '../wire/messages';
 import type { OrderSide, PositionMargin } from '../wire/orders';
 import { PORTFOLIO_TITLE, portfolioMargined } from './Trading';
 import { exactGeometry } from './chart/geometry';
 import { XYChart } from './chart/XYChart';
-import { HISTORY_NOT_LOADED, downloadFillsCsv, missingTitle, runRealized } from './RunStates';
+import { downloadFillsCsv, missingTitle, runRealized } from './RunStates';
 import { PreviousRunNote, PROVISIONAL_EXPORT } from './PreviousRun';
 import {
   closeAllPlan,
@@ -57,17 +54,15 @@ import {
   useAccount,
 } from './Trading';
 import { onTabKeys, tabProps } from './tabs';
-import { adlText, liquidationText } from './liquidation';
-import { rejectLine } from './rejects';
+import { liquidationText } from './liquidation';
+import { accountTimeline, TimelineList } from './AccountTimeline';
+
+export { accountTimeline, type TimelineEvent } from './AccountTimeline';
 import styles from './Portfolio.module.css';
-import { noteText, OpenTriggers } from './OpenTriggers';
-import { settledText } from './settledText';
+import { OpenTriggers } from './OpenTriggers';
 import ui from './ui.module.css';
 import { useStoreKey } from './hooks';
 import { clockOf, formatGeometryShort } from '../store/volMath';
-
-const nameOf = (v: string | { readonly unknown: string | number }): string =>
-  typeof v === 'string' ? v : `unknown ${String(v.unknown)}`;
 
 const signed = (t: string): string => (t.startsWith('-') ? t : `+${t}`);
 
@@ -631,28 +626,6 @@ function FillsPanel({ market, orders }: { market: MarketClient; orders: OrdersCl
   );
 }
 
-// Event kinds in words (the column is uppercased): "Order rejected", not
-// a run-together enum name.
-const REJECTED = {
-  order: 'Order rejected',
-  replace: 'Replace rejected',
-  cancel: 'Cancel rejected',
-  edge: 'Edge rejected',
-  session: 'Session rejected',
-} as const;
-
-/** One line of the account timeline. */
-export interface TimelineEvent {
-  readonly t: bigint | null;
-  readonly kind: string;
-  readonly tone: 'buy' | 'sell' | 'neutral';
-  readonly detail: string;
-  /** A longer text for the detail's title (a reject's reason in plain words). */
-  readonly title?: string | undefined;
-  readonly key: string;
-}
-
-/** The account's events, newest first: fills, rejections, settlements, ADL closes and the liquidation state. */
 /**
  * The health marker's place, in percent of the bar: with no ratio (no
  * maintenance margin) but liquidation due, the left end; otherwise where the
@@ -662,93 +635,6 @@ export function markerLeft(h: { ratio: Exact | null; zone: string }): string {
   return h.zone === 'liquidation' && h.ratio === null
     ? '0'
     : formatExact(healthPosition(h.ratio), 1);
-}
-
-export function accountTimeline(
-  orders: OrdersClient,
-  market: MarketStore,
-  kept = 50,
-): TimelineEvent[] {
-  const a = orders.account;
-  const d = a.decimals();
-  const out: TimelineEvent[] = [];
-  for (const f of a.fillList()) {
-    const i = market.instrument(f.instrument);
-    out.push({
-      t: f.t,
-      kind: 'Fill',
-      tone: 'neutral',
-      key: `f${f.acctSeq.toString()}`,
-      detail: `${f.orderId.toString()} ${nameOf(f.side).toUpperCase()} ${i ? showQuantity(f.qty, i.lot) : f.qty.toString()} @ ${i ? showPrice(f.price, i.tick) : f.price.toString()}${f.liquidity === undefined ? '' : ` ${f.liquidity}`}`,
-    });
-  }
-  // A rejection's key is its own fields, not its place in the list: a new
-  // rejection does not shift the keys of the ones already shown.
-  const seen = new Map<string, number>();
-  for (const r of a.rejectionList()) {
-    const base = `r${r.kind}:${r.clOrdId.toString()}:${r.orderId.toString()}:${r.t === null ? '-' : r.t.toString()}`;
-    const n = seen.get(base) ?? 0;
-    seen.set(base, n + 1);
-    out.push({
-      t: r.t,
-      kind: REJECTED[r.kind],
-      tone: 'sell',
-      key: n === 0 ? base : `${base}#${String(n)}`,
-      detail: `${typeof r.reason === 'string' ? rejectLine(r.reason, r.text) : `unknown ${r.reason.unknown}`}${r.orderId === 0n ? '' : ` · order ${r.orderId.toString()}`}`,
-    });
-  }
-  for (const s of a.settlements()) {
-    out.push({
-      t: s.t,
-      kind: 'Settled',
-      tone: 'neutral',
-      key: `st${s.seq.toString()}:${String(s.instrument)}`,
-      detail: settledText(market, s, d),
-    });
-  }
-  for (const x of a.adlCloses()) {
-    const i = market.instrument(x.instrument);
-    out.push({
-      t: x.t,
-      kind: 'ADL close',
-      tone: 'sell',
-      key: `a${x.acctSeq.toString()}`,
-      detail: adlText(x, i, d),
-    });
-  }
-  // Triggers the venue cancelled when their order session closed (a reconnect closes it).
-  for (const n of a.triggerEvents()) {
-    if (n.what !== 'cancelled' || n.reason !== 'sessionClosed') continue;
-    out.push({
-      t: n.t,
-      kind: 'Trigger cancelled',
-      tone: 'sell',
-      key: `tc${n.acctSeq.toString()}`,
-      detail: noteText(market, n),
-    });
-  }
-  const liq = a.liquidationView();
-  if (liq !== null) {
-    out.push({
-      t: liq.t,
-      kind: 'Liquidation',
-      tone: 'sell',
-      key: 'liq',
-      detail: liquidationText(liq),
-    });
-  }
-  out.sort((x, y) => (x.t === y.t ? 0 : x.t === null ? 1 : y.t === null ? -1 : x.t > y.t ? -1 : 1));
-  const session = a.currentSession();
-  if (session !== null) {
-    out.push({
-      t: null,
-      kind: 'Session',
-      tone: 'neutral',
-      key: 's',
-      detail: `session ${String(session)} · acct ${String(orders.accountId() ?? '—')} · COD ${nameOf(a.sessionCod() ?? 'none')}`,
-    });
-  }
-  return out.slice(0, kept);
 }
 
 function Timeline({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
@@ -769,29 +655,7 @@ function Timeline({ orders, market }: { orders: OrdersClient; market: MarketStor
         shown={orders.account.rejectionList().length}
         total={orders.account.rejectionCount()}
       />
-      {list.length === 0 ? (
-        <p className={ui.empty}>
-          {orders.account.historyLoaded() ? 'No account events yet.' : HISTORY_NOT_LOADED}
-        </p>
-      ) : (
-        <ol className={styles.timeline}>
-          {list.map((e) => (
-            <li key={e.key}>
-              <span className={styles.timelineTime}>
-                {e.t === null ? '' : formatSimTime(e.t).slice(11, 19)}
-              </span>
-              <span>
-                <span className={styles.eventChip} data-tone={e.tone}>
-                  {e.kind}
-                </span>
-                <span className={styles.timelineDetail} title={e.title}>
-                  {e.detail}
-                </span>
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
+      <TimelineList list={list} loaded={orders.account.historyLoaded()} />
     </section>
   );
 }
