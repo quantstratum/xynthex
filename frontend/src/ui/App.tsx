@@ -27,6 +27,7 @@ import { Tape } from './Tape';
 import {
   notifyIfLive,
   ReconnectBanner,
+  RunChangeNotice,
   SealingModal,
   StaleBadge,
   StartingOverlay,
@@ -385,6 +386,7 @@ export function App({
           unverifiable={store.runStatus()?.verifyUnverifiable ?? publicStatus?.verifyUnverifiable}
         />
         {phase !== 'sealing' && <ReconnectBanner market={market} orders={orders} />}
+        {phase !== 'sealing' && <RunChangeNotice orders={orders} />}
         {phase !== 'sealing' && <LostTriggers orders={orders} market={market.store} />}
       </div>
       {/* Under a modal overlay the app is inert: no focus, no clicks (the top bar stays, for logout). */}

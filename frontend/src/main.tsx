@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  checkSession,
   fetchAuthConfig,
   fetchMe,
   logoutAuth,
@@ -9,6 +10,7 @@ import {
   type AuthPublicConfig,
   type AuthUser,
 } from './client/auth';
+import { SessionTokens, type MintedToken } from './client/gatewayToken';
 import { MarketClient } from './client/market';
 import { OrdersClient } from './client/orders';
 import { readStatus } from './client/status';
@@ -52,12 +54,32 @@ interface Clients {
   readonly token: string;
   /** Keep the token in this tab's sessionStorage once the gateway welcomed it. */
   readonly remember: boolean;
+  /** A cookie session's renewable gateway token (QA 45); `null` for a pasted token. */
+  readonly session: SessionTokens | null;
 }
 
-function connect(token: string, choice: LoginChoice | null, apiOrigin = ''): Clients {
+/** The wall clock for the token's life: a tab asleep for minutes must see them pass. */
+const wallTimers = { ...browserTimers, now: () => Date.now() };
+
+/** A cookie session's gateway token, renewed from the session cookie until the user leaves. */
+function sessionTokens(minted: MintedToken): SessionTokens {
+  return new SessionTokens(minted, {
+    mint: mintGatewayToken,
+    session: checkSession,
+    timers: wallTimers,
+  });
+}
+
+function connect(
+  token: string,
+  choice: LoginChoice | null,
+  apiOrigin = '',
+  session: SessionTokens | null = null,
+): Clients {
   const options = {
     url: wsUrl(location, apiOrigin),
     token,
+    ...(session === null ? {} : { tokens: session }),
     socket: browserSocket,
     timers: browserTimers,
     // During a seal both streams wait for the status, not the backoff.
@@ -78,8 +100,38 @@ function connect(token: string, choice: LoginChoice | null, apiOrigin = ''): Cli
   if (choice !== null) orders.openSessionOnWelcome(choice.cod);
   market.start();
   orders.start();
-  return { market, orders, token, remember: choice?.remember ?? true };
+  return { market, orders, token, remember: choice?.remember ?? true, session };
 }
+
+/**
+ * Connect a cookie session (guest or Google): a gateway token minted from
+ * the session cookie, renewed for every later hello. `null` when
+ * `aborted` says the page moved on meanwhile.
+ */
+async function connectCookie(
+  user: AuthUser,
+  apiOrigin: string,
+  aborted: () => boolean = () => false,
+): Promise<Clients | null> {
+  const minted = await mintGatewayToken();
+  if (aborted()) return null;
+  return connect(
+    minted.token,
+    { remember: false, cod: user.cancelOnDisconnect ? 'on' : 'off' },
+    apiOrigin,
+    sessionTokens(minted),
+  );
+}
+
+/** Close both streams and end a cookie session's renewals. */
+function stopClients(c: Clients | null): void {
+  c?.market.stop();
+  c?.orders.stop();
+  c?.session?.stop();
+}
+
+/** The login's note when `/auth/me` says the cookie session is gone. */
+const SESSION_ENDED = 'Your session has ended: start a temporary account or sign in again.';
 
 function forgetToken(): void {
   try {
@@ -122,15 +174,9 @@ function Root() {
       setAuthUser(user);
       if (initialClients !== null) return;
       try {
-        const minted = await mintGatewayToken();
-        if (isAborted()) return;
-        setClients(
-          connect(
-            minted.token,
-            { remember: false, cod: user.cancelOnDisconnect ? 'on' : 'off' },
-            cfg?.apiOrigin ?? '',
-          ),
-        );
+        const next = await connectCookie(user, cfg?.apiOrigin ?? '', isAborted);
+        if (next === null) return;
+        setClients(next);
       } catch (e) {
         if (!isAborted()) {
           setAuthError(e instanceof Error ? e.message : 'Failed to start trading session');
@@ -156,9 +202,30 @@ function Root() {
     if (action === 'keep') keepToken(clients.token);
     else if (action === 'forget') forgetToken();
   }, [clients, error, welcome]);
+  // A cookie session's token: renewed at once when the tab shows again
+  // (timers of a hidden tab are throttled), and the login only when
+  // `/auth/me` says the session is gone.
+  useEffect(() => {
+    const session = clients?.session ?? null;
+    if (session === null) return;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') session.visible();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const off = session.onGone(() => {
+      stopClients(clients);
+      forgetToken();
+      setAuthUser(null);
+      setClients(null);
+      setAuthError(SESSION_ENDED);
+    });
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      off();
+    };
+  }, [clients]);
   const leave = () => {
-    clients?.market.stop();
-    clients?.orders.stop();
+    stopClients(clients);
     // Forget the token too: a reload must not connect again on its own.
     forgetToken();
     // And the route: the next session starts on the default screen, not on
@@ -176,19 +243,43 @@ function Root() {
     void startGuestAccount()
       .then(async (user) => {
         setAuthUser(user);
-        const minted = await mintGatewayToken();
-        clients?.market.stop();
-        clients?.orders.stop();
-        setClients(
-          connect(
-            minted.token,
-            { remember: false, cod: user.cancelOnDisconnect ? 'on' : 'off' },
-            authConfig?.apiOrigin ?? '',
-          ),
-        );
+        const next = await connectCookie(user, authConfig?.apiOrigin ?? '');
+        if (next === null) return;
+        stopClients(clients);
+        setClients(next);
       })
       .catch((e: unknown) => {
         setAuthError(e instanceof Error ? e.message : 'Failed to create guest account');
+      })
+      .finally(() => {
+        setAuthBusy(false);
+      });
+  };
+  // "Try again" of a cookie session refused for good: a new token from the
+  // session cookie, never a paste; the login only when the session is gone.
+  const renewSession = () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    void (async () => {
+      const user = await fetchMe();
+      if (user === null) {
+        if ((await checkSession()) === 'gone') {
+          stopClients(clients);
+          setAuthUser(null);
+          setClients(null);
+          setAuthError(SESSION_ENDED);
+          return;
+        }
+        throw new Error('The sign in service did not answer: try again in a moment.');
+      }
+      setAuthUser(user);
+      const next = await connectCookie(user, authConfig?.apiOrigin ?? '');
+      if (next === null) return;
+      stopClients(clients);
+      setClients(next);
+    })()
+      .catch((e: unknown) => {
+        setAuthError(e instanceof Error ? e.message : 'Failed to renew the trading session');
       })
       .finally(() => {
         setAuthBusy(false);
@@ -213,14 +304,14 @@ function Root() {
         connecting={clients !== null}
         {...connectingProps(clients?.market ?? null)}
         onCancel={leave}
+        onRenew={clients?.session != null ? renewSession : undefined}
         authConfig={authConfig}
         authLoading={!authLoaded}
         onGuestLogin={handleGuestLogin}
         authBusy={authBusy}
         authError={authError}
         onToken={(token, choice) => {
-          clients?.market.stop();
-          clients?.orders.stop();
+          stopClients(clients);
           setClients(connect(token, choice, authConfig?.apiOrigin ?? ''));
         }}
       />

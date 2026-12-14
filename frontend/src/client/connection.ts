@@ -16,6 +16,7 @@ import {
   type ServerMessage,
   type Welcome,
 } from '../wire/messages';
+import type { TokenProvider, TokenRenewal } from './gatewayToken';
 import { nextPollDelay, type StatusRead } from './status';
 import type { Socket, SocketFactory, Timers } from './transport';
 
@@ -23,7 +24,15 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'open';
 
 export interface ConnectionOptions {
   readonly url: string;
+  /** The token of the first hello (a pasted one is the only one). */
   readonly token: string;
+  /**
+   * A cookie session's renewable token (QA 45): each hello sends its
+   * current token, a reconnect first asks it for one with life left, and
+   * a `NotAuthorized` before the welcome renews it once and retries.
+   * Without it the token is `token`, and `NotAuthorized` is final.
+   */
+  readonly tokens?: TokenProvider;
   readonly socket: SocketFactory;
   readonly timers: Timers;
   readonly backoffBaseMs?: number;
@@ -69,6 +78,12 @@ const STALE_INTERVALS = 3;
  * backoff.
  */
 export const FINAL_REFUSALS: ReadonlySet<string> = new Set(['NotAuthorized', 'Unsupported']);
+
+/**
+ * The fatal reason when a cookie session's token could not be renewed
+ * because `/auth/me` says the session is gone: the user signs in again.
+ */
+export const SESSION_GONE = 'SessionGone';
 
 /**
  * A refusal that means the run no longer takes clients (gateway.md 13.8.2):
@@ -121,11 +136,21 @@ export class Connection {
   private handshake: Handshake = 'idle';
   /** When the pending reconnect fires, on the client's clock; `null` when none is pending. */
   private retryAt: number | null = null;
+  /** The token the current attempt's hello sent. */
+  private sentToken: string;
+  /** The renewal a `NotAuthorized` started: the next attempt waits for it. */
+  private pendingRenewal: Promise<TokenRenewal> | null = null;
+  /** A refused token was renewed since the last welcome: a second refusal is final. */
+  private renewed = false;
+  /** Bumped by `clearTimers`: a token answer for an older attempt opens nothing. */
+  private tokenEpoch = 0;
 
   constructor(
     private readonly options: ConnectionOptions,
     private readonly events: ConnectionEvents,
-  ) {}
+  ) {
+    this.sentToken = options.token;
+  }
 
   connectionState(): ConnectionState {
     return this.state;
@@ -164,7 +189,7 @@ export class Connection {
     }
     this.clearTimer('retry');
     this.retryAt = null;
-    this.open();
+    this.reconnect();
   }
 
   /**
@@ -204,6 +229,7 @@ export class Connection {
   /** A deliberate stop: no reconnect until `start` again. */
   stop(): void {
     this.stopped = true;
+    this.pendingRenewal = null;
     this.clearTimers();
     const s = this.socket;
     this.socket = null;
@@ -256,9 +282,10 @@ export class Connection {
     socket.onopen = () => {
       if (socket !== this.socket) return;
       this.handshake = 'socket';
-      socket.send(
-        encodeClient({ type: 'hello', protocol: PROTOCOL_VERSION, token: this.options.token }),
-      );
+      // Read at hello: a token renewed while the last socket was open is used now.
+      const token = this.options.tokens?.current() ?? this.options.token;
+      this.sentToken = token;
+      socket.send(encodeClient({ type: 'hello', protocol: PROTOCOL_VERSION, token }));
       this.handshake = 'hello';
       this.events.onHandshake?.('hello');
       this.welcomeTimer = this.options.timers.setTimeout(() => {
@@ -297,6 +324,7 @@ export class Connection {
           return;
         }
         this.welcomed = true;
+        this.renewed = false;
         this.soon = false;
         this.handshake = 'welcomed';
         this.clearTimer('welcomeTimer');
@@ -316,6 +344,19 @@ export class Connection {
         return;
       }
       if (message.type === 'error') {
+        const tokens = this.options.tokens;
+        if (message.reason === 'NotAuthorized' && tokens !== undefined && !this.renewed) {
+          // A cookie session's token expired (a run change outlived it) or
+          // was revoked: renew it once and retry at once, silently.
+          this.renewed = true;
+          this.pendingRenewal = tokens.renew(this.sentToken);
+          const s = this.socket;
+          this.socket = null;
+          s?.close();
+          this.soon = true;
+          this.lost();
+          return;
+        }
         if (FINAL_REFUSALS.has(message.reason)) this.fatal(message.reason);
         else {
           // Each refusal decides: a seal waits for the status, any other
@@ -373,6 +414,7 @@ export class Connection {
 
   private clearTimers(): void {
     this.sealEpoch += 1;
+    this.tokenEpoch += 1;
     this.retryAt = null;
     this.clearTimer('retry');
     this.clearTimer('staleTimer');
@@ -398,8 +440,33 @@ export class Connection {
     this.retry = this.options.timers.setTimeout(() => {
       this.retry = null;
       this.retryAt = null;
-      if (!this.stopped) this.open();
+      if (!this.stopped) this.reconnect();
     }, delay);
+  }
+
+  /**
+   * A reconnect: with a cookie session's tokens, first a token with life
+   * left (or the renewal a refusal started), then the socket. A session
+   * found gone is final (`SESSION_GONE`); a renewal that failed for
+   * another reason is a fault, retried with backoff.
+   */
+  private reconnect(): void {
+    const tokens = this.options.tokens;
+    if (tokens === undefined) {
+      this.open();
+      return;
+    }
+    const pending = this.pendingRenewal ?? tokens.forReconnect();
+    this.pendingRenewal = null;
+    const epoch = this.tokenEpoch;
+    this.handshake = 'idle';
+    this.setState('connecting');
+    void pending.then((r) => {
+      if (epoch !== this.tokenEpoch || this.stopped) return;
+      if (r.kind === 'token') this.open();
+      else if (r.kind === 'gone') this.fatal(SESSION_GONE);
+      else this.faulted('gateway token not renewed');
+    });
   }
 
   /** True while attempts wait for the run's seal to end. */
@@ -421,7 +488,7 @@ export class Connection {
       this.retry = null;
       this.retryAt = null;
       this.clearTimer('sealPoll');
-      if (!this.stopped) this.open();
+      if (!this.stopped) this.reconnect();
     }, cap);
     const read = this.options.readStatus;
     if (read === undefined) return;
@@ -444,7 +511,7 @@ export class Connection {
               this.sealed = false;
               // The first refusal of the new run starts the backoff afresh.
               this.attempt = 0;
-              this.open();
+              this.reconnect();
               return;
             }
             const next = nextPollDelay(this.sealPollMs, r, base);

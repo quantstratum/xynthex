@@ -644,6 +644,52 @@ const codOnReopen = (cod: Cod): string =>
       ? '; it reopens with Cancel on disconnect off, as you chose last.'
       : "; it reopens with the account's Cancel on disconnect default, as you chose last.";
 
+/** "You had 1 open position and 1 order.": what the account held when the run ended, or nothing. */
+export function heldText(held: { positions: number; orders: number } | null): string {
+  if (held === null || (held.positions === 0 && held.orders === 0)) return '';
+  const n = (count: number, word: string) => `${String(count)} ${word}${count === 1 ? '' : 's'}`;
+  if (held.positions > 0 && held.orders > 0) {
+    return `You had ${n(held.positions, 'open position')} and ${n(held.orders, 'order')}.`;
+  }
+  return held.positions > 0
+    ? `You had ${n(held.positions, 'open position')}.`
+    : `You had ${n(held.orders, 'open order')}.`;
+}
+
+/**
+ * The run changed while signed in (QA 46): positions, open orders and
+ * realised PnL do not carry over, which the trading screen otherwise shows
+ * only as rows that vanish. Says so once, until dismissed, with what the
+ * client knew the account held; no settlement price is shown, since the
+ * client has none.
+ */
+export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
+  useOrdersVersion(orders);
+  const change = orders.runChange();
+  if (change === null) return null;
+  const held = heldText(change.held);
+  return (
+    <div className={styles.banner} role="status" aria-label="run changed">
+      <span className={styles.bannerIcon} aria-hidden="true">
+        <Icon name="warning" />
+      </span>
+      <span className={`${styles.bannerText} ${ui.caption}`}>
+        {`Run ${shortRunId(change.from)} ended. Positions and open orders do not carry over; your account starts run ${shortRunId(change.to)} with its balances.`}
+        {held === '' ? '' : ` ${held}`}
+      </span>
+      <button
+        type="button"
+        className={`${ui.button} ${ui.small} ${ui.secondaryButton}`}
+        onClick={() => {
+          orders.dismissRunChange();
+        }}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
 /** The reconnect banner (Figma Run state · Reconnecting): which stream, the next try, and what COD does. */
 export function ReconnectBanner({
   market,

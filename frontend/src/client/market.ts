@@ -61,14 +61,16 @@ export type CandleGet = (
  * paces the retries.
  */
 export function candleSource(
-  token: string,
+  /** The bearer: a pasted token, or a cookie session's current one (renewed, QA 45). */
+  token: string | (() => string),
   get: CandleGet,
   runId: () => string | null = () => null,
 ): HistorySource {
   return async (id, to) => {
     const url = `/api/v1/candles/${String(id)}?tf=1s${to === null ? '' : `&to=${to.toString()}`}`;
     try {
-      const r = await get(url, { headers: { Authorization: `Bearer ${token}` } });
+      const bearer = typeof token === 'string' ? token : token();
+      const r = await get(url, { headers: { Authorization: `Bearer ${bearer}` } });
       if (r.status === 404) return { kind: 'missing' };
       if (!r.ok) return { kind: 'retry' };
       const page = decodeCandlePage(await r.json(), id);
@@ -153,7 +155,11 @@ export class MarketClient {
       this.resync(r);
     });
     this.store.setHistorySource(
-      candleSource(options.token, get, () => this.welcome?.runId ?? null),
+      candleSource(
+        () => options.tokens?.current() ?? options.token,
+        get,
+        () => this.welcome?.runId ?? null,
+      ),
       (ms) =>
         new Promise((resolve) => {
           options.timers.setTimeout(resolve, ms);

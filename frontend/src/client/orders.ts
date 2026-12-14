@@ -140,6 +140,21 @@ export function refusalKind(reason: string): 'busy' | 'final' {
     : 'final';
 }
 
+/**
+ * A run change the account went through (QA 46): positions, open orders
+ * and realised PnL do not carry over (docs, Runs and sessions); the
+ * account starts the next run with its balances.
+ */
+export interface RunChange {
+  readonly from: string;
+  readonly to: string;
+  /**
+   * The open positions and orders the account view held when the old run
+   * ended, or `null` when its snapshot had not arrived (nothing known).
+   */
+  readonly held: { readonly positions: number; readonly orders: number } | null;
+}
+
 export class OrdersClient {
   readonly account = new AccountStore();
   private readonly connection: Connection;
@@ -198,6 +213,38 @@ export class OrdersClient {
   private opened = false;
   /** The run changed since this tab's last order session (the reopen banner says so). */
   private runChanged = false;
+  /** The last run change of the account, until dismissed (QA 46). */
+  private lastRunChange: RunChange | null = null;
+
+  /**
+   * Keep what the account held at the end of `from` before the reset drops
+   * it. Once per change: the market side may announce the run before this
+   * stream's own welcome does.
+   */
+  private noteRunChange(from: string, to: string): void {
+    if (this.welcome?.account == null) return;
+    if (this.lastRunChange?.from === from && this.lastRunChange.to === to) return;
+    const a = this.account;
+    const held = a.hasSnapshot()
+      ? {
+          positions: a.positionList().filter((p) => p.lots !== 0n).length,
+          orders: a.openOrders().length,
+        }
+      : null;
+    this.lastRunChange = { from, to, held };
+  }
+
+  /** The account's last run change, until the user dismisses its notice. */
+  runChange(): RunChange | null {
+    return this.lastRunChange;
+  }
+
+  /** The run change notice was dismissed. */
+  dismissRunChange(): void {
+    if (this.lastRunChange === null) return;
+    this.lastRunChange = null;
+    this.changed();
+  }
 
   /**
    * The market client saw `runId` live. When it is not this stream's run,
@@ -207,6 +254,7 @@ export class OrdersClient {
   newRun(runId: string): void {
     if (this.welcome === null || this.welcome.runId === runId) return;
     if (this.account.awaitingRun()) return;
+    this.noteRunChange(this.welcome.runId, runId);
     this.requests.clear();
     this.ended.clear();
     // The last run's refusal, wait and "Connection closed" are not this run's.
@@ -225,6 +273,7 @@ export class OrdersClient {
       onWelcome: (w) => {
         // A welcome from another run: nothing held belongs to it (O1).
         if (this.welcome !== null && this.welcome.runId !== w.runId) {
+          this.noteRunChange(this.welcome.runId, w.runId);
           this.runChanged = true;
           this.account.reset();
           this.requests.clear();

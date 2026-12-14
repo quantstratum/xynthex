@@ -1,3 +1,5 @@
+import type { SessionCheck } from './gatewayToken';
+
 /** Public endpoints and login capabilities advertised by `xynthex-auth`. */
 export interface AuthPublicConfig {
   readonly googleEnabled: boolean;
@@ -67,6 +69,21 @@ export async function fetchAuthConfig(): Promise<AuthPublicConfig | null> {
     return (await res.json()) as AuthPublicConfig;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Whether the cookie session still stands: `GET /auth/me` answered 200
+ * (`active`), 401 or 403 (`gone`); a network failure or another status
+ * says nothing (`unknown`), so it never sends the user to the login.
+ */
+export async function checkSession(): Promise<SessionCheck> {
+  try {
+    const res = await fetch('/auth/me', { credentials: 'same-origin' });
+    if (res.ok) return 'active';
+    return res.status === 401 || res.status === 403 ? 'gone' : 'unknown';
+  } catch {
+    return 'unknown';
   }
 }
 
