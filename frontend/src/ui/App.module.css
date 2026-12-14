@@ -565,8 +565,6 @@
   border-color: #8e918f;
   background: #131314;
   color: #e3e3e3;
-  font-size: 14px;
-  font-weight: 500;
   text-decoration: none;
 }
 .googleButton:hover:not(:disabled) {
