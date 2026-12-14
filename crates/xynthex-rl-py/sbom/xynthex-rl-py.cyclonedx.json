@@ -3086,184 +3086,184 @@
       "version": "0.8.21"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-agents@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-agents@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-agents",
-      "purl": "pkg:cargo/xynthex-agents@1.0.6",
+      "purl": "pkg:cargo/xynthex-agents@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-core@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-core@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-core",
-      "purl": "pkg:cargo/xynthex-core@1.0.6",
+      "purl": "pkg:cargo/xynthex-core@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-driver@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-driver@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-driver",
-      "purl": "pkg:cargo/xynthex-driver@1.0.6",
+      "purl": "pkg:cargo/xynthex-driver@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-fix@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-fix@1.0.7",
       "licenses": [
         {
           "expression": "MIT AND Apache-2.0"
         }
       ],
       "name": "xynthex-fix",
-      "purl": "pkg:cargo/xynthex-fix@1.0.6",
+      "purl": "pkg:cargo/xynthex-fix@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-gateway@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-gateway@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-gateway",
-      "purl": "pkg:cargo/xynthex-gateway@1.0.6",
+      "purl": "pkg:cargo/xynthex-gateway@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-history@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-history@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-history",
-      "purl": "pkg:cargo/xynthex-history@1.0.6",
+      "purl": "pkg:cargo/xynthex-history@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-kernels@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-kernels@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-kernels",
-      "purl": "pkg:cargo/xynthex-kernels@1.0.6",
+      "purl": "pkg:cargo/xynthex-kernels@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-metrics@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-metrics@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-metrics",
-      "purl": "pkg:cargo/xynthex-metrics@1.0.6",
+      "purl": "pkg:cargo/xynthex-metrics@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-registry@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-registry@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-registry",
-      "purl": "pkg:cargo/xynthex-registry@1.0.6",
+      "purl": "pkg:cargo/xynthex-registry@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-rl@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-rl@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-rl",
-      "purl": "pkg:cargo/xynthex-rl@1.0.6",
+      "purl": "pkg:cargo/xynthex-rl@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-sbe@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-sbe@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-sbe",
-      "purl": "pkg:cargo/xynthex-sbe@1.0.6",
+      "purl": "pkg:cargo/xynthex-sbe@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-scenarios@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-scenarios@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-scenarios",
-      "purl": "pkg:cargo/xynthex-scenarios@1.0.6",
+      "purl": "pkg:cargo/xynthex-scenarios@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-tape@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-tape@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-tape",
-      "purl": "pkg:cargo/xynthex-tape@1.0.6",
+      "purl": "pkg:cargo/xynthex-tape@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-types@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-types@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-types",
-      "purl": "pkg:cargo/xynthex-types@1.0.6",
+      "purl": "pkg:cargo/xynthex-types@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
-      "bom-ref": "pkg:cargo/xynthex-ws@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-ws@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-ws",
-      "purl": "pkg:cargo/xynthex-ws@1.0.6",
+      "purl": "pkg:cargo/xynthex-ws@1.0.7",
       "type": "library",
-      "version": "1.0.6"
+      "version": "1.0.7"
     },
     {
       "bom-ref": "pkg:cargo/zerocopy-derive@0.8.63",
@@ -5215,13 +5215,13 @@
         "pkg:cargo/market-maker-rs@0.10.0",
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/thiserror@2.0.21",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-kernels@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-kernels@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-agents@1.0.6"
+      "ref": "pkg:cargo/xynthex-agents@1.0.7"
     },
     {
       "dependsOn": [
@@ -5237,22 +5237,22 @@
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/uuid@1.29.0",
-        "pkg:cargo/xynthex-kernels@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-kernels@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-core@1.0.6"
+      "ref": "pkg:cargo/xynthex-core@1.0.7"
     },
     {
       "dependsOn": [
         "pkg:cargo/serde_json@1.0.154",
         "pkg:cargo/thiserror@2.0.21",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-kernels@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-kernels@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-driver@1.0.6"
+      "ref": "pkg:cargo/xynthex-driver@1.0.7"
     },
     {
       "dependsOn": [
@@ -5267,12 +5267,12 @@
         "pkg:cargo/ordstate-core@1.4.0",
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/tokio@1.54.1",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-gateway@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-gateway@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-fix@1.0.6"
+      "ref": "pkg:cargo/xynthex-fix@1.0.7"
     },
     {
       "dependsOn": [
@@ -5284,12 +5284,12 @@
         "pkg:cargo/serde@1.0.229",
         "pkg:cargo/serde_json@1.0.154",
         "pkg:cargo/thiserror@2.0.21",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-gateway@1.0.6"
+      "ref": "pkg:cargo/xynthex-gateway@1.0.7"
     },
     {
       "dependsOn": [
@@ -5297,7 +5297,7 @@
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/thiserror@2.0.21"
       ],
-      "ref": "pkg:cargo/xynthex-history@1.0.6"
+      "ref": "pkg:cargo/xynthex-history@1.0.7"
     },
     {
       "dependsOn": [
@@ -5305,7 +5305,7 @@
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/thiserror@2.0.21"
       ],
-      "ref": "pkg:cargo/xynthex-kernels@1.0.6"
+      "ref": "pkg:cargo/xynthex-kernels@1.0.7"
     },
     {
       "dependsOn": [
@@ -5313,12 +5313,12 @@
         "pkg:cargo/market-maker-rs@0.10.0",
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/thiserror@2.0.21",
-        "pkg:cargo/xynthex-agents@1.0.6",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-agents@1.0.7",
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-metrics@1.0.6"
+      "ref": "pkg:cargo/xynthex-metrics@1.0.7"
     },
     {
       "dependsOn": [
@@ -5327,13 +5327,13 @@
         "pkg:cargo/serde_json@1.0.154",
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/uuid@1.29.0",
-        "pkg:cargo/xynthex-kernels@1.0.6",
-        "pkg:cargo/xynthex-metrics@1.0.6",
-        "pkg:cargo/xynthex-scenarios@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-kernels@1.0.7",
+        "pkg:cargo/xynthex-metrics@1.0.7",
+        "pkg:cargo/xynthex-scenarios@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-registry@1.0.6"
+      "ref": "pkg:cargo/xynthex-registry@1.0.7"
     },
     {
       "dependsOn": [
@@ -5343,13 +5343,13 @@
         "pkg:cargo/tessera-rl-engine@0.3.0",
         "pkg:cargo/tessera-rl-num@0.3.0",
         "pkg:cargo/thiserror@2.0.21",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-rl@1.0.6",
-        "pkg:cargo/xynthex-scenarios@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-rl@1.0.7",
+        "pkg:cargo/xynthex-scenarios@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-rl-py@1.0.6"
+      "ref": "pkg:cargo/xynthex-rl-py@1.0.7"
     },
     {
       "dependsOn": [
@@ -5360,17 +5360,17 @@
         "pkg:cargo/tessera-rl-core@0.3.0",
         "pkg:cargo/tessera-rl-engine@0.3.0",
         "pkg:cargo/thiserror@2.0.21",
-        "pkg:cargo/xynthex-agents@1.0.6",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-kernels@1.0.6",
-        "pkg:cargo/xynthex-metrics@1.0.6",
-        "pkg:cargo/xynthex-registry@1.0.6",
-        "pkg:cargo/xynthex-scenarios@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-agents@1.0.7",
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-kernels@1.0.7",
+        "pkg:cargo/xynthex-metrics@1.0.7",
+        "pkg:cargo/xynthex-registry@1.0.7",
+        "pkg:cargo/xynthex-scenarios@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-rl@1.0.6"
+      "ref": "pkg:cargo/xynthex-rl@1.0.7"
     },
     {
       "dependsOn": [
@@ -5381,12 +5381,12 @@
         "pkg:cargo/ironsbe-transport@0.8.0",
         "pkg:cargo/tokio-util@0.7.20",
         "pkg:cargo/tokio@1.54.1",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-gateway@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-gateway@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-sbe@1.0.6"
+      "ref": "pkg:cargo/xynthex-sbe@1.0.7"
     },
     {
       "dependsOn": [
@@ -5396,20 +5396,20 @@
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/tokio@1.54.1",
         "pkg:cargo/uuid@1.29.0",
-        "pkg:cargo/xynthex-agents@1.0.6",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-fix@1.0.6",
-        "pkg:cargo/xynthex-gateway@1.0.6",
-        "pkg:cargo/xynthex-history@1.0.6",
-        "pkg:cargo/xynthex-kernels@1.0.6",
-        "pkg:cargo/xynthex-metrics@1.0.6",
-        "pkg:cargo/xynthex-sbe@1.0.6",
-        "pkg:cargo/xynthex-tape@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6",
-        "pkg:cargo/xynthex-ws@1.0.6"
+        "pkg:cargo/xynthex-agents@1.0.7",
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-fix@1.0.7",
+        "pkg:cargo/xynthex-gateway@1.0.7",
+        "pkg:cargo/xynthex-history@1.0.7",
+        "pkg:cargo/xynthex-kernels@1.0.7",
+        "pkg:cargo/xynthex-metrics@1.0.7",
+        "pkg:cargo/xynthex-sbe@1.0.7",
+        "pkg:cargo/xynthex-tape@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7",
+        "pkg:cargo/xynthex-ws@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-scenarios@1.0.6"
+      "ref": "pkg:cargo/xynthex-scenarios@1.0.7"
     },
     {
       "dependsOn": [
@@ -5418,16 +5418,16 @@
         "pkg:cargo/serde_json@1.0.154",
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/uuid@1.29.0",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-tape@1.0.6"
+      "ref": "pkg:cargo/xynthex-tape@1.0.7"
     },
     {
       "dependsOn": [
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/thiserror@2.0.21"
       ],
-      "ref": "pkg:cargo/xynthex-types@1.0.6"
+      "ref": "pkg:cargo/xynthex-types@1.0.7"
     },
     {
       "dependsOn": [
@@ -5440,13 +5440,13 @@
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/tokio@1.54.1",
         "pkg:cargo/utoipa@5.5.0",
-        "pkg:cargo/xynthex-core@1.0.6",
-        "pkg:cargo/xynthex-driver@1.0.6",
-        "pkg:cargo/xynthex-gateway@1.0.6",
-        "pkg:cargo/xynthex-history@1.0.6",
-        "pkg:cargo/xynthex-types@1.0.6"
+        "pkg:cargo/xynthex-core@1.0.7",
+        "pkg:cargo/xynthex-driver@1.0.7",
+        "pkg:cargo/xynthex-gateway@1.0.7",
+        "pkg:cargo/xynthex-history@1.0.7",
+        "pkg:cargo/xynthex-types@1.0.7"
       ],
-      "ref": "pkg:cargo/xynthex-ws@1.0.6"
+      "ref": "pkg:cargo/xynthex-ws@1.0.7"
     },
     {
       "dependsOn": [
@@ -5473,16 +5473,16 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "pkg:cargo/xynthex-rl-py@1.0.6",
+      "bom-ref": "pkg:cargo/xynthex-rl-py@1.0.7",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "xynthex-rl-py",
-      "purl": "pkg:cargo/xynthex-rl-py@1.0.6",
+      "purl": "pkg:cargo/xynthex-rl-py@1.0.7",
       "type": "application",
-      "version": "1.0.6"
+      "version": "1.0.7"
     }
   },
   "specVersion": "1.5",

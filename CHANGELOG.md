@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-14
+
+### Fixed
+
+- Frontend: the options chain's forward marker is an overlay on the edge between strikes; rows no longer shift when the forward crosses a strike, so a click on a price always lands on the intended row.
+- Frontend: indicator panes keep at least 60 px; those that do not fit fold into chips the user can expand, instead of being squashed.
+- Frontend: the instrument search matches words in any order (symbol parts, call/put and other kind aliases, strike, expiry as "05 jan"), exact and prefix matches first.
+
 ## [1.0.6] - 2026-12-14
 
 ### Fixed
