@@ -501,7 +501,7 @@ describe('the Close from the Portfolio goes back to Trade in one history entry',
     fireEvent.click(
       within(positions).getAllByText('Close', { selector: 'button' })[0] as HTMLElement,
     );
-    expect(location.hash).toBe('#i=42');
+    expect(location.hash).toBe('#s=XYZ-PERP');
     expect(history.length).toBe(before + 1);
   });
 });
@@ -976,7 +976,7 @@ describe('a link to an instrument this run does not list', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose an instrument' }));
     expect(screen.getByRole('dialog', { name: 'instruments' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Go to XYZ-PERP' }));
-    expect(location.hash).toBe('#i=42');
+    expect(location.hash).toBe('#s=XYZ-PERP');
     // The card went with the focused button: the focus is on the ticket,
     // the skip link's target, not dropped to the page.
     expect(document.activeElement?.id).toBe('order-ticket');
@@ -1003,7 +1003,7 @@ describe('a link to an instrument this run does not list', () => {
       ms.emit({ type: 'definitionsEnd', id: subs.at(-1)?.id ?? 0, defSeq: '0' });
     });
     fireEvent.click(screen.getByRole('button', { name: 'Go to XYZ-PERP' }));
-    expect(location.hash).toBe('#i=42');
+    expect(location.hash).toBe('#s=XYZ-PERP');
     expect(document.getElementById('order-ticket')).toBeNull();
     expect(document.activeElement?.textContent).toBe('Trade');
     expect(document.activeElement?.tagName).toBe('H1');
@@ -1053,7 +1053,7 @@ describe('landmarks, headings and the skip link on the three screens', () => {
     expect(first?.textContent).toBe('Skip to order ticket');
     fireEvent.click(first as HTMLElement);
     expect(document.activeElement?.id).toBe('order-ticket');
-    expect(location.hash).toBe('#i=42');
+    expect(location.hash).toBe('#s=XYZ-PERP');
   });
 
   it('Chain and Portfolio: a named main with an h1, panel titles as h2', () => {

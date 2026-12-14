@@ -35,6 +35,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use std::collections::BTreeMap;
+use xynthex_core::sessions::{
+    ExternalAccount, MAX_EXTERNAL_ACCOUNTS, MAX_EXTERNAL_ENDOWMENT, MAX_INBOUND_LATENCY_NS,
+    RESERVED_ACCOUNT,
+};
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::diag::{AbortReason, DriverDiag};
 use xynthex_driver::scheduler::{
@@ -53,7 +57,7 @@ use xynthex_gateway::reports::REPORT_RETENTION;
 use xynthex_gateway::{Credentials, Registry};
 use xynthex_tape::diag::{DIAG, DiagFile, GATEWAY};
 use xynthex_tape::manifest::Manifest;
-use xynthex_types::{AccountId, Decimal, InstrumentId, SimDuration, SimTime};
+use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, InstrumentId, SimDuration, SimTime};
 
 use crate::rfull::{MarketProfile, RFullConfig, run_with_ingress_and_hub};
 use crate::rm2::Out;
@@ -237,10 +241,212 @@ pub struct Continuity {
     pub explicit_start: bool,
     /// The configuration declares `scenario.s0`: it wins over the carry.
     pub explicit_s0: bool,
+    /// Where the accounts opened during runs (ADR 0019) are kept for the
+    /// next runs, `<runs_dir>/accounts.json` ([`KeptAccounts`]); `None`
+    /// without a `runs_dir`.
+    pub accounts: Option<PathBuf>,
 }
 
 /// The file name of the carry in the runs directory.
 pub const CARRY_FILE: &str = "carry.json";
+
+/// The file name, in the runs directory, of the accounts opened during
+/// runs (ADR 0019), kept for the next runs ([`KeptAccounts`]).
+pub const ACCOUNTS_FILE: &str = "accounts.json";
+
+/// The accounts opened during runs through `admin/account/open` (guests,
+/// Google sign ups; ADR 0019), kept in the runs directory so every later
+/// run declares them as external accounts from its start: their order
+/// sessions, account views and collateral views work at once, also for a
+/// client that reconnects to the next run with the token it already holds
+/// and never asks `xynthex-auth` again (QA batch 2, bug D). An account
+/// keeps its opening balance plus the deposits accepted since; a retired
+/// account (`admin/revoke` naming it: a guest's logout or expiry) is
+/// forgotten. The file is written whole after each change (a temporary
+/// file, then a rename). `serve` reads it before the run
+/// ([`restore_accounts`]); nothing in the run reads it, so it never
+/// reaches a record.
+#[derive(Debug)]
+pub struct KeptAccounts {
+    path: PathBuf,
+    accounts: Mutex<BTreeMap<AccountId, ExternalAccount>>,
+}
+
+impl KeptAccounts {
+    /// The accounts kept at `path`; none when the file is missing or
+    /// unreadable (a corrupt file is replaced at the next change).
+    #[must_use]
+    pub fn open(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            accounts: Mutex::new(read_kept(path)),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<AccountId, ExternalAccount>> {
+        self.accounts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The kept accounts, by id.
+    #[must_use]
+    pub fn accounts(&self) -> Vec<ExternalAccount> {
+        self.lock().values().copied().collect()
+    }
+
+    /// Keeps `account` unless it is kept already (a later open of the same
+    /// account, as `xynthex-auth` repeats at each token, changes nothing:
+    /// the deposits stay). Returns `true` if newly kept.
+    pub fn keep(&self, account: ExternalAccount) -> bool {
+        let mut kept = self.lock();
+        if kept.contains_key(&account.account) || kept.len() >= MAX_EXTERNAL_ACCOUNTS {
+            return false;
+        }
+        kept.insert(account.account, account);
+        write_kept(&self.path, &kept);
+        true
+    }
+
+    /// A deposit (or withdrawal) queued for a kept account: its balance
+    /// for the next runs, within `0..=MAX_EXTERNAL_ENDOWMENT`.
+    pub fn adjust(&self, account: AccountId, cash: i128, base: i128) {
+        let mut kept = self.lock();
+        let Some(a) = kept.get_mut(&account) else {
+            return;
+        };
+        let bound = |v: i128| v.clamp(0, MAX_EXTERNAL_ENDOWMENT);
+        a.cash = CashQ(bound(a.cash.0.saturating_add(cash)));
+        a.base = BaseQ(bound(a.base.0.saturating_add(base)));
+        write_kept(&self.path, &kept);
+    }
+
+    /// A retired account: no later run declares it.
+    pub fn forget(&self, account: AccountId) {
+        let mut kept = self.lock();
+        if kept.remove(&account).is_some() {
+            write_kept(&self.path, &kept);
+        }
+    }
+}
+
+fn read_kept(path: &Path) -> BTreeMap<AccountId, ExternalAccount> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return BTreeMap::new();
+    };
+    if v["version"].as_u64() != Some(1) {
+        return BTreeMap::new();
+    }
+    let one = |a: &serde_json::Value| -> Option<ExternalAccount> {
+        let num = |f: &str| a[f].as_str()?.parse::<i128>().ok();
+        Some(ExternalAccount {
+            account: AccountId(u32::try_from(a["account"].as_u64()?).ok()?),
+            cash: CashQ(num("cash")?),
+            base: BaseQ(num("base")?),
+            inbound_latency_ns: a["inbound_latency_ns"].as_u64().unwrap_or(0),
+            max_sessions: u32::try_from(a["max_sessions"].as_u64()?).ok()?,
+            cancel_on_disconnect: a["cancel_on_disconnect"].as_bool().unwrap_or(true),
+            feed: FeedId(u32::try_from(a["feed"].as_u64()?).ok()?),
+        })
+    };
+    v["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(one)
+        .take(MAX_EXTERNAL_ACCOUNTS)
+        .map(|a| (a.account, a))
+        .collect()
+}
+
+fn write_kept(path: &Path, kept: &BTreeMap<AccountId, ExternalAccount>) {
+    let accounts: Vec<serde_json::Value> = kept
+        .values()
+        .map(|a| {
+            serde_json::json!({
+                "account": a.account.0,
+                "cash": a.cash.0.to_string(),
+                "base": a.base.0.to_string(),
+                "inbound_latency_ns": a.inbound_latency_ns,
+                "max_sessions": a.max_sessions,
+                "cancel_on_disconnect": a.cancel_on_disconnect,
+                "feed": a.feed.0,
+            })
+        })
+        .collect();
+    let text = serde_json::json!({ "version": 1, "accounts": accounts }).to_string() + "\n";
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        eprintln!(
+            "serve: the kept accounts were not written to {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// Declares the accounts kept by earlier runs ([`KeptAccounts`]) as
+/// external accounts of this run, from its start, beside the configured
+/// ones (a configured account wins). An account the run could not declare
+/// (its feed is not declared, its id is an agent's or reserved, the
+/// external account cap) is left out with a warning; the run starts
+/// either way. Returns the warnings.
+pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Some(path) = cfg.continuity.accounts.clone() else {
+        return warnings;
+    };
+    let kept = read_kept(&path);
+    if kept.is_empty() {
+        return warnings;
+    }
+    let before = cfg.scenario.external.clone();
+    let agents = crate::rfull::agent_ids(&cfg.scenario);
+    let feeds: Vec<u32> = cfg.scenario.external_feeds.iter().map(|f| f.id).collect();
+    let mut restored = 0usize;
+    for (id, a) in kept {
+        if cfg.scenario.external.iter().any(|e| e.account == id) {
+            continue;
+        }
+        let why = if cfg.scenario.external.len() >= MAX_EXTERNAL_ACCOUNTS {
+            Some("the external account cap")
+        } else if id == RESERVED_ACCOUNT || agents.contains(&id.0) {
+            Some("an agent's or a reserved id")
+        } else if !feeds.contains(&a.feed.0) {
+            Some("its feed is not declared")
+        } else if a.max_sessions == 0
+            || !(0..=MAX_EXTERNAL_ENDOWMENT).contains(&a.cash.0)
+            || !(0..=MAX_EXTERNAL_ENDOWMENT).contains(&a.base.0)
+            || a.inbound_latency_ns > MAX_INBOUND_LATENCY_NS
+        {
+            Some("its terms")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            warnings.push(format!("kept account {} not declared: {why}", id.0));
+            continue;
+        }
+        cfg.scenario.external.push(a);
+        restored += 1;
+    }
+    cfg.scenario.external.sort_by_key(|e| e.account);
+    if let Err(field) = cfg.scenario.validate_serve() {
+        warnings.push(format!(
+            "the kept accounts were not declared: the scenario refused them ({field})"
+        ));
+        cfg.scenario.external = before;
+    } else if restored > 0 {
+        warnings.push(format!(
+            "{restored} kept account(s) declared from {}",
+            path.display()
+        ));
+    }
+    warnings
+}
 
 /// The largest `carry.json` read, in bytes; a larger file is refused.
 const CARRY_MAX_BYTES: u64 = 4096;
@@ -972,6 +1178,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         tx: std::sync::Mutex::new(rest_tx),
         sealed: Arc::clone(&sealed),
         state: Arc::clone(&run_state),
+        kept: cfg.continuity.accounts.as_deref().map(KeptAccounts::open),
     });
     let shared_verifier = match cfg.gateway.signed_auth_public_key {
         Some(key) => Some(
@@ -1542,10 +1749,8 @@ pub struct BadConfigFile(pub &'static str);
 /// [`BadConfigFile`] naming the first field that is missing or wrong.
 pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
     use serde_json::Value;
-    use xynthex_core::sessions::ExternalAccount;
     use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
     use xynthex_driver::feed::{Conflation, LatencyModel};
-    use xynthex_types::{BaseQ, CashQ, FeedId, InstrumentId};
     let bad = BadConfigFile;
     let root: Value = serde_json::from_str(text).map_err(|_| bad("json"))?;
     let u64_of = |v: &Value, f: &'static str| v.as_u64().ok_or(bad(f));
@@ -1874,6 +2079,9 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             preset,
             explicit_start: !sc["start"].is_null(),
             explicit_s0: !sc["s0"].is_null(),
+            accounts: root["runs_dir"]
+                .as_str()
+                .map(|r| PathBuf::from(r).join(ACCOUNTS_FILE)),
         },
         history,
     })
@@ -1986,6 +2194,8 @@ struct ServeControl {
     tx: std::sync::Mutex<std::sync::mpsc::Sender<Control>>,
     sealed: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<xynthex_ws::RunState>,
+    /// The accounts opened during runs, kept for the next runs.
+    kept: Option<KeptAccounts>,
 }
 
 impl ServeControl {
@@ -2022,7 +2232,21 @@ impl xynthex_ws::RunControl for ServeControl {
         &self,
         adjust: xynthex_core::venue::AccountAdjust,
     ) -> Result<(), xynthex_ws::RunControlRefused> {
-        self.send(Control::AccountAdjust(adjust))
+        self.send(Control::AccountAdjust(adjust))?;
+        if let Some(kept) = &self.kept {
+            kept.adjust(adjust.account, adjust.cash, adjust.base);
+        }
+        Ok(())
+    }
+    fn keep_account(&self, account: &ExternalAccount) {
+        if let Some(kept) = &self.kept {
+            let _ = kept.keep(*account);
+        }
+    }
+    fn forget_account(&self, account: AccountId) {
+        if let Some(kept) = &self.kept {
+            kept.forget(account);
+        }
     }
 }
 
@@ -2606,6 +2830,7 @@ mod tests {
             tx: std::sync::Mutex::new(tx),
             sealed: Arc::clone(&sealed),
             state: Arc::clone(&state),
+            kept: None,
         };
         // Held for a verification: refused, with nothing queued.
         state.set_waiting(true);
@@ -2662,5 +2887,112 @@ mod tests {
             Some(signer.verifier().to_bytes())
         );
         assert_eq!(cfg.gateway.signed_auth_feed, 0);
+    }
+    /// QA batch 2, bug D: a guest opened during a run (`admin/account/open`)
+    /// that deposits, then reconnects to the next run with the token it
+    /// holds (no new open), was refused its account view `NotExternal`:
+    /// the next run's registry had no store for it. The account is kept
+    /// in the runs directory with its deposits, and the next run declares
+    /// it from its start: a store (the account snapshot) and collateral
+    /// views. A repeated open keeps the deposits; a retired account is
+    /// forgotten.
+    #[test]
+    fn an_account_opened_during_a_run_is_declared_by_the_next_runs() {
+        use xynthex_core::venue::AccountAdjust;
+        use xynthex_driver::scheduler::IngressLimits;
+        let runs =
+            std::env::temp_dir().join(format!("xynthex-kept-accounts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runs);
+        std::fs::create_dir_all(&runs).expect("runs dir");
+        let config = |runs: &Path| {
+            let text = format!(
+                r#"{{
+                    "scenario": {{ "preset": "continuous", "seed": 7 }},
+                    "run_dir": "{}",
+                    "runs_dir": "{}",
+                    "speed": "1",
+                    "external_feeds": [ {{ "id": 1, "set": "listed", "latency": {{ "fixed_ns": 1000000 }} }} ],
+                    "gateway": {{}}
+                }}"#,
+                runs.join("run").display(),
+                runs.display()
+            );
+            parse_config(&text).expect("valid config")
+        };
+        let guest = |cash: i128| ExternalAccount {
+            account: AccountId(5_000),
+            cash: CashQ(cash),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions: 1,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        };
+        // The first run: the guest is opened, deposits, is opened again
+        // (`xynthex-auth` at each token) with its preferred balance.
+        let first = config(&runs);
+        assert_eq!(first.continuity.accounts, Some(runs.join(ACCOUNTS_FILE)));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let control = ServeControl {
+            tx: std::sync::Mutex::new(tx),
+            sealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            state: Arc::new(xynthex_ws::RunState::new()),
+            kept: first.continuity.accounts.as_deref().map(KeptAccounts::open),
+        };
+        control.keep_account(&guest(10));
+        assert_eq!(
+            control.adjust_account(AccountAdjust {
+                account: AccountId(5_000),
+                cash: 5,
+                base: 0,
+            }),
+            Ok(())
+        );
+        control.keep_account(&guest(10));
+        // The next run declares it, with its deposit.
+        let mut next = config(&runs);
+        assert!(!next.scenario.external.iter().any(|e| e.account.0 == 5_000));
+        let warnings = restore_accounts(&mut next);
+        assert_eq!(next.scenario.external, vec![guest(15)], "{warnings:?}");
+        check(&next).expect("the run starts with it");
+        // As `serve_with` builds them: a store for the account view and a
+        // feed for the collateral views.
+        let (_ingress, registry) = Registry::with_ingress(
+            IngressLimits::default(),
+            next.scenario.start,
+            (),
+            next.scenario.external.clone(),
+        );
+        let proof = Credentials::new([(AccountId(5_000), b"guest".to_vec())])
+            .expect("credentials")
+            .authenticate(AccountId(5_000), b"guest")
+            .expect("proof")
+            .view_proof();
+        assert!(registry.store(&proof).is_some(), "not NotExternal");
+        let hub = Hub::new(Arc::clone(&registry))
+            .with_feeds(
+                &next.scenario.external_feeds,
+                next.scenario.external.iter().map(|e| (e.account, e.feed.0)),
+                TRADES_KEPT,
+                COLLATERAL_HELD,
+            )
+            .expect("feeds");
+        assert!(hub.held().has_feed(AccountId(5_000)), "collateral views");
+        // Retired: no later run declares it.
+        control.forget_account(AccountId(5_000));
+        let mut later = config(&runs);
+        let _ = restore_accounts(&mut later);
+        assert!(later.scenario.external.is_empty());
+        // A kept account on a feed the run does not declare is left out.
+        let kept = KeptAccounts::open(&runs.join(ACCOUNTS_FILE));
+        assert!(kept.keep(ExternalAccount {
+            feed: FeedId(9),
+            ..guest(1)
+        }));
+        let mut other = config(&runs);
+        let warnings = restore_accounts(&mut other);
+        assert!(other.scenario.external.is_empty());
+        assert!(warnings.iter().any(|w| w.contains("feed")), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&runs);
     }
 }

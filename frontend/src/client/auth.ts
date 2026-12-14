@@ -28,7 +28,10 @@ export interface AuthUser {
 export interface ApiKeyInfo {
   readonly id: string;
   readonly label: string;
+  /** The start of the token: the encoded claims, the same for every key of an account. */
   readonly prefix: string;
+  /** The token's last four characters, to tell keys apart; empty for a key minted before it was kept. */
+  readonly suffix: string;
   readonly role: AccountRole;
   readonly expires_at: number;
   readonly created_at: number;

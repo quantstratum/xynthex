@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The Depth chart's uPlot options: the step direction of each side and the
 // size axis.
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The uPlot options the Depth chart builds, through a stand-in.
@@ -12,11 +12,16 @@ interface Axis {
 interface Opts {
   series: { paths?: { align: number } }[];
   axes: Axis[];
+  hooks: {
+    draw?: ((u: unknown) => void)[];
+    setCursor?: ((u: unknown) => void)[];
+  };
 }
 const plots = vi.hoisted(() => ({ opts: [] as Opts[], data: [] as unknown[] }));
 vi.mock('uplot', () => ({
   default: class {
     static paths = { stepped: (o: { align: number }) => ({ align: o.align }) };
+    static pxRatio = 1;
     constructor(o: Opts) {
       plots.opts.push(o);
     }
@@ -113,5 +118,64 @@ describe('the depth chart', () => {
       expect(n).toBeGreaterThanOrEqual(2);
       expect(n).toBeLessThanOrEqual(5);
     }
+  });
+});
+
+describe('the Depth tab chart (owner request: the price levels visible)', () => {
+  // A plot 400 px wide from 998 to 1003, 200 px tall from 0 to 4 (lots x 0.01).
+  const fake = (cursor: { left?: number; top?: number } = {}) => ({
+    bbox: { left: 0, top: 0, width: 400, height: 200 },
+    cursor,
+    valToPos: (v: number, scale: string) => (scale === 'x' ? (v - 998) * 80 : 200 - v * 50),
+    posToVal: (px: number) => 998 + px / 80,
+    ctx: {
+      save() {},
+      restore() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      stroke() {},
+      setLineDash() {},
+    },
+  });
+  const chart = () => {
+    render(
+      <DepthChart
+        bids={[lv(2000n, 100n), lv(1998n, 250n)]}
+        asks={[lv(2001n, 300n), lv(2004n, 310n)]}
+        tick={tick}
+        lot={lot}
+        version={0}
+        unit="XYZ"
+        detail
+      />,
+    );
+    const o = plots.opts.at(-1);
+    act(() => {
+      for (const d of o?.hooks.draw ?? []) d(fake());
+    });
+    return o;
+  };
+
+  it('price marks on a whole step, inside the plot, and a mid pill on the axis', () => {
+    chart();
+    const marks = screen.getAllByTestId('depth-price-mark').map((m) => m.textContent);
+    // A whole price apart (a 0.5 tick, 999 to 1,002), one decimal; the ones
+    // under the mid pill (1,000.25) are left out.
+    expect(marks).toEqual(['999.0', '1,002.0']);
+    expect(screen.getByTestId('depth-mid').textContent).toBe('mid 1,000.25');
+  });
+
+  it('the hover snaps to the level: its price and total in pills, the tooltip with the distance to the mid', () => {
+    const o = chart();
+    act(() => {
+      // 998.8: the deepest bid at or above it is 999.00 (1998 ticks), running total 2.50.
+      for (const c of o?.hooks.setCursor ?? []) c(fake({ left: (998.8 - 998) * 80, top: 50 }));
+    });
+    expect(screen.getByTestId('depth-price-pill').textContent).toBe('999.00');
+    expect(screen.getByTestId('depth-total-pill').textContent).toBe('2.50');
+    expect(screen.getByTestId('depth-readout').textContent).toBe(
+      'Bid 999.00 · total 2.50 XYZ1.25 below mid · 12.5 bps',
+    );
   });
 });

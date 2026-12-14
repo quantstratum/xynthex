@@ -6,7 +6,7 @@
   /* One column no wider than the window: without it the column takes the
      top bar's full content width and the page scrolls sideways. */
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 48px auto minmax(0, 1fr);
+  grid-template-rows: 48px auto minmax(0, 1fr) auto;
   height: 100vh;
   background: var(--bg-canvas);
 }
@@ -404,7 +404,8 @@
   align-items: center;
   gap: 48px;
   min-height: 100vh;
-  padding: 0 120px;
+  box-sizing: border-box;
+  padding: 0 120px 88px;
   background: var(--bg-canvas);
   overflow: hidden;
 }
@@ -423,6 +424,18 @@
   max-width: 520px;
   align-self: start;
   margin-top: max(24px, calc(50vh - 200px));
+  position: relative;
+}
+/* A soft scrim behind the pitch: the candles rise through it on short
+   viewports, and the 11 px stat labels must keep their contrast. */
+.pitch::before {
+  content: '';
+  position: absolute;
+  inset: -16px -24px;
+  z-index: -1;
+  background: color-mix(in srgb, var(--bg-canvas) 88%, transparent);
+  filter: blur(20px);
+  pointer-events: none;
 }
 .pitchBrand {
   display: flex;
@@ -467,6 +480,48 @@
   font-weight: 500;
   line-height: 14px;
   letter-spacing: 0.2px;
+}
+/* "Connect your client": one row per protocol (design: EndpointRow). */
+.endpointsNarrow {
+  display: none;
+}
+@media (width < 768px) {
+  .endpointsWide {
+    display: none;
+  }
+  .endpointsNarrow {
+    display: flex;
+  }
+}
+/* Sign in with Google in Google's dark theme (branding guidelines):
+   #131314 fill, #8e918f border, #e3e3e3 text, the multicolour G. */
+.googleButton {
+  gap: 10px;
+  border-color: #8e918f;
+  background: #131314;
+  color: #e3e3e3;
+  text-decoration: none;
+}
+.googleButton:hover:not(:disabled) {
+  background: #1f1f20;
+}
+/* "or use an account token": a rule with its words in the middle. */
+.orRule {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.orRule::before,
+.orRule::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border-default);
 }
 .cardText {
   margin: 0;
@@ -1198,5 +1253,58 @@
 @media (width < 360px) {
   .streamSummary {
     display: none;
+  }
+}
+
+/* The page footer: the maker and the release. On the landing it sits at
+   the page's foot; in the terminal it is a one-line strip (row 4). */
+.footer {
+  position: absolute;
+  right: 120px;
+  bottom: 32px;
+  left: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.footerCompact {
+  position: static;
+  grid-row: 4;
+  height: 24px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  font-size: 11px;
+}
+.footerMaker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+.footerMaker strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.footerMaker a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.footerMaker a:hover,
+.footerMaker a:focus-visible {
+  color: var(--text-primary);
+}
+.footerVersion {
+  font-family: var(--font-num);
+}
+@media (width < 1000px) {
+  .footer:not(.footerCompact) {
+    right: 16px;
+    left: 16px;
   }
 }

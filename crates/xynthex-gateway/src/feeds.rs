@@ -940,6 +940,18 @@ impl HeldViews {
         self.last_sent.get(&account).cloned()
     }
 
+    /// An account opened during the run (ADR 0019) that reads `feed`: from
+    /// now on its collateral views are held and released as a declared
+    /// account's. Returns `false` (nothing changes) when the account is
+    /// already known or after the seal.
+    pub fn add_account(&mut self, account: AccountId, feed: u32) -> bool {
+        if self.sealed || self.feed_of.contains_key(&account) {
+            return false;
+        }
+        self.feed_of.insert(account, feed);
+        true
+    }
+
     /// Whether `account` reads a declared feed, so has collateral views.
     #[must_use]
     pub fn has_feed(&self, account: AccountId) -> bool {

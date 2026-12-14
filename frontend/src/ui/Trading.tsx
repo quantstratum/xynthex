@@ -3,6 +3,7 @@ import {
   useId,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -20,7 +21,6 @@ import {
 import type { ConnectionState } from '../client/connection';
 import type { OrdersClient } from '../client/orders';
 import type { AccountStore, FillEvent } from '../store/account';
-import { settledText } from './settledText';
 import { type DustContext, sizeProblem } from './sizeLimits';
 import type { Instrument, MarketStore } from '../store/market';
 import {
@@ -63,13 +63,12 @@ import {
   showExact,
   showSigned,
   showSignedMoney,
+  shownSign,
   showMoneyExact,
-  exactRoundEven,
   showQuantity,
   showPublished,
   showPrice,
   MONEY_DECIMALS,
-  exactRound,
   snapToTick,
   exactAdd,
   formatSignedGeometry,
@@ -99,11 +98,12 @@ import { LiquidationPrice, specOf, TicketPreview } from './TicketPreview';
 import { kCash, SCENARIO_RULE } from '../store/preview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import ui from './ui.module.css';
-import { adlText, liquidationText } from './liquidation';
-import { rejectLine, rejectText, rejectTitle } from './rejects';
+import { rejectText, rejectTitle } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
+import { accountTimeline, TimelineList } from './AccountTimeline';
 import { StopTab } from './StopTab';
+import { signTone } from './tone';
 import { sideBadge } from './sideBadge';
 import { TpSl } from './TpSl';
 import { ConfirmBar } from './ConfirmBar';
@@ -876,7 +876,6 @@ export function TicketPanel({
               qty={qty}
             />
           </div>
-          <SessionNotes orders={orders} phase={phase} />
           {/* The one live region for it (the account events line is not). */}
           {inLiquidation && (
             <p className={`${ui.notice} ${ui.caption}`} role="status">
@@ -889,92 +888,100 @@ export function TicketPanel({
               IM {imShare === null ? '—' : `${formatExact(imShare)}%`}
             </span>
           </div>
-          {closed !== null ? (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
-              disabled
-              title={closed}
-            >
-              {phase === 'sealing'
-                ? 'Market closed · sealing'
-                : phase === 'starting'
-                  ? 'Waiting for the run'
-                  : closed}
-            </button>
-          ) : !connected ? (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
-              disabled
-            >
-              Reconnecting…
-            </button>
-          ) : !open ? (
-            <>
-              {/* The chain's ticket: the choice is taped with the session, so it stays in view here. */}
-              {trim && codBox}
+          {/* The submit and the line that says why it cannot send yet stay
+              at the panel's bottom while the ticket is in view (the panel
+              scrolls at 1440 x 757); the line keeps its height when empty,
+              so the button does not move when it goes. */}
+          <div className={`${ui.stickySubmit} ${styles.sendBar}`}>
+            {/* A busy or refused session says why over the button that answers
+                it (Open, Retry, Close connection), so both stay in view. */}
+            <SessionNotes orders={orders} phase={phase} />
+            {closed !== null ? (
               <button
                 type="button"
-                className={`${ui.button} ${ui.block} ${ui.large}`}
-                disabled={
-                  session === 'opening' ||
-                  session === 'closing' ||
-                  orders.account.runEnded() ||
-                  orders.openRetryAt() !== null
-                }
-                title="Opens the order session (taped): one per connection"
-                onClick={() => {
-                  if (orders.openSession(cod)) holdFocus('field');
-                }}
+                className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
+                disabled
+                title={closed}
               >
-                {session === 'opening'
-                  ? 'Opening the order session…'
-                  : orders.hadSession()
-                    ? 'Reopen order session'
-                    : 'Open order session'}
+                {phase === 'sealing'
+                  ? 'Market closed · sealing'
+                  : phase === 'starting'
+                    ? 'Waiting for the run'
+                    : closed}
               </button>
-            </>
-          ) : (
-            <button
-              type="submit"
-              ref={sendRef}
-              className={`${ui.button} ${ui.large} ${buy ? ui.buyButton : ui.sellButton}`}
-              disabled={pending || problem !== null}
-              title={problem ?? undefined}
-              aria-describedby={
-                [
-                  problem !== null && problem !== priceBad && problem !== qtyBad
-                    ? 'ticket-problem'
-                    : null,
-                  qtyBad === null ? null : qtyProblemId,
-                  priceBad === null ? null : priceProblemId,
-                  liqWarning === null ? null : liqWarningId,
-                ]
-                  .filter((x) => x !== null)
-                  .join(' ') || undefined
-              }
-            >
-              {/* A value the ticket refuses, for any reason, is left out. */}
-              {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
-              {isOption ? optionShortName(i.symbol) : i.symbol}{' '}
-              {ordType === 'market'
-                ? 'at market'
-                : priceBad !== null || sendPrice(price, i.tick) === ''
-                  ? ''
-                  : `@ ${sendPrice(price, i.tick)}`}
-            </button>
-          )}
+            ) : !connected ? (
+              <button
+                type="button"
+                className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
+                disabled
+              >
+                Reconnecting…
+              </button>
+            ) : !open ? (
+              <>
+                {/* The chain's ticket: the choice is taped with the session, so it stays in view here. */}
+                {trim && codBox}
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.block} ${ui.large}`}
+                  disabled={
+                    session === 'opening' ||
+                    session === 'closing' ||
+                    orders.account.runEnded() ||
+                    orders.openRetryAt() !== null
+                  }
+                  title="Open order session: one per connection"
+                  onClick={() => {
+                    if (orders.openSession(cod)) holdFocus('field');
+                  }}
+                >
+                  {session === 'opening'
+                    ? 'Opening the order session…'
+                    : orders.hadSession()
+                      ? 'Reopen order session'
+                      : 'Open order session'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="submit"
+                ref={sendRef}
+                className={`${ui.button} ${ui.large} ${buy ? ui.buyButton : ui.sellButton}`}
+                disabled={pending || problem !== null}
+                title={problem ?? undefined}
+                aria-describedby={
+                  [
+                    problem !== null && problem !== priceBad && problem !== qtyBad
+                      ? 'ticket-problem'
+                      : null,
+                    qtyBad === null ? null : qtyProblemId,
+                    priceBad === null ? null : priceProblemId,
+                    liqWarning === null ? null : liqWarningId,
+                  ]
+                    .filter((x) => x !== null)
+                    .join(' ') || undefined
+                }
+              >
+                {/* A value the ticket refuses, for any reason, is left out. */}
+                {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
+                {isOption ? optionShortName(i.symbol) : i.symbol}{' '}
+                {ordType === 'market'
+                  ? 'at market'
+                  : priceBad !== null || sendPrice(price, i.tick) === ''
+                    ? ''
+                    : `@ ${sendPrice(price, i.tick)}`}
+              </button>
+            )}
+            {open && closed === null && connected && (
+              <p className={`${ui.caption} ${ui.muted} ${styles.sendNote}`}>
+                {problem !== null &&
+                  problem !== priceBad &&
+                  problem !== qtyBad &&
+                  message === null && <span id="ticket-problem">{problem}</span>}
+              </p>
+            )}
+          </div>
         </fieldset>
-        {problem !== null &&
-          problem !== priceBad &&
-          problem !== qtyBad &&
-          message === null &&
-          open && (
-            <p id="ticket-problem" className={`${ui.caption} ${ui.muted}`}>
-              {problem}
-            </p>
-          )}
         {liqWarning !== null && open && (
           <p id={liqWarningId} className={`${ui.caption} ${ui.sell}`}>
             {liqWarning}
@@ -1104,7 +1111,19 @@ function SessionRefusal({ orders, reason }: { orders: OrdersClient; reason: stri
       <span role="status" aria-label="session busy">
         Session busy ({reason}): {busyCause(reason)}.
       </span>{' '}
-      {left > 0 ? `Try again in ${String(left)} s.` : 'Try again now.'}{' '}
+      {left > 0 ? (
+        `Try again in ${String(left)} s.`
+      ) : (
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small}`}
+          onClick={() => {
+            orders.openSession(orders.preferredCod());
+          }}
+        >
+          Retry
+        </button>
+      )}{' '}
       <button
         type="button"
         className={styles.linkButton}
@@ -1581,6 +1600,17 @@ export function fillNote(
   return `Partially filled ${q}${of}${avgAt}, ${rest} cancelled${s?.tif === 'ioc' ? ' (IOC)' : ''}${modified}`;
 }
 
+/**
+ * How an accepted order ended with nothing filled, from its history row
+ * ("cancelled", "cancelled: SelfTrade"), or `null` while it is open.
+ */
+function endedNote(orders: OrdersClient, orderId: bigint): string | null {
+  if (!orders.orderEnded(orderId)) return null;
+  const h = orders.account.orderHistory().find((e) => e.orderId === orderId);
+  if (h === undefined) return 'ended';
+  return h.reason === null || h.reason === 'requested' ? h.status : `${h.status}: ${h.reason}`;
+}
+
 /** What a request's note says: its ClOrdId and session, and its state. */
 function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): string {
   const who = `ClOrdId ${r.clOrdId.toString()}, session ${r.session ?? 'none'}`;
@@ -1592,7 +1622,11 @@ function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): st
         orders !== undefined && i !== undefined && r.kind === 'newOrder' && r.orderId !== 0n
           ? fillNote(orders, i, r.orderId, r.clOrdId, r.session)
           : null;
-      return filled === null ? `Accepted (${who})` : `${filled} (${who})`;
+      if (filled !== null) return `${filled} (${who})`;
+      // An order that ended with nothing filled is no longer "Accepted": the
+      // note says how it ended (it read Accepted after the order was cancelled).
+      const ended = orders !== undefined && r.orderId !== 0n ? endedNote(orders, r.orderId) : null;
+      return ended === null ? `Accepted (${who})` : `Accepted, then ${ended} (${who})`;
     }
     case 'rejected': {
       const { text, code } = rejectText(r.reason ?? '');
@@ -2154,11 +2188,14 @@ export function KeptNote({
  */
 const signed = (e: Exact, scale: number): string => {
   const money = scale === MONEY_DECIMALS;
-  const s = exactSign(money ? exactRoundEven(e, scale) : exactRound(e, scale));
+  const s = shownSign(e, scale);
   return `${s > 0 ? '▲ ' : s < 0 ? '▼ ' : ''}${money ? showSignedMoney(e) : showSigned(e, scale)}`;
 };
-const tone = (e: Exact): string =>
-  (exactSign(e) > 0 ? ui.buy : exactSign(e) < 0 ? ui.sell : undefined) ?? '';
+/**
+ * The colour of a figure from the value as shown (`signed`): a loss
+ * under half a cent reads 0.00 and is not painted as a loss.
+ */
+const tone = (e: Exact, scale: number): string => signTone(shownSign(e, scale));
 
 const KIND_LABEL: Partial<Record<string, string>> = {
   Perpetual: 'Perp',
@@ -2280,13 +2317,13 @@ function PositionRow({
         {notionalAtMark === null ? '—' : showMoneyExact(notionalAtMark)}
       </td>
       <td
-        className={upnl === null ? '' : tone(upnl)}
+        className={upnl === null ? '' : tone(upnl, cash)}
         title={complete ? (upnl === null ? undefined : formatExact(upnl)) : missing}
       >
         {pnl(upnl)}
       </td>
       <td
-        className={rpnl === null ? '' : tone(rpnl)}
+        className={rpnl === null ? '' : tone(rpnl, cash)}
         title={complete ? (rpnl === null ? undefined : formatExact(rpnl)) : missing}
       >
         {pnl(rpnl)}
@@ -2490,7 +2527,7 @@ export function Positions({
           <p className={`${ui.caption} ${styles.runRealized}`}>
             <span className={ui.secondary}>Realized this run, every instrument: </span>
             <span
-              className={`${ui.num} ${realized === null ? '' : tone(realized)}`}
+              className={`${ui.num} ${realized === null ? '' : tone(realized, MONEY_DECIMALS)}`}
               title={realized === null ? missingTitle(orders) : formatExact(realized)}
             >
               {realized === null ? '—' : `${signed(realized, MONEY_DECIMALS)} USDC`}
@@ -2540,7 +2577,7 @@ function UnrealizedRow({ orders, market }: { orders: OrdersClient; market: Marke
     <div className={ui.row}>
       <span className={ui.secondary}>Unrealized PnL</span>
       <span
-        className={`${ui.num} ${u === null ? '' : tone(u)}`}
+        className={`${ui.num} ${u === null ? '' : tone(u, MONEY_DECIMALS)}`}
         title={u === null ? "Needs every position's mark and this run's fills" : formatExact(u)}
       >
         {u === null ? '—' : `${signed(u, MONEY_DECIMALS)} USDC`}
@@ -2654,54 +2691,26 @@ export function Collateral({
   );
 }
 
-/** Liquidation status, ADL closes and rejections with their S1 reason. */
+/**
+ * The account's events, the same rows as Portfolio's (`accountTimeline`),
+ * each with its time; the fills are in the Fills tab beside it.
+ */
 export function AccountEvents({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
-  useAccount(orders.account, 'liquidation');
-  useAccount(orders.account, 'events');
+  const liq = useAccount(orders.account, 'liquidation');
+  const events = useAccount(orders.account, 'events');
   // The replay's end (the history loaded) is a session change.
-  useAccount(orders.account, 'session');
+  const session = useAccount(orders.account, 'session');
+  const instruments = useStoreKey(market, 'instruments');
   const a = orders.account;
-  const liq = a.liquidationView();
-  const d = a.decimals();
+  // Built and sorted once per change of what it reads, not on every render.
+  const list = useMemo(
+    () => accountTimeline(orders, market, 50, { fills: false }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the versions are the stores' change signals
+    [orders, market, events, liq, session, instruments],
+  );
   return (
     <section className={styles.events} aria-label="account events">
-      {liq !== null && (
-        <p>
-          {formatSimTime(liq.t)} {liquidationText(liq)}
-        </p>
-      )}
-      {a.settlements().map((s) => (
-        <p key={`s${s.seq.toString()}:${String(s.instrument)}`}>
-          {formatSimTime(s.t)} {settledText(market, s, d)}
-        </p>
-      ))}
-      {a.adlCloses().map((x) => {
-        const i = lookup(market, x.instrument);
-        return (
-          <p key={x.acctSeq.toString()}>
-            {formatSimTime(x.t)} ADL closed {adlText(x, i ?? undefined, d)}
-            {x.replayed ? ' (recovered)' : ''}
-          </p>
-        );
-      })}
-      {a.rejectionList().map((r, k) => (
-        <p key={k} className={ui.sell}>
-          {r.replayed && 'recovered: '}
-          {r.t !== null && `${formatSimTime(r.t)} `}
-          {r.kind} rejected:{' '}
-          {typeof r.reason === 'string'
-            ? rejectLine(r.reason, r.text)
-            : `unknown ${r.reason.unknown}`}
-          {typeof r.reason !== 'string' && r.text !== '' && ` (${r.text})`}
-          {r.clOrdId !== 0n && `, ClOrdId ${r.clOrdId.toString()}`}
-          {r.orderId !== 0n && `, order ${r.orderId.toString()}`}
-        </p>
-      ))}
-      {liq === null && a.adlCloses().length === 0 && a.rejectionList().length === 0 && (
-        <p className={ui.muted}>
-          {a.historyLoaded() ? 'No account events yet.' : HISTORY_NOT_LOADED}
-        </p>
-      )}
+      <TimelineList list={list} loaded={a.historyLoaded()} />
       <KeptNote shown={a.rejectionList().length} total={a.rejectionCount()} />
     </section>
   );
@@ -2944,7 +2953,7 @@ function WideFills({
                   <td>{f.tradeId?.toString() ?? '—'}</td>
                   <td>{f.orderId.toString()}</td>
                   <td
-                    className={cash === null ? '' : tone(cash)}
+                    className={cash === null ? '' : tone(cash, MONEY_DECIMALS)}
                     title={cash === null ? undefined : formatExact(cash)}
                   >
                     {cash === null ? '—' : signed(cash, MONEY_DECIMALS)}
@@ -3295,7 +3304,7 @@ function AccountSummary({
       {item(
         'uPnL',
         upnl === null ? '—' : signed(upnl, MONEY_DECIMALS),
-        upnl === null ? '' : tone(upnl),
+        upnl === null ? '' : tone(upnl, MONEY_DECIMALS),
       )}
       {item('Open orders', String(a.openOrders().length))}
       {item('Equity', c === null || d === null ? '—' : showMoney(c.equity, d))}
@@ -3446,7 +3455,7 @@ export function AccountTabs({
   );
   return (
     <section className={`${ui.panel} ${styles.account}`} aria-label="account">
-      <div className={ui.tabs}>
+      <div className={`${ui.tabs} ${styles.accountBar}`}>
         <span
           role="tablist"
           aria-label="account view"

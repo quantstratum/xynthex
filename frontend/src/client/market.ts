@@ -7,6 +7,12 @@
 // reports with a resubscription. A refused subscription, a run that ended
 // and a protocol fault are each kept where the UI can show them. A run that
 // ended does not stop the client: it reconnects to the next run.
+//
+// Instrument ids are run-local: after a run change the old run's 45 may
+// name another contract, or none (the gateway answers `UnknownInstrument`).
+// So a run change drops the old ids without a word to the server, and what
+// the user was watching is found again by symbol in the new run's
+// definitions, then subscribed.
 
 import { type HistorySource, MarketStore, type Resync } from '../store/market';
 import { decodeCandlePage } from '../wire/candles';
@@ -90,6 +96,35 @@ export class MarketClient {
   private readonly lingering: InstrumentId[] = [];
   /** Instruments watched as `primary` since they were subscribed: they linger as primary. */
   private readonly primaries = new Set<InstrumentId>();
+  /**
+   * Watches taken in an earlier run, by id, not yet released by their
+   * views: they are never sent (the id is the old run's), and a release
+   * of one only counts down here.
+   */
+  private readonly stale = new Map<InstrumentId, number>();
+  /**
+   * The symbols the user watched (or kept) when the run changed, with how
+   * they were watched: each is subscribed again once the new run defines it.
+   */
+  private readonly carry = new Map<string, WatchClass>();
+  /**
+   * Instruments to subscribe at the end of the definitions list or of the
+   * release (one batch, not one request per definition): carried symbols
+   * found again (with their class), and instruments refused
+   * `UnknownInstrument` that are now defined (`null`).
+   */
+  private readonly ready = new Map<InstrumentId, WatchClass | null>();
+  /** Refused `UnknownInstrument`: retried, once, when their definition arrives. */
+  private readonly awaiting = new Set<InstrumentId>();
+  /** Retried after an `UnknownInstrument` refusal in this run: a second refusal is final. */
+  private readonly retried = new Set<InstrumentId>();
+  /**
+   * Instruments subscribed on this connection and not refused: the only
+   * ones an `unsubscribe` may name. The gateway refuses one naming more
+   * instruments than its view lists (`Unsupported:instruments`), which is
+   * every unsubscribe while a new run lists none yet.
+   */
+  private readonly sentIds = new Set<InstrumentId>();
   private nextId = 1;
   private readonly pending = new Map<number, Request>();
   private welcome: Welcome | null = null;
@@ -128,6 +163,8 @@ export class MarketClient {
       onWelcome: (w) => {
         // A welcome from another run: nothing held belongs to it.
         const fresh = this.welcome !== null && this.welcome.runId !== w.runId;
+        // Read the old symbols before the reset drops them.
+        if (fresh) this.newRun();
         if (fresh) this.store.reset();
         this.welcome = w;
         if (fresh) for (const l of this.runListeners) l(w.runId);
@@ -137,6 +174,16 @@ export class MarketClient {
         this.replay();
       },
       onMessage: (m) => {
+        if (m.type === 'instrumentDefinition') {
+          this.store.apply(m);
+          this.defined(m.instrument, m.symbol);
+          return;
+        }
+        if (m.type === 'definitionsEnd' || m.type === 'releaseEnd' || m.type === 'heartbeat') {
+          this.store.apply(m);
+          this.flushReady();
+          return;
+        }
         if (m.type === 'subscribed') {
           this.pending.delete(m.id);
           // A subscribe answered after a transient refusal: the fault is over.
@@ -164,7 +211,11 @@ export class MarketClient {
         this.store.apply(m);
       },
       onState: (s) => {
-        if (s !== 'open') this.pending.clear();
+        if (s !== 'open') {
+          this.pending.clear();
+          // A new connection knows none of them: the replay subscribes again.
+          this.sentIds.clear();
+        }
         this.store.setConnection(s);
       },
       onFatal: (reason) => {
@@ -272,7 +323,11 @@ export class MarketClient {
       return;
     }
     // Under `all` every instrument already streams: no request of its own.
-    if (n === 0 && !this.scopes.has('all')) this.subscribe('instruments', [id]);
+    if (n === 0 && !this.scopes.has('all')) {
+      // Subscribed now: the batch at the end of the list need not name it.
+      this.ready.delete(id);
+      this.subscribe('instruments', [id]);
+    }
   }
 
   /**
@@ -281,6 +336,16 @@ export class MarketClient {
    * leaves `live` and its data is dropped.
    */
   unwatchInstrument(id: InstrumentId): void {
+    // A watch of the previous run: its id means nothing to this run's
+    // server, so it is neither kept nor unsubscribed. (A view that watched
+    // the same number in both runs releases the old watch first; the
+    // counts agree once both are released.)
+    const old = this.stale.get(id);
+    if (old !== undefined) {
+      if (old > 1) this.stale.set(id, old - 1);
+      else this.stale.delete(id);
+      return;
+    }
     const n = this.watchers.get(id) ?? 0;
     if (n === 0) return;
     if (n > 1) {
@@ -314,7 +379,12 @@ export class MarketClient {
 
   private drop(id: InstrumentId): void {
     this.primaries.delete(id);
+    this.ready.delete(id);
+    this.awaiting.delete(id);
     this.store.forget(id);
+    // Only an instrument this connection subscribed: one never sent (still
+    // waiting for its definition) or refused is unknown to the server.
+    if (!this.sentIds.delete(id)) return;
     this.connection.send({
       type: 'unsubscribe',
       id: this.nextId++,
@@ -332,7 +402,7 @@ export class MarketClient {
   private onRefused(request: Request, reason: string, named: number | null): void {
     const batch = request.scope === 'instruments' && request.instruments.length > 1;
     if (batch && named !== null && request.instruments.includes(named)) {
-      this.record({ scope: 'instruments', instruments: [named] }, reason);
+      this.refuse(named, reason);
       this.subscribe(
         'instruments',
         request.instruments.filter((i) => i !== named),
@@ -343,7 +413,99 @@ export class MarketClient {
       for (const i of request.instruments) this.subscribe('instruments', [i]);
       return;
     }
+    const [only] = request.instruments;
+    if (request.scope === 'instruments' && only !== undefined) {
+      this.refuse(only, reason);
+      return;
+    }
     this.record(request, reason);
+  }
+
+  /**
+   * One instrument refused, shown as such. `UnknownInstrument` may only
+   * mean the run has not listed it yet (a link, or a subscription sent
+   * before a new run's listing): it is retried, once, when its definition
+   * arrives, so its book and chain cells do not stay in error. Any other
+   * reason, or a second refusal, is final.
+   */
+  private refuse(id: InstrumentId, reason: string): void {
+    this.sentIds.delete(id);
+    if (reason === 'UnknownInstrument' && !this.retried.has(id)) {
+      if (this.store.instrument(id) !== undefined) {
+        // Defined already (it arrived while the refusal was on its way).
+        this.retried.add(id);
+        this.subscribe('instruments', [id]);
+        return;
+      }
+      this.awaiting.add(id);
+    }
+    this.record({ scope: 'instruments', instruments: [id] }, reason);
+  }
+
+  /**
+   * A run change (a welcome with another `runId`), before the store drops
+   * the old run. The old ids are released here, never sent again nor
+   * unsubscribed (the server has no such subscription and may not know the
+   * id); what was watched or kept is remembered by symbol.
+   */
+  private newRun(): void {
+    this.carry.clear();
+    // Under `all` every instrument streams anyway: nothing to carry.
+    if (!this.scopes.has('all')) {
+      for (const id of [...this.watchers.keys(), ...this.lingering]) {
+        const symbol = this.store.instrument(id)?.symbol;
+        if (symbol === undefined) continue;
+        const cls = this.primaries.has(id) ? 'primary' : 'chain';
+        if (this.carry.get(symbol) !== 'primary') this.carry.set(symbol, cls);
+      }
+    }
+    for (const [id, n] of this.watchers) this.stale.set(id, (this.stale.get(id) ?? 0) + n);
+    this.watchers.clear();
+    this.lingering.length = 0;
+    this.primaries.clear();
+    this.ready.clear();
+    this.awaiting.clear();
+    this.retried.clear();
+    this.sentIds.clear();
+  }
+
+  /** A definition arrived (and is in the store): a carried symbol or a refused id may now be subscribed. */
+  private defined(id: InstrumentId, symbol: string): void {
+    const cls = this.carry.get(symbol);
+    if (cls !== undefined) {
+      this.carry.delete(symbol);
+      this.ready.set(id, cls);
+    }
+    if (this.awaiting.delete(id)) {
+      this.retried.add(id);
+      if (!this.ready.has(id)) this.ready.set(id, null);
+    }
+  }
+
+  /**
+   * Subscribe what became ready, in one request. A carried instrument no
+   * view watches yet is kept (lingering) until the views, which find it by
+   * symbol too, watch it again; the carried set is what the previous run
+   * held, so this never holds more than that run did. A refused one is
+   * sent only if still watched or kept.
+   */
+  private flushReady(): void {
+    if (this.ready.size === 0) return;
+    const ids: InstrumentId[] = [];
+    for (const [id, cls] of this.ready) {
+      const held = this.watchers.has(id) || this.lingering.includes(id);
+      if (cls === null) {
+        if (held) ids.push(id);
+        continue;
+      }
+      // A view got there first: already subscribed.
+      if (held) continue;
+      if (cls === 'primary') this.primaries.add(id);
+      this.lingering.push(id);
+      ids.push(id);
+    }
+    this.ready.clear();
+    if (ids.length > 0 && !this.scopes.has('all')) this.subscribe('instruments', ids);
   }
 
   private record(request: Request, reason: string): void {
@@ -359,6 +521,7 @@ export class MarketClient {
         : { type: 'subscribe', id, scope },
     );
     if (sent) {
+      for (const i of instruments) this.sentIds.add(i);
       this.pending.set(id, { scope, instruments });
       this.store.subscribed(scope, instruments);
     }

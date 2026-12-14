@@ -21,7 +21,6 @@ import type { RunPhase } from '../store/run';
 import {
   formatExact,
   ratioOf,
-  formatPublished,
   type Ticks,
   showPrice,
   showPublished,
@@ -39,6 +38,7 @@ import {
 import type { InstrumentId } from '../wire/messages';
 import { chainRows, optionExpiries } from './chainRows';
 import { Clock } from './Clock';
+import { underlyingStep } from './contract';
 import { atmIv, useMinute } from './OptionsChain';
 import { useStoreKey } from './hooks';
 import { loopTab, usePopover } from './popover';
@@ -231,15 +231,16 @@ function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint 
           {String(expiries.length)} expir{expiries.length === 1 ? 'y' : 'ies'}
         </span>
       </span>
+      {/* Titles as on screen (the accessible name), as the instrument header's. */}
       <Stat
         label="Index"
-        {...(index === null ? {} : { title: `Index ${formatPublished(index.value)}` })}
+        {...(index === null ? {} : { title: `Index ${showPublished(index.value, 2)}` })}
       >
         {index === null ? '—' : showPublished(index.value, 2)}
       </Stat>
       <Stat
         label={`Forward${label}`}
-        {...(forward === null ? {} : { title: `optionForward ${formatPublished(forward)}` })}
+        {...(forward === null ? {} : { title: `Forward${label} ${showPublished(forward, 2)}` })}
       >
         {forward === null ? '—' : showPublished(forward, 2)}
       </Stat>
@@ -314,6 +315,12 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
   const index = store.indexValue();
   const funding = store.funding(id);
   const tone = (v: bigint) => (v > 0n ? ui.buy : v < 0n ? ui.sell : '');
+  // A stat's title is its accessible name: the text on screen, at the
+  // tick's decimals, never the published value's full digits (996.548502).
+  const markText = mark === null ? null : showPublished(mark, priceDecimals(i.tick));
+  const indexText = index === null ? null : showPublished(index.value, priceDecimals(i.tick));
+  const fundingText =
+    funding === null ? null : `${showSigned(exactMul(exact(funding.rate), exactInt(100n)), 4)}%`;
   return (
     <span className={styles.quote}>
       <span
@@ -327,27 +334,22 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
         <span className={ui.num}>{last ? showPrice(last.price, i.tick) : '—'}</span>
       </span>
       <span className={styles.ticker}>
-        <Stat label="Mark" {...(mark === null ? {} : { title: `Mark ${formatPublished(mark)}` })}>
-          {mark === null ? '—' : showPublished(mark, priceDecimals(i.tick))}
+        <Stat label="Mark" {...(markText === null ? {} : { title: `Mark ${markText}` })}>
+          {markText ?? '—'}
         </Stat>
         {/* Funding next to Mark: the narrow header drops the later stats first, whole. */}
         {i.kind === 'Perpetual' && (
           <Stat
             label="Funding"
-            {...(funding === null
+            {...(fundingText === null
               ? {}
-              : { title: `The last published funding rate: ${formatPublished(funding.rate)}` })}
+              : { title: `Funding ${fundingText}: the last published rate` })}
           >
-            {funding === null
-              ? '—'
-              : `${showSigned(exactMul(exact(funding.rate), exactInt(100n)), 4)}%`}
+            {fundingText ?? '—'}
           </Stat>
         )}
-        <Stat
-          label="Index"
-          {...(index === null ? {} : { title: `Index ${formatPublished(index.value)}` })}
-        >
-          {index === null ? '—' : showPublished(index.value, priceDecimals(i.tick))}
+        <Stat label="Index" {...(indexText === null ? {} : { title: `Index ${indexText}` })}>
+          {indexText ?? '—'}
         </Stat>
         <Stat
           label="Run change"
@@ -367,9 +369,9 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
         <Stat
           label="Run volume"
           note
-          title="Since this client connected: the run's earlier trades are not on the wire"
+          title={`In ${i.underlying ?? 'the underlying'}, since this client connected: the run's earlier trades are not on the wire`}
         >
-          {totals === null ? '—' : showQuantity(totals.volume, i.lot)}
+          {totals === null ? '—' : showQuantity(totals.volume, underlyingStep(i))}
         </Stat>
       </span>
     </span>
@@ -646,6 +648,8 @@ function AccountMenu({
               role="menuitem"
               onClick={() => {
                 setOpen(false);
+                // The modal gives the focus back to what held it: Acct, not the gone menu item.
+                button.current?.focus();
                 onOpenAccount();
               }}
             >

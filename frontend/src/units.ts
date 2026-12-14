@@ -312,6 +312,76 @@ export function percentOf(part: Lots, whole: Lots): string {
   return `${(share > 100n ? 100n : share).toString()}%`;
 }
 
+/**
+ * A CSS width for `part / whole` of `max` percent, whole percent, capped
+ * at `max` (the ladder bars: the scale's reference level draws `max`).
+ */
+export function percentOfMax(part: Lots, whole: Lots, max: bigint): string {
+  if (whole <= 0n) return '0%';
+  const share = (part * max) / whole;
+  return `${(share > max ? max : share).toString()}%`;
+}
+
+/** A whole count of ticks from chart geometry (a depth axis mark), as `lotCount`. */
+export function tickCount(n: number): Ticks {
+  if (!Number.isSafeInteger(n)) throw new UnitsError(`not a tick count: ${String(n)}`);
+  return BigInt(n) as Ticks;
+}
+
+/** A price at `decimals` places, grouped (an axis label: as many places as its step needs). */
+export const showPriceAt = (ticks: Ticks, tick: PublishedDecimal, decimals: number): string =>
+  showExact(priceExact(ticks, tick), decimals);
+
+/**
+ * A size in the underlying (lots x lot x contract size), grouped: the
+ * ticket's quantity when a contract is one unit, else the exact product.
+ */
+export function showUnderlyingSize(
+  lots: Lots,
+  lot: PublishedDecimal,
+  contractSize: PublishedDecimal,
+): string {
+  const size = exactMul(quantityExact(lots, lot), exact(contractSize));
+  return showExact(size, size.scale);
+}
+
+/**
+ * How far a price is from the mid (`midTwice`: twice the mid, in ticks),
+ * at the price's decimals, and that distance in basis points of the mid at
+ * one decimal: the depth chart's hover ("1.00 below mid · 10.0 bps").
+ */
+export function fromMid(
+  price: Ticks,
+  midTwice: bigint,
+  tick: PublishedDecimal,
+): { readonly away: string; readonly side: 'above' | 'below' | 'at'; readonly bps: string } {
+  const twice = 2n * price - midTwice;
+  const abs = twice < 0n ? -twice : twice;
+  const away = exactDiv(priceExact(abs, tick), exactInt(2n), priceDecimals(tick) + 1);
+  const bps = ratioOf(abs, midTwice, 10_000n, 1);
+  return {
+    away: away === null ? '—' : showExact(away, priceDecimals(tick)),
+    side: twice > 0n ? 'above' : twice < 0n ? 'below' : 'at',
+    bps: bps === null ? '—' : formatExact(bps, 1),
+  };
+}
+
+/**
+ * The mid of a bid and an ask, grouped: at the price's decimals, one more
+ * when it falls between two of them (996.90 and 997.15: "997.025").
+ */
+export function showMidPrice(bid: Ticks, ask: Ticks, tick: PublishedDecimal): string {
+  const d = priceDecimals(tick);
+  const mid = exactDiv(priceExact(bid + ask, tick), exactInt(2n), d + 1);
+  if (mid === null) return '—';
+  return showExact(mid, mid.mantissa % 10n === 0n ? d : d + 1);
+}
+
+/** Nine tenths of `lots`, rounded down: the ladder's held scale stepping down (always less, from 1 lot). */
+export function lotsNineTenths(lots: Lots): Lots {
+  return ((lots * 9n) / 10n) as Lots;
+}
+
 /** Display text of an amount in quanta of a published quantum (the collateral view's `xyz`). */
 export function formatAmount(amount: Quanta, quantum: PublishedDecimal): string {
   const q = parseDecimal(quantum);
@@ -525,6 +595,14 @@ export const quantaExact = (amount: bigint, decimals: number): Exact => ({
 /** An amount of money on screen: 2 decimals, half to even (as booked), grouped. */
 export const showMoneyExact = (a: Exact): string =>
   groupThousands(formatScaled(exactRoundEven(a, MONEY_DECIMALS)));
+
+/**
+ * The sign of a value as shown at `scale` decimals: money (2) half to
+ * even as `showMoneyExact`, any other scale half away from zero as
+ * `showExact`. A fee of -0.000004 USDC shows 0.00 and its sign is 0.
+ */
+export const shownSign = (a: Exact, scale: number): -1 | 0 | 1 =>
+  exactSign(scale === MONEY_DECIMALS ? exactRoundEven(a, scale) : exactRound(a, scale));
 
 /** As `showMoneyExact`, with a `+` on a positive value. */
 export const showSignedMoney = (a: Exact): string => {

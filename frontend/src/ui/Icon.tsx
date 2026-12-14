@@ -6,12 +6,15 @@
 import candles from './icons/candles.svg';
 import chartLine from './icons/chart-line.svg';
 import check from './icons/check.svg';
+import clock from './icons/clock.svg';
+import close from './icons/close.svg';
 import chevronDown from './icons/chevron-down.svg';
 import crosshair from './icons/crosshair.svg';
 import expand from './icons/expand.svg';
 import eye from './icons/eye.svg';
 import fib from './icons/fib.svg';
 import horizontalLine from './icons/horizontal-line.svg';
+import info from './icons/info.svg';
 import layout from './icons/layout.svg';
 import lock from './icons/lock.svg';
 import magnet from './icons/magnet.svg';
@@ -35,12 +38,15 @@ const ICONS = {
   candles,
   'chart-line': chartLine,
   check,
+  clock,
+  close,
   'chevron-down': chevronDown,
   crosshair,
   expand,
   eye,
   fib,
   'horizontal-line': horizontalLine,
+  info,
   layout,
   lock,
   magnet,

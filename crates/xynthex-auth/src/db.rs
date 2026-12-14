@@ -113,6 +113,12 @@ pub struct ApiKeyRecord {
     pub label: String,
     /// Short non-secret prefix for display.
     pub prefix: String,
+    /// The token's last four characters, so the owner can tell keys apart:
+    /// the prefix is the start of the encoded claims, the same for every key
+    /// of an account. Empty for a key minted before it was recorded. The
+    /// full token is never stored.
+    #[serde(default)]
+    pub suffix: String,
     /// Role encoded in the token.
     pub role: AccountRole,
     /// Expiration UNIX timestamp in seconds.
@@ -229,7 +235,8 @@ impl AuthDb {
                  role TEXT NOT NULL CHECK (role IN ('retail', 'market_maker', 'admin')),
                  expires_at INTEGER NOT NULL,
                  revoked_at INTEGER,
-                 created_at INTEGER NOT NULL
+                 created_at INTEGER NOT NULL,
+                 suffix TEXT NOT NULL DEFAULT ''
              );
              CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
 
@@ -257,9 +264,28 @@ impl AuthDb {
                  created_at INTEGER NOT NULL
              );",
         )?;
+        Self::add_api_key_suffix(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// A database created before the key suffix was recorded has no
+    /// `suffix` column (`CREATE TABLE IF NOT EXISTS` keeps the old table):
+    /// it is added, empty for the keys already minted.
+    fn add_api_key_suffix(conn: &Connection) -> Result<(), DbError> {
+        let has: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('api_keys') WHERE name = 'suffix'",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has {
+            conn.execute(
+                "ALTER TABLE api_keys ADD COLUMN suffix TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        Ok(())
     }
 
     fn alloc_account_id(tx: &rusqlite::Transaction<'_>) -> Result<u32, DbError> {
@@ -659,8 +685,8 @@ impl AuthDb {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.execute(
-            "INSERT INTO api_keys (id, user_id, label, prefix, role, expires_at, revoked_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+            "INSERT INTO api_keys (id, user_id, label, prefix, role, expires_at, revoked_at, created_at, suffix)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8)",
             params![
                 key.id,
                 key.user_id,
@@ -669,6 +695,7 @@ impl AuthDb {
                 role_to_str(key.role),
                 to_i64(key.expires_at)?,
                 to_i64(key.created_at)?,
+                key.suffix,
             ],
         )?;
         Ok(())
@@ -685,7 +712,7 @@ impl AuthDb {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare(
-            "SELECT id, user_id, label, prefix, role, expires_at, revoked_at, created_at
+            "SELECT id, user_id, label, prefix, role, expires_at, revoked_at, created_at, suffix
              FROM api_keys
              WHERE user_id = ?1 AND revoked_at IS NULL
              ORDER BY created_at DESC",
@@ -701,6 +728,7 @@ impl AuthDb {
                 user_id: row.get(1)?,
                 label: row.get(2)?,
                 prefix: row.get(3)?,
+                suffix: row.get(8)?,
                 role,
                 expires_at: u64::try_from(exp_i).unwrap_or(0),
                 revoked_at: rev_i.and_then(|v| u64::try_from(v).ok()),
@@ -987,6 +1015,48 @@ mod tests {
                 .expect("after")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn api_key_suffix_round_trips_and_an_old_table_gains_the_column() {
+        let db = AuthDb::open_in_memory().expect("in-memory db");
+        let g = db.create_guest(1_000).expect("guest");
+        let key = ApiKeyRecord {
+            id: "k1".to_owned(),
+            user_id: g.id.clone(),
+            label: "bot".to_owned(),
+            prefix: "eyJzdWIiOiJm".to_owned(),
+            suffix: "Wx9z".to_owned(),
+            role: AccountRole::Retail,
+            expires_at: 9_000,
+            revoked_at: None,
+            created_at: 1_500,
+        };
+        db.insert_api_key(&key).expect("insert");
+        assert_eq!(db.list_api_keys(&g.id).expect("list"), vec![key]);
+
+        // A table from before the suffix: opening it adds the column, and
+        // the keys already there list with an empty suffix.
+        let conn = Connection::open_in_memory().expect("conn");
+        conn.execute_batch(
+            "CREATE TABLE api_keys (
+                 id TEXT PRIMARY KEY,
+                 user_id TEXT NOT NULL,
+                 label TEXT NOT NULL,
+                 prefix TEXT NOT NULL,
+                 role TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 revoked_at INTEGER,
+                 created_at INTEGER NOT NULL
+             );
+             INSERT INTO api_keys VALUES ('old', 'u', 'legacy', 'eyJ', 'retail', 9000, NULL, 10);",
+        )
+        .expect("old schema");
+        let db = AuthDb::init(conn).expect("migrated");
+        let listed = db.list_api_keys("u").expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].label, "legacy");
+        assert_eq!(listed[0].suffix, "");
     }
 
     #[test]

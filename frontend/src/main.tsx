@@ -20,6 +20,7 @@ import {
   readTheme,
   themeStorage,
 } from './ui/theme';
+import { clearRoute } from './ui/selection';
 import { connectingProps, TokenGate, type LoginChoice } from './ui/TokenGate';
 import { tokenAction } from './ui/tokenStore';
 import './ui/tokens.css';
@@ -66,6 +67,8 @@ function connect(token: string, choice: LoginChoice | null, apiOrigin = ''): Cli
   // session (gateway.md 13.8.1).
   const market = new MarketClient(options);
   const orders = new OrdersClient(options);
+  // The order stream's session open carries no time: Account events date it by the market's clock.
+  orders.account.setSimClock(() => market.store.simulatedTime());
   // A new run seen on the market stream ends the orders side's ended state at once.
   market.onNewRun((runId) => {
     orders.newRun(runId);
@@ -105,6 +108,8 @@ function Root() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  // Until /auth/config answers, the login keeps room for its sign-in buttons.
+  const [authLoaded, setAuthLoaded] = useState(false);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -112,6 +117,7 @@ function Root() {
     void Promise.all([fetchAuthConfig(), fetchMe()]).then(async ([cfg, user]) => {
       if (isAborted()) return;
       setAuthConfig(cfg);
+      setAuthLoaded(true);
       if (user === null) return;
       setAuthUser(user);
       if (initialClients !== null) return;
@@ -155,6 +161,9 @@ function Root() {
     clients?.orders.stop();
     // Forget the token too: a reload must not connect again on its own.
     forgetToken();
+    // And the route: the next session starts on the default screen, not on
+    // an instrument this one chose.
+    clearRoute(history, location);
     if (authUser !== null) {
       void logoutAuth();
       setAuthUser(null);
@@ -205,6 +214,7 @@ function Root() {
         {...connectingProps(clients?.market ?? null)}
         onCancel={leave}
         authConfig={authConfig}
+        authLoading={!authLoaded}
         onGuestLogin={handleGuestLogin}
         authBusy={authBusy}
         authError={authError}

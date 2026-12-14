@@ -10,6 +10,13 @@ const gateway = process.env['XYNTHEX_GATEWAY'] ?? 'http://127.0.0.1:8080';
 
 const NOTICES = 'THIRD_PARTY_NOTICES.txt';
 
+// The release shown in the page footer: this package's version, which a
+// test keeps equal to the Cargo workspace's (the web image's build context
+// holds frontend/ only, so it cannot read Cargo.toml).
+const VERSION = (
+  JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8')) as { version: string }
+).version;
+
 interface Manifest {
   readonly name: string;
   readonly version: string;
@@ -104,6 +111,7 @@ function thirdPartyNotices(root: string): Plugin {
 
 export default defineConfig({
   plugins: [react(), thirdPartyNotices(import.meta.dirname)],
+  define: { __XYNTHEX_VERSION__: JSON.stringify(VERSION) },
   server: {
     proxy: {
       '/api': gateway,

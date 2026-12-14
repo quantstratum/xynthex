@@ -240,6 +240,13 @@ export class AccountStore {
   private session: SessionState = 'none';
   private sessionId: number | null = null;
   private sessionError: string | null = null;
+  /** The simulated time the current session opened at, from `simClock`. */
+  private sessionAt: bigint | null = null;
+  /**
+   * The market's simulated clock: `sessionInfo` carries no time, so the
+   * session's row in Account events takes the clock's reading at the open.
+   */
+  private simClock: () => bigint | null = () => null;
   private cashDecimals: number | null = null;
   private runEconomics: Economics | null = null;
   private readonly orders = new Map<bigint, Held<OpenOrder>>();
@@ -348,6 +355,22 @@ export class AccountStore {
 
   currentSession(): number | null {
     return this.sessionId;
+  }
+
+  /**
+   * The simulated time the current session opened at, or `null` with no
+   * session. Opened before the market stream had a time, it is the first
+   * time read after the open.
+   */
+  sessionOpenedAt(): bigint | null {
+    if (this.sessionId === null) return null;
+    this.sessionAt ??= this.simClock();
+    return this.sessionAt;
+  }
+
+  /** Where the session's open time is read (the market store's simulated time). */
+  setSimClock(clock: () => bigint | null): void {
+    this.simClock = clock;
   }
 
   /** The cancel on disconnect of the current session, or of the last one once it closed. */
@@ -692,6 +715,7 @@ export class AccountStore {
   reset(): void {
     this.session = 'none';
     this.sessionId = null;
+    this.sessionAt = null;
     this.sessionError = null;
     this.orders.clear();
     this.gone.clear();
@@ -765,6 +789,7 @@ export class AccountStore {
   closed(refusal: string | null = null): void {
     this.session = this.session === 'none' && refusal === null ? 'none' : 'closed';
     this.sessionId = null;
+    this.sessionAt = null;
     this.sessionError = refusal;
     this.replaying = false;
     // Placements again still unanswered: the session closed under them. The
@@ -1051,6 +1076,7 @@ export class AccountStore {
       case 'sessionInfo':
         this.session = 'open';
         this.sessionId = m.session;
+        this.sessionAt = this.simClock();
         this.ownSessions.add(m.session);
         this.cod = m.cod;
         this.sessionError = null;

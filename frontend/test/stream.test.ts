@@ -90,6 +90,51 @@ describe('stream state and resync (gateway.md 13.7)', () => {
     expect(store.instrumentState(42)).toBe('live');
   });
 
+  it("applies the snapshot's last mark and funding rate at its instSeq (13.8.2)", () => {
+    const { client, store, s } = setup();
+    client.watchInstrument(42);
+    s.emit(snapshot(7, [lvl('bid', 10, 3)]));
+    const mark = (instSeq: number, value: string) => ({
+      type: 'mark',
+      ...released(5),
+      instrument: 42,
+      instSeq: String(instSeq),
+      eventT: '4',
+      value,
+      openInterest: '2',
+    });
+    const funding = (instSeq: number, eventT: string, rate: string) => ({
+      type: 'fundingRate',
+      ...released(5),
+      instrument: 42,
+      instSeq: String(instSeq),
+      eventT,
+      rate,
+      premium: '0.0001',
+      interest: '0',
+      mark: '101',
+    });
+    // Right after the book, at the snapshot's instSeq: applied, the
+    // counter stays.
+    s.emit(mark(7, '101'));
+    s.emit(funding(7, '3', '0.0001'));
+    expect(store.mark(42)).toBe('101');
+    expect(store.openInterest(42)).toBe(2n);
+    expect(store.funding(42)?.rate).toBe('0.0001');
+    expect(store.fundingHistory(42).length).toBe(1);
+    expect(store.instSeq(42)).toBe(7n);
+    // The live stream goes on from it.
+    s.emit(delta(8, [lvl('bid', 10, 4)]));
+    expect(store.book(42)?.bids[0]?.qty).toBe(4n);
+    expect(store.instrumentState(42)).toBe('live');
+    // The same funding again (a resync's snapshot) is no new point; an
+    // older message is still a duplicate.
+    s.emit(funding(8, '3', '0.0001'));
+    expect(store.fundingHistory(42).length).toBe(1);
+    s.emit(funding(7, '9', '0.5'));
+    expect(store.funding(42)?.rate).toBe('0.0001');
+  });
+
   it('applies snapshot parts in order and is valid at the last part', () => {
     const { client, store, s } = setup();
     client.watchInstrument(42);

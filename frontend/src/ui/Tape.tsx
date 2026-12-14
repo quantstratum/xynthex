@@ -3,6 +3,7 @@ import type { OrdersClient } from '../client/orders';
 import type { MarketStore, TradeView } from '../store/market';
 import { formatSimTime, type PublishedDecimal, showPrice, showQuantity } from '../units';
 import type { InstrumentId } from '../wire/messages';
+import { underlyingStep } from './contract';
 import { useStoreKey } from './hooks';
 import { onTabKeys, tabProps } from './tabs';
 import styles from './Book.module.css';
@@ -104,6 +105,9 @@ export function Tape({
   const panel = useId();
   const instrument = store.instrument(id);
   const trades = store.trades(id).slice(0, TAPE_ROWS);
+  // Quantities in the underlying, as the book shows them (a future's
+  // contracts of 0.01 XYZ read in XYZ, not in contracts).
+  const step = instrument === undefined ? undefined : underlyingStep(instrument);
   const tab = (on: boolean, label: string) => (
     <button
       type="button"
@@ -138,13 +142,17 @@ export function Tape({
           <table className={styles.table}>
             <thead>
               <tr>
-                <th>Price</th>
-                <th>Qty</th>
+                <th>
+                  Price <span className={styles.unit}>{instrument.quote ?? ''}</span>
+                </th>
+                <th>
+                  Qty <span className={styles.unit}>{instrument.underlying ?? ''}</span>
+                </th>
                 <th>Sim time</th>
               </tr>
             </thead>
             {mine && orders !== undefined ? (
-              <Mine orders={orders} id={id} tick={instrument.tick} lot={instrument.lot} />
+              <Mine orders={orders} id={id} tick={instrument.tick} lot={step ?? instrument.lot} />
             ) : (
               <tbody>
                 {trades.map((t) => (
@@ -152,7 +160,7 @@ export function Tape({
                     key={t.tradeId.toString()}
                     trade={t}
                     tick={instrument.tick}
-                    lot={instrument.lot}
+                    lot={step ?? instrument.lot}
                   />
                 ))}
               </tbody>

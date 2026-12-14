@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type SelectHTMLAttributes,
   type SyntheticEvent,
   type ReactNode,
 } from 'react';
@@ -216,6 +217,16 @@ function Field({
   );
 }
 
+/** A select drawn as the kit's inputs (`ui.selectBox`), as the chain draws its own. */
+function KitSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <span className={ui.selectBox}>
+      <select {...props} />
+      <Icon name="chevron-down" size={12} />
+    </span>
+  );
+}
+
 export function StopTab({
   orders,
   instrument: i,
@@ -243,6 +254,7 @@ export function StopTab({
   const [sent, setSent] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string[] | null>(null);
   const placeRef = useRef<HTMLButtonElement>(null);
+  const levelRef = useRef<HTMLInputElement>(null);
   const sources = sourcesOf(i);
   // An option has no index: a source picked on another instrument falls back to the mark.
   const source = sources.some((x) => x.value === picked) ? picked : 'mark';
@@ -316,11 +328,10 @@ export function StopTab({
       </div>
       {open && (
         <div className={ui.field}>
-          <div className={ui.row}>
+          <div className={ui.fieldRow}>
             <Field label="Type" id={`${id}k`}>
-              <select
+              <KitSelect
                 id={`${id}k`}
-                className={ui.select}
                 aria-label="trigger type"
                 value={kind}
                 onChange={(e) => {
@@ -334,12 +345,11 @@ export function StopTab({
                     {k.label}
                   </option>
                 ))}
-              </select>
+              </KitSelect>
             </Field>
             <Field label="Watches" id={`${id}s`}>
-              <select
+              <KitSelect
                 id={`${id}s`}
-                className={ui.select}
                 aria-label="trigger source"
                 value={source}
                 onChange={(e) => {
@@ -351,7 +361,7 @@ export function StopTab({
                     {x.label}
                   </option>
                 ))}
-              </select>
+              </KitSelect>
             </Field>
           </div>
           {kind === 'tpsl' ? (
@@ -368,11 +378,10 @@ export function StopTab({
             )
           ) : (
             <>
-              <div className={ui.row}>
+              <div className={ui.fieldRow}>
                 <Field label="Side" id={`${id}d`}>
-                  <select
+                  <KitSelect
                     id={`${id}d`}
-                    className={ui.select}
                     aria-label="trigger side"
                     value={side}
                     onChange={(e) => {
@@ -383,24 +392,25 @@ export function StopTab({
                   >
                     <option value="buy">Buy</option>
                     <option value="sell">Sell</option>
-                  </select>
+                  </KitSelect>
                 </Field>
-                <label className={ui.secondary}>
+                {/* On the select's line, its label on one line (not "Reduce / only"). */}
+                <label className={`${ui.checkbox} ${ui.fieldCheck}`}>
                   <input
                     type="checkbox"
-                    className={ui.checkbox}
                     aria-label="reduce only"
                     checked={reduceOnly}
                     onChange={(e) => {
                       setReduceOnly(e.target.checked);
                     }}
-                  />{' '}
+                  />
                   Reduce only
                 </label>
               </div>
               <Field label="Trigger price" hint={`tick ${formatPublished(i.tick)}`} id={`${id}l`}>
                 <span className={ui.inputBox}>
                   <input
+                    ref={levelRef}
                     id={`${id}l`}
                     aria-label="trigger price"
                     {...bad('Trigger price')}
@@ -415,7 +425,7 @@ export function StopTab({
                 </span>
               </Field>
               {kind === 'stopLimit' && (
-                <div className={ui.row}>
+                <div className={ui.fieldRow}>
                   <Field label="Limit price" id={`${id}p`}>
                     <span className={ui.inputBox}>
                       <input
@@ -433,9 +443,8 @@ export function StopTab({
                     </span>
                   </Field>
                   <Field label="Time in force" id={`${id}t`}>
-                    <select
+                    <KitSelect
                       id={`${id}t`}
-                      className={ui.select}
                       aria-label="stop time in force"
                       value={tif}
                       onChange={(e) => {
@@ -445,7 +454,7 @@ export function StopTab({
                       <option value="gtc">GTC</option>
                       <option value="ioc">IOC</option>
                       <option value="fok">FOK</option>
-                    </select>
+                    </KitSelect>
                   </Field>
                 </div>
               )}
@@ -469,52 +478,66 @@ export function StopTab({
                   />
                 </span>
               </Field>
-              {market !== undefined && typeof ticket !== 'string' && (
-                <Preview market={market} i={i} t={ticket} />
-              )}
-              <button
-                type="submit"
-                className={`${ui.button} ${ui.small}`}
-                ref={placeRef}
-                // Not disabled while the answer is pending: the focus stays on it.
-                aria-disabled={!live || pending}
-                disabled={!live}
-              >
-                Place {label}
-              </button>
-              {shut !== null && (
-                <p className={ui.muted} role="status">
-                  {shut}
-                </p>
-              )}
-              {confirm !== null && (
-                <ConfirmBar
-                  text={acrossText(source)}
-                  detail={confirm}
-                  action={`Place ${label} anyway`}
-                  openerRef={placeRef}
-                  onConfirm={send}
-                  onCancel={() => {
-                    setConfirm(null);
-                  }}
-                />
-              )}
-              {problem !== null && (
-                <p id={`${id}e`} className={ui.noticeError} role="alert">
-                  {problem}
-                </p>
-              )}
-              {r !== undefined && problem === null && (
-                <p className={ui.caption} role="status">
-                  {r.state === 'rejected'
-                    ? `Rejected: ${rejectText(r.reason ?? '')}`
-                    : r.state === 'accepted'
-                      ? restingText(orders, r.clOrdId, r.session)
-                      : r.state === 'pending'
-                        ? 'Sent'
-                        : 'Not confirmed'}
-                </p>
-              )}
+              {/* The submit before its preview and answers: a line that comes
+                  while typing is added under it, so the button never moves,
+                  and it stays at the panel's bottom when the panel scrolls. */}
+              <div className={ui.stickySubmit}>
+                <button
+                  type="submit"
+                  className={`${ui.button} ${ui.small}`}
+                  ref={placeRef}
+                  // Not disabled while the answer is pending: the focus stays on it.
+                  aria-disabled={!live || pending}
+                  disabled={!live}
+                >
+                  Place {label}
+                </button>
+              </div>
+              <div className={ui.submitNotes}>
+                {market !== undefined && typeof ticket !== 'string' && (
+                  <Preview market={market} i={i} t={ticket} />
+                )}
+                {shut !== null && (
+                  <p className={ui.muted} role="status">
+                    {shut}
+                  </p>
+                )}
+                {confirm !== null && (
+                  <ConfirmBar
+                    text={acrossText(source)}
+                    detail={confirm}
+                    // "Keep" said nothing here: the safe answer goes back to the level.
+                    cancel="Edit trigger"
+                    action="Place anyway"
+                    label={`Place ${label} anyway`}
+                    openerRef={placeRef}
+                    onConfirm={send}
+                    onCancel={() => {
+                      setConfirm(null);
+                    }}
+                    onCancelClick={() => {
+                      setConfirm(null);
+                      levelRef.current?.focus();
+                    }}
+                  />
+                )}
+                {problem !== null && (
+                  <p id={`${id}e`} className={ui.noticeError} role="alert">
+                    {problem}
+                  </p>
+                )}
+                {r !== undefined && problem === null && (
+                  <p className={ui.caption} role="status">
+                    {r.state === 'rejected'
+                      ? `Rejected: ${rejectText(r.reason ?? '')}`
+                      : r.state === 'accepted'
+                        ? restingText(orders, r.clOrdId, r.session)
+                        : r.state === 'pending'
+                          ? 'Sent'
+                          : 'Not confirmed'}
+                  </p>
+                )}
+              </div>
             </>
           )}
         </div>

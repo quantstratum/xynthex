@@ -179,6 +179,8 @@ export class MarketStore {
     });
   private connection: Connection = 'disconnected';
   private readonly instruments = new Map<InstrumentId, Instrument>();
+  /** The instruments by symbol: what a route names, since ids are run-local. */
+  private readonly symbols = new Map<string, Instrument>();
   private readonly state = new Map<InstrumentId, InstrumentState>();
   private defSeq: bigint | null = null;
   private defSync: SyncState = 'idle';
@@ -282,6 +284,11 @@ export class MarketStore {
 
   instrument(id: InstrumentId): Instrument | undefined {
     return this.instruments.get(id);
+  }
+
+  /** The instrument this run lists under `symbol`. */
+  instrumentBySymbol(symbol: string): Instrument | undefined {
+    return this.symbols.get(symbol);
   }
 
   /** Every listed instrument, by product then expiry, strike, call before put. */
@@ -514,6 +521,7 @@ export class MarketStore {
     const held = [...this.state.keys()];
     this.firstMarks.clear();
     this.instruments.clear();
+    this.symbols.clear();
     this.state.clear();
     // The remembered stream states belong to the old run (N3 of !98).
     this.shownState.clear();
@@ -676,6 +684,17 @@ export class MarketStore {
   }
 
   /**
+   * A mark or funding message: as `accept`, and one at the held `instSeq`
+   * is the instrument's last mark or funding rate that a snapshot sends
+   * right after its book (13.8.2): applied without moving the counter.
+   */
+  private acceptValue(id: InstrumentId, instSeq: bigint): boolean {
+    const s = this.state.get(id);
+    if (s && s.instSeq !== null && s.sync === 'live' && instSeq === s.instSeq) return true;
+    return this.accept(id, instSeq);
+  }
+
+  /**
    * `defSeq` rules (13.7). A definition is full state, so one at or below
    * the counter is applied again (an instrument subscription re-sends it)
    * without moving the counter; a status at or below it is old and dropped.
@@ -727,8 +746,10 @@ export class MarketStore {
   }
 
   private define(m: InstrumentDefinition): void {
-    const known = this.instruments.has(m.instrument);
-    this.instruments.set(m.instrument, {
+    const was = this.instruments.get(m.instrument);
+    const known = was !== undefined;
+    if (was !== undefined && this.symbols.get(was.symbol) === was) this.symbols.delete(was.symbol);
+    const instrument: Instrument = {
       id: m.instrument,
       symbol: m.symbol,
       kind: m.kind,
@@ -744,7 +765,9 @@ export class MarketStore {
       underlying: m.underlying,
       quote: m.quote,
       ...(m.settlementWindow === undefined ? {} : { settlementWindow: m.settlementWindow }),
-    });
+    };
+    this.instruments.set(m.instrument, instrument);
+    this.symbols.set(m.symbol, instrument);
     this.sortedCache = null;
     // A definition implies an empty book at instSeq 0 (13.2): a new listing
     // under `all` is live with no snapshot.
@@ -784,7 +807,9 @@ export class MarketStore {
         if (!this.acceptDef(m.defSeq, m.instrument, false)) return;
         const i = this.instruments.get(m.instrument);
         if (i) {
-          this.instruments.set(m.instrument, { ...i, status: m.status });
+          const next = { ...i, status: m.status };
+          this.instruments.set(m.instrument, next);
+          this.symbols.set(i.symbol, next);
           this.sortedCache = null;
           this.notify(`instrument:${m.instrument}`);
           this.notify('instruments');
@@ -864,7 +889,7 @@ export class MarketStore {
         return;
       }
       case 'mark':
-        if (!this.accept(m.instrument, m.instSeq)) return;
+        if (!this.acceptValue(m.instrument, m.instSeq)) return;
         {
           const s = this.entry(m.instrument);
           s.mark = m.value;
@@ -886,7 +911,7 @@ export class MarketStore {
         this.notify(`mark:${m.instrument}`);
         return;
       case 'fundingRate': {
-        if (!this.accept(m.instrument, m.instSeq)) return;
+        if (!this.acceptValue(m.instrument, m.instSeq)) return;
         const s = this.entry(m.instrument);
         s.funding = {
           eventT: m.eventT,
@@ -895,7 +920,12 @@ export class MarketStore {
           interest: m.interest,
           mark: m.mark,
         };
-        push(s.fundingSeries, { t: m.eventT, value: m.rate });
+        // A snapshot's last funding rate, seen again after a resync, is
+        // no new point.
+        const lastFunding = s.fundingSeries[s.fundingSeries.length - 1];
+        if (lastFunding === undefined || m.eventT > lastFunding.t) {
+          push(s.fundingSeries, { t: m.eventT, value: m.rate });
+        }
         this.notify(`funding:${m.instrument}`);
         return;
       }

@@ -232,21 +232,22 @@ describe('the depth ladder', () => {
     }
   });
 
-  it('with a 0.01 contract the heads keep one line and use the word on the ticket', () => {
+  it("with a 0.01 contract the sizes are still in XYZ; the title gives the ticket's contracts", () => {
+    // QA batch 4: one unit on every instrument (10 lots of 0.01 x 0.01 XYZ: 0.0010 XYZ).
     const { container } = book('0.01');
     const t = screen.getByRole('table', { name: 'Bids (buy orders)' });
     const heads = within(t).getAllByRole('columnheader');
-    expect(heads.map((h) => h.textContent)).toEqual([
-      'Price USDC',
-      'Size quantity',
-      'Total quantity',
-    ]);
-    expect(heads[1]?.title).toBe('Quantity, as on the ticket: 1 = 0.01 XYZ');
+    expect(heads.map((h) => h.textContent)).toEqual(['Price USDC', 'Size XYZ', 'Total XYZ']);
+    expect(heads[1]?.title).toBe('In XYZ; on the ticket Quantity counts contracts: 1 = 0.01 XYZ');
     const visible = [
       ...(container.querySelector('table[aria-hidden]')?.querySelectorAll('th') ?? []),
     ];
-    expect(visible.map((h) => h.textContent.trim())).toEqual(['Price USDC', 'Size', 'Total']);
-    expect(screen.queryByText('XYZ')).toBeNull();
+    expect(visible.map((h) => h.textContent.trim())).toEqual([
+      'Price USDC',
+      'Size XYZ',
+      'Total XYZ',
+    ]);
+    expect(within(t).getAllByRole('cell')[1]?.textContent).toBe('0.0010');
   });
 });
 

@@ -3,16 +3,21 @@ import type { Handshake } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import { PROTOCOL_VERSION } from '../wire/messages';
 import type { Cod } from '../wire/orders';
+import { GoogleG } from './GoogleG';
 import { Icon } from './Icon';
+import { Endpoints, venueEndpoints } from './Endpoints';
 import { Logo } from './Logo';
 import { LoginBackdrop } from './LoginBackdrop';
 import { readStatus, type StatusRead } from '../client/status';
+import { SiteFooter } from './SiteFooter';
 import type { AuthPublicConfig } from '../client/auth';
 import { useDocumentVisible, usePublicStatus } from './hooks';
 import { PreviousRunNote, VerifyMismatchBanner, waitingText } from './PreviousRun';
 import { PHASE_LABEL, RunStatePill, shortRunId, statusPillPhase } from './RunPill';
 import styles from './App.module.css';
 import ui from './ui.module.css';
+
+export { venueEndpoints, type Endpoint } from './Endpoints';
 
 /** The token was refused because the two sides speak different protocols (13.8.1). */
 const isMismatch = (reason: string): boolean => reason === 'Unsupported';
@@ -100,7 +105,10 @@ export function TokenGate({
   onGuestLogin,
   authBusy = false,
   authError = null,
+  authLoading = false,
 }: {
+  /** The auth config has not answered yet: the sign-in buttons hold their place. */
+  authLoading?: boolean;
   /** Public auth capabilities from `xynthex-auth`, if deployed. */
   authConfig?: AuthPublicConfig | null;
   /** Create a temporary 24h guest account and connect immediately. */
@@ -206,6 +214,8 @@ export function TokenGate({
   const [remember, setRemember] = useState(true);
   const [cod, setCod] = useState(true);
   const [pasteHint, setPasteHint] = useState(false);
+  // Connect with an empty field: say so on the field instead of doing nothing.
+  const [empty, setEmpty] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   // The refusal this field was edited after: the field is invalid until the
   // user edits it (a new submit starts clean).
@@ -217,7 +227,13 @@ export function TokenGate({
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     setEditedAfter(null);
-    if (token.trim() !== '') onToken(token.trim(), { remember, cod: cod ? 'on' : 'off' });
+    if (token.trim() === '') {
+      setEmpty(true);
+      field.current?.focus();
+      return;
+    }
+    setEmpty(false);
+    onToken(token.trim(), { remember, cod: cod ? 'on' : 'off' });
   };
 
   let card;
@@ -297,7 +313,7 @@ export function TokenGate({
       >
         <div className={styles.cardHead}>
           <h1 className={`${ui.title} ${styles.cardTitle}`}>Connect to the market</h1>
-          <p>Paste the account token you were given. Accounts are numbered 100 to 999.</p>
+          <p>Start with a temporary account, sign in with Google, or paste an account token.</p>
         </div>
         <div className={ui.field}>
           <span className={ui.fieldLabel}>
@@ -313,26 +329,39 @@ export function TokenGate({
             <Icon name="chevron-down" />
           </span>
         </div>
-        {authConfig !== null && (authConfig.googleEnabled || authConfig.guestEnabled) && (
-          <div className={ui.field}>
-            {authConfig.googleEnabled && (
-              <a
-                href="/auth/google/login"
-                className={`${ui.button} ${ui.block} ${ui.large}`}
-                style={{ textAlign: 'center', textDecoration: 'none' }}
-              >
-                Continue with Google
-              </a>
-            )}
-            {authConfig.guestEnabled && onGuestLogin !== undefined && (
+        {(authLoading ||
+          (authConfig !== null && (authConfig.googleEnabled || authConfig.guestEnabled))) && (
+          // While the auth config loads, both buttons hold their place
+          // (disabled), so the card does not jump under the pointer.
+          <div className={ui.field} aria-busy={authLoading}>
+            {(authLoading || (authConfig?.guestEnabled === true && onGuestLogin !== undefined)) && (
               <button
                 type="button"
                 className={`${ui.button} ${ui.block} ${ui.large}`}
-                disabled={authBusy}
+                disabled={authBusy || authLoading}
                 onClick={onGuestLogin}
               >
                 {authBusy ? 'Creating temporary account…' : 'Continue with Temporary Account (24h)'}
               </button>
+            )}
+            {authLoading && (
+              <button
+                type="button"
+                className={`${ui.button} ${ui.block} ${ui.large} ${styles.googleButton}`}
+                disabled
+              >
+                <GoogleG />
+                Continue with Google
+              </button>
+            )}
+            {!authLoading && authConfig?.googleEnabled === true && (
+              <a
+                href="/auth/google/login"
+                className={`${ui.button} ${ui.block} ${ui.large} ${styles.googleButton}`}
+              >
+                <GoogleG />
+                Continue with Google
+              </a>
             )}
             <span className={`${ui.caption} ${ui.muted}`}>
               Temporary accounts expire on logout or after 24 hours of inactivity.
@@ -342,7 +371,7 @@ export function TokenGate({
                 {authError}
               </span>
             )}
-            <hr className={styles.rule} />
+            <span className={styles.orRule}>or use an account token</span>
           </div>
         )}
         <div className={ui.field}>
@@ -376,7 +405,7 @@ export function TokenGate({
               Paste
             </button>
           </span>
-          <span className={styles.tokenField} data-error={rejected}>
+          <span className={styles.tokenField} data-error={rejected || empty}>
             <Icon name="lock" />
             <input
               id="token"
@@ -385,10 +414,15 @@ export function TokenGate({
               autoComplete="off"
               spellCheck={false}
               value={token}
-              aria-invalid={invalid}
-              aria-describedby={described ? 'token-note token-error' : 'token-note'}
+              aria-invalid={invalid || empty}
+              aria-describedby={[
+                'token-note',
+                ...(empty ? ['token-empty'] : []),
+                ...(described ? ['token-error'] : []),
+              ].join(' ')}
               onChange={(e) => {
                 setToken(e.target.value);
+                setEmpty(false);
                 setEditedAfter(error);
               }}
             />
@@ -410,6 +444,11 @@ export function TokenGate({
               ? 'The clipboard needs HTTPS here: press Ctrl+V or ⌘V in the field.'
               : 'The account is read from welcome.account after hello.'}
           </span>
+          {empty && (
+            <span id="token-empty" className={`${ui.caption} ${styles.error}`} role="alert">
+              Paste your account token.
+            </span>
+          )}
         </div>
         {rejected && (
           <div
@@ -550,6 +589,7 @@ export function TokenGate({
     );
   }
 
+  const endpoints = venueEndpoints(location, authConfig);
   return (
     <main className={styles.gatePage}>
       <LoginBackdrop />
@@ -568,7 +608,6 @@ export function TokenGate({
               ['647', 'order books'],
               ['20 min', 'run segments'],
               ['under 30 min', 'sealing, usually'],
-              ['FIX · SBE · WS', 'access'],
             ] as const
           ).map(([value, label]) => (
             <div key={label}>
@@ -577,8 +616,11 @@ export function TokenGate({
             </div>
           ))}
         </dl>
+        <Endpoints list={endpoints} className={styles.endpointsWide} />
       </section>
       {card}
+      <Endpoints list={endpoints} className={styles.endpointsNarrow} />
+      <SiteFooter />
     </main>
   );
 }

@@ -1,3 +1,6 @@
+/* The Account & API keys modal (Figma "Account": Profile & Funds, API Keys). */
+
+/* The overlay dims and blurs the app: the panel never reads as see-through. */
 .backdrop {
   position: fixed;
   inset: 0;
@@ -5,65 +8,348 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
-  background: rgb(0 0 0 / 55%);
+  padding: 24px 16px;
+  background: rgb(5 6 8 / 72%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
+/* Opaque and raised; only the body scrolls, the header and tabs stay. */
 .dialog {
-  width: min(640px, 100%);
-  max-height: 88vh;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  width: min(640px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow:
+    0 24px 64px rgb(0 0 0 / 55%),
+    0 2px 6px rgb(0 0 0 / 35%);
+  color: var(--text-primary);
 }
 
 .header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex: none;
+  align-items: flex-start;
   gap: 12px;
+  padding: 20px 24px;
+}
+.avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+.headText {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.title {
+  margin: 0;
+}
+/* An email is not shouted: the badge keeps its case. */
+.emailBadge {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.close:focus-visible {
+  outline: none;
+  border: 1.5px solid var(--focus-ring);
 }
 
 .tabs {
+  padding: 0 var(--space-12);
+}
+
+.body {
   display: flex;
-  gap: 8px;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
-}
-
-.tab {
-  padding: 6px 12px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  font: inherit;
-}
-
-.tabActive {
-  background: var(--surface-2);
-  border-color: var(--border);
-  color: var(--text);
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 24px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px;
 }
 
 .section {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+.h3 {
+  margin: 0;
+}
+.help {
+  margin: 0;
+}
+.hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+/* Success in the buy colours, an error in the sell ones. */
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--buy-default);
+  border-radius: var(--radius-md);
+  background: var(--buy-subtle);
+  color: var(--buy-text);
+  font-size: 12px;
+  line-height: 16px;
+}
+.notice[data-tone='error'] {
+  border-color: var(--sell-default);
+  background: var(--sell-subtle);
+  color: var(--sell-text);
+}
+.notice > :first-child {
+  margin-top: 1px;
+}
+.noticeText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.dismiss:hover {
+  background: var(--bg-hover);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+}
+.cardValue {
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cardUnit {
+  font-family: var(--font-ui);
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+.fieldStack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chips {
+  display: flex;
+  gap: 4px;
 }
 
 .row {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
+}
+.newKey {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+.grow {
+  flex: 1 1 180px;
+  width: auto;
+}
+.profileField {
+  flex: 0 0 220px;
+  width: auto;
+}
+
+.created {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--buy-default);
+  border-radius: var(--radius-md);
+  background: var(--buy-subtle);
+}
+.createdHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--buy-text);
+  font-size: 13px;
+}
+.createdHead strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.createdFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.tokenBox {
+  display: block;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font-family: var(--font-num);
+  font-size: 12px;
+  line-height: 16px;
+  word-break: break-all;
+}
+
+.tableBox {
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+/* The header row on the inset colour (the kit's sits on the panel colour). */
+.keyTable th {
+  background: var(--bg-inset);
+}
+.keyTable tr:last-child td {
+  border-bottom: 0;
+}
+/* The key's last characters, in the number font, under its left-aligned header. */
+.keyTable td.keyCell {
+  text-align: left;
+}
+.labelCell {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.badgeNeutral {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+/* A quiet button: no fill until hovered. */
+.ghost {
+  border-color: transparent;
+  background: none;
+  color: var(--text-secondary);
+}
+.ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.confirmRow td {
+  height: auto;
+  padding: 0;
+  white-space: normal;
+}
+.confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--sell-subtle);
+  color: var(--sell-text);
+  font-family: var(--font-ui);
+}
+.confirmText {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--text-primary);
+  text-align: left;
+}
+.confirmActions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  color: var(--text-muted);
+}
+.empty strong {
+  display: block;
+  color: var(--text-primary);
+}
+.emptyHelp {
+  display: block;
+  margin-top: 2px;
 }
 
 .field {
@@ -73,36 +359,30 @@
   flex: 1 1 160px;
 }
 
-.tokenBox {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  padding: 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  word-break: break-all;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.banner {
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+/* The modal's text fields, in the kit's input look. */
+.input {
+  box-sizing: border-box;
+  height: var(--size-control);
+  min-width: 0;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font: inherit;
   font-size: 13px;
+}
+.input:focus-visible {
+  outline: none;
+  border: 1.5px solid var(--focus-ring);
+}
+
+@media (width < 560px) {
+  .cards,
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profileField {
+    flex: 1 1 100%;
+  }
 }

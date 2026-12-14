@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type SyntheticEvent,
+} from 'react';
 import {
   createApiKey,
   depositFunds,
@@ -7,16 +15,44 @@ import {
   revokeApiKey,
   saveAdminConfig,
   updateAccountPrefs,
+  type AccountRole,
   type AdminBotConfig,
   type ApiKeyInfo,
   type AuthPublicConfig,
   type AuthUser,
   type CreatedApiKey,
 } from '../client/auth';
+import type { OrdersClient } from '../client/orders';
+import { available } from '../store/portfolio';
+import { formatAmount, showMoney, type Quanta } from '../units';
+import { Endpoints, venueEndpoints } from './Endpoints';
+import { Icon } from './Icon';
+import { loopTab } from './popover';
+import { onTabKeys, tabProps } from './tabs';
+import { useAccount } from './Trading';
 import styles from './AccountModal.module.css';
 import ui from './ui.module.css';
 
 type Tab = 'profile' | 'keys' | 'admin';
+type Profile = 'retail' | 'market_maker';
+
+/** A notice at the top of the body: an error is said as one (sell colours, announced at once). */
+interface Notice {
+  readonly text: string;
+  readonly error: boolean;
+}
+
+const info = (text: string): Notice => ({ text, error: false });
+const failure = (e: unknown, fallback: string): Notice => ({
+  text: e instanceof Error ? e.message : fallback,
+  error: true,
+});
+
+const TAB_LABEL: Record<Tab, string> = {
+  profile: 'Profile & Funds',
+  keys: 'API Keys',
+  admin: 'Admin Bots',
+};
 
 function parseWholeInt(raw: string): number | null {
   const s = raw.trim();
@@ -31,52 +67,140 @@ function parseWholeInt(raw: string): number | null {
   return n;
 }
 
+/** A whole amount moved by `by`, never below 0; an unreadable field counts as 0. */
+function stepWhole(raw: string, by: number): string {
+  return String(Math.max(0, (parseWholeInt(raw) ?? 0) + by));
+}
+
+/** A profile as the owner reads it. */
+export function roleText(role: AccountRole): string {
+  return role === 'market_maker' ? 'Market Maker' : role === 'admin' ? 'Admin' : 'Retail';
+}
+
+/** A UNIX time in seconds as a UTC date and minute (a relative time's title). */
+export function utcText(secs: number): string {
+  return `${new Date(secs * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/** `at` against `now` (UNIX seconds), in the largest whole unit: "3 h ago", "in 6 d". */
+export function relativeText(at: number, now: number): string {
+  const d = at - now;
+  const s = Math.abs(d);
+  if (s < 60) return 'just now';
+  const [n, unit] =
+    s < 3600
+      ? [Math.floor(s / 60), 'min']
+      : s < 86_400
+        ? [Math.floor(s / 3600), 'h']
+        : [Math.floor(s / 86_400), 'd'];
+  return d < 0 ? `${String(n)} ${unit} ago` : `in ${String(n)} ${unit}`;
+}
+
+/**
+ * The profile's help, as xynthex-auth handles it: PATCH /auth/account only
+ * stores the preference; the account is opened on the venue with its
+ * sessions (`max_sessions`: 2 for Market Maker, 1 for Retail) when a
+ * gateway token is next minted; an API key carries the role it was signed
+ * with.
+ */
+export const PROFILE_HELP =
+  'Retail: 1 gateway session at a time. Market Maker: 2. Saved now; applies the next time your account opens on the venue. API keys keep the profile they were created with.';
+
+/**
+ * Where a deposit goes: /auth/deposit sends it at once to the gateway's
+ * account adjust, which queues it into the running market.
+ */
+export const DEPOSIT_HELP =
+  'Sent to the live market as an account adjustment; Balance updates once the engine applies it.';
+
+const QUICK_USDC = [
+  ['+10k', 10_000],
+  ['+100k', 100_000],
+  ['+1M', 1_000_000],
+] as const;
+
 export interface AccountModalProps {
   readonly user: AuthUser;
   readonly authConfig: AuthPublicConfig | null;
+  /** The order stream, for the Balance cards; without it they read "—". */
+  readonly orders?: OrdersClient | null;
   readonly onUserChange: (u: AuthUser) => void;
   readonly onClose: () => void;
 }
 
 /** Account settings, API key management, self-service deposits, and admin bot controls. */
-export function AccountModal({ user, authConfig, onUserChange, onClose }: AccountModalProps) {
+export function AccountModal({
+  user,
+  authConfig,
+  orders = null,
+  onUserChange,
+  onClose,
+}: AccountModalProps) {
   const [tab, setTab] = useState<Tab>('profile');
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const ids = useId();
+  const titleId = `${ids}-title`;
+  const panelId = `${ids}-panel`;
+  // A modal dialog: the focus moves in when it opens (to the selected tab)
+  // and goes back to what held it (the Acct button) when it closes.
+  useEffect(() => {
+    const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    return () => {
+      back?.focus();
+    };
+  }, []);
 
   // Deposit state (USDC in whole units -> micro-USDC; XYZ in lots).
-  const [usdcInput, setUsdcInput] = useState('100000');
+  const [usdcInput, setUsdcInput] = useState('0');
   const [xyzInput, setXyzInput] = useState('0');
 
   // API keys state.
-  const [keys, setKeys] = useState<readonly ApiKeyInfo[]>([]);
+  const [keys, setKeys] = useState<readonly ApiKeyInfo[] | null>(null);
   const [keyLabel, setKeyLabel] = useState('');
-  const [keyRole, setKeyRole] = useState<'retail' | 'market_maker'>(
+  const [keyRole, setKeyRole] = useState<Profile>(
     user.role === 'market_maker' ? 'market_maker' : 'retail',
   );
+  // The plaintext token, shown once: until the modal closes, another key is
+  // created, or this key is revoked (its token no longer works).
   const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null);
+  // The key whose Revoke waits for its confirm.
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
 
   // Admin bot config state.
   const [botCfg, setBotCfg] = useState<AdminBotConfig | null>(null);
   const [makersInput, setMakersInput] = useState('5');
   const [takersInput, setTakersInput] = useState('50');
 
+  // A notice speaks of the tab it came from: another tab starts without it
+  // (a revoke's note under Profile & Funds read as if it were about funds).
+  const selectTab = (next: Tab) => {
+    if (next === tab) return;
+    setTab(next);
+    setNotice(null);
+    setConfirmRevoke(null);
+  };
+
   const refreshKeys = useCallback(async () => {
     try {
       setKeys(await listApiKeys());
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Failed to load API keys');
+      setNotice(failure(e, 'Failed to load API keys'));
     }
   }, []);
 
+  // The keys load with the modal (the tab shows their count) and again on
+  // the tab, which another tab or device may have changed.
   useEffect(() => {
-    if (tab !== 'keys') return;
+    if (tab === 'admin') return;
     void listApiKeys()
       .then((list) => {
         setKeys(list);
       })
       .catch((e: unknown) => {
-        setNotice(e instanceof Error ? e.message : 'Failed to load API keys');
+        setNotice(failure(e, 'Failed to load API keys'));
       });
   }, [tab]);
 
@@ -89,21 +213,21 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
         setTakersInput(String(cfg.takers));
       })
       .catch((e: unknown) => {
-        setNotice(e instanceof Error ? e.message : 'Failed to load admin config');
+        setNotice(failure(e, 'Failed to load admin config'));
       });
   }, [tab, user.isAdmin]);
 
-  const handleRoleChange = async (role: 'retail' | 'market_maker') => {
+  const handleRoleChange = async (role: Profile) => {
+    // The selected profile is pressed, not disabled: choosing it again is a no-op.
+    if (user.role === role) return;
     setBusy(true);
     setNotice(null);
     try {
       const updated = await updateAccountPrefs({ role });
       onUserChange(updated);
-      setNotice(
-        `Trading profile updated to ${role === 'market_maker' ? 'Market Maker' : 'Retail'}.`,
-      );
+      setNotice(info(`Trading profile saved: ${roleText(role)}.`));
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Update failed');
+      setNotice(failure(e, 'Update failed'));
     } finally {
       setBusy(false);
     }
@@ -114,16 +238,16 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
     const usdc = parseWholeInt(usdcInput);
     const xyz = parseWholeInt(xyzInput);
     if (usdc === null || xyz === null || usdc + xyz === 0) {
-      setNotice('Enter a positive USDC or XYZ amount.');
+      setNotice(failure(null, 'Enter a whole USDC or XYZ amount above 0.'));
       return;
     }
     setBusy(true);
     setNotice(null);
     try {
       await depositFunds(usdc * 1_000_000, xyz);
-      setNotice(`Deposit queued: +${String(usdc)} USDC, +${String(xyz)} XYZ.`);
+      setNotice(info(`Deposit accepted: +${String(usdc)} USDC, +${String(xyz)} XYZ.`));
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Deposit failed');
+      setNotice(failure(err, 'Deposit failed'));
     } finally {
       setBusy(false);
     }
@@ -133,7 +257,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
     e.preventDefault();
     const label = keyLabel.trim();
     if (label.length === 0) {
-      setNotice('Enter a label for the API key.');
+      setNotice(failure(null, 'Enter a label for the API key.'));
       return;
     }
     setBusy(true);
@@ -144,21 +268,23 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
       setKeyLabel('');
       await refreshKeys();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to create API key');
+      setNotice(failure(err, 'Failed to create API key'));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRevoke = async (id: string) => {
+  const handleRevoke = async (key: ApiKeyInfo) => {
+    setConfirmRevoke(null);
     setBusy(true);
     setNotice(null);
     try {
-      await revokeApiKey(id);
+      await revokeApiKey(key.id);
+      setCreatedKey((c) => (c !== null && c.key.id === key.id ? null : c));
       await refreshKeys();
-      setNotice('API key revoked across REST, WS, FIX, and SBE.');
+      setNotice(info(`${key.label} revoked across REST, WS, FIX, and SBE.`));
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to revoke key');
+      setNotice(failure(err, 'Failed to revoke key'));
     } finally {
       setBusy(false);
     }
@@ -168,7 +294,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
     const makers = parseWholeInt(makersInput);
     const takers = parseWholeInt(takersInput);
     if (makers === null || takers === null || makers < 1 || takers < 1) {
-      setNotice('Makers and takers must each be at least 1.');
+      setNotice(failure(null, 'Makers and takers must each be at least 1.'));
       return;
     }
     setBusy(true);
@@ -177,305 +303,677 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
       const saved = await saveAdminConfig(makers, takers, applyNow);
       setBotCfg(saved);
       setNotice(
-        applyNow
-          ? 'Bot counts saved and run restart requested.'
-          : 'Bot counts saved for the next run.',
+        info(
+          applyNow
+            ? 'Bot counts saved and run restart requested.'
+            : 'Bot counts saved for the next run.',
+        ),
       );
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Failed to save bot config');
+      setNotice(failure(err, 'Failed to save bot config'));
     } finally {
       setBusy(false);
     }
   };
 
+  const tabButton = (id: Tab) => (
+    <button
+      type="button"
+      {...tabProps(tab === id, panelId)}
+      className={ui.tab}
+      onClick={() => {
+        selectTab(id);
+      }}
+    >
+      {TAB_LABEL[id]}
+      {id === 'keys' && keys !== null && (
+        <span className={ui.tabCount}> {String(keys.length)}</span>
+      )}
+    </button>
+  );
+
+  const segment = (
+    label: string,
+    value: Profile | null,
+    pick: (p: Profile) => void,
+    describedBy?: string,
+  ) => (
+    <div className={ui.segment} role="group" aria-label={label} aria-describedby={describedBy}>
+      {(['retail', 'market_maker'] as const).map((p) => (
+        <button
+          key={p}
+          type="button"
+          className={ui.segmentTab}
+          aria-pressed={value === p}
+          // Only a request in flight disables the control; the selected one
+          // stays enabled and reads as selected (it was greyed out as disabled).
+          disabled={busy}
+          onClick={() => {
+            pick(p);
+          }}
+        >
+          {roleText(p)}
+        </button>
+      ))}
+    </div>
+  );
+
+  const sectionTitle = (id: string, text: string) => (
+    <h3 id={id} className={`${ui.overline} ${ui.muted} ${styles.h3}`}>
+      {text}
+    </h3>
+  );
+
+  const amountField = (
+    label: string,
+    unit: string,
+    value: string,
+    set: (v: string) => void,
+    step: number,
+    describedBy: string,
+  ) => (
+    <div className={ui.field}>
+      <span className={ui.fieldLabel}>
+        <span>{label}</span>
+      </span>
+      <span className={ui.inputBox}>
+        <button
+          type="button"
+          className={ui.stepper}
+          aria-label={`${unit} down`}
+          onClick={() => {
+            set(stepWhole(value, -step));
+          }}
+        >
+          <Icon name="minus" />
+        </button>
+        <input
+          aria-label={`${label} to deposit (${unit})`}
+          aria-describedby={describedBy}
+          inputMode="numeric"
+          value={value}
+          onChange={(e) => {
+            set(e.target.value);
+          }}
+        />
+        <span className={ui.unit}>{unit}</span>
+        <button
+          type="button"
+          className={ui.stepper}
+          aria-label={`${unit} up`}
+          onClick={() => {
+            set(stepWhole(value, step));
+          }}
+        >
+          <Icon name="plus" />
+        </button>
+      </span>
+    </div>
+  );
+
   return (
-    <div className={styles.backdrop} role="dialog" aria-modal="true" aria-label="Account settings">
-      <div className={styles.dialog}>
+    <div
+      className={styles.backdrop}
+      onMouseDown={(e) => {
+        // A press on the overlay itself (not one that started in the panel) closes.
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialog}
+        className={styles.dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            onClose();
+            return;
+          }
+          loopTab(e, dialog.current);
+        }}
+      >
         <div className={styles.header}>
-          <div>
-            <div className={ui.heading}>Account {String(user.accountId)}</div>
-            <div className={`${ui.caption} ${ui.muted}`}>
-              {user.kind === 'google'
-                ? (user.email ?? 'Google account')
-                : 'Temporary guest account (deleted on logout or 24h idle)'}{' '}
-              · FIX SenderCompID: {user.senderCompId}
-            </div>
-          </div>
-          <button type="button" className={ui.button} onClick={onClose}>
-            Close
-          </button>
-        </div>
-
-        <div className={styles.tabs} role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'profile'}
-            className={`${styles.tab} ${tab === 'profile' ? styles.tabActive : ''}`}
-            onClick={() => {
-              setTab('profile');
-            }}
-          >
-            Profile &amp; Funds
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'keys'}
-            className={`${styles.tab} ${tab === 'keys' ? styles.tabActive : ''}`}
-            onClick={() => {
-              setTab('keys');
-            }}
-          >
-            API Keys
-          </button>
-          {user.isAdmin && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'admin'}
-              className={`${styles.tab} ${tab === 'admin' ? styles.tabActive : ''}`}
-              onClick={() => {
-                setTab('admin');
-              }}
-            >
-              Admin Bots
-            </button>
-          )}
-        </div>
-
-        {notice !== null && (
-          <div className={styles.banner} role="status">
-            {notice}
-          </div>
-        )}
-
-        {tab === 'profile' && (
-          <div className={styles.section}>
-            <div className={styles.row}>
-              <span className={ui.caption}>Trading profile:</span>
-              <button
-                type="button"
-                className={ui.button}
-                disabled={busy || user.role === 'retail'}
-                onClick={() => {
-                  void handleRoleChange('retail');
-                }}
-              >
-                Retail
-              </button>
-              <button
-                type="button"
-                className={ui.button}
-                disabled={busy || user.role === 'market_maker'}
-                onClick={() => {
-                  void handleRoleChange('market_maker');
-                }}
-              >
-                Market Maker
-              </button>
-            </div>
-
-            <form
-              className={styles.section}
-              onSubmit={(e) => {
-                void handleDeposit(e);
-              }}
-            >
-              <div className={ui.heading}>Add Funds</div>
-              <div className={styles.row}>
-                <label className={styles.field}>
-                  <span className={ui.caption}>USDC</span>
-                  <input
-                    className={ui.input}
-                    type="number"
-                    min={0}
-                    value={usdcInput}
-                    onChange={(e) => {
-                      setUsdcInput(e.target.value);
-                    }}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span className={ui.caption}>XYZ (lots)</span>
-                  <input
-                    className={ui.input}
-                    type="number"
-                    min={0}
-                    value={xyzInput}
-                    onChange={(e) => {
-                      setXyzInput(e.target.value);
-                    }}
-                  />
-                </label>
-              </div>
-              <button type="submit" className={ui.button} disabled={busy}>
-                Deposit into live market
-              </button>
-            </form>
-          </div>
-        )}
-
-        {tab === 'keys' && (
-          <div className={styles.section}>
-            <form
-              className={styles.row}
-              onSubmit={(e) => {
-                void handleCreateKey(e);
-              }}
-            >
-              <input
-                className={ui.input}
-                placeholder="Key label (e.g. mm-bot-1)"
-                value={keyLabel}
-                onChange={(e) => {
-                  setKeyLabel(e.target.value);
-                }}
-              />
-              <select
-                className={ui.input}
-                value={keyRole}
-                onChange={(e) => {
-                  setKeyRole(e.target.value === 'market_maker' ? 'market_maker' : 'retail');
-                }}
-              >
-                <option value="retail">Retail</option>
-                <option value="market_maker">Market Maker</option>
-              </select>
-              <button type="submit" className={ui.button} disabled={busy}>
-                Create API Key
-              </button>
-            </form>
-
-            {createdKey !== null && (
-              <div className={styles.section}>
-                <div className={ui.caption}>
-                  Copy your unified token now (works for REST, WS, FIX Password 554, and SBE):
-                </div>
-                <div className={styles.tokenBox}>{createdKey.token}</div>
-                <div className={styles.row}>
-                  <button
-                    type="button"
-                    className={ui.button}
-                    onClick={() => {
-                      void navigator.clipboard.writeText(createdKey.token);
-                      setNotice('Token copied to clipboard.');
-                    }}
-                  >
-                    Copy token
-                  </button>
-                  <span className={`${ui.caption} ${ui.muted}`}>
-                    FIX SenderCompID: {createdKey.senderCompId}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {authConfig !== null && (
-              <div className={`${ui.caption} ${ui.muted}`}>
-                {authConfig.apiOrigin !== '' && <div>REST / WS: {authConfig.apiOrigin}</div>}
-                {authConfig.fixEndpoint !== '' && (
-                  <div>FIX 4.4 (TLS): {authConfig.fixEndpoint}</div>
-                )}
-                {authConfig.sbeOeEndpoint !== '' && (
-                  <div>SBE Order Entry (TLS): {authConfig.sbeOeEndpoint}</div>
-                )}
-                {authConfig.sbeMdEndpoint !== '' && (
-                  <div>SBE Market Data (TLS): {authConfig.sbeMdEndpoint}</div>
-                )}
-              </div>
-            )}
-
-            <div className={styles.list}>
-              {keys.length === 0 ? (
-                <div className={`${ui.caption} ${ui.muted}`}>No active API keys yet.</div>
+          <span className={styles.avatar} aria-hidden="true">
+            <Icon name="user" size={18} />
+          </span>
+          <div className={styles.headText}>
+            <div className={styles.titleRow}>
+              <h2 id={titleId} className={`${ui.title} ${styles.title}`}>
+                Account {String(user.accountId)}
+              </h2>
+              {user.kind === 'google' ? (
+                <span className={`${ui.badge} ${styles.emailBadge}`}>{user.email ?? 'Google'}</span>
               ) : (
-                keys.map((k) => (
-                  <div key={k.id} className={styles.item}>
-                    <div>
-                      <div>
-                        <strong>{k.label}</strong> ({k.role})
-                      </div>
-                      <div className={`${ui.caption} ${ui.muted}`}>{k.prefix}…</div>
-                    </div>
-                    <button
-                      type="button"
-                      className={ui.button}
-                      disabled={busy}
-                      onClick={() => {
-                        void handleRevoke(k.id);
-                      }}
-                    >
-                      Revoke
-                    </button>
-                  </div>
-                ))
+                <span className={ui.badge}>Guest</span>
               )}
             </div>
+            <div className={`${ui.caption} ${ui.secondary}`}>
+              {user.kind === 'google'
+                ? (user.displayName ?? 'Google account')
+                : 'Temporary account: deleted on logout or after 24 h idle'}
+            </div>
+            <div className={ui.caption}>
+              <span className={ui.muted}>FIX SenderCompID</span>{' '}
+              <span className={ui.num}>{user.senderCompId}</span>
+            </div>
           </div>
-        )}
+          <button
+            type="button"
+            className={styles.close}
+            aria-label="Close"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
 
-        {tab === 'admin' && user.isAdmin && (
-          <div className={styles.section}>
-            <div className={`${ui.caption} ${ui.muted}`}>
-              Configure the minimum population of internal maker and taker bots keeping the market
-              active.
-              {botCfg !== null &&
-                ` Current: ${String(botCfg.makers)} makers / ${String(botCfg.takers)} takers.`}
-            </div>
-            <div className={styles.row}>
-              <label className={styles.field}>
-                <span className={ui.caption}>Market Makers (min 1)</span>
-                <input
-                  className={ui.input}
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={makersInput}
-                  onChange={(e) => {
-                    setMakersInput(e.target.value);
-                  }}
-                />
-              </label>
-              <label className={styles.field}>
-                <span className={ui.caption}>Takers / Noise Traders (min 1)</span>
-                <input
-                  className={ui.input}
-                  type="number"
-                  min={1}
-                  max={2000}
-                  value={takersInput}
-                  onChange={(e) => {
-                    setTakersInput(e.target.value);
-                  }}
-                />
-              </label>
-            </div>
-            <div className={styles.row}>
+        <div
+          className={`${ui.tabs} ${styles.tabs}`}
+          role="tablist"
+          aria-label="Account sections"
+          onKeyDown={onTabKeys}
+        >
+          {tabButton('profile')}
+          {tabButton('keys')}
+          {user.isAdmin && tabButton('admin')}
+        </div>
+
+        <div id={panelId} role="tabpanel" aria-label={TAB_LABEL[tab]} className={styles.body}>
+          {notice !== null && (
+            <div
+              className={styles.notice}
+              data-tone={notice.error ? 'error' : 'ok'}
+              role={notice.error ? 'alert' : 'status'}
+            >
+              <Icon name={notice.error ? 'warning' : 'info'} />
+              <span className={styles.noticeText}>{notice.text}</span>
               <button
                 type="button"
-                className={ui.button}
-                disabled={busy}
+                className={styles.dismiss}
+                aria-label="Dismiss"
                 onClick={() => {
-                  void handleSaveBots(false);
+                  setNotice(null);
                 }}
               >
-                Save for next run
-              </button>
-              <button
-                type="button"
-                className={ui.button}
-                disabled={busy}
-                onClick={() => {
-                  void handleSaveBots(true);
-                }}
-              >
-                Save &amp; apply now
+                <Icon name="close" size={12} />
               </button>
             </div>
-          </div>
-        )}
+          )}
+
+          {tab === 'profile' && (
+            <>
+              <section className={styles.section} aria-labelledby={`${ids}-balance`}>
+                {sectionTitle(`${ids}-balance`, 'Balance')}
+                {orders === null ? <BalanceCards c={null} /> : <Balance orders={orders} />}
+              </section>
+
+              <section className={styles.section} aria-labelledby={`${ids}-profile`}>
+                {sectionTitle(`${ids}-profile`, 'Trading profile')}
+                {segment(
+                  'Trading profile',
+                  user.role === 'admin' ? null : user.role,
+                  (p) => {
+                    void handleRoleChange(p);
+                  },
+                  `${ids}-profile-help`,
+                )}
+                <p
+                  id={`${ids}-profile-help`}
+                  className={`${ui.caption} ${ui.muted} ${styles.help}`}
+                >
+                  {PROFILE_HELP}
+                </p>
+              </section>
+
+              <form
+                className={styles.section}
+                aria-labelledby={`${ids}-funds`}
+                onSubmit={(e) => {
+                  void handleDeposit(e);
+                }}
+              >
+                {sectionTitle(`${ids}-funds`, 'Add funds')}
+                <div className={styles.fields}>
+                  <div className={styles.fieldStack}>
+                    {amountField(
+                      'USDC',
+                      'USDC',
+                      usdcInput,
+                      setUsdcInput,
+                      1000,
+                      `${ids}-deposit-help`,
+                    )}
+                    <div className={styles.chips} role="group" aria-label="Quick add USDC">
+                      {QUICK_USDC.map(([text, by]) => (
+                        <button
+                          key={text}
+                          type="button"
+                          className={ui.chip}
+                          aria-label={`Add ${String(by)} USDC`}
+                          onClick={() => {
+                            setUsdcInput(stepWhole(usdcInput, by));
+                          }}
+                        >
+                          {text}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {amountField('XYZ', 'lots', xyzInput, setXyzInput, 1, `${ids}-deposit-help`)}
+                </div>
+                <p
+                  id={`${ids}-deposit-help`}
+                  className={`${ui.caption} ${ui.muted} ${styles.hint}`}
+                >
+                  <Icon name="clock" size={12} />
+                  {DEPOSIT_HELP}
+                </p>
+                <button type="submit" className={`${ui.button} ${ui.block}`} disabled={busy}>
+                  Deposit into live market
+                </button>
+              </form>
+            </>
+          )}
+
+          {tab === 'keys' && (
+            <>
+              <form
+                className={styles.section}
+                aria-labelledby={`${ids}-new-key`}
+                onSubmit={(e) => {
+                  void handleCreateKey(e);
+                }}
+              >
+                {sectionTitle(`${ids}-new-key`, 'New API key')}
+                <div className={styles.newKey}>
+                  <label className={`${ui.field} ${styles.grow}`}>
+                    <span className={ui.fieldLabel}>
+                      <span>Key label</span>
+                    </span>
+                    <input
+                      className={styles.input}
+                      placeholder="e.g. mm-bot-1"
+                      maxLength={64}
+                      value={keyLabel}
+                      onChange={(e) => {
+                        setKeyLabel(e.target.value);
+                      }}
+                    />
+                  </label>
+                  <div className={`${ui.field} ${styles.profileField}`}>
+                    <span className={ui.fieldLabel}>
+                      <span>Profile</span>
+                    </span>
+                    {segment('Key profile', keyRole, setKeyRole)}
+                  </div>
+                  <button type="submit" className={ui.button} disabled={busy}>
+                    Create API key
+                  </button>
+                </div>
+              </form>
+
+              {createdKey !== null && (
+                <div className={styles.created} role="region" aria-label="new API key">
+                  <div className={styles.createdHead}>
+                    <Icon name="lock" />
+                    <strong>API key “{createdKey.key.label}” created</strong>
+                    <span className={`${ui.badge} ${ui.badgeBuy}`}>Shown once</span>
+                  </div>
+                  <code className={styles.tokenBox}>{createdKey.token}</code>
+                  <div className={styles.createdFoot}>
+                    <button
+                      type="button"
+                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(createdKey.token).then(() => {
+                          setNotice(info('Token copied to clipboard.'));
+                        });
+                      }}
+                    >
+                      Copy token
+                    </button>
+                    <span className={`${ui.caption} ${ui.secondary}`}>
+                      Use it as the bearer token (REST, WS), the FIX Password (554) with
+                      SenderCompID <span className={ui.num}>{createdKey.senderCompId}</span>, or the
+                      SBE token.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <section className={styles.section} aria-labelledby={`${ids}-keys`}>
+                {sectionTitle(`${ids}-keys`, 'Active keys')}
+                {keys !== null && keys.length === 0 ? (
+                  <div className={styles.empty}>
+                    <Icon name="lock" />
+                    <span>
+                      <strong className={ui.label}>No active API keys yet</strong>
+                      <span className={`${ui.caption} ${ui.muted} ${styles.emptyHelp}`}>
+                        Create one above to connect a bot over REST, WS, FIX or SBE.
+                      </span>
+                    </span>
+                  </div>
+                ) : (
+                  <KeyTable
+                    keys={keys ?? []}
+                    busy={busy}
+                    confirming={confirmRevoke}
+                    onAsk={setConfirmRevoke}
+                    onConfirm={(k) => {
+                      void handleRevoke(k);
+                    }}
+                    onCancel={() => {
+                      setConfirmRevoke(null);
+                    }}
+                  />
+                )}
+              </section>
+
+              <Endpoints
+                list={venueEndpoints(location, authConfig)}
+                title="Connect with your key"
+                note="One API key for every protocol"
+              />
+            </>
+          )}
+
+          {tab === 'admin' && user.isAdmin && (
+            <div className={styles.section}>
+              <div className={`${ui.caption} ${ui.muted}`}>
+                Configure the minimum population of internal maker and taker bots keeping the market
+                active.
+                {botCfg !== null &&
+                  ` Current: ${String(botCfg.makers)} makers / ${String(botCfg.takers)} takers.`}
+              </div>
+              <div className={styles.row}>
+                <label className={styles.field}>
+                  <span className={ui.caption}>Market Makers (min 1)</span>
+                  <input
+                    className={styles.input}
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={makersInput}
+                    onChange={(e) => {
+                      setMakersInput(e.target.value);
+                    }}
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span className={ui.caption}>Takers / Noise Traders (min 1)</span>
+                  <input
+                    className={styles.input}
+                    type="number"
+                    min={1}
+                    max={2000}
+                    value={takersInput}
+                    onChange={(e) => {
+                      setTakersInput(e.target.value);
+                    }}
+                  />
+                </label>
+              </div>
+              <div className={styles.row}>
+                <button
+                  type="button"
+                  className={ui.button}
+                  disabled={busy}
+                  onClick={() => {
+                    void handleSaveBots(false);
+                  }}
+                >
+                  Save for next run
+                </button>
+                <button
+                  type="button"
+                  className={ui.button}
+                  disabled={busy}
+                  onClick={() => {
+                    void handleSaveBots(true);
+                  }}
+                >
+                  Save &amp; apply now
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
+    </div>
+  );
+}
+
+interface BalanceView {
+  readonly equity: string;
+  readonly available: string;
+  readonly xyz: string;
+}
+
+/** The Balance cards from the order stream's collateral view, as it changes. */
+function Balance({ orders }: { orders: OrdersClient }) {
+  useAccount(orders.account, 'collateral');
+  const c = orders.account.collateralView();
+  const d = orders.account.decimals();
+  const q = orders.xyzQuantum();
+  return (
+    <BalanceCards
+      c={
+        c === null || d === null
+          ? null
+          : {
+              equity: showMoney(c.equity, d),
+              available: showMoney(available(c) as Quanta, d),
+              xyz: q === null ? '—' : formatAmount(c.xyz, q),
+            }
+      }
+    />
+  );
+}
+
+function BalanceCards({ c }: { c: BalanceView | null }) {
+  const card = (label: string, value: string, unit: string, extra = '') => (
+    <div className={styles.card}>
+      <span className={`${ui.caption} ${ui.muted}`}>{label}</span>
+      <span className={`${ui.num} ${styles.cardValue} ${extra}`}>
+        {value}
+        {value !== '—' && <span className={`${ui.unit} ${styles.cardUnit}`}> {unit}</span>}
+      </span>
+    </div>
+  );
+  return (
+    <div className={styles.cards}>
+      {card('Equity', c?.equity ?? '—', 'USDC')}
+      {card('Available', c?.available ?? '—', 'USDC', ui.buy)}
+      {card('XYZ balance', c?.xyz ?? '—', 'XYZ')}
+    </div>
+  );
+}
+
+/** The active keys; a key's Revoke asks first, in a row under it. */
+function KeyTable({
+  keys,
+  busy,
+  confirming,
+  onAsk,
+  onConfirm,
+  onCancel,
+}: {
+  keys: readonly ApiKeyInfo[];
+  busy: boolean;
+  confirming: string | null;
+  onAsk: (id: string) => void;
+  onConfirm: (k: ApiKeyInfo) => void;
+  onCancel: () => void;
+}) {
+  // The clock when the table opened: a relative time needs no ticking while the modal is open.
+  const [now] = useState(() => Math.floor(Date.now() / 1000));
+  return (
+    <div className={styles.tableBox}>
+      <table className={`${ui.table} ${styles.keyTable}`} aria-label="API keys">
+        <thead>
+          <tr>
+            <th className={ui.text}>Label</th>
+            <th className={ui.text}>Profile</th>
+            <th className={ui.text} title="The token's last 4 characters">
+              Key
+            </th>
+            <th className={ui.text}>Created</th>
+            <th className={ui.text}>Expires</th>
+            <th>
+              <span className={ui.srOnly}>Actions</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {keys.map((k) => (
+            <KeyRows
+              key={k.id}
+              k={k}
+              now={now}
+              busy={busy}
+              confirming={confirming === k.id}
+              onAsk={() => {
+                onAsk(k.id);
+              }}
+              onConfirm={() => {
+                onConfirm(k);
+              }}
+              onCancel={onCancel}
+            />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function KeyRows({
+  k,
+  now,
+  busy,
+  confirming,
+  onAsk,
+  onConfirm,
+  onCancel,
+}: {
+  k: ApiKeyInfo;
+  now: number;
+  busy: boolean;
+  confirming: boolean;
+  onAsk: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  // The row's Revoke hides while its confirm is open; Cancel gives it the focus back.
+  const revoke = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  useEffect(() => {
+    if (wasConfirming.current && !confirming) revoke.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
+  const cell = (child: ReactNode, title?: string) => (
+    <td className={ui.text} title={title}>
+      {child}
+    </td>
+  );
+  return (
+    <>
+      <tr>
+        <td className={`${ui.text} ${styles.labelCell}`} title={k.label}>
+          {k.label}
+        </td>
+        {cell(
+          <span
+            className={k.role === 'market_maker' ? ui.badge : `${ui.badge} ${styles.badgeNeutral}`}
+          >
+            {k.role === 'market_maker' ? 'MM' : roleText(k.role)}
+          </span>,
+        )}
+        <td className={styles.keyCell}>{k.suffix === '' ? '—' : `…${k.suffix}`}</td>
+        {cell(relativeText(k.created_at, now), utcText(k.created_at))}
+        {cell(relativeText(k.expires_at, now), utcText(k.expires_at))}
+        <td>
+          {!confirming && (
+            <button
+              ref={revoke}
+              type="button"
+              className={`${ui.button} ${ui.small} ${styles.ghost}`}
+              aria-label={`Revoke ${k.label}`}
+              disabled={busy}
+              onClick={onAsk}
+            >
+              Revoke
+            </button>
+          )}
+        </td>
+      </tr>
+      {confirming && (
+        <tr className={styles.confirmRow}>
+          <td colSpan={6}>
+            <RevokeConfirm label={k.label} onConfirm={onConfirm} onCancel={onCancel} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+/**
+ * The inline confirm of a revoke (as ConfirmBar): one click revoked at once
+ * across every protocol, with no way back. The safe answer has the focus,
+ * and Escape answers the confirm only (the modal stays open).
+ */
+function RevokeConfirm({
+  label,
+  onConfirm,
+  onCancel,
+}: {
+  label: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancel.current?.focus();
+  }, []);
+  return (
+    <div
+      className={styles.confirm}
+      role="alertdialog"
+      aria-label={`Revoke ${label}`}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        onCancel();
+      }}
+    >
+      <Icon name="warning" />
+      <span className={styles.confirmText}>
+        <strong>Revoke {label}?</strong>
+        <span className={`${ui.caption} ${ui.secondary}`}>
+          Bots using it disconnect immediately from REST, WS, FIX and SBE.
+        </span>
+      </span>
+      <span className={styles.confirmActions}>
+        <button
+          ref={cancel}
+          type="button"
+          className={`${ui.button} ${ui.small} ${styles.ghost}`}
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small} ${ui.sellButton}`}
+          onClick={onConfirm}
+        >
+          Revoke
+        </button>
+      </span>
     </div>
   );
 }
