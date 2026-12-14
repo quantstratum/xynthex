@@ -29,15 +29,19 @@ export const LADDER_DEPTH = 20;
  */
 export const BAR_MAX_PERCENT = 70n;
 
-/** The fewest and most levels a side the short layout's fitted ladder shows (QA 37). */
-export const FIT_MIN_LEVELS = 4;
-export const FIT_MAX_LEVELS = 12;
+/**
+ * The fewest and most levels a side the fitted ladder shows (QA 37, 57):
+ * one, so a pane never shows a cut row, and the most a side holds.
+ */
+export const FIT_MIN_LEVELS = 1;
+export const FIT_MAX_LEVELS = LADDER_DEPTH;
 
 /**
  * The whole levels a side that fit a pane `pane` px tall, rows `row` px
  * tall, between `FIT_MIN_LEVELS` and `FIT_MAX_LEVELS`. With the tabs (36),
  * the heads (24), the spread row (40) and the imbalance row (26) around
  * the two panes, a book panel `h` px tall gives (h - 126) / 40 a side.
+ * The layout keeps the panel 290 px tall at least (four levels a side).
  */
 export function fitLevels(pane: number, row: number): number {
   const n = row > 0 ? Math.floor(pane / row) : FIT_MIN_LEVELS;
@@ -192,9 +196,10 @@ export interface LadderProps {
   /** With it, the ladder shows the bar mode switch and the bars' scale above its heads. */
   readonly onBars?: (bars: BarMode) => void;
   /**
-   * The short layout (QA 37): each side shows the whole levels its pane
-   * fits (`fitLevels`, measured), and the bar mode switch is the Size and
-   * Total heads themselves, with no row of its own.
+   * Fitted (the Trade screen's book, at every size; QA 37, 57): each side
+   * shows the whole levels its pane fits (`fitLevels`, measured), never a
+   * cut row, and the bar mode switch is the Size and Total heads
+   * themselves, with no row of its own.
    */
   readonly fit?: boolean;
   /** The bars' clock, in ms (tests give their own). */
@@ -339,7 +344,7 @@ export function Ladder({
       ro.disconnect();
     };
   }, [show, ready]);
-  // The short layout's levels a side: measured from the panes, which share
+  // The fitted levels a side: measured from the panes, which share
   // the ladder's height whatever they hold (flex 1 1 0), so no loop.
   const [fitted, setFitted] = useState<number | null>(null);
   useEffect(() => {
@@ -432,7 +437,7 @@ export function Ladder({
     m === 'level'
       ? "Each bar is its level's size"
       : 'Each bar is the running total from the best level';
-  // The short layout's switch: the Size and Total heads are its buttons,
+  // The fitted ladder's switch: the Size and Total heads are its buttons,
   // the one pressed in the accent and underlined, the scale in its title.
   const headBars = fit && onBars !== undefined;
   const headCell = (m: BarMode, label: string) =>
@@ -551,7 +556,7 @@ export function Ladder({
       )}
       {/* The visible column heads; each side's table carries its own (hidden)
           heads for screen readers, so this one is hidden from them. With the
-          bar mode switch in it (short layout) its buttons stay reachable: a
+          bar mode switch in it (fitted) its buttons stay reachable: a
           layout table, not a hidden one. */}
       {headBars ? (
         <table className={styles.table} role="presentation" data-heads="bars">

@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import type { StatusRead } from '../src/client/status';
-import { CompactChain, TERM_HEIGHT, TERM_Y_SPACE, TermStructure } from '../src/ui/OptionsChain';
+import { CompactChain, TERM_Y_SPACE, TermStructure } from '../src/ui/OptionsChain';
 import { RunStatePill, statusPillPhase } from '../src/ui/RunPill';
 import { XYChart } from '../src/ui/chart/XYChart';
 import { followThemeAcrossTabs } from '../src/ui/theme';
@@ -345,7 +345,7 @@ describe('the login pill at the end of the countdown', () => {
 });
 
 describe('the term structure chart', () => {
-  it('gives uPlot TERM_HEIGHT and TERM_Y_SPACE between y labels', () => {
+  it('fills its box (QA 55) and gives uPlot TERM_Y_SPACE between y labels', () => {
     const proto = HTMLCanvasElement.prototype;
     const original = Object.getOwnPropertyDescriptor(proto, 'getContext');
     proto.getContext = (() => ({})) as unknown as HTMLCanvasElement['getContext'];
@@ -380,8 +380,15 @@ describe('the term structure chart', () => {
         />,
       );
       const o = plots.opts.at(-1);
-      expect(o?.height).toBe(TERM_HEIGHT);
+      // The plot fills its box: jsdom has no layout, so it starts at the least height.
+      expect(o?.height).toBe(180);
+      expect(screen.getByRole('img', { name: 'ATM IV by days to expiry' }).style.position).toBe(
+        'absolute',
+      );
       expect(o?.axes[1]?.space).toBe(TERM_Y_SPACE);
+      // The box: 165 px when there is room, down to 96 px on a short screen.
+      const css = readFileSync(join(process.cwd(), 'src/ui/OptionsChain.module.css'), 'utf8');
+      expect(css).toMatch(/\.term > \.termChart \{[^}]*flex: 0 1 165px;[^}]*min-height: 96px;/);
     } finally {
       if (original) Object.defineProperty(proto, 'getContext', original);
     }
@@ -389,7 +396,7 @@ describe('the term structure chart', () => {
 });
 
 describe('the smile fills its panel', () => {
-  it('height "fill": the plot takes its positioned host (120 px least) and the smile uses it', () => {
+  it('height "fill": the plot takes its positioned host (72 px least) and the smile uses it', () => {
     const proto = HTMLCanvasElement.prototype;
     const original = Object.getOwnPropertyDescriptor(proto, 'getContext');
     proto.getContext = (() => ({})) as unknown as HTMLCanvasElement['getContext'];
@@ -415,7 +422,7 @@ describe('the smile fills its panel', () => {
       const src = readFileSync(join(process.cwd(), 'src/ui/OptionsChain.tsx'), 'utf8');
       expect(src).not.toMatch(/height=\{180\}/);
       const css = readFileSync(join(process.cwd(), 'src/ui/OptionsChain.module.css'), 'utf8');
-      expect(css).toMatch(/\.smileChart > \.chartHost \{[^}]*min-height: 120px/);
+      expect(css).toMatch(/\.smileChart > \.chartHost \{[^}]*min-height: 72px/);
     } finally {
       if (original) Object.defineProperty(proto, 'getContext', original);
     }

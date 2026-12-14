@@ -1,0 +1,62 @@
+/* The run pill's verification mark and its popover (QA 55, Figma RunState
+   Unverified and RunVerificationPopover). */
+.wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--status-sealing);
+  cursor: pointer;
+}
+.mark[data-tone='error'] {
+  color: var(--status-error);
+}
+.mark:hover {
+  background: var(--bg-hover);
+}
+.popover {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 8px);
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  color: var(--text-primary);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+  transform: translateX(-50%);
+}
+.title {
+  color: var(--text-primary);
+}
+.run {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font-size: 12px;
+  line-height: 16px;
+}

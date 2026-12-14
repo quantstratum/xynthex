@@ -12,7 +12,7 @@ import { readStatus, type StatusRead } from '../client/status';
 import { SiteFooter } from './SiteFooter';
 import type { AuthPublicConfig } from '../client/auth';
 import { useDocumentVisible, usePublicStatus } from './hooks';
-import { PreviousRunNote, VerifyMismatchBanner, waitingText } from './PreviousRun';
+import { PreviousRunNote, RunVerificationMark, verificationNote, waitingText } from './PreviousRun';
 import { PHASE_LABEL, RunStatePill, shortRunId, statusPillPhase } from './RunPill';
 import styles from './App.module.css';
 import ui from './ui.module.css';
@@ -201,6 +201,13 @@ export function TokenGate({
   );
   const pillPhase = statusPillPhase(publicStatus);
   const stale = pillPhase !== null && fails >= STALE_READS;
+  // Past runs that failed or could not be verified: a mark on the pill, no banner (QA 55).
+  const verifyNote = verificationNote(
+    publicStatus?.previous,
+    publicStatus?.verifyMismatch,
+    publicStatus?.verifyUnverifiable,
+  );
+  const verifyMark = verifyNote === null ? null : <RunVerificationMark note={verifyNote} />;
   // While stale, the age shown ticks on the wall clock.
   const [ageNow, setAgeNow] = useState(() => statusNow());
   useEffect(() => {
@@ -595,6 +602,7 @@ export function TokenGate({
               phase={pillPhase}
               runId={publicStatus?.runId ?? null}
               endWall={publicStatus?.endWall}
+              mark={verifyMark}
               onEnd={() => {
                 // A floor: at most one end read per LOGIN_STATUS_MS.
                 const now = Date.now();
@@ -609,11 +617,6 @@ export function TokenGate({
           <p className={`${ui.caption} ${ui.secondary}`}>{waitingText(publicStatus.waitingOn)}</p>
         )}
         <PreviousRunNote previous={publicStatus?.previous} />
-        <VerifyMismatchBanner
-          previous={publicStatus?.previous}
-          mismatches={publicStatus?.verifyMismatch}
-          unverifiable={publicStatus?.verifyUnverifiable}
-        />
       </form>
     );
   }

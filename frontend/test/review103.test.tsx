@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 // The !103 review: O1 to O9 and the request vectors, one test each.
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument, MarketStore } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { Collateral, OpenOrders, Positions, TicketPanel } from '../src/ui/Trading';
 import { FakeNet, FakeTimers, type FakeSocket, SEND } from './fake';
+
+/** TIF and the COD choice are under the ticket's More (QA 57): open them. */
+function moreOptions() {
+  const more = screen.queryByRole('button', { name: /^More options/ });
+  if (more !== null) fireEvent.click(more);
+}
 
 afterEach(cleanup);
 
@@ -385,7 +391,10 @@ describe('O6, O9: the UI does what it shows', () => {
   it('the ticket sends the side chosen; Open passes the cancel on disconnect choice', () => {
     const { s, orders } = setup();
     render(<TicketPanel orders={orders} instrument={instrument} />);
-    fireEvent.click(screen.getByLabelText(/Cancel on disconnect/));
+    moreOptions();
+    // The ticket's (the Stop tab's copy is under it, hidden).
+    const ticket = within(screen.getByRole('form', { name: 'order ticket' }));
+    fireEvent.click(ticket.getByLabelText(/Cancel on disconnect/));
     fireEvent.click(screen.getByText('Open order session'));
     expect(sent(s).at(-1)).toMatchObject({ type: 'openSession', cod: 'off' });
     act(() => {

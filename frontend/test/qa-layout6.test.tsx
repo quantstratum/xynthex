@@ -16,8 +16,7 @@ import {
   resetAdvancedOpen,
   TICKET_PREFS_KEY,
 } from '../src/ui/AdvancedOptions';
-import { SHORT } from '../src/ui/hooks';
-import { fitLevels, FIT_MAX_LEVELS, FIT_MIN_LEVELS, Ladder } from '../src/ui/Ladder';
+import { fitLevels, FIT_MAX_LEVELS, FIT_MIN_LEVELS, Ladder, LADDER_DEPTH } from '../src/ui/Ladder';
 import { StopTab } from '../src/ui/StopTab';
 import { tabOverflow } from '../src/ui/tabs';
 import { TicketPanel } from '../src/ui/Trading';
@@ -112,16 +111,6 @@ function session() {
   return { orders, s };
 }
 
-/** A window of the short layout (1440 x 757): compact and 800 px tall or less. */
-function shortWindow() {
-  vi.stubGlobal('matchMedia', (q: string) => ({
-    matches: q === SHORT || q === '(max-width: 1563px)',
-    media: q,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  }));
-}
-
 /** A ResizeObserver that reports each element once, as a browser does when it starts observing. */
 class ReportOnce {
   constructor(private readonly cb: ResizeObserverCallback) {}
@@ -133,9 +122,8 @@ class ReportOnce {
 }
 
 describe('37: the ticket keeps its height in a short window, the book yields', () => {
-  it("the layout gives the ticket its own height under the book, in the hook's query", () => {
-    expect(SHORT).toBe('(min-width: 760px) and (max-width: 1563px) and (max-height: 800px)');
-    const block = media(css('App.module.css'), SHORT);
+  it('the layout gives the ticket its own height under the book, at any height (QA 57)', () => {
+    const block = media(css('App.module.css'), '(max-width: 1563px)');
     // The book takes the rest; the ticket its content, capped so the book keeps four levels.
     expect(rule(block, '.body')).toMatch(
       /grid-template-rows: minmax\(0, 1fr\) fit-content\(calc\(100% - 290px\)\);/,
@@ -143,20 +131,23 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     // The chain's contract column: the details give way, the ticket keeps its height.
     const chain = media(
       css('OptionsChain.module.css'),
-      '(min-width: 1024px) and (max-width: 1563px) and (max-height: 800px)',
+      '(min-width: 1024px) and (max-width: 1563px)',
     );
     expect(rule(chain, '.contractColumn > .contract')).toMatch(/overflow-y: auto;/);
     expect(rule(chain, '.contractColumn > :not(.contract)')).toMatch(/flex: none;/);
   });
 
-  it('levels a side: floor((book - 126) / 40), at least 4 and at most 12', () => {
+  it('levels a side: floor((book - 126) / 40), at least 1 and at most 20 (QA 57)', () => {
     // Panes of (book - 126) / 2 each, rows of 20 px.
     const perSide = (book: number) => fitLevels((book - 126) / 2, 20);
     expect(perSide(342)).toBe(5); // 1440 x 757, Limit: 677 - 331 - 4
     expect(perSide(302)).toBe(4); // Stop with the options open: 677 - 371 - 4
-    expect(perSide(200)).toBe(FIT_MIN_LEVELS);
-    expect(perSide(900)).toBe(FIT_MAX_LEVELS);
-    for (let h = 286; h <= 606; h++) expect(perSide(h)).toBe(Math.floor((h - 126) / 40));
+    // A pane under two rows shows one whole row, never a cut one.
+    expect(FIT_MIN_LEVELS).toBe(1);
+    expect(perSide(140)).toBe(FIT_MIN_LEVELS);
+    expect(FIT_MAX_LEVELS).toBe(LADDER_DEPTH);
+    expect(perSide(1200)).toBe(FIT_MAX_LEVELS);
+    for (let h = 166; h <= 926; h++) expect(perSide(h)).toBe(Math.floor((h - 126) / 40));
   });
 
   it('the fitted ladder shows the whole levels its panes hold, measured', () => {
@@ -197,7 +188,7 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     // 108 px panes of 20 px rows: five levels a side.
     expect(rows('Asks (sell orders)')).toBe(5);
     expect(rows('Bids (buy orders)')).toBe(5);
-    // Not fitted (the taller layouts): the 20 levels, cut by the panes as before.
+    // Not fitted (the component's default; the Trade screen's book always fits): the 20 levels.
     rerender(<Ladder store={client.store} id={42} />);
     expect(rows('Bids (buy orders)')).toBe(20);
   });
@@ -251,7 +242,6 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
   });
 
   it("Stop is a tab of the ticket: the Stop form on the ticket's side, its fields on one row", () => {
-    shortWindow();
     const { orders, s } = session();
     render(<TicketPanel orders={orders} instrument={perp} market={market} />);
     const type = screen.getByRole('group', { name: 'type' });
@@ -298,8 +288,7 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     expect(screen.getByLabelText<HTMLInputElement>('trigger price').value).toBe('1000');
   });
 
-  it('the short ticket: % chips, the preview on one line with IM · Fee, options under More, Available under the submit', () => {
-    shortWindow();
+  it('the ticket: % chips, the preview on one line with IM · Fee, options under More, Available under the submit', () => {
     const { orders } = session();
     render(<TicketPanel orders={orders} instrument={perp} market={market} />);
     expect(screen.getByLabelText('quantity, percent of the affordable size').hidden).toBe(true);
@@ -319,8 +308,9 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     expect(readAdvancedOpen(localStorage)).toBe(true);
     const send = screen.getByRole('button', { name: /^Buy XYZ-PERP/ });
     expect(send.className).toContain(ui.large);
-    // The compact line ("Available —"), not the wide layout's row.
+    // The line under the submit ("Available —"); there is no other Available row.
     const avail = ticket.getByText(/^Available —/);
+    expect(ticket.getAllByText(/^Available/)).toHaveLength(1);
     expect(send.compareDocumentPosition(avail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const trading = css('Trading.module.css');
     expect(rule(trading, '.advancedLine')).toMatch(/height: 24px;/);
@@ -350,18 +340,6 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     });
     localStorage.setItem(TICKET_PREFS_KEY, '{not json');
     expect(readAdvancedOpen(localStorage)).toBe(false);
-  });
-
-  it('the taller layouts keep the ticket as it was: no Stop tab, the Stop row under it', () => {
-    const { orders } = session();
-    render(<TicketPanel orders={orders} instrument={perp} market={market} />);
-    expect(
-      within(screen.getByRole('group', { name: 'type' }))
-        .getAllByRole('button')
-        .map((b) => b.textContent),
-    ).toEqual(['Limit', 'Market']);
-    expect(screen.getByText('Stop / trigger orders')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /^More options/ })).toBeNull();
   });
 });
 

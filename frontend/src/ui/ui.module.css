@@ -148,6 +148,16 @@
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
+/* A quiet action beside a primary one (Figma Button Ghost): no fill, no border. */
+.ghostButton {
+  background: none;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+.ghostButton:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
 .small {
   height: var(--size-control-sm);
   padding: 0 var(--space-8);

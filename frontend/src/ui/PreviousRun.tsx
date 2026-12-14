@@ -3,8 +3,11 @@
 // verified in the background, so its results are provisional until then,
 // and not final when the verification fails or cannot be done.
 
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PreviousRun } from '../wire/messages';
+import { Icon } from './Icon';
 import { shortRunId } from './RunPill';
+import styles from './PreviousRun.module.css';
 import ui from './ui.module.css';
 
 /** Why a run could not be verified, in words; an unknown reason as sent. */
@@ -42,7 +45,7 @@ const ended = (p: PreviousRun | undefined): p is PreviousRun =>
 
 /**
  * The previous run's state as a caption (the login card, Portfolio); a
- * run that failed or could not be verified is the banner's instead.
+ * run that failed or could not be verified is the run pill's mark instead.
  */
 export function PreviousRunNote({ previous }: { previous: PreviousRun | undefined }) {
   if (previous === undefined || ended(previous)) return null;
@@ -50,7 +53,7 @@ export function PreviousRunNote({ previous }: { previous: PreviousRun | undefine
   return text === null ? null : <p className={`${ui.caption} ${ui.secondary}`}>{text}</p>;
 }
 
-const runs = (n: number): string => (n === 1 ? '1 earlier run' : `${n} earlier runs`);
+const runs = (n: number): string => (n === 1 ? '1 earlier run' : `${String(n)} earlier runs`);
 
 /**
  * The failed runs other than the previous one: the counts of every run
@@ -68,32 +71,151 @@ export function earlierFailuresText(
     ...(m > 0 ? [`${runs(m)} failed verification`] : []),
     ...(u > 0 ? [`${runs(u)} could not be verified`] : []),
   ];
-  return parts.length === 0 ? null : `${parts.join('; ')}: their results are not final`;
+  return parts.length === 0 ? null : parts.join('; ');
+}
+
+/** What the run pill's verification mark says (QA 55, Figma RunVerificationPopover). */
+export interface VerificationNote {
+  /** The popover's title and the mark's name: "1 earlier run could not be verified". */
+  readonly title: string;
+  /** `error` when a run failed its verification, else `sealing` (could not be verified). */
+  readonly tone: 'error' | 'sealing';
+  /** The runs known by id (the previous one), each with why, in words. */
+  readonly runs: readonly { readonly id: string; readonly why: string }[];
+  /** The closing line: what it means, and that there is nothing to do. */
+  readonly closing: string;
 }
 
 /**
- * A banner while the previous run, or any earlier one, failed its
- * verification or could not be verified. Polite: the state lasts the whole
- * run, and a remount must not interrupt.
+ * The runs that failed or could not be verified, as the run pill's mark
+ * says them, or `null` when there are none. A deploy that cuts a run
+ * leaves it unverifiable by design (the new build cannot replay what
+ * another recorded): no banner, a mark on the pill with the detail in its
+ * popover. A failed verification is the same mark in the error colour.
  */
-export function VerifyMismatchBanner({
-  previous,
-  mismatches,
-  unverifiable,
-}: {
-  previous: PreviousRun | undefined;
-  mismatches?: number | undefined;
-  unverifiable?: number | undefined;
-}) {
-  const lines = [
-    ...(ended(previous) ? [previousRunText(previous)] : []),
-    earlierFailuresText(previous, mismatches, unverifiable),
-  ].filter((l): l is string => l !== null);
-  if (lines.length === 0) return null;
+export function verificationNote(
+  previous: PreviousRun | undefined,
+  mismatches: number | undefined,
+  unverifiable: number | undefined,
+): VerificationNote | null {
+  const own = ended(previous) ? previous : undefined;
+  const ownTitle =
+    own === undefined
+      ? null
+      : own.verification === 'mismatch'
+        ? `Run ${shortRunId(own.runId)} failed verification`
+        : `Run ${shortRunId(own.runId)} could not be verified`;
+  const earlier = earlierFailuresText(previous, mismatches, unverifiable);
+  const title = [ownTitle, earlier].filter((x): x is string => x !== null).join('; ');
+  if (title === '') return null;
+  const failed = (mismatches ?? 0) > 0 || own?.verification === 'mismatch';
+  const count =
+    Math.max(mismatches ?? 0, own?.verification === 'mismatch' ? 1 : 0) +
+    Math.max(unverifiable ?? 0, own?.verification === 'unverifiable' ? 1 : 0);
+  const its = count > 1 ? 'Their' : 'Its';
+  return {
+    title,
+    tone: failed ? 'error' : 'sealing',
+    runs:
+      own === undefined
+        ? []
+        : [
+            {
+              id: shortRunId(own.runId),
+              why:
+                own.verification === 'mismatch'
+                  ? 'its replay did not match its recorded results'
+                  : own.reason === undefined
+                    ? 'no reason given'
+                    : (UNVERIFIABLE_WHY[own.reason] ?? own.reason),
+            },
+          ],
+    closing: `${its} results are ${failed ? 'not final' : 'provisional, not final'}. Nothing for you to do: this run trades normally.`,
+  };
+}
+
+/**
+ * The run pill's verification mark (Figma RunState Unverified, 14 px
+ * warning): a button named as its popover's title, which opens the popover
+ * on hover, focus or click; Escape or a click outside closes it.
+ */
+export function RunVerificationMark({ note }: { note: VerificationNote }) {
+  const [open, setOpen] = useState(false);
+  /** Opened by a click: it stays when the pointer leaves. */
+  const pinned = useRef(false);
+  const hovered = useRef(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const id = useId();
+  const close = useCallback(() => {
+    pinned.current = false;
+    setOpen(false);
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (t !== null && wrap.current?.contains(t) !== true) close();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+    };
+  }, [open, close]);
   return (
-    <div className={`${ui.notice} ${ui.noticeError}`} role="status" aria-live="polite">
-      {lines.join('. ')}
-    </div>
+    <span
+      ref={wrap}
+      className={styles.wrap}
+      onMouseEnter={() => {
+        hovered.current = true;
+        setOpen(true);
+      }}
+      onMouseLeave={() => {
+        hovered.current = false;
+        if (!pinned.current) setOpen(false);
+      }}
+    >
+      <button
+        type="button"
+        className={styles.mark}
+        data-tone={note.tone}
+        aria-label={note.title}
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onFocus={() => {
+          setOpen(true);
+        }}
+        onBlur={() => {
+          if (!hovered.current) close();
+        }}
+        onClick={() => {
+          if (open && pinned.current) {
+            close();
+            return;
+          }
+          pinned.current = true;
+          setOpen(true);
+        }}
+      >
+        <Icon name="warning" size={14} />
+      </button>
+      {open && (
+        <span id={id} role="tooltip" className={styles.popover}>
+          <span className={`${ui.label} ${styles.title}`}>{note.title}</span>
+          {note.runs.map((r) => (
+            <span key={r.id} className={styles.run}>
+              <span className={ui.num}>Run {r.id}</span>
+              <span className={`${ui.caption} ${ui.secondary}`}>{r.why}</span>
+            </span>
+          ))}
+          <span className={`${ui.caption} ${ui.secondary}`}>{note.closing}</span>
+        </span>
+      )}
+    </span>
   );
 }
 
