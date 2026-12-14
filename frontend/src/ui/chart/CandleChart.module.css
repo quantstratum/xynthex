@@ -61,7 +61,10 @@
    where it stood before the padding. */
 .readout {
   position: absolute;
-  z-index: 2;
+  /* Over the chart's canvases (its z-index 2 came under them, so the
+     one line legend's toggle and hover could not be reached, QA 60); the
+     order tags (3) come later and stand clear of it (tagFloor). */
+  z-index: 3;
   top: 2px;
   left: 4px;
   display: flex;
@@ -79,9 +82,70 @@
 .position {
   color: var(--text-primary);
 }
-.readout > :first-child {
+/* The name and timeframe, then the OHLC line under it. */
+.legendHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* A narrow chart or a short price pane (QA 60): the name, the OHLC and
+   the change on one line, with a toggle for the indicators and the
+   position, which a hover over the line shows too. */
+.readout[data-tight='true'] {
+  max-width: calc(100% - 96px);
+}
+.readout[data-tight='true'] .legendHead {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+}
+.readout[data-collapsed='true'] {
+  /* Its own hover (the line is short): the rest shows while the pointer is on it. */
+  pointer-events: auto;
+}
+.readout[data-collapsed='true'] .legendHead {
+  flex-wrap: nowrap;
+}
+.readout[data-collapsed='true'] .legendHead > * {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* The name and timeframe whole; the OHLC gives way (its end in an ellipsis). */
+.readout[data-collapsed='true'] .legendHead > :first-child {
+  flex: none;
+}
+.readout[data-collapsed='true']:not(:hover, :focus-within) > :not(.legendHead) {
+  display: none;
+}
+.legendToggle {
   display: inline-flex;
-  gap: 8px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 14px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.readout[data-collapsed='true'] .legendHead > .legendToggle {
+  overflow: visible;
+}
+.legendToggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.legendToggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 .studies {
   display: flex;

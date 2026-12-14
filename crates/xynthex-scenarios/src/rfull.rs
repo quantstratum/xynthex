@@ -309,6 +309,17 @@ pub struct RFullConfig {
     /// unchanged. Recorded in the fundamental block (schema
     /// [`crate::run_files::RFULL_CONFIG_SCHEMA_CONTINUOUS`]).
     pub continuous: Option<Continuous>,
+    /// Funding and premium samples on the epoch grid of their intervals
+    /// (ECON 15.3: funding at 00, 08 and 16 UTC for an `H` of 8 h), as a
+    /// continuous run's, for a run with a market profile that is not
+    /// continuous (QA item 58): the `serve` presets `seconds` and `short`,
+    /// whose runs continue the simulated clock from one to the next, so the
+    /// next funding instant stays put across runs; a grid instant at the
+    /// start is paid one second in ([`RFullConfig::first_funding`]), so the
+    /// one a run ends on is paid by the next. `false` funds `H` after the start, as B4, R-M3, the
+    /// library and every run recorded before it. Recorded as fundamental
+    /// block version [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID`].
+    pub funding_on_grid: bool,
 }
 
 /// The settings of a continuous run (XM9-M4), declared in its manifest and
@@ -765,6 +776,7 @@ impl RFullConfig {
             baselines: None,
             market: None,
             continuous: None,
+            funding_on_grid: false,
         }
     }
 
@@ -968,14 +980,47 @@ impl RFullConfig {
         }
     }
 
+    /// This run with its funding and premium samples on the epoch grid
+    /// ([`RFullConfig::funding_on_grid`]; QA item 58).
+    #[must_use]
+    pub fn with_funding_on_grid(self) -> Self {
+        Self {
+            funding_on_grid: true,
+            ..self
+        }
+    }
+
+    /// True if the run samples the premium and funds on the epoch grid of
+    /// their intervals: a continuous run (XM9-M4) or one with
+    /// [`RFullConfig::funding_on_grid`].
+    #[must_use]
+    pub const fn funds_on_epoch_grid(&self) -> bool {
+        self.continuous.is_some() || self.funding_on_grid
+    }
+
     /// The first funding instant of a run that starts at `t0`: on the
-    /// epoch grid of `H` (00, 08 and 16 UTC for 8 h) for a continuous run
-    /// (XM9-M4), `t0 + H` otherwise. `None` past the clock. The scheduler
-    /// arms the first funding here, and the WS edge counts the next ones
-    /// from it (`docs/design/gateway.md` 13.8.2).
+    /// epoch grid of `H` (00, 08 and 16 UTC for 8 h; ECON 15.3) for a run
+    /// that [funds on it](RFullConfig::funds_on_epoch_grid), `t0 + H`
+    /// otherwise. `None` past the clock. The scheduler arms the first
+    /// funding here, and the WS edge counts the next ones from it
+    /// (`docs/design/gateway.md` 13.8.2).
+    ///
+    /// With [`RFullConfig::funding_on_grid`] a grid instant at `t0` itself
+    /// is paid at `t0 + 1 s`, the run's first mark instant (QA item 58):
+    /// a run's stop comes first at its end instant (class 0), so the run
+    /// that ends on a grid instant never pays it, and at `t0` the funding
+    /// (sub-step 2.5) would come before the listing (2.7) and the first
+    /// mark (`t0 + 1 s`). A `serve` run continued from that end starts
+    /// there (the start is aligned up to the minute, and every grid
+    /// instant is on it), so each grid instant is paid once: inside the
+    /// run that holds it, or one second into the run that starts on it.
+    /// A continuous run (version 13) keeps its rule, strictly after `t0`.
     #[must_use]
     pub fn first_funding(&self, t0: SimTime) -> Option<SimTime> {
-        if self.continuous.is_some() {
+        if self.funding_on_grid && self.funding.0 != 0 && t0.0.is_multiple_of(self.funding.0) {
+            return t0.checked_add(SEC).ok();
+        }
+        if self.funds_on_epoch_grid() {
             next_on_grid(t0, self.funding).ok()
         } else {
             t0.checked_add(self.funding).ok()
@@ -1066,7 +1111,9 @@ impl RFullConfig {
     /// one noise trader, agent ids that do not collide (no noise trader of
     /// `xynthex-agents` shares an id with another agent of the run), no
     /// expiry instant before the end unless `allow_roll` (B4 has no roll),
-    /// and not `allow_roll` with the parity arbitrageur, which does not roll.
+    /// not `allow_roll` with the parity arbitrageur, which does not roll,
+    /// and `funding_on_grid` only with a market profile outside a continuous
+    /// run.
     ///
     /// # Errors
     ///
@@ -1075,6 +1122,11 @@ impl RFullConfig {
         let agents: Vec<AccountId> = agent_ids(self).into_iter().map(AccountId).collect();
         if self.trigger_cap == 0 {
             return Err("trigger_cap");
+        }
+        // Recorded only beside a market profile (fundamental block version
+        // 14); a continuous run funds on the grid whatever it says.
+        if self.funding_on_grid && (self.market.is_none() || self.continuous.is_some()) {
+            return Err("funding_on_grid");
         }
         validate_external(&self.external, &agents)?;
         if self.feedback.validate().is_err() {
@@ -2716,11 +2768,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     ] {
                         self.arm(cx, next(SEC)?, Slot::System(step))?;
                     }
-                    // A continuous run samples and pays on the epoch grid
-                    // (XM9-M4): funding at 00, 08 and 16 UTC whatever the
-                    // start, so a run continued at any instant keeps them.
+                    // A continuous run (XM9-M4), and a `serve` preset run
+                    // that funds on the grid (QA item 58), samples and pays
+                    // on the epoch grid: funding at 00, 08 and 16 UTC
+                    // whatever the start, so a run continued at any instant
+                    // keeps them.
                     let first = |d: SimDuration| {
-                        if self.cfg.continuous.is_some() {
+                        if self.cfg.funds_on_epoch_grid() {
                             next_on_grid(key.t, d)
                         } else {
                             next(d)
@@ -2761,7 +2815,17 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
             Slot::System(SystemStep::PremiumSample) => {
                 self.arm(cx, next(self.cfg.premium_interval)?, slot)
             }
-            Slot::System(SystemStep::Funding) => self.arm(cx, next(self.cfg.funding)?, slot),
+            // On the grid the next instant is the next multiple of `H`, also
+            // after a start's instant paid at its first mark (QA item 58);
+            // from a grid instant that is `H` later, as before.
+            Slot::System(SystemStep::Funding) => {
+                let at = if self.cfg.funds_on_epoch_grid() {
+                    next_on_grid(key.t, self.cfg.funding)?
+                } else {
+                    next(self.cfg.funding)?
+                };
+                self.arm(cx, at, slot)
+            }
             _ => Ok(()),
         }
     }

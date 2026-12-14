@@ -1973,6 +1973,22 @@ the block's mode (`fundamental.mode`), and a profile that
 exceeds the pinned inventory limit, a half spread whose pinned skew
 reaches 1, a weight outside `1..=1000`, a surface out of its bounds).
 
+**As implemented (QA item 58).** A run with a market profile that funds
+on the epoch grid (`RFullConfig::funding_on_grid`, set by the `serve`
+presets `seconds` and `short`) writes the same fundamental block at
+version 14 (`RFULL_CONFIG_SCHEMA_MARKET_GRID`): the bytes of version 12,
+whose version says that the premium samples and funding instants are on
+the epoch grid of their intervals (ECON 15.3) rather than counted from the
+start, and that a grid instant at the start is paid at the first mark
+instant, one second in (the run that ends on it never pays it; ECON 15.3,
+as implemented). A version 12 block reads back as funding `H` after the start, so
+every run recorded before replays as it ran. The reader applies the
+refusals of version 12; the writer refuses the flag without a profile or
+in a continuous run (version 13, which funds on the grid anyway), and
+`RFullConfig::validate` refuses it there too (`funding_on_grid`). The
+flag is not part of the soft continuity identity (`serve`), so the first
+run of a build with it continues the carry of a run without it.
+
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the
 initial config and the leveraged account of the liquidation variants
 (its endowment, lots per order, number of orders, first instant and

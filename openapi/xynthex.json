@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.0.4"
+    "version": "1.0.5"
   },
   "servers": [
     {
@@ -355,8 +355,8 @@
         "tags": [
           "Reference data"
         ],
-        "summary": "The last funding record of a perpetual",
-        "description": "`funding` is `null` for an instrument that is not a perpetual, and before the first funding.",
+        "summary": "The last funding record and the predicted funding of a perpetual",
+        "description": "`funding` is the last published funding record: `null` for an instrument that is not a perpetual, and before the first funding. `predicted` is the rate the next funding event would publish if the premium of the view at `releaseT` held until then, with the next funding instant `nextFundingT`, as the WS `mark` of a perpetual carries it (`predictedFunding`): an estimate, never a record; `null` for an instrument that is not a perpetual, or from a server that runs without the run's funding terms (outside `serve`). In the public venue (the `seconds` and `short` presets) funding instants are on a fixed grid of the simulated clock, 00:00, 08:00 and 16:00 UTC for the default 8 h interval, and the clock runs on from run to run, so the countdown goes on across runs. Each instant is paid once: by the run that holds it, or, when a run ends on it, one second into the next run, which starts there (`nextFundingT` is then that instant plus one second).",
         "operationId": "getFunding",
         "parameters": [
           {
@@ -373,7 +373,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The last funding record.",
+            "description": "The last funding record and the prediction.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1542,6 +1542,7 @@
         "required": [
           "instrument",
           "funding",
+          "predicted",
           "feedSeq",
           "releaseT"
         ],
@@ -1560,6 +1561,17 @@
               {
                 "$ref": "#/components/schemas/Funding",
                 "description": "The last funding record; `null` when none (not a perpetual, or before the first)."
+              }
+            ]
+          },
+          "predicted": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PredictedFunding",
+                "description": "The predicted funding at this release; `null` for an instrument that is not a perpetual, or outside `serve`."
               }
             ]
           },
@@ -2276,6 +2288,34 @@
           "linearSpreadFloorMm": {
             "$ref": "#/components/schemas/Decimal",
             "description": "Rate of `G` in `mm`."
+          }
+        }
+      },
+      "PredictedFunding": {
+        "type": "object",
+        "description": "A perpetual's predicted funding: the WS `mark`'s `predictedFunding`.\nAn estimate, never a record.",
+        "required": [
+          "rate",
+          "premium",
+          "interest",
+          "nextFundingT"
+        ],
+        "properties": {
+          "rate": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The rate the next funding event would publish if the premium of the view held until then, 10 decimals."
+          },
+          "premium": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The premium sample of the view at the impact quantity, 10 decimals; 0 when a side lacks the impact depth or no index is out yet."
+          },
+          "interest": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Interest component."
+          },
+          "nextFundingT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The next funding instant after the release, simulated ns."
           }
         }
       },

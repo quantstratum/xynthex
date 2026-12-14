@@ -3,14 +3,22 @@
 //! quotes in the continued run, after a stop at an instant off the whole
 //! second and after an expiry skip; a listed expiry, not any 08:00, moves
 //! the start; the strike chain is centred and scaled on the carried index.
+//! A funding instant on a run boundary is paid once (QA item 58).
 
 use std::path::{Path, PathBuf};
 
-use xynthex_driver::scheduler::Afap;
-use xynthex_scenarios::rfull::{RFullConfig, fresh_venue, initial_listing, run_with_mode};
+use xynthex_core::venue::VenueOutput;
+use xynthex_driver::scheduler::{Afap, HubGone, HubSink, RunResults, Trace};
+use xynthex_scenarios::rfull::{
+    HostOptions, RFullConfig, RFullRun, fresh_venue, initial_listing, run_with_hub, run_with_mode,
+};
+use xynthex_scenarios::rm2::Out;
+use xynthex_scenarios::run_files::{
+    RFULL_CONFIG_SCHEMA_MARKET_GRID, fingerprint_input, replay_any, resim, write_rfull_run,
+};
 use xynthex_scenarios::serve::{
     AFTER_EXPIRY, CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config,
-    scenario_identity,
+    run_funding, scenario_identity,
 };
 use xynthex_types::instrument::InstrumentKind;
 use xynthex_types::{Decimal, SimDuration, SimTime};
@@ -192,4 +200,121 @@ fn the_strikes_are_centred_on_the_carried_index() {
     let width = |lo: u64, hi: u64| (hi - lo) as f64 / mid(lo, hi);
     let (w0, w) = (width(lo0, hi0), width(lo, hi));
     assert!((w / w0 - 1.0).abs() < 0.05, "width {w} against {w0}");
+}
+
+/// The funding instants a run publishes.
+#[derive(Default)]
+struct Fundings(Vec<SimTime>);
+
+impl HubSink<Out> for Fundings {
+    fn dispatched(&mut self, _: Trace, _: u64) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn sealed(&mut self, _: &RunResults) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn committed(&mut self, _: u64, t: SimTime, outputs: &[Out]) -> Result<(), HubGone> {
+        for Out(o) in outputs {
+            if let VenueOutput::Funding(_) = o {
+                self.0.push(t);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A recorded run of `cfg` and the instants it funded at.
+fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
+    let mut hub = Fundings::default();
+    let live = run_with_hub(cfg, &mut Afap, true, HostOptions::CHECKED, &mut hub);
+    (live, hub.0)
+}
+
+/// The run's record replays and re-simulates to its hashes, at version 14.
+fn replays(runs: &Path, name: &str, cfg: &RFullConfig, live: &RFullRun) {
+    let dir = runs.join(name);
+    let m = write_rfull_run(&dir, cfg, live, fingerprint_input()).unwrap();
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_GRID);
+    assert!(
+        replay_any(&dir, &fingerprint_input(), false).is_ok(),
+        "{name}"
+    );
+    let r = resim(&m, &fingerprint_input()).unwrap();
+    let results = m.results.unwrap();
+    assert_eq!(r.input_hash, results.input_hash, "{name}");
+    assert_eq!(r.output_hash, results.output_hash, "{name}");
+}
+
+/// QA item 58: a run's stop comes first at its end instant, so the live
+/// preset (20 minute runs from 09:00, ending on 16:00, 00:00 and 08:00)
+/// never paid a funding instant on its end, and the run continued from it
+/// starts on that instant, which it skipped too. A run that ends on 16:00
+/// pays nothing; the next one, continued through `continue_from_carry`,
+/// starts on 16:00 and pays it once, at its first mark one second in;
+/// both records replay and re-simulate. An early stop in the last minute
+/// before 16:00 starts the next run on 16:00 as well, with the same terms.
+#[test]
+fn a_funding_instant_on_a_run_end_is_paid_once_by_the_next_run() {
+    const H: u64 = 8 * 3_600 * SEC;
+    let runs = runs_dir("funding-boundary");
+    // The first run: the preset with a declared start 10 s before 16:00,
+    // so it ends on it.
+    let mut first = config(&runs, 10);
+    let g = SimTime((first.scenario.start.0 / H + 1) * H);
+    first.scenario.start = SimTime(g.0 - 10 * SEC);
+    first.scenario.validate_serve().unwrap();
+    assert!(
+        first.scenario.funding_on_grid,
+        "the preset funds on the grid"
+    );
+    assert_eq!(first.scenario.end(), g, "it ends on 16:00");
+    let terms = run_funding(&first.scenario).unwrap();
+    assert_eq!(terms.first, g, "announced for its end");
+    let (live, funded) = run_funded(&first.scenario);
+    assert!(
+        funded.is_empty(),
+        "the stop comes first at 16:00: {funded:?}"
+    );
+    let final_t = live.results.as_ref().and_then(|r| r.final_t).unwrap();
+    assert!(final_t <= g && g.0 - final_t.0 < MIN, "{final_t:?}");
+    let index = live.venue.references().index();
+    let carry = write_carry(&runs, &first, final_t, index);
+    replays(&runs, "first", &first.scenario, &live);
+
+    // The next run continues from the carry: it starts on 16:00 and pays
+    // it at 16:00:01, once.
+    let mut second = config(&runs, 10);
+    let (continued, warnings) = continue_from_carry(&mut second);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(continued, Continued::Carried(carry, g));
+    assert_eq!(second.scenario.start, g);
+    let terms = run_funding(&second.scenario).unwrap();
+    assert_eq!(terms.first, SimTime(g.0 + SEC), "one second in");
+    assert_eq!(terms.next_after(terms.first), Some(SimTime(g.0 + H)));
+    let (live, funded) = run_funded(&second.scenario);
+    assert_eq!(funded, vec![SimTime(g.0 + SEC)]);
+    live.venue.exchange().ledger().check_zero_sum().unwrap();
+    replays(&runs, "second", &second.scenario, &live);
+
+    // An early stop half a second before 16:00: the next run starts on it
+    // and pays it the same way.
+    write_carry(&runs, &first, SimTime(g.0 - SEC / 2), index);
+    let mut early = config(&runs, 10);
+    let _ = continue_from_carry(&mut early);
+    assert_eq!(early.scenario.start, g);
+    assert_eq!(
+        run_funding(&early.scenario).unwrap().first,
+        SimTime(g.0 + SEC)
+    );
+
+    // Never twice: a run continued after the instant was paid (here after
+    // the second run) starts past it and announces the next one.
+    write_carry(&runs, &first, SimTime(g.0 + 10 * SEC), index);
+    let mut after = config(&runs, 10);
+    let _ = continue_from_carry(&mut after);
+    assert_eq!(after.scenario.start, SimTime(g.0 + MIN));
+    assert_eq!(
+        run_funding(&after.scenario).unwrap().first,
+        SimTime(g.0 + H)
+    );
 }

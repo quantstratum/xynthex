@@ -180,7 +180,7 @@ function Preview({
     return (
       <p
         role="group"
-        className={`${ui.caption} ${styles.oneLine}`}
+        className={`${ui.caption} ${styles.oneLine} ${styles.previewLine}`}
         aria-label="trigger preview"
         title={`${what}${now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about ${showMoneyExact(cash)} USDC${t.ordType === 'market' ? ' at the level' : ''}.`}
       >
@@ -361,6 +361,19 @@ export function StopTab({
     } else send();
   };
   const label = KINDS.find((k) => k.value === kind)?.label.toLowerCase() ?? '';
+  // The answer to the last placement.
+  const result =
+    r === undefined
+      ? null
+      : r.state === 'rejected'
+        ? `Rejected: ${rejectText(r.reason ?? '')}`
+        : r.state === 'accepted'
+          ? restingText(orders, r.clOrdId, r.session)
+          : r.state === 'pending'
+            ? 'Sent'
+            : 'Not confirmed';
+  // The Stop tab's one line: why the instrument takes no trigger, else the answer.
+  const shortNote = shut ?? result;
   const op =
     triggerOp(kind === 'takeProfit' ? 'takeProfit' : 'stop', side) === 'atOrAbove' ? '≥' : '≤';
   const levelField = (
@@ -560,7 +573,9 @@ export function StopTab({
                   {market !== undefined && typeof ticket !== 'string' ? (
                     <Preview market={market} i={i} t={ticket} short />
                   ) : (
-                    <p className={`${ui.caption} ${ui.muted} ${styles.oneLine}`}>
+                    <p
+                      className={`${ui.caption} ${ui.muted} ${styles.oneLine} ${styles.previewLine}`}
+                    >
                       {typeof ticket === 'string' && (level.trim() !== '' || qty.trim() !== '')
                         ? ticket
                         : `Enter a trigger and a ${i.kind === 'Option' ? 'contract count' : 'quantity'}`}
@@ -595,7 +610,7 @@ export function StopTab({
                 {!short && market !== undefined && typeof ticket !== 'string' && (
                   <Preview market={market} i={i} t={ticket} />
                 )}
-                {shut !== null && (
+                {!short && shut !== null && (
                   <p className={ui.muted} role="status">
                     {shut}
                   </p>
@@ -619,22 +634,38 @@ export function StopTab({
                     }}
                   />
                 )}
-                {problem !== null && (
+                {!short && problem !== null && (
                   <p id={`${id}e`} className={ui.noticeError} role="alert">
                     {problem}
                   </p>
                 )}
-                {r !== undefined && problem === null && (
+                {!short && result !== null && problem === null && (
                   <p className={ui.caption} role="status">
-                    {r.state === 'rejected'
-                      ? `Rejected: ${rejectText(r.reason ?? '')}`
-                      : r.state === 'accepted'
-                        ? restingText(orders, r.clOrdId, r.session)
-                        : r.state === 'pending'
-                          ? 'Sent'
-                          : 'Not confirmed'}
+                    {result}
                   </p>
                 )}
+                {/* The ticket's Stop tab: one line kept when empty, as the
+                    ticket's own (QA 59), so Place and the fields above it never
+                    move with an answer; the whole text is in its title. */}
+                {short &&
+                  (problem !== null ? (
+                    <p
+                      id={`${id}e`}
+                      className={`${styles.statusLine} ${styles.fieldProblem}`}
+                      role="alert"
+                      title={problem}
+                    >
+                      <span className={styles.statusText}>{problem}</span>
+                    </p>
+                  ) : (
+                    <p
+                      className={`${styles.statusLine} ${shut === null ? '' : ui.muted}`}
+                      role="status"
+                      {...(shortNote === null ? {} : { title: shortNote })}
+                    >
+                      <span className={styles.statusText}>{shortNote}</span>
+                    </p>
+                  ))}
               </div>
             </>
           )}

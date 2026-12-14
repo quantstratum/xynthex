@@ -85,7 +85,7 @@ import {
 } from '../units';
 import { derivedNow } from '../store/greeks';
 import { scaledDelta } from '../store/volMath';
-import { onTabKeys, tabProps, useTabOverflow } from './tabs';
+import { fitTabs, onTabKeys, tabProps, useTabRoom } from './tabs';
 import { optionPreview, optionShortName, type OptionPreview } from '../store/optionTicket';
 import { exactGeometry } from './chart/geometry';
 import type { InstrumentId, Unknown } from '../wire/messages';
@@ -109,6 +109,8 @@ import { signTone } from './tone';
 import { sideBadge } from './sideBadge';
 import { TpSl } from './TpSl';
 import { ConfirmBar } from './ConfirmBar';
+import { usePopover } from './popover';
+import popStyles from './popover.module.css';
 export { ConfirmBar } from './ConfirmBar';
 
 export function useAccount(store: AccountStore, key: string): number {
@@ -308,7 +310,7 @@ export function TicketPanel({
   const [closeNote, setCloseNote] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   // The ticket's earlier orders, newest first: a late answer (after Dismiss)
-  // still shows here.
+  // still shows, in the status line's title.
   const [earlier, setEarlier] = useState<readonly string[]>([]);
   const [seen, setSeen] = useState<number | null>(null);
   useEffect(() => {
@@ -649,6 +651,26 @@ export function TicketPanel({
       </span>
     </div>
   );
+  // The ticket's one status line: a refusal before sending, a Close's
+  // note, else the last order's state (QA 59).
+  const fromEnded = (note: string) => (endedRun ? `From the ended run: ${note}` : note);
+  const statusText =
+    message ?? closeNote ?? (answer === undefined ? '' : fromEnded(requestNote(answer, orders, i)));
+  const statusMuted = message === null && closeNote === null && endedRun;
+  const noAnswer =
+    message === null && closeNote === null && answer?.state === 'pending' && waited && !endedRun
+      ? answer
+      : undefined;
+  const earlierNotes = earlier.flatMap((id) => {
+    const r = orders.request(id);
+    return r === undefined ? [] : [`Earlier: ${fromEnded(requestNote(r, orders, i))}`];
+  });
+  const statusTitle = [
+    `${statusText}${noAnswer === undefined ? '' : ` ${NO_ANSWER_NOTE}`}`,
+    ...earlierNotes,
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
   // Read when clicked, so a stepper on an empty field starts from the market now.
   // Read at the click, not at render: the stream may have dropped since.
   const start = () => (market === undefined ? null : referencePrice(market, i, !buy));
@@ -1060,11 +1082,6 @@ export function TicketPanel({
                 {liqWarning}
               </p>
             )}
-            {closeNote !== null && (
-              <p role="status" className={`${ui.caption} ${ui.secondary}`}>
-                {closeNote}
-              </p>
-            )}
             {farAsk !== null && (
               <ConfirmBar
                 text={`Send at a price far from the market? ${farAsk}.`}
@@ -1079,42 +1096,33 @@ export function TicketPanel({
                 }}
               />
             )}
-            {message !== null && <p role="status">{message}</p>}
-            {message === null && answer !== undefined && (
-              <p role="status" className={endedRun ? ui.muted : undefined}>
-                {endedRun && 'From the ended run: '}
-                {requestNote(answer, orders, i)}
-                {answer.state === 'pending' && waited && !endedRun && (
-                  <>
-                    {' '}
-                    No answer yet. The order may still be live: after Dismiss, sending again can
-                    create a second order; check the open orders first.{' '}
-                    <button
-                      type="button"
-                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                      onClick={() => {
-                        orders.dismiss(answer.reqId);
-                      }}
-                    >
-                      Dismiss
-                    </button>
-                  </>
-                )}
-              </p>
-            )}
-            {earlier.length > 0 && (
-              <ul className={styles.earlier} aria-label="earlier orders from this ticket">
-                {earlier.map((id) => {
-                  const r = orders.request(id);
-                  return r === undefined ? null : (
-                    <li key={id} className={endedRun ? ui.muted : undefined}>
-                      {endedRun && 'From the ended run: '}
-                      {requestNote(r, orders, i)}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+            {/* The last result on one line of its own, kept when empty, so no
+            control of the ticket moves when an order is sent, accepted, filled,
+            rejected or cancelled (QA 59): the ticket is pinned under the book
+            at its own height, so a taller note pushed every control up. The
+            full text, and the ticket's earlier orders, are in its title; the
+            history is in Account events. */}
+            <p
+              role="status"
+              className={`${styles.statusLine} ${statusMuted ? ui.muted : ''}`}
+              {...(statusTitle === '' ? {} : { title: statusTitle })}
+            >
+              <span className={styles.statusText}>
+                {statusText}
+                {noAnswer !== undefined && ` ${NO_ANSWER_NOTE}`}
+              </span>
+              {noAnswer !== undefined && (
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  onClick={() => {
+                    orders.dismiss(noAnswer.reqId);
+                  }}
+                >
+                  Dismiss
+                </button>
+              )}
+            </p>
           </>
         )}
       </form>
@@ -1660,6 +1668,10 @@ function OptionRows({
 
 /** Earlier orders kept under the ticket. */
 const EARLIER_KEPT = 3;
+
+/** What the ticket's status line adds to an order with no answer after the wait. */
+const NO_ANSWER_NOTE =
+  'No answer yet. The order may still be live: after Dismiss, sending again can create a second order; check the open orders first.';
 
 /**
  * An accepted order's fills as the ticket says them, from this run's fills
@@ -3378,6 +3390,91 @@ export function farPriceNote(
 
 type Tab = 'positions' | 'orders' | 'fills' | 'history' | 'events';
 
+/** The account panel's tabs, in order. */
+const ACCOUNT_TABS: readonly { readonly id: Tab; readonly label: string }[] = [
+  { id: 'positions', label: 'Positions' },
+  { id: 'orders', label: 'Open orders' },
+  { id: 'fills', label: 'Fills' },
+  { id: 'history', label: 'Order history' },
+  { id: 'events', label: 'Account events' },
+];
+
+/**
+ * The account tab row's "+N" (QA 61): a menu of the tabs that do not fit
+ * whole in the row. It opens over the page (fixed), below the button or
+ * above it when the window has no room under it, so the short account
+ * panel (which clips) never cuts it.
+ */
+function MoreTabs({
+  tabs,
+  onPick,
+}: {
+  tabs: readonly { readonly id: Tab; readonly label: string; readonly count: number | null }[];
+  onPick: (t: Tab) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => {
+    setOpen(false);
+  }, []);
+  usePopover(open, close, button, panel);
+  useLayoutEffect(() => {
+    const b = button.current;
+    const p = panel.current;
+    if (!open || b === null || p === null) return;
+    const r = b.getBoundingClientRect();
+    p.style.position = 'fixed';
+    p.style.left = 'auto';
+    p.style.right = `${String(Math.max(4, window.innerWidth - r.right))}px`;
+    if (r.bottom + 4 + p.offsetHeight <= window.innerHeight) {
+      p.style.top = `${String(r.bottom + 4)}px`;
+      p.style.bottom = 'auto';
+    } else {
+      p.style.top = 'auto';
+      p.style.bottom = `${String(window.innerHeight - r.top + 4)}px`;
+    }
+  }, [open]);
+  const names = tabs.map((t) => t.label).join(', ');
+  return (
+    <span className={popStyles.wrap}>
+      <button
+        type="button"
+        ref={button}
+        className={styles.moreTabs}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`${String(tabs.length)} more tabs: ${names}`}
+        title={`More tabs: ${names}`}
+        onClick={() => {
+          setOpen((o) => !o);
+        }}
+      >
+        +{tabs.length}
+        <Icon name="chevron-down" size={12} />
+      </button>
+      {open && (
+        <div ref={panel} className={popStyles.menu} role="menu" aria-label="more tabs">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                close();
+                onPick(t.id);
+              }}
+            >
+              {t.label}
+              {t.count !== null && <span className={ui.tabCount}>{t.count}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
 /** The compact account panel's one line: counts, uPnL, equity, available, liquidation. */
 function AccountSummary({
   orders,
@@ -3478,10 +3575,9 @@ export function AccountTabs({
     }
   };
   const panelId = useId();
-  // The tab row scrolls sideways when narrow: a fade on the cut edge and a
-  // "+N" hint that brings the next tabs into view (QA 41).
+  // The tab row shows whole tabs only; the rest are in a "+N" menu (QA 41, 61).
+  const fitRef = useRef<HTMLSpanElement>(null);
   const tabsRef = useRef<HTMLSpanElement>(null);
-  const overflow = useTabOverflow(tabsRef);
   const [tab, setTab] = useState<Tab>('positions');
   const [only, setOnly] = useState(false);
   const filter = only ? selected : null;
@@ -3554,12 +3650,21 @@ export function AccountTabs({
             : (entry ?? (plan.tickets.length === 0 ? nothingToClose(plan) : undefined)),
         };
   const count = (n: number) => <span className={ui.tabCount}>{n}</span>;
-  const item = (t: Tab, label: string, n: number | null) => (
+  const counts: Record<Tab, number | null> = {
+    positions: positions.length,
+    orders: openOrders.length,
+    fills: keep(a.fillList()).length,
+    history: keep(a.orderHistory()).length,
+    events: null,
+  };
+  const item = (t: Tab, label: string, n: number | null, cutOut: boolean) => (
     <button
       key={t}
       type="button"
       className={ui.tab}
       {...tabProps(tab === t, panelId)}
+      // Left out of the row: laid out off it (its width still measured), in the "+N" menu.
+      {...(cutOut ? { 'data-cut': '' } : {})}
       onClick={() => {
         setTab(t);
         // A tab click on the collapsed panel shows that tab.
@@ -3570,55 +3675,54 @@ export function AccountTabs({
       {n !== null && count(n)}
     </button>
   );
+  const room = useTabRoom(fitRef, tabsRef);
+  const shown =
+    room === null
+      ? null
+      : fitTabs(
+          room.widths,
+          room.room,
+          ACCOUNT_TABS.findIndex((t) => t.id === tab),
+        );
+  const cutTabs = ACCOUNT_TABS.filter((_, k) => shown?.[k] === false).map((t) => ({
+    ...t,
+    count: counts[t.id],
+  }));
+  // A tab picked in the "+N" menu is in the row once it is selected: the focus goes to it.
+  const pickFocus = useRef(false);
+  useEffect(() => {
+    if (!pickFocus.current) return;
+    pickFocus.current = false;
+    tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+  });
   return (
     <section className={`${ui.panel} ${styles.account}`} aria-label="account">
       <div className={`${ui.tabs} ${styles.accountBar}`}>
-        <span
-          ref={tabsRef}
-          role="tablist"
-          aria-label="account view"
-          className={`${styles.tabGroup} ${styles.accountTabs}`}
-          data-fade={overflow.fade}
-          onKeyDown={onTabKeys}
-        >
-          {item('positions', 'Positions', positions.length)}
-          {item('orders', 'Open orders', openOrders.length)}
-          {item('fills', 'Fills', keep(a.fillList()).length)}
-          {item('history', 'Order history', keep(a.orderHistory()).length)}
-          {item('events', 'Account events', null)}
-        </span>
-        {overflow.hidden.length > 0 && (
-          // Outside the tablist (it holds tabs only); the arrow keys reach every tab too.
-          <button
-            type="button"
-            className={styles.moreTabs}
-            aria-label={`${String(overflow.hidden.length)} more tabs: ${overflow.hidden.join(', ')}`}
-            title={`More tabs: ${overflow.hidden.join(', ')}`}
-            onClick={() => {
-              const list = tabsRef.current;
-              if (list === null) return;
-              const target =
-                overflow.next === null
-                  ? null
-                  : [...list.querySelectorAll<HTMLElement>('[role="tab"]')].find(
-                      (t) => t.firstChild?.textContent?.trim() === overflow.next,
-                    );
-              // The next tabs past the right edge into view; none left there: back to the start.
-              if (target === undefined || target === null) list.scrollTo({ left: 0 });
-              else
-                list.scrollTo({
-                  left:
-                    list.scrollLeft +
-                    target.getBoundingClientRect().right -
-                    list.getBoundingClientRect().right,
-                });
-            }}
+        {/* Whole tabs only (QA 61): the ones that do not fit leave the row
+            for the "+N" menu, the selected one always stays. */}
+        <span ref={fitRef} className={styles.tabFit}>
+          <span
+            ref={tabsRef}
+            role="tablist"
+            aria-label="account view"
+            className={`${styles.tabGroup} ${styles.accountTabs}`}
+            onKeyDown={onTabKeys}
           >
-            +{overflow.hidden.length}
-            <span aria-hidden="true">{overflow.next === null ? '‹' : '›'}</span>
-          </button>
-        )}
-        {/* Never squeezed: the tabs scroll first, the actions stay whole at the right. */}
+            {ACCOUNT_TABS.map((t, k) => item(t.id, t.label, counts[t.id], shown?.[k] === false))}
+          </span>
+          {cutTabs.length > 0 && (
+            // Outside the tablist (it holds tabs only).
+            <MoreTabs
+              tabs={cutTabs}
+              onPick={(t) => {
+                pickFocus.current = true;
+                setTab(t);
+                if (collapsible) setExpanded(true);
+              }}
+            />
+          )}
+        </span>
+        {/* Never squeezed: the tabs leave the row first, the actions stay whole at the right. */}
         <span className={styles.accountActions}>
           <label className={ui.checkbox}>
             <input

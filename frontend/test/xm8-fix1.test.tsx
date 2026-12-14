@@ -1205,10 +1205,11 @@ describe('the header below 1024 px', () => {
     const under = (w: number) =>
       css.split(`@media (width < ${String(w)}px) {`)[1]?.split('\n}')[0] ?? '';
     expect(under(1024)).toMatch(/\.wordmark \{\s*display: none/);
-    // From 1280 px down the marks and words give way to the "2/2" count;
-    // the status regions (srOnly, not aria-hidden) stay.
+    // From 1563 px down (the compact layout; 1280 px before QA 62) the marks
+    // and words give way to the "2/2" count; the status regions (srOnly, not
+    // aria-hidden) stay.
     const compact = css
-      .split('@media (max-width: 1280px) {')
+      .split('@media (max-width: 1563px) {')
       .slice(1)
       .map((b) => b.split('\n}')[0] ?? '')
       .join('\n');
@@ -2207,10 +2208,11 @@ describe('second delta review edges', () => {
 });
 
 describe('the account tab bar keeps its actions in the panel', () => {
-  it('the checkbox and the bulk action sit in their own unshrinking group; the tabs scroll', () => {
+  it('the checkbox and the bulk action sit in their own unshrinking group; the tabs give way', () => {
     const css = readFileSync(join(process.cwd(), 'src', 'ui', 'Trading.module.css'), 'utf8');
     const rule = (name: string) => new RegExp(`\\.${name} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
-    expect(rule('accountTabs')).toContain('overflow-x: auto;');
+    // QA 61: the tabs that do not fit leave the row (the "+N" menu), none scrolls.
+    expect(rule('accountTabs')).toContain('overflow: hidden;');
     expect(rule('accountTabs')).toContain('min-width: 0;');
     expect(rule('accountActions')).toContain('flex: none;');
     expect(rule('accountActions')).toContain('white-space: nowrap;');
@@ -2319,7 +2321,8 @@ describe('the ticket says what happened', () => {
       );
     });
     expect(screen.getByRole('status').textContent).toMatch(/^Filled 1\.00 @ 1,500\.50 \(ClOrdId 2/);
-    // The first order's late rejection, with its text, reaches the ticket's history.
+    // The first order's late rejection, with its text, reaches the ticket's
+    // history: the status line's title (one line on screen, QA 59).
     act(() => {
       os.emit(
         report('orderRejected', 13, {
@@ -2335,9 +2338,10 @@ describe('the ticket says what happened', () => {
         }),
       );
     });
-    const earlier = screen.getByLabelText('earlier orders from this ticket');
-    expect(earlier.textContent).toMatch(
-      /Rejected \(ClOrdId 1, session 3\): Not enough resting liquidity to fill it now; try a smaller size or a limit order that can rest · BookRefused \(InsufficientLiquidity\)/,
+    const line = screen.getByRole('status');
+    expect(line.textContent).toMatch(/^Filled 1\.00 @ 1,500\.50 \(ClOrdId 2/);
+    expect(line.getAttribute('title')).toMatch(
+      /\nEarlier: Rejected \(ClOrdId 1, session 3\): Not enough resting liquidity to fill it now; try a smaller size or a limit order that can rest · BookRefused \(InsufficientLiquidity\)/,
     );
   });
 
@@ -3031,18 +3035,20 @@ describe('indicators say how many bars they need', () => {
 });
 
 describe('the indicator panes have readable heights', () => {
-  it('110 px per oscillator, the price pane the rest, never under 160', () => {
+  it('110 px per oscillator, the price pane the rest, never under 240 while the room has it (QA 60)', () => {
     // 28 px of time axis are not a pane.
     expect(paneHeights(588, 2)).toEqual([340, 110, 110]);
     expect(paneHeights(588, 0)).toEqual([560]);
-    // A short window: the price pane keeps 160, the oscillators share the rest.
-    expect(paneHeights(300, 2)).toEqual([160, 56, 56]);
-    expect(paneHeights(408, 2)).toEqual([160, 110, 110]);
+    // A short window: the price pane keeps 240, the oscillators share the rest.
+    expect(paneHeights(413, 2)).toEqual([240, 72.5, 72.5]);
+    expect(paneHeights(488, 2)).toEqual([240, 110, 110]);
+    // Shorter still: each oscillator keeps 32 px, the price pane the rest.
+    expect(paneHeights(300, 2)).toEqual([208, 32, 32]);
     expect(paneHeights(150, 2)).toEqual([58, 32, 32]);
     for (const t of [200, 300, 400, 588]) {
       const h = paneHeights(t, 2);
       expect(h.reduce((x, y) => x + y, 0)).toBe(t - 28);
-      expect(h[0]).toBeGreaterThanOrEqual(160);
+      expect(h[0]).toBeGreaterThanOrEqual(Math.min(240, t - 28 - 64));
     }
   });
 });

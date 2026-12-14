@@ -1002,6 +1002,9 @@ fn http_raw(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> (u16
 fn the_openapi_document_describes_the_real_answers() {
     let mut cfg = RFullConfig::rm3_days(7, 1);
     cfg.external_feeds = feeds();
+    // Under `serve`'s funding terms, so a perpetual's funding answer
+    // carries its prediction (QA item 58).
+    let terms = xynthex_scenarios::serve::run_funding(&cfg).expect("funding terms");
     let (mut sender, req_tx, notices) = inbox::<Out>(64, 64);
     let hub = spawn(
         notices,
@@ -1016,7 +1019,10 @@ fn the_openapi_document_describes_the_real_answers() {
             candle_history_s: 1_000_000,
             ..WsConfig::default()
         },
-        run_info(),
+        RunInfo {
+            funding: Some(terms),
+            ..run_info()
+        },
         Arc::new(req_tx),
     )
     .expect("server");
@@ -1117,6 +1123,27 @@ fn the_openapi_document_describes_the_real_answers() {
             conforms(&doc, path, 200, &body);
             if path == "/api/v1/funding/{id}" {
                 seen.insert(body["funding"].is_null());
+                // QA item 58: the prediction the WS `mark` carries, beside
+                // the last record, for the perpetual alone; its next
+                // funding instant is the one after the answer's release.
+                let predicted = &body["predicted"];
+                if body["funding"].is_null() {
+                    assert!(predicted.is_null(), "{url}: {body}");
+                } else {
+                    let release_t: u64 = body["releaseT"]
+                        .as_str()
+                        .and_then(|t| t.parse().ok())
+                        .expect("releaseT");
+                    let next = terms
+                        .next_after(xynthex_types::SimTime(release_t))
+                        .expect("next");
+                    assert_eq!(
+                        predicted["nextFundingT"],
+                        json!(next.0.to_string()),
+                        "{url}: {body}"
+                    );
+                    assert!(predicted["rate"].is_string(), "{url}: {body}");
+                }
             }
         }
     }

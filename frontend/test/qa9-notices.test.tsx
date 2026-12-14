@@ -131,7 +131,8 @@ describe('QA 54: one run change notice', () => {
     );
     // No second banner saying the same.
     expect(document.body.textContent).not.toContain('A new run started');
-    expect(screen.getAllByRole('status')).toHaveLength(1);
+    // (The ticket's status line is kept when empty, QA 59: it says nothing here.)
+    expect(screen.getAllByRole('status').filter((s) => s.textContent !== '')).toHaveLength(1);
     // One Reopen: the notice's; the ticket points to it.
     expect(reopenButtons()).toHaveLength(1);
     expect(n?.contains(reopenButtons()[0] as HTMLElement)).toBe(true);

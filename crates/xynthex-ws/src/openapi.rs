@@ -829,6 +829,21 @@ pub(crate) mod shapes {
         mark: Published,
     }
 
+    /// A perpetual's predicted funding: the WS `mark`'s `predictedFunding`.
+    /// An estimate, never a record.
+    #[derive(ToSchema)]
+    #[schema(rename_all = "camelCase")]
+    pub(crate) struct PredictedFunding {
+        /// The rate the next funding event would publish if the premium of the view held until then, 10 decimals.
+        rate: Published,
+        /// The premium sample of the view at the impact quantity, 10 decimals; 0 when a side lacks the impact depth or no index is out yet.
+        premium: Published,
+        /// Interest component.
+        interest: Published,
+        /// The next funding instant after the release, simulated ns.
+        next_funding_t: Digits,
+    }
+
     /// `GET /api/v1/funding/{id}`.
     #[derive(ToSchema)]
     #[schema(rename_all = "camelCase")]
@@ -838,6 +853,9 @@ pub(crate) mod shapes {
         /// The last funding record; `null` when none (not a perpetual, or before the first).
         #[schema(required = true)]
         funding: Option<Funding>,
+        /// The predicted funding at this release; `null` for an instrument that is not a perpetual, or outside `serve`.
+        #[schema(required = true)]
+        predicted: Option<PredictedFunding>,
         /// Release the answer is current to.
         feed_seq: Digits,
         /// Simulated time of that release, ns.

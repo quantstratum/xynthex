@@ -312,6 +312,14 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
   const [hover, setHover] = useState<number | null>(null);
   /** The legend over the price pane: the order tags keep clear of it (QA 56). */
   const readoutRef = useRef<HTMLDivElement>(null);
+  // A narrow chart, or a short price pane, has the legend on one line (QA
+  // 60): the OHLC and the change, with a toggle for the rest (shown on
+  // hover too). At 768 x 757 five lines covered a third of the pane.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const oscillators = (on.has('rsi') ? 1 : 0) + (on.has('macd') ? 1 : 0);
+  const tight = useTightLegend(wrapRef, oscillators);
+  const collapsed = tight && !legendOpen;
   const [kind, setKind] = useState<ChartKind>(initial.kind);
   useEffect(() => {
     writeChartPrefs(themeStorage(), {
@@ -602,16 +610,18 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
       </div>
       <div className={styles.body}>
         <div className={styles.printBox}>
-          <div className={styles.canvasWrap}>
+          <div className={styles.canvasWrap} ref={wrapRef}>
             <div
               role="group"
               ref={readoutRef}
               className={styles.readout}
               aria-label="chart readout"
               data-chart-figures=""
+              data-tight={tight}
+              data-collapsed={collapsed}
             >
               {instrument !== undefined && (
-                <>
+                <span className={styles.legendHead}>
                   <span className={ui.label}>
                     {instrument.symbol} · {timeframeLabel(tf)}
                   </span>
@@ -652,7 +662,25 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                       </span>
                     </span>
                   )}
-                </>
+                  {tight && (
+                    <button
+                      type="button"
+                      className={styles.legendToggle}
+                      aria-expanded={legendOpen}
+                      aria-label={legendOpen ? 'show less of the legend' : 'show the whole legend'}
+                      title={
+                        legendOpen
+                          ? 'Show less: the OHLC line only'
+                          : 'Show the whole legend: indicators and position'
+                      }
+                      onClick={() => {
+                        setLegendOpen((o) => !o);
+                      }}
+                    >
+                      <Icon name="chevron-down" size={12} />
+                    </button>
+                  )}
+                </span>
               )}
               {lines !== null && at >= 0 && (
                 <span
@@ -1827,8 +1855,42 @@ const BAR_SPACING_PX = 6;
 export const OSCILLATOR_PANE_PX = 110;
 /** The time axis under the panes: not part of any pane's height. */
 const TIME_AXIS_PX = 28;
-/** The price pane never gets less than this. */
-const MAIN_PANE_MIN_PX = 160;
+/**
+ * The price pane's least height while the window has it (QA 60): at 160
+ * px (768 x 757) the legend and an order tag left only the volume and a
+ * few candles; the oscillators give way first, down to their floor.
+ */
+export const MAIN_PANE_MIN_PX = 240;
+/** A chart narrower than this (px) has its legend on one line (QA 60). */
+export const TIGHT_LEGEND_WIDTH_PX = 600;
+
+/**
+ * True when the legend goes on one line (QA 60): the chart is narrower
+ * than `TIGHT_LEGEND_WIDTH_PX`, or its price pane (`paneHeights` of the
+ * canvas with `oscillators` panes) is shorter than `MAIN_PANE_MIN_PX`.
+ */
+export function tightLegend(width: number, height: number, oscillators: number): boolean {
+  if (width <= 0 || height <= 0) return false;
+  const main = paneHeights(height, oscillators)[0] ?? 0;
+  return width < TIGHT_LEGEND_WIDTH_PX || main < MAIN_PANE_MIN_PX;
+}
+
+/** `tightLegend` of the chart's box, kept as it resizes. */
+function useTightLegend(box: RefObject<HTMLElement | null>, oscillators: number): boolean {
+  const [tight, setTight] = useState(false);
+  useEffect(() => {
+    const el = box.current;
+    if (el === null || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setTight(tightLegend(el.clientWidth, el.clientHeight, oscillators));
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, [box, oscillators]);
+  return tight;
+}
 
 /**
  * Explicit pane heights: each oscillator `OSCILLATOR_PANE_PX`, the price
@@ -1887,10 +1949,10 @@ export function paneHeights(total: number, oscillators: number): number[] {
       ...Array.from({ length: oscillators }, () => OSCILLATOR_PANE_PX),
     ];
   }
-  // The price pane keeps its floor while the room holds it; on a chart
-  // shorter than that, each oscillator keeps a small floor instead of 0 px.
-  const floor =
-    room >= MAIN_PANE_MIN_PX ? 0 : Math.min(OSCILLATOR_MIN_PX, room / (oscillators + 1));
+  // The price pane keeps its floor while the room holds it with each
+  // oscillator at its own small floor; shorter, the oscillators keep that
+  // floor and the price pane takes the rest.
+  const floor = Math.min(OSCILLATOR_MIN_PX, room / (oscillators + 1));
   const main = Math.min(MAIN_PANE_MIN_PX, room - oscillators * floor);
   const share = (room - main) / oscillators;
   return [main, ...Array.from({ length: oscillators }, () => share)];
