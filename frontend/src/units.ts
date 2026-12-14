@@ -582,6 +582,38 @@ export const showQuantity = (lots: Lots | PositionLots, lot: PublishedDecimal): 
 /** An exact value on screen, rounded to `scale` decimals and grouped. */
 export const showExact = (a: Exact, scale: number): string => groupThousands(formatExact(a, scale));
 
+const COMPACT_UNITS = ['k', 'M', 'B', 'T'] as const;
+
+/**
+ * `text` (a decimal as shown, grouped or not) in compact notation when it
+ * is longer than `max` characters: two decimals of the largest unit (k, M,
+ * B, T) its integer part reaches, rounded half away from zero on the exact
+ * digits ("123,456,789.12" at 13 is "123.46M"). `null` when it fits, or
+ * when it is not a plain decimal or has no thousands to drop.
+ */
+export function compactShown(text: string, max: number): string | null {
+  if (text.length <= max) return null;
+  const plain = text.replaceAll(',', '');
+  const m = /^([-+]?)(\d+)(?:\.(\d+))?$/.exec(plain);
+  if (m === null) return null;
+  const sign = m[1] === '-' ? '-' : '';
+  const whole = m[2] ?? '';
+  const fraction = m[3] ?? '';
+  const digits = whole.replace(/^0+/, '').length;
+  if (digits < 4) return null;
+  const mantissa = BigInt(whole + fraction);
+  let unit = Math.min(COMPACT_UNITS.length - 1, Math.floor((digits - 1) / 3) - 1);
+  for (;;) {
+    const r = exactRound({ mantissa, scale: fraction.length + 3 * (unit + 1) }, 2);
+    // 999,999.999 is 1000.00k: the next unit's 1.00M.
+    if (r.mantissa >= 100_000n && unit < COMPACT_UNITS.length - 1) {
+      unit += 1;
+      continue;
+    }
+    return `${sign}${formatExact(r)}${COMPACT_UNITS[unit] ?? ''}`;
+  }
+}
+
 /** As `showExact`, with a `+` on a positive value. */
 export const showSigned = (a: Exact, scale: number): string =>
   `${exactSign(exactRound(a, scale)) > 0 ? '+' : ''}${showExact(a, scale)}`;

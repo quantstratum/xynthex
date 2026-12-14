@@ -1113,7 +1113,7 @@ describe('one name per concept', () => {
 });
 
 describe('the Collateral note', () => {
-  it('reads "cash" to screen readers, not on screen (the card stays one line)', () => {
+  it('names the cash, and the XYZ as not collateral (QA 43)', () => {
     const c = account();
     act(() => {
       c.os.emit({
@@ -1129,10 +1129,7 @@ describe('the Collateral note', () => {
       });
     });
     render(<Portfolio market={c.market} orders={c.orders} phase="live" onClose={() => {}} />);
-    const note = screen.getByTitle('2,000.00 + 3.500 XYZ');
-    expect(note.textContent).toBe('cash 2,000.00 + 3.500 XYZ');
-    const lead = note.querySelector('span');
-    expect(lead?.textContent).toBe('cash ');
-    expect(lead?.className).toMatch(/srOnly/);
+    const note = screen.getByTitle('2,000.00 USDC · 3.500 XYZ (not collateral)');
+    expect(note.textContent).toBe('2,000.00 USDC · 3.500 XYZ (not collateral)');
   });
 });
