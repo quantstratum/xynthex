@@ -15,17 +15,18 @@ use xynthex_core::scenario_margin::MarginRule;
 use crate::wire::Published;
 
 /// The `economics` object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(description = "The run's fee schedules and margin parameters: run constants.")]
 pub struct Economics {
-    /// The fee schedules (ECON 10.4).
+    /// The fee schedules, one per instrument class.
     pub fees: Fees,
-    /// The margin rule and its parameters (ECON 11.2).
+    /// The margin rule and its parameters.
     pub margin: Margin,
 }
 
 /// One schedule per instrument class.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Fees {
     /// Spot, futures and perp.
@@ -35,7 +36,7 @@ pub struct Fees {
 }
 
 /// A fee schedule `(maker_bps, taker_bps, basis)`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Fee {
     /// Maker rate in basis points; negative is a rebate.
@@ -43,14 +44,16 @@ pub struct Fee {
     /// Taker rate in basis points.
     pub taker_bps: Published,
     /// `notional`, `underlyingCapped` or `premium`.
+    #[schema(value_type = crate::openapi::FeeBasis)]
     pub basis: String,
     /// The cap as a fraction of the premium, for `underlyingCapped`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub cap: Option<Published>,
 }
 
 /// `margin.rule` and the rates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Margin {
     /// The rule id, `name/version`.
@@ -65,12 +68,14 @@ pub struct Margin {
     pub opt_floor: Published,
     /// The scenario grids and floors, under the scenario rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub pm: Option<Pm>,
 }
 
 /// `pm.*` (ADR 0014 section 6).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(description = "The scenario (portfolio margin) rule's grids and floors.")]
 pub struct Pm {
     /// Price moves of the `im` scenarios.
     pub im_price_moves: Vec<Published>,

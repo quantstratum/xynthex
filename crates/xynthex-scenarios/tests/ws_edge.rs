@@ -942,6 +942,258 @@ fn a_late_client_reads_the_candle_history() {
     let _ = hub.join();
 }
 
+/// The edge's OpenAPI document (issue #4), served with no token: the one
+/// the code generates.
+fn served_openapi(addr: std::net::SocketAddr) -> Value {
+    let (code, doc) = http_public(addr, "/api/v1/openapi.json");
+    assert_eq!(code, 200);
+    let generated: Value = serde_json::from_str(
+        &xynthex_ws::openapi::document_json().expect("the document serializes"),
+    )
+    .expect("json");
+    assert_eq!(doc, generated, "the served document is the generated one");
+    doc
+}
+
+/// `body`, the answer `code` of `GET path` (a documented template), conforms
+/// to the document.
+#[track_caller]
+fn conforms(doc: &Value, path: &str, code: u16, body: &Value) {
+    if let Err(e) = xynthex_ws::openapi::check_answer(doc, path, "get", code, body) {
+        panic!("{e}\n{body:#}");
+    }
+}
+
+/// One GET: the status, the `Content-Type` and the raw body.
+fn http_raw(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> (u16, String, String) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).expect("connect");
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n"
+    )
+    .expect("write");
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).expect("read");
+    let code: u16 = buf[9..12].parse().expect("status");
+    let (head, body) = buf.split_once("\r\n\r\n").unwrap_or((&buf, ""));
+    let content_type = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-type")
+                .then(|| v.trim().to_owned())
+        })
+        .unwrap_or_default();
+    (code, content_type, body.to_owned())
+}
+
+/// Issue #4: the OpenAPI document the edge serves is the generated one,
+/// every path it documents is routed, and the answers of a real run, its
+/// error answers included, conform to the documented schemas: field names,
+/// types, required and nullable fields, enumerated names and the wire's
+/// digit strings. The history store's answers are checked in
+/// [`the_history_store_answers_across_runs_and_feeds`].
+#[test]
+fn the_openapi_document_describes_the_real_answers() {
+    let mut cfg = RFullConfig::rm3_days(7, 1);
+    cfg.external_feeds = feeds();
+    let (mut sender, req_tx, notices) = inbox::<Out>(64, 64);
+    let hub = spawn(
+        notices,
+        Hub::without_sessions()
+            .with_feeds(&cfg.external_feeds, [], TRADES_KEPT, COLLATERAL_HELD)
+            .expect("the feeds are declared"),
+    );
+    let server = WsServer::start(
+        WsConfig {
+            tokens: tokens(),
+            feeds: vec![1],
+            candle_history_s: 1_000_000,
+            ..WsConfig::default()
+        },
+        run_info(),
+        Arc::new(req_tx),
+    )
+    .expect("server");
+    let addr = server.addr();
+    let mirrored = (0..BOUND.as_millis()).any(|_| {
+        if http(addr, "/api/v1/instruments").0 == 200 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        false
+    });
+    assert!(mirrored, "the REST mirror's snapshot");
+    let _ = run_with_hub(&cfg, &mut Afap, false, HostOptions::BENCH, &mut sender);
+    let caught_up = (0..BOUND.as_millis()).any(|_| {
+        let (_, run) = http(addr, "/api/v1/run");
+        if run["sealed"] == json!(true) && run["feedSeq"] != json!("0") {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        false
+    });
+    assert!(caught_up, "the REST mirror reaches the seal");
+    let doc = served_openapi(addr);
+    let (_, instruments) = http(addr, "/api/v1/instruments");
+    let listed: Vec<(u64, String)> = instruments["instruments"]
+        .as_array()
+        .expect("instruments")
+        .iter()
+        .filter_map(|i| Some((i["instrument"].as_u64()?, i["symbol"].as_str()?.to_owned())))
+        .collect();
+    let (first, symbol) = listed.first().cloned().expect("an instrument");
+
+    // Every documented path is routed: an unrouted path is an empty 404,
+    // a wrong method a 405. Without a token each answers its documented
+    // 401, or its public 200.
+    for path in doc["paths"].as_object().expect("paths").keys() {
+        let url = path
+            .replace("{id}", &first.to_string())
+            .replace("{key}", &first.to_string());
+        let (code, _, body) = http_raw(addr, &url, None);
+        assert!(
+            code != 405 && !(code == 404 && body.is_empty()),
+            "{path} is documented but not routed ({code})"
+        );
+        let body: Value = serde_json::from_str(&body).expect("a JSON answer");
+        assert!(code == 200 || code == 401, "{path}: {code}");
+        conforms(&doc, path, code, &body);
+    }
+
+    // The answers of the run.
+    conforms(
+        &doc,
+        "/api/v1/status",
+        200,
+        &http_public(addr, "/api/v1/status").1,
+    );
+    for (path, url) in [
+        ("/api/v1/run", "/api/v1/run".to_owned()),
+        ("/api/v1/instruments", "/api/v1/instruments".to_owned()),
+        (
+            "/api/v1/instruments",
+            "/api/v1/instruments?status=active".to_owned(),
+        ),
+        ("/api/v1/reference", "/api/v1/reference".to_owned()),
+        ("/api/v1/marks", "/api/v1/marks".to_owned()),
+        ("/api/v1/candles/{key}", format!("/api/v1/candles/{symbol}")),
+        (
+            "/api/v1/candles/{key}",
+            format!("/api/v1/candles/{first}?tf=1m"),
+        ),
+        (
+            "/api/v1/candles/{key}",
+            format!("/api/v1/candles/{first}?limit=1"),
+        ),
+        (
+            "/api/v1/trades/{id}",
+            format!("/api/v1/trades/{first}?limit=2"),
+        ),
+    ] {
+        let (code, body) = http(addr, &url);
+        assert_eq!(code, 200, "{url}");
+        conforms(&doc, path, 200, &body);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, _) in &listed {
+        for path in [
+            "/api/v1/instruments/{id}",
+            "/api/v1/book/{id}",
+            "/api/v1/trades/{id}",
+            "/api/v1/funding/{id}",
+            "/api/v1/candles/{key}",
+        ] {
+            let url = path
+                .replace("{id}", &id.to_string())
+                .replace("{key}", &id.to_string());
+            let (code, body) = http(addr, &url);
+            assert_eq!(code, 200, "{url}");
+            conforms(&doc, path, 200, &body);
+            if path == "/api/v1/funding/{id}" {
+                seen.insert(body["funding"].is_null());
+            }
+        }
+    }
+    // Both shapes of a funding answer: a perpetual's record and `null`.
+    assert_eq!(
+        seen.len(),
+        2,
+        "a funded perpetual and an unfunded instrument"
+    );
+    let (_, reference) = http(addr, "/api/v1/reference");
+    assert!(!reference["reference"]["index"].is_null(), "an index value");
+    let (_, marks) = http(addr, "/api/v1/marks");
+    assert!(
+        marks["marks"].as_array().is_some_and(|m| !m.is_empty()),
+        "marks"
+    );
+
+    // The error answers.
+    for (path, url, token, want) in [
+        (
+            "/api/v1/instruments",
+            "/api/v1/instruments",
+            "no-such-token",
+            401,
+        ),
+        (
+            "/api/v1/book/{id}",
+            "/api/v1/book/4000000000",
+            "operator-token",
+            404,
+        ),
+        (
+            "/api/v1/candles/{key}",
+            "/api/v1/candles/NO-SUCH",
+            "operator-token",
+            404,
+        ),
+        (
+            "/api/v1/candles/{key}",
+            "/api/v1/candles/1?tf=2m",
+            "operator-token",
+            400,
+        ),
+        (
+            "/api/v1/trades/{id}",
+            "/api/v1/trades/1?limit=x",
+            "operator-token",
+            400,
+        ),
+        ("/api/v1/index", "/api/v1/index", "operator-token", 503),
+        (
+            "/api/v1/triggers",
+            "/api/v1/triggers",
+            "operator-token",
+            403,
+        ),
+        // After the seal the venue does not answer: 503.
+        ("/api/v1/triggers", "/api/v1/triggers", "account-token", 503),
+        ("/api/v1/equity", "/api/v1/equity", "account-token", 503),
+        ("/api/v1/equity", "/api/v1/equity", "operator-token", 403),
+    ] {
+        let (code, body) = http_as(addr, url, token);
+        assert_eq!(code, want, "{url}");
+        conforms(&doc, path, code, &body);
+    }
+    // A path id that is not a `u32`: the documented plain text 400.
+    let (code, content_type, _) = http_raw(addr, "/api/v1/book/abc", Some("operator-token"));
+    assert_eq!(code, 400);
+    assert!(content_type.starts_with("text/plain"), "{content_type}");
+    assert!(
+        doc["paths"]["/api/v1/book/{id}"]["get"]["responses"]["400"]["content"]["text/plain"]
+            .is_object()
+    );
+    server.stop();
+    drop(sender);
+    let _ = hub.join();
+}
+
 /// A run behind an edge that writes the history store at `db` (XM9-M1b):
 /// feed 1 is the history feed, feed 2 is `SLOW_NS` behind it. Returns
 /// once both feeds' REST views reached the run's last release.
@@ -1158,6 +1410,7 @@ fn the_history_store_answers_across_runs_and_feeds() {
     let edge = history_run(&second, "run-2", &db, 2);
     let addr = edge.server.addr();
     let start = u128::from(second.start.0);
+    let doc = served_openapi(addr);
     let (_, instruments) = http(addr, "/api/v1/instruments");
     let (id, symbol, total) = instruments["instruments"]
         .as_array()
@@ -1215,6 +1468,7 @@ fn the_history_store_answers_across_runs_and_feeds() {
         assert!(ts.windows(2).all(|w| w[0] < w[1]), "ascending: {ts:?}");
     }
     assert_eq!(page["runStart"], json!(start.to_string()));
+    conforms(&doc, "/api/v1/candles/{key}", 200, &page);
     let all: u128 = bars.iter().map(|b| num(&b["volume"])).sum();
     let ts: Vec<u128> = bars.iter().map(|b| num(&b["t"])).collect();
     assert!(
@@ -1245,8 +1499,10 @@ fn the_history_store_answers_across_runs_and_feeds() {
         // The earlier run's symbol, and the first run's that the second
         // does not list (its expired options).
         assert!(past.contains(&"OLD-SYM"), "{token}: {past:?}");
+        conforms(&doc, "/api/v1/instruments", 200, &listed);
         let (code, old) = http_as(addr, "/api/v1/candles/OLD-SYM", token);
         assert_eq!(code, 200);
+        conforms(&doc, "/api/v1/candles/{key}", 200, &old);
         assert_eq!(old["instrument"], Value::Null);
         assert_eq!(old["bars"].as_array().map(Vec::len), Some(1));
         assert!(old["releaseT"].is_string());
@@ -1257,6 +1513,7 @@ fn the_history_store_answers_across_runs_and_feeds() {
     let (code, seg0) = http(addr, "/api/v1/candles/OLD-SYM?segment=0");
     assert_eq!(code, 200, "{seg0}");
     assert_eq!(seg0["segment"], json!("0"));
+    conforms(&doc, "/api/v1/candles/{key}", 200, &seg0);
     let bars = seg0["bars"].as_array().expect("bars");
     assert_eq!(bars.len(), 1, "run 0's trade, which the lineage hides");
     assert_eq!(bars[0]["close"], json!("40"));
@@ -1274,6 +1531,7 @@ fn the_history_store_answers_across_runs_and_feeds() {
     let (code, ix0) = http(addr, "/api/v1/index?segment=0");
     assert_eq!(code, 200);
     assert!(ix0["bars"].as_array().is_some_and(Vec::is_empty));
+    conforms(&doc, "/api/v1/index", 200, &ix0);
     // Feed isolation: the slow feed's index stops at what it released.
     let index = |token: &str| {
         (0..BOUND.as_millis())
@@ -1302,11 +1560,14 @@ fn the_history_store_answers_across_runs_and_feeds() {
         "the fast feed released more"
     );
     assert!(fast["gaps"].as_array().is_some_and(Vec::is_empty));
+    conforms(&doc, "/api/v1/index", 200, &fast);
+    conforms(&doc, "/api/v1/index", 200, &slow);
     assert_eq!(http(addr, "/api/v1/index?tf=2m").0, 400);
     let (_, status) = http(addr, "/api/v1/status");
     assert_eq!(status["history"]["state"], json!("ok"));
     assert_eq!(status["history"]["dropped"], json!("0"));
     assert_eq!(status["history"]["restartStreak"], json!("0"));
+    conforms(&doc, "/api/v1/status", 200, &status);
     edge.stop();
 }
 

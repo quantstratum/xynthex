@@ -81,29 +81,51 @@ pub struct OpenOrder {
 /// An open trigger (XM8-15b): in the account snapshot, in a
 /// `triggerAccepted` report and in an `openTrigger` update. `ordType`
 /// `market` has `price` 0 and `tif` empty; `oco` 0 is no group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[allow(missing_docs)]
+#[schema(
+    description = "An open trigger order: the row of the WebSocket `triggerAccepted` and `openTrigger` messages."
+)]
 pub struct TriggerRow {
+    /// The venue's trigger id.
     pub trigger_id: Digits,
+    /// The client id of the trigger, also of the order it fires.
     pub cl_ord_id: Digits,
+    /// The owner session.
     pub session: u32,
+    /// The instrument id.
     pub instrument: u32,
+    /// `buy` or `sell`.
+    #[schema(value_type = crate::openapi::OrderSide)]
     pub side: String,
+    /// Quantity, lots.
     pub qty: Digits,
+    /// The price watched: `last`, `mark` or `index`.
+    #[schema(value_type = crate::openapi::TriggerSource)]
     pub source: String,
+    /// `atOrAbove` or `atOrBelow`.
+    #[schema(value_type = crate::openapi::TriggerOp)]
     pub op: String,
+    /// The trigger level, ticks.
     pub level: Digits128,
+    /// The child order's type: `market` or `limit`.
+    #[schema(value_type = crate::openapi::ChildType)]
     pub ord_type: String,
+    /// The child's limit price, ticks; `"0"` for a market child.
     pub price: Digits128,
+    /// The child's time in force; empty for a market child.
+    #[schema(value_type = crate::openapi::ChildTif)]
     pub tif: String,
+    /// The child may only reduce the position.
     pub reduce_only: bool,
+    /// The one cancels other group in the owner session; `"0"` for none.
     pub oco: Digits,
 }
 
 /// One point of an account's equity curve (XM8-16).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(description = "One point of an account's equity curve.")]
 pub struct EquityPoint {
     /// The collateral view's time.
     pub t: Digits,

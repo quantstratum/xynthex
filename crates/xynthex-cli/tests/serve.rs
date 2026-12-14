@@ -616,6 +616,24 @@ fn serve_runs_the_ws_and_rest_edge() {
         let live: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(live["phase"], "live", "{live}");
         assert!(live["startWall"].as_str().is_some(), "{live}");
+        // Issue #4: the OpenAPI document needs no token, is the one the
+        // code generates, and the run's answers conform to it.
+        let (code, body) = get(addr, "/api/v1/openapi.json", None);
+        assert!(code.contains(" 200 "), "{code}");
+        let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let generated: serde_json::Value =
+            serde_json::from_str(&xynthex_ws::openapi::document_json().unwrap()).unwrap();
+        assert_eq!(doc, generated);
+        let refused: serde_json::Value = serde_json::from_str(&answer.1.1).unwrap();
+        for (path, code, body) in [
+            ("/api/v1/run", 200, &run),
+            ("/api/v1/run", 401, &refused),
+            ("/api/v1/status", 200, &live),
+        ] {
+            if let Err(e) = xynthex_ws::openapi::check_answer(&doc, path, "get", code, body) {
+                panic!("{e}\n{body:#}");
+            }
+        }
         tx.send(Control::Stop).unwrap();
         // Then `sealing` and `ended` until the edge stops: the phases only
         // move forward, and once the run has ended its end is known.

@@ -13,6 +13,7 @@
 pub mod account;
 pub mod config;
 pub mod economics;
+pub mod openapi;
 pub mod order_conn;
 pub mod orders;
 pub mod reasons;

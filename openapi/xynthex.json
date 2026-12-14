@@ -1,0 +1,2867 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Xynthex REST API",
+    "description": "Read only queries of the Xynthex exchange: the run's status, reference data, books, recent trades, candles and the token's own account views. Orders go over the WebSocket, FIX 4.4 or SBE; REST has no order entry.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A path id that is not a `u32` is a plain text 400, an unknown path an empty 404.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "1.0.2"
+  },
+  "servers": [
+    {
+      "url": "https://xynthex.quantstratum.com",
+      "description": "The public venue"
+    }
+  ],
+  "paths": {
+    "/api/v1/status": {
+      "get": {
+        "tags": [
+          "Run"
+        ],
+        "summary": "The run's phase, id and times",
+        "description": "Public: no token, no account, no feed. For a login screen, a health check, or to wait for the next run after `RunEnded`. Fields whose value is unknown are left out; wall fields are server clock readings for display.",
+        "operationId": "getStatus",
+        "responses": {
+          "200": {
+            "description": "The run's status; always answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusAnswer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/run": {
+      "get": {
+        "tags": [
+          "Run"
+        ],
+        "summary": "The run's constants, speed and status",
+        "description": "Every field of `/api/v1/status` but `history`, plus the run constants a trading client needs: the cash scale, the XYZ quantum, the fee schedules and the margin parameters. Any valid token.",
+        "operationId": "getRun",
+        "responses": {
+          "200": {
+            "description": "The run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/instruments": {
+      "get": {
+        "tags": [
+          "Instruments"
+        ],
+        "summary": "Every instrument definition of your feed",
+        "description": "In id order. Expired instruments stay listed with status `Expired` for the rest of the run.",
+        "operationId": "listInstruments",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Which instruments.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/InstrumentsFilter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The definitions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstrumentsAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`Unsupported:history`: `status=all` and the history store is unavailable. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/instruments/{id}": {
+      "get": {
+        "tags": [
+          "Instruments"
+        ],
+        "summary": "One instrument definition",
+        "description": "The definition of one instrument of your feed.",
+        "operationId": "getInstrument",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The definition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstrumentAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not a `u32`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No instrument with this id in your feed: `UnknownInstrument`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownInstrument"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reference": {
+      "get": {
+        "tags": [
+          "Reference data"
+        ],
+        "summary": "Index, forwards, open fixings and settlements",
+        "description": "The index, the forward of each live option expiry, the fixings of open settlement windows, and the settlement price of every settled expiry.",
+        "operationId": "getReference",
+        "responses": {
+          "200": {
+            "description": "The reference snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferenceAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/marks": {
+      "get": {
+        "tags": [
+          "Reference data"
+        ],
+        "summary": "The last mark of every instrument",
+        "description": "The last mark and open interest of every instrument that has a mark, in id order.",
+        "operationId": "listMarks",
+        "responses": {
+          "200": {
+            "description": "The marks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarksAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/funding/{id}": {
+      "get": {
+        "tags": [
+          "Reference data"
+        ],
+        "summary": "The last funding record of a perpetual",
+        "description": "`funding` is `null` for an instrument that is not a perpetual, and before the first funding.",
+        "operationId": "getFunding",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The last funding record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundingAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not a `u32`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No instrument with this id in your feed: `UnknownInstrument`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownInstrument"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/book/{id}": {
+      "get": {
+        "tags": [
+          "Market data"
+        ],
+        "summary": "A full depth order book snapshot",
+        "description": "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. To keep a live book, subscribe on the WebSocket instead.",
+        "operationId": "getBook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The book.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not a `u32`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No instrument with this id in your feed: `UnknownInstrument`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownInstrument"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/trades/{id}": {
+      "get": {
+        "tags": [
+          "Market data"
+        ],
+        "summary": "The most recent trades of an instrument",
+        "description": "Newest first, from the trades your feed's view keeps (the last 1,000 per instrument by default). REST trades carry no time and no `instSeq`; deduplicate by `tradeId` against the WebSocket stream.",
+        "operationId": "listTrades",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most trades returned, 0 to the trades kept (1,000 by default, also the default).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The trades.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TradesAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`limit` is not an integer from 0 to the trades kept (`Unsupported`), or the id is not a `u32` (plain text).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No instrument with this id in your feed: `UnknownInstrument`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownInstrument"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/candles/{key}": {
+      "get": {
+        "tags": [
+          "Candles"
+        ],
+        "summary": "OHLCV candles of an instrument",
+        "description": "Built from the released trades of your feed: one second bars of the current run, completed with the persistent history store for earlier runs. Page back with `to` set to the first bar's `t` while `older` is `true`. To join the live stream, apply only WebSocket trades whose `instSeq` is above the answer's `instSeq`.",
+        "operationId": "getCandles",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "description": "An instrument id of the current run, or a symbol. A symbol the run does not\nlist is answered from the history store alone.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "XYZ-USDC"
+          },
+          {
+            "name": "tf",
+            "in": "query",
+            "description": "Timeframe; default `1s`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Timeframe"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Bars starting at or after this simulated time, ns; default 0.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Bars starting before this simulated time, ns; default no bound. Above `from`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most bars returned, the newest of the range; default 2,000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 2000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "segment",
+            "in": "query",
+            "description": "Read an earlier segment of the history store as written (a timeline a later\nrun abandoned); below the current segment. `key` is then a symbol.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The candles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandlesAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter out of bounds or not a number, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An id not in your feed, or a symbol neither the run nor the history store knows: `UnknownInstrument`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownInstrument"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`Unsupported:history`: the history store could not be read. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/index": {
+      "get": {
+        "tags": [
+          "Candles"
+        ],
+        "summary": "Candles of the XYZ index",
+        "description": "From the history store, up to the latest index value your feed has released (whole buckets only).",
+        "operationId": "getIndexCandles",
+        "parameters": [
+          {
+            "name": "tf",
+            "in": "query",
+            "description": "Timeframe; default `1s`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Timeframe"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Bars starting at or after this simulated time, ns; default 0.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Bars starting before this simulated time, ns; default no bound. Above `from`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most bars returned, the newest of the range; default 2,000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 2000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "segment",
+            "in": "query",
+            "description": "Read an earlier segment of the history store as written (a timeline a later\nrun abandoned); below the current segment. `key` is then a symbol.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The index candles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported:history"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/triggers": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "The account's open trigger orders",
+        "description": "The open stop and take profit orders of the token's account's sessions, as the venue holds them now, in trigger id order. There is no account parameter.",
+        "operationId": "listTriggers",
+        "responses": {
+          "200": {
+            "description": "The open triggers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggersAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/equity": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "The account's equity curve",
+        "description": "The token's account's equity since the run started, oldest first, one point per simulated second (the last collateral view of that second).",
+        "operationId": "getEquity",
+        "responses": {
+          "200": {
+            "description": "The equity curve.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EquityAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "Meta"
+        ],
+        "summary": "This OpenAPI document",
+        "description": "The OpenAPI 3.1 description of this API, generated from the code. No token.",
+        "operationId": "getOpenApi",
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Bar": {
+        "type": "object",
+        "description": "A candle.",
+        "required": [
+          "t",
+          "open",
+          "high",
+          "low",
+          "close",
+          "volume",
+          "pq",
+          "trades"
+        ],
+        "properties": {
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Bucket start, simulated ns: the trades of `[t, t + tf)`."
+          },
+          "open": {
+            "$ref": "#/components/schemas/U128",
+            "description": "First trade price, ticks."
+          },
+          "high": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Highest price, ticks."
+          },
+          "low": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Lowest price, ticks."
+          },
+          "close": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Last trade price, ticks."
+          },
+          "volume": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Quantity traded, lots."
+          },
+          "pq": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Sum of price x quantity, ticks x lots (VWAP in ticks is `pq / volume`)."
+          },
+          "trades": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of trades.",
+            "minimum": 0
+          }
+        }
+      },
+      "BookAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/book/{id}`.",
+        "required": [
+          "book",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "book": {
+            "$ref": "#/components/schemas/BookSnapshot",
+            "description": "The book."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "BookSide": {
+        "type": "string",
+        "description": "`bid` or `ask`; for a trade's `takerSide`, `bid` when the taker bought.",
+        "enum": [
+          "bid",
+          "ask"
+        ]
+      },
+      "BookSnapshot": {
+        "type": "object",
+        "description": "A full depth book, the WebSocket `bookSnapshot` message in one part.",
+        "required": [
+          "type",
+          "feedSeq",
+          "releaseT",
+          "instrument",
+          "instSeq",
+          "part",
+          "lastPart",
+          "levels"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/BookSnapshotType",
+            "description": "The message type."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release of the view."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instrument id.",
+            "minimum": 0
+          },
+          "instSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The instrument's market data counter at this view; the next WebSocket\ndelta of the instrument carries `instSeq + 1`."
+          },
+          "part": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Always `0` over REST.",
+            "minimum": 0
+          },
+          "lastPart": {
+            "type": "boolean",
+            "description": "Always `true` over REST."
+          },
+          "levels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Level"
+            },
+            "description": "Bids, best (highest) first, then asks, best (lowest) first."
+          }
+        }
+      },
+      "BookSnapshotType": {
+        "type": "string",
+        "description": "Always `bookSnapshot`.",
+        "enum": [
+          "bookSnapshot"
+        ]
+      },
+      "CandlesAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/candles/{key}`.",
+        "required": [
+          "instrument",
+          "tf",
+          "bars",
+          "older",
+          "instSeq",
+          "tradeId",
+          "sinceT",
+          "totalVolume",
+          "totalPq",
+          "gaps"
+        ],
+        "properties": {
+          "instrument": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Instrument id; `null` for a symbol this run does not list and for `segment` answers.",
+            "minimum": 0
+          },
+          "symbol": {
+            "type": "string",
+            "description": "The symbol, when `instrument` is `null`."
+          },
+          "tf": {
+            "$ref": "#/components/schemas/Timeframe",
+            "description": "Timeframe of the bars."
+          },
+          "bars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bar"
+            },
+            "description": "Bars, oldest first; only buckets with a trade."
+          },
+          "older": {
+            "type": "boolean",
+            "description": "Bars of the range exist before the first one: ask again with `to` set to its `t`."
+          },
+          "instSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The cut: `instSeq` of the last trade folded into the bars."
+          },
+          "tradeId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Id of that trade."
+          },
+          "sinceT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of the series' first trade; the totals count from it."
+          },
+          "totalVolume": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots traded since `sinceT`."
+          },
+          "totalPq": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Sum of price x quantity since `sinceT`."
+          },
+          "viewSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Listed instruments: the REST view's `instSeq` of the instrument. Below the\n`instSeq` of your WebSocket snapshot, ask again."
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "Listed instruments: `false` once the view was rebuilt and trades may be missing."
+          },
+          "dropped": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Listed instruments: trades the server could not keep."
+          },
+          "runId": {
+            "type": "string",
+            "description": "The current run (not for `segment`)."
+          },
+          "runStart": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Listed instruments: simulated start of the current run; earlier bars come\nfrom the history store."
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Gap"
+            },
+            "description": "Gaps of the history store that overlap the bars."
+          },
+          "segment": {
+            "type": "string",
+            "description": "With `segment`: the segment read."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to (not for `segment`)."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release (not for `segment`)."
+          }
+        }
+      },
+      "ChildOrdType": {
+        "type": "string",
+        "description": "The type of the order a trigger fires.",
+        "enum": [
+          "market",
+          "limit"
+        ]
+      },
+      "ChildTif": {
+        "type": "string",
+        "description": "The child's time in force; empty for a market child.",
+        "enum": [
+          "gtc",
+          "ioc",
+          "fok",
+          ""
+        ]
+      },
+      "Decimal": {
+        "type": "string",
+        "description": "A published decimal, exactly as published (its scale kept): use it as received.",
+        "examples": [
+          "1500.123400"
+        ],
+        "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+      },
+      "Economics": {
+        "type": "object",
+        "description": "The run's fee schedules and margin parameters: run constants.",
+        "required": [
+          "fees",
+          "margin"
+        ],
+        "properties": {
+          "fees": {
+            "$ref": "#/components/schemas/Fees",
+            "description": "The fee schedules, one per instrument class."
+          },
+          "margin": {
+            "$ref": "#/components/schemas/Margin",
+            "description": "The margin rule and its parameters."
+          }
+        }
+      },
+      "EquityAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/equity`.",
+        "required": [
+          "equity"
+        ],
+        "properties": {
+          "equity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EquityPoint"
+            },
+            "description": "One point per simulated second, oldest first; past 3,600 points every\nother one is kept, with the first and the last."
+          }
+        }
+      },
+      "EquityPoint": {
+        "type": "object",
+        "description": "One point of an account's equity curve.",
+        "required": [
+          "t",
+          "equity"
+        ],
+        "properties": {
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The collateral view's time."
+          },
+          "equity": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its equity, cash quanta."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "An error answer.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "A stable name, sometimes followed by `:` and a detail: `NotAuthorized`,\n`NotExternal`, `UnknownInstrument`, `Unsupported`, `Unsupported:feed`,\n`Unsupported:history`, `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.\nMatch on the part before the colon.",
+            "example": "UnknownInstrument"
+          }
+        }
+      },
+      "Fee": {
+        "type": "object",
+        "description": "A fee schedule `(maker_bps, taker_bps, basis)`.",
+        "required": [
+          "makerBps",
+          "takerBps",
+          "basis"
+        ],
+        "properties": {
+          "makerBps": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Maker rate in basis points; negative is a rebate."
+          },
+          "takerBps": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Taker rate in basis points."
+          },
+          "basis": {
+            "$ref": "#/components/schemas/FeeBasis",
+            "description": "`notional`, `underlyingCapped` or `premium`."
+          },
+          "cap": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The cap as a fraction of the premium, for `underlyingCapped`."
+          }
+        }
+      },
+      "FeeBasis": {
+        "type": "string",
+        "description": "What the rate applies to.",
+        "enum": [
+          "notional",
+          "underlyingCapped",
+          "premium"
+        ]
+      },
+      "Fees": {
+        "type": "object",
+        "description": "One schedule per instrument class.",
+        "required": [
+          "linear",
+          "option"
+        ],
+        "properties": {
+          "linear": {
+            "$ref": "#/components/schemas/Fee",
+            "description": "Spot, futures and perp."
+          },
+          "option": {
+            "$ref": "#/components/schemas/Fee",
+            "description": "Options."
+          }
+        }
+      },
+      "FixingPoint": {
+        "type": "object",
+        "description": "A fixing in a reference snapshot.",
+        "required": [
+          "expiry",
+          "k",
+          "value"
+        ],
+        "properties": {
+          "expiry": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The expiry."
+          },
+          "k": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The sample number."
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The published value."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ForwardPoint": {
+        "type": "object",
+        "description": "A forward in a reference snapshot.",
+        "required": [
+          "expiry",
+          "eventT",
+          "value"
+        ],
+        "properties": {
+          "expiry": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The option expiry."
+          },
+          "eventT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's time."
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The published forward."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Funding": {
+        "type": "object",
+        "description": "A perpetual's funding record.",
+        "required": [
+          "t",
+          "rate",
+          "premium",
+          "interest",
+          "mark"
+        ],
+        "properties": {
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of the record, ns."
+          },
+          "rate": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Funding rate."
+          },
+          "premium": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Premium component."
+          },
+          "interest": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Interest component."
+          },
+          "mark": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Mark price used."
+          }
+        }
+      },
+      "FundingAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/funding/{id}`.",
+        "required": [
+          "instrument",
+          "funding",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instrument id.",
+            "minimum": 0
+          },
+          "funding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Funding",
+                "description": "The last funding record; `null` when none (not a perpetual, or before the first)."
+              }
+            ]
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "Gap": {
+        "type": "object",
+        "description": "A period the history store has no data for.",
+        "required": [
+          "from",
+          "to",
+          "reason",
+          "releases"
+        ],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Gap start, simulated ns."
+          },
+          "to": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Gap end, simulated ns."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/GapReason",
+            "description": "Why."
+          },
+          "releases": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Releases dropped, for `overflow`."
+          }
+        }
+      },
+      "GapReason": {
+        "type": "string",
+        "description": "Why the history store has no data for the period.",
+        "enum": [
+          "overflow",
+          "crash",
+          "shutdown",
+          "resubscribe",
+          "relisted",
+          "retained",
+          "restart",
+          "skipped"
+        ]
+      },
+      "HistoryState": {
+        "type": "string",
+        "description": "`ok`, `warning` (simulated time went back for several runs in a row) or `failed`.",
+        "enum": [
+          "ok",
+          "warning",
+          "failed"
+        ]
+      },
+      "HistoryStatus": {
+        "type": "object",
+        "description": "The persistent history store's writer.",
+        "required": [
+          "state",
+          "written",
+          "dropped",
+          "skipped",
+          "restartStreak",
+          "failed"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/HistoryState",
+            "description": "The writer's state."
+          },
+          "written": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Releases written to the store."
+          },
+          "dropped": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Releases not written because the writer's queue was full."
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Trades left out (out of order, or priced above the `u64` tick range)."
+          },
+          "restartStreak": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Restart gaps in a row (runs whose start went back in time)."
+          },
+          "failed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The writer's error once it stopped."
+          }
+        }
+      },
+      "I128": {
+        "type": "string",
+        "description": "An `i128` as a string of decimal digits with an optional minus sign: cash in quanta.",
+        "examples": [
+          "-1200000"
+        ],
+        "pattern": "^-?[0-9]+$"
+      },
+      "IndexAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/index`. It carries no `feedSeq` or `releaseT`.",
+        "required": [
+          "tf",
+          "bars",
+          "older",
+          "gaps"
+        ],
+        "properties": {
+          "tf": {
+            "$ref": "#/components/schemas/Timeframe",
+            "description": "The `tf` parameter as given, or `1s`."
+          },
+          "bars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndexBar"
+            },
+            "description": "Bars, oldest first."
+          },
+          "older": {
+            "type": "boolean",
+            "description": "Bars of the range exist before the first one."
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Gap"
+            },
+            "description": "Gaps of the history store that overlap the bars."
+          }
+        }
+      },
+      "IndexBar": {
+        "type": "object",
+        "description": "An index candle.",
+        "required": [
+          "t",
+          "open",
+          "high",
+          "low",
+          "close"
+        ],
+        "properties": {
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Bucket start, simulated ns."
+          },
+          "open": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "First index value."
+          },
+          "high": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Highest."
+          },
+          "low": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Lowest."
+          },
+          "close": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Last."
+          }
+        }
+      },
+      "IndexPoint": {
+        "type": "object",
+        "description": "The index in a reference snapshot.",
+        "required": [
+          "eventT",
+          "value",
+          "stale"
+        ],
+        "properties": {
+          "eventT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's time."
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The published value."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "The index is stale."
+          }
+        },
+        "additionalProperties": false
+      },
+      "InstrumentAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/instruments/{id}`.",
+        "required": [
+          "instrument",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "instrument": {
+            "$ref": "#/components/schemas/InstrumentDefinition",
+            "description": "The definition."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "InstrumentDefinition": {
+        "type": "object",
+        "description": "An instrument definition, the WebSocket `instrumentDefinition` message.",
+        "required": [
+          "type",
+          "feedSeq",
+          "releaseT",
+          "defSeq",
+          "eventT",
+          "instrument",
+          "symbol",
+          "kind",
+          "underlying",
+          "quote",
+          "settlement",
+          "contractSize",
+          "tick",
+          "lot",
+          "minQty",
+          "maxQty",
+          "feeSchedule",
+          "expiry",
+          "listingTime",
+          "strike",
+          "putCall",
+          "status"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/InstrumentDefinitionType",
+            "description": "The message type."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The release the definition belongs to (in a list: the release of the view)."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          },
+          "defSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The feed's definitions counter at the instrument's last definition or status change."
+          },
+          "eventT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of the input that listed the instrument (in a list: the release time), ns."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instrument id, unique within the run.",
+            "minimum": 0
+          },
+          "symbol": {
+            "type": "string",
+            "description": "Symbol, for example `XYZ-USDC` or `XYZ-20270326-1500-C`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InstrumentKind",
+            "description": "The instrument's kind."
+          },
+          "underlying": {
+            "type": "string",
+            "description": "The underlying asset."
+          },
+          "quote": {
+            "type": "string",
+            "description": "The quote currency."
+          },
+          "settlement": {
+            "type": "string",
+            "description": "The settlement currency."
+          },
+          "contractSize": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Units of the underlying per contract."
+          },
+          "tick": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Price increment: price = ticks x `tick`."
+          },
+          "lot": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Quantity increment: quantity = lots x `lot`."
+          },
+          "minQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Smallest order, lots."
+          },
+          "maxQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Largest order, lots."
+          },
+          "feeSchedule": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fee schedule id.",
+            "minimum": 0
+          },
+          "expiry": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Expiry, simulated ns; `\"0\"` for spot and perpetuals."
+          },
+          "listingTime": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Listing time of a future or option, simulated ns; `\"0\"` otherwise."
+          },
+          "settlementWindow": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Futures and options: the settlement window `W`, simulated ns. The\ninstrument settles at the time weighted average of the index fixings\nin `(expiry - W, expiry]`."
+          },
+          "strike": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Option strike; `\"0\"` when not an option."
+          },
+          "putCall": {
+            "$ref": "#/components/schemas/PutCall",
+            "description": "`Call`, `Put`, or `None` when not an option."
+          },
+          "status": {
+            "$ref": "#/components/schemas/InstrumentStatus",
+            "description": "Trading status."
+          }
+        }
+      },
+      "InstrumentDefinitionType": {
+        "type": "string",
+        "description": "Always `instrumentDefinition`.",
+        "enum": [
+          "instrumentDefinition"
+        ]
+      },
+      "InstrumentKind": {
+        "type": "string",
+        "description": "The instrument's kind.",
+        "enum": [
+          "Spot",
+          "Future",
+          "Perpetual",
+          "Option"
+        ]
+      },
+      "InstrumentStatus": {
+        "type": "string",
+        "description": "The instrument's trading status.",
+        "enum": [
+          "Active",
+          "Halted",
+          "Settling",
+          "Expired"
+        ]
+      },
+      "InstrumentsAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/instruments`.",
+        "required": [
+          "defSeq",
+          "instruments",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "defSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The feed's definitions counter at this release."
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstrumentDefinition"
+            },
+            "description": "Definitions, in id order."
+          },
+          "past": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PastInstrument"
+            },
+            "description": "With `status=all`: instruments of earlier runs (from the history store)."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "Level": {
+        "type": "object",
+        "description": "One book level, aggregated by price.",
+        "required": [
+          "side",
+          "price",
+          "qty"
+        ],
+        "properties": {
+          "side": {
+            "$ref": "#/components/schemas/BookSide",
+            "description": "`bid` or `ask`."
+          },
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Ticks."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots, the resulting quantity (0 removes the level)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Margin": {
+        "type": "object",
+        "description": "`margin.rule` and the rates.",
+        "required": [
+          "rule",
+          "imRate",
+          "mmRate",
+          "optIm",
+          "optFloor"
+        ],
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "The rule id, `name/version`."
+          },
+          "imRate": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Futures and perp IM rate (M2 rule)."
+          },
+          "mmRate": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Futures and perp MM rate (M2 rule)."
+          },
+          "optIm": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Short option rate on the index (M2 rule)."
+          },
+          "optFloor": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Short option floor on the index (M2 rule)."
+          },
+          "pm": {
+            "$ref": "#/components/schemas/Pm",
+            "description": "The scenario grids and floors, under the scenario rule."
+          }
+        }
+      },
+      "Mark": {
+        "type": "object",
+        "description": "An instrument's last mark.",
+        "required": [
+          "instrument",
+          "instSeq",
+          "value",
+          "openInterest",
+          "status"
+        ],
+        "properties": {
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instrument id.",
+            "minimum": 0
+          },
+          "instSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The instrument's market data counter at this view."
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Mark price."
+          },
+          "openInterest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U64",
+                "description": "Open interest, lots; `null` for spot."
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/InstrumentStatus",
+            "description": "Trading status."
+          }
+        }
+      },
+      "MarksAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/marks`.",
+        "required": [
+          "marks",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "marks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mark"
+            },
+            "description": "One per instrument with a mark, in id order."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "OrderSide": {
+        "type": "string",
+        "description": "The order's side.",
+        "enum": [
+          "buy",
+          "sell"
+        ]
+      },
+      "PastInstrument": {
+        "type": "object",
+        "description": "An instrument of an earlier run that this run does not list.",
+        "required": [
+          "symbol",
+          "kind",
+          "underlying",
+          "quote",
+          "settlement",
+          "expiry",
+          "strike",
+          "putCall",
+          "tick",
+          "lot",
+          "contractSize",
+          "status",
+          "statusT",
+          "lastInstrument"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "Symbol."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InstrumentKind",
+            "description": "Kind, as in a definition."
+          },
+          "underlying": {
+            "type": "string",
+            "description": "Underlying asset."
+          },
+          "quote": {
+            "type": "string",
+            "description": "Quote currency."
+          },
+          "settlement": {
+            "type": "string",
+            "description": "Settlement currency."
+          },
+          "expiry": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Expiry, simulated ns; `\"0\"` when none."
+          },
+          "strike": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Strike; `\"0\"` when not an option."
+          },
+          "putCall": {
+            "$ref": "#/components/schemas/PutCall",
+            "description": "As in a definition."
+          },
+          "tick": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Price increment."
+          },
+          "lot": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Quantity increment."
+          },
+          "contractSize": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Contract size."
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InstrumentStatus",
+                "description": "Last known status; `null` while its last change is not released on your feed."
+              }
+            ]
+          },
+          "statusT": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U64",
+                "description": "Simulated time of that status; `null` as for `status`."
+              }
+            ]
+          },
+          "lastInstrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The id it had in the last run that listed it (ids are per run; not tradable now).",
+            "minimum": 0
+          }
+        }
+      },
+      "Phase": {
+        "type": "string",
+        "description": "`starting` (the server is up, the run takes no inputs yet), `live`, `sealing` (the run ended and its files are being written), `ended` (sealed; the server restarts right after).",
+        "enum": [
+          "starting",
+          "live",
+          "sealing",
+          "ended"
+        ]
+      },
+      "Pm": {
+        "type": "object",
+        "description": "The scenario (portfolio margin) rule's grids and floors.",
+        "required": [
+          "imPriceMoves",
+          "mmPriceMoves",
+          "volMoves",
+          "shortOptionFloorIm",
+          "shortOptionFloorMm",
+          "linearSpreadFloorIm",
+          "linearSpreadFloorMm"
+        ],
+        "properties": {
+          "imPriceMoves": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Decimal"
+            },
+            "description": "Price moves of the `im` scenarios."
+          },
+          "mmPriceMoves": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Decimal"
+            },
+            "description": "Price moves of the `mm` scenarios."
+          },
+          "volMoves": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Decimal"
+            },
+            "description": "Volatility moves."
+          },
+          "shortOptionFloorIm": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Rate of `F` in `im`."
+          },
+          "shortOptionFloorMm": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Rate of `F` in `mm`."
+          },
+          "linearSpreadFloorIm": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Rate of `G` in `im`."
+          },
+          "linearSpreadFloorMm": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Rate of `G` in `mm`."
+          }
+        }
+      },
+      "PreviousRun": {
+        "type": "object",
+        "description": "The run before this one, in `runStatus` and `/api/v1/status`.",
+        "required": [
+          "runId",
+          "verification"
+        ],
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Its run id."
+          },
+          "verification": {
+            "$ref": "#/components/schemas/Verification",
+            "description": "`verifying`, `verified`, `mismatch` or `unverifiable`."
+          },
+          "outputHash": {
+            "type": "string",
+            "description": "Its output hash (hex), once verified."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it could not be verified, when `unverifiable`."
+          }
+        }
+      },
+      "PutCall": {
+        "type": "string",
+        "description": "`Call` or `Put` for an option, `None` otherwise.",
+        "enum": [
+          "None",
+          "Call",
+          "Put"
+        ]
+      },
+      "RefSnapshot": {
+        "type": "object",
+        "description": "The WebSocket `refSnapshot` message.",
+        "required": [
+          "type",
+          "feedSeq",
+          "releaseT",
+          "refSeq",
+          "index",
+          "forwards",
+          "fixings"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/RefSnapshotType",
+            "description": "The message type."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release of the view."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          },
+          "refSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Reference counter of the feed up to this view."
+          },
+          "index": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/IndexPoint",
+                "description": "The last index value; `null` before the first."
+              }
+            ]
+          },
+          "forwards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForwardPoint"
+            },
+            "description": "One per live option expiry."
+          },
+          "fixings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FixingPoint"
+            },
+            "description": "Fixings of every open settlement window."
+          }
+        }
+      },
+      "RefSnapshotType": {
+        "type": "string",
+        "description": "Always `refSnapshot`.",
+        "enum": [
+          "refSnapshot"
+        ]
+      },
+      "ReferenceAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/reference`.",
+        "required": [
+          "reference",
+          "settlements",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "reference": {
+            "$ref": "#/components/schemas/RefSnapshot",
+            "description": "The reference snapshot."
+          },
+          "settlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettlementPrice"
+            },
+            "description": "Settled expiries."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "RunAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/run`: the fields of `/api/v1/status` but `history`, the\nrun's constants and its live speed.",
+        "required": [
+          "runId",
+          "phase",
+          "sealed",
+          "cashDecimals",
+          "xyzQuantum",
+          "lagNs",
+          "lateCount",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The run's id."
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase",
+            "description": "The run's phase."
+          },
+          "sealed": {
+            "type": "boolean",
+            "description": "The server has seen the run's seal."
+          },
+          "k": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Speed factor: simulated nanoseconds per wall nanosecond."
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time the run has reached, ns."
+          },
+          "startT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated start of the run, ns."
+          },
+          "endT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Planned simulated end of the run, ns."
+          },
+          "startWall": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Wall time the run started taking inputs, Unix ns."
+          },
+          "endWall": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Estimated or actual wall end of the run, Unix ns."
+          },
+          "previous": {
+            "$ref": "#/components/schemas/PreviousRun",
+            "description": "The run before this one and its verification."
+          },
+          "verifyMismatch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Past runs whose replay verification failed.",
+            "minimum": 0
+          },
+          "verifyUnverifiable": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Past runs that could not be verified.",
+            "minimum": 0
+          },
+          "waitingFor": {
+            "$ref": "#/components/schemas/WaitingFor",
+            "description": "Set while the run holds in `starting` until a past run is verified."
+          },
+          "waitingOn": {
+            "type": "string",
+            "description": "While waiting: the `runId` being verified."
+          },
+          "cashDecimals": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cash scale: one quantum is 10^-`cashDecimals` USDC.",
+            "minimum": 0
+          },
+          "xyzQuantum": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Size of one XYZ quantum, the spot lot."
+          },
+          "economics": {
+            "$ref": "#/components/schemas/Economics",
+            "description": "The run's fee schedules and margin parameters."
+          },
+          "lagNs": {
+            "$ref": "#/components/schemas/U64",
+            "description": "How far the simulation is behind its wall schedule, wall ns."
+          },
+          "lateCount": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Events dispatched late since the run started."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The last release of your feed's view."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "SettlementPrice": {
+        "type": "object",
+        "description": "A settled expiry.",
+        "required": [
+          "expiry",
+          "price"
+        ],
+        "properties": {
+          "expiry": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The expiry, simulated ns."
+          },
+          "price": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Its settlement price."
+          }
+        }
+      },
+      "StatusAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/status`: the run's phase, id and times. Fields whose value\nis unknown are left out.",
+        "required": [
+          "runId",
+          "phase",
+          "sealed"
+        ],
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The run's id."
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase",
+            "description": "The run's phase."
+          },
+          "sealed": {
+            "type": "boolean",
+            "description": "The server has seen the run's seal (its last market data release)."
+          },
+          "k": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Speed factor: simulated nanoseconds per wall nanosecond (`\"1\"` is real time)."
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time the run has reached (its last committed input), ns."
+          },
+          "startT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated start of the run, ns."
+          },
+          "endT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Planned simulated end of the run, ns."
+          },
+          "startWall": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Wall time the run started taking inputs, Unix ns."
+          },
+          "endWall": {
+            "$ref": "#/components/schemas/U64",
+            "description": "While `live`: the estimated wall end, `now + (endT - t) / k`; after: the\nwall time the run ended. Unix ns."
+          },
+          "previous": {
+            "$ref": "#/components/schemas/PreviousRun",
+            "description": "The run before this one and its verification."
+          },
+          "verifyMismatch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Past runs whose replay verification failed.",
+            "minimum": 0
+          },
+          "verifyUnverifiable": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Past runs that could not be verified.",
+            "minimum": 0
+          },
+          "waitingFor": {
+            "$ref": "#/components/schemas/WaitingFor",
+            "description": "Set while the run holds in `starting` until a past run is verified."
+          },
+          "waitingOn": {
+            "type": "string",
+            "description": "While waiting: the `runId` being verified."
+          },
+          "history": {
+            "$ref": "#/components/schemas/HistoryStatus",
+            "description": "The persistent history store, when the server has one."
+          }
+        }
+      },
+      "Timeframe": {
+        "type": "string",
+        "description": "A candle timeframe. `1h`, `4h` and `1d` need the history store.",
+        "enum": [
+          "1s",
+          "5s",
+          "15s",
+          "1m",
+          "5m",
+          "15m",
+          "1h",
+          "4h",
+          "1d"
+        ]
+      },
+      "Trade": {
+        "type": "object",
+        "description": "A trade of `GET /api/v1/trades/{id}`.",
+        "required": [
+          "tradeId",
+          "price",
+          "qty",
+          "takerSide"
+        ],
+        "properties": {
+          "tradeId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Trade id, unique in the run."
+          },
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Price, ticks."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Quantity, lots."
+          },
+          "takerSide": {
+            "$ref": "#/components/schemas/BookSide",
+            "description": "Side of the aggressor: `bid` (the taker bought) or `ask`."
+          }
+        }
+      },
+      "TradesAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/trades/{id}`.",
+        "required": [
+          "instrument",
+          "trades",
+          "feedSeq",
+          "releaseT"
+        ],
+        "properties": {
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instrument id.",
+            "minimum": 0
+          },
+          "trades": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Trade"
+            },
+            "description": "Trades, newest first."
+          },
+          "feedSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Release the answer is current to."
+          },
+          "releaseT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "TriggerOp": {
+        "type": "string",
+        "description": "Fires when the source price reaches `level` from this side.",
+        "enum": [
+          "atOrAbove",
+          "atOrBelow"
+        ]
+      },
+      "TriggerRow": {
+        "type": "object",
+        "description": "An open trigger order: the row of the WebSocket `triggerAccepted` and `openTrigger` messages.",
+        "required": [
+          "triggerId",
+          "clOrdId",
+          "session",
+          "instrument",
+          "side",
+          "qty",
+          "source",
+          "op",
+          "level",
+          "ordType",
+          "price",
+          "tif",
+          "reduceOnly",
+          "oco"
+        ],
+        "properties": {
+          "triggerId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's trigger id."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The client id of the trigger, also of the order it fires."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The owner session.",
+            "minimum": 0
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Quantity, lots."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TriggerSource",
+            "description": "The price watched: `last`, `mark` or `index`."
+          },
+          "op": {
+            "$ref": "#/components/schemas/TriggerOp",
+            "description": "`atOrAbove` or `atOrBelow`."
+          },
+          "level": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The trigger level, ticks."
+          },
+          "ordType": {
+            "$ref": "#/components/schemas/ChildOrdType",
+            "description": "The child order's type: `market` or `limit`."
+          },
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The child's limit price, ticks; `\"0\"` for a market child."
+          },
+          "tif": {
+            "$ref": "#/components/schemas/ChildTif",
+            "description": "The child's time in force; empty for a market child."
+          },
+          "reduceOnly": {
+            "type": "boolean",
+            "description": "The child may only reduce the position."
+          },
+          "oco": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The one cancels other group in the owner session; `\"0\"` for none."
+          }
+        }
+      },
+      "TriggerSource": {
+        "type": "string",
+        "description": "The price a trigger watches: `last` (the last trade), `mark` or `index`.",
+        "enum": [
+          "last",
+          "mark",
+          "index"
+        ]
+      },
+      "TriggersAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/triggers`.",
+        "required": [
+          "triggers"
+        ],
+        "properties": {
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriggerRow"
+            },
+            "description": "The account's open triggers, by trigger id; the rows of the WebSocket\n`triggerAccepted` and `openTrigger` messages."
+          }
+        }
+      },
+      "U128": {
+        "type": "string",
+        "description": "A `u128` as a string of decimal digits: prices in ticks, price times quantity.",
+        "examples": [
+          "150042"
+        ],
+        "pattern": "^[0-9]+$"
+      },
+      "U64": {
+        "type": "string",
+        "description": "A `u64` as a string of decimal digits: lots, ids, sequence numbers, times in ns.",
+        "examples": [
+          "1799056880900000000"
+        ],
+        "pattern": "^[0-9]+$"
+      },
+      "Verification": {
+        "type": "string",
+        "description": "The replay verification of a past run.",
+        "enum": [
+          "verifying",
+          "verified",
+          "mismatch",
+          "unverifiable"
+        ]
+      },
+      "WaitingFor": {
+        "type": "string",
+        "description": "What the run waits for in `starting`.",
+        "enum": [
+          "verification"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Ed25519 signed token",
+        "description": "An API key from Account > API Keys in the web app, or the web app's session token: an Ed25519 signed token `<payload>.<signature>`, both parts base64url without padding. Sent as `Authorization: Bearer <token>`. The token decides your market data feed; an expired or revoked token is a 401 `NotAuthorized`."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Run",
+      "description": "The run's phase, clock, speed and constants."
+    },
+    {
+      "name": "Instruments",
+      "description": "Instrument definitions of your feed."
+    },
+    {
+      "name": "Reference data",
+      "description": "Index, forwards, fixings, settlements, marks and funding."
+    },
+    {
+      "name": "Market data",
+      "description": "Order books and recent trades."
+    },
+    {
+      "name": "Candles",
+      "description": "OHLCV history of instruments and of the index."
+    },
+    {
+      "name": "Account",
+      "description": "Views of the token's own trading account."
+    },
+    {
+      "name": "Meta",
+      "description": "This document."
+    }
+  ]
+}

@@ -135,10 +135,12 @@ impl<'de> Deserialize<'de> for Published {
 
 /// One book level: `side` is `"bid"` or `"ask"`; an unknown name is kept
 /// (13.8.1) so a decoder of this type does not fail on it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(description = "One book level, aggregated by price.")]
 pub struct Level {
     /// `bid` or `ask`.
+    #[schema(value_type = crate::openapi::BookSide)]
     pub side: String,
     /// Ticks.
     pub price: Digits128,
@@ -147,7 +149,7 @@ pub struct Level {
 }
 
 /// The index in a reference snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IndexPoint {
     /// The input's time.
@@ -159,7 +161,7 @@ pub struct IndexPoint {
 }
 
 /// A forward in a reference snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ForwardPoint {
     /// The option expiry.
@@ -171,7 +173,7 @@ pub struct ForwardPoint {
 }
 
 /// A fixing in a reference snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FixingPoint {
     /// The expiry.
@@ -403,7 +405,7 @@ pub enum Server {
 }
 
 /// The run before this one, in `runStatus` and `/api/v1/status`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 // Lenient, as `Server`: a field added later must not fail a whole
 // `runStatus` in an older client.
 #[serde(rename_all = "camelCase")]
@@ -411,12 +413,15 @@ pub struct PreviousRun {
     /// Its run id.
     pub run_id: String,
     /// `verifying`, `verified`, `mismatch` or `unverifiable`.
+    #[schema(value_type = crate::openapi::Verification)]
     pub verification: String,
     /// Its output hash (hex), once verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub output_hash: Option<String>,
     /// Why it could not be verified, when `unverifiable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub reason: Option<String>,
 }
 
