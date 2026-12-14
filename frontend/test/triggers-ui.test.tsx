@@ -395,7 +395,7 @@ describe('trigger orders in the UI', () => {
     fireEvent.change(screen.getByLabelText('trigger price'), { target: { value: '1600' } });
     fireEvent.click(screen.getByRole('button', { name: /^Place stop market/ }));
     expect(sent(s, 'placeTrigger')).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Place stop market anyway' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Place anyway' }));
     expect(sent(s, 'placeTrigger')).toHaveLength(1);
   });
 

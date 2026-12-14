@@ -63,13 +63,12 @@ import {
   showExact,
   showSigned,
   showSignedMoney,
+  shownSign,
   showMoneyExact,
-  exactRoundEven,
   showQuantity,
   showPublished,
   showPrice,
   MONEY_DECIMALS,
-  exactRound,
   snapToTick,
   exactAdd,
   formatSignedGeometry,
@@ -104,6 +103,7 @@ import { rejectLine, rejectText, rejectTitle } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
 import { StopTab } from './StopTab';
+import { signTone } from './tone';
 import { sideBadge } from './sideBadge';
 import { TpSl } from './TpSl';
 import { ConfirmBar } from './ConfirmBar';
@@ -876,7 +876,6 @@ export function TicketPanel({
               qty={qty}
             />
           </div>
-          <SessionNotes orders={orders} phase={phase} />
           {/* The one live region for it (the account events line is not). */}
           {inLiquidation && (
             <p className={`${ui.notice} ${ui.caption}`} role="status">
@@ -889,92 +888,100 @@ export function TicketPanel({
               IM {imShare === null ? '—' : `${formatExact(imShare)}%`}
             </span>
           </div>
-          {closed !== null ? (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
-              disabled
-              title={closed}
-            >
-              {phase === 'sealing'
-                ? 'Market closed · sealing'
-                : phase === 'starting'
-                  ? 'Waiting for the run'
-                  : closed}
-            </button>
-          ) : !connected ? (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
-              disabled
-            >
-              Reconnecting…
-            </button>
-          ) : !open ? (
-            <>
-              {/* The chain's ticket: the choice is taped with the session, so it stays in view here. */}
-              {trim && codBox}
+          {/* The submit and the line that says why it cannot send yet stay
+              at the panel's bottom while the ticket is in view (the panel
+              scrolls at 1440 x 757); the line keeps its height when empty,
+              so the button does not move when it goes. */}
+          <div className={`${ui.stickySubmit} ${styles.sendBar}`}>
+            {/* A busy or refused session says why over the button that answers
+                it (Open, Retry, Close connection), so both stay in view. */}
+            <SessionNotes orders={orders} phase={phase} />
+            {closed !== null ? (
               <button
                 type="button"
-                className={`${ui.button} ${ui.block} ${ui.large}`}
-                disabled={
-                  session === 'opening' ||
-                  session === 'closing' ||
-                  orders.account.runEnded() ||
-                  orders.openRetryAt() !== null
-                }
-                title="Opens the order session (taped): one per connection"
-                onClick={() => {
-                  if (orders.openSession(cod)) holdFocus('field');
-                }}
+                className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
+                disabled
+                title={closed}
               >
-                {session === 'opening'
-                  ? 'Opening the order session…'
-                  : orders.hadSession()
-                    ? 'Reopen order session'
-                    : 'Open order session'}
+                {phase === 'sealing'
+                  ? 'Market closed · sealing'
+                  : phase === 'starting'
+                    ? 'Waiting for the run'
+                    : closed}
               </button>
-            </>
-          ) : (
-            <button
-              type="submit"
-              ref={sendRef}
-              className={`${ui.button} ${ui.large} ${buy ? ui.buyButton : ui.sellButton}`}
-              disabled={pending || problem !== null}
-              title={problem ?? undefined}
-              aria-describedby={
-                [
-                  problem !== null && problem !== priceBad && problem !== qtyBad
-                    ? 'ticket-problem'
-                    : null,
-                  qtyBad === null ? null : qtyProblemId,
-                  priceBad === null ? null : priceProblemId,
-                  liqWarning === null ? null : liqWarningId,
-                ]
-                  .filter((x) => x !== null)
-                  .join(' ') || undefined
-              }
-            >
-              {/* A value the ticket refuses, for any reason, is left out. */}
-              {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
-              {isOption ? optionShortName(i.symbol) : i.symbol}{' '}
-              {ordType === 'market'
-                ? 'at market'
-                : priceBad !== null || sendPrice(price, i.tick) === ''
-                  ? ''
-                  : `@ ${sendPrice(price, i.tick)}`}
-            </button>
-          )}
+            ) : !connected ? (
+              <button
+                type="button"
+                className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
+                disabled
+              >
+                Reconnecting…
+              </button>
+            ) : !open ? (
+              <>
+                {/* The chain's ticket: the choice is taped with the session, so it stays in view here. */}
+                {trim && codBox}
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.block} ${ui.large}`}
+                  disabled={
+                    session === 'opening' ||
+                    session === 'closing' ||
+                    orders.account.runEnded() ||
+                    orders.openRetryAt() !== null
+                  }
+                  title="Open order session: one per connection"
+                  onClick={() => {
+                    if (orders.openSession(cod)) holdFocus('field');
+                  }}
+                >
+                  {session === 'opening'
+                    ? 'Opening the order session…'
+                    : orders.hadSession()
+                      ? 'Reopen order session'
+                      : 'Open order session'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="submit"
+                ref={sendRef}
+                className={`${ui.button} ${ui.large} ${buy ? ui.buyButton : ui.sellButton}`}
+                disabled={pending || problem !== null}
+                title={problem ?? undefined}
+                aria-describedby={
+                  [
+                    problem !== null && problem !== priceBad && problem !== qtyBad
+                      ? 'ticket-problem'
+                      : null,
+                    qtyBad === null ? null : qtyProblemId,
+                    priceBad === null ? null : priceProblemId,
+                    liqWarning === null ? null : liqWarningId,
+                  ]
+                    .filter((x) => x !== null)
+                    .join(' ') || undefined
+                }
+              >
+                {/* A value the ticket refuses, for any reason, is left out. */}
+                {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
+                {isOption ? optionShortName(i.symbol) : i.symbol}{' '}
+                {ordType === 'market'
+                  ? 'at market'
+                  : priceBad !== null || sendPrice(price, i.tick) === ''
+                    ? ''
+                    : `@ ${sendPrice(price, i.tick)}`}
+              </button>
+            )}
+            {open && closed === null && connected && (
+              <p className={`${ui.caption} ${ui.muted} ${styles.sendNote}`}>
+                {problem !== null &&
+                  problem !== priceBad &&
+                  problem !== qtyBad &&
+                  message === null && <span id="ticket-problem">{problem}</span>}
+              </p>
+            )}
+          </div>
         </fieldset>
-        {problem !== null &&
-          problem !== priceBad &&
-          problem !== qtyBad &&
-          message === null &&
-          open && (
-            <p id="ticket-problem" className={`${ui.caption} ${ui.muted}`}>
-              {problem}
-            </p>
-          )}
         {liqWarning !== null && open && (
           <p id={liqWarningId} className={`${ui.caption} ${ui.sell}`}>
             {liqWarning}
@@ -2166,11 +2173,14 @@ export function KeptNote({
  */
 const signed = (e: Exact, scale: number): string => {
   const money = scale === MONEY_DECIMALS;
-  const s = exactSign(money ? exactRoundEven(e, scale) : exactRound(e, scale));
+  const s = shownSign(e, scale);
   return `${s > 0 ? '▲ ' : s < 0 ? '▼ ' : ''}${money ? showSignedMoney(e) : showSigned(e, scale)}`;
 };
-const tone = (e: Exact): string =>
-  (exactSign(e) > 0 ? ui.buy : exactSign(e) < 0 ? ui.sell : undefined) ?? '';
+/**
+ * The colour of a figure from the value as shown (`signed`): a loss
+ * under half a cent reads 0.00 and is not painted as a loss.
+ */
+const tone = (e: Exact, scale: number): string => signTone(shownSign(e, scale));
 
 const KIND_LABEL: Partial<Record<string, string>> = {
   Perpetual: 'Perp',
@@ -2292,13 +2302,13 @@ function PositionRow({
         {notionalAtMark === null ? '—' : showMoneyExact(notionalAtMark)}
       </td>
       <td
-        className={upnl === null ? '' : tone(upnl)}
+        className={upnl === null ? '' : tone(upnl, cash)}
         title={complete ? (upnl === null ? undefined : formatExact(upnl)) : missing}
       >
         {pnl(upnl)}
       </td>
       <td
-        className={rpnl === null ? '' : tone(rpnl)}
+        className={rpnl === null ? '' : tone(rpnl, cash)}
         title={complete ? (rpnl === null ? undefined : formatExact(rpnl)) : missing}
       >
         {pnl(rpnl)}
@@ -2502,7 +2512,7 @@ export function Positions({
           <p className={`${ui.caption} ${styles.runRealized}`}>
             <span className={ui.secondary}>Realized this run, every instrument: </span>
             <span
-              className={`${ui.num} ${realized === null ? '' : tone(realized)}`}
+              className={`${ui.num} ${realized === null ? '' : tone(realized, MONEY_DECIMALS)}`}
               title={realized === null ? missingTitle(orders) : formatExact(realized)}
             >
               {realized === null ? '—' : `${signed(realized, MONEY_DECIMALS)} USDC`}
@@ -2552,7 +2562,7 @@ function UnrealizedRow({ orders, market }: { orders: OrdersClient; market: Marke
     <div className={ui.row}>
       <span className={ui.secondary}>Unrealized PnL</span>
       <span
-        className={`${ui.num} ${u === null ? '' : tone(u)}`}
+        className={`${ui.num} ${u === null ? '' : tone(u, MONEY_DECIMALS)}`}
         title={u === null ? "Needs every position's mark and this run's fills" : formatExact(u)}
       >
         {u === null ? '—' : `${signed(u, MONEY_DECIMALS)} USDC`}
@@ -2956,7 +2966,7 @@ function WideFills({
                   <td>{f.tradeId?.toString() ?? '—'}</td>
                   <td>{f.orderId.toString()}</td>
                   <td
-                    className={cash === null ? '' : tone(cash)}
+                    className={cash === null ? '' : tone(cash, MONEY_DECIMALS)}
                     title={cash === null ? undefined : formatExact(cash)}
                   >
                     {cash === null ? '—' : signed(cash, MONEY_DECIMALS)}
@@ -3307,7 +3317,7 @@ function AccountSummary({
       {item(
         'uPnL',
         upnl === null ? '—' : signed(upnl, MONEY_DECIMALS),
-        upnl === null ? '' : tone(upnl),
+        upnl === null ? '' : tone(upnl, MONEY_DECIMALS),
       )}
       {item('Open orders', String(a.openOrders().length))}
       {item('Equity', c === null || d === null ? '—' : showMoney(c.equity, d))}
@@ -3458,7 +3468,7 @@ export function AccountTabs({
   );
   return (
     <section className={`${ui.panel} ${styles.account}`} aria-label="account">
-      <div className={ui.tabs}>
+      <div className={`${ui.tabs} ${styles.accountBar}`}>
         <span
           role="tablist"
           aria-label="account view"

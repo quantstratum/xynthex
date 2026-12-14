@@ -340,6 +340,70 @@
   font-size: 12px;
   font-weight: 500;
 }
+/* A select drawn as the kit's inputs (the chain's look): no native
+   chrome, a chevron, the input height, so it lines up with an input box
+   beside or under it. Wraps the <select> and an Icon. */
+.selectBox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.selectBox select {
+  appearance: none;
+  width: 100%;
+  height: var(--size-control);
+  padding: 0 28px 0 var(--space-8);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font: 500 12px/16px var(--font-ui);
+  cursor: pointer;
+}
+.selectBox > :last-child {
+  position: absolute;
+  right: 8px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+/* Fields side by side on their bottom edge: a checkbox beside a select
+   sits on the control's line, not on its label's. */
+.fieldRow {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-8);
+}
+.fieldRow > .field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* A checkbox in a field row: the control's height, its label on one line. */
+.fieldCheck {
+  flex: none;
+  height: var(--size-control);
+  white-space: nowrap;
+}
+/* A form's submit in a panel that scrolls: it stays at the panel's bottom
+   while its form is in view, over the fields, on the panel's colour. */
+.stickySubmit {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-block: var(--space-6);
+  background: var(--bg-panel);
+}
+/* Under a submit: its preview and answers, in a height kept for two
+   lines, so the lines coming and going never move the button. */
+.submitNotes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 32px;
+}
 .checkbox {
   display: flex;
   align-items: center;

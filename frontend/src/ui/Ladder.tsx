@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { groupLevels, type BookLevel } from '../store/book';
-import { contractHint } from './contract';
+import { contractHint, underlyingStep } from './contract';
 import type { MarketStore } from '../store/market';
 import {
   percentOf,
@@ -262,13 +262,15 @@ export function Ladder({
   const ownAt = (side: Side) => new Set((own?.[side] ?? []).map((p) => bucket(p, side, group)));
   const ownAsk = ownAt('ask');
   const ownBid = ownAt('bid');
+  // Sizes in the underlying on every instrument (a future's contracts too).
+  const step = underlyingStep(instrument);
   const row = (r: Shown, side: Side) => (
     <LadderRow
       key={`${side === 'ask' ? 'a' : 'b'}${r.level.price.toString()}`}
       level={r.level}
       side={side}
       tick={instrument.tick}
-      lot={instrument.lot}
+      lot={step}
       width={percentOf(r.level.qty, largest as Lots)}
       total={r.total}
       own={(side === 'ask' ? ownAsk : ownBid).has(r.level.price)}
@@ -276,26 +278,17 @@ export function Ladder({
     />
   );
   const quote = instrument.quote ?? '';
-  // Sizes are the ticket's quantity: in the underlying only when a contract
-  // is one unit of it. Otherwise the heads stay "Size" and "Total" (one
-  // line), and the ticket's word for the instrument (Quantity, or Contracts
-  // for an option) is in the title and the screen reader's heads.
+  // Sizes are in the underlying whatever the contract size, so the heads
+  // name it on every instrument. Where the ticket counts contracts of
+  // another size, the title says how one reads in the other ("1 = 0.01 XYZ").
   const hint = contractHint(instrument);
-  const inUnderlying = hint === null;
-  const word = instrument.kind === 'Option' ? 'contracts' : 'quantity';
-  // The ticket's quantity hint, word for word ("1 = 0.01 XYZ").
+  const unit = instrument.underlying ?? '';
   const sizeTitle =
     hint === null
       ? undefined
-      : `${instrument.kind === 'Option' ? 'Contracts' : 'Quantity'}, as on the ticket: ${hint}`;
-  const unitOf = (spoken: boolean) =>
-    inUnderlying ? (
-      <span className={styles.unit}>{instrument.underlying ?? ''}</span>
-    ) : spoken ? (
-      <span className={styles.unit}>{word}</span>
-    ) : null;
+      : `In ${unit === '' ? 'the underlying' : unit}; on the ticket ${instrument.kind === 'Option' ? 'Contracts' : 'Quantity'} counts contracts: ${hint}`;
+  const unitOf = () => <span className={styles.unit}>{unit}</span>;
   const heads = (className?: string) => {
-    const spoken = className !== undefined;
     return (
       <thead className={className}>
         <tr>
@@ -303,10 +296,10 @@ export function Ladder({
             Price <span className={styles.unit}>{quote}</span>
           </th>
           <th scope="col" title={sizeTitle}>
-            Size {unitOf(spoken)}
+            Size {unitOf()}
           </th>
           <th scope="col" title={sizeTitle}>
-            Total {unitOf(spoken)}
+            Total {unitOf()}
           </th>
         </tr>
       </thead>

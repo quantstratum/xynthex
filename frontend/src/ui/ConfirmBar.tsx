@@ -9,15 +9,25 @@ export function ConfirmBar({
   text,
   detail,
   action,
+  label = action,
+  cancel = 'Keep',
   onConfirm,
   onCancel,
+  onCancelClick = onCancel,
   openerRef,
 }: {
   text: string;
   detail: readonly string[];
   action: string;
+  /** The dialog's name, when the action's label is too short to say what it does. */
+  label?: string;
+  /** The safe answer's label: what it does where "Keep" would be ambiguous. */
+  cancel?: string;
   onConfirm: () => void;
+  /** Escape, and the safe answer unless `onCancelClick` is given. */
   onCancel: () => void;
+  /** The safe answer's click, when it goes somewhere (Edit trigger: to the field). */
+  onCancelClick?: () => void;
   /**
    * The button that opened the confirm, set by its click handler: a mouse
    * click does not focus a button in Safari or Firefox on macOS, so the
@@ -49,7 +59,7 @@ export function ConfirmBar({
     <div
       className={`${ui.notice} ${styles.confirm}`}
       role="alertdialog"
-      aria-label={action}
+      aria-label={label}
       onKeyDown={(e) => {
         if (e.key !== 'Escape') return;
         // Escape answers the confirm only: a popover around it stays open.
@@ -70,9 +80,9 @@ export function ConfirmBar({
           ref={keep}
           type="button"
           className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-          onClick={onCancel}
+          onClick={onCancelClick}
         >
-          Keep
+          {cancel}
         </button>
         <button
           type="button"
