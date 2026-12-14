@@ -122,11 +122,15 @@
   .readout .wide {
     display: none;
   }
-  .studies {
-    display: block;
+  /* The indicator values wrap, each whole, rather than end in an
+     ellipsis ("EMA 50 996…"). */
+  .readout > .studies {
+    flex-wrap: wrap;
+    overflow: visible;
+    white-space: normal;
   }
-  .studies > * + * {
-    margin-left: 8px;
+  .studies > * {
+    white-space: nowrap;
   }
 }
 .canvas {
@@ -243,6 +247,11 @@
 .orderTag > button {
   flex: none;
 }
+/* An order whose price is out of the pane's range: its tag at the edge,
+   dashed, as a pointer rather than a line's label. */
+.orderTag[data-edge] {
+  border-style: dashed;
+}
 .orderTag[data-side='buy'] {
   --tone: var(--buy-default);
 }
@@ -308,6 +317,12 @@
     row-gap: 2px;
     padding-block: 4px;
   }
+}
+
+/* The "+N" of the indicator chips that did not fit. */
+.more {
+  font-size: 11px;
+  font-weight: 600;
 }
 
 /* The candle history's state (XM8-24): quiet, beside the toolbar. */

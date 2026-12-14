@@ -60,28 +60,84 @@
 .table tr {
   cursor: pointer;
 }
+/* The colour only: the level's bar stays drawn under the hover. */
 .table tr:hover {
-  background: var(--bg-hover);
+  background-color: var(--bg-hover);
+}
+/* One bar per level, from the size side: `--w` of the row (at most 70%,
+   Ladder.tsx, clear of the price column), 2 px in from the row's top and bottom, so the levels read
+   as separate rungs, not one block. The row is the bar's containing block
+   and its stacking context: the bar paints over the row's hover colour and
+   under the figures. */
+.bid,
+.ask {
+  position: relative;
+  z-index: 0;
+}
+.bid > td:last-child::before,
+.ask > td:last-child::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: var(--space-2);
+  right: 0;
+  bottom: var(--space-2);
+  width: var(--w);
+  border-radius: var(--radius-xs);
+  background: var(--bar);
+  pointer-events: none;
 }
 .bid {
-  background: linear-gradient(
-    to left,
-    var(--book-buy-depth, var(--buy-depth)) var(--w),
-    transparent var(--w)
-  );
+  --bar: var(--book-buy-depth, var(--buy-depth));
+  --tone: var(--buy-default);
 }
 .bid .price {
   color: var(--buy-text);
 }
 .ask {
-  background: linear-gradient(
-    to left,
-    var(--book-sell-depth, var(--sell-depth)) var(--w),
-    transparent var(--w)
-  );
+  --bar: var(--book-sell-depth, var(--sell-depth));
+  --tone: var(--sell-default);
 }
 .ask .price {
   color: var(--sell-text);
+}
+/* A level holding one of your orders: its bar outlined in its side's
+   colour, beside the dot at its price. */
+.table tr[data-own='true'] > td:last-child::before {
+  box-shadow: inset 0 0 0 1px var(--tone);
+}
+
+/* The bar mode switch and the bars' scale, over the column heads. */
+.barsRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+}
+.barsLabel {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+/* The kit's segment tabs in an inset well. */
+.barsToggle {
+  display: inline-flex;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+.barsScale {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .placeholder {
   padding: 12px;
@@ -155,6 +211,7 @@
 }
 .imbalance {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   min-height: 26px;
@@ -167,9 +224,12 @@
   border-radius: 2px;
   background: linear-gradient(to right, var(--buy-default) var(--b), var(--sell-default) var(--b));
 }
+/* Its own 98 px always: in a short column the ladder gives up rows, the
+   chart is never squeezed (it was cut at its foot). */
 .depth {
   position: relative;
   display: flex;
+  flex: none;
   flex-direction: column;
   height: 98px;
   border-top: 1px solid var(--border-subtle);
@@ -224,6 +284,43 @@
 .bookTabs {
   display: flex;
   align-self: stretch;
+}
+/* The Depth tab's head: the title and unit, and each side's visible total. */
+.depthHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 2px;
+}
+.depthTitle {
+  color: var(--text-secondary);
+}
+.depthLegend {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+}
+.legendBid,
+.legendAsk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.legendBid {
+  color: var(--buy-text);
+}
+.legendAsk {
+  color: var(--sell-text);
+}
+.legendBid::before,
+.legendAsk::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
 }
 .depthLarge {
   height: auto;

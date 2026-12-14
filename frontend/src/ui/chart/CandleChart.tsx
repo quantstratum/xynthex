@@ -56,6 +56,10 @@ import {
   showExact,
   showSignedMoney,
   priceDecimals,
+  formatExact,
+  ratioOf,
+  type PublishedDecimal,
+  type Ticks,
 } from '../../units';
 import type { InstrumentId } from '../../wire/messages';
 import { useStoreKey } from '../hooks';
@@ -150,6 +154,8 @@ const TAG_PX = 17;
  * half a tag (8.5) and half the digits (about 4) touch at 12.5.
  */
 const CLEAR_PX = 13;
+/** Half a tick label's height at the 11 px font: nearer a pane's edge than this, the pane cuts it. */
+const LABEL_HALF_PX = 7;
 
 type MacdHandles = { hist: ISeriesApi<'Histogram'>; macd: LineApi; signal: LineApi };
 
@@ -174,13 +180,16 @@ interface MacdAxis {
   readonly y1: number;
   /** The pane's middle: of two close tags, the one farther from it moves. */
   readonly mid: number;
+  /** The pane's height: a tick label at its top or bottom edge is left out. */
+  readonly height: number;
 }
 
 function macdAxis(m: MacdHandles): MacdAxis | null {
   const y0 = m.hist.priceToCoordinate(0);
   const y1 = m.hist.priceToCoordinate(1);
   if (y0 === null || y1 === null) return null;
-  return { tagYs: macdTagYs(m), y0, y1, mid: m.hist.getPane().getHeight() / 2 };
+  const height = m.hist.getPane().getHeight();
+  return { tagYs: macdTagYs(m), y0, y1, mid: height / 2, height };
 }
 
 /**
@@ -230,7 +239,13 @@ function macdFormat(axis: MacdAxis | null) {
             prices,
             (p) => axis.y0 + (axis.y1 - axis.y0) * p,
             axis.tagYs,
-            { tagPx: TAG_PX, clearPx: CLEAR_PX, mid: axis.mid },
+            {
+              tagPx: TAG_PX,
+              clearPx: CLEAR_PX,
+              mid: axis.mid,
+              height: axis.height,
+              edgePx: LABEL_HALF_PX,
+            },
             2,
           ),
     minMove: 0.01,
@@ -304,7 +319,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
   // the stylesheet hides the root's overflow, which drops it).
   const scrollAtExpand = useRef(0);
   const chips = useRef<HTMLSpanElement>(null);
-  useClippedInert(chips);
+  const clipped = useClippedInert(chips);
   const panelRef = useRef<HTMLElement>(null);
   const expandRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -530,6 +545,30 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
             </button>
           ))}
         </span>
+        {clipped > 0 && (
+          // The chips that did not fit (the last ones: they wrap in order).
+          <Dropdown
+            title={`${String(clipped)} more indicator${clipped === 1 ? '' : 's'}`}
+            label={<span className={styles.more}>+{clipped}</span>}
+          >
+            {() =>
+              OVERLAYS.slice(OVERLAYS.length - clipped).map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={on.has(o.id)}
+                  title={o.title}
+                  onClick={() => {
+                    toggle(o.id);
+                  }}
+                >
+                  {o.label}
+                </button>
+              ))
+            }
+          </Dropdown>
+        )}
         <span className={ui.spacer} />
         {historyState === 'loading' && <span className={styles.historyNote}>Loading history</span>}
         {historyState === 'unavailable' && (
@@ -599,6 +638,19 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                       <span className={ui.muted}>C</span>{' '}
                       <span className={shown.close >= shown.open ? ui.buy : ui.sell} data-figure="">
                         {showPrice(shown.close, instrument.tick)}
+                      </span>{' '}
+                      <span
+                        className={
+                          shown.close >= (bars[at - 1]?.close ?? shown.open) ? ui.buy : ui.sell
+                        }
+                        data-figure=""
+                        data-testid="chart-change"
+                      >
+                        {changeText(
+                          shown.close,
+                          bars[at - 1]?.close ?? shown.open,
+                          instrument.tick,
+                        )}
                       </span>{' '}
                       <span className={styles.wide}>
                         <span className={ui.muted}>Vol</span>{' '}
@@ -823,8 +875,6 @@ function Canvas({
 }: CanvasProps) {
   const el = useRef<HTMLDivElement>(null);
   const h = useRef<Handles | null>(null);
-  // The resting orders' prices, in chart units: autoscale keeps them in view.
-  const orderPrices = useRef<readonly number[]>([]);
   const pushed = useRef<Pushed | null>(null);
   /** Where the MACD value tags were when its tick labels were last made. */
   const macdKey = useRef<number[] | null>(null);
@@ -851,7 +901,15 @@ function Canvas({
       autoSize: true,
       layout: { background: { color: 'transparent' }, fontSize: 11, attributionLogo: false },
       crosshair: { mode: CrosshairMode.Normal },
-      timeScale: { timeVisible: true, secondsVisible: true },
+      // The newest bar stands clear of the price scale by half a time
+      // label or more: a label on it was drawn centred on the pane's edge
+      // and cut ("09:3").
+      timeScale: {
+        timeVisible: true,
+        secondsVisible: true,
+        barSpacing: BAR_SPACING_PX,
+        rightOffset: TIME_LABEL_ROOM_PX / BAR_SPACING_PX,
+      },
       localization: {
         // Simulated time, in UTC (the axis of `SeriesChart` does the same).
         timeFormatter: (time: Time) => formatSimClock(time),
@@ -867,20 +925,10 @@ function Canvas({
     };
     const candles = chart.addSeries(CandlestickSeries, {
       borderVisible: false,
+      // The range is the candles' alone: a price line (an order far from
+      // the price) never takes part, or the candles flattened to a line to
+      // keep it in view. An order out of range has a tag at the pane's edge.
       priceFormat,
-      // A resting order is never off screen: the range covers its price too.
-      autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => {
-        const r = base();
-        const extra = orderPrices.current;
-        if (r === null || r.priceRange === null || extra.length === 0) return r;
-        return {
-          ...r,
-          priceRange: {
-            minValue: Math.min(r.priceRange.minValue, ...extra),
-            maxValue: Math.max(r.priceRange.maxValue, ...extra),
-          },
-        };
-      },
     });
     const line = (style: LineStyle = LineStyle.Solid) =>
       chart.addSeries(LineSeries, {
@@ -1227,10 +1275,8 @@ function Canvas({
     if (x === null) return;
     const i = instrument;
     const made: IPriceLine[] = [];
-    const prices: number[] = [];
     for (const o of orders.account.openOrders()) {
       if (o.instrument !== i.id || typeof o.side !== 'string') continue;
-      prices.push(priceGeometry(o.price, scale));
       made.push(
         x.candles.createPriceLine({
           price: priceGeometry(o.price, scale),
@@ -1243,10 +1289,7 @@ function Canvas({
         }),
       );
     }
-    orderPrices.current = prices;
-    x.chart.priceScale('right').applyOptions({ autoScale: true });
     return () => {
-      orderPrices.current = [];
       // On unmount the chart is gone already (its cleanup runs first): nothing to remove.
       if (h.current === null) return;
       for (const l of made) x.candles.removePriceLine(l);
@@ -1318,10 +1361,18 @@ function Canvas({
   }, [instrument, orders, eventsVersion, tf, first, count, palette]);
 
   // The order lines' cancel buttons: HTML over the canvas, placed at each
-  // line's y, re-read on a short timer (the price scale moves). A line
-  // scrolled out of the main pane has no button.
+  // line's y, re-read on a short timer (the price scale moves). A line out
+  // of the main pane's range (the range is the candles') has its tag at
+  // the pane's edge, with an arrow to where its price is.
   const [tags, setTags] = useState<
-    readonly { id: bigint; y: number; label: string; text: string; side: string }[]
+    readonly {
+      id: bigint;
+      y: number;
+      edge: OrderTagEdge;
+      label: string;
+      text: string;
+      side: string;
+    }[]
   >([]);
   // Where the oscillator panes start and how wide the price scale is (the
   // in-pane legends and the × inside each order line's label).
@@ -1335,17 +1386,27 @@ function Canvas({
     if (x === null) return;
     const i = instrument;
     const place = () => {
-      const out: { id: bigint; y: number; label: string; text: string; side: string }[] = [];
+      const out: {
+        id: bigint;
+        y: number;
+        edge: OrderTagEdge;
+        label: string;
+        text: string;
+        side: string;
+      }[] = [];
       for (const o of orders.account.openOrders()) {
         if (o.instrument !== i.id || typeof o.side !== 'string') continue;
-        const y = x.candles.priceToCoordinate(priceGeometry(o.price, scale));
+        const at = x.candles.priceToCoordinate(priceGeometry(o.price, scale));
         const height = x.chart.panes().at(0)?.getHeight() ?? 0;
-        if (y === null || y < 0 || y > height) continue;
+        if (at === null || height <= 0) continue;
+        const { y, edge } = orderTagSpot(at, height);
+        const arrow = edge === 'above' ? '↑ ' : edge === 'below' ? '↓ ' : '';
         out.push({
           id: o.orderId,
           y,
+          edge,
           label: `Cancel ${o.side} ${showQuantity(o.leaves, i.lot)} @ ${showPrice(o.price, i.tick)}`,
-          text: `LMT ${o.side.toUpperCase()} ${showQuantity(o.leaves, i.lot)} @ ${showPrice(o.price, i.tick)}`,
+          text: `${arrow}LMT ${o.side.toUpperCase()} ${showQuantity(o.leaves, i.lot)} @ ${showPrice(o.price, i.tick)}`,
           side: o.side,
         });
       }
@@ -1353,7 +1414,13 @@ function Canvas({
         prev.length === out.length &&
         prev.every((t, n) => {
           const o = out.at(n);
-          return o !== undefined && t.id === o.id && t.text === o.text && Math.abs(t.y - o.y) < 0.5;
+          return (
+            o !== undefined &&
+            t.id === o.id &&
+            t.text === o.text &&
+            t.edge === o.edge &&
+            Math.abs(t.y - o.y) < 0.5
+          );
         })
           ? prev
           : out,
@@ -1441,6 +1508,12 @@ function Canvas({
             key={t.id.toString()}
             className={styles.orderTag}
             data-side={t.side}
+            data-edge={t.edge ?? undefined}
+            title={
+              t.edge === null
+                ? undefined
+                : `The order's price is ${t.edge} the chart's range: its line is not in view`
+            }
             style={{
               top: `${String(t.y - 10)}px`,
               right: `${String(frame.axis + 4)}px`,
@@ -1487,6 +1560,50 @@ export function studyText(
   return have >= need ? '—' : `needs ${String(need)} bars (${String(have)})`;
 }
 
+/**
+ * A bar's change from the bar before (from its own open for the first
+ * bar), as the readout shows it after the close: `+1.25 (+0.13%)`. On a
+ * narrow chart it is the line's only figure besides the close.
+ */
+export function changeText(close: Ticks, base: Ticks, tick: PublishedDecimal): string {
+  const diff = close - base;
+  const abs = (diff < 0n ? -diff : diff) as Ticks;
+  const sign = diff > 0n ? '+' : diff < 0n ? '−' : '';
+  const pct = ratioOf(abs, base, 100n, 2);
+  return `${sign}${showPrice(abs, tick)} (${sign}${pct === null ? '—' : formatExact(pct, 2)}%)`;
+}
+
+/** Where an order's price is against the price pane's range: in it (`null`), above or below. */
+export type OrderTagEdge = 'above' | 'below' | null;
+
+/** An order tag's height (CandleChart.module.css `.orderTag`): its top is `y - 10`. */
+const ORDER_TAG_PX = 20;
+
+/**
+ * Where an order line's tag stands in a price pane `height` px tall: on
+ * its line (`at`, the price's y), or, when the price is out of the pane's
+ * range, whole at the edge it is beyond, 2 px in.
+ */
+export function orderTagSpot(at: number, height: number): { y: number; edge: OrderTagEdge } {
+  const inset = ORDER_TAG_PX / 2 + 2;
+  if (at < 0) return { y: inset, edge: 'above' };
+  if (at > height) return { y: height - inset, edge: 'below' };
+  return { y: at, edge: null };
+}
+
+/**
+ * Room right of the newest bar, in px: half the widest time label
+ * ("09:33:15", 8 digits at the axis's 11 px) and a margin, so a label on
+ * the newest bar is drawn whole.
+ */
+export const TIME_LABEL_ROOM_PX = 40;
+/**
+ * The bars' spacing as the chart opens (the library's default), which the
+ * room is counted against: the room is given in bars (`rightOffset`), as
+ * `rightOffsetPixels` hung the page in lightweight-charts 5.3.
+ */
+const BAR_SPACING_PX = 6;
+
 /** Each oscillator pane's height (RSI, MACD), as the design draws them. */
 export const OSCILLATOR_PANE_PX = 110;
 /** The time axis under the panes: not part of any pane's height. */
@@ -1507,20 +1624,26 @@ const MAIN_PANE_MIN_PX = 160;
  * the tab order and the accessibility tree (`inert`); the Indicators menu
  * still has them. Rechecked whenever the group is resized.
  */
-export function useClippedInert(group: { current: HTMLElement | null }): void {
+export function useClippedInert(group: { current: HTMLElement | null }): number {
+  // How many chips are hidden: the toolbar offers them in a "+N" menu, so
+  // none goes away without a trace.
+  const [count, setCount] = useState(0);
   useEffect(() => {
     const el = group.current;
     if (el === null) return;
     const mark = () => {
       const first = el.firstElementChild;
       const top = first instanceof HTMLElement ? first.offsetTop : 0;
+      let n = 0;
       for (const c of el.children) {
         if (!(c instanceof HTMLElement)) continue;
         const hidden = c.offsetTop > top;
+        if (hidden) n += 1;
         c.toggleAttribute('inert', hidden);
         if (hidden) c.setAttribute('aria-hidden', 'true');
         else c.removeAttribute('aria-hidden');
       }
+      setCount(n);
     };
     mark();
     if (typeof ResizeObserver === 'undefined') return;
@@ -1530,6 +1653,7 @@ export function useClippedInert(group: { current: HTMLElement | null }): void {
       o.disconnect();
     };
   }, [group]);
+  return count;
 }
 
 /** The least height of an oscillator pane on a short chart (px). */

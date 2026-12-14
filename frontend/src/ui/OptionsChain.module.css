@@ -267,12 +267,19 @@
   height: 2px;
   background: var(--chart-vwap);
 }
-.swatch[data-kind='calls'] {
+/* The OTM points as the smile draws them (XYChart: 6 px circles, a
+   1.2 px ring in the series colour on the panel colour), a size up. */
+.swatch[data-kind='calls'],
+.swatch[data-kind='puts'] {
+  width: 8px;
+  height: 8px;
   border: 1.5px solid var(--buy-default);
   border-radius: 50%;
+  background: var(--bg-panel);
+  vertical-align: 0;
 }
 .swatch[data-kind='puts'] {
-  border: 1.5px solid var(--sell-default);
+  border-color: var(--sell-default);
 }
 .lower {
   display: grid;
