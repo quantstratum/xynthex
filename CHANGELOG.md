@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Server and frontend: the perpetual header showed a dash for its funding
+  rate for the whole of a live run, which is shorter than the 8 h funding interval and
+  so never publishes a funding record (the 1.0.1 snapshot fix had nothing
+  to send). A perpetual's WS `mark` now carries its predicted funding (the
+  venue's rate of the current premium and the next funding instant), and
+  the header shows that rate with the time to the next funding. SBE and FIX
+  are unchanged.
+
 ## [1.0.1] - 2026-12-14
 
 ### Fixed

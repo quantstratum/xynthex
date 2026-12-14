@@ -696,6 +696,20 @@ export function formatTimeLeft(then: bigint, now: bigint): string {
   return `${String(m / 1440n)}d ${String((m / 60n) % 24n)}h ${String(m % 60n)}m`;
 }
 
+/**
+ * The time from `now` to `then` (simulated ns) in whole minutes, as a
+ * countdown: `7h 05m`, `1d 3h` from a day, `<1m` in the last minute and
+ * `now` once it is reached (the funding countdown of the perpetual header).
+ */
+export function formatCountdown(then: bigint, now: bigint): string {
+  const left = then - now;
+  if (left <= 0n) return 'now';
+  const m = left / 60_000_000_000n;
+  if (m === 0n) return '<1m';
+  if (m >= 1440n) return `${String(m / 1440n)}d ${String((m / 60n) % 24n)}h`;
+  return `${String(m / 60n)}h ${String(m % 60n).padStart(2, '0')}m`;
+}
+
 /** A derived fraction (an implied volatility) as a percent with `d` decimals: `46.3%`. */
 export function formatPercentGeometry(v: number | null | undefined, d: number): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';

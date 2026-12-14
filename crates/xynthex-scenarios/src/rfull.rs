@@ -968,6 +968,20 @@ impl RFullConfig {
         }
     }
 
+    /// The first funding instant of a run that starts at `t0`: on the
+    /// epoch grid of `H` (00, 08 and 16 UTC for 8 h) for a continuous run
+    /// (XM9-M4), `t0 + H` otherwise. `None` past the clock. The scheduler
+    /// arms the first funding here, and the WS edge counts the next ones
+    /// from it (`docs/design/gateway.md` 13.8.2).
+    #[must_use]
+    pub fn first_funding(&self, t0: SimTime) -> Option<SimTime> {
+        if self.continuous.is_some() {
+            next_on_grid(t0, self.funding).ok()
+        } else {
+            t0.checked_add(self.funding).ok()
+        }
+    }
+
     /// The fundamental's regime changes: the library scenario's, or none.
     #[must_use]
     pub fn regimes(&self) -> xynthex_kernels::fundamental::Regimes {
@@ -2717,9 +2731,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         first(self.cfg.premium_interval)?,
                         Slot::System(SystemStep::PremiumSample),
                     )?;
+                    // The same instant the WS edge announces as the next
+                    // funding (`RFullConfig::first_funding`).
                     self.arm(
                         cx,
-                        first(self.cfg.funding)?,
+                        self.cfg
+                            .first_funding(key.t)
+                            .ok_or(ScheduleError::TimeExhausted { now: key.t })?,
                         Slot::System(SystemStep::Funding),
                     )?;
                 } else if let Some(grid) = &self.grid

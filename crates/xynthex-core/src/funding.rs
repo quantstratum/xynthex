@@ -78,6 +78,55 @@ fn checked(value: Option<Decimal>, op: &'static str) -> Result<Decimal> {
     value.ok_or(FundingError::Arithmetic(op))
 }
 
+/// One premium sample (ECON 15.1) from the impact bid price `ibp`, the
+/// impact ask price `iap` and the published index:
+/// `[max(0, IBP - I) - max(0, I - IAP)] / I`.
+///
+/// # Errors
+///
+/// [`FundingError`]: an index at or below 0, or an overflow.
+pub fn premium_sample(ibp: Decimal, iap: Decimal, index: Decimal) -> Result<Decimal> {
+    if index <= Decimal::ZERO {
+        return Err(FundingError::InvalidParam("index"));
+    }
+    let above = checked(ibp.checked_sub(index), "premium")?.max(Decimal::ZERO);
+    let below = checked(index.checked_sub(iap), "premium")?.max(Decimal::ZERO);
+    checked(
+        above.checked_sub(below).and_then(|v| v.checked_div(index)),
+        "premium",
+    )
+}
+
+/// The rate of an interval whose premium index is `premium` (ECON 15.2):
+/// the interest component `i = (r - q) * H / 365 d` and the published rate
+/// `clamp(Pbar + clamp(i - Pbar, -c_1, c_1), -cap, cap)`, rounded half to
+/// even to 10 decimals. A funding event and the edge's predicted rate
+/// (`docs/design/gateway.md` 13.8.2) both use it.
+///
+/// # Errors
+///
+/// [`FundingError::Arithmetic`].
+pub fn rate_of(params: &FundingParams, premium: Decimal) -> Result<(Decimal, Decimal)> {
+    let p = params;
+    let years = checked(
+        Decimal::from(p.interval.0).checked_div(Decimal::from(NS_PER_YEAR)),
+        "interest",
+    )?;
+    let interest = checked(
+        p.r.checked_sub(p.q).and_then(|c| c.checked_mul(years)),
+        "interest",
+    )?;
+    let gap = checked(interest.checked_sub(premium), "rate")?
+        .max(-p.c1)
+        .min(p.c1);
+    let raw = checked(premium.checked_add(gap), "rate")?;
+    let rate = raw
+        .max(-p.cap)
+        .min(p.cap)
+        .round_dp_with_strategy(RATE_DECIMALS, RoundingStrategy::MidpointNearestEven);
+    Ok((interest, rate))
+}
+
 /// The funding state of a run.
 #[derive(Debug, Clone)]
 pub struct FundingEngine {
@@ -183,13 +232,7 @@ impl FundingEngine {
             let (Some(ibp), Some(iap)) = (impact(Side::Sell)?, impact(Side::Buy)?) else {
                 continue;
             };
-            let above = checked(ibp.checked_sub(index), "premium")?.max(Decimal::ZERO);
-            let below = checked(index.checked_sub(iap), "premium")?.max(Decimal::ZERO);
-            let sample = checked(
-                above.checked_sub(below).and_then(|v| v.checked_div(index)),
-                "premium",
-            )?;
-            samples.push(sample);
+            samples.push(premium_sample(ibp, iap, index)?);
         }
         Ok(())
     }
@@ -229,23 +272,7 @@ impl FundingEngine {
             checked(sum.checked_div(Decimal::from(valid)), "premium mean")?
         };
         samples.clear();
-        let p = &self.params;
-        let years = checked(
-            Decimal::from(p.interval.0).checked_div(Decimal::from(NS_PER_YEAR)),
-            "interest",
-        )?;
-        let interest = checked(
-            p.r.checked_sub(p.q).and_then(|c| c.checked_mul(years)),
-            "interest",
-        )?;
-        let gap = checked(interest.checked_sub(premium), "rate")?
-            .max(-p.c1)
-            .min(p.c1);
-        let raw = checked(premium.checked_add(gap), "rate")?;
-        let rate = raw
-            .max(-p.cap)
-            .min(p.cap)
-            .round_dp_with_strategy(RATE_DECIMALS, RoundingStrategy::MidpointNearestEven);
+        let (interest, rate) = rate_of(&self.params, premium)?;
         let mut flows = Vec::new();
         for ((account, id), position) in ledger.positions() {
             if *id != perp || position.q == 0 {

@@ -105,6 +105,8 @@ interface InstrumentState {
   /** Open interest in lots at the last mark release (XM8-14), when the server sends it. */
   openInterest: bigint | null;
   funding: FundingView | null;
+  /** A perpetual's predicted funding from its last mark (gateway.md 13.8.2), when sent. */
+  predicted: PredictedFundingView | null;
   markSeries: Point[];
   fundingSeries: Point[];
 }
@@ -116,6 +118,17 @@ export interface FundingView {
   readonly premium: PublishedDecimal;
   readonly interest: PublishedDecimal;
   readonly mark: PublishedDecimal;
+}
+
+/** A perpetual's predicted funding, as its last mark carried it. */
+export interface PredictedFundingView {
+  readonly rate: PublishedDecimal;
+  readonly premium: PublishedDecimal;
+  readonly interest: PublishedDecimal;
+  /** The next funding instant (simulated ns). */
+  readonly nextFundingT: bigint;
+  /** The release of the mark that carried it. */
+  readonly releaseT: bigint;
 }
 
 /** A point of a charted series: simulated time and the published value. */
@@ -466,6 +479,11 @@ export class MarketStore {
     return this.state.get(id)?.funding ?? null;
   }
 
+  /** A perpetual's predicted funding from its last mark, or `null` (gateway.md 13.8.2). */
+  predictedFunding(id: InstrumentId): PredictedFundingView | null {
+    return this.state.get(id)?.predicted ?? null;
+  }
+
   /** The live option forwards, by expiry. */
   forward(expiry: bigint): Point | null {
     return this.forwards.get(expiry) ?? null;
@@ -591,6 +609,7 @@ export class MarketStore {
     s.candles.clear();
     s.mark = null;
     s.funding = null;
+    s.predicted = null;
     s.markSeries.length = 0;
     s.fundingSeries.length = 0;
     this.notify(`book:${id}`);
@@ -647,6 +666,7 @@ export class MarketStore {
         mark: null,
         openInterest: null,
         funding: null,
+        predicted: null,
         markSeries: [],
         fundingSeries: [],
       };
@@ -894,6 +914,12 @@ export class MarketStore {
           const s = this.entry(m.instrument);
           s.mark = m.value;
           if (m.openInterest !== undefined) s.openInterest = m.openInterest;
+          // A perpetual's predicted funding rides on its mark (13.8.2): the
+          // header shows it before the run's first funding event.
+          if (m.predictedFunding !== undefined) {
+            s.predicted = { ...m.predictedFunding, releaseT: m.releaseT };
+            this.notify(`funding:${m.instrument}`);
+          }
           // An open interest change repeats the last mark with its own
           // `eventT` (XM8-14): only a newer mark is a new point.
           const last = s.markSeries[s.markSeries.length - 1];

@@ -48,6 +48,7 @@ fn run_info() -> RunInfo {
         xyz_quantum: Published::new("0.001").expect("decimal"),
         clock: None,
         economics: None,
+        funding: None,
     }
 }
 
@@ -2549,4 +2550,134 @@ fn run_status_starting_cadence_and_a_hub_gone_mid_run() {
     let (_, body) = http_public(addr, "/api/v1/status");
     assert_eq!(body["phase"], "live");
     server.stop();
+}
+
+/// QA item 10: a live run of the `seconds` preset is far shorter than the
+/// funding interval (8 h), so it never publishes a funding record and the
+/// perpetual's header showed no funding. Under `serve`'s funding terms
+/// every mark of the perpetual carries its predicted funding: the venue's
+/// rate (ECON 15.2) of the view's premium sample and the run's first
+/// funding instant, in the snapshot and in the live stream; no other
+/// instrument's mark carries one.
+#[test]
+fn a_perpetual_mark_carries_its_predicted_funding_before_the_first_funding() {
+    use xynthex_core::funding::rate_of;
+    use xynthex_scenarios::rfull::MarketProfile;
+    use xynthex_types::{Decimal, InstrumentKind};
+    let mut cfg = RFullConfig::seconds(7, 4).with_market(MarketProfile::LIQUID);
+    cfg.external_feeds = feeds();
+    let terms = xynthex_scenarios::serve::run_funding(&cfg).expect("funding terms");
+    assert_eq!(
+        terms.first.0,
+        cfg.start.0 + 8 * 3_600 * NS,
+        "a run that is not continuous funds H after its start"
+    );
+    assert!(terms.first > cfg.end(), "no funding event in the run");
+    let (mut sender, req_tx, notices) = inbox::<Out>(64, 8);
+    let hub = spawn(
+        notices,
+        Hub::without_sessions()
+            .with_feeds(&cfg.external_feeds, [], TRADES_KEPT, COLLATERAL_HELD)
+            .expect("the feeds are declared"),
+    );
+    let queue = Outbound::new(ConnectionKind::Subscriber, 1 << 24, || {});
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    req_tx
+        .try_send(HubRequest::Subscribe {
+            feed: 1,
+            queue: queue.clone(),
+            reply: tx,
+        })
+        .expect("queued");
+    let reader = std::thread::spawn(move || rx.recv().expect("reply").expect("feed 1"));
+    let _ = run_with_hub(&cfg, &mut Afap, false, HostOptions::BENCH, &mut sender);
+    drop(sender);
+    let hub = hub.join().expect("hub");
+    let snapshot = Arc::unwrap_or_clone(reader.join().expect("snapshot"));
+    let view = hub.feed(1).expect("feed").state();
+    let perp = view
+        .instruments
+        .iter()
+        .find(|(_, i)| i.spec.spec().kind == InstrumentKind::Perpetual)
+        .map(|(id, _)| id.0)
+        .expect("a perpetual");
+    let mut session = Session::new(
+        SessionConfig {
+            heartbeat_ms: 1000,
+            snapshot_part_levels: 64,
+            trades_kept: TRADES_KEPT,
+            run: RunInfo {
+                funding: Some(terms),
+                ..run_info()
+            },
+        },
+        Arc::new(tokens()),
+    );
+    let mut frames = Vec::new();
+    frames.extend(all!(session.on_client(
+        r#"{"type":"hello","protocol":1,"token":"operator-token"}"#
+    )));
+    frames.extend(all!(session.on_snapshot(snapshot)));
+    frames.extend(all!(
+        session.on_client(r#"{"type":"subscribe","id":1,"scope":"all"}"#)
+    ));
+    let messages: Vec<Arc<MdMessage>> = queue.drain();
+    // Half the run, then a subscription to the perpetual alone: its
+    // snapshot's mark carries the prediction too.
+    let half = messages.len() / 2;
+    let mut late = Vec::new();
+    for (k, m) in messages.into_iter().enumerate() {
+        frames.extend(all!(session.on_hub(m)));
+        if k == half {
+            while session.busy() {
+                frames.extend(texts(session.pump_all()));
+            }
+        }
+        if k > half
+            && late.is_empty()
+            && !session.busy()
+            && session.mirror().is_some_and(|m| m.at_boundary())
+        {
+            late = all!(session.on_client(&format!(
+                r#"{{"type":"subscribe","id":2,"scope":"instruments","instruments":[{perp}]}}"#
+            )));
+        }
+    }
+    let parsed: Vec<Value> = frames
+        .iter()
+        .chain(&late)
+        .map(|t| serde_json::from_str(t).expect("json"))
+        .collect();
+    assert!(
+        !parsed.iter().any(|v| v["type"] == "fundingRate"),
+        "a run shorter than H has no funding record"
+    );
+    let marks: Vec<&Value> = parsed.iter().filter(|v| v["type"] == "mark").collect();
+    let (perp_marks, others): (Vec<&Value>, Vec<&Value>) =
+        marks.into_iter().partition(|v| v["instrument"] == perp);
+    assert!(perp_marks.len() > 3, "the perpetual is marked every second");
+    assert!(
+        others.iter().all(|v| v.get("predictedFunding").is_none()),
+        "only a perpetual's mark carries a prediction"
+    );
+    let late_marks = late
+        .iter()
+        .filter(|t| t.contains(r#""type":"mark""#))
+        .count();
+    assert_eq!(late_marks, 1, "the late subscription's snapshot mark");
+    let dec = |v: &Value| {
+        v.as_str()
+            .expect("string")
+            .parse::<Decimal>()
+            .expect("decimal")
+    };
+    for m in perp_marks {
+        let p = &m["predictedFunding"];
+        assert!(p.is_object(), "every perpetual mark has one: {m}");
+        assert_eq!(p["nextFundingT"], terms.first.0.to_string(), "{m}");
+        let (interest, rate) = rate_of(&terms.params, dec(&p["premium"])).expect("rate");
+        assert_eq!(dec(&p["rate"]), rate, "{m}");
+        assert_eq!(dec(&p["interest"]), interest, "{m}");
+        assert!(rate.abs() <= terms.params.cap);
+    }
 }
