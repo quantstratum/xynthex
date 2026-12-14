@@ -128,6 +128,30 @@ const REQ_MAX = (1n << 64n) - 1n;
 export const OPEN_TIMEOUT_MS = 15_000;
 /** The wait before Open is offered again after a busy refusal (ms). */
 export const BUSY_BACKOFF_MS = 30_000;
+/** The first automatic retry after an `IngressFull` logon refusal (ms), doubling after each. */
+export const BUSY_RETRY_BASE_MS = 2_000;
+/** The longest wait between automatic retries (ms). */
+export const BUSY_RETRY_CAP_MS = 30_000;
+/** Automatic retries in a row before the client leaves it to Retry. */
+export const BUSY_RETRIES = 6;
+
+/**
+ * A logon refusal the client retries by itself (QA 52): `IngressFull` is
+ * the hub's backpressure, transient, and at a run start every client
+ * reconnects at once. The open continues the user's own Connect or Open;
+ * a reconnect still never opens a session by itself (ADR 0015).
+ */
+export const autoRetried = (reason: string): boolean => reason.startsWith('IngressFull');
+
+/**
+ * The wait before automatic retry `n` (from 0): equal jitter under a cap,
+ * between half the ceiling and all of it, so the clients refused together
+ * do not come back together.
+ */
+export function busyRetryMs(n: number, random: number): number {
+  const ceiling = Math.min(BUSY_RETRY_CAP_MS, BUSY_RETRY_BASE_MS * 2 ** Math.min(n, 30));
+  return Math.floor(ceiling / 2 + (random * ceiling) / 2);
+}
 
 /**
  * A logon refusal: `busy` when the slot or the edge is taken for now
@@ -196,6 +220,10 @@ export class OrdersClient {
     this.busyTimer = null;
   }
   private busyUntil: number | null = null;
+  /** Automatic retries made since the last open or manual Retry. */
+  private busyRetries = 0;
+  /** The pending busy wait ends in an automatic open (QA 52). */
+  private autoRetry = false;
   private refusal: string | null = null;
   /** The user closed the connection after a refusal: said once, until the next Open or refusal. */
   private closedByUser = false;
@@ -526,16 +554,47 @@ export class OrdersClient {
     this.refusal = reason;
     this.closedByUser = false;
     const busy = refusalKind(reason) === 'busy';
-    this.busyUntil = busy ? this.timers.now() + BUSY_BACKOFF_MS : null;
+    const auto = autoRetried(reason) && this.busyRetries < BUSY_RETRIES;
+    const wait = auto ? busyRetryMs(this.busyRetries, this.timers.random()) : BUSY_BACKOFF_MS;
+    if (auto) this.busyRetries += 1;
+    this.autoRetry = auto;
+    this.busyUntil = busy ? this.timers.now() + wait : null;
     this.clearBusyTimer();
     if (busy) {
       this.busyTimer = this.timers.setTimeout(() => {
         this.busyTimer = null;
+        if (this.autoRetry) this.autoOpen();
         this.changed();
-      }, BUSY_BACKOFF_MS);
+      }, wait);
     }
     this.account.closed(reason);
     this.connection.reset();
+  }
+
+  /**
+   * The automatic retry is due: open on this socket once welcomed (the
+   * refusal reset it), with the user's last cancel on disconnect choice.
+   */
+  private autoOpen(): void {
+    this.autoRetry = false;
+    if (this.state === 'open' && this.welcome !== null) this.openSession(this.lastCod);
+    else this.openOnWelcome = this.lastCod;
+  }
+
+  /** An automatic retry of the open is pending (the header says "busy, retrying"). */
+  busyRetrying(): boolean {
+    return this.autoRetry && this.busyTimer !== null;
+  }
+
+  /** Automatic retries made since the last open or manual Retry. */
+  busyRetryCount(): number {
+    return this.busyRetries;
+  }
+
+  /** The busy note's Retry: open now, whatever wait is pending; the automatic retries start afresh. */
+  retryOpenNow(): boolean {
+    this.clearRefusal();
+    return this.openSession(this.lastCod);
   }
 
   /** The last logon refusal, kept across the socket reset that follows it, until the next Open. */
@@ -556,6 +615,8 @@ export class OrdersClient {
   resetConnection(): void {
     this.refusal = null;
     this.closedByUser = true;
+    // The user dropped the connection: no automatic open after it.
+    this.autoRetry = false;
     this.connection.reset();
     this.changed();
   }
@@ -575,6 +636,8 @@ export class OrdersClient {
     this.refusal = null;
     this.closedByUser = false;
     this.busyUntil = null;
+    this.busyRetries = 0;
+    this.autoRetry = false;
     this.clearBusyTimer();
   }
 
@@ -1018,6 +1081,7 @@ export class OrdersClient {
         this.clearOpenTimer();
         // Opened (a refused first open is not one to offer as a reopen).
         this.opened = true;
+        this.busyRetries = 0;
         this.openRequest = null;
         this.lastThrough = null;
         // Recover what was missed while no session was open (S7).

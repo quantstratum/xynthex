@@ -210,6 +210,9 @@
 .streamSummary[data-state='connecting'] {
   color: var(--status-sealing);
 }
+.streamSummary[data-state='waiting'] {
+  color: var(--text-secondary);
+}
 .stream {
   position: relative;
   display: inline-flex;
@@ -225,6 +228,10 @@
 .stream[data-state='connecting'],
 .stream[data-state='reconnecting'] {
   color: var(--status-sealing);
+}
+/* Connected with nothing to trade yet (the run is not live, no session): neutral. */
+.stream[data-state='waiting'] {
+  color: var(--text-secondary);
 }
 .account {
   display: inline-flex;

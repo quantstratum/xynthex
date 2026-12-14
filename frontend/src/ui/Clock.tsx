@@ -28,7 +28,8 @@ export function Clock({
   return (
     <span role="group" aria-label="clock">
       <span title="simulated time (UTC)">
-        sim {t === null ? 'none' : <SimTime text={formatSimTime(t)} />}
+        {/* Before the run has a time the wire may say 0 (the epoch): no real time yet. */}
+        sim {t === null || t === 0n ? '—' : <SimTime text={formatSimTime(t)} />}
       </span>{' '}
       <span className={styles.wall} title="wall time, not simulated">
         {run === null && k !== undefined ? (
