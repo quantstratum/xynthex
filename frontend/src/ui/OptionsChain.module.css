@@ -739,6 +739,20 @@
   max-width: 100%;
   min-width: 0;
 }
+/* The short layout (a window 800 px tall or less, QA 37): the ticket under
+   the contract keeps its own height and never scrolls; the contract's
+   details give way and scroll inside their panel (at 1440 x 757 the Stop
+   form and Available were cut under the column's edge). */
+@media (min-width: 1024px) and (max-width: 1563px) and (max-height: 800px) {
+  .contractColumn > .contract {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .contractColumn > :not(.contract) {
+    flex: none;
+  }
+}
 /* Under 1024 px (no full layout is promised): the contract column goes
    under the chain instead of taking 360 px beside it. */
 @media (width < 1024px) {

@@ -405,7 +405,9 @@
   gap: 48px;
   min-height: 100vh;
   box-sizing: border-box;
-  padding: 0 120px 88px;
+  /* 24 px over the card at least (QA 42: at 1440 x 757 it started at y 0
+     and the page scrolled); 88 px under it for the footer. */
+  padding: 24px 120px 88px;
   background: var(--bg-canvas);
   overflow: hidden;
 }
@@ -712,7 +714,7 @@
 @media (width < 1280px) {
   .gatePage {
     gap: 32px;
-    padding: 0 40px;
+    padding: 24px 40px 88px;
   }
   .stats {
     flex-wrap: wrap;
@@ -724,7 +726,8 @@
   .gatePage {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
-    padding: 24px 16px;
+    /* The footer's room under the card (it ran over the card's foot at 768 x 900). */
+    padding: 24px 16px 72px;
   }
   .pitch {
     margin-top: 0;
@@ -733,6 +736,22 @@
 @media (width < 480px) {
   .card {
     padding: 20px 16px;
+  }
+}
+/* A window 800 px tall or less, the card beside the pitch (QA 42): the
+   card's gaps and padding tighten and the footer moves down, so the card
+   with the empty token error (703 px before) fits 1440 x 757 with 24 px
+   over it and the page does not scroll. */
+@media (max-height: 800px) and (width >= 1000px) {
+  .gatePage {
+    padding-bottom: 48px;
+  }
+  .gatePage > .footer {
+    bottom: 16px;
+  }
+  .card {
+    gap: 12px;
+    padding: 24px;
   }
 }
 
@@ -849,6 +868,18 @@
     flex: 0 0 auto;
     min-height: 0;
     max-height: 45vh;
+  }
+}
+/* Compact and short (a window 800 px tall or less; hooks.ts SHORT, QA 37):
+   the ticket keeps its own height, pinned under the book, and never
+   scrolls; the book takes the rest and shows the whole levels that fit
+   (Ladder's fit). At 1440 x 757 the shared 446 / 294 split left the ticket
+   267 px of its 376 and the submit scrolled out of view. The row is capped
+   so the book keeps its four levels a side (290 px): a ticket taller than
+   that (a confirm, TP/SL) scrolls as before. */
+@media (min-width: 760px) and (max-width: 1563px) and (max-height: 800px) {
+  .body {
+    grid-template-rows: minmax(0, 1fr) fit-content(calc(100% - 290px));
   }
 }
 

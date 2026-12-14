@@ -318,6 +318,135 @@ table td.sideCell {
   }
 }
 
+/* The short layout's ticket (QA 37): pinned under the book at its own
+   height, so laid out tighter; at 1440 x 757 it is about 330 px in Limit
+   and 370 px in Stop with the options open, and nothing scrolls. */
+.ticket.ticketShort {
+  gap: 6px;
+}
+/* The Stop tab: the Stop form under the ticket's side and type rows. */
+.stopsTab {
+  padding: 0 12px 12px;
+}
+.stopsTab p {
+  margin: 0;
+}
+.ticket.ticketShort:has(+ .stopsTab:not([hidden])) {
+  padding-bottom: 6px;
+}
+.stopShort {
+  gap: 6px;
+}
+.stopShort > [class*='stickySubmit'],
+.ticketShort [class*='stickySubmit'] {
+  padding-block: 0;
+}
+/* Under the Stop tab's submit: the answers after Place only (a problem
+   while typing is the preview line's), no line kept empty. */
+.notesShort {
+  min-height: 0;
+}
+/* A line that never wraps: the rest is in its title. */
+.oneLine {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The preview on one line: the notional (or premium) and the IM · Fee
+   badge, which opens the estimate rows under it. */
+.previewShort {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 5px 8px;
+}
+.previewShort > * {
+  order: 2;
+  flex: 1 1 100%;
+}
+.previewShort > :first-child {
+  order: 0;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.previewShort > .estimateBadge {
+  order: 1;
+  flex: none;
+}
+.previewShort[data-estimates='false'] > :not(:first-child, .estimateBadge) {
+  display: none;
+}
+.previewShort[data-estimates='true'] > .estimate {
+  display: flex;
+}
+.estimateBadge {
+  border: 0;
+  cursor: pointer;
+}
+.estimateBadge[aria-expanded='true'] {
+  background: var(--accent-default);
+  color: var(--text-on-accent);
+}
+/* The quantity's shares as chips (no range). */
+.chips .sliderMarks {
+  justify-content: flex-start;
+  gap: 4px;
+}
+.chips .sliderMarks button {
+  flex: 1 1 0;
+  height: 22px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+}
+.chips .sliderMarks button[aria-pressed='true'] {
+  border-color: var(--accent-default);
+  color: var(--text-primary);
+}
+.chips .sliderMarks button[hidden] {
+  display: none;
+}
+/* The advanced options: one 24 px line until More opens them. */
+.advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.advancedLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 24px;
+}
+.advancedSummary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.advancedToggle {
+  flex: none;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: 500 12px/16px var(--font-ui);
+  cursor: pointer;
+}
+.advancedBody {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+.advancedBody > [class*='row'] {
+  gap: 6px;
+}
+
 .summary {
   /* Expand stays at the top right whatever the items wrap to (at 150 to
      200% zoom they take several lines and the collapsed panel cuts them):
@@ -388,6 +517,41 @@ table td.sideCell {
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+}
+/* Tabs past an edge fade out there (QA 41: "Accou" was cut mid word with
+   nothing to say three more tabs were past the edge). */
+.accountTabs[data-fade='right'] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+.accountTabs[data-fade='left'] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+}
+.accountTabs[data-fade='both'] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 32px,
+    #000 calc(100% - 32px),
+    transparent
+  );
+}
+/* The "+N" hint beside them, as the chart toolbar's chips. */
+.moreTabs {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--accent-text);
+  font: 600 11px/14px var(--font-ui);
+  cursor: pointer;
+}
+.moreTabs:hover {
+  background: var(--bg-hover);
 }
 /* One row at every width (the kit's tab bars wrap under 1024 px): three
    rows of tabs and actions ate the table's height at 768. */
