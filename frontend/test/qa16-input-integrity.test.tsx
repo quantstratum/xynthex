@@ -615,12 +615,15 @@ describe('74: the forward label beside the ATM pill', () => {
         expect(atm?.querySelector('[class*="atmPill"]')?.textContent).toBe('980ATM');
         const ids = (atm?.getAttribute('aria-describedby') ?? '').split(' ');
         expect(ids).toHaveLength(1);
-        // The label itself: its name is the whole detail, index included.
-        expect(document.getElementById(ids[0] ?? '')).toBe(note);
+        // A node in the label (QA 75: its text is the whole detail, index
+        // included); the label's name is the same detail.
+        const described = document.getElementById(ids[0] ?? '');
+        expect(described?.parentElement).toBe(note);
+        expect(described?.textContent).toBe(note.getAttribute('aria-label'));
         expect(note.getAttribute('aria-label')).toMatch(
           /^forward [\d.]+, index 977\.08, between strikes/,
         );
-        expect(note.textContent).toBe(`F ${forward}`);
+        expect(note.querySelector('[class*="forwardText"]')?.textContent).toBe(`F ${forward}`);
         // Its pill stands off the line on the side away from it.
         expect(atm?.dataset['forwardEdge']).toBe(edge);
         // No other strike cell is described or shifted.

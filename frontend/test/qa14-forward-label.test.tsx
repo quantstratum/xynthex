@@ -138,8 +138,10 @@ describe('71: the forward label covers no cell text', () => {
     it(`${name}: only "F 977.16" on the line, inside the strike cell; the rest in its tooltip`, () => {
       render(view(setup()));
       const note = screen.getByRole('note', { name: /^forward / });
-      expect(note.textContent).toBe('F 977.16');
-      expect(note.textContent).not.toMatch(/index/);
+      // What shows: the hidden detail (QA 75) is the cell's description.
+      const shown = note.querySelector('[aria-hidden="true"]:not([id])');
+      expect(shown?.textContent).toBe('F 977.16');
+      expect(shown?.textContent).not.toMatch(/index/);
       expect(note.getAttribute('aria-label')).toBe(
         'forward 977.16, index 977.08, between strikes 970 and 980',
       );
