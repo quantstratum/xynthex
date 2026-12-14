@@ -54,6 +54,14 @@ export function qtyProblem(
   return null;
 }
 
+/**
+ * Why a take profit and stop loss pair has nothing to place, or `null`:
+ * both levels blank (QA 78). A blank level is no leg; one is enough.
+ */
+export function tpSlLevelsProblem(tp: string, sl: string): string | null {
+  return tp.trim() === '' && sl.trim() === '' ? 'Set a take profit or a stop loss' : null;
+}
+
 /** The ticket's price check: blank, not a number, 0 or below, or off the tick. */
 export function priceProblem(i: Instrument, price: string): string | null {
   if (price.trim() === '') return 'Enter a price';
