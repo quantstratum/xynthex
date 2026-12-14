@@ -204,6 +204,16 @@ interface RowProps {
   orders: OrdersClient;
   row: ChainRow;
   forward: PublishedDecimal | null;
+  /**
+   * The forward falls between this strike and the next one shown: the row
+   * draws the forward line on its bottom edge (an overlay: no height).
+   * Plain values, not an object, so the row's memo holds.
+   */
+  forwardBelow?: boolean;
+  /** With `forwardBelow`: the index the line's label shows (null elsewhere). */
+  forwardIndex?: PublishedDecimal | null;
+  /** With `forwardBelow`: the next strike shown, under the line (null after the last). */
+  nextStrike?: PublishedDecimal | null;
   now: bigint | null;
   atm: boolean;
   columns: readonly Column[];
@@ -225,7 +235,7 @@ function SideCells({
   selected,
   onSelect,
   onTrade,
-}: Omit<RowProps, 'row' | 'atm'> & {
+}: Omit<RowProps, 'row' | 'atm' | 'forwardBelow' | 'forwardIndex' | 'nextStrike'> & {
   i: Instrument | null;
   side: 'call' | 'put';
   strike: PublishedDecimal;
@@ -380,9 +390,11 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
   useStoreKey(store, 'connection');
   useAccount(orders.account, 'positions');
   const selected = p.selected !== null && (p.selected === c || p.selected === q);
+  const { forwardBelow, forwardIndex, nextStrike, ...cells } = p;
+  const fwd = forwardBelow === true ? p.forward : null;
   return (
-    <tr data-atm={p.atm} data-selected={selected}>
-      <SideCells {...p} i={row.call} side="call" strike={row.strike} />
+    <tr data-atm={p.atm} data-selected={selected} data-forward-below={fwd !== null}>
+      <SideCells {...cells} i={row.call} side="call" strike={row.strike} />
       <td className={styles.strike} data-sticky="both">
         {p.atm ? (
           <span className={styles.atmPill}>
@@ -392,8 +404,15 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
         ) : (
           showPublished(row.strike, decimalsOf(row.strike))
         )}
+        {fwd !== null && (
+          <ForwardTag
+            forward={fwd}
+            strike={row.strike}
+            line={{ index: forwardIndex ?? null, next: nextStrike ?? null }}
+          />
+        )}
       </td>
-      <SideCells {...p} i={row.put} side="put" strike={row.strike} />
+      <SideCells {...cells} i={row.put} side="put" strike={row.strike} />
     </tr>
   );
 });
@@ -1239,9 +1258,9 @@ export function scrollAtmIntoView(wrap: HTMLElement | null): number | null {
   if (r.top >= b.top + head && r.bottom <= b.bottom) return null;
   const fit = r.height > 0 ? Math.floor((b.height - head) / r.height) : 1;
   const above = Math.max(0, Math.floor((fit - 1) / 2));
-  // The top lands on a strike row's edge `above` strikes over the ATM: the
-  // forward line between rows is shorter than a strike row, and counting it
-  // as one would leave the top strike cut.
+  // The top lands on a strike row's edge `above` strikes over the ATM. Every
+  // row is a strike row (the forward line is an overlay, QA 68); a shorter
+  // row (none today) is not counted as a strike.
   let top = r.top;
   let n = 0;
   for (let e = row.previousElementSibling; e instanceof HTMLElement && n < above;) {
@@ -1260,7 +1279,7 @@ export function scrollAtmIntoView(wrap: HTMLElement | null): number | null {
 /**
  * The chain beside an option on the Trade screen: the chain screen's
  * expiry strip, strike window and rows (bid, mark, ask; no greeks), with
- * the forward row, at the instrument's display precision.
+ * the forward line, at the instrument's display precision.
  */
 export function CompactChain({
   market,
@@ -1309,6 +1328,8 @@ export function CompactChain({
     shown.map((r) => r.strike),
     forward,
   );
+  // The strike under the forward line (none when it is past the last shown).
+  const underLine = shown[fAfter + 1]?.strike ?? null;
   const ids = useMemo(
     () => shown.flatMap((r) => [r.call?.id, r.put?.id]).filter((x) => x !== undefined),
     [shown],
@@ -1406,26 +1427,21 @@ export function CompactChain({
           </thead>
           <tbody>
             {shown.map((r, n) => (
-              <ChainRowWithForward
+              <StrikeRow
                 key={r.strike}
-                forwardHere={n === fAfter}
+                store={store}
+                orders={orders}
+                row={r}
                 forward={forward}
-                index={index}
-                span={7}
-                row={
-                  <StrikeRow
-                    store={store}
-                    orders={orders}
-                    row={r}
-                    forward={forward}
-                    now={now}
-                    atm={from + n === atm}
-                    columns={NO_COLUMNS}
-                    selected={selected}
-                    onSelect={onSelect}
-                    onTrade={onTrade}
-                  />
-                }
+                forwardBelow={n === fAfter}
+                forwardIndex={n === fAfter ? index : null}
+                nextStrike={n === fAfter ? underLine : null}
+                now={now}
+                atm={from + n === atm}
+                columns={NO_COLUMNS}
+                selected={selected}
+                onSelect={onSelect}
+                onTrade={onTrade}
               />
             ))}
             {shown.length === 0 && rows.length > 0 && (
@@ -1529,6 +1545,8 @@ export function OptionsChain({
     shown.map((r) => r.strike),
     forward,
   );
+  // The strike under the forward line (none when it is past the last shown).
+  const underLine = shown[fAfter + 1]?.strike ?? null;
   // Watched: the visible strikes, and each expiry's ATM call and put at
   // that expiry's own forward (term structure). `atmKey` names those ATM
   // strikes, so the set changes when a forward moves the ATM, not on every mark.
@@ -1653,26 +1671,21 @@ export function OptionsChain({
               </thead>
               <tbody>
                 {shown.map((r, n) => (
-                  <ChainRowWithForward
+                  <StrikeRow
                     key={r.strike}
-                    forwardHere={n === fAfter}
+                    store={store}
+                    orders={orders}
+                    row={r}
                     forward={forward}
-                    index={index}
-                    span={colCount * 2 + 1}
-                    row={
-                      <StrikeRow
-                        store={store}
-                        orders={orders}
-                        row={r}
-                        forward={forward}
-                        now={now}
-                        atm={from + n === atm}
-                        columns={columns}
-                        selected={selected}
-                        onSelect={choose}
-                        onTrade={onTrade}
-                      />
-                    }
+                    forwardBelow={n === fAfter}
+                    forwardIndex={n === fAfter ? index : null}
+                    nextStrike={n === fAfter ? underLine : null}
+                    now={now}
+                    atm={from + n === atm}
+                    columns={columns}
+                    selected={selected}
+                    onSelect={choose}
+                    onTrade={onTrade}
                   />
                 ))}
                 {shown.length === 0 && rows.length > 0 && (
@@ -1756,33 +1769,47 @@ export function OptionsChain({
   );
 }
 
-/** A strike row, with the forward line after it when the forward falls between it and the next. */
-function ChainRowWithForward({
-  row,
-  forwardHere,
+/** What the forward line between two strikes says: the index, and the strike under the line. */
+export interface ForwardLine {
+  readonly index: PublishedDecimal | null;
+  /** The next strike shown (the line is between it and the row's), or null after the last. */
+  readonly next: PublishedDecimal | null;
+}
+
+/**
+ * The forward line's label: a chip centred on the bottom edge of the strike
+ * cell of the row above the forward (QA 68). It is an overlay: it takes no
+ * height, so no row moves when the forward crosses a strike (it was a table
+ * row of its own, and every row under it moved 17 px with the ticks), and
+ * it lets the pointer through to the prices under it.
+ */
+function ForwardTag({
   forward,
-  index,
-  span,
+  strike,
+  line,
 }: {
-  row: ReactNode;
-  forwardHere: boolean;
-  forward: PublishedDecimal | null;
-  index: PublishedDecimal | null;
-  span: number;
+  forward: PublishedDecimal;
+  strike: PublishedDecimal;
+  line: ForwardLine;
 }) {
+  const f = showPublished(forward, 2);
+  const index = line.index === null ? null : showPublished(line.index, 2);
+  const k = showPublished(strike, decimalsOf(strike));
+  const where =
+    line.next === null
+      ? `above strike ${k}`
+      : `between strikes ${k} and ${showPublished(line.next, decimalsOf(line.next))}`;
   return (
-    <>
-      {row}
-      {forwardHere && forward !== null && (
-        <tr className={styles.forwardRow} aria-label="forward">
-          <td colSpan={span}>
-            <span className={styles.forwardTag}>
-              F {showPublished(forward, 2)}
-              {index === null ? '' : ` · index ${showPublished(index, 2)}`}
-            </span>
-          </td>
-        </tr>
-      )}
-    </>
+    <span
+      className={styles.forwardTag}
+      role="note"
+      aria-label={`forward ${f}${index === null ? '' : `, index ${index}`}, ${where}`}
+      data-testid="forward-line"
+    >
+      <span aria-hidden="true">
+        F {f}
+        {index === null ? '' : ` · index ${index}`}
+      </span>
+    </span>
   );
 }

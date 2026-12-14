@@ -3042,13 +3042,14 @@ describe('the indicator panes have readable heights', () => {
     // A short window: the price pane keeps 240, the oscillators share the rest.
     expect(paneHeights(413, 2)).toEqual([240, 72.5, 72.5]);
     expect(paneHeights(488, 2)).toEqual([240, 110, 110]);
-    // Shorter still: each oscillator keeps 32 px, the price pane the rest.
-    expect(paneHeights(300, 2)).toEqual([208, 32, 32]);
-    expect(paneHeights(150, 2)).toEqual([58, 32, 32]);
+    // Shorter still (panes the user expanded past the room, QA 69): each
+    // oscillator keeps 60 px, the price pane the rest.
+    expect(paneHeights(300, 2)).toEqual([152, 60, 60]);
+    expect(paneHeights(300, 1)).toEqual([212, 60]);
     for (const t of [200, 300, 400, 588]) {
       const h = paneHeights(t, 2);
       expect(h.reduce((x, y) => x + y, 0)).toBe(t - 28);
-      expect(h[0]).toBeGreaterThanOrEqual(Math.min(240, t - 28 - 64));
+      expect(h[0]).toBeGreaterThanOrEqual(Math.min(240, t - 28 - 120));
     }
   });
 });
