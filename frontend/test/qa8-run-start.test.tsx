@@ -19,6 +19,7 @@ import {
 } from '../src/client/orders';
 import type { PublicStatus } from '../src/client/status';
 import { App } from '../src/ui/App';
+import { Clock } from '../src/ui/Clock';
 import { elapsedText, startCountdown } from '../src/ui/RunStates';
 import {
   marketDisplay,
@@ -120,6 +121,42 @@ describe('QA r8 a: the Starting card says what it waits for', () => {
     const clock = screen.getByRole('group', { name: 'clock' });
     expect(clock.textContent).not.toMatch(/1970/);
     expect(clock.textContent).toMatch(/^sim —/);
+  });
+});
+
+describe('QA r8 c: no epoch clock', () => {
+  it('a time before the run start is no time; the run start is', () => {
+    const net = new FakeNet();
+    const market = new MarketClient({
+      url: 'u',
+      token: 't',
+      socket: net.factory,
+      timers: new FakeTimers(),
+    });
+    market.start();
+    const s = net.last();
+    s.open();
+    s.emit(welcome());
+    const E = '1806048000000000000';
+    s.emit({
+      type: 'runStatus',
+      k: '1',
+      lagNs: '0',
+      lateCount: '0',
+      sealed: false,
+      phase: 'starting',
+      startT: E,
+    });
+    // A frame released at a small time (not the run's): still no real time.
+    s.emit({ type: 'heartbeat', feedSeq: '1', releaseT: '1000' });
+    render(<Clock store={market.store} />);
+    expect(screen.getByRole('group', { name: 'clock' }).textContent).toMatch(/^sim —/);
+    act(() => {
+      s.emit({ type: 'heartbeat', feedSeq: '2', releaseT: E });
+    });
+    expect(screen.getByRole('group', { name: 'clock' }).textContent).toMatch(
+      /^sim 2027-03-26 08:00:00\.000/,
+    );
   });
 });
 
