@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-14
+
+### Fixed
+
+- Frontend: a stop whose level is already crossed says so first, in the sell colour and in the title, and its estimate uses the last trade it will fill near, not the level.
+- Frontend: a limit more than 5% from the mark shows "through the market" or "away from the market" under Send and asks for confirmation ("Edit price" / "Send anyway"); confirmations overlay the ticket instead of pushing its controls.
+- Frontend: switching the ticket to Stop no longer moves its top rows.
+
 ## [1.0.5] - 2026-12-14
 
 ### Fixed
