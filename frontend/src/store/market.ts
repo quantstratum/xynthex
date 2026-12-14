@@ -179,6 +179,8 @@ export class MarketStore {
     });
   private connection: Connection = 'disconnected';
   private readonly instruments = new Map<InstrumentId, Instrument>();
+  /** The instruments by symbol: what a route names, since ids are run-local. */
+  private readonly symbols = new Map<string, Instrument>();
   private readonly state = new Map<InstrumentId, InstrumentState>();
   private defSeq: bigint | null = null;
   private defSync: SyncState = 'idle';
@@ -282,6 +284,11 @@ export class MarketStore {
 
   instrument(id: InstrumentId): Instrument | undefined {
     return this.instruments.get(id);
+  }
+
+  /** The instrument this run lists under `symbol`. */
+  instrumentBySymbol(symbol: string): Instrument | undefined {
+    return this.symbols.get(symbol);
   }
 
   /** Every listed instrument, by product then expiry, strike, call before put. */
@@ -514,6 +521,7 @@ export class MarketStore {
     const held = [...this.state.keys()];
     this.firstMarks.clear();
     this.instruments.clear();
+    this.symbols.clear();
     this.state.clear();
     // The remembered stream states belong to the old run (N3 of !98).
     this.shownState.clear();
@@ -727,8 +735,10 @@ export class MarketStore {
   }
 
   private define(m: InstrumentDefinition): void {
-    const known = this.instruments.has(m.instrument);
-    this.instruments.set(m.instrument, {
+    const was = this.instruments.get(m.instrument);
+    const known = was !== undefined;
+    if (was !== undefined && this.symbols.get(was.symbol) === was) this.symbols.delete(was.symbol);
+    const instrument: Instrument = {
       id: m.instrument,
       symbol: m.symbol,
       kind: m.kind,
@@ -744,7 +754,9 @@ export class MarketStore {
       underlying: m.underlying,
       quote: m.quote,
       ...(m.settlementWindow === undefined ? {} : { settlementWindow: m.settlementWindow }),
-    });
+    };
+    this.instruments.set(m.instrument, instrument);
+    this.symbols.set(m.symbol, instrument);
     this.sortedCache = null;
     // A definition implies an empty book at instSeq 0 (13.2): a new listing
     // under `all` is live with no snapshot.
@@ -784,7 +796,9 @@ export class MarketStore {
         if (!this.acceptDef(m.defSeq, m.instrument, false)) return;
         const i = this.instruments.get(m.instrument);
         if (i) {
-          this.instruments.set(m.instrument, { ...i, status: m.status });
+          const next = { ...i, status: m.status };
+          this.instruments.set(m.instrument, next);
+          this.symbols.set(i.symbol, next);
           this.sortedCache = null;
           this.notify(`instrument:${m.instrument}`);
           this.notify('instruments');

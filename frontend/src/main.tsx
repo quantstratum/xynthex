@@ -20,6 +20,7 @@ import {
   readTheme,
   themeStorage,
 } from './ui/theme';
+import { clearRoute } from './ui/selection';
 import { connectingProps, TokenGate, type LoginChoice } from './ui/TokenGate';
 import { tokenAction } from './ui/tokenStore';
 import './ui/tokens.css';
@@ -158,6 +159,9 @@ function Root() {
     clients?.orders.stop();
     // Forget the token too: a reload must not connect again on its own.
     forgetToken();
+    // And the route: the next session starts on the default screen, not on
+    // an instrument this one chose.
+    clearRoute(history, location);
     if (authUser !== null) {
       void logoutAuth();
       setAuthUser(null);

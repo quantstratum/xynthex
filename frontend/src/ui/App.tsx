@@ -19,7 +19,7 @@ import {
   useStoreKey,
 } from './hooks';
 import { OrderBook } from './OrderBook';
-import { readRoute, writeRoute, type Screen } from './selection';
+import { readRoute, writeRoute, type Route, type Screen } from './selection';
 import { VerifyMismatchBanner } from './PreviousRun';
 import { NavRail, TopBar, type View } from './Shell';
 import { installReveal } from './reveal';
@@ -71,17 +71,53 @@ export function App({
 }: AppProps) {
   const store = market.store;
   const [accountModalOpen, setAccountModalOpen] = useState(false);
-  const [chosen, setSelected] = useState<InstrumentId | null>(() => readRoute(location.hash).id);
+  // What the route names: a symbol, or an old link's run-local id until it resolves.
+  const [chosen, setChosen] = useState<Pick<Route, 'symbol' | 'id'>>(() => {
+    const r = readRoute(location.hash);
+    return { symbol: r.symbol, id: r.id };
+  });
   const [view, setViewState] = useState<View>(() => readRoute(location.hash).screen);
   // The route as last written (the hash), read by the navigation callbacks.
-  const route = useRef<{ id: InstrumentId | null; screen: Screen }>({ id: chosen, screen: view });
+  const route = useRef<Route>({ ...chosen, screen: view });
   const [pickedExpiry, setPickedExpiry] = useState<bigint | null>(null);
   const [prefill, setPrefill] = useState<(Prefill & { id: InstrumentId }) | null>(null);
   useStoreKey(store, 'connection');
   useStoreKey(store, 'run');
   useStoreKey(store, 'instruments');
-  // With nothing chosen yet, the perpetual (the design's default screen).
-  const selected = chosen ?? store.instrumentList().find((i) => i.kind === 'Perpetual')?.id ?? null;
+  const defaultId = store.instrumentList().find((i) => i.kind === 'Perpetual')?.id ?? null;
+  // With nothing chosen yet, the perpetual (the design's default screen). A
+  // symbol is this run's instrument of that name, or none until the run
+  // lists it: never whatever now has the id it had in another run.
+  const selected =
+    chosen.symbol !== null
+      ? (store.instrumentBySymbol(chosen.symbol)?.id ?? null)
+      : (chosen.id ?? defaultId);
+  // An old link's `#i=`, once this run defines the id: from then on the
+  // route names its symbol (the entry is rewritten, not pushed).
+  const linkedSymbol =
+    chosen.symbol === null && chosen.id !== null ? store.instrument(chosen.id)?.symbol : undefined;
+  if (linkedSymbol !== undefined) setChosen({ symbol: linkedSymbol, id: null });
+  useEffect(() => {
+    const r = route.current;
+    if (chosen.symbol === null || r.symbol !== null || r.id === null) return;
+    route.current = { ...r, symbol: chosen.symbol, id: null };
+    history.replaceState(null, '', writeRoute(route.current));
+  }, [chosen.symbol]);
+  // A run change: an old link's id not yet resolved may name another
+  // contract in the new run, so it is dropped; a pending prefill names an
+  // id of the old run, so it goes too. A symbol stays: the new run's
+  // instrument of that name is selected once it is listed.
+  useEffect(
+    () =>
+      market.onNewRun(() => {
+        setPrefill(null);
+        if (route.current.symbol !== null || route.current.id === null) return;
+        route.current = { ...route.current, id: null };
+        history.replaceState(null, '', writeRoute(route.current));
+        setChosen({ symbol: null, id: null });
+      }),
+    [market],
+  );
   // The stream state only, not every delta of the selected book (one
   // update re-renders one row, plan row 18).
   useStoreKey(store, selected === null ? 'none' : `state:${selected}`);
@@ -102,12 +138,13 @@ export function App({
     };
   }, [market, selected]);
 
-  // An edited link or Back / Forward changes `#i=`: follow it.
+  // An edited link or Back / Forward changes `#s=` (or an old `#i=`): follow it.
   useEffect(() => {
     const follow = () => {
       const r = readRoute(location.hash);
-      route.current = { id: r.id ?? route.current.id, screen: r.screen };
-      if (r.id !== null) setSelected(r.id);
+      const named = r.symbol !== null || r.id !== null;
+      route.current = named ? r : { ...route.current, screen: r.screen };
+      if (named) setChosen({ symbol: r.symbol, id: r.id });
       setViewState(r.screen);
     };
     window.addEventListener('hashchange', follow);
@@ -119,20 +156,30 @@ export function App({
   }, []);
 
   // The screen and the instrument live in the hash: a reload or a link
-  // opens the same screen (`#i=43&v=chain`).
+  // opens the same screen (`#s=XYZ-20270105-1000-C&v=chain`).
   // One place writes the hash, once per move. A new screen is a history
   // entry (Back returns to the screen before); a new instrument on the same
   // screen replaces the entry.
-  const navigate = useCallback((id: InstrumentId | null, screen: Screen) => {
-    const was = route.current;
-    const next = { id: id ?? was.id, screen };
-    route.current = next;
-    const hash = writeRoute(next.id, next.screen);
-    if (next.screen !== was.screen) history.pushState(null, '', hash);
-    else history.replaceState(null, '', hash);
-    if (next.id !== null) setSelected(next.id);
-    setViewState(next.screen);
-  }, []);
+  const navigate = useCallback(
+    (id: InstrumentId | null, screen: Screen) => {
+      const was = route.current;
+      // The route keeps the symbol: the id is only this run's name for it.
+      const symbol = id === null ? null : (store.instrument(id)?.symbol ?? null);
+      const next: Route =
+        id === null
+          ? { ...was, screen }
+          : symbol !== null
+            ? { symbol, id: null, screen }
+            : { symbol: null, id, screen };
+      route.current = next;
+      const hash = writeRoute(next);
+      if (next.screen !== was.screen) history.pushState(null, '', hash);
+      else history.replaceState(null, '', hash);
+      if (id !== null) setChosen({ symbol: next.symbol, id: next.id });
+      setViewState(next.screen);
+    },
+    [store],
+  );
   const select = useCallback(
     (id: InstrumentId) => {
       navigate(id, route.current.screen);
@@ -182,10 +229,12 @@ export function App({
   const stale = store.connectionState() !== 'open';
   const instrument = selected === null ? undefined : store.instrument(selected);
   const closed = entryClosed(phase, instrument?.status);
-  // A linked id the run does not list (`#i=99999`), once the definitions are
-  // in; before that the screen says it is loading, not "no instrument".
+  // A linked symbol or id the run does not list (`#s=XYZ-OLD`, `#i=99999`),
+  // once the definitions are in; before that the screen says it is loading,
+  // not "no instrument".
   const defsLive = store.definitionsState() === 'live';
-  const unknownId = selected !== null && instrument === undefined && defsLive ? selected : null;
+  const linkName = chosen.symbol ?? (chosen.id === null ? null : String(chosen.id));
+  const unknownName = linkName !== null && instrument === undefined && defsLive ? linkName : null;
   const loading = instrument === undefined && !defsLive;
   // Set by "Go to <default>": once that instrument has resolved, focus the
   // order ticket (the skip link's target) or, with no ticket (no account, no
@@ -230,7 +279,6 @@ export function App({
   }, []);
   // The top bar's instrument picker, opened from the unknown-instrument card.
   const openPickerRef = useRef<(() => void) | null>(null);
-  const defaultId = store.instrumentList().find((i) => i.kind === 'Perpetual')?.id ?? null;
   const missing = loading ? 'Loading the instruments…' : 'Select an instrument.';
   // Each prefill is one event: a fresh number, dropped once a ticket applies
   // it, so a remounted ticket (another instrument and back) never sees it again.
@@ -370,9 +418,9 @@ export function App({
           />
         ) : view === 'portfolio' ? (
           <Portfolio market={market} orders={orders} phase={phase} onClose={close} />
-        ) : unknownId !== null ? (
+        ) : unknownName !== null ? (
           <main className={`${ui.panel} ${styles.unknown}`} aria-label="trade">
-            <h1 className={ui.title}>Instrument {String(unknownId)} is not in this run</h1>
+            <h1 className={ui.title}>Instrument {unknownName} is not in this run</h1>
             <p className={ui.secondary}>
               The link names an instrument this run does not list. Pick one, or go to the default.
             </p>
