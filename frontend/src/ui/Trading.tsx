@@ -300,6 +300,9 @@ export function TicketPanel({
   const [price, setPriceText] = useState('');
   // A far-price confirm asked about one price: an edit drops it.
   const [farAsk, setFarAsk] = useState<FarPrice | null>(null);
+  // Each ask, counted: Send or Enter again while it is open (the focus back
+  // in the price) asks anew, and the confirm takes the focus again (QA 67c).
+  const [asks, setAsks] = useState(0);
   const setPrice = (v: string) => {
     setPriceText(v);
     setFarAsk(null);
@@ -517,6 +520,7 @@ export function TicketPanel({
         const far = farPriceNote(instrument, parsePrice(price, instrument.tick), side, market);
         if (far !== null) {
           setFarAsk(far);
+          setAsks((n) => n + 1);
           return;
         }
       } catch (err) {
@@ -586,7 +590,9 @@ export function TicketPanel({
     problem !== null && problem !== priceBad && problem !== qtyBad && message === null
       ? problem
       : null;
-  const farShown = sendProblem === null ? farNote : null;
+  // While the confirm asks, the line says what it asks about: one value
+  // for both, not the mark of a later render (49.9% over 49.8%, QA 67a).
+  const farShown = sendProblem === null ? (farAsk ?? farNote) : null;
   const qtyProblemId = `${fieldIds}-qty-problem`;
   const contractId = `${fieldIds}-contract`;
   const contract = contractHint(i);
@@ -1113,8 +1119,10 @@ export function TicketPanel({
                 it was (a second click asks again, never sends). */}
                 {farAsk !== null && open && closed === null && connected && (
                   <ConfirmBar
-                    className={styles.confirmOver}
+                    key={asks}
+                    over
                     text={`${farAsk.text}.`}
+                    short={`${farAsk.short}.`}
                     openerRef={sendRef}
                     detail={[farAsk.detail]}
                     // The safe answer (and Escape) goes back to the price to fix it.
@@ -3401,6 +3409,12 @@ export const FAR_PERCENT = 5n;
 export interface FarPrice {
   /** "Limit 48.6% through the market: fills like a market order", or "Limit 30.0% away from the market". */
   readonly text: string;
+  /**
+   * The confirm's one line, whole in the narrowest ticket (276 px at 1920
+   * wide; QA 66): "Limit 48.6% through the market". What it means is on
+   * the line under Send, and in the confirm's title.
+   */
+  readonly short: string;
   /** "1,500.00 against the mark 1,009.00". */
   readonly detail: string;
   /** On the side that takes: it fills at once, like a market order. */
@@ -3453,6 +3467,7 @@ export function farPriceNote(
     text: through
       ? `Limit ${share}% through the market: fills like a market order`
       : `Limit ${share}% away from the market`,
+    short: `Limit ${share}% ${through ? 'through' : 'away from'} the market`,
     detail: `${showPrice(ticks, i.tick)} against the ${what} ${showExact(ref, priceDecimals(i.tick))}`,
     through,
   };
