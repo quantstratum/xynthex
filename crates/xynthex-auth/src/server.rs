@@ -874,7 +874,7 @@ struct DepositBody {
     tag = "Account",
     operation_id = "deposit",
     summary = "Deposit test funds",
-    description = "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^18.",
+    description = "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^15.",
     request_body = DepositBody,
     responses(
         (status = 200, description = "The venue took the deposit.", body = shapes::DepositAccepted),

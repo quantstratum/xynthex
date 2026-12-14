@@ -213,6 +213,55 @@
   gap: 4px;
 }
 
+/* An amount field's line (QA 72): its problem in the error colour, else
+   its note; one line, kept when empty, so nothing under it moves. */
+.fieldNote {
+  height: 14px;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fieldNote[data-tone='error'] {
+  color: var(--status-error);
+}
+
+/* The deposit's button and, beside it, its last result: a box of a fixed
+   height (two lines at most, the rest in its title), kept when empty, so a
+   message never moves the button or the modal (QA 72). */
+.depositBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.depositStatus {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  height: 32px;
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+.depositStatus[data-tone='ok'] {
+  color: var(--buy-text);
+}
+.depositStatus[data-tone='error'] {
+  color: var(--status-error);
+}
+.depositStatusText {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.depositButton {
+  flex: none;
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -385,6 +434,12 @@
   .cards,
   .fields {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* The result above a full width button. */
+  .depositBar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
   }
   .profileField {
     flex: 1 1 100%;

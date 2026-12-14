@@ -214,7 +214,9 @@ describe('6b: the modal reads as a panel with a clear task', () => {
     expect(usdc.parentElement?.className).toContain(ui.inputBox);
     expect(usdc.parentElement?.textContent).toBe('USDC');
     expect(lots.parentElement?.textContent).toBe('lots');
-    const help = document.getElementById(usdc.getAttribute('aria-describedby') ?? '');
+    // The field's own line first, then the help on what a deposit does.
+    const [, helpId] = (usdc.getAttribute('aria-describedby') ?? '').split(' ');
+    const help = document.getElementById(helpId ?? '');
     expect(help?.textContent).toBe(DEPOSIT_HELP);
     fireEvent.click(screen.getByRole('button', { name: 'Add 10000 USDC' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add 1000000 USDC' }));
@@ -224,13 +226,14 @@ describe('6b: the modal reads as a panel with a clear task', () => {
     fireEvent.click(screen.getByRole('button', { name: 'lots down' }));
     expect(lots.value).toBe('0');
     fireEvent.click(screen.getByRole('button', { name: 'Deposit into live market' }));
-    expect(await screen.findByText('Deposit accepted: +1010000 USDC, +0 XYZ.')).toBeTruthy();
+    expect(await screen.findByText('Deposit accepted: +1,010,000 USDC.')).toBeTruthy();
     expect(auth.calls.find((c) => c.url === '/auth/deposit')?.body).toEqual({
       cash: 1_010_000_000_000,
       base: 0,
     });
-    // The notice can be dismissed.
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    // The result line clears once an amount is edited (QA 72: it replaced
+    // the dismissable banner that pushed the form down).
+    fireEvent.click(screen.getByRole('button', { name: 'Add 10000 USDC' }));
     expect(screen.queryByText(/Deposit accepted/)).toBeNull();
   });
 });
