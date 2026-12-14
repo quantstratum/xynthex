@@ -15,6 +15,7 @@ export function ConfirmBar({
   onCancel,
   onCancelClick = onCancel,
   openerRef,
+  className = '',
 }: {
   text: string;
   detail: readonly string[];
@@ -34,6 +35,8 @@ export function ConfirmBar({
    * focused element is no guide there.
    */
   openerRef?: RefObject<HTMLElement | null> | undefined;
+  /** Where it is drawn: over the rows above a ticket's submit (`confirmOver`), so nothing moves. */
+  className?: string | undefined;
 }) {
   // The safe answer has the focus: Enter on an opened confirm keeps, never acts.
   const keep = useRef<HTMLButtonElement>(null);
@@ -57,7 +60,7 @@ export function ConfirmBar({
   }, [openerRef]);
   return (
     <div
-      className={`${ui.notice} ${styles.confirm}`}
+      className={`${ui.notice} ${styles.confirm} ${className}`}
       role="alertdialog"
       aria-label={label}
       onKeyDown={(e) => {

@@ -389,18 +389,25 @@ describe('the far-limit confirm on options', () => {
     top: () => null,
   } as unknown as MarketStore;
   it('a buy at the ask of a cheap option is not far: under 20 ticks away', () => {
-    expect(farPriceNote(option, 4n as Ticks, cheap)).toBeNull();
+    expect(farPriceNote(option, 4n as Ticks, 'buy', cheap)).toBeNull();
   });
-  it('an option more than 50% and 20 ticks away still asks', () => {
-    expect(farPriceNote(option, 40n as Ticks, cheap)).toMatch(/far from the mark/);
+  it('an option more than 5% and 20 ticks away still asks', () => {
+    expect(farPriceNote(option, 40n as Ticks, 'buy', cheap)?.text).toMatch(
+      /^Limit 1,900\.0% through the market/,
+    );
   });
-  it('a perpetual keeps the 50% rule alone', () => {
+  it('a perpetual keeps the 5% rule alone', () => {
     const perp = {
       mark: () => publishedFromWire('0.10'),
       top: () => null,
     } as unknown as MarketStore;
     expect(
-      farPriceNote({ ...option, kind: 'Perpetual' } as unknown as Instrument, 4n as Ticks, perp),
-    ).toMatch(/far/);
+      farPriceNote(
+        { ...option, kind: 'Perpetual' } as unknown as Instrument,
+        4n as Ticks,
+        'buy',
+        perp,
+      )?.text,
+    ).toMatch(/through the market/);
   });
 });
