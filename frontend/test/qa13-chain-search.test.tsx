@@ -163,8 +163,9 @@ describe('68: the forward line is an overlay, no row moves when the forward cros
       expect(note.getAttribute('aria-label')).toBe(
         'forward 1,000.26, index 1,000.26, between strikes 1,000 and 1,025',
       );
-      // Its label: "F" and the forward only, the index in the tooltip (QA 71).
-      expect(note.textContent).toBe('F 1,000.26');
+      // Its label: "F" and the forward only, the index in the tooltip (QA 71)
+      // and in its hidden detail (QA 75).
+      expect(note.querySelector('[aria-hidden="true"]:not([id])')?.textContent).toBe('F 1,000.26');
       // The QA's tick: the forward from 1,000.26 to 999.66 and back crosses
       // the 1,000 strike. The same rows, the line on another edge.
       c.moveForward('999.66', 2);
