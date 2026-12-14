@@ -351,6 +351,42 @@
   pointer-events: none;
 }
 
+/* The indicator panes folded for want of room (QA 69): chips at the price
+   pane's bottom left, each expands its pane. */
+.foldedPanes {
+  position: absolute;
+  z-index: 3;
+  left: 8px;
+  display: flex;
+  gap: 4px;
+}
+.foldedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 4px 0 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--bg-panel) 85%, transparent);
+  color: var(--text-secondary);
+  font: 400 11px/14px var(--font-num);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.foldedChip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.foldedChip:focus-visible {
+  outline: 2px solid var(--accent-default);
+  outline-offset: 1px;
+}
+/* The icon is a masked span. */
+.foldedChip[aria-expanded='true'] > span {
+  transform: rotate(180deg);
+}
+
 /* A narrow chart panel (the Trade screen under about 1000 px): the toolbar
    wraps its controls onto more rows rather than past the panel's edge. */
 @media (width < 1024px) {

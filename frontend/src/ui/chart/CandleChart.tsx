@@ -317,8 +317,26 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
   // hover too). At 768 x 757 five lines covered a third of the pane.
   const wrapRef = useRef<HTMLDivElement>(null);
   const [legendOpen, setLegendOpen] = useState(false);
-  const oscillators = (on.has('rsi') ? 1 : 0) + (on.has('macd') ? 1 : 0);
-  const tight = useTightLegend(wrapRef, oscillators);
+  // The oscillator panes that fit at 60 px each under a 240 px price pane;
+  // the others fold into chips the user can expand (QA 69: on an option,
+  // over the chain, RSI and MACD were squashed to 25 px each).
+  const box = useBoxSize(wrapRef);
+  const [unfolded, setUnfolded] = useState<Oscillator | null>(null);
+  const fold = useMemo(
+    () =>
+      foldPanes(
+        box.height,
+        OSCILLATORS.filter((o) => on.has(o)),
+        unfolded,
+      ),
+    [box.height, on, unfolded],
+  );
+  // The overlays the canvas draws: the folded oscillators are not among them.
+  const paned = useMemo(
+    () => new Set([...on].filter((o) => !(fold.folded as readonly string[]).includes(o))),
+    [on, fold],
+  );
+  const tight = tightLegend(box.width, box.height, fold.paned.length);
   const collapsed = tight && !legendOpen;
   const [kind, setKind] = useState<ChartKind>(initial.kind);
   useEffect(() => {
@@ -730,7 +748,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                 scale={scale}
                 g={g}
                 lines={lines}
-                on={on}
+                on={paned}
                 kind={kind}
                 tf={tf}
                 shape={shape}
@@ -739,6 +757,22 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                 onHover={setHover}
                 at={at}
                 legend={readoutRef}
+              />
+            )}
+            {(fold.folded.length > 0 || fold.forced) && (
+              <FoldedPanes
+                fold={fold}
+                // Over the price pane's bottom left, clear of the attribution
+                // under the last pane.
+                top={
+                  (paneHeights(box.height, fold.paned.length)[0] ?? 0) -
+                  FOLDED_CHIP_PX -
+                  (fold.paned.length === 0 ? 20 : 4)
+                }
+                onExpand={setUnfolded}
+                onFold={() => {
+                  setUnfolded(null);
+                }}
               />
             )}
           </div>
@@ -1875,21 +1909,126 @@ export function tightLegend(width: number, height: number, oscillators: number):
   return width < TIGHT_LEGEND_WIDTH_PX || main < MAIN_PANE_MIN_PX;
 }
 
-/** `tightLegend` of the chart's box, kept as it resizes. */
-function useTightLegend(box: RefObject<HTMLElement | null>, oscillators: number): boolean {
-  const [tight, setTight] = useState(false);
+/** The chart box's size in px, kept as it resizes (0 by 0 until laid out). */
+function useBoxSize(box: RefObject<HTMLElement | null>): { width: number; height: number } {
+  const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const el = box.current;
     if (el === null || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      setTight(tightLegend(el.clientWidth, el.clientHeight, oscillators));
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      setSize((s) => (s.width === width && s.height === height ? s : { width, height }));
     });
     ro.observe(el);
     return () => {
       ro.disconnect();
     };
-  }, [box, oscillators]);
-  return tight;
+  }, [box]);
+  return size;
+}
+
+/** The indicators drawn in panes of their own under the price pane, in pane order. */
+export type Oscillator = 'rsi' | 'macd';
+export const OSCILLATORS: readonly Oscillator[] = ['rsi', 'macd'];
+const OSCILLATOR_LABEL: Readonly<Record<Oscillator, string>> = {
+  rsi: 'RSI 14',
+  macd: 'MACD 12 26 9',
+};
+
+/** Which oscillator panes the chart draws and which it folds (QA 69). */
+export interface PaneFold {
+  /** Drawn in panes, in pane order. */
+  readonly paned: readonly Oscillator[];
+  /** On, but folded into a chip: there is no room for their panes. */
+  readonly folded: readonly Oscillator[];
+  /** One pane is drawn only because the user expanded it: past the room, the price pane gives way. */
+  readonly forced: Oscillator | null;
+}
+
+/**
+ * The oscillator panes that fit a canvas `total` px tall: each needs
+ * `OSCILLATOR_MIN_PX` and the price pane keeps `MAIN_PANE_MIN_PX`; the
+ * ones that do not fit are folded (shown as chips) rather than squashed.
+ * `unfolded`, the one the user expanded, is drawn first, even past the
+ * room. A canvas not laid out yet (0) folds nothing.
+ */
+export function foldPanes(
+  total: number,
+  wanted: readonly Oscillator[],
+  unfolded: Oscillator | null,
+): PaneFold {
+  if (total <= 0) return { paned: wanted, folded: [], forced: null };
+  const room = Math.max(0, total - TIME_AXIS_PX);
+  const fit = Math.max(0, Math.floor((room - MAIN_PANE_MIN_PX) / OSCILLATOR_MIN_PX));
+  const pick = unfolded !== null && wanted.includes(unfolded) ? unfolded : null;
+  const order = pick === null ? wanted : [pick, ...wanted.filter((o) => o !== pick)];
+  const n = Math.min(wanted.length, Math.max(fit, pick === null ? 0 : 1));
+  const keep = new Set(order.slice(0, n));
+  return {
+    paned: wanted.filter((o) => keep.has(o)),
+    folded: wanted.filter((o) => !keep.has(o)),
+    forced: n > fit ? pick : null,
+  };
+}
+
+/** A folded pane's chip height (px). */
+const FOLDED_CHIP_PX = 20;
+
+/**
+ * The folded indicator panes (QA 69): a chip each, which shows its pane
+ * (the price pane gives way if it must); a pane shown past the room has a
+ * chip that folds it again.
+ */
+function FoldedPanes({
+  fold,
+  top,
+  onExpand,
+  onFold,
+}: {
+  fold: PaneFold;
+  top: number;
+  onExpand: (o: Oscillator) => void;
+  onFold: () => void;
+}) {
+  return (
+    <div
+      className={styles.foldedPanes}
+      role="group"
+      aria-label="folded indicator panes"
+      style={{ top: `${String(Math.max(0, top))}px` }}
+    >
+      {fold.folded.map((o) => (
+        <button
+          key={o}
+          type="button"
+          className={styles.foldedChip}
+          aria-expanded={false}
+          aria-label={`show the ${OSCILLATOR_LABEL[o]} pane`}
+          title={`${OSCILLATOR_LABEL[o]}: folded, the chart is too short for its pane; click to show it`}
+          onClick={() => {
+            onExpand(o);
+          }}
+        >
+          {OSCILLATOR_LABEL[o]}
+          <Icon name="chevron-down" size={12} />
+        </button>
+      ))}
+      {fold.forced !== null && (
+        <button
+          type="button"
+          className={styles.foldedChip}
+          aria-expanded={true}
+          aria-label={`fold the ${OSCILLATOR_LABEL[fold.forced]} pane`}
+          title={`Fold ${OSCILLATOR_LABEL[fold.forced]}: the price pane takes its room back`}
+          onClick={onFold}
+        >
+          {OSCILLATOR_LABEL[fold.forced]}
+          <Icon name="chevron-down" size={12} />
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -1937,8 +2076,11 @@ export function useClippedInert(group: { current: HTMLElement | null }): number 
   return count;
 }
 
-/** The least height of an oscillator pane on a short chart (px). */
-const OSCILLATOR_MIN_PX = 32;
+/**
+ * The least height of an oscillator pane (px, QA 69): its legend and a
+ * line readable. One that would get less is folded (`foldPanes`).
+ */
+export const OSCILLATOR_MIN_PX = 60;
 
 export function paneHeights(total: number, oscillators: number): number[] {
   const room = Math.max(0, total - TIME_AXIS_PX);
