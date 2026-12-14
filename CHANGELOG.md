@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-14
+
+### Fixed
+
+- Frontend: one run change notice under the top bar replaces three stacked banners: what the account held, "Reopen order session" and "Dismiss"; the ticket no longer repeats the Reopen button.
+- Frontend: an earlier run that could not be verified (or failed verification) is a warning mark on the run pill with the details in a popover, not a permanent red banner on every view and the login.
+- Frontend: the chain's smile, skew, greeks and term structure charts size to their panels, so a notice never clips an axis.
+- Frontend: the chart legend has a translucent panel with the position as its third row; order tags stay below the legend.
+- Frontend: the order ticket has the same pattern at every window size (Limit, Market and Stop tabs; options under More); the ticket keeps its height and the book shows whole rows only; Close all stays visible on the account tabs.
+
 ## [1.0.3] - 2026-12-14
 
 ### Fixed
