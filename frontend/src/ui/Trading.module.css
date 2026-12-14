@@ -235,12 +235,30 @@ table td.sideCell {
   margin: 0;
   padding: 6px 12px 0;
 }
-.earlier {
+/* The ticket's last result (QA 59): one line, kept when empty, so the
+   ticket's height never changes with what it says; the rest is in the
+   line's title. A Dismiss of an unanswered order sits at its end. */
+.statusLine {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  min-width: 0;
   margin: 0;
-  padding: 0 0 0 14px;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.statusText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.statusLine > button {
+  flex: none;
+  padding: 0 2px;
 }
 /* The ticket's fields, as one group the closed market disables. */
 .ticketFields {
@@ -336,6 +354,13 @@ table td.sideCell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* The Stop tab's preview line at one height whatever it holds: the
+   warning's icon made it a pixel taller when the level was crossed, which
+   moved every control above it (QA 59). */
+.previewLine {
+  flex: none;
+  height: 14px;
 }
 /* The preview on one line: the notional (or premium) and the IM · Fee
    badge, which opens the estimate rows under it. */
@@ -491,32 +516,31 @@ table td.sideCell {
   color: var(--sell-text);
 }
 
-/* The account tab bar at any width: the tabs take what is left and scroll
-   sideways; the checkbox and the bulk action keep one line at the right. */
-.accountTabs {
-  flex: 1 1 auto;
+/* The account tab bar at any width (QA 41, 61): the tabs and their "+N"
+   take what the actions leave; only whole tabs are in the row, the ones
+   that do not fit leave it (laid out off the row, where their width is
+   still measured, and hidden) for the "+N" menu. No sliver of a tab. */
+.tabFit {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
-/* Tabs past an edge fade out there (QA 41: "Accou" was cut mid word with
-   nothing to say three more tabs were past the edge). */
-.accountTabs[data-fade='right'] {
-  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+.accountTabs {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
-.accountTabs[data-fade='left'] {
-  mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+.accountTabs > [data-cut] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
-.accountTabs[data-fade='both'] {
-  mask-image: linear-gradient(
-    to right,
-    transparent,
-    #000 32px,
-    #000 calc(100% - 32px),
-    transparent
-  );
-}
-/* The "+N" hint beside them, as the chart toolbar's chips. */
+/* The "+N" menu button beside them, as the chart toolbar's chips. */
 .moreTabs {
   display: inline-flex;
   flex: none;

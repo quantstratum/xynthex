@@ -18,7 +18,7 @@ import {
 } from '../src/ui/AdvancedOptions';
 import { fitLevels, FIT_MAX_LEVELS, FIT_MIN_LEVELS, Ladder, LADDER_DEPTH } from '../src/ui/Ladder';
 import { StopTab } from '../src/ui/StopTab';
-import { tabOverflow } from '../src/ui/tabs';
+import { fitTabs } from '../src/ui/tabs';
 import { TicketPanel } from '../src/ui/Trading';
 import ui from '../src/ui/ui.module.css';
 import { definition, FakeNet, FakeTimers, released } from './fake';
@@ -360,54 +360,30 @@ describe("44: Place is the main submit's pattern and height", () => {
   });
 });
 
-describe('41: the account tabs say when more are past the edge', () => {
-  /** A tab row 300 px wide whose tabs are 120 px each, scrolled `scroll` px. */
-  function row(scroll: number) {
-    const list = document.createElement('span');
-    const names = ['Positions', 'Open orders', 'Fills', 'Order history', 'Account events'];
-    names.forEach((n, k) => {
-      const t = document.createElement('button');
-      t.setAttribute('role', 'tab');
-      t.append(n);
-      const count = document.createElement('span');
-      count.textContent = '0';
-      t.append(count);
-      t.getBoundingClientRect = () =>
-        ({ left: k * 120 - scroll, right: (k + 1) * 120 - scroll }) as DOMRect;
-      list.append(t);
-    });
-    list.getBoundingClientRect = () => ({ left: 0, right: 300 }) as DOMRect;
-    Object.defineProperties(list, {
-      scrollLeft: { value: scroll },
-      clientWidth: { value: 300 },
-      scrollWidth: { value: 600 },
-    });
-    return list;
-  }
+describe('41, 61: the account tabs say when more do not fit, whole tabs only', () => {
+  // Five tabs of 100, 110, 50, 120 and 130 px (510 in all), the "+N" 44.
+  const widths = [100, 110, 50, 120, 130];
 
-  it('names the tabs cut or past the edges, and the edge to fade', () => {
-    expect(tabOverflow(row(0))).toEqual({
-      fade: 'right',
-      hidden: ['Fills', 'Order history', 'Account events'],
-      next: 'Fills',
-    });
-    expect(tabOverflow(row(150))).toEqual({
-      fade: 'both',
-      hidden: ['Positions', 'Open orders', 'Order history', 'Account events'],
-      next: 'Order history',
-    });
-    expect(tabOverflow(row(300))).toEqual({
-      fade: 'left',
-      hidden: ['Positions', 'Open orders', 'Fills'],
-      next: null,
-    });
+  it('every tab when all fit; else the leading whole ones beside the "+N"', () => {
+    expect(fitTabs(widths, 510, 0)).toEqual([true, true, true, true, true]);
+    // 400 px: 356 for tabs beside the "+N": 100 + 110 + 50, then 120 does not fit.
+    expect(fitTabs(widths, 400, 0)).toEqual([true, true, true, false, false]);
+    // A tab that does not fit ends the row: no later, narrower one after a gap.
+    expect(fitTabs([100, 300, 40], 300, 0)).toEqual([true, false, false]);
   });
 
-  it('the row fades where tabs are past its edge', () => {
+  it('the selected tab always stays in the row, in its place', () => {
+    // Account events selected at 400 px: it and the leading tabs that fit beside it.
+    expect(fitTabs(widths, 400, 4)).toEqual([true, true, false, false, true]);
+    expect(fitTabs(widths, 200, 3)).toEqual([false, false, false, true, false]);
+  });
+
+  it('a tab left out is off the row and hidden, never a sliver; no fade', () => {
     const trading = css('Trading.module.css');
-    expect(rule(trading, ".accountTabs[data-fade='right']")).toMatch(/mask-image: linear-gradient/);
-    expect(rule(trading, ".accountTabs[data-fade='left']")).toMatch(/mask-image: linear-gradient/);
-    expect(rule(trading, ".accountTabs[data-fade='both']")).toMatch(/mask-image: linear-gradient/);
+    expect(rule(trading, '.accountTabs')).toMatch(/overflow: hidden;/);
+    expect(rule(trading, '.accountTabs > [data-cut]')).toMatch(/position: absolute;/);
+    expect(rule(trading, '.accountTabs > [data-cut]')).toMatch(/visibility: hidden;/);
+    expect(trading).not.toMatch(/data-fade/);
   });
 });
 

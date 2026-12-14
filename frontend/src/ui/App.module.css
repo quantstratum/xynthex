@@ -916,6 +916,25 @@
   text-transform: uppercase;
   letter-spacing: 0.6px;
 }
+/* The compact header, with the compact layout (up to 1563 px): the two
+   streams as one "2/2" count (each state in its title; screen readers keep
+   each stream's status), as in the compact header's design, and the clock
+   without its date. The words ("orders no session" is 6 characters longer
+   than "orders live") made the header's width depend on the order session:
+   at 1440 x 757 with no session open the stats kept Mark alone, Funding
+   and Index came back only once the session was reopened (QA 62). The room
+   is the stats'. */
+@media (max-width: 1563px) {
+  .stream > [aria-hidden='true'] {
+    display: none;
+  }
+  .streamSummary {
+    display: inline-flex;
+  }
+  .clock [data-part='date'] {
+    display: none;
+  }
+}
 @media (max-width: 1280px) {
   /* No floor: the last price is apart and never shrinks, and the stats
      drop whole when they do not fit (a floor here made them overflow and
@@ -923,17 +942,8 @@
   .ticker {
     --ticker-gap: 12px;
   }
-  /* The two streams as one "2/2" count (each state in its title; screen
-     readers keep each stream's status), as in the compact header's design. */
-  .stream > [aria-hidden='true'] {
-    display: none;
-  }
-  .streamSummary {
-    display: inline-flex;
-  }
-  /* At 1280 px the clock shows its time of day only: no date, no k and lag
-     line (under 1280 px it gives way entirely, see below). */
-  .clock [data-part='date'],
+  /* At 1280 px the clock shows its time of day only: no k and lag line
+     (under 1280 px it gives way entirely, see below). */
   .clock [title='wall time, not simulated'] {
     display: none;
   }
