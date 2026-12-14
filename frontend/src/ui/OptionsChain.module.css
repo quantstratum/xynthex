@@ -294,7 +294,10 @@
      cut the strikes' commas ("1,000" read "1.000", QA 39). */
   flex: 1 1 0;
   grid-template-rows: minmax(0, 1fr);
-  min-height: 200px;
+  /* 150 px (QA 55): the charts size to their panels, so a 40 px notice
+     over a 1440 x 757 screen shrinks them rather than push their x axes
+     under the fold. */
+  min-height: 150px;
 }
 .smile,
 .term {
@@ -306,6 +309,15 @@
 /* The term chart keeps its height; only the rows under it scroll. */
 .term > :not(.termRows) {
   flex: none;
+}
+/* The term chart sizes to the panel (QA 55): 165 px when there is room
+   (uPlot's height holds the 50 px x axis, leaving about 90 px of plot for
+   three y labels), less on a short screen down to 96 px, its axis always
+   drawn inside the panel. The plot fills this box (XYChart height "fill"). */
+.term > .termChart {
+  position: relative;
+  flex: 0 1 165px;
+  min-height: 96px;
 }
 .termRows {
   flex: 1 1 0;
@@ -511,8 +523,9 @@
 .smileChart > .chartHost {
   flex: 1 1 auto;
   /* Side by side: low enough that the plot and its x axis fit the lower
-     panels' floor (stacked, under 1024 px, it keeps 180 px). */
-  min-height: 120px;
+     panels' floor (stacked, under 1024 px, it keeps 180 px). Every tab's
+     chart (smile, skew, greeks) fills it and follows its size. */
+  min-height: 72px;
 }
 /* On a short screen the chart and its stats shrink with the panel: the
    stats scroll rather than run past its bottom. */

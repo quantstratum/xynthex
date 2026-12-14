@@ -242,6 +242,40 @@
   display: flex;
   color: var(--status-sealing);
 }
+/* The run change notice (QA 54, Figma RunChangeNotice): one row of 40 px
+   under the top bar, its text wrapping to two lines at most. */
+.runChange {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--accent-subtle);
+  font-size: 13px;
+  line-height: 18px;
+}
+.runChangeIcon {
+  display: flex;
+  flex: none;
+  color: var(--accent-text);
+}
+.runChangeText {
+  flex: 1 1 0;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-primary);
+}
+.runChangeLead {
+  font-weight: 500;
+}
+.runChange > button {
+  flex: none;
+}
 .bannerText {
   flex: 1 1 0;
   display: flex;

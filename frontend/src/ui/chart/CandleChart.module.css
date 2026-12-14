@@ -56,17 +56,28 @@
   flex-direction: column;
   min-width: 0;
 }
+/* The legend (Figma legend 7:486, QA 56): on a translucent panel so the
+   candles and bands under it do not cross its lines; its text stands
+   where it stood before the padding. */
 .readout {
   position: absolute;
   z-index: 2;
-  top: 6px;
-  left: 10px;
+  top: 2px;
+  left: 4px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--bg-panel) 85%, transparent);
   font-size: 11px;
   line-height: 14px;
   pointer-events: none;
+}
+/* The position's row: its text in the primary colour, "uPnL" muted, the
+   value in the buy or sell colour (signTone). */
+.position {
+  color: var(--text-primary);
 }
 .readout > :first-child {
   display: inline-flex;

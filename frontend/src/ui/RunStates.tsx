@@ -668,48 +668,103 @@ const codOnReopen = (cod: Cod): string =>
       ? '; it reopens with Cancel on disconnect off, as you chose last.'
       : "; it reopens with the account's Cancel on disconnect default, as you chose last.";
 
-/** "You had 1 open position and 1 order.": what the account held when the run ended, or nothing. */
-export function heldText(held: { positions: number; orders: number } | null): string {
-  if (held === null || (held.positions === 0 && held.orders === 0)) return '';
+/** "1 position and 1 order": what the account held when the run ended, pluralised; `null` for nothing. */
+export function heldText(held: { positions: number; orders: number } | null): string | null {
+  if (held === null || (held.positions === 0 && held.orders === 0)) return null;
   const n = (count: number, word: string) => `${String(count)} ${word}${count === 1 ? '' : 's'}`;
-  if (held.positions > 0 && held.orders > 0) {
-    return `You had ${n(held.positions, 'open position')} and ${n(held.orders, 'order')}.`;
-  }
-  return held.positions > 0
-    ? `You had ${n(held.positions, 'open position')}.`
-    : `You had ${n(held.orders, 'open order')}.`;
+  return [
+    ...(held.positions > 0 ? [n(held.positions, 'position')] : []),
+    ...(held.orders > 0 ? [n(held.orders, 'order')] : []),
+  ].join(' and ');
 }
 
 /**
- * The run changed while signed in (QA 46): positions, open orders and
- * realised PnL do not carry over, which the trading screen otherwise shows
- * only as rows that vanish. Says so once, until dismissed, with what the
- * client knew the account held; no settlement price is shown, since the
- * client has none.
+ * The order session can be reopened here: one was opened in this tab, the
+ * account is known, the run goes on, and no session is open. Not by itself
+ * (ADR 0015 decision 11, gateway.md 13.8.4): the user clicks.
+ */
+export function canReopen(orders: OrdersClient): boolean {
+  const st = orders.account.sessionState();
+  return (
+    orders.hadSession() &&
+    orders.accountId() !== null &&
+    !orders.account.runEnded() &&
+    (st === 'none' || st === 'closed' || st === 'opening')
+  );
+}
+
+/**
+ * The run change notice offers "Reopen order session" (QA 54): the ticket
+ * then leaves its own out, so the screen has one such button, not two.
+ */
+export const runChangeReopens = (orders: OrdersClient): boolean =>
+  orders.runChange() !== null && canReopen(orders);
+
+/**
+ * The run changed while signed in (QA 46, QA 54): one notice under the top
+ * bar, in place of a reopen banner and a run change banner that said the
+ * same twice. With what the client knew the account held: "Run d404·494f
+ * ended: your 1 position and 1 order were closed", Reopen while there is
+ * a session to reopen, and Dismiss. With nothing held it says "New run
+ * started" beside Reopen alone, and goes once the session is open again.
+ * No settlement price is shown: the client has none.
  */
 export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   useOrdersVersion(orders);
+  useAccountKey(orders, 'session');
   const change = orders.runChange();
   if (change === null) return null;
   const held = heldText(change.held);
+  const reopen = canReopen(orders);
+  // Nothing was closed and the session is open again (or there is none to
+  // reopen in this run): nothing left to say or do.
+  if (held === null && !reopen && orders.hadSession()) return null;
+  const st = orders.account.sessionState();
+  const plural = change.held !== null && change.held.positions + change.held.orders > 1;
   return (
-    <div className={styles.banner} role="status" aria-label="run changed">
-      <span className={styles.bannerIcon} aria-hidden="true">
-        <Icon name="warning" />
+    <div className={styles.runChange} role="status" aria-label="run changed">
+      <span className={styles.runChangeIcon} aria-hidden="true">
+        <Icon name="info" />
       </span>
-      <span className={`${styles.bannerText} ${ui.caption}`}>
-        {`Run ${shortRunId(change.from)} ended. Positions and open orders do not carry over; your account starts run ${shortRunId(change.to)} with its balances.`}
-        {held === '' ? '' : ` ${held}`}
+      <span className={styles.runChangeText}>
+        {held === null ? (
+          <span className={styles.runChangeLead}>New run started</span>
+        ) : (
+          <>
+            <span className={styles.runChangeLead}>
+              Run <span className={ui.num}>{shortRunId(change.from)}</span> ended:
+            </span>
+            <span className={ui.secondary}>
+              {` your ${held} ${plural ? 'were' : 'was'} closed · your account starts run `}
+              <span className={ui.num}>{shortRunId(change.to)}</span> with its balances
+            </span>
+          </>
+        )}
       </span>
-      <button
-        type="button"
-        className={`${ui.button} ${ui.small} ${ui.secondaryButton}`}
-        onClick={() => {
-          orders.dismissRunChange();
-        }}
-      >
-        Dismiss
-      </button>
+      {reopen && (
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small}`}
+          disabled={st === 'opening'}
+          title={`Reopen the order session to trade${codOnReopen(orders.preferredCod())}`}
+          onClick={() => {
+            orders.openSession(orders.preferredCod());
+          }}
+        >
+          {st === 'opening' ? 'Reopening…' : 'Reopen order session'}
+        </button>
+      )}
+      {(held !== null || !reopen) && (
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small} ${ui.ghostButton}`}
+          onClick={() => {
+            orders.dismissRunChange();
+          }}
+        >
+          Dismiss
+        </button>
+      )}
     </div>
   );
 }
@@ -730,39 +785,25 @@ export function ReconnectBanner({
   const ordersLost = orders.connectionState() !== 'open';
   useTick(marketLost || ordersLost, 250);
   if (!marketLost && !ordersLost) {
-    // Back after a reconnect or in a new run: the session is not reopened by
-    // itself (ADR 0015 decision 11, gateway.md 13.8.4); offer it here too.
+    // Back after a reconnect: the session is not reopened by itself (ADR
+    // 0015 decision 11, gateway.md 13.8.4); offer it here too. After a run
+    // change the run change notice offers it instead (QA 54): one notice.
     const st = orders.account.sessionState();
-    const reopen =
-      orders.hadSession() &&
-      orders.accountId() !== null &&
-      !orders.account.runEnded() &&
-      (st === 'none' || st === 'closed' || st === 'opening');
-    if (!reopen) return null;
+    if (!canReopen(orders) || orders.newRunSinceSession() || orders.runChange() !== null) {
+      return null;
+    }
     return (
       <div className={styles.banner} role="status" aria-live="polite">
         <span className={styles.bannerIcon} aria-hidden="true">
           <Icon name="warning" />
         </span>
         <span className={styles.bannerText}>
-          {orders.newRunSinceSession() ? (
-            <>
-              <span className={ui.heading}>A new run started</span>
-              <span className={`${ui.caption} ${ui.secondary}`}>
-                Orders and positions from the previous run are closed. Reopen the order session to
-                trade{codOnReopen(orders.preferredCod())}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className={ui.heading}>Order session closed by the reconnect</span>
-              <span className={`${ui.caption} ${ui.secondary}`}>
-                Prices are live again. No session is opened without you: reopen it to send orders
-                {codOnReopen(orders.preferredCod())} The venue cancelled the session&apos;s stops
-                and TP/SL when it closed; once it reopens they are listed to place again.
-              </span>
-            </>
-          )}
+          <span className={ui.heading}>Order session closed by the reconnect</span>
+          <span className={`${ui.caption} ${ui.secondary}`}>
+            Prices are live again. No session is opened without you: reopen it to send orders
+            {codOnReopen(orders.preferredCod())} The venue cancelled the session&apos;s stops and
+            TP/SL when it closed; once it reopens they are listed to place again.
+          </span>
         </span>
         <button
           type="button"
