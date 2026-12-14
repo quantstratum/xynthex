@@ -35,6 +35,7 @@ import { byExpiry, settledText, settledTotal } from './settledText';
 import type { SettledRow } from '../wire/orders';
 import type { AuthPublicConfig, AuthUser } from '../client/auth';
 import { AccountModal } from './AccountModal';
+import { SiteFooter } from './SiteFooter';
 import { AccountTabs, Collateral, TicketPanel, useAccount, type Prefill } from './Trading';
 import styles from './App.module.css';
 import ui from './ui.module.css';
@@ -541,6 +542,7 @@ export function App({
           </main>
         )}
       </div>
+      <SiteFooter compact />
     </div>
   );
 }

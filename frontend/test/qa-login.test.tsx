@@ -8,7 +8,42 @@ import { TokenGate } from '../src/ui/TokenGate';
 
 afterEach(cleanup);
 
+describe('site footer', () => {
+  it('shows the Xynthex release, equal to the Cargo workspace version, and links QuantStratum', async () => {
+    const { SiteFooter, XYNTHEX_VERSION } = await import('../src/ui/SiteFooter');
+    const cargo = readFileSync(join(__dirname, '../../Cargo.toml'), 'utf8');
+    const ws = /\[workspace\.package\][^[]*?\nversion = "([^"]+)"/.exec(cargo)?.[1];
+    expect(XYNTHEX_VERSION).toBe(ws);
+    render(<SiteFooter />);
+    expect(screen.getByText(`Xynthex v${XYNTHEX_VERSION}`)).toBeTruthy();
+    expect(screen.getByRole('link').getAttribute('href')).toBe('https://quantstratum.com');
+  });
+});
+
 describe('login card (QA batch 1)', () => {
+  it('lists the venue endpoints: REST and WS from the origin, FIX and SBE from the config', async () => {
+    const { venueEndpoints } = await import('../src/ui/TokenGate');
+    const loc = { protocol: 'https:', host: 'x.example', origin: 'https://x.example' };
+    expect(venueEndpoints(loc, null)).toEqual([
+      { label: 'REST', value: 'https://x.example/api/v1' },
+      { label: 'WebSocket', value: 'wss://x.example/ws' },
+    ]);
+    const cfg = {
+      googleEnabled: false,
+      guestEnabled: true,
+      apiOrigin: '',
+      fixEndpoint: 'x.example:9878',
+      sbeOeEndpoint: 'x.example:9879',
+      sbeMdEndpoint: '',
+    };
+    expect(venueEndpoints(loc, cfg).map((e) => e.label)).toEqual([
+      'REST',
+      'WebSocket',
+      'FIX 4.4 · TLS',
+      'SBE order entry · TLS',
+    ]);
+  });
+
   it('Connect with an empty token says so on the field and sends nothing', () => {
     const onToken = vi.fn();
     render(<TokenGate onToken={onToken} error={null} />);

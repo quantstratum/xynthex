@@ -164,7 +164,7 @@ describe('the login card', () => {
     const onToken = vi.fn();
     render(<TokenGate onToken={onToken} error={null} />);
     expect(screen.getByLabelText('Account token')).toBeTruthy();
-    expect(screen.getByText(/Accounts are numbered 100 to 999\./)).toBeTruthy();
+    expect(screen.getByText('Paste the account token you were given.')).toBeTruthy();
     expect(screen.getByLabelText<HTMLSelectElement>('Gateway').value).toMatch(/· WS\/REST$/);
     expect(screen.getByText(/one perpetual, dated futures and eight option chains/)).toBeTruthy();
     // The seal's length depends on the host and the run: no fixed range.

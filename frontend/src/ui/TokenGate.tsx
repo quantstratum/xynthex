@@ -7,6 +7,8 @@ import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { LoginBackdrop } from './LoginBackdrop';
 import { readStatus, type StatusRead } from '../client/status';
+import { wsUrl } from '../client/transport';
+import { SiteFooter } from './SiteFooter';
 import type { AuthPublicConfig } from '../client/auth';
 import { useDocumentVisible, usePublicStatus } from './hooks';
 import { PreviousRunNote, VerifyMismatchBanner, waitingText } from './PreviousRun';
@@ -54,6 +56,70 @@ function gatewayLabel(loc: Pick<Location, 'hostname' | 'port' | 'protocol'>): st
   const host = loc.hostname === '' ? 'this origin' : (loc.hostname.split('.')[0] ?? loc.hostname);
   const port = loc.port === '' ? (loc.protocol === 'https:' ? '443' : '80') : loc.port;
   return `${host} · :${port} · WS/REST`;
+}
+
+/** One public endpoint of the venue, as the landing lists it. */
+export interface Endpoint {
+  readonly label: string;
+  readonly value: string;
+}
+
+/**
+ * The venue's endpoints for the landing: REST and WebSocket from the API
+ * origin (this page's origin when none is configured), FIX and SBE from
+ * the auth service's public config when it names them.
+ */
+export function venueEndpoints(
+  loc: Pick<Location, 'protocol' | 'host' | 'origin'>,
+  cfg: AuthPublicConfig | null,
+): Endpoint[] {
+  const apiOrigin = cfg?.apiOrigin ?? '';
+  const api = apiOrigin === '' ? loc.origin : apiOrigin.replace(/\/+$/, '');
+  const out: Endpoint[] = [
+    { label: 'REST', value: `${api}/api/v1` },
+    { label: 'WebSocket', value: wsUrl(loc, apiOrigin) },
+  ];
+  if (cfg !== null && cfg.fixEndpoint !== '')
+    out.push({ label: 'FIX 4.4 · TLS', value: cfg.fixEndpoint });
+  if (cfg !== null && cfg.sbeOeEndpoint !== '')
+    out.push({ label: 'SBE order entry · TLS', value: cfg.sbeOeEndpoint });
+  if (cfg !== null && cfg.sbeMdEndpoint !== '')
+    out.push({ label: 'SBE market data · TLS', value: cfg.sbeMdEndpoint });
+  return out;
+}
+
+/** The clipboard can be written only in a secure context (HTTPS or localhost). */
+const canWriteClipboard = (): boolean =>
+  typeof navigator !== 'undefined' &&
+  typeof (navigator.clipboard as Clipboard | undefined)?.writeText === 'function';
+
+/** Copy one endpoint; "Copied" for a moment after. */
+function CopyEndpoint({ endpoint }: { endpoint: Endpoint }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => {
+      setCopied(false);
+    }, 1500);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [copied]);
+  if (!canWriteClipboard()) return null;
+  return (
+    <button
+      type="button"
+      className={styles.copy}
+      aria-label={`copy the ${endpoint.label} endpoint`}
+      onClick={() => {
+        void navigator.clipboard.writeText(endpoint.value).then(() => {
+          setCopied(true);
+        });
+      }}
+    >
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  );
 }
 
 /** The clipboard can be read only in a secure context (HTTPS or localhost). */
@@ -305,7 +371,7 @@ export function TokenGate({
       >
         <div className={styles.cardHead}>
           <h1 className={`${ui.title} ${styles.cardTitle}`}>Connect to the market</h1>
-          <p>Paste the account token you were given. Accounts are numbered 100 to 999.</p>
+          <p>Paste the account token you were given.</p>
         </div>
         <div className={ui.field}>
           <span className={ui.fieldLabel}>
@@ -595,8 +661,23 @@ export function TokenGate({
             </div>
           ))}
         </dl>
+        <section className={styles.endpoints} aria-label="endpoints">
+          <span className={`${ui.overline} ${ui.muted}`}>Endpoints</span>
+          <dl>
+            {venueEndpoints(location, authConfig).map((e) => (
+              <div key={e.label}>
+                <dt>{e.label}</dt>
+                <dd>
+                  <code title={e.value}>{e.value}</code>
+                  <CopyEndpoint endpoint={e} />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       </section>
       {card}
+      <SiteFooter />
     </main>
   );
 }

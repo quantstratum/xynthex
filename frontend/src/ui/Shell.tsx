@@ -646,6 +646,8 @@ function AccountMenu({
               role="menuitem"
               onClick={() => {
                 setOpen(false);
+                // The modal gives the focus back to what held it: Acct, not the gone menu item.
+                button.current?.focus();
                 onOpenAccount();
               }}
             >

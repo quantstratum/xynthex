@@ -1104,7 +1104,19 @@ function SessionRefusal({ orders, reason }: { orders: OrdersClient; reason: stri
       <span role="status" aria-label="session busy">
         Session busy ({reason}): {busyCause(reason)}.
       </span>{' '}
-      {left > 0 ? `Try again in ${String(left)} s.` : 'Try again now.'}{' '}
+      {left > 0 ? (
+        `Try again in ${String(left)} s.`
+      ) : (
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small}`}
+          onClick={() => {
+            orders.openSession(orders.preferredCod());
+          }}
+        >
+          Retry
+        </button>
+      )}{' '}
       <button
         type="button"
         className={styles.linkButton}

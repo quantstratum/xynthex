@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import {
   createApiKey,
   depositFunds,
@@ -13,6 +13,7 @@ import {
   type AuthUser,
   type CreatedApiKey,
 } from '../client/auth';
+import { loopTab } from './popover';
 import styles from './AccountModal.module.css';
 import ui from './ui.module.css';
 
@@ -43,6 +44,17 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
   const [tab, setTab] = useState<Tab>('profile');
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  // A modal dialog: the focus moves in when it opens (to the selected tab)
+  // and goes back to what held it (the Acct button) when it closes.
+  useEffect(() => {
+    const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    return () => {
+      back?.focus();
+    };
+  }, []);
 
   // Deposit state (USDC in whole units -> micro-USDC; XYZ in lots).
   const [usdcInput, setUsdcInput] = useState('100000');
@@ -189,11 +201,27 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
   };
 
   return (
-    <div className={styles.backdrop} role="dialog" aria-modal="true" aria-label="Account settings">
-      <div className={styles.dialog}>
+    <div className={styles.backdrop}>
+      <div
+        ref={dialog}
+        className={styles.dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            onClose();
+            return;
+          }
+          loopTab(e, dialog.current);
+        }}
+      >
         <div className={styles.header}>
           <div>
-            <div className={ui.heading}>Account {String(user.accountId)}</div>
+            <h2 id={titleId} className={`${ui.heading} ${styles.title}`}>
+              Account {String(user.accountId)}
+            </h2>
             <div className={`${ui.caption} ${ui.muted}`}>
               {user.kind === 'google'
                 ? (user.email ?? 'Google account')
@@ -201,7 +229,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
               · FIX SenderCompID: {user.senderCompId}
             </div>
           </div>
-          <button type="button" className={ui.button} onClick={onClose}>
+          <button type="button" className={`${ui.button} ${ui.secondaryButton}`} onClick={onClose}>
             Close
           </button>
         </div>
@@ -287,7 +315,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
                 <label className={styles.field}>
                   <span className={ui.caption}>USDC</span>
                   <input
-                    className={ui.input}
+                    className={styles.input}
                     type="number"
                     min={0}
                     value={usdcInput}
@@ -299,7 +327,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
                 <label className={styles.field}>
                   <span className={ui.caption}>XYZ (lots)</span>
                   <input
-                    className={ui.input}
+                    className={styles.input}
                     type="number"
                     min={0}
                     value={xyzInput}
@@ -325,7 +353,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
               }}
             >
               <input
-                className={ui.input}
+                className={styles.input}
                 placeholder="Key label (e.g. mm-bot-1)"
                 value={keyLabel}
                 onChange={(e) => {
@@ -333,7 +361,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
                 }}
               />
               <select
-                className={ui.input}
+                className={styles.input}
                 value={keyRole}
                 onChange={(e) => {
                   setKeyRole(e.target.value === 'market_maker' ? 'market_maker' : 'retail');
@@ -427,7 +455,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
               <label className={styles.field}>
                 <span className={ui.caption}>Market Makers (min 1)</span>
                 <input
-                  className={ui.input}
+                  className={styles.input}
                   type="number"
                   min={1}
                   max={50}
@@ -440,7 +468,7 @@ export function AccountModal({ user, authConfig, onUserChange, onClose }: Accoun
               <label className={styles.field}>
                 <span className={ui.caption}>Takers / Noise Traders (min 1)</span>
                 <input
-                  className={ui.input}
+                  className={styles.input}
                   type="number"
                   min={1}
                   max={2000}
