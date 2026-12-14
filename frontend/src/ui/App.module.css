@@ -353,8 +353,10 @@
   flex: none;
   overflow: visible;
 }
+/* The rest of the column, whatever its tab holds or says (QA 76): from a
+   zero basis it never grows with its rows, which scroll inside it. */
 .accountPanel {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 240px;
 }
 .main {
@@ -878,10 +880,22 @@
     min-height: 320px;
   }
 
+  /* One height whatever its tab holds or says (QA 76): it grew with a
+     Modify's message and changed with the tab (the tab bar at y 509 on
+     Open orders, 543 on Positions at 1440 x 757), so the chart above it
+     changed height and folded its MACD pane, and a tab moved under the
+     pointer. Its rows scroll inside. 30% of the window leaves the chart
+     its RSI and MACD panes at 1440 x 757 and 768 x 857 (the panel as tall
+     as an open order and its triggers were then). Collapsed, it is the
+     summary line. */
   .accountPanel {
-    flex: 0 0 auto;
+    flex: none;
+    height: clamp(200px, 30vh, 360px);
     min-height: 0;
-    max-height: 45vh;
+    max-height: none;
+  }
+  .accountPanel:has(> [data-collapsed]) {
+    height: auto;
   }
 }
 
@@ -1094,6 +1108,7 @@
     max-height: none;
   }
   .tradeMain > :nth-child(1) > .accountPanel {
+    height: auto;
     max-height: none;
   }
 }
@@ -1231,6 +1246,12 @@
     flex: none;
     height: auto;
     max-height: none;
+  }
+  /* The account panel prints its rows whole, not the screen's height. */
+  .column > .accountPanel,
+  .column:has(> .optionChain) > .accountPanel {
+    flex: none;
+    height: auto;
   }
   /* The page at 85%: with the account panel's position rows the Trade
      page still fits two A4 landscape pages at a print dialog's width. */

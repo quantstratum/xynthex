@@ -536,6 +536,7 @@ export function StopTab({
                 instrument={i}
                 lots={orders.account.positionLots(i.id)}
                 source={source}
+                paired
               />
             )
           ) : (
