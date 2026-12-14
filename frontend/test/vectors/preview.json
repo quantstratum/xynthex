@@ -1,0 +1,873 @@
+{
+  "admission": [
+    {
+      "admitted": true,
+      "figures": {
+        "available": "14950000",
+        "required": "10000000"
+      },
+      "maxSize": "1",
+      "name": "m2 perp open",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "1",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "15000000",
+        "collateral": "15000000",
+        "equity": "15000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "37751500",
+        "required": "20000000"
+      },
+      "maxSize": "4",
+      "name": "m2 perp flip past a resting reduction",
+      "order": {
+        "instrument": 1,
+        "price": "9900",
+        "qty": "3",
+        "side": "sell"
+      },
+      "positions": [[1, "2"]],
+      "resting": [
+        {
+          "instrument": 1,
+          "leaves": "1",
+          "price": "10100",
+          "side": "sell"
+        }
+      ],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "39900000",
+        "collateral": "39900000",
+        "equity": "39900000",
+        "mm": "10000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": null,
+      "maxSize": "3",
+      "name": "m2 future reduction at a loss",
+      "order": {
+        "instrument": 2,
+        "price": "9850",
+        "qty": "2",
+        "side": "buy"
+      },
+      "positions": [[2, "-3"]],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "4850000",
+        "collateral": "10850000",
+        "equity": "10850000",
+        "mm": "14700000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "63100650",
+        "required": "59600000"
+      },
+      "maxSize": "2",
+      "name": "m2 perp and future with resting orders",
+      "order": {
+        "instrument": 1,
+        "price": "10010",
+        "qty": "2",
+        "side": "buy"
+      },
+      "positions": [
+        [1, "1"],
+        [2, "-1"]
+      ],
+      "resting": [
+        {
+          "instrument": 2,
+          "leaves": "1",
+          "price": "9900",
+          "side": "sell"
+        },
+        {
+          "instrument": 1,
+          "leaves": "1",
+          "price": "9900",
+          "side": "buy"
+        }
+      ],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "59900750",
+        "collateral": "61400750",
+        "equity": "61400750",
+        "mm": "9900000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "200850500",
+        "required": "0"
+      },
+      "maxSize": "4007",
+      "name": "m2 spot buy with a resting buy",
+      "order": {
+        "instrument": 0,
+        "price": "10000",
+        "qty": "2000",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [
+        {
+          "instrument": 0,
+          "leaves": "1000",
+          "price": "9900",
+          "side": "buy"
+        }
+      ],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "500000000",
+        "collateral": "500000000",
+        "equity": "500000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "3000",
+        "required": "2500"
+      },
+      "maxSize": "2000",
+      "name": "m2 spot sell needs the xyz",
+      "order": {
+        "instrument": 0,
+        "price": "10050",
+        "qty": "1500",
+        "side": "sell"
+      },
+      "positions": [],
+      "resting": [
+        {
+          "instrument": 0,
+          "leaves": "1000",
+          "price": "10100",
+          "side": "sell"
+        }
+      ],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "0",
+        "collateral": "0",
+        "equity": "300000000",
+        "mm": "0",
+        "xyz": "3000"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "8491000",
+        "required": "0"
+      },
+      "maxSize": "19",
+      "name": "m2 long call",
+      "order": {
+        "instrument": 3,
+        "price": "500",
+        "qty": "3",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "10000000",
+        "collateral": "10000000",
+        "equity": "10000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "29902000",
+        "required": "8000000"
+      },
+      "maxSize": "18",
+      "name": "m2 short call and put",
+      "order": {
+        "instrument": 3,
+        "price": "480",
+        "qty": "4",
+        "side": "sell"
+      },
+      "positions": [[4, "-2"]],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "30294000",
+        "collateral": "29994000",
+        "equity": "29994000",
+        "mm": "1500000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "25944000",
+        "required": "3000000"
+      },
+      "maxSize": "3",
+      "name": "m2 perp under a short call",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "1",
+        "side": "sell"
+      },
+      "positions": [[3, "-2"]],
+      "resting": [
+        {
+          "instrument": 1,
+          "leaves": "1",
+          "price": "9900",
+          "side": "buy"
+        }
+      ],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "25994000",
+        "collateral": "24994000",
+        "equity": "24994000",
+        "mm": "2250000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "14950000",
+        "required": "11000000"
+      },
+      "maxSize": "1",
+      "name": "pm perp open",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "1",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "pm",
+      "verdict": "admitted",
+      "view": {
+        "cash": "15000000",
+        "collateral": "15000000",
+        "equity": "15000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "39800900",
+        "required": "25320000"
+      },
+      "maxSize": "2",
+      "name": "pm perp and future spread with resting orders",
+      "order": {
+        "instrument": 1,
+        "price": "10020",
+        "qty": "1",
+        "side": "buy"
+      },
+      "positions": [
+        [1, "2"],
+        [2, "-1"]
+      ],
+      "resting": [
+        {
+          "instrument": 2,
+          "leaves": "1",
+          "price": "9810",
+          "side": "sell"
+        }
+      ],
+      "rule": "pm",
+      "verdict": "admitted",
+      "view": {
+        "cash": "39851000",
+        "collateral": "39851000",
+        "equity": "39851000",
+        "mm": "6080000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": null,
+      "maxSize": "3",
+      "name": "pm reduction against a resting order",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "2",
+        "side": "sell"
+      },
+      "positions": [[1, "3"]],
+      "resting": [
+        {
+          "instrument": 1,
+          "leaves": "1",
+          "price": "9950",
+          "side": "buy"
+        }
+      ],
+      "rule": "pm",
+      "verdict": "admitted",
+      "view": {
+        "cash": "44850000",
+        "collateral": "44850000",
+        "equity": "44850000",
+        "mm": "15000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "14900000",
+        "required": "20000000"
+      },
+      "maxSize": "1",
+      "name": "m2 perp open past its max size",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "2",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "15000000",
+        "collateral": "15000000",
+        "equity": "15000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "14900000",
+        "required": "22000000"
+      },
+      "maxSize": "1",
+      "name": "pm perp open past its max size",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "2",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "pm",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "15000000",
+        "collateral": "15000000",
+        "equity": "15000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "50000000",
+        "required": "100050000"
+      },
+      "maxSize": "499",
+      "name": "m2 spot buy short of cash",
+      "order": {
+        "instrument": 0,
+        "price": "10000",
+        "qty": "1000",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "50000000",
+        "collateral": "50000000",
+        "equity": "50000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": null,
+      "maxSize": "0",
+      "name": "m2 unhealthy account opens",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "1",
+        "side": "buy"
+      },
+      "positions": [[1, "1"]],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "reduceOnly",
+      "view": {
+        "cash": "3950000",
+        "collateral": "3950000",
+        "equity": "3950000",
+        "mm": "5000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": null,
+      "maxSize": "1",
+      "name": "m2 unhealthy account reduces",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "1",
+        "side": "sell"
+      },
+      "positions": [[1, "1"]],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "3950000",
+        "collateral": "3950000",
+        "equity": "3950000",
+        "mm": "5000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": null,
+      "maxSize": "0",
+      "name": "pm unhealthy account opens",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "1",
+        "side": "buy"
+      },
+      "positions": [[1, "1"]],
+      "resting": [],
+      "rule": "pm",
+      "verdict": "reduceOnly",
+      "view": {
+        "cash": "3950000",
+        "collateral": "3950000",
+        "equity": "3950000",
+        "mm": "5000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": null,
+      "maxSize": "0",
+      "name": "pm short perp at a loss",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "1",
+        "side": "sell"
+      },
+      "positions": [[1, "-1"]],
+      "resting": [],
+      "rule": "pm",
+      "verdict": "reduceOnly",
+      "view": {
+        "cash": "7951500",
+        "collateral": "4951500",
+        "equity": "4951500",
+        "mm": "5000000",
+        "xyz": "0"
+      }
+    }
+  ],
+  "cashDecimals": 6,
+  "comment": "Generated by crates/xynthex-ws/tests/preview_vectors.rs (XM8-14); do not edit.",
+  "economics": {
+    "m2": {
+      "fees": {
+        "linear": {
+          "basis": "notional",
+          "makerBps": "-1",
+          "takerBps": "5"
+        },
+        "option": {
+          "basis": "underlyingCapped",
+          "cap": "0.125",
+          "makerBps": "3",
+          "takerBps": "3"
+        }
+      },
+      "margin": {
+        "imRate": "0.10",
+        "mmRate": "0.05",
+        "optFloor": "0.10",
+        "optIm": "0.15",
+        "rule": "xynthex-m2/1"
+      }
+    },
+    "pm": {
+      "fees": {
+        "linear": {
+          "basis": "notional",
+          "makerBps": "-1",
+          "takerBps": "5"
+        },
+        "option": {
+          "basis": "underlyingCapped",
+          "cap": "0.125",
+          "makerBps": "3",
+          "takerBps": "3"
+        }
+      },
+      "margin": {
+        "imRate": "0.10",
+        "mmRate": "0.05",
+        "optFloor": "0.10",
+        "optIm": "0.15",
+        "pm": {
+          "imPriceMoves": ["-0.10", "-0.05", "0", "0.05", "0.10"],
+          "linearSpreadFloorIm": "0.01",
+          "linearSpreadFloorMm": "0.005",
+          "mmPriceMoves": ["-0.05", "-0.025", "0", "0.025", "0.05"],
+          "shortOptionFloorIm": "0.01",
+          "shortOptionFloorMm": "0.005",
+          "volMoves": ["-0.25", "0", "0.25"]
+        },
+        "rule": "xynthex-scenario-pm/1"
+      }
+    }
+  },
+  "fees": [
+    {
+      "fee": "-20000",
+      "index": "100",
+      "instrument": 0,
+      "maker": true,
+      "price": "10000",
+      "qty": "2000"
+    },
+    {
+      "fee": "100000",
+      "index": "100",
+      "instrument": 0,
+      "maker": false,
+      "price": "10000",
+      "qty": "2000"
+    },
+    {
+      "fee": "-70",
+      "index": "100",
+      "instrument": 0,
+      "maker": true,
+      "price": "10003",
+      "qty": "7"
+    },
+    {
+      "fee": "350",
+      "index": "100",
+      "instrument": 0,
+      "maker": false,
+      "price": "10003",
+      "qty": "7"
+    },
+    {
+      "fee": "-10000",
+      "index": "100",
+      "instrument": 1,
+      "maker": true,
+      "price": "10000",
+      "qty": "1"
+    },
+    {
+      "fee": "50000",
+      "index": "100",
+      "instrument": 1,
+      "maker": false,
+      "price": "10000",
+      "qty": "1"
+    },
+    {
+      "fee": "-29997",
+      "index": "100",
+      "instrument": 1,
+      "maker": true,
+      "price": "9999",
+      "qty": "3"
+    },
+    {
+      "fee": "149985",
+      "index": "100",
+      "instrument": 1,
+      "maker": false,
+      "price": "9999",
+      "qty": "3"
+    },
+    {
+      "fee": "-49005",
+      "index": "100",
+      "instrument": 2,
+      "maker": true,
+      "price": "9801",
+      "qty": "5"
+    },
+    {
+      "fee": "245025",
+      "index": "100",
+      "instrument": 2,
+      "maker": false,
+      "price": "9801",
+      "qty": "5"
+    },
+    {
+      "fee": "-1000",
+      "index": "10",
+      "instrument": 5,
+      "maker": true,
+      "price": "10000",
+      "qty": "1"
+    },
+    {
+      "fee": "5000",
+      "index": "10",
+      "instrument": 5,
+      "maker": false,
+      "price": "10000",
+      "qty": "1"
+    },
+    {
+      "fee": "-1008",
+      "index": "10",
+      "instrument": 5,
+      "maker": true,
+      "price": "10085",
+      "qty": "1"
+    },
+    {
+      "fee": "5042",
+      "index": "10",
+      "instrument": 5,
+      "maker": false,
+      "price": "10085",
+      "qty": "1"
+    },
+    {
+      "fee": "9126",
+      "index": "101.4037",
+      "instrument": 3,
+      "maker": true,
+      "price": "500",
+      "qty": "3"
+    },
+    {
+      "fee": "9126",
+      "index": "101.4037",
+      "instrument": 3,
+      "maker": false,
+      "price": "500",
+      "qty": "3"
+    },
+    {
+      "fee": "1250",
+      "index": "101.4037",
+      "instrument": 3,
+      "maker": true,
+      "price": "1",
+      "qty": "10"
+    },
+    {
+      "fee": "1250",
+      "index": "101.4037",
+      "instrument": 3,
+      "maker": false,
+      "price": "1",
+      "qty": "10"
+    },
+    {
+      "fee": "26997",
+      "index": "99.99",
+      "instrument": 4,
+      "maker": true,
+      "price": "37",
+      "qty": "9"
+    },
+    {
+      "fee": "26997",
+      "index": "99.99",
+      "instrument": 4,
+      "maker": false,
+      "price": "37",
+      "qty": "9"
+    }
+  ],
+  "index": "100",
+  "instruments": [
+    {
+      "contractSize": "1",
+      "id": 0,
+      "kind": "Spot",
+      "lot": "0.001",
+      "putCall": null,
+      "strike": null,
+      "tick": "0.01"
+    },
+    {
+      "contractSize": "1",
+      "id": 1,
+      "kind": "Perpetual",
+      "lot": "1",
+      "putCall": null,
+      "strike": null,
+      "tick": "0.01"
+    },
+    {
+      "contractSize": "1",
+      "id": 2,
+      "kind": "Future",
+      "lot": "1",
+      "putCall": null,
+      "strike": null,
+      "tick": "0.01"
+    },
+    {
+      "contractSize": "0.1",
+      "id": 3,
+      "kind": "Option",
+      "lot": "1",
+      "putCall": "Call",
+      "strike": "100",
+      "tick": "0.01"
+    },
+    {
+      "contractSize": "0.1",
+      "id": 4,
+      "kind": "Option",
+      "lot": "1",
+      "putCall": "Put",
+      "strike": "90",
+      "tick": "0.01"
+    },
+    {
+      "contractSize": "1",
+      "id": 5,
+      "kind": "Perpetual",
+      "lot": "1",
+      "putCall": null,
+      "strike": null,
+      "tick": "0.001"
+    }
+  ],
+  "marks": [
+    [0, "100"],
+    [1, "100"],
+    [2, "98"],
+    [3, "5"],
+    [4, "1.5"],
+    [5, "10"]
+  ],
+  "maxQty": "1000000",
+  "realised": {
+    "fills": [
+      {
+        "fee": "5000",
+        "price": "10000",
+        "qty": "1",
+        "realised": "0",
+        "side": "buy"
+      },
+      {
+        "fee": "5042",
+        "price": "10085",
+        "qty": "1",
+        "realised": "85000",
+        "side": "sell"
+      },
+      {
+        "fee": "15001",
+        "price": "10001",
+        "qty": "3",
+        "realised": "0",
+        "side": "buy"
+      },
+      {
+        "fee": "5001",
+        "price": "10002",
+        "qty": "1",
+        "realised": "1000",
+        "side": "sell"
+      },
+      {
+        "fee": "20000",
+        "price": "10000",
+        "qty": "4",
+        "realised": "-2000",
+        "side": "sell"
+      },
+      {
+        "fee": "9997",
+        "price": "9997",
+        "qty": "2",
+        "realised": "6000",
+        "side": "buy"
+      }
+    ],
+    "instrument": 5
+  }
+}

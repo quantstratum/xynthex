@@ -1,0 +1,3 @@
+[project]
+name = "x"
+authors = [{ name = "A @ git+https://example.org/a", email = "a@example" }]

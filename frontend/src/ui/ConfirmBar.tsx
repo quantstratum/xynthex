@@ -1,0 +1,87 @@
+// The in-app confirm (never `window.confirm`): Close all, Cancel all, a
+// price far from the market, and a trigger that would fire at once.
+import { useEffect, useRef, type RefObject } from 'react';
+import styles from './Trading.module.css';
+import ui from './ui.module.css';
+
+/** The in-app confirm of a risky action: the safe answer (Keep) has the focus. */
+export function ConfirmBar({
+  text,
+  detail,
+  action,
+  onConfirm,
+  onCancel,
+  openerRef,
+}: {
+  text: string;
+  detail: readonly string[];
+  action: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  /**
+   * The button that opened the confirm, set by its click handler: a mouse
+   * click does not focus a button in Safari or Firefox on macOS, so the
+   * focused element is no guide there.
+   */
+  openerRef?: RefObject<HTMLElement | null> | undefined;
+}) {
+  // The safe answer has the focus: Enter on an opened confirm keeps, never acts.
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // The button that opened the confirm gets the focus back when it goes
+    // (Esc, Keep or the action), as a run overlay gives it back: the
+    // cleanup runs after the commit that removed the bar.
+    const opener = openerRef?.current ?? document.activeElement;
+    keep.current?.focus();
+    return () => {
+      const now = document.activeElement;
+      if (now !== null && now !== document.body) return;
+      if (
+        opener instanceof HTMLElement &&
+        opener !== document.body &&
+        opener.isConnected &&
+        !(opener as HTMLButtonElement).disabled
+      )
+        opener.focus({ preventScroll: true });
+    };
+  }, [openerRef]);
+  return (
+    <div
+      className={`${ui.notice} ${styles.confirm}`}
+      role="alertdialog"
+      aria-label={action}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        // Escape answers the confirm only: a popover around it stays open.
+        e.stopPropagation();
+        onCancel();
+      }}
+    >
+      <span>
+        <strong>{text}</strong>
+        {detail.map((d) => (
+          <span key={d} className={`${ui.caption} ${ui.secondary} ${styles.confirmLine}`}>
+            {d}
+          </span>
+        ))}
+      </span>
+      <span className={styles.confirmActions}>
+        <button
+          ref={keep}
+          type="button"
+          className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+          onClick={onCancel}
+        >
+          Keep
+        </button>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small} ${ui.sellButton}`}
+          onClick={onConfirm}
+        >
+          {action}
+        </button>
+      </span>
+    </div>
+  );
+}

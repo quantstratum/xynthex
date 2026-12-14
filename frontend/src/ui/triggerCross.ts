@@ -1,0 +1,49 @@
+// "Already across the level", as the venue decides it (core triggers.rs,
+// `crossed`): last compares in ticks with the trade price; mark and index
+// compare the level's exact price (level times tick) with the exact value,
+// not one floored to the tick. One helper for the Stop form, TP/SL and
+// Re-place.
+import type { Instrument, MarketStore } from '../store/market';
+import {
+  exact,
+  exactCmp,
+  priceDecimals,
+  priceExact,
+  showExact,
+  type Exact,
+  type Ticks,
+} from '../units';
+import type { TriggerOp, TriggerSource } from '../wire/orders';
+
+/** The source's value now, exact, or `null` when none is known. */
+export function sourceValue(
+  market: MarketStore,
+  i: Instrument,
+  source: TriggerSource,
+): Exact | null {
+  if (market.connectionState() !== 'open') return null;
+  if (source === 'last') {
+    const p = market.trades(i.id)[0]?.price;
+    return p === undefined ? null : priceExact(p, i.tick);
+  }
+  const v = source === 'mark' ? market.mark(i.id) : (market.indexValue()?.value ?? null);
+  return v === null ? null : exact(v);
+}
+
+/** True when the trigger fires at the source's next value: as the core compares. */
+export function triggerCrossed(op: TriggerOp, level: Ticks, i: Instrument, v: Exact): boolean {
+  const c = exactCmp(v, priceExact(level, i.tick));
+  return op === 'atOrAbove' ? c >= 0 : c <= 0;
+}
+
+/** A source value on screen: as published (never floored), at least the price's decimals, grouped. */
+export function showValue(v: Exact, i: Instrument): string {
+  return showExact(v, Math.max(priceDecimals(i.tick), v.scale));
+}
+
+/** When a trigger already across fires, in words: last waits for a trade. */
+export function acrossText(source: TriggerSource): string {
+  return source === 'last'
+    ? 'Already across the level: it fires on the next trade at or past it'
+    : `Already across the level: it fires at the next ${source} update`;
+}

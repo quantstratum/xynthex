@@ -1,0 +1,12 @@
+# The registry (docs/design/registry.md 3): binary, but for its text files.
+registry/** binary
+registry/FORMAT -binary text diff merge eol=lf
+registry/index.txt -binary text diff merge eol=lf
+registry/gate.txt -binary text diff merge eol=lf
+registry/retired.txt -binary text diff merge eol=lf
+registry/entries/*/executions.txt -binary text diff merge eol=lf
+registry/entries/*/manifest.json -binary text diff merge eol=lf
+# XM7-05: the registry fixture copied into xynthex-registry.
+crates/xynthex-registry/testdata/** binary
+# XM9 M2: golden checkpoints, compared byte for byte.
+crates/xynthex-core/tests/fixtures/*.xc binary

@@ -1,0 +1,2 @@
+foo @ https://example.org/foo-1.0.whl \
+    --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

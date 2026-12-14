@@ -1,0 +1,834 @@
+//! The session registry (gateway.md 4.1, 5.2, 5.5, 8.1; XM4-09).
+//!
+//! - **Accounts from the manifest.** Each external account's inbound
+//!   latency, `max_sessions` and `cancel_on_disconnect` come from the run's
+//!   declared external accounts (gateway.md 7.1), never from an edge: the
+//!   handles it makes carry that latency.
+//! - **The trace counter.** One per run, here, so two edges cannot collide
+//!   and a pending open is routed to exactly one connection.
+//! - **Session accounting (I18).** An account counts its open, closing and
+//!   pending sessions, from the pending open until the hub has seen its
+//!   `SessionClosed` or `SessionOpenRejected`. A logon at `max_sessions` is
+//!   refused here, untaped, so a reconnect's class 0 open cannot overtake
+//!   the same account's class 3 close.
+//! - **The in-flight count** of a session is released from the hub's
+//!   `Dispatched` notice for each of its commands.
+//! - **Dead pending open (I12).** If the logon that pushed an open is gone
+//!   when its `SessionOpened` arrives, the registry pushes `SessionClose {
+//!   Disconnect }` for the new session at once.
+//!
+//! The hub calls [`Registry::on_notice`] with every notice, in order.
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use xynthex_core::orders::OrderCommand;
+use xynthex_core::sessions::{CloseReason, OpenReject};
+use xynthex_core::triggers::TriggerCommand;
+use xynthex_core::venue::VenueOutput;
+use xynthex_driver::scheduler::{
+    HubNotice, Ingress, IngressDiag, IngressHandles, IngressLimits, PushError, SessionHandle,
+    Trace, TraceCounter,
+};
+use xynthex_types::{AccountId, SessionId, SimDuration, SimTime};
+
+use crate::auth::Authenticated;
+use crate::hub::VenueOutputs;
+use crate::outbound::{ConnectionKind, OUTBOUND_CAPACITY, Outbound};
+use crate::reports::{
+    AccountStore, REPORT_RETENTION, Record, Request, SessionCommand, SessionDirectory,
+};
+use xynthex_driver::session::IngressSession;
+
+/// A declared external account: the manifest's own declaration (gateway.md
+/// 7.1), so a session's latency cannot differ from it.
+pub use xynthex_core::sessions::ExternalAccount;
+
+/// The inbound latency of `account`'s sessions' class 3 items.
+const fn latency_of(account: &ExternalAccount) -> SimDuration {
+    SimDuration(account.inbound_latency_ns)
+}
+
+/// Why the registry refused a logon before anything reached ingress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogonRefused {
+    /// The account already has `max_sessions` open, closing or pending
+    /// sessions (gateway.md 5.2 step 2): the client retries.
+    SessionLimit,
+    /// The ingress queue refused the open (gateway.md 8.1).
+    IngressFull,
+    /// The run has ended.
+    Closed,
+}
+
+/// What became of a pushed open.
+#[derive(Debug)]
+pub enum LogonOutcome {
+    /// The core opened the session: the edge completes the logon.
+    Opened(GatewaySession),
+    /// The core refused the open (taped).
+    Rejected(OpenReject),
+    /// The run ended before the open was dispatched.
+    RunEnded,
+}
+
+/// A logon whose open is pushed and not yet answered. Dropping it before
+/// the answer makes the open a dead pending open (gateway.md 5.2 step 8).
+#[derive(Debug)]
+pub struct PendingLogon {
+    trace: Trace,
+    answer: Receiver<LogonOutcome>,
+}
+
+impl PendingLogon {
+    /// The open's trace.
+    #[must_use]
+    pub const fn trace(&self) -> Trace {
+        self.trace
+    }
+
+    /// The answer, if the hub has delivered it.
+    #[must_use]
+    pub fn try_answer(&self) -> Option<LogonOutcome> {
+        match self.answer.try_recv() {
+            Ok(outcome) => Some(outcome),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(LogonOutcome::RunEnded),
+        }
+    }
+
+    /// Waits for the answer.
+    #[must_use]
+    pub fn wait(self) -> LogonOutcome {
+        self.answer.recv().unwrap_or(LogonOutcome::RunEnded)
+    }
+
+    /// Waits at most `timeout` for the answer (an edge's open wait, gateway.md
+    /// 12.3). On expiry the pending logon comes back; dropping it makes the
+    /// open a dead pending open, which its session's guard closes if the
+    /// core opens it (I12).
+    ///
+    /// # Errors
+    ///
+    /// The pending logon, when `timeout` passed with no answer.
+    pub fn wait_timeout(self, timeout: std::time::Duration) -> Result<LogonOutcome, Self> {
+        match self.answer.recv_timeout(timeout) {
+            Ok(outcome) => Ok(outcome),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(LogonOutcome::RunEnded),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(self),
+        }
+    }
+}
+
+/// The one owner of an open session's close (I12): when the last clone of
+/// a [`GatewaySession`] goes, a session that never pushed its close pushes
+/// `SessionClose { Disconnect }` here, with `try_close` and the registry's
+/// deferred list when the queue is full. A dead pending open, an answer
+/// never read and a session an edge lost are this one path; the ingress
+/// handle refuses a second close, so there is exactly one close.
+#[derive(Debug)]
+struct SessionGuard {
+    /// A close was asked for (by the edge, or by this guard): the one
+    /// close of the session.
+    requested: std::sync::atomic::AtomicBool,
+    session: SessionId,
+    account: AccountId,
+    handle: SessionHandle<IngressSession>,
+    /// Its live report queue (S6, S7).
+    queue: ReportQueue,
+    registry: Arc<Registry>,
+}
+
+impl SessionGuard {
+    /// Takes the session's one close; false when it was taken already.
+    ///
+    /// A session whose close is taken is no longer live for routing (S6
+    /// item 3, coordinator decision): its queue leaves the live
+    /// set at once, so its later outputs, the cancel on disconnect `Done`s
+    /// included, go to the account's other live sessions; it still hears
+    /// its own `SessionClosed` (the FIX edge answers a Logout from it, the
+    /// WS edge sends its close frame). This covers the edge's
+    /// `SlowConsumer` close too. Never called with the registry lock held.
+    fn take_close(&self) -> bool {
+        let first = !self
+            .requested
+            .swap(true, std::sync::atomic::Ordering::SeqCst);
+        if first {
+            self.registry.lock().closing.insert(self.session);
+        }
+        first
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        if self.take_close() {
+            self.registry.close_or_defer(
+                self.session,
+                self.handle.clone(),
+                CloseReason::Disconnect,
+                true,
+            );
+        }
+    }
+}
+
+/// What a non-blocking close did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseQueued {
+    /// Pushed now, with this trace.
+    Pushed(Trace),
+    /// The queue was full: the registry pushes it at a later notice.
+    Deferred,
+}
+
+/// An open session as an edge holds it: commands, then one close. Clones
+/// share the session; when the last one is dropped without a close, the
+/// close is pushed for it (I12).
+#[derive(Debug, Clone)]
+pub struct GatewaySession {
+    inner: Arc<SessionGuard>,
+}
+
+/// The context of a command an edge pushes: the dialect's reference of the
+/// request (gateway.md 12.1 S7 `request_ref`), kept under the same lock as
+/// the push.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestRef {
+    /// The dialect's bytes, opaque here (FIX `ClOrdID` and `OrigClOrdID`,
+    /// SBE's own reference).
+    pub opaque: Vec<u8>,
+    /// The instrument a `New` named.
+    pub instrument: Option<xynthex_types::InstrumentId>,
+    /// The side a `New` named.
+    pub side: Option<xynthex_core::orders::Side>,
+}
+
+impl GatewaySession {
+    /// The core's id of the session.
+    #[must_use]
+    pub fn id(&self) -> SessionId {
+        self.inner.session
+    }
+
+    /// Its account.
+    #[must_use]
+    pub fn account(&self) -> AccountId {
+        self.inner.account
+    }
+
+    /// The session's commands in flight: pushed, and not yet answered,
+    /// that is until the hub has routed the response to their input to this
+    /// session, or the run has sealed. An edge that drains before a close
+    /// (S6, the Logout property) waits for 0, so every ack reaches the
+    /// session before its close is taken.
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        self.inner.handle.in_flight()
+    }
+
+    /// The session's commands that were pushed and never dispatched, with
+    /// their trace and request reference, in push order. After the run has
+    /// ended (`Registry::is_ended`) none of them will be: the edge answers
+    /// each with `RunEnded` (13.6). Before, they are the commands waiting
+    /// for dispatch.
+    #[must_use]
+    pub fn pending_commands(&self) -> Vec<(Trace, RequestRef)> {
+        let session = self.inner.session;
+        self.inner
+            .registry
+            .lock()
+            .requests
+            .iter()
+            .filter(|(_, (s, ..))| *s == session)
+            .map(|(trace, (_, _, r))| (*trace, r.clone()))
+            .collect()
+    }
+
+    /// The session's live report queue (S6, S7): the hub pushes, the
+    /// connection task reads.
+    #[must_use]
+    pub fn reports(&self) -> &ReportQueue {
+        &self.inner.queue
+    }
+
+    /// The account's report store, for recovery (S7).
+    #[must_use]
+    pub fn store(&self) -> Option<Arc<AccountStore>> {
+        self.inner
+            .registry
+            .lock()
+            .stores
+            .get(&self.inner.account)
+            .cloned()
+    }
+
+    /// Pushes an order command with its request context. Its in-flight
+    /// allowance is released when the hub sees it dispatched; the context
+    /// is stored under the same lock as the push, so the hub never sees the
+    /// dispatch of a command whose context is not there.
+    ///
+    /// # Errors
+    ///
+    /// [`PushError`] as [`SessionHandle::command`].
+    pub fn command(&self, command: OrderCommand, context: RequestRef) -> Result<Trace, PushError> {
+        let registry = &self.inner.registry;
+        let mut state = registry.lock();
+        let trace = self
+            .inner
+            .handle
+            .command(IngressSession::Command(command))?;
+        state.commands.insert(trace, self.inner.handle.clone());
+        state.requests.insert(
+            trace,
+            (self.inner.session, SessionCommand::Order(command), context),
+        );
+        Ok(trace)
+    }
+
+    /// Pushes a trigger command with its request context, as
+    /// [`Self::command`] an order command (XM8-15b).
+    ///
+    /// # Errors
+    ///
+    /// [`PushError`] as [`SessionHandle::command`].
+    pub fn trigger(
+        &self,
+        command: TriggerCommand,
+        context: RequestRef,
+    ) -> Result<Trace, PushError> {
+        let registry = &self.inner.registry;
+        let mut state = registry.lock();
+        let trace = self
+            .inner
+            .handle
+            .command(IngressSession::Trigger(command))?;
+        state.commands.insert(trace, self.inner.handle.clone());
+        state.requests.insert(
+            trace,
+            (
+                self.inner.session,
+                SessionCommand::Trigger(command),
+                context,
+            ),
+        );
+        Ok(trace)
+    }
+
+    /// Pushes the session's close (it may use the reserve and retries while
+    /// that is full). The account's slot is freed when the hub sees the
+    /// `SessionClosed`.
+    ///
+    /// # Errors
+    ///
+    /// [`PushError::Producer`] for a second close, [`PushError::Closed`].
+    pub fn close(&self, reason: CloseReason) -> Result<Trace, PushError> {
+        if !self.inner.take_close() {
+            return Err(PushError::Producer);
+        }
+        self.inner.handle.close(IngressSession::Close(reason))
+    }
+
+    /// The session's close, never blocking (for an async edge): pushed now
+    /// if the queue has room, else left to the registry, which pushes it at
+    /// a later notice, as it does for a guard's close. Exactly one close in
+    /// every interleaving with [`Self::close`] and the guard.
+    ///
+    /// # Errors
+    ///
+    /// [`PushError::Producer`] when the session's close was already taken,
+    /// [`PushError::Closed`] when the run has ended.
+    pub fn try_close(&self, reason: CloseReason) -> Result<CloseQueued, PushError> {
+        if !self.inner.take_close() {
+            return Err(PushError::Producer);
+        }
+        let record = IngressSession::Close(reason);
+        match self.inner.handle.try_close(record) {
+            Ok(trace) => Ok(CloseQueued::Pushed(trace)),
+            Err(PushError::Full) => {
+                self.inner.registry.lock().deferred_closes.push((
+                    self.inner.session,
+                    self.inner.handle.clone(),
+                    reason,
+                    false,
+                ));
+                Ok(CloseQueued::Deferred)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// A pushed open waiting for its answer.
+struct Pending {
+    account: AccountId,
+    answer: Sender<LogonOutcome>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A session's live report queue.
+pub type ReportQueue = Outbound<Arc<Record>>;
+
+#[derive(Debug, Default)]
+struct State {
+    /// Declared and dynamically registered external accounts.
+    accounts: BTreeMap<AccountId, ExternalAccount>,
+    /// Per-account report stores.
+    stores: BTreeMap<AccountId, Arc<AccountStore>>,
+    /// Open, closing and pending sessions per account (I18).
+    counts: BTreeMap<AccountId, u32>,
+    /// Opens pushed and not answered, by trace.
+    pending: BTreeMap<Trace, Pending>,
+    /// Pending opens dispatched, by their input's `seq`, until its
+    /// `Committed` notice.
+    dispatched_opens: BTreeMap<u64, Trace>,
+    /// Commands pushed and not yet dispatched, with their session's
+    /// handle (the in-flight release).
+    commands: BTreeMap<Trace, SessionHandle<IngressSession>>,
+    /// Sessions the core opened and has not closed, with their account and
+    /// live report queue.
+    sessions: BTreeMap<SessionId, (AccountId, Option<ReportQueue>)>,
+    /// Every session's account, closed ones included (S6).
+    accounts_of: BTreeMap<SessionId, AccountId>,
+    /// Sessions whose close is taken and not yet `SessionClosed`: not live
+    /// for routing (S6 item 3).
+    closing: std::collections::BTreeSet<SessionId>,
+    /// Session commands not yet dispatched, with their context (S7).
+    requests: BTreeMap<Trace, (SessionId, SessionCommand, RequestRef)>,
+    /// Commands dispatched as input `seq` whose outputs are not routed yet:
+    /// their in-flight allowance is held until the hub has routed the
+    /// input's records, the response to the requester included (S6 close
+    /// drain), and released at that input's `Committed`.
+    awaiting: BTreeMap<u64, SessionHandle<IngressSession>>,
+    /// Sessions closed by their guard: dead pending opens, unread answers,
+    /// sessions an edge dropped (I12).
+    dead_closed: u64,
+    /// Guard closes the full queue refused: retried at every notice. Never
+    /// waited for, since the hub may run on the driver's own thread
+    /// ([`crate::hub::InlineHub`]).
+    /// With the close's reason, and whether it is a guard's (counted in
+    /// `dead_closed`).
+    deferred_closes: Vec<(SessionId, SessionHandle<IngressSession>, CloseReason, bool)>,
+    sealed: bool,
+}
+
+/// The session registry of one run. Shared by the edges and the hub.
+#[derive(Debug)]
+pub struct Registry {
+    handles: IngressHandles<IngressSession>,
+    report_retention: usize,
+    outbound_capacity: usize,
+    /// The run's trace counter, which the ingress queue draws from.
+    traces: Arc<TraceCounter>,
+    state: Mutex<State>,
+}
+
+impl Registry {
+    /// The report store of the account `proof` authenticated, if it is a
+    /// declared external account: for an account view connection, which
+    /// has no session (13.8.4; the proof); live records
+    /// come through `HubRequest::AccountRecords`.
+    #[must_use]
+    pub fn store(&self, proof: &crate::auth::AccountProof) -> Option<Arc<AccountStore>> {
+        self.lock().stores.get(&proof.account()).cloned()
+    }
+
+    /// Registers a dynamically opened external account (ADR 0019) in the live
+    /// registry together with its report store. Returns `true` if newly added
+    /// and `false` if already present.
+    pub fn register_account(&self, account: ExternalAccount) -> bool {
+        let mut s = self.lock();
+        if s.accounts.contains_key(&account.account) {
+            return false;
+        }
+        let id = account.account;
+        s.accounts.insert(id, account);
+        s.stores
+            .insert(id, Arc::new(AccountStore::new(self.report_retention)));
+        true
+    }
+
+    /// The run's ingress queue and its registry: the queue takes its traces
+    /// from the registry's counter, and leaves each command's in-flight
+    /// allowance to the registry, which releases it from the hub's
+    /// `Dispatched` notice. `accounts` are the manifest's external accounts.
+    #[must_use]
+    pub fn with_ingress<G: IngressDiag>(
+        limits: IngressLimits,
+        start: SimTime,
+        diag: G,
+        accounts: impl IntoIterator<Item = ExternalAccount>,
+    ) -> (Ingress<IngressSession, G>, Arc<Self>) {
+        let traces = Arc::new(TraceCounter::new());
+        let ingress = Ingress::with_traces(limits, start, diag, Arc::clone(&traces), false);
+        let accounts: BTreeMap<AccountId, ExternalAccount> =
+            accounts.into_iter().map(|a| (a.account, a)).collect();
+        let stores = accounts
+            .keys()
+            .map(|a| (*a, Arc::new(AccountStore::new(REPORT_RETENTION))))
+            .collect();
+        let registry = Arc::new(Self {
+            handles: ingress.handles(),
+            report_retention: REPORT_RETENTION,
+            outbound_capacity: OUTBOUND_CAPACITY,
+            traces,
+            state: Mutex::new(State {
+                accounts,
+                stores,
+                ..State::default()
+            }),
+        });
+        (ingress, registry)
+    }
+
+    /// The registry with `retention` records per account store and
+    /// `capacity` messages per session's live queue (gateway.md 7.2). Only
+    /// before the registry is shared.
+    ///
+    /// # Panics
+    ///
+    /// If the registry is already shared.
+    #[must_use]
+    pub fn with_limits(self: Arc<Self>, retention: usize, capacity: usize) -> Arc<Self> {
+        let mut me = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("configure before sharing"));
+        me.report_retention = retention;
+        {
+            let s = me.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+            s.stores = s
+                .accounts
+                .keys()
+                .map(|a| (*a, Arc::new(AccountStore::new(retention))))
+                .collect();
+        }
+        me.outbound_capacity = capacity.max(1);
+        Arc::new(me)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The declared account, if any.
+    #[must_use]
+    pub fn account(&self, account: AccountId) -> Option<ExternalAccount> {
+        self.lock().accounts.get(&account).cloned()
+    }
+
+    /// The run's trace counter (gateway.md 4.1): the registry owns it, the
+    /// ingress queue draws every item's trace from it.
+    #[must_use]
+    pub fn traces(&self) -> &Arc<TraceCounter> {
+        &self.traces
+    }
+
+    /// True once the run has ended for the gateway: the hub saw the seal,
+    /// or the driver went without one. Logons are refused from then on.
+    #[must_use]
+    pub fn is_ended(&self) -> bool {
+        self.lock().sealed
+    }
+
+    /// The account's open, closing and pending sessions.
+    #[must_use]
+    pub fn sessions_of(&self, account: AccountId) -> u32 {
+        self.lock().counts.get(&account).copied().unwrap_or(0)
+    }
+
+    /// Sessions closed by their guard (I12): a dead pending open, an answer
+    /// never read, a session an edge dropped without closing.
+    #[must_use]
+    pub fn dead_opens_closed(&self) -> u64 {
+        self.lock().dead_closed
+    }
+
+    /// A guard's close: `SessionClose { Disconnect }` unless the session
+    /// already pushed its close; deferred when the queue is full.
+    fn close_or_defer(
+        &self,
+        session: SessionId,
+        handle: SessionHandle<IngressSession>,
+        reason: CloseReason,
+        guard: bool,
+    ) {
+        let mut state = self.lock();
+        match Self::push_close(&handle, reason) {
+            Ok(()) => state.dead_closed += u64::from(guard),
+            Err(PushError::Full) => state.deferred_closes.push((session, handle, reason, guard)),
+            Err(_) => {}
+        }
+    }
+
+    /// A client that proved `auth` (only [`crate::auth::Credentials`]
+    /// builds one) asks to log on (gateway.md 5.2 steps 2 and 3): pushes `SessionOpen` unless the account is at its
+    /// limit. `cancel_on_disconnect` overrides the account's default when
+    /// the protocol lets the client ask. An account that is not declared
+    /// external is pushed all the same, with a limit of one and no latency:
+    /// the core refuses it, taped (`UnknownAccount` or `NotExternal`).
+    ///
+    /// # Errors
+    ///
+    /// [`LogonRefused`], untaped.
+    pub fn logon(
+        self: &Arc<Self>,
+        auth: Authenticated,
+        cancel_on_disconnect: Option<bool>,
+    ) -> Result<PendingLogon, LogonRefused> {
+        self.logon_with(auth, cancel_on_disconnect, || {})
+    }
+
+    /// As [`Self::logon`], with the callback that wakes the connection's
+    /// task when its report queue changes (the contract of
+    /// [`Outbound::new`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::logon`].
+    pub fn logon_with(
+        self: &Arc<Self>,
+        auth: Authenticated,
+        cancel_on_disconnect: Option<bool>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<PendingLogon, LogonRefused> {
+        let account = auth.account();
+        let declared = self.account(account);
+        let limit = declared.map_or(1, |a| a.max_sessions);
+        let latency = declared.as_ref().map_or(SimDuration(0), latency_of);
+        let flag = cancel_on_disconnect
+            .or_else(|| declared.map(|a| a.cancel_on_disconnect))
+            .unwrap_or(true);
+        // Under the lock, so the hub cannot see the open's `Dispatched`
+        // before it is pending here.
+        let mut state = self.lock();
+        if state.sealed {
+            return Err(LogonRefused::Closed);
+        }
+        let count = state.counts.get(&account).copied().unwrap_or(0);
+        if count >= limit {
+            return Err(LogonRefused::SessionLimit);
+        }
+        let open = IngressSession::Open {
+            cancel_on_disconnect: flag,
+        };
+        let trace = match self.handles.pending(account, latency).open(open) {
+            Ok(trace) => trace,
+            Err((PushError::Closed, _)) => return Err(LogonRefused::Closed),
+            Err(_) => return Err(LogonRefused::IngressFull),
+        };
+        let (tx, rx) = channel();
+        state.counts.insert(account, count + 1);
+        state.pending.insert(
+            trace,
+            Pending {
+                account,
+                answer: tx,
+                wake: Arc::new(wake),
+            },
+        );
+        Ok(PendingLogon { trace, answer: rx })
+    }
+
+    /// One hub notice, in the order the driver sent them. The registry's
+    /// lock is taken once per notice (review F11); answers go out after it
+    /// is released, so a dropped answer's close (its guard) can take it.
+    pub fn on_notice<O: VenueOutputs>(self: &Arc<Self>, notice: &HubNotice<O>) {
+        let mut answers: Vec<(Sender<LogonOutcome>, LogonOutcome)> = Vec::new();
+        {
+            let mut state = self.lock();
+            Self::retry_closes(&mut state);
+            match notice {
+                HubNotice::Dispatched { trace, seq } => {
+                    if let Some(handle) = state.commands.remove(trace) {
+                        // Still in flight until its response is routed.
+                        state.awaiting.insert(*seq, handle);
+                    } else if state.pending.contains_key(trace) {
+                        state.dispatched_opens.insert(*seq, *trace);
+                    }
+                }
+                HubNotice::Committed { seq, outputs, .. } => {
+                    for out in outputs {
+                        self.on_output(&mut state, *seq, out.venue_output(), &mut answers);
+                    }
+                    // The hub routed this input's records before telling the
+                    // registry: the response is on the requester's queue.
+                    if let Some(handle) = state.awaiting.remove(seq) {
+                        handle.dispatched();
+                    }
+                }
+                HubNotice::Release { .. } | HubNotice::Status(_) => {}
+                HubNotice::Sealed { .. } => Self::end(&mut state, &mut answers),
+            }
+        }
+        for (tx, outcome) in answers {
+            let _ = tx.send(outcome);
+        }
+    }
+
+    /// The driver ended without a seal (review F3): as at the seal, pending
+    /// logons get `RunEnded` and later logons are refused.
+    pub fn driver_gone(&self) {
+        let mut answers = Vec::new();
+        Self::end(&mut self.lock(), &mut answers);
+        for (tx, outcome) in answers {
+            let _ = tx.send(outcome);
+        }
+    }
+
+    fn end(state: &mut State, answers: &mut Vec<(Sender<LogonOutcome>, LogonOutcome)>) {
+        state.sealed = true;
+        // Nothing more is dispatched or routed: every allowance goes. The
+        // commands never dispatched stay in `requests` for the edges to
+        // answer `RunEnded` (13.6; `GatewaySession::pending_commands`).
+        for (_, handle) in std::mem::take(&mut state.awaiting) {
+            handle.dispatched();
+        }
+        for (_, handle) in std::mem::take(&mut state.commands) {
+            handle.dispatched();
+        }
+        // A close taken and never taped (pushed behind the stop, or left
+        // deferred) leaves its session in `closing`: the run is over, so
+        // nothing routes any more.
+        state.closing.clear();
+        for (_, pending) in std::mem::take(&mut state.pending) {
+            answers.push((pending.answer, LogonOutcome::RunEnded));
+        }
+    }
+
+    fn retry_closes(state: &mut State) {
+        let deferred = std::mem::take(&mut state.deferred_closes);
+        for (session, handle, reason, guard) in deferred {
+            match Self::push_close(&handle, reason) {
+                Ok(()) => state.dead_closed += u64::from(guard),
+                Err(PushError::Full) => {
+                    state.deferred_closes.push((session, handle, reason, guard))
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn push_close(
+        handle: &SessionHandle<IngressSession>,
+        reason: CloseReason,
+    ) -> Result<(), PushError> {
+        handle.try_close(IngressSession::Close(reason)).map(|_| ())
+    }
+
+    fn release(state: &mut State, account: AccountId) {
+        if let Some(n) = state.counts.get_mut(&account) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                state.counts.remove(&account);
+            }
+        }
+    }
+
+    fn on_output(
+        self: &Arc<Self>,
+        state: &mut State,
+        seq: u64,
+        out: &VenueOutput,
+        answers: &mut Vec<(Sender<LogonOutcome>, LogonOutcome)>,
+    ) {
+        match *out {
+            VenueOutput::SessionOpened { session, account } => {
+                state.sessions.insert(session, (account, None));
+                state.accounts_of.insert(session, account);
+                let Some(trace) = state.dispatched_opens.remove(&seq) else {
+                    return;
+                };
+                let Some(pending) = state.pending.remove(&trace) else {
+                    return;
+                };
+                let latency = state
+                    .accounts
+                    .get(&pending.account)
+                    .map_or(SimDuration(0), latency_of);
+                let handle = self.handles.session(session, account, latency);
+                let wake = Arc::clone(&pending.wake);
+                let queue =
+                    Outbound::new(ConnectionKind::Session, self.outbound_capacity, move || {
+                        wake();
+                    });
+                if let Some(entry) = state.sessions.get_mut(&session) {
+                    entry.1 = Some(queue.clone());
+                }
+                // A dead pending open (gateway.md 5.2 step 8), an answer
+                // never read, a session lost: the guard closes it when the
+                // last clone goes, after the lock is released.
+                let live = GatewaySession {
+                    inner: Arc::new(SessionGuard {
+                        requested: std::sync::atomic::AtomicBool::new(false),
+                        session,
+                        account,
+                        handle,
+                        queue,
+                        registry: Arc::clone(self),
+                    }),
+                };
+                answers.push((pending.answer, LogonOutcome::Opened(live)));
+            }
+            VenueOutput::SessionOpenRejected { account, reason } => {
+                if let Some(trace) = state.dispatched_opens.remove(&seq)
+                    && let Some(pending) = state.pending.remove(&trace)
+                {
+                    Self::release(state, account);
+                    answers.push((pending.answer, LogonOutcome::Rejected(reason)));
+                }
+            }
+            VenueOutput::SessionClosed { session, .. } => {
+                state.closing.remove(&session);
+                if let Some((account, _)) = state.sessions.remove(&session) {
+                    Self::release(state, account);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl SessionDirectory for Registry {
+    fn account_of(&self, id: SessionId) -> Option<AccountId> {
+        self.lock().accounts_of.get(&id).copied()
+    }
+
+    fn live(&self, account: AccountId) -> Vec<(SessionId, ReportQueue)> {
+        let state = self.lock();
+        state
+            .sessions
+            .iter()
+            .filter(|(s, (a, _))| *a == account && !state.closing.contains(s))
+            .filter_map(|(s, (_, q))| q.clone().map(|q| (*s, q)))
+            .collect()
+    }
+
+    fn own_queue(&self, session: SessionId) -> Option<ReportQueue> {
+        self.lock()
+            .sessions
+            .get(&session)
+            .and_then(|(_, q)| q.clone())
+    }
+
+    fn store(&self, account: AccountId) -> Option<Arc<AccountStore>> {
+        self.lock().stores.get(&account).cloned()
+    }
+
+    fn take_request(&self, trace: u64) -> Option<Request> {
+        self.lock()
+            .requests
+            .remove(&trace)
+            .map(|(session, command, request_ref)| Request {
+                session,
+                command,
+                request_ref,
+            })
+    }
+}

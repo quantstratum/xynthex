@@ -1,0 +1,4 @@
+[project]
+name = "x"
+[ tool.uv.sources ]
+foo = { index = "private" }

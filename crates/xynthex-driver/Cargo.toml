@@ -1,0 +1,31 @@
+[package]
+name = "xynthex-driver"
+description = "Scheduler, clock modes, latency, random streams, fundamental process, agent hosting and feeds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-driver"
+readme = "../../README.md"
+keywords = ["exchange", "simulation", "scheduler", "deterministic", "trading"]
+categories = ["simulation", "finance"]
+publish = true
+
+[dependencies]
+serde_json = "1.0"
+thiserror.workspace = true
+xynthex-core.workspace = true
+xynthex-kernels.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+
+[dev-dependencies]
+orderbook-rs.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+proptest = { version = "1.6", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

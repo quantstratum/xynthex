@@ -1,0 +1,656 @@
+//! The X-M2 market maker (XM2-16, plan section 3.6).
+//!
+//! It quotes one bid and one ask on every instrument it is given, around the
+//! instrument's published mark, which for options is the core `b76` mark,
+//! read-only (UP-3 fallback). All arithmetic is `Decimal` on integer ticks,
+//! with no `f64`, no hashed container and no randomness, so it is
+//! `CrossPlatform`.
+//!
+//! - **Quotes.** `bid = floor(mark * (1 - h - s) / tick)` and
+//!   `ask = ceil(mark * (1 + h - s) / tick)`, with `h` the half spread and
+//!   `s = skew * q / limit` the inventory skew; at least one tick wide.
+//! - **Inventory.** A side that would take the position past `limit` is not
+//!   quoted.
+//! - **Requotes.** On each mark it sends a new order for a side it does not
+//!   quote yet, or a replace for a side whose price or size changed. A side
+//!   whose order was filled or cancelled is quoted again at the next mark.
+//! - **Depth (XM3-16b).** A [`Ladder`] of `levels` resting orders a side,
+//!   each `step` ticks behind the one before (CORE 14 "resting depth").
+//!   Level `i` is quoted only while `i + 1` fills of it keep the position
+//!   within `limit`. The default ladder is one level, the X-M2 maker.
+//! - **Refresh (XM3-16b).** [`MarketMaker::refresh`] requotes like a mark,
+//!   and also replaces a resting order whose shape did not change, so a
+//!   requote costs one replace a side whatever the move.
+
+use std::collections::BTreeMap;
+use xynthex_core::orders::{OrderKind, Side, Tif};
+use xynthex_core::outputs::{CancelReject, CoreOutput, ReplaceReject};
+use xynthex_driver::agent::{
+    Agent, AgentApi, AgentArrival, AgentCommand, AgentDescriptor, ArrivalSink,
+};
+use xynthex_tape::manifest::Tier;
+use xynthex_types::{ClOrdId, Decimal, InstrumentId, Lots, OrderId, SimDuration, Ticks};
+
+/// The quoting parameters of one instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuoteParams {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Its tick, as a price.
+    pub tick: Decimal,
+    /// Lots per quote.
+    pub size: Lots,
+    /// Half spread, as a fraction of the mark.
+    pub half_spread: Decimal,
+    /// Skew at the limit, as a fraction of the mark.
+    pub skew: Decimal,
+    /// Inventory limit in lots, positive.
+    pub limit: u64,
+}
+
+/// The resting depth: `levels` orders a side, `step` ticks apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ladder {
+    /// Resting orders a side, at least 1.
+    pub levels: u32,
+    /// Ticks between two levels of a side, at least 1.
+    pub step: u64,
+}
+
+impl Ladder {
+    /// One level a side: the X-M2 maker.
+    pub const ONE: Self = Self { levels: 1, step: 1 };
+}
+
+impl Default for Ladder {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+/// What the market maker receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MmEvent {
+    /// A published mark.
+    Mark {
+        /// The instrument.
+        instrument: InstrumentId,
+        /// The mark.
+        value: Decimal,
+    },
+    /// One of its execution reports.
+    Report(CoreOutput),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    /// Sent, not acknowledged yet.
+    Pending(ClOrdId),
+    /// Resting at its confirmed shape; `change` is a replace or a cancel
+    /// sent and not answered yet.
+    Live {
+        order: OrderId,
+        price: Ticks,
+        qty: Lots,
+        change: Option<Change>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Replace(Ticks, Lots),
+    Cancel,
+}
+
+#[derive(Debug, Clone)]
+struct Book {
+    position: i64,
+    /// One slot a level, nearest first.
+    bid: Vec<Option<Quote>>,
+    ask: Vec<Option<Quote>>,
+}
+
+impl Book {
+    fn new(ladder: Ladder) -> Self {
+        let n = usize::try_from(ladder.levels.max(1)).unwrap_or(1);
+        Self {
+            position: 0,
+            bid: vec![None; n],
+            ask: vec![None; n],
+        }
+    }
+
+    fn slot(&mut self, side: Side, level: usize) -> Option<&mut Option<Quote>> {
+        match side {
+            Side::Buy => self.bid.get_mut(level),
+            Side::Sell => self.ask.get_mut(level),
+        }
+    }
+}
+
+/// The market maker.
+#[derive(Debug, Clone)]
+pub struct MarketMaker {
+    params: BTreeMap<InstrumentId, QuoteParams>,
+    books: BTreeMap<InstrumentId, Book>,
+    /// The instrument, side and level of each of its live orders.
+    orders: BTreeMap<OrderId, (InstrumentId, Side, usize)>,
+    ladder: Ladder,
+    /// Reports and rejections seen, by kind, for the plan's checks.
+    rejected: u64,
+    /// Withdrawn (XM5-11, DES-SCEN 4 `withdraw`): no level is targeted, so
+    /// every requote cancels what rests and places nothing.
+    withdrawn: bool,
+}
+
+fn floor_ticks(price: Decimal, tick: Decimal) -> Option<Ticks> {
+    let n = price.checked_div(tick)?.floor();
+    u128::try_from(n.mantissa())
+        .ok()
+        .filter(|_| n.scale() == 0)
+        .map(Ticks)
+}
+
+fn ceil_ticks(price: Decimal, tick: Decimal) -> Option<Ticks> {
+    let n = price.checked_div(tick)?.ceil();
+    u128::try_from(n.mantissa())
+        .ok()
+        .filter(|_| n.scale() == 0)
+        .map(Ticks)
+}
+
+impl MarketMaker {
+    /// A market maker quoting `params`.
+    #[must_use]
+    pub fn new(params: impl IntoIterator<Item = QuoteParams>) -> Self {
+        let params: BTreeMap<InstrumentId, QuoteParams> =
+            params.into_iter().map(|p| (p.instrument, p)).collect();
+        let books = params
+            .keys()
+            .map(|id| (*id, Book::new(Ladder::ONE)))
+            .collect();
+        Self {
+            params,
+            books,
+            orders: BTreeMap::new(),
+            ladder: Ladder::ONE,
+            rejected: 0,
+            withdrawn: false,
+        }
+    }
+
+    /// The same maker with `ladder` on every instrument (levels and step
+    /// at least 1). Set it before the first quote.
+    #[must_use]
+    pub fn with_ladder(mut self, ladder: Ladder) -> Self {
+        debug_assert!(self.books.is_empty(), "with_ladder after the first listing");
+        self.ladder = Ladder {
+            levels: ladder.levels.max(1),
+            step: ladder.step.max(1),
+        };
+        for book in self.books.values_mut() {
+            *book = Book::new(self.ladder);
+        }
+        self
+    }
+
+    /// Its ladder.
+    #[must_use]
+    pub const fn ladder(&self) -> Ladder {
+        self.ladder
+    }
+
+    /// Whether it is withdrawn.
+    #[must_use]
+    pub const fn withdrawn(&self) -> bool {
+        self.withdrawn
+    }
+
+    /// Withdraws (`on`) or returns (XM5-11, DES-SCEN 4 `withdraw`). On, it
+    /// cancels every resting order it can cancel now, instrument by
+    /// instrument in id order, and places nothing until it returns; an
+    /// order still pending or with a change in flight is cancelled at its
+    /// answer (accepted, replaced, or a replace or cancel refused). Off, it
+    /// quotes again at its next requote. It draws nothing.
+    pub fn withdraw<S: ArrivalSink<AgentArrival>>(&mut self, api: &mut AgentApi<'_, S>, on: bool) {
+        self.withdrawn = on;
+        if on {
+            let ids: Vec<InstrumentId> = self.books.keys().copied().collect();
+            for id in ids {
+                self.requote(api, id, Decimal::ZERO, false);
+            }
+        }
+    }
+
+    /// Its position in `instrument`, from its fills.
+    #[must_use]
+    pub fn position(&self, instrument: InstrumentId) -> i64 {
+        self.books.get(&instrument).map_or(0, |b| b.position)
+    }
+
+    /// Rejections received.
+    #[must_use]
+    pub const fn rejected(&self) -> u64 {
+        self.rejected
+    }
+
+    /// Starts quoting `p.instrument` (an instrument listed during the run,
+    /// XM3-15); a no-op if it is quoted already.
+    pub fn add(&mut self, p: QuoteParams) {
+        if self.params.contains_key(&p.instrument) {
+            return;
+        }
+        self.params.insert(p.instrument, p);
+        self.books.insert(p.instrument, Book::new(self.ladder));
+    }
+
+    /// Stops quoting `instrument` (it expired): forgets its book and its
+    /// orders there without sending anything, since the venue mass cancels
+    /// them at expiry and rejects any order still in flight.
+    pub fn forget_instrument(&mut self, instrument: InstrumentId) {
+        self.params.remove(&instrument);
+        self.books.remove(&instrument);
+        self.orders.retain(|_, (i, _, _)| *i != instrument);
+    }
+
+    /// Sets its position in `instrument` to `position`, for a change the
+    /// venue made without one of its fills (an `AdlClose` of ADR 0014, or a
+    /// host resync). The next mark quotes from it. A no-op for an
+    /// instrument it does not quote, which has no book.
+    pub fn set_position(&mut self, instrument: InstrumentId, position: i64) {
+        if let Some(book) = self.books.get_mut(&instrument) {
+            book.position = position;
+        }
+    }
+
+    /// Whether it has a bid and an ask at the nearest level of
+    /// `instrument`, sent or resting.
+    #[must_use]
+    pub fn sides(&self, instrument: InstrumentId) -> (bool, bool) {
+        self.books.get(&instrument).map_or((false, false), |b| {
+            (
+                b.bid.first().is_some_and(Option::is_some),
+                b.ask.first().is_some_and(Option::is_some),
+            )
+        })
+    }
+
+    /// Its bids and asks in `instrument`, sent or resting, by level.
+    #[must_use]
+    pub fn depth(&self, instrument: InstrumentId) -> (usize, usize) {
+        self.books.get(&instrument).map_or((0, 0), |b| {
+            (
+                b.bid.iter().filter(|q| q.is_some()).count(),
+                b.ask.iter().filter(|q| q.is_some()).count(),
+            )
+        })
+    }
+
+    /// The instruments it quotes, in id order.
+    pub fn instruments(&self) -> impl Iterator<Item = InstrumentId> + '_ {
+        self.params.keys().copied()
+    }
+
+    /// The desired bids and asks at `mark`, one a level, each `None` when
+    /// not quoted.
+    fn ladder_targets(
+        p: &QuoteParams,
+        ladder: Ladder,
+        position: i64,
+        mark: Decimal,
+    ) -> (Vec<Option<Ticks>>, Vec<Option<Ticks>>) {
+        let (bid, ask) = Self::targets(p, position, mark);
+        let size = i64::try_from(p.size.0).unwrap_or(i64::MAX);
+        let limit = i64::try_from(p.limit).unwrap_or(i64::MAX);
+        let mut bids = Vec::new();
+        let mut asks = Vec::new();
+        for i in 0..ladder.levels.max(1) {
+            let k = u128::from(i);
+            let n = i64::from(i).saturating_add(1);
+            let reach = size.saturating_mul(n);
+            let offset = k.saturating_mul(u128::from(ladder.step));
+            let can_buy = position.saturating_add(reach) <= limit;
+            let can_sell = position.saturating_sub(reach) >= -limit;
+            bids.push(
+                bid.and_then(|b| b.0.checked_sub(offset))
+                    .filter(|t| *t > 0 && can_buy)
+                    .map(Ticks),
+            );
+            asks.push(
+                ask.map(|a| Ticks(a.0.saturating_add(offset)))
+                    .filter(|_| can_sell),
+            );
+        }
+        (bids, asks)
+    }
+
+    /// The desired `(bid, ask)` at `mark`, each `None` when not quoted.
+    fn targets(p: &QuoteParams, position: i64, mark: Decimal) -> (Option<Ticks>, Option<Ticks>) {
+        if mark <= Decimal::ZERO || p.limit == 0 {
+            return (None, None);
+        }
+        let skew = p.skew * Decimal::from(position) / Decimal::from(p.limit);
+        let bid =
+            floor_ticks(mark * (Decimal::ONE - p.half_spread - skew), p.tick).filter(|t| t.0 > 0);
+        let ask = ceil_ticks(mark * (Decimal::ONE + p.half_spread - skew), p.tick);
+        let (bid, ask) = match (bid, ask) {
+            (Some(b), Some(a)) if a.0 <= b.0 => (Some(b), Some(Ticks(b.0 + 1))),
+            other => other,
+        };
+        let size = i64::try_from(p.size.0).unwrap_or(i64::MAX);
+        let limit = i64::try_from(p.limit).unwrap_or(i64::MAX);
+        let can_buy = position.saturating_add(size) <= limit;
+        let can_sell = position.saturating_sub(size) >= -limit;
+        (bid.filter(|_| can_buy), ask.filter(|_| can_sell))
+    }
+
+    /// Requotes `instrument` at `mark` as a mark does, and replaces a
+    /// resting order whose shape did not change too (XM3-16b): a requote
+    /// that costs one replace an order whatever the move. A no-op for an
+    /// instrument it does not quote.
+    pub fn refresh<S: ArrivalSink<AgentArrival>>(
+        &mut self,
+        api: &mut AgentApi<'_, S>,
+        instrument: InstrumentId,
+        mark: Decimal,
+    ) {
+        self.requote(api, instrument, mark, true);
+    }
+
+    fn requote<S: ArrivalSink<AgentArrival>>(
+        &mut self,
+        api: &mut AgentApi<'_, S>,
+        instrument: InstrumentId,
+        mark: Decimal,
+        force: bool,
+    ) {
+        let Some(p) = self.params.get(&instrument).copied() else {
+            return;
+        };
+        let ladder = self.ladder;
+        let Some(book) = self.books.get_mut(&instrument) else {
+            return;
+        };
+        let (bids, asks) = if self.withdrawn {
+            let n = book.bid.len();
+            (vec![None; n], vec![None; n])
+        } else {
+            Self::ladder_targets(&p, ladder, book.position, mark)
+        };
+        // Move the side that leads first: up, the ask before the bid; down,
+        // the bid before the ask; so a quote never crosses its other side.
+        // With no live bid (after a fill or a forget), the ask decides.
+        let top = |v: &Vec<Option<Quote>>| v.first().copied().flatten();
+        let rising = match (top(&book.bid), bids[0], top(&book.ask), asks[0]) {
+            (Some(Quote::Live { price, .. }), Some(target), _, _)
+            | (_, _, Some(Quote::Live { price, .. }), Some(target)) => target > price,
+            _ => false,
+        };
+        let mut sides = [(Side::Buy, bids), (Side::Sell, asks)];
+        if rising {
+            sides.reverse();
+        }
+        for (side, targets) in sides {
+            for (level, target) in targets.into_iter().enumerate() {
+                let Some(slot) = book.slot(side, level) else {
+                    continue;
+                };
+                Self::requote_slot(api, instrument, side, &p, slot, target, force);
+            }
+        }
+    }
+
+    fn requote_slot<S: ArrivalSink<AgentArrival>>(
+        api: &mut AgentApi<'_, S>,
+        instrument: InstrumentId,
+        side: Side,
+        p: &QuoteParams,
+        slot: &mut Option<Quote>,
+        target: Option<Ticks>,
+        force: bool,
+    ) {
+        match (*slot, target) {
+            (None, Some(price)) => {
+                let command = AgentCommand::New {
+                    instrument,
+                    side,
+                    qty: p.size,
+                    kind: OrderKind::Limit {
+                        price,
+                        tif: Tif::Gtc,
+                    },
+                    cl_ord_id: None,
+                };
+                if let Ok(Some(id)) = api.submit(command) {
+                    *slot = Some(Quote::Pending(id));
+                }
+            }
+            // One change in flight at a time: the next mark after its
+            // answer decides again from the confirmed shape.
+            (
+                Some(Quote::Live {
+                    order,
+                    price: old,
+                    qty,
+                    change: None,
+                }),
+                Some(price),
+            ) if force || old != price || qty != p.size => {
+                let command = AgentCommand::Replace {
+                    order,
+                    price,
+                    qty: p.size,
+                };
+                if api.submit(command).is_ok() {
+                    *slot = Some(Quote::Live {
+                        order,
+                        price: old,
+                        qty,
+                        change: Some(Change::Replace(price, p.size)),
+                    });
+                }
+            }
+            (
+                Some(Quote::Live {
+                    order,
+                    price,
+                    qty,
+                    change: None,
+                }),
+                None,
+            ) if api.submit(AgentCommand::Cancel { order }).is_ok() => {
+                *slot = Some(Quote::Live {
+                    order,
+                    price,
+                    qty,
+                    change: Some(Change::Cancel),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Drops the quote of `order`, which the venue no longer has.
+    fn forget(&mut self, order: OrderId) {
+        let Some((instrument, side, level)) = self.orders.remove(&order) else {
+            return;
+        };
+        if let Some(slot) = self
+            .books
+            .get_mut(&instrument)
+            .and_then(|b| b.slot(side, level))
+            && matches!(slot, Some(Quote::Live { order: o, .. }) if *o == order)
+        {
+            *slot = None;
+        }
+    }
+
+    /// Applies `f` to the quote of `order`, if it is one of its live orders.
+    fn update(&mut self, order: OrderId, f: impl FnOnce(&mut Quote)) {
+        let Some((instrument, side, level)) = self.orders.get(&order).copied() else {
+            return;
+        };
+        if let Some(quote) = self
+            .books
+            .get_mut(&instrument)
+            .and_then(|b| b.slot(side, level))
+            .and_then(Option::as_mut)
+            && matches!(quote, Quote::Live { order: o, .. } if *o == order)
+        {
+            f(quote);
+        }
+    }
+
+    fn on_report(&mut self, report: &CoreOutput) {
+        match report {
+            CoreOutput::Accepted {
+                order,
+                cl_ord_id,
+                instrument,
+                limit,
+                ..
+            } => {
+                let qty = self.params.get(instrument).map_or(Lots(0), |p| p.size);
+                if let Some(book) = self.books.get_mut(instrument) {
+                    for (side, slots) in [(Side::Buy, &mut book.bid), (Side::Sell, &mut book.ask)] {
+                        for (level, slot) in slots.iter_mut().enumerate() {
+                            if *slot == Some(Quote::Pending(*cl_ord_id)) {
+                                *slot = Some(Quote::Live {
+                                    order: *order,
+                                    price: *limit,
+                                    qty,
+                                    change: None,
+                                });
+                                self.orders.insert(*order, (*instrument, side, level));
+                            }
+                        }
+                    }
+                }
+            }
+            CoreOutput::Rejected { cl_ord_id, .. } => {
+                self.rejected = self.rejected.saturating_add(1);
+                for book in self.books.values_mut() {
+                    for slot in book.bid.iter_mut().chain(book.ask.iter_mut()) {
+                        if *slot == Some(Quote::Pending(*cl_ord_id)) {
+                            *slot = None;
+                        }
+                    }
+                }
+            }
+            CoreOutput::Replaced {
+                order, price, qty, ..
+            } => {
+                let (price, qty) = (*price, *qty);
+                self.update(*order, |q| {
+                    if let Quote::Live {
+                        price: p,
+                        qty: n,
+                        change,
+                        ..
+                    } = q
+                    {
+                        (*p, *n, *change) = (price, qty, None);
+                    }
+                });
+            }
+            CoreOutput::ReplaceRejected { order, reason, .. } => {
+                self.rejected = self.rejected.saturating_add(1);
+                if *reason == ReplaceReject::UnknownOrder {
+                    // The order is gone (filled or cancelled before the
+                    // replace arrived): quote the side again.
+                    self.forget(*order);
+                } else {
+                    // The order keeps its confirmed shape; the next mark
+                    // retries.
+                    self.update(*order, |q| {
+                        if let Quote::Live { change, .. } = q {
+                            *change = None;
+                        }
+                    });
+                }
+            }
+            CoreOutput::CancelRejected { order, reason, .. } => {
+                self.rejected = self.rejected.saturating_add(1);
+                if *reason == CancelReject::UnknownOrder {
+                    self.forget(*order);
+                } else {
+                    self.update(*order, |q| {
+                        if let Quote::Live { change, .. } = q {
+                            *change = None;
+                        }
+                    });
+                }
+            }
+            CoreOutput::Fill(fill) => {
+                if let Some(book) = self.books.get_mut(&fill.instrument) {
+                    let q = i64::try_from(fill.qty.0).unwrap_or(i64::MAX);
+                    book.position = match fill.side {
+                        Side::Buy => book.position.saturating_add(q),
+                        Side::Sell => book.position.saturating_sub(q),
+                    };
+                }
+            }
+            // An ADL close (ADR 0014 section 5) sets the position with no
+            // fill of its own.
+            CoreOutput::AdlClose(a) => self.set_position(a.instrument, a.position),
+            CoreOutput::Done { order, .. } => {
+                if let Some((instrument, side, level)) = self.orders.remove(order)
+                    && let Some(slot) = self
+                        .books
+                        .get_mut(&instrument)
+                        .and_then(|b| b.slot(side, level))
+                    && matches!(slot, Some(Quote::Live { order: o, .. }) if o == order)
+                {
+                    *slot = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Agent<MmEvent> for MarketMaker {
+    fn descriptor(&self) -> AgentDescriptor {
+        AgentDescriptor {
+            kind: "market-maker".to_owned(),
+            crate_name: "xynthex-agents".to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            tier: Tier::CrossPlatform,
+            think: SimDuration(0),
+        }
+    }
+
+    fn on_start<S: ArrivalSink<AgentArrival>>(&mut self, _api: &mut AgentApi<'_, S>) {}
+
+    fn on_event<S: ArrivalSink<AgentArrival>>(
+        &mut self,
+        api: &mut AgentApi<'_, S>,
+        event: &MmEvent,
+    ) {
+        match event {
+            MmEvent::Mark { instrument, value } => {
+                self.requote(api, *instrument, *value, false);
+            }
+            MmEvent::Report(report) => {
+                self.on_report(report);
+                // Withdrawn: an order pending or with a change in flight at
+                // the withdrawal is cancelled at its answer, not left to a
+                // requote that may not come within the window.
+                if self.withdrawn
+                    && matches!(
+                        report,
+                        CoreOutput::Accepted { .. }
+                            | CoreOutput::Replaced { .. }
+                            | CoreOutput::ReplaceRejected { .. }
+                            | CoreOutput::CancelRejected { .. }
+                    )
+                {
+                    let ids: Vec<InstrumentId> = self.books.keys().copied().collect();
+                    for id in ids {
+                        self.requote(api, id, Decimal::ZERO, false);
+                    }
+                }
+            }
+        }
+    }
+}

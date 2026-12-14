@@ -1,0 +1,21 @@
+{
+  "note": "XM6-09a parity episode: one agent, R-M2 short, gate profile, role None; the same action rows sent from Rust and from Python give these sealed hashes. Steps 0 and 3 are refused (a quote on the hedge instrument).",
+  "agents": 1,
+  "max_steps": 10,
+  "seed": 4,
+  "actions": [
+    [1, 1, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0],
+    [1, 1, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0]
+  ],
+  "input_hash": "e881e9c717af65bc3097ecaa029e099bb6148d13abfdead8059a6c265742d04e",
+  "output_hash": "35ded58161fa6356aa39fe5409f0ae9b226fc8bbf63915730c706921eedd6a72",
+  "refusals": [[2, 1000000000], [2, 4000000000]]
+}

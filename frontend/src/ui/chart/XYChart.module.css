@@ -1,0 +1,10 @@
+/* The plot keeps the width it was drawn at until its observer resizes it:
+   never wider than its host meanwhile, so a narrower column (a breakpoint
+   crossed) is not spilled past for the frame before. */
+.host {
+  min-width: 0;
+  overflow: hidden;
+}
+.host * {
+  max-width: 100%;
+}

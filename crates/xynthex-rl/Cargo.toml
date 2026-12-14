@@ -1,0 +1,48 @@
+[package]
+name = "xynthex-rl"
+description = "The Xynthex RL environment over the lockstep seam."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-rl"
+readme = "../../README.md"
+keywords = ["reinforcement", "rl", "market-making", "simulation", "trading"]
+categories = ["science", "simulation", "finance"]
+publish = true
+
+[dependencies]
+# The M4-01 spaces: profile, spec, features and action heads (ADR 0011,
+# ADR 0016 section 10; XM5-02b release).
+market-maker-rs = { version = "0.10", default-features = false, features = ["rl"] }
+# The tessera-rl 0.3 host API (ADR 0016 section 16): `HostEnvironment`,
+# `register_host!` and the plain types of section 2 from the core, and the
+# host pool from the engine's feature `host` (on the engine only). The split
+# crates, not the `tessera-rl` facade: the facade does not enable `host`
+# and would pull the classic, games and search crates.
+tessera-rl-core = "0.3"
+tessera-rl-engine = { version = "0.3", features = ["host"] }
+blake3.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+xynthex-agents.workspace = true
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+xynthex-kernels.workspace = true
+xynthex-scenarios.workspace = true
+xynthex-tape.workspace = true
+xynthex-registry.workspace = true
+xynthex-metrics.workspace = true
+libm.workspace = true
+xynthex-types.workspace = true
+
+[dev-dependencies]
+# `Seed` of the pool options.
+tessera-rl-num = "0.3"
+serde_json.workspace = true
+
+[lints]
+workspace = true

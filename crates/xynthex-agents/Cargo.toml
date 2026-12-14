@@ -1,0 +1,34 @@
+[package]
+name = "xynthex-agents"
+description = "The market maker, the arbitrageur, the Poisson noise traders, and the account view, order bookkeeping and options mapping of the controlled and baseline agents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-agents"
+readme = "../../README.md"
+keywords = ["market-making", "agents", "simulation", "trading", "options"]
+categories = ["simulation", "finance"]
+publish = true
+
+[dependencies]
+arbitrage-rs = "0.3"
+market-maker-rs = { version = "0.10", default-features = false, features = ["rl"] }
+rust_decimal.workspace = true
+thiserror.workspace = true
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+xynthex-kernels.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+
+[dev-dependencies]
+# The golden venue of tests/noise_trader.rs.
+orderbook-rs.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

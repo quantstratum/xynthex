@@ -1,0 +1,1119 @@
+// The order and account connection: a second WS connection, separate from
+// market data (gateway.md 13.8.1), so a slow market data stream cannot
+// close the order session.
+//
+// Nothing here sends an order, a cancel or a session open on its own: each
+// is a method the UI calls on an explicit user action (ADR 0015 decision 11:
+// `SessionOpen` is taped and a closed tab cancels the session's orders).
+// What the client does by itself sends no core input: the account view
+// subscription (13.8.4, D6) and report recovery after a session opens (S7).
+// No order and no token is logged or stored.
+//
+// **One request at a time per control** (the !103 review, O3): every
+// request is kept in a table by its `reqId` until its response report or
+// edge reject (with that `reqRef`) arrives. The ticket, a Cancel button and
+// the session buttons are disabled while their request is pending; a lost
+// connection marks pending requests "not confirmed", and nothing is ever
+// sent again by itself.
+
+import { AccountStore } from '../store/account';
+import type { InstrumentId, ServerMessage, Welcome } from '../wire/messages';
+import {
+  decodeOrder,
+  encodeOrder,
+  OrderDecodeError,
+  type Cod,
+  type OrderRequest,
+  type OrderSide,
+  type OrdType,
+  type Tif,
+  type TriggerOp,
+  type TriggerSource,
+} from '../wire/orders';
+import type { Lots, Ticks } from '../units';
+import {
+  Connection,
+  type ConnectionOptions,
+  type ConnectionState,
+  type Handshake,
+  isSealRefusal,
+} from './connection';
+import type { PublishedDecimal } from '../units';
+
+/** A ticket already converted by `units.ts` (ticks and lots, never text). */
+export interface Ticket {
+  readonly instrument: InstrumentId;
+  readonly side: OrderSide;
+  readonly ordType: OrdType;
+  /** Ticks; ignored and sent as 0 for a market order. */
+  readonly price: Ticks;
+  readonly qty: Lots;
+  readonly tif: Tif;
+  /** Sent by a position's Close (client side only, not on the wire). */
+  readonly close?: boolean;
+}
+
+/**
+ * A trigger order's ticket (XM8-15b), in ticks and lots: when `source`
+ * crosses `level` (`op`), the venue sends the child, market or limit.
+ */
+export interface TriggerTicket {
+  readonly instrument: InstrumentId;
+  readonly side: OrderSide;
+  readonly qty: Lots;
+  readonly source: TriggerSource;
+  readonly op: TriggerOp;
+  readonly level: Ticks;
+  readonly ordType: OrdType;
+  /** Ticks; ignored and sent as 0 for a market child. */
+  readonly price: Ticks;
+  /** Ignored and sent empty for a market child. */
+  readonly tif: Tif;
+  readonly reduceOnly: boolean;
+}
+
+/** What a request is for, so the UI can show it beside its control. */
+export type RequestKind =
+  | 'newOrder'
+  | 'cancelOrder'
+  | 'replaceOrder'
+  | 'openSession'
+  | 'closeSession'
+  | 'placeTrigger'
+  | 'cancelTrigger';
+
+/**
+ * A request's state: `pending` until answered; `unconfirmed` when its
+ * session ended or the user dismissed it before an answer (it may still be
+ * resolved by a replayed answer, never resent); `ended` for a cancel whose
+ * order ended for another reason.
+ */
+export type RequestState = 'pending' | 'accepted' | 'rejected' | 'unconfirmed' | 'ended';
+
+/** After this long without an answer the UI offers to dismiss a request (P1 of !103). */
+export const NO_ANSWER_MS = 10_000;
+
+export interface RequestEntry {
+  readonly kind: RequestKind;
+  readonly reqId: string;
+  readonly orderId: bigint;
+  readonly clOrdId: bigint;
+  readonly state: RequestState;
+  /** The S1 name of a rejection, or why a cancel's order ended. */
+  readonly reason: string | null;
+  /** The session it was sent on: `reqRef` names a request only with it (13.6.4). */
+  readonly session: number | null;
+  /** When it was sent, on the client's clock (ms), for the "no answer yet" wait. */
+  readonly sentAt: number;
+  /** A later answer kept beside `reason` (a cancel reject after its order ended). */
+  readonly detail: string | null;
+}
+
+/** A rejection's S1 name with its text, `BookRefused (InsufficientLiquidity)`. */
+function withText(reason: string | { readonly unknown: string }, text: string): string {
+  const name = typeof reason === 'string' ? reason : reason.unknown;
+  const t = text.trim();
+  return t === '' || t === name ? name : `${name} (${t})`;
+}
+
+/** Ended orders remembered until the view drops them (bounded). */
+const ENDED_KEPT = 10_000;
+
+/** Requests kept for the UI (answered ones are dropped oldest first). */
+const REQUESTS_KEPT = 100;
+/** `reqId` is a `u64` decimal string (13.8.4): the counter never passes it. */
+const REQ_MAX = (1n << 64n) - 1n;
+
+/** How long a logon may go unanswered before the client gives it up (ms). */
+export const OPEN_TIMEOUT_MS = 15_000;
+/** The wait before Open is offered again after a busy refusal (ms). */
+export const BUSY_BACKOFF_MS = 30_000;
+
+/**
+ * A logon refusal: `busy` when the slot or the edge is taken for now
+ * (SessionLimit, IngressFull, a timeout) and a later try may work;
+ * `final` for the rest (NotAuthorized and the like).
+ */
+export function refusalKind(reason: string): 'busy' | 'final' {
+  return reason === 'SessionLimit' || reason.startsWith('IngressFull') || reason === 'Timeout'
+    ? 'busy'
+    : 'final';
+}
+
+export class OrdersClient {
+  readonly account = new AccountStore();
+  private readonly connection: Connection;
+  private state: ConnectionState = 'disconnected';
+  private welcome: Welcome | null = null;
+  private readonly listeners = new Set<() => void>();
+  private nextId = 1;
+  private nextReq = 1n;
+  /** `ClOrdId`s are unique per session (S3): a counter from 1 per session. */
+  private nextClOrd = 1n;
+  /** Each OCO leg's partner, by client id, this session (XM8-18). */
+  private partners = new Map<bigint, { partner: bigint; instrument: InstrumentId }>();
+  /** The pair that last lost a leg at the venue: its instrument and the reason; `null` when none. */
+  private lastPairRefusal: { instrument: InstrumentId; reason: string } | null = null;
+  private openRequest: number | null = null;
+  private readonly requests = new Map<string, RequestEntry>();
+  /** Requests sent so far (new, cancel, replace): a view can tell a later action from its own. */
+  private sentRequests = 0;
+  private readonly ended = new Set<bigint>();
+  /** The last `through` of a recovery, to stop one that does not advance (O8). */
+  private lastThrough: bigint | null = null;
+  /** The `reqId` of the recovery request in flight (P9). */
+  private replayReq: string | null = null;
+  private readonly timers: ConnectionOptions['timers'];
+  private openTimer: unknown = null;
+  private busyTimer: unknown = null;
+  /** The order type of each new order sent, by `reqId`, until its accept names the order. */
+  private readonly sentTypes = new Map<string, OrdType>();
+
+  private clearOpenTimer(): void {
+    if (this.openTimer === null) return;
+    this.timers.clearTimeout(this.openTimer);
+    this.openTimer = null;
+  }
+
+  private clearBusyTimer(): void {
+    if (this.busyTimer === null) return;
+    this.timers.clearTimeout(this.busyTimer);
+    this.busyTimer = null;
+  }
+  private busyUntil: number | null = null;
+  private refusal: string | null = null;
+  /** The user closed the connection after a refusal: said once, until the next Open or refusal. */
+  private closedByUser = false;
+  /** Why the gateway refused this connection for good (`FINAL_REFUSALS`), kept for the UI. */
+  private fatalReason: string | null = null;
+  /**
+   * The session open the user asked for with Connect: sent once,
+   * on the first welcome that names an account, then forgotten. A reconnect
+   * never reopens a session by itself (ADR 0015, gateway.md 13.8.4).
+   */
+  private openOnWelcome: Cod | null = null;
+  /** The cancel on disconnect choice of the user's last open. */
+  private lastCod: Cod = 'on';
+  /** An order session was opened in this tab: a later one is a reopen. */
+  private opened = false;
+  /** The run changed since this tab's last order session (the reopen banner says so). */
+  private runChanged = false;
+
+  /**
+   * The market client saw `runId` live. When it is not this stream's run,
+   * the ended run's state goes now (not at this stream's own later
+   * welcome) and the stream reconnects at once.
+   */
+  newRun(runId: string): void {
+    if (this.welcome === null || this.welcome.runId === runId) return;
+    if (this.account.awaitingRun()) return;
+    this.requests.clear();
+    this.ended.clear();
+    // The last run's refusal, wait and "Connection closed" are not this run's.
+    this.clearRefusal();
+    this.account.nextRun();
+    this.runChanged = true;
+    this.changed();
+    // Move to the new run now: the old run's socket may still be welcomed,
+    // and a retry would wait for the server to close it. Not a session reopen.
+    this.connection.reset();
+  }
+
+  constructor(options: ConnectionOptions) {
+    this.timers = options.timers;
+    this.connection = new Connection(options, {
+      onWelcome: (w) => {
+        // A welcome from another run: nothing held belongs to it (O1).
+        if (this.welcome !== null && this.welcome.runId !== w.runId) {
+          this.runChanged = true;
+          this.account.reset();
+          this.requests.clear();
+          this.ended.clear();
+          this.clearRefusal();
+        }
+        this.welcome = w;
+        this.account.setCashDecimals(w.cashDecimals);
+        this.account.setEconomics(w.economics ?? null);
+        // Watching the account sends no core input (13.8.4, D6).
+        if (w.account !== null) {
+          this.send({ type: 'subscribe', id: this.nextId++, scope: 'account' });
+        }
+        const intent = this.openOnWelcome;
+        this.openOnWelcome = null;
+        if (intent !== null && w.account !== null) this.openSession(intent);
+        this.changed();
+      },
+      onMessage: (m) => {
+        this.received(m);
+      },
+      onState: (s) => {
+        // The Connect intent belongs to the first attempt: a loss before the
+        // welcome drops it, so a later reconnect opens no session by itself.
+        if (s === 'disconnected') this.openOnWelcome = null;
+        this.state = s;
+        if (s !== 'open') {
+          // A lost connection ends the order session (the server pushes its
+          // close); a new one is opened only by the user again. Pending
+          // requests are not confirmed, and never resent.
+          if (this.account.sessionState() !== 'none') this.account.closed();
+          this.openRequest = null;
+          this.clearOpenTimer();
+          this.lastThrough = null;
+          this.replayReq = null;
+          this.unconfirm(null);
+        }
+        this.changed();
+      },
+      onFatal: (reason) => {
+        this.fatalReason = reason;
+        this.openOnWelcome = null;
+        this.account.stopAwaiting();
+        this.changed();
+      },
+      onFaultChanged: () => {
+        this.changed();
+      },
+      onRefusal: (reason) => {
+        if (isSealRefusal(reason)) this.runOver();
+      },
+      onHandshake: () => {
+        this.changed();
+      },
+    });
+  }
+
+  start(): void {
+    this.connection.start();
+  }
+
+  stop(): void {
+    this.clearOpenTimer();
+    this.clearBusyTimer();
+    this.connection.stop();
+  }
+
+  connectionState(): ConnectionState {
+    return this.state;
+  }
+
+  /** The account the token names, or `null` for the operator token. */
+  /** The XYZ quantum of the current welcome (the spot balance's unit), or `null` before one. */
+  xyzQuantum(): PublishedDecimal | null {
+    return this.welcome?.xyzQuantum ?? null;
+  }
+
+  /** The run of the current welcome, or `null` before one. */
+  runId(): string | null {
+    return this.welcome?.runId ?? null;
+  }
+
+  accountId(): number | null {
+    return this.welcome?.account ?? null;
+  }
+
+  lastFault(): string | null {
+    return this.connection.lastFault();
+  }
+
+  /** Why the gateway refused this connection for good, if it did. */
+  fatal(): string | null {
+    return this.fatalReason;
+  }
+
+  handshake(): Handshake {
+    return this.connection.handshakeState();
+  }
+
+  attempts(): number {
+    return this.connection.attempts();
+  }
+
+  nextRetryAt(): number | null {
+    return this.connection.nextRetryAt();
+  }
+
+  /** True while reconnects wait for the run's seal to end (the status), not a timer. */
+  sealWait(): boolean {
+    return this.connection.sealWait();
+  }
+
+  /** The user's "Retry now" on the reconnect banner. */
+  retryNow(): void {
+    this.connection.retryNow();
+  }
+
+  /**
+   * The user clicked Connect with this cancel on disconnect choice: open
+   * the order session once the welcome arrives. That click is the explicit
+   * action ADR 0015 decision 11 asks for; nothing reopens it later.
+   */
+  openSessionOnWelcome(cod: Cod): void {
+    this.openOnWelcome = cod;
+    this.lastCod = cod;
+  }
+
+  /** The cancel on disconnect choice of the last open (or the Connect choice). */
+  preferredCod(): Cod {
+    return this.lastCod;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * The user gives up waiting for an answer (P1): the request becomes
+   * unconfirmed and its control is free again. Nothing is resent; a later
+   * answer still resolves it.
+   */
+  dismiss(reqId: string): void {
+    const r = this.requests.get(reqId);
+    if (r?.state !== 'pending') return;
+    this.requests.set(reqId, { ...r, state: 'unconfirmed' });
+    this.changed();
+  }
+
+  /** The client's clock (ms), for the UI's "no answer yet" wait. */
+  now(): number {
+    return this.timers.now();
+  }
+
+  /** The pending request of `kind` (for `orderId`, when given), if any. */
+  pendingRequest(kind: RequestKind, orderId?: bigint): RequestEntry | undefined {
+    for (const r of this.requests.values()) {
+      if (
+        r.kind === kind &&
+        r.state === 'pending' &&
+        (orderId === undefined || r.orderId === orderId)
+      ) {
+        return r;
+      }
+    }
+    return undefined;
+  }
+
+  /** A request by its `reqId`. */
+  request(reqId: string): RequestEntry | undefined {
+    return this.requests.get(reqId);
+  }
+
+  /**
+   * True once `orderId`'s done report arrived: its row may still be in the
+   * view until the view update, but it cannot be cancelled.
+   */
+  orderEnded(orderId: bigint): boolean {
+    return this.ended.has(orderId);
+  }
+
+  /** A pending request of `kind` (for `orderId`, when given). */
+  pending(kind: RequestKind, orderId?: bigint): boolean {
+    for (const r of this.requests.values()) {
+      if (
+        r.kind === kind &&
+        r.state === 'pending' &&
+        (orderId === undefined || r.orderId === orderId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** True once this tab opened an order session: after a reconnect or a new run the UI offers "Reopen". */
+  hadSession(): boolean {
+    return this.opened;
+  }
+
+  /** A new run started since this tab's last order session was open. */
+  newRunSinceSession(): boolean {
+    return this.runChanged;
+  }
+
+  // ----- explicit user actions -----
+
+  /** Open the order session, with the cancel on disconnect choice; one at a time (O7). */
+  openSession(cod: Cod): boolean {
+    const st = this.account.sessionState();
+    if (
+      this.accountId() === null ||
+      // The run is over: the server would refuse it (RunEnded).
+      this.account.runEnded() ||
+      st === 'open' ||
+      st === 'opening' ||
+      this.openRequest !== null ||
+      this.openRetryAt() !== null
+    ) {
+      return false;
+    }
+    const id = this.nextId++;
+    if (!this.send({ type: 'openSession', id, cod })) return false;
+    this.lastCod = cod;
+    this.runChanged = false;
+    this.refusal = null;
+    this.closedByUser = false;
+    this.openRequest = id;
+    this.nextClOrd = 1n;
+    this.partners.clear();
+    this.lastPairRefusal = null;
+    this.account.opening();
+    this.openTimer = this.timers.setTimeout(() => {
+      this.openTimer = null;
+      if (this.openRequest === id) this.logonFailed('Timeout');
+    }, OPEN_TIMEOUT_MS);
+    this.changed();
+    return true;
+  }
+
+  /**
+   * The logon was refused or not answered. The socket is dropped and
+   * opened again, so the server frees any slot it still counts for this
+   * logon; nothing reopens the session (ADR 0015): after a busy
+   * reason, Open is offered again once `retryAt` passes.
+   */
+  private logonFailed(reason: string): void {
+    this.openRequest = null;
+    this.clearOpenTimer();
+    this.refusal = reason;
+    this.closedByUser = false;
+    const busy = refusalKind(reason) === 'busy';
+    this.busyUntil = busy ? this.timers.now() + BUSY_BACKOFF_MS : null;
+    this.clearBusyTimer();
+    if (busy) {
+      this.busyTimer = this.timers.setTimeout(() => {
+        this.busyTimer = null;
+        this.changed();
+      }, BUSY_BACKOFF_MS);
+    }
+    this.account.closed(reason);
+    this.connection.reset();
+  }
+
+  /** The last logon refusal, kept across the socket reset that follows it, until the next Open. */
+  logonRefusal(): string | null {
+    return this.refusal;
+  }
+
+  /** When Open may be tried again after a busy refusal (the `now()` clock), or `null`. */
+  openRetryAt(): number | null {
+    return this.busyUntil !== null && this.busyUntil > this.timers.now() ? this.busyUntil : null;
+  }
+
+  /** The user's "Close connection": drop the orders socket (and any session it holds) and connect again. */
+  /**
+   * The busy note's "Close connection": the refusal note goes (the click
+   * did something), a neutral confirmation shows, and any backoff stays.
+   */
+  resetConnection(): void {
+    this.refusal = null;
+    this.closedByUser = true;
+    this.connection.reset();
+    this.changed();
+  }
+
+  /**
+   * The run ended (a seal): a logon refusal, its backoff and a "Connection
+   * closed" are about a session this run can no longer have.
+   */
+  private runOver(): void {
+    this.account.endRun();
+    this.clearRefusal();
+    this.changed();
+  }
+
+  /** A logon refusal, its wait and a "Connection closed": a run's end or a new run drops them. */
+  private clearRefusal(): void {
+    this.refusal = null;
+    this.closedByUser = false;
+    this.busyUntil = null;
+    this.clearBusyTimer();
+  }
+
+  /** Whether the user closed the connection after a refusal, and no Open has followed. */
+  connectionClosed(): boolean {
+    return this.closedByUser;
+  }
+
+  closeSession(): boolean {
+    if (this.account.sessionState() !== 'open') return false;
+    if (!this.send({ type: 'closeSession' })) return false;
+    // Closed on purpose: nothing to offer as a reopen.
+    this.opened = false;
+    this.account.closing();
+    this.changed();
+    return true;
+  }
+
+  /**
+   * Send a new order; returns its `reqId`, or `null` when no session is open
+   * or another order of the ticket is still pending.
+   */
+  newOrder(t: Ticket): string | null {
+    if (this.account.sessionState() !== 'open' || this.pending('newOrder')) return null;
+    return this.sendOrder(t);
+  }
+
+  /**
+   * Close all: several orders from one confirmed user action,
+   * each tracked like the ticket's. Refused while a ticket order is
+   * pending; returns how many were sent.
+   */
+  newOrders(tickets: readonly Ticket[]): number {
+    if (this.account.sessionState() !== 'open' || this.pending('newOrder')) return 0;
+    let sent = 0;
+    for (const t of tickets) if (this.sendOrder(t) !== null) sent += 1;
+    return sent;
+  }
+
+  private sendOrder(t: Ticket): string | null {
+    const clOrdId = this.nextClOrd;
+    const reqId = this.req();
+    const sent = this.send({
+      type: 'newOrder',
+      reqId,
+      clOrdId: clOrdId.toString(),
+      instrument: t.instrument,
+      side: t.side,
+      qty: t.qty.toString(),
+      ordType: t.ordType,
+      price: t.ordType === 'market' ? '0' : t.price.toString(),
+      tif: t.tif,
+    });
+    if (!sent) return null;
+    const session = this.account.currentSession();
+    if (session !== null)
+      this.account.noteSent(session, clOrdId, {
+        ordType: t.ordType,
+        price: t.ordType === 'market' ? (0n as Ticks) : t.price,
+        qty: t.qty,
+        tif: t.tif,
+        close: t.close === true,
+        // Unix ms from this browser's clock (`timers.now` is page-relative).
+        sentWall: Date.now(),
+      });
+    this.nextClOrd += 1n;
+    this.sentTypes.set(reqId, t.ordType);
+    if (this.sentTypes.size > 256) {
+      const oldest = this.sentTypes.keys().next();
+      if (oldest.done !== true) this.sentTypes.delete(oldest.value);
+    }
+    this.track({
+      kind: 'newOrder',
+      reqId,
+      orderId: 0n,
+      clOrdId,
+      state: 'pending',
+      reason: null,
+      session: this.account.currentSession(),
+      sentAt: this.timers.now(),
+      detail: null,
+    });
+    return reqId;
+  }
+
+  /**
+   * Cancel by `OrderId`: any resting order of the account, an earlier
+   * session's too (S5). One pending cancel per order.
+   */
+  cancel(orderId: bigint): string | null {
+    if (this.account.sessionState() !== 'open' || this.pending('cancelOrder', orderId)) return null;
+    const reqId = this.req();
+    const sent = this.send({
+      type: 'cancelOrder',
+      reqId,
+      by: 'orderId',
+      orderId: orderId.toString(),
+      clOrdId: '0',
+    });
+    if (!sent) return null;
+    this.track({
+      kind: 'cancelOrder',
+      reqId,
+      orderId,
+      clOrdId: 0n,
+      state: 'pending',
+      reason: null,
+      session: this.account.currentSession(),
+      sentAt: this.timers.now(),
+      detail: null,
+    });
+    return reqId;
+  }
+
+  /**
+   * Replace a resting order by `OrderId` (13.8.4 `replaceOrder`): a new
+   * price and a new open quantity. One pending replace per order; its
+   * answer is `orderReplaced` or `replaceRejected` (or an edge reject).
+   * Nothing is sent once the run has ended.
+   */
+  replace(orderId: bigint, price: Ticks, qty: Lots): string | null {
+    if (
+      this.account.sessionState() !== 'open' ||
+      this.account.runEnded() ||
+      this.pending('replaceOrder', orderId)
+    )
+      return null;
+    const reqId = this.req();
+    const sent = this.send({
+      type: 'replaceOrder',
+      reqId,
+      by: 'orderId',
+      orderId: orderId.toString(),
+      clOrdId: '0',
+      price: price.toString(),
+      qty: qty.toString(),
+    });
+    if (!sent) return null;
+    this.track({
+      kind: 'replaceOrder',
+      reqId,
+      orderId,
+      clOrdId: 0n,
+      state: 'pending',
+      reason: null,
+      session: this.account.currentSession(),
+      sentAt: this.timers.now(),
+      detail: null,
+    });
+    return reqId;
+  }
+
+  /**
+   * Place a trigger order (XM8-15b); returns its `reqId`, or `null` when no
+   * session is open, the run ended, or another placement is pending.
+   */
+  placeTrigger(t: TriggerTicket): string | null {
+    if (!this.canPlaceTrigger()) return null;
+    return this.sendTrigger(t, 0n);
+  }
+
+  /**
+   * Take profit and stop loss as one OCO pair (XM8-15b): when one fires the
+   * venue cancels the other. The group is the first one's client id.
+   * Returns how many were sent (0 or 2 when both go out).
+   */
+  placeOco(first: TriggerTicket, second: TriggerTicket): number {
+    if (!this.canPlaceTrigger()) return 0;
+    const group = this.nextClOrd;
+    if (this.sendTrigger(first, group) === null) return 0;
+    const other = this.nextClOrd;
+    if (this.sendTrigger(second, group) === null) {
+      // No lone leg: the first one is cancelled (it may not have arrived;
+      // then the cancel is refused and nothing rests). Practically
+      // unreachable: both legs pass the same checks back to back on one
+      // socket, so the second fails only if the socket drops in between;
+      // kept so a lone stop never rests if it does.
+      this.cancelTrigger(group);
+      return 0;
+    }
+    this.pair(group, other, first.instrument);
+    this.lastPairRefusal = null;
+    return 2;
+  }
+
+  private pair(a: bigint, b: bigint, instrument: InstrumentId): void {
+    this.partners.set(a, { partner: b, instrument });
+    this.partners.set(b, { partner: a, instrument });
+  }
+
+  /**
+   * The venue's reason when it refused a leg of the last TP/SL pair
+   * (XM8-18), whose other leg is then cancelled; `null` when the last pair
+   * was placed whole.
+   */
+  pairRefusal(): { readonly instrument: InstrumentId; readonly reason: string } | null {
+    return this.lastPairRefusal;
+  }
+
+  /**
+   * Place triggers again with fresh client ids (XM8-15b): each group whole,
+   * two as an OCO pair, one alone. Per group, the client ids sent, or why
+   * it was not sent.
+   */
+  placeAgain(groups: readonly (readonly TriggerTicket[])[]): (readonly bigint[] | string)[] {
+    const why =
+      this.account.sessionState() !== 'open'
+        ? 'no order session is open'
+        : this.account.runEnded()
+          ? 'the run ended'
+          : this.pending('placeTrigger')
+            ? 'a placement is still waiting for its answer'
+            : null;
+    return groups.map((g): readonly bigint[] | string => {
+      if (why !== null) return why;
+      const [a, b, ...rest] = g;
+      if (a === undefined || rest.length > 0) return 'not a single trigger or a pair';
+      const first = this.nextClOrd;
+      if (b === undefined) {
+        return this.sendTrigger(a, 0n) === null ? 'the connection did not take it' : [first];
+      }
+      if (this.sendTrigger(a, first) === null) return 'the connection did not take it';
+      const second = this.nextClOrd;
+      if (this.sendTrigger(b, first) === null) {
+        this.cancelTrigger(first);
+        return 'the connection did not take its second leg (the first is cancelled)';
+      }
+      this.pair(first, second, a.instrument);
+      return [first, second];
+    });
+  }
+
+  /** Whether a cancel of the trigger with `clOrdId` is pending. */
+  cancelTriggerPending(clOrdId: bigint): boolean {
+    for (const r of this.requests.values()) {
+      if (r.kind === 'cancelTrigger' && r.state === 'pending' && r.clOrdId === clOrdId) return true;
+    }
+    return false;
+  }
+
+  /** Cancel an open trigger of this session by its client id; one pending cancel per trigger. */
+  cancelTrigger(clOrdId: bigint): string | null {
+    if (this.account.sessionState() !== 'open' || this.account.runEnded()) return null;
+    if (this.cancelTriggerPending(clOrdId)) return null;
+    const reqId = this.req();
+    if (!this.send({ type: 'cancelTrigger', reqId, clOrdId: clOrdId.toString() })) return null;
+    this.track({
+      kind: 'cancelTrigger',
+      reqId,
+      orderId: 0n,
+      clOrdId,
+      state: 'pending',
+      reason: null,
+      session: this.account.currentSession(),
+      sentAt: this.timers.now(),
+      detail: null,
+    });
+    return reqId;
+  }
+
+  private canPlaceTrigger(): boolean {
+    return (
+      this.account.sessionState() === 'open' &&
+      !this.account.runEnded() &&
+      !this.pending('placeTrigger')
+    );
+  }
+
+  private sendTrigger(t: TriggerTicket, oco: bigint): string | null {
+    const clOrdId = this.nextClOrd;
+    const reqId = this.req();
+    const market = t.ordType === 'market';
+    const sent = this.send({
+      type: 'placeTrigger',
+      reqId,
+      clOrdId: clOrdId.toString(),
+      instrument: t.instrument,
+      side: t.side,
+      qty: t.qty.toString(),
+      source: t.source,
+      op: t.op,
+      level: t.level.toString(),
+      ordType: t.ordType,
+      price: market ? '0' : t.price.toString(),
+      tif: market ? '' : t.tif,
+      reduceOnly: t.reduceOnly,
+      oco: oco.toString(),
+    });
+    if (!sent) return null;
+    this.nextClOrd += 1n;
+    this.account.rememberTrigger(this.account.currentSession() ?? 0, clOrdId, { ...t, oco });
+    this.track({
+      kind: 'placeTrigger',
+      reqId,
+      orderId: 0n,
+      clOrdId,
+      state: 'pending',
+      reason: null,
+      session: this.account.currentSession(),
+      sentAt: this.timers.now(),
+      detail: null,
+    });
+    return reqId;
+  }
+
+  // ----- internals -----
+
+  /**
+   * A leg of a pair placed again whose other leg was refused: cancelled, so
+   * no lone leg rests (a closed session's legs went with it).
+   */
+  private cancelStrays(): void {
+    for (const leg of this.account.takeStrayLegs()) {
+      if (leg.session === this.account.currentSession()) this.cancelTrigger(leg.clOrdId);
+    }
+  }
+
+  private track(r: RequestEntry): void {
+    this.sentRequests += 1;
+    this.requests.set(r.reqId, r);
+    if (this.requests.size > REQUESTS_KEPT) {
+      for (const [k, v] of this.requests) {
+        if (v.state !== 'pending') {
+          this.requests.delete(k);
+          break;
+        }
+      }
+    }
+    this.changed();
+  }
+
+  /** Pending requests of `session` (every one when `null`) become unconfirmed (P1). */
+  private unconfirm(session: number | null): void {
+    for (const [k, r] of this.requests) {
+      if (r.state === 'pending' && (session === null || r.session === session)) {
+        this.requests.set(k, { ...r, state: 'unconfirmed' });
+      }
+    }
+  }
+
+  /**
+   * An answer for `reqRef` on `reqSession` (the request's own session, 13.6.4):
+   * resolves a pending or an unconfirmed request, live or replayed (P2).
+   * Returns the request it answered.
+   */
+  private answer(
+    reqRef: bigint,
+    reqSession: number | null,
+    state: RequestState,
+    reason: string | null,
+    orderId?: bigint,
+  ): RequestEntry | undefined {
+    const key = reqRef.toString();
+    const r = this.requests.get(key);
+    if (r === undefined) return undefined;
+    if (reqSession !== null && reqSession !== r.session) return undefined;
+    if (r.state !== 'pending' && r.state !== 'unconfirmed' && r.state !== 'ended') return undefined;
+    // A cancel whose order ended keeps `ended` and its reason; the rejection
+    // is attached as detail.
+    const next =
+      r.state === 'ended'
+        ? { ...r, detail: reason }
+        : { ...r, state, reason, ...(orderId === undefined ? {} : { orderId }) };
+    this.requests.set(key, next);
+    this.changed();
+    return next;
+  }
+
+  private req(): string {
+    const r = this.nextReq;
+    this.nextReq = r >= REQ_MAX ? 1n : r + 1n;
+    return r.toString();
+  }
+
+  private send(m: OrderRequest): boolean {
+    return this.connection.sendText(encodeOrder(m));
+  }
+
+  private requestReplay(from: bigint): void {
+    this.account.setReplaying(true);
+    const reqId = this.req();
+    this.replayReq = reqId;
+    this.send({ type: 'reportReplayRequest', reqId, from: from.toString() });
+  }
+
+  private received(m: ServerMessage): void {
+    if (m.type === 'runEnded') {
+      // No order can be sent in this run. The connection is kept and
+      // reconnects to the next run when the server goes; its welcome
+      // (another `runId`) resets the account.
+      this.runOver();
+      return;
+    }
+    if (m.type === 'subscribed') {
+      this.connection.clearFault();
+      return;
+    }
+    if (m.type === 'error') {
+      if (m.id !== null && m.id === this.openRequest) this.logonFailed(m.reason);
+      // A trigger placement the gateway refused never reaches the venue.
+      const r = m.id === null ? undefined : this.requests.get(String(m.id));
+      if (r !== undefined && r.kind === 'placeTrigger' && r.state === 'pending') {
+        this.requests.set(r.reqId, { ...r, state: 'rejected', reason: m.reason });
+        if (r.session !== null) this.account.placeFailed(r.session, r.clOrdId, m.reason);
+        this.cancelStrays();
+      }
+      // The run is sealing or sealed (gateway.md 13.8.2), on any request.
+      if (isSealRefusal(m.reason)) this.runOver();
+      this.changed();
+      return;
+    }
+    if (m.type !== 'other') return;
+    let order;
+    try {
+      order = decodeOrder(m.raw);
+    } catch (e) {
+      if (e instanceof OrderDecodeError) {
+        this.connection.protocolFault(`undecodable ${m.name}: ${e.message}`);
+        return;
+      }
+      throw e;
+    }
+    if (order === null) return;
+    // A cancel reject that answers a known cancel attaches to it instead of
+    // being listed as a separate rejection (P5).
+    if (order.type === 'cancelRejected') {
+      const reason = typeof order.reason === 'string' ? order.reason : order.reason.unknown;
+      const r = this.answer(order.reqRef, order.reqSession, 'rejected', reason);
+      if (r !== undefined && r.kind === 'cancelTrigger' && r.session !== null) {
+        this.account.strayCancelRefused(r.session, r.clOrdId, reason);
+      }
+      if (r !== undefined) {
+        this.account.consume(order.acctSeq);
+        return;
+      }
+    }
+    this.account.apply(order);
+    this.cancelStrays();
+    switch (order.type) {
+      case 'sessionInfo':
+        this.clearOpenTimer();
+        // Opened (a refused first open is not one to offer as a reopen).
+        this.opened = true;
+        this.openRequest = null;
+        this.lastThrough = null;
+        // Recover what was missed while no session was open (S7).
+        this.requestReplay(this.account.replayFrom());
+        break;
+      case 'replayComplete':
+        // One answer holds at most 1,000 reports: continue until `latest`,
+        // but never repeat a request that did not advance (O8).
+        if (order.through < order.latest) {
+          if (this.lastThrough !== null && order.through <= this.lastThrough) {
+            this.account.recoveryFailed(
+              `recovery stopped at ${order.through.toString()} of ${order.latest.toString()}`,
+            );
+          } else {
+            this.lastThrough = order.through;
+            this.requestReplay(order.through + 1n);
+          }
+        } else {
+          this.lastThrough = null;
+          this.account.setReplaying(false);
+        }
+        break;
+      case 'orderAccepted':
+      case 'orderReplaced': {
+        // The order id, so the ticket can follow its fills.
+        const r = this.answer(order.reqRef, order.reqSession, 'accepted', null, order.orderId);
+        const t = this.sentTypes.get(order.reqRef.toString());
+        if (r !== undefined && t !== undefined) {
+          this.sentTypes.delete(order.reqRef.toString());
+          this.account.noteOrdType(order.orderId, t);
+        }
+        break;
+      }
+      case 'orderRejected':
+      case 'replaceRejected': {
+        // With the sub-reason text, as Account events show it.
+        this.answer(
+          order.reqRef,
+          order.reqSession,
+          'rejected',
+          withText(order.reason, order.type === 'orderRejected' ? order.text : ''),
+        );
+        break;
+      }
+      case 'orderDone': {
+        // A cancel is answered by its order's done report: accepted when the
+        // order was cancelled as requested, `ended` when it ended for another
+        // reason (a fill, a liquidation...) (P5).
+        const why =
+          order.cancelReason === null
+            ? 'filled'
+            : typeof order.cancelReason === 'string'
+              ? order.cancelReason
+              : order.cancelReason.unknown;
+        this.ended.add(order.orderId);
+        if (this.ended.size > ENDED_KEPT) {
+          const first = this.ended.values().next();
+          if (first.done !== true) this.ended.delete(first.value);
+        }
+        this.changed();
+        for (const [k, r] of this.requests) {
+          if (
+            r.kind === 'cancelOrder' &&
+            (r.state === 'pending' || r.state === 'unconfirmed') &&
+            r.orderId === order.orderId
+          ) {
+            this.requests.set(
+              k,
+              why === 'requested'
+                ? { ...r, state: 'accepted' }
+                : { ...r, state: 'ended', reason: why },
+            );
+            this.changed();
+          }
+        }
+        break;
+      }
+      case 'edgeReject': {
+        const reason = typeof order.reason === 'string' ? order.reason : order.reason.unknown;
+        if (this.replayReq !== null && order.reqRef.toString() === this.replayReq) {
+          // The recovery request was refused: recovery ends, visibly (P9).
+          this.replayReq = null;
+          this.account.recoveryFailed(`recovery refused: ${reason}`);
+          break;
+        }
+        // An edge reject answers on the session it was sent on.
+        const r = this.requests.get(order.reqRef.toString());
+        this.answer(
+          order.reqRef,
+          r?.session ?? null,
+          'rejected',
+          withText(order.reason, order.text),
+        );
+        break;
+      }
+      case 'triggerAccepted':
+        this.answer(order.reqRef, order.reqSession, 'accepted', null);
+        // A placed leg is no longer refusable as a placement: a later
+        // rejection of it is a refused cancel. Its partner keeps its entry,
+        // so a refused partner still cancels this leg.
+        if (!order.replayed) this.partners.delete(order.clOrdId);
+        break;
+      case 'triggerRejected': {
+        const reason = typeof order.reason === 'string' ? order.reason : order.reason.unknown;
+        this.answer(order.reqRef, order.reqSession, 'rejected', reason);
+        // A refused leg of a pair: no lone leg rests, the other is cancelled
+        // (if it rests; a cancel of one never placed is refused).
+        const pair = order.replayed ? undefined : this.partners.get(order.clOrdId);
+        if (pair !== undefined) {
+          this.partners.delete(order.clOrdId);
+          this.partners.delete(pair.partner);
+          this.cancelTrigger(pair.partner);
+          this.lastPairRefusal = { instrument: pair.instrument, reason };
+          this.changed();
+        }
+        break;
+      }
+      case 'triggerCancelled':
+        // A requested cancel answers its request; others carry no `reqRef`.
+        if (order.reqRef !== 0n) this.answer(order.reqRef, order.reqSession, 'accepted', null);
+        break;
+      case 'sessionClosed':
+        // The session ended: its pending requests are unconfirmed (P1).
+        if (!order.replayed) this.unconfirm(order.session);
+        this.changed();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private changes = 0;
+
+  /** Changes so far (for `useSyncExternalStore`). */
+  /** How many requests this client has sent (it only grows). */
+  requestsSent(): number {
+    return this.sentRequests;
+  }
+
+  version(): number {
+    return this.changes;
+  }
+
+  private changed(): void {
+    this.changes += 1;
+    for (const l of this.listeners) l();
+  }
+}

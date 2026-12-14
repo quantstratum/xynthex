@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1.7
+# xynthex web: the built frontend behind nginx, same origin as the gateway:
+# `/ws` and `/api` go to the serve service (docs/deploy.md). The build
+# needs no credential. Base images pinned by digest; the node tag matches
+# frontend/.nvmrc (scripts/node-pin-check.sh). Its context is filtered by
+# Docker/Dockerfile.web.dockerignore (frontend/ and the nginx files).
+FROM node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68 AS builder
+WORKDIR /src/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+ENV npm_config_cache=/npm-cache
+RUN --mount=type=cache,id=xynthex-npm,target=/npm-cache,sharing=locked \
+    npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM nginxinc/nginx-unprivileged:1.30.0-alpine@sha256:808f7846d21a9c94cf53833e8807a00a33fd0b65cc47fb05b79efe366c2d201f
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="xynthex web" \
+      org.opencontainers.image.revision="${REVISION}"
+# The gateway's address and the resolver are read when the container
+# starts (the image's envsubst of /etc/nginx/templates).
+ENV XYNTHEX_GATEWAY=xynthex_serve:8080 \
+    XYNTHEX_AUTH=xynthex_auth:8081 \
+    NGINX_RESOLVER=127.0.0.11
+COPY Docker/nginx.conf.template /etc/nginx/templates/default.conf.template
+# Not a template: its $http_host is nginx's, read per request.
+COPY Docker/nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY --from=builder /src/frontend/dist /usr/share/nginx/html
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]

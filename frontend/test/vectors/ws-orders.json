@@ -1,0 +1,1433 @@
+{
+  "comment": "Golden JSON vectors of WS order entry and the account view (gateway.md 13.6.3, 13.6.4, 13.8.4). Valid server frames carry their expected decoded value (integers sent as digit strings written as those strings, unknown enumerated names as {\"unknown\": name}, absent optional values as null). Requests are the exact client frames. XM4-15 decodes and encodes the same file in Rust (ADR 0015 decision 6).",
+  "valid": [
+    {
+      "name": "session_info",
+      "frame": {
+        "type": "sessionInfo",
+        "session": 3,
+        "account": 7,
+        "cod": "on",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001"
+      },
+      "expect": {
+        "type": "sessionInfo",
+        "session": 3,
+        "account": 7,
+        "cod": "on",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001"
+      }
+    },
+    {
+      "name": "order_accepted",
+      "frame": {
+        "type": "orderAccepted",
+        "acctSeq": "7",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "10",
+        "status": "new",
+        "reqRef": "9",
+        "reqSession": 3,
+        "limit": "340282366920938463463374607431768211455"
+      },
+      "expect": {
+        "type": "orderAccepted",
+        "acctSeq": "7",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "10",
+        "status": "new",
+        "reqRef": "9",
+        "reqSession": 3,
+        "limit": "340282366920938463463374607431768211455"
+      }
+    },
+    {
+      "name": "order_rejected",
+      "frame": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "InsufficientCollateral",
+        "subCode": 0,
+        "text": ""
+      },
+      "expect": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "InsufficientCollateral",
+        "subCode": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "order_rejected_reduce_only",
+      "frame": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "ReduceOnly",
+        "subCode": 0,
+        "text": ""
+      },
+      "expect": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "ReduceOnly",
+        "subCode": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "order_rejected_book",
+      "frame": {
+        "type": "orderRejected",
+        "acctSeq": "9",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "BookRefused",
+        "subCode": 3,
+        "text": "FokNotFilled"
+      },
+      "expect": {
+        "type": "orderRejected",
+        "acctSeq": "9",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "BookRefused",
+        "subCode": 3,
+        "text": "FokNotFilled"
+      }
+    },
+    {
+      "name": "fill",
+      "frame": {
+        "type": "fill",
+        "acctSeq": "10",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4",
+        "fee": "-1200"
+      },
+      "expect": {
+        "type": "fill",
+        "acctSeq": "10",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4",
+        "fee": "-1200"
+      }
+    },
+    {
+      "name": "fill_without_fee",
+      "frame": {
+        "type": "fill",
+        "acctSeq": "10",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4"
+      },
+      "expect": {
+        "type": "fill",
+        "acctSeq": "10",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4",
+        "fee": null
+      }
+    },
+    {
+      "name": "fill_liquidation_order",
+      "frame": {
+        "type": "fill",
+        "acctSeq": "11",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4",
+        "fee": "-1200"
+      },
+      "expect": {
+        "type": "fill",
+        "acctSeq": "11",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4",
+        "fee": "-1200"
+      }
+    },
+    {
+      "name": "order_done_cancelled",
+      "frame": {
+        "type": "orderDone",
+        "acctSeq": "12",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "cancelled",
+        "terminal": "cancelled",
+        "cancelReason": "sessionClose"
+      },
+      "expect": {
+        "type": "orderDone",
+        "acctSeq": "12",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "cancelled",
+        "terminal": "cancelled",
+        "cancelReason": "sessionClose"
+      }
+    },
+    {
+      "name": "order_done_filled",
+      "frame": {
+        "type": "orderDone",
+        "acctSeq": "13",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "10",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "filled",
+        "terminal": "filled",
+        "cancelReason": null
+      },
+      "expect": {
+        "type": "orderDone",
+        "acctSeq": "13",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "10",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "filled",
+        "terminal": "filled",
+        "cancelReason": null
+      }
+    },
+    {
+      "name": "order_replaced",
+      "frame": {
+        "type": "orderReplaced",
+        "acctSeq": "14",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "10",
+        "status": "replaced",
+        "reqRef": "9",
+        "reqSession": 3,
+        "price": "2999",
+        "qty": "8"
+      },
+      "expect": {
+        "type": "orderReplaced",
+        "acctSeq": "14",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "10",
+        "status": "replaced",
+        "reqRef": "9",
+        "reqSession": 3,
+        "price": "2999",
+        "qty": "8"
+      }
+    },
+    {
+      "name": "replace_rejected",
+      "frame": {
+        "type": "replaceRejected",
+        "acctSeq": "15",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "10",
+        "status": "new",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "QuantityOutOfRange",
+        "subCode": 0
+      },
+      "expect": {
+        "type": "replaceRejected",
+        "acctSeq": "15",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "10",
+        "status": "new",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "QuantityOutOfRange",
+        "subCode": 0
+      }
+    },
+    {
+      "name": "cancel_rejected_other_dialect",
+      "frame": {
+        "type": "cancelRejected",
+        "acctSeq": "16",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "0",
+        "instrument": 0,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "new",
+        "reqRef": "0",
+        "reqSession": 3,
+        "reason": "UnknownOrder"
+      },
+      "expect": {
+        "type": "cancelRejected",
+        "acctSeq": "16",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "0",
+        "instrument": 0,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "new",
+        "reqRef": "0",
+        "reqSession": 3,
+        "reason": "UnknownOrder"
+      }
+    },
+    {
+      "name": "edge_reject",
+      "frame": {
+        "type": "edgeReject",
+        "refTemplate": "cancelOrder",
+        "reqRef": "44",
+        "clOrdId": "0",
+        "orderId": "5001",
+        "reason": "RunEnded",
+        "text": ""
+      },
+      "expect": {
+        "type": "edgeReject",
+        "refTemplate": "cancelOrder",
+        "reqRef": "44",
+        "clOrdId": "0",
+        "orderId": "5001",
+        "reason": "RunEnded",
+        "text": ""
+      }
+    },
+    {
+      "name": "edge_reject_unknown_reason",
+      "frame": {
+        "type": "edgeReject",
+        "refTemplate": "newOrder",
+        "reqRef": "45",
+        "clOrdId": "13",
+        "orderId": "0",
+        "reason": "Throttled",
+        "text": "x"
+      },
+      "expect": {
+        "type": "edgeReject",
+        "refTemplate": "newOrder",
+        "reqRef": "45",
+        "clOrdId": "13",
+        "orderId": "0",
+        "reason": {
+          "unknown": "Throttled"
+        },
+        "text": "x"
+      }
+    },
+    {
+      "name": "replay_gap",
+      "frame": {
+        "type": "replayGap",
+        "oldest": "1001"
+      },
+      "expect": {
+        "type": "replayGap",
+        "oldest": "1001"
+      }
+    },
+    {
+      "name": "replay_complete",
+      "frame": {
+        "type": "replayComplete",
+        "through": "2000",
+        "latest": "2500"
+      },
+      "expect": {
+        "type": "replayComplete",
+        "through": "2000",
+        "latest": "2500"
+      }
+    },
+    {
+      "name": "session_closed",
+      "frame": {
+        "type": "sessionClosed",
+        "acctSeq": "17",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "closeReason": "disconnect",
+        "cancelled": 2
+      },
+      "expect": {
+        "type": "sessionClosed",
+        "acctSeq": "17",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "closeReason": "disconnect",
+        "cancelled": 2
+      }
+    },
+    {
+      "name": "adl_close",
+      "frame": {
+        "type": "adlClose",
+        "acctSeq": "18",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "instrument": 43,
+        "side": "sell",
+        "lots": "3",
+        "position": "-7",
+        "cash": "-170141183460469231731687303715884105728",
+        "atMark": true
+      },
+      "expect": {
+        "type": "adlClose",
+        "acctSeq": "18",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "instrument": 43,
+        "side": "sell",
+        "lots": "3",
+        "position": "-7",
+        "cash": "-170141183460469231731687303715884105728",
+        "atMark": true
+      }
+    },
+    {
+      "name": "liquidation_started",
+      "frame": {
+        "type": "liquidationStatus",
+        "acctSeq": "19",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "started",
+        "outcome": "none"
+      },
+      "expect": {
+        "type": "liquidationStatus",
+        "acctSeq": "19",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "started",
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "liquidation_ended",
+      "frame": {
+        "type": "liquidationStatus",
+        "acctSeq": "20",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "closedCovered"
+      },
+      "expect": {
+        "type": "liquidationStatus",
+        "acctSeq": "20",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "closedCovered"
+      }
+    },
+    {
+      "name": "account_snapshot",
+      "frame": {
+        "type": "accountSnapshot",
+        "id": 4,
+        "seq": "121",
+        "t": "1806048000000000000",
+        "orders": [
+          {
+            "orderId": "5001",
+            "clOrdId": "12",
+            "session": 2,
+            "instrument": 42,
+            "side": "buy",
+            "price": "3001",
+            "leaves": "6",
+            "cumQty": "4",
+            "status": "partiallyFilled"
+          }
+        ],
+        "positions": [
+          {
+            "instrument": 43,
+            "lots": "-7"
+          }
+        ],
+        "collateral": {
+          "seq": "121",
+          "t": "1806048000000000000",
+          "cash": "1000000000",
+          "xyz": "-5",
+          "equity": "999000000",
+          "collateral": "990000000",
+          "im": "100000000",
+          "mm": "75000000"
+        },
+        "liquidation": null
+      },
+      "expect": {
+        "type": "accountSnapshot",
+        "id": 4,
+        "seq": "121",
+        "t": "1806048000000000000",
+        "orders": [
+          {
+            "orderId": "5001",
+            "clOrdId": "12",
+            "session": 2,
+            "instrument": 42,
+            "side": "buy",
+            "price": "3001",
+            "leaves": "6",
+            "cumQty": "4",
+            "status": "partiallyFilled"
+          }
+        ],
+        "triggers": [],
+        "positions": [
+          {
+            "instrument": 43,
+            "lots": "-7"
+          }
+        ],
+        "collateral": {
+          "seq": "121",
+          "t": "1806048000000000000",
+          "cash": "1000000000",
+          "xyz": "-5",
+          "equity": "999000000",
+          "collateral": "990000000",
+          "im": "100000000",
+          "mm": "75000000"
+        },
+        "liquidation": null
+      }
+    },
+    {
+      "name": "account_snapshot_empty",
+      "frame": {
+        "type": "accountSnapshot",
+        "id": 4,
+        "seq": "0",
+        "t": "0",
+        "orders": [],
+        "positions": [],
+        "collateral": null,
+        "liquidation": null
+      },
+      "expect": {
+        "type": "accountSnapshot",
+        "id": 4,
+        "seq": "0",
+        "t": "0",
+        "orders": [],
+        "triggers": [],
+        "positions": [],
+        "collateral": null,
+        "liquidation": null
+      }
+    },
+    {
+      "name": "account_snapshot_with_equity",
+      "frame": {
+        "type": "accountSnapshot",
+        "id": 5,
+        "seq": "9",
+        "t": "2000000000",
+        "orders": [],
+        "positions": [],
+        "collateral": null,
+        "liquidation": null,
+        "equityHistory": [
+          {
+            "t": "1000000000",
+            "equity": "1000"
+          },
+          {
+            "t": "2000000000",
+            "equity": "-5"
+          }
+        ]
+      },
+      "expect": {
+        "type": "accountSnapshot",
+        "id": 5,
+        "seq": "9",
+        "t": "2000000000",
+        "orders": [],
+        "triggers": [],
+        "positions": [],
+        "collateral": null,
+        "liquidation": null,
+        "equityHistory": [
+          {
+            "t": "1000000000",
+            "equity": "1000"
+          },
+          {
+            "t": "2000000000",
+            "equity": "-5"
+          }
+        ]
+      }
+    },
+    {
+      "name": "open_order",
+      "frame": {
+        "type": "openOrder",
+        "seq": "122",
+        "t": "1806048000000000000",
+        "orderId": "5001",
+        "clOrdId": "12",
+        "session": 2,
+        "instrument": 42,
+        "side": "buy",
+        "price": "3001",
+        "leaves": "6",
+        "cumQty": "4",
+        "status": "partiallyFilled"
+      },
+      "expect": {
+        "type": "openOrder",
+        "seq": "122",
+        "t": "1806048000000000000",
+        "orderId": "5001",
+        "clOrdId": "12",
+        "session": 2,
+        "instrument": 42,
+        "side": "buy",
+        "price": "3001",
+        "leaves": "6",
+        "cumQty": "4",
+        "status": "partiallyFilled"
+      }
+    },
+    {
+      "name": "position",
+      "frame": {
+        "type": "position",
+        "seq": "122",
+        "t": "1806048000000000000",
+        "instrument": 42,
+        "lots": "9223372036854775807"
+      },
+      "expect": {
+        "type": "position",
+        "seq": "122",
+        "t": "1806048000000000000",
+        "instrument": 42,
+        "lots": "9223372036854775807"
+      }
+    },
+    {
+      "name": "collateral",
+      "frame": {
+        "type": "collateral",
+        "seq": "121",
+        "t": "1806048000000000000",
+        "cash": "1000000000",
+        "xyz": "-5",
+        "equity": "999000000",
+        "collateral": "990000000",
+        "im": "100000000",
+        "mm": "75000000"
+      },
+      "expect": {
+        "type": "collateral",
+        "seq": "121",
+        "t": "1806048000000000000",
+        "cash": "1000000000",
+        "xyz": "-5",
+        "equity": "999000000",
+        "collateral": "990000000",
+        "im": "100000000",
+        "mm": "75000000"
+      }
+    },
+    {
+      "name": "collateral_with_margins",
+      "frame": {
+        "type": "collateral",
+        "seq": "122",
+        "t": "1806048001000000000",
+        "cash": "1000000000",
+        "xyz": "0",
+        "equity": "999000000",
+        "collateral": "990000000",
+        "im": "100000000",
+        "mm": "50000000",
+        "margins": [
+          {
+            "instrument": 3,
+            "im": "100000000",
+            "mm": "50000000"
+          }
+        ]
+      },
+      "expect": {
+        "type": "collateral",
+        "seq": "122",
+        "t": "1806048001000000000",
+        "cash": "1000000000",
+        "xyz": "0",
+        "equity": "999000000",
+        "collateral": "990000000",
+        "im": "100000000",
+        "mm": "50000000",
+        "margins": [
+          {
+            "instrument": 3,
+            "im": "100000000",
+            "mm": "50000000"
+          }
+        ]
+      }
+    },
+    {
+      "name": "liquidation_ended_by_adl",
+      "frame": {
+        "type": "liquidationStatus",
+        "acctSeq": "21",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "closedByAdl"
+      },
+      "expect": {
+        "type": "liquidationStatus",
+        "acctSeq": "21",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "closedByAdl"
+      }
+    },
+    {
+      "name": "liquidation_ended_recovered",
+      "frame": {
+        "type": "liquidationStatus",
+        "acctSeq": "30",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "recovered"
+      },
+      "expect": {
+        "type": "liquidationStatus",
+        "acctSeq": "30",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "recovered"
+      }
+    },
+    {
+      "name": "liquidation_ended_open",
+      "frame": {
+        "type": "liquidationStatus",
+        "acctSeq": "31",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "open"
+      },
+      "expect": {
+        "type": "liquidationStatus",
+        "acctSeq": "31",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "open"
+      }
+    },
+    {
+      "name": "liquidation_ended_uncovered",
+      "frame": {
+        "type": "liquidationStatus",
+        "acctSeq": "32",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "uncovered"
+      },
+      "expect": {
+        "type": "liquidationStatus",
+        "acctSeq": "32",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "uncovered"
+      }
+    },
+    {
+      "name": "liquidation_ended_planUnavailable",
+      "frame": {
+        "type": "liquidationStatus",
+        "acctSeq": "33",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "planUnavailable"
+      },
+      "expect": {
+        "type": "liquidationStatus",
+        "acctSeq": "33",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 0,
+        "replayed": false,
+        "state": "ended",
+        "outcome": "planUnavailable"
+      }
+    },
+    {
+      "name": "account_snapshot_in_liquidation",
+      "frame": {
+        "type": "accountSnapshot",
+        "id": 4,
+        "seq": "121",
+        "t": "1806048000000000000",
+        "orders": [
+          {
+            "orderId": "5001",
+            "clOrdId": "12",
+            "session": 2,
+            "instrument": 42,
+            "side": "buy",
+            "price": "3001",
+            "leaves": "6",
+            "cumQty": "4",
+            "status": "partiallyFilled"
+          }
+        ],
+        "positions": [
+          {
+            "instrument": 43,
+            "lots": "-7"
+          }
+        ],
+        "collateral": {
+          "seq": "121",
+          "t": "1806048000000000000",
+          "cash": "1000000000",
+          "xyz": "-5",
+          "equity": "999000000",
+          "collateral": "990000000",
+          "im": "100000000",
+          "mm": "75000000"
+        },
+        "liquidation": {
+          "state": "started",
+          "outcome": "none",
+          "seq": "120",
+          "t": "1806048000000000000"
+        }
+      },
+      "expect": {
+        "type": "accountSnapshot",
+        "id": 4,
+        "seq": "121",
+        "t": "1806048000000000000",
+        "orders": [
+          {
+            "orderId": "5001",
+            "clOrdId": "12",
+            "session": 2,
+            "instrument": 42,
+            "side": "buy",
+            "price": "3001",
+            "leaves": "6",
+            "cumQty": "4",
+            "status": "partiallyFilled"
+          }
+        ],
+        "triggers": [],
+        "positions": [
+          {
+            "instrument": 43,
+            "lots": "-7"
+          }
+        ],
+        "collateral": {
+          "seq": "121",
+          "t": "1806048000000000000",
+          "cash": "1000000000",
+          "xyz": "-5",
+          "equity": "999000000",
+          "collateral": "990000000",
+          "im": "100000000",
+          "mm": "75000000"
+        },
+        "liquidation": {
+          "state": "started",
+          "outcome": "none",
+          "seq": "120",
+          "t": "1806048000000000000"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "fill_price_number",
+      "frame": {
+        "type": "fill",
+        "acctSeq": "10",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": 3001,
+        "qty": "4"
+      }
+    },
+    {
+      "name": "fill_missing_acct_seq",
+      "frame": {
+        "type": "fill",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4"
+      }
+    },
+    {
+      "name": "position_above_i64",
+      "frame": {
+        "type": "position",
+        "seq": "1",
+        "t": "1",
+        "instrument": 42,
+        "lots": "9223372036854775808"
+      }
+    },
+    {
+      "name": "collateral_float",
+      "frame": {
+        "seq": "121",
+        "t": "1806048000000000000",
+        "cash": "1.5",
+        "xyz": "-5",
+        "equity": "999000000",
+        "collateral": "990000000",
+        "im": "100000000",
+        "mm": "75000000",
+        "type": "collateral"
+      }
+    },
+    {
+      "name": "session_info_without_cash_decimals",
+      "frame": {
+        "type": "sessionInfo",
+        "session": 3,
+        "account": 7,
+        "cod": "on",
+        "xyzQuantum": "0.001"
+      }
+    },
+    {
+      "name": "replayed_as_string",
+      "frame": {
+        "type": "fill",
+        "acctSeq": "10",
+        "seq": "120",
+        "index": 4,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": "false",
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "-6002000000",
+        "leaves": "6",
+        "status": "partiallyFilled",
+        "tradeId": "18446744073709551615",
+        "liquidity": "maker",
+        "price": "3001",
+        "qty": "4"
+      }
+    },
+    {
+      "name": "account_snapshot_without_liquidation",
+      "frame": {
+        "type": "accountSnapshot",
+        "id": 4,
+        "seq": "121",
+        "t": "1806048000000000000",
+        "orders": [
+          {
+            "orderId": "5001",
+            "clOrdId": "12",
+            "session": 2,
+            "instrument": 42,
+            "side": "buy",
+            "price": "3001",
+            "leaves": "6",
+            "cumQty": "4",
+            "status": "partiallyFilled"
+          }
+        ],
+        "positions": [
+          {
+            "instrument": 43,
+            "lots": "-7"
+          }
+        ],
+        "collateral": {
+          "seq": "121",
+          "t": "1806048000000000000",
+          "cash": "1000000000",
+          "xyz": "-5",
+          "equity": "999000000",
+          "collateral": "990000000",
+          "im": "100000000",
+          "mm": "75000000"
+        }
+      }
+    }
+  ],
+  "requests": [
+    {
+      "name": "open_session",
+      "message": {
+        "type": "openSession",
+        "id": 1,
+        "cod": "off"
+      }
+    },
+    {
+      "name": "close_session",
+      "message": {
+        "type": "closeSession"
+      }
+    },
+    {
+      "name": "new_order_limit",
+      "message": {
+        "type": "newOrder",
+        "reqId": "1",
+        "clOrdId": "1",
+        "instrument": 42,
+        "side": "buy",
+        "qty": "10",
+        "ordType": "limit",
+        "price": "3001",
+        "tif": "gtc"
+      }
+    },
+    {
+      "name": "new_order_market",
+      "message": {
+        "type": "newOrder",
+        "reqId": "2",
+        "clOrdId": "2",
+        "instrument": 42,
+        "side": "sell",
+        "qty": "1",
+        "ordType": "market",
+        "price": "0",
+        "tif": "ioc"
+      }
+    },
+    {
+      "name": "cancel_by_order_id",
+      "message": {
+        "type": "cancelOrder",
+        "reqId": "3",
+        "by": "orderId",
+        "orderId": "5001",
+        "clOrdId": "0"
+      }
+    },
+    {
+      "name": "report_replay_request",
+      "message": {
+        "type": "reportReplayRequest",
+        "reqId": "4",
+        "from": "1001"
+      }
+    },
+    {
+      "name": "subscribe_account",
+      "message": {
+        "type": "subscribe",
+        "id": 2,
+        "scope": "account"
+      }
+    },
+    {
+      "name": "replace_order",
+      "message": {
+        "type": "replaceOrder",
+        "reqId": "5",
+        "by": "orderId",
+        "orderId": "5001",
+        "clOrdId": "0",
+        "price": "2999",
+        "qty": "8"
+      }
+    }
+  ]
+}

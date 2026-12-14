@@ -1,0 +1,439 @@
+.ticket {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+/* The ticket holds focus only for a moment (while Send is disabled): no ring. */
+.ticket:focus:not(:focus-visible) {
+  outline: none;
+}
+.ticket p {
+  margin: 0;
+}
+.stops {
+  padding: 0 12px 12px;
+}
+.stops p {
+  margin: 0;
+}
+.side {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+}
+.side button {
+  flex: 1 1 0;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.side .buyOn {
+  background: var(--buy-default);
+  color: var(--text-on-side);
+}
+.side .sellOn {
+  background: var(--sell-default);
+  color: var(--text-on-side);
+}
+.shortcuts {
+  display: flex;
+  gap: 4px;
+}
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+}
+.session {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 0;
+}
+.session p {
+  margin: 0;
+}
+.note {
+  margin: 0;
+  padding: 6px 12px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.footnote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.cellInput {
+  width: 90px;
+  height: 22px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--bg-inset);
+  font-family: var(--font-num);
+  text-align: right;
+}
+.actions {
+  font-family: var(--font-ui);
+}
+.account {
+  height: 100%;
+}
+.accountBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.events {
+  padding: 8px 12px;
+}
+.events p {
+  margin: 4px 0;
+}
+.margin {
+  flex: 1 1 auto;
+}
+.marginBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+}
+/* The panel takes what the column leaves under the ticket: its body
+   scrolls, so no row is cut out of reach (ui.panel clips). */
+.margin .marginBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.equity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.equityValue {
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 28px;
+  letter-spacing: -0.3px;
+}
+.usage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+/* Positions' side column, left aligned as in the design (only the
+   alignment: the badge keeps its font). */
+table th.sideCell,
+table td.sideCell {
+  text-align: left;
+}
+/* The IM and MM legend's markers: IM as the usage bar, MM in amber. */
+.legendDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: var(--accent-default);
+}
+.legendDot[data-of='mm'] {
+  background: var(--status-sealing);
+}
+.usageBar {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent-default) var(--u), var(--bg-hover) var(--u));
+}
+.entry {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+
+/* The quantity % slider. */
+.slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.slider input[type='range'] {
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-default);
+}
+.sliderMarks {
+  display: flex;
+  justify-content: space-between;
+}
+.sliderMarks button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 14px;
+  cursor: pointer;
+}
+.sliderMarks button:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+.sliderMarks button:disabled {
+  cursor: not-allowed;
+}
+/* The closed and reconnecting states of the send button (Run States page). */
+.closedButton {
+  align-self: flex-start;
+}
+.closedButton:disabled {
+  opacity: 1;
+  color: var(--text-primary);
+}
+.sessionNotes p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+/* Close all and Cancel all: the in-app confirm. */
+.confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 6px 8px;
+}
+/* In a narrow panel (TP/SL, the Stop form) the actions wrap under the text. */
+.confirm > :first-child {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.confirmLine {
+  display: block;
+}
+.confirmActions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.runRealized {
+  margin: 0;
+  padding: 6px 12px 0;
+}
+.earlier {
+  margin: 0;
+  padding: 0 0 0 14px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 15px;
+}
+/* The ticket's fields, as one group the closed market disables. */
+.ticketFields {
+  display: contents;
+}
+.ticketFields:disabled > :not(.closedButton, [role='alert'], [role='status']) {
+  opacity: 0.55;
+}
+
+/* Compact (up to 1563 px): the ticket drops the needs-backend estimate rows. */
+@media (max-width: 1563px) {
+  .estimate {
+    display: none;
+  }
+}
+
+.kindBadge {
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  text-transform: uppercase;
+}
+.partialBadge {
+  background: var(--status-sealing-subtle);
+  color: var(--status-sealing);
+}
+
+/* Price, its shortcuts and Quantity: the ticket's 10 px between blocks
+   (in the compact layout a grid of two, below). */
+.fieldPair {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.compactOnly {
+  display: none;
+}
+@media (max-width: 1563px) {
+  .compactHide {
+    display: none;
+  }
+  .compactOnly {
+    display: flex;
+  }
+  .fieldPair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+  .fieldPair > * {
+    min-width: 0;
+  }
+  .fieldPair [class*='fieldHint'] {
+    display: none;
+  }
+  .fieldPair [aria-label$=' down'],
+  .fieldPair [aria-label$=' up'] {
+    display: none;
+  }
+  .ticket {
+    gap: 8px;
+  }
+}
+
+.summary {
+  /* Expand stays at the top right whatever the items wrap to (at 150 to
+     200% zoom they take several lines and the collapsed panel cuts them):
+     it is placed out of their flow, with room kept for it. */
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 28px;
+  padding: 12px 96px 12px 16px;
+}
+.summary > .expand {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+}
+.summaryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.expand {
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: 500 12px/16px var(--font-ui);
+  cursor: pointer;
+}
+.collapse {
+  float: right;
+  margin: 4px 8px;
+}
+
+.optionHide {
+  display: none;
+}
+
+.tabGroup {
+  display: flex;
+  align-items: stretch;
+}
+
+/* Open orders, as the frames draw them: Modify a text link, Cancel outlined in sell red. */
+.linkButton {
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: 500 12px/16px var(--font-ui);
+  cursor: pointer;
+}
+.linkButton:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.linkButton:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+.cancelButton:not(:disabled) {
+  border-color: var(--sell-default);
+  color: var(--sell-text);
+}
+
+/* The account tab bar at any width: the tabs take what is left and scroll
+   sideways; the checkbox and the bulk action keep one line at the right. */
+.accountTabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.accountActions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  margin-left: 8px;
+  white-space: nowrap;
+}
+
+/* A narrow account panel (Trade under 1400 px): its tabs and actions wrap
+   onto more rows instead of scrolling out of sight. */
+@media (width < 1400px) {
+  .accountTabs {
+    overflow-x: visible;
+  }
+  .tabGroup {
+    flex-wrap: wrap;
+  }
+}
+
+/* A ticket field's own problem, under it (the field is aria-invalid). */
+.fieldProblem {
+  color: var(--status-error);
+}
+.fieldWarn {
+  color: var(--status-sealing);
+}
+
+/* An open order's problems and feedback, in a full-width row under it:
+   the sticky action cell keeps its buttons only. */
+.rowProblems td {
+  padding-top: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+/* What one unit of the quantity is, on its own line under the field: the
+   compact ticket hides the label's hint, never this. */
+.contractLine {
+  color: var(--text-muted);
+  font-family: var(--font-num);
+}
+/* Held to the scroll box's left edge (its width is set to the box's). */
+.inBox {
+  position: sticky;
+  left: 12px;
+}
+
+/* Print: the account panel shows its rows (`usePrinting`); its Collapse
+   toggle and the rows' TP/SL and Close buttons mean nothing on paper. */
+@media print {
+  .collapse,
+  .accountBody :global(button) {
+    display: none;
+  }
+}

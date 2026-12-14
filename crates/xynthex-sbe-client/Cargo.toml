@@ -1,0 +1,25 @@
+[package]
+name = "xynthex-sbe-client"
+description = "The external SBE order entry test client of the X-M4 gate (item 9): IronFix's FIXP initiator over IronSBE running a scripted session (test tool)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+ironfix-engine = { version = "0.5", default-features = false, features = ["fixp"] }
+ironfix-fixp = "0.5"
+ironsbe-core = "0.8"
+ironsbe-transport = "0.8"
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
+xynthex-sbe.workspace = true
+
+[dev-dependencies]
+# Paused time for the bound test (no real clock).
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

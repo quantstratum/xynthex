@@ -1,0 +1,36 @@
+[package]
+name = "xynthex-fix"
+description = "The FIX 4.4 order entry edge: sessions over IronFix (edge crate)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# dict/ is derived from FIX Orchestra (Apache-2.0); see dict/README.md.
+license = "MIT AND Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-fix"
+readme = "../../README.md"
+keywords = ["fix", "exchange", "simulation", "trading", "gateway"]
+categories = ["simulation", "finance"]
+publish = true
+
+[dependencies]
+async-trait = "0.1"
+ironfix-core = "0.5"
+ironfix-dictionary = "0.5"
+ironfix-engine = "0.5"
+ironfix-session = "0.5"
+ironfix-tagvalue = "0.5"
+ironfix-transport = "0.5"
+libc = "0.2"
+thiserror.workspace = true
+ordstate-core.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+xynthex-gateway.workspace = true
+xynthex-types.workspace = true
+
+[lints]
+workspace = true

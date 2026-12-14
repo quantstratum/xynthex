@@ -1,0 +1,3 @@
+[project]
+name = "x"
+dependencies = ["foo @ git+https://example.org/foo.git"]

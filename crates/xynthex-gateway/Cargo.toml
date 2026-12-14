@@ -1,0 +1,36 @@
+[package]
+name = "xynthex-gateway"
+description = "The session registry, ingress handles and the fan-out hub of the gateway (edge crate)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-gateway"
+readme = "../../README.md"
+keywords = ["exchange", "gateway", "simulation", "trading", "sessions"]
+categories = ["simulation", "finance"]
+publish = true
+# XM7-05: left out of the package, they run in the git workspace only.
+# tests/s1.rs reads the gateway design document and tests/dependencies.rs
+# the workspace Cargo.lock and manifests.
+exclude = ["tests/s1.rs", "tests/dependencies.rs"]
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0"
+thiserror.workspace = true
+orderbook-rs.workspace = true
+ordstate-core.workspace = true
+risk-rs.workspace = true
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+
+[lints]
+workspace = true

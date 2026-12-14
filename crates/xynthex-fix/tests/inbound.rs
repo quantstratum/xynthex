@@ -1,0 +1,372 @@
+//! The inbound fixtures of `docs/design/gateway.md` 12.10 at the edge: each
+//! `D`, `F`, `G` to one core command or one edge reject with its S1 name
+//! (untaped, so no `AccountSeq`).
+
+use std::collections::BTreeMap;
+use xynthex_core::orders::{OrderCommand, OrderKind, Owner, Side, Tif};
+use xynthex_core::triggers::{
+    PlaceTrigger, TriggerChild, TriggerCommand, TriggerId, TriggerOp, TriggerSource,
+};
+use xynthex_fix::inbound::{
+    Catalog, EdgeS1, Listed, OwnOrder, OwnOrders, SessionCx, command, ids_of,
+};
+use xynthex_gateway::reports::SessionCommand;
+use xynthex_types::{AccountId, ClOrdId, Decimal, InstrumentId, Lots, OrderId, SessionId, Ticks};
+
+const ACCT: AccountId = AccountId(3);
+const SESSION: SessionId = SessionId(7);
+
+fn view() -> BTreeMap<InstrumentId, Listed> {
+    let mut v = BTreeMap::new();
+    for (id, symbol, tick) in [(0, "XYZ-USDC", "0.01"), (2, "XYZ-PERP", "0.5")] {
+        v.insert(
+            InstrumentId(id),
+            Listed {
+                id: InstrumentId(id),
+                symbol: symbol.into(),
+                tick: tick.parse::<Decimal>().unwrap(),
+            },
+        );
+    }
+    v
+}
+
+fn msg(fields: &[(u32, &str)]) -> BTreeMap<u32, String> {
+    fields.iter().map(|(t, v)| (*t, (*v).to_owned())).collect()
+}
+
+fn d(extra: &[(u32, &str)]) -> BTreeMap<u32, String> {
+    let mut m = msg(&[
+        (11, "42"),
+        (48, "2"),
+        (22, "8"),
+        (54, "1"),
+        (38, "10"),
+        (40, "2"),
+        (44, "100.5"),
+    ]);
+    for (t, v) in extra {
+        if v.is_empty() {
+            m.remove(t);
+        } else {
+            m.insert(*t, (*v).to_owned());
+        }
+    }
+    m
+}
+
+fn run_any(
+    msg_type: &str,
+    m: &BTreeMap<u32, String>,
+    orders: &OwnOrders,
+) -> Result<SessionCommand, EdgeS1> {
+    let cx = SessionCx {
+        session: SESSION,
+        account: ACCT,
+        orders,
+    };
+    command(msg_type, m, &cx, &view())
+        .map(|(c, _)| c)
+        .map_err(|r| r.s1)
+}
+
+fn run(
+    msg_type: &str,
+    m: &BTreeMap<u32, String>,
+    orders: &OwnOrders,
+) -> Result<OrderCommand, EdgeS1> {
+    run_any(msg_type, m, orders).map(|c| match c {
+        SessionCommand::Order(c) => c,
+        other => panic!("an order command: {other:?}"),
+    })
+}
+
+fn place(c: SessionCommand) -> PlaceTrigger {
+    match c {
+        SessionCommand::Trigger(TriggerCommand::Place(p)) => p,
+        other => panic!("a trigger: {other:?}"),
+    }
+}
+
+fn new_of(c: OrderCommand) -> xynthex_core::orders::NewOrder {
+    match c {
+        OrderCommand::New(n) => n,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn fix_d_limit_market_ioc_fok() {
+    let none = OwnOrders::default();
+    let n = new_of(run("D", &d(&[]), &none).unwrap());
+    assert_eq!(
+        (n.owner, n.account, n.cl_ord_id, n.instrument, n.side, n.qty),
+        (
+            Owner::Session(SESSION),
+            ACCT,
+            ClOrdId(42),
+            InstrumentId(2),
+            Side::Buy,
+            Lots(10)
+        )
+    );
+    assert_eq!(
+        n.kind,
+        OrderKind::Limit {
+            price: Ticks(201),
+            tif: Tif::Gtc
+        }
+    );
+    let n = new_of(run("D", &d(&[(40, "1"), (44, "")]), &none).unwrap());
+    assert_eq!(n.kind, OrderKind::Market);
+    for (tif, want) in [("3", Tif::Ioc), ("4", Tif::Fok), ("1", Tif::Gtc)] {
+        let n = new_of(run("D", &d(&[(59, tif)]), &none).unwrap());
+        assert_eq!(
+            n.kind,
+            OrderKind::Limit {
+                price: Ticks(201),
+                tif: want
+            }
+        );
+    }
+}
+
+#[test]
+fn fix_d_unsupported_kinds() {
+    let none = OwnOrders::default();
+    for extra in [
+        vec![(18, "6")],  // post only
+        vec![(111, "5")], // iceberg
+        vec![(59, "6")],  // GTD
+        vec![(59, "0")],  // Day
+        vec![(40, "K")],  // market with leftover as limit
+        vec![(54, "5")],  // sell short
+    ] {
+        assert_eq!(
+            run("D", &d(&extra), &none),
+            Err(EdgeS1::Unsupported),
+            "{extra:?}"
+        );
+    }
+}
+
+#[test]
+fn fix_d_instrument_identification() {
+    let none = OwnOrders::default();
+    // By symbol only.
+    let n = new_of(run("D", &d(&[(48, ""), (22, ""), (55, "XYZ-PERP")]), &none).unwrap());
+    assert_eq!(n.instrument, InstrumentId(2));
+    // By id only (fix_d_by_security_id) and both agreeing.
+    let n = new_of(run("D", &d(&[(55, "XYZ-PERP")]), &none).unwrap());
+    assert_eq!(n.instrument, InstrumentId(2));
+    // fix_d_symbol_id_mismatch and fix_d_not_in_feed.
+    for extra in [
+        vec![(55, "XYZ-USDC")],
+        vec![(48, "9")],
+        vec![(48, ""), (22, ""), (55, "XYZ-20991231")],
+        vec![(22, "4")],
+        vec![(48, ""), (22, "")],
+    ] {
+        assert_eq!(
+            run("D", &d(&extra), &none),
+            Err(EdgeS1::UnknownInstrument),
+            "{extra:?}"
+        );
+    }
+}
+
+#[test]
+fn fix_d_field_rejects() {
+    let none = OwnOrders::default();
+    for (extra, want) in [
+        (vec![(11, "0")], EdgeS1::InvalidClOrdId),
+        (vec![(11, "abc")], EdgeS1::InvalidClOrdId),
+        (vec![(44, "100.25")], EdgeS1::InvalidPrice),
+        (vec![(44, "-1")], EdgeS1::InvalidPrice),
+        (vec![(38, "0")], EdgeS1::InvalidQuantity),
+        (vec![(38, "1.5")], EdgeS1::InvalidQuantity),
+        (vec![(1, "4")], EdgeS1::SessionAccountMismatch),
+    ] {
+        assert_eq!(run("D", &d(&extra), &none), Err(want), "{extra:?}");
+    }
+    assert!(run("D", &d(&[(1, "3")]), &none).is_ok());
+}
+
+fn own() -> OwnOrders {
+    let mut m = OwnOrders::default();
+    m.accepted(
+        ClOrdId(42),
+        OwnOrder {
+            order: OrderId(900),
+            instrument: InstrumentId(2),
+            side: Side::Buy,
+        },
+    );
+    m
+}
+
+#[test]
+fn fix_f_by_origclordid_orderid_and_unknown_ref() {
+    let orders = own();
+    let f = msg(&[(11, "43"), (41, "42"), (48, "2"), (22, "8"), (54, "1")]);
+    match run("F", &f, &orders).unwrap() {
+        OrderCommand::Cancel(c) => {
+            assert_eq!((c.owner, c.order), (Owner::Session(SESSION), OrderId(900)))
+        }
+        other => panic!("{other:?}"),
+    }
+    // By OrderID: used as is, even for another session's order (12.7).
+    let f = msg(&[(11, "44"), (37, "12345"), (48, "2"), (22, "8"), (54, "1")]);
+    match run("F", &f, &orders).unwrap() {
+        OrderCommand::Cancel(c) => assert_eq!(c.order, OrderId(12345)),
+        other => panic!("{other:?}"),
+    }
+    let f = msg(&[(11, "45"), (41, "99"), (48, "2"), (22, "8"), (54, "1")]);
+    assert_eq!(run("F", &f, &orders), Err(EdgeS1::UnknownOrderRef));
+    // The request reference keeps the FIX ids.
+    let cx = SessionCx {
+        session: SESSION,
+        account: ACCT,
+        orders: &orders,
+    };
+    let f = msg(&[(11, "43"), (41, "42"), (48, "2"), (22, "8"), (54, "1")]);
+    let (_, r) = command("F", &f, &cx, &view()).unwrap();
+    assert_eq!(ids_of(&r), (Some("43".into()), Some("42".into())));
+}
+
+#[test]
+fn fix_g_replace_and_change_side() {
+    let orders = own();
+    let g = msg(&[
+        (11, "46"),
+        (41, "42"),
+        (48, "2"),
+        (22, "8"),
+        (54, "1"),
+        (40, "2"),
+        (44, "101"),
+        (38, "7"),
+    ]);
+    match run("G", &g, &orders).unwrap() {
+        OrderCommand::Replace(r) => {
+            assert_eq!(
+                (r.order, r.price, r.qty),
+                (OrderId(900), Ticks(202), Lots(7))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    for (t, v) in [(54, "2"), (48, "0"), (40, "1"), (59, "3")] {
+        let mut g2 = g.clone();
+        g2.insert(t, v.into());
+        assert_eq!(run("G", &g2, &orders), Err(EdgeS1::Unsupported), "{t}={v}");
+    }
+}
+
+#[test]
+fn the_catalog_by_symbol() {
+    assert_eq!(
+        view().by_symbol("XYZ-USDC").map(|l| l.id),
+        Some(InstrumentId(0))
+    );
+}
+
+/// 12.4, XM8-15b decision (a): `OrdType` 3 and 4 trigger toward the side
+/// (a buy at or above `StopPx`, a sell at or below), `J` (take profit) the
+/// other way; 3 and J have a market child, 4 a limit at `Price`;
+/// `TriggerSource (20019)` defaults to last; `ExecInst E` is reduce only.
+#[test]
+fn fix_d_stop_stop_limit_and_take_profit_are_triggers() {
+    let orders = OwnOrders::default();
+    let stop = |ord_type: &str, side: &str, extra: &[(u32, &str)]| {
+        let mut m = d(&[(40, ord_type), (54, side), (99, "90"), (44, "")]);
+        for (t, v) in extra {
+            m.insert(*t, (*v).to_owned());
+        }
+        run_any("D", &m, &orders)
+    };
+    let p = place(stop("3", "1", &[]).unwrap());
+    assert_eq!(
+        (p.op, p.child, p.source, p.level, p.reduce_only, p.oco),
+        (
+            TriggerOp::AtOrAbove,
+            TriggerChild::Market,
+            TriggerSource::Last,
+            Ticks(180),
+            false,
+            None
+        )
+    );
+    assert_eq!(
+        (p.owner, p.account, p.cl_ord_id, p.qty),
+        (Owner::Session(SESSION), ACCT, ClOrdId(42), Lots(10))
+    );
+    assert_eq!(place(stop("3", "2", &[]).unwrap()).op, TriggerOp::AtOrBelow);
+    assert_eq!(place(stop("J", "1", &[]).unwrap()).op, TriggerOp::AtOrBelow);
+    assert_eq!(place(stop("J", "2", &[]).unwrap()).op, TriggerOp::AtOrAbove);
+    let p = place(
+        stop(
+            "4",
+            "2",
+            &[(44, "89.5"), (59, "3"), (20019, "2"), (18, "E")],
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        (p.op, p.child, p.source, p.reduce_only),
+        (
+            TriggerOp::AtOrBelow,
+            TriggerChild::Limit {
+                price: Ticks(179),
+                tif: Tif::Ioc
+            },
+            TriggerSource::Mark,
+            true
+        )
+    );
+    assert_eq!(
+        place(stop("3", "1", &[(20019, "3")]).unwrap()).source,
+        TriggerSource::Index
+    );
+    // Refusals: no or off-tick `StopPx`, a price on a market child, none on
+    // a stop limit, an unknown source, an `ExecInst` other than `E`.
+    assert_eq!(stop("3", "1", &[(99, "90.2")]), Err(EdgeS1::InvalidPrice));
+    let mut no_level = d(&[(40, "3"), (44, "")]);
+    no_level.remove(&99);
+    assert_eq!(run_any("D", &no_level, &orders), Err(EdgeS1::InvalidPrice));
+    assert_eq!(stop("J", "1", &[(44, "100")]), Err(EdgeS1::InvalidPrice));
+    assert_eq!(stop("4", "1", &[]), Err(EdgeS1::InvalidPrice));
+    assert_eq!(stop("3", "1", &[(20019, "4")]), Err(EdgeS1::Unsupported));
+    assert_eq!(stop("3", "1", &[(18, "6")]), Err(EdgeS1::Unsupported));
+    assert_eq!(stop("3", "1", &[(59, "3")]), Err(EdgeS1::Unsupported));
+}
+
+/// An `F` naming one of the session's open triggers, by `OrigClOrdID` or
+/// by `OrderID` `T<id>`, cancels the trigger; a `T` id the session does
+/// not hold is `UnknownOrderRef`; a `D` reusing an open trigger's name is
+/// `DuplicateClOrdId`.
+#[test]
+fn fix_f_cancels_a_trigger_by_name_or_t_id() {
+    let mut orders = OwnOrders::default();
+    orders.trigger_accepted(ClOrdId(50), TriggerId(4));
+    let cancelled = |c: SessionCommand| match c {
+        SessionCommand::Trigger(TriggerCommand::Cancel(c)) => c.cl_ord_id,
+        other => panic!("a trigger cancel: {other:?}"),
+    };
+    let f = msg(&[(11, "51"), (41, "50"), (48, "2"), (22, "8"), (54, "1")]);
+    assert_eq!(cancelled(run_any("F", &f, &orders).unwrap()), ClOrdId(50));
+    let f = msg(&[(11, "52"), (37, "T4"), (48, "2"), (22, "8"), (54, "1")]);
+    assert_eq!(cancelled(run_any("F", &f, &orders).unwrap()), ClOrdId(50));
+    let f = msg(&[(11, "53"), (37, "T9"), (48, "2"), (22, "8"), (54, "1")]);
+    assert_eq!(run_any("F", &f, &orders), Err(EdgeS1::UnknownOrderRef));
+    let again = d(&[(11, "50"), (40, "3"), (99, "90"), (44, "")]);
+    assert_eq!(run_any("D", &again, &orders), Err(EdgeS1::DuplicateClOrdId));
+    // A plain limit `D` reusing it too, at the edge.
+    assert_eq!(
+        run_any("D", &d(&[(11, "50")]), &orders),
+        Err(EdgeS1::DuplicateClOrdId)
+    );
+    orders.trigger_ended(TriggerId(4));
+    let f = msg(&[(11, "54"), (41, "50"), (48, "2"), (22, "8"), (54, "1")]);
+    assert_eq!(run_any("F", &f, &orders), Err(EdgeS1::UnknownOrderRef));
+}

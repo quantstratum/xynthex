@@ -1,0 +1,97 @@
+[package]
+name = "xynthex-cli"
+description = "The `xynthex` command: replay, resim, serve and registry."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-cli"
+readme = "../../README.md"
+keywords = ["exchange", "simulation", "trading", "cli", "options"]
+categories = ["command-line-utilities", "simulation", "finance"]
+publish = true
+# XM7-05: left out of the package, they run in the git workspace only.
+# tests/rm3.rs and its support modules use the path-only test clients
+# (stripped on publish) and the FIX dictionary of xynthex-fix;
+# tests/train.rs reads the specs of xynthex-rl-py and tests/serve.rs the
+# workspace manifests; tests/registry_cmd.rs adds runs to a registry from
+# the `xynthex` binary, which refuses a packaged build by design
+# (PackagedRunningBuild).
+exclude = [
+    "tests/rm3.rs",
+    "tests/support/fix_definitions.rs",
+    "tests/support/fix_live_liquidation.rs",
+    "tests/support/live_liquidation.rs",
+    "tests/support/rm4_gate.rs",
+    "tests/support/rm4_sbe.rs",
+    "tests/support/ws_client.rs",
+    "tests/train.rs",
+    "tests/serve.rs",
+    "tests/registry_cmd.rs",
+]
+
+[[bin]]
+name = "xynthex"
+path = "src/main.rs"
+
+# The R-M4 gate variant served for the frontend end to end test (XM4-20).
+[[bin]]
+name = "xynthex-e2e-serve"
+path = "src/e2e_serve.rs"
+required-features = ["e2e"]
+
+[features]
+# Builds `xynthex-e2e-serve`, the frontend end to end server; off by default,
+# so `cargo install xynthex-cli` installs only `xynthex`.
+e2e = []
+
+[dependencies]
+serde_json.workspace = true
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+xynthex-agents.workspace = true
+xynthex-driver.workspace = true
+xynthex-gateway.workspace = true
+xynthex-types.workspace = true
+xynthex-registry.workspace = true
+xynthex-bench.workspace = true
+xynthex-rl.workspace = true
+xynthex-scenarios.workspace = true
+xynthex-tape.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The tests moved here with the binary (registry.md 9): they run it through
+# CARGO_BIN_EXE_xynthex and use the scenario library and the edges directly.
+orderbook-rs.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+xynthex-core.workspace = true
+xynthex-kernels.workspace = true
+xynthex-ws.workspace = true
+xynthex-history.workspace = true
+rusqlite.workspace = true
+xynthex-fix.workspace = true
+xynthex-sbe.workspace = true
+xynthex-fix-client.workspace = true
+xynthex-sbe-client.workspace = true
+axum.workspace = true
+bytes = "1.12"
+async-trait = "0.1"
+ironfix-engine = { version = "0.5", features = ["fixp"] }
+ironfix-fixp = "0.5"
+ironsbe-core = "0.8"
+ironsbe-transport = "0.8"
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
+rust_decimal_macros = "1.40"
+futures-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio-tungstenite.workspace = true
+ironfix-core = "0.5"
+ironfix-dictionary = "0.5"
+ironfix-tagvalue = "0.5"

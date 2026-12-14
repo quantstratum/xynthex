@@ -1,0 +1,3593 @@
+import {
+  useCallback,
+  useId,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactNode,
+  type SyntheticEvent,
+} from 'react';
+import {
+  NO_ANSWER_MS,
+  OPEN_TIMEOUT_MS,
+  type RequestEntry,
+  type Ticket,
+  refusalKind,
+} from '../client/orders';
+import type { ConnectionState } from '../client/connection';
+import type { OrdersClient } from '../client/orders';
+import type { AccountStore, FillEvent } from '../store/account';
+import { settledText } from './settledText';
+import { type DustContext, sizeProblem } from './sizeLimits';
+import type { Instrument, MarketStore } from '../store/market';
+import {
+  averagePrice,
+  marketNotional,
+  notional,
+  positionStats,
+  quoteOf,
+  realizedByFill,
+  unrealized,
+} from '../store/pnl';
+import { entryClosed, type RunPhase } from '../store/run';
+import {
+  exact,
+  exactCmp,
+  exactInt,
+  exactMul,
+  exactSign,
+  exactSub,
+  formatAmount,
+  formatExact,
+  formatPrice,
+  formatPublished,
+  formatQuanta,
+  formatQuantity,
+  formatSimTime,
+  midTicks,
+  parsePrice,
+  ratioOf,
+  parseQuantity,
+  lotsAtPercent,
+  sliderPercent,
+  UnitsError,
+  type Exact,
+  type Lots,
+  type PublishedDecimal,
+  type Quanta,
+  type Ticks,
+  showMoney,
+  showExact,
+  showSigned,
+  showSignedMoney,
+  showMoneyExact,
+  exactRoundEven,
+  showQuantity,
+  showPublished,
+  showPrice,
+  MONEY_DECIMALS,
+  exactRound,
+  snapToTick,
+  exactAdd,
+  formatSignedGeometry,
+  formatSimClock,
+  wholePercent,
+  priceDecimals,
+  priceExact,
+  affordableLots,
+  quantaExact,
+  exactDiv,
+  plainDecimal,
+  textSign,
+} from '../units';
+import { derivedNow } from '../store/greeks';
+import { scaledDelta } from '../store/volMath';
+import { onTabKeys, tabProps } from './tabs';
+import { optionPreview, optionShortName, type OptionPreview } from '../store/optionTicket';
+import { exactGeometry } from './chart/geometry';
+import type { InstrumentId, Unknown } from '../wire/messages';
+import type { Cod, OpenOrder, OrderSide, OrdType, PositionView, Tif } from '../wire/orders';
+import { useCompact, usePrinting, useStoreKey } from './hooks';
+import { contractHint } from './contract';
+import { HISTORY_NOT_LOADED, missingTitle, runRealized } from './RunStates';
+import { spreadOf } from '../store/book';
+import { Icon } from './Icon';
+import { LiquidationPrice, specOf, TicketPreview } from './TicketPreview';
+import { kCash, SCENARIO_RULE } from '../store/preview';
+import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
+import ui from './ui.module.css';
+import { adlText, liquidationText } from './liquidation';
+import { rejectLine, rejectText, rejectTitle } from './rejects';
+import styles from './Trading.module.css';
+import { OpenTriggers } from './OpenTriggers';
+import { StopTab } from './StopTab';
+import { sideBadge } from './sideBadge';
+import { TpSl } from './TpSl';
+import { ConfirmBar } from './ConfirmBar';
+export { ConfirmBar } from './ConfirmBar';
+
+export function useAccount(store: AccountStore, key: string): number {
+  return useSyncExternalStore(
+    (l) => store.subscribe(key, l),
+    () => store.version(key),
+  );
+}
+
+const name = (v: string | Unknown): string => (typeof v === 'string' ? v : `unknown ${v.unknown}`);
+
+/** Re-render on the client's own changes (requests, connection). */
+function useOrders(orders: OrdersClient): ConnectionState {
+  useSyncExternalStore(
+    (l) => orders.subscribe(l),
+    () => orders.version(),
+  );
+  return orders.connectionState();
+}
+
+/** A value the wire does not carry yet: the design's NEEDS BACKEND mark. */
+export function NeedsBackend({ what, label = 'Needs backend' }: { what: string; label?: string }) {
+  return (
+    <span className={`${ui.badge} ${ui.needsBackend}`} title={`Needs backend: ${what}`}>
+      {label}
+    </span>
+  );
+}
+
+/**
+ * What a panel's values are worth now (O4 of !103): with the orders
+ * connection lost they are the last known, not live; while recovery runs
+ * they may be catching up.
+ */
+function StreamNote({ orders }: { orders: OrdersClient }) {
+  const state = useOrders(orders);
+  useAccount(orders.account, 'session');
+  if (state !== 'open') {
+    return <p className={styles.note}>Disconnected: last known values, not live</p>;
+  }
+  const fault = orders.account.recoveryFault();
+  if (fault !== null) return <p className={`${styles.note} ${ui.sell}`}>{fault}</p>;
+  if (orders.account.isReplaying()) {
+    return <p className={styles.note}>Recovering missed reports</p>;
+  }
+  return null;
+}
+
+/** Text of `ticks` steps of `tick` away from `text` (a stepper), or `null` when `text` is not a price. */
+function stepPrice(
+  text: string,
+  tick: PublishedDecimal,
+  by: bigint,
+  start: Ticks | null = null,
+): string | null {
+  try {
+    const t = text.trim() === '' ? (start ?? 0n) : parsePrice(text, tick);
+    const next = t + by;
+    return next > 0n ? formatPrice(next as Ticks, tick) : null;
+  } catch (e) {
+    if (e instanceof UnitsError) return null;
+    throw e;
+  }
+}
+
+/** The quantity at `percent` of the instrument's max order size, in whole lots and at least the minimum (the % slider). */
+export function quantityAt(
+  i: Instrument,
+  percent: number,
+  whole: bigint = i.maxQty,
+): string | null {
+  if (whole <= 0n) return null;
+  let lots: bigint = lotsAtPercent(whole as Lots, percent);
+  if (lots < i.minQty) lots = i.minQty;
+  return lots > 0n ? formatQuantity(lots as Lots, i.lot) : null;
+}
+
+/**
+ * The slider's 100%: the lots that the available collateral pays for in
+ * full notional at `price` (no IM rate is on the wire, so 1x, the
+ * conservative bound), floored to the lot step and capped at the max
+ * order size. `null` with no price or no account view.
+ */
+export function affordableSize(
+  i: Instrument,
+  available: Exact | null,
+  price: Ticks | null,
+  side: OrderSide = 'buy',
+): bigint | null {
+  // An option sell: the premium is no bound on its IM (driven by the
+  // underlying, and not on the wire), so no affordability: the max order size.
+  if (i.kind === 'Option' && side === 'sell') return i.maxQty;
+  if (available === null || price === null) return null;
+  const lots = affordableLots(available, notional(price, 1n, i));
+  return lots > i.maxQty ? i.maxQty : lots;
+}
+
+/** Where `text` sits on the slider, as a whole percent of the max order size (0 when not a quantity). */
+function percentAt(text: string, i: Instrument, whole: bigint): number {
+  if (whole <= 0n || text.trim() === '') return 0;
+  try {
+    return sliderPercent(parseQuantity(text, i.lot), whole as Lots);
+  } catch (e) {
+    if (e instanceof UnitsError) return 0;
+    throw e;
+  }
+}
+
+const COD_TEXT: Record<Cod, string> = {
+  on: 'on',
+  off: 'off',
+  accountDefault: 'account default',
+};
+
+function stepQuantity(text: string, i: Instrument, by: bigint): string | null {
+  try {
+    const l = text.trim() === '' ? 0n : parseQuantity(text, i.lot);
+    let next = l + by;
+    if (next < i.minQty) next = i.minQty;
+    if (i.maxQty > 0n && next > i.maxQty) next = i.maxQty;
+    return next > 0n ? formatQuantity(next as Lots, i.lot) : null;
+  } catch (e) {
+    if (e instanceof UnitsError) return null;
+    throw e;
+  }
+}
+
+/** A prefill from elsewhere (a book level, a position's Close); `n` makes each one new. */
+export interface Prefill {
+  readonly n: number;
+  readonly price?: Ticks;
+  readonly side?: OrderSide;
+  readonly qty?: Lots;
+  /** A position's Close: a market IOC for the whole size, whatever the ticket held. */
+  readonly close?: boolean;
+}
+
+/** The order ticket: text is converted only by `units.ts`, refused unless whole ticks and lots. */
+export function TicketPanel({
+  orders,
+  instrument,
+  market,
+  closed = null,
+  phase = 'live',
+  prefill,
+  onPrefillApplied,
+  variant = 'full',
+}: {
+  orders: OrdersClient;
+  instrument: Instrument | undefined;
+  /**
+   * `chain`: the Options Chain's ticket, as its frame draws it (no price
+   * shortcuts, no slider, no Available row, the COD choice beside Open).
+   * The Trade screen keeps the full ticket for every instrument.
+   */
+  variant?: 'full' | 'chain';
+  /** The run phase, for the closed button's label. */
+  phase?: RunPhase;
+  /** The market store, for the price shortcuts and the notional. */
+  market?: MarketStore;
+  /** Why order entry is closed (run sealing, instrument halted), or `null`. */
+  closed?: string | null;
+  prefill?: Prefill | undefined;
+  /** Told once the ticket has applied `prefill`, so the owner can drop it (it is one-shot). */
+  onPrefillApplied?: ((n: number) => void) | undefined;
+}) {
+  useAccount(orders.account, 'session');
+  useAccount(orders.account, 'collateral');
+  // Fills and open orders: the note's "Filled" / "Partially filled".
+  useAccount(orders.account, 'events');
+  useAccount(orders.account, 'orders');
+  // In liquidation, only orders that reduce a position: the size held.
+  useAccount(orders.account, 'liquidation');
+  useAccount(orders.account, 'positions');
+  useOrders(orders);
+  const compact = useCompact();
+  const [side, setSide] = useState<OrderSide>('buy');
+  const [ordType, setOrdType] = useState<OrdType>('limit');
+  const [tif, setTif] = useState<Tif>('gtc');
+  const [price, setPriceText] = useState('');
+  // A far-price confirm asked about one price: an edit drops it.
+  const [farAsk, setFarAsk] = useState<string | null>(null);
+  const setPrice = (v: string) => {
+    setPriceText(v);
+    setFarAsk(null);
+  };
+  const [qty, setQty] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  // A capped Close: what stays open (see the prefill).
+  const [closeNote, setCloseNote] = useState<string | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  // The ticket's earlier orders, newest first: a late answer (after Dismiss)
+  // still shows here.
+  const [earlier, setEarlier] = useState<readonly string[]>([]);
+  const [seen, setSeen] = useState<number | null>(null);
+  useEffect(() => {
+    if (seen !== null) onPrefillApplied?.(seen);
+  }, [seen, onPrefillApplied]);
+  const [cod, setCod] = useState<Cod>(() => orders.preferredCod());
+  // Focus never falls to the page: Send is disabled while its order is
+  // pending and "Open order session" gives way to the fields, so focus
+  // waits on the ticket and goes to what comes next once it exists.
+  const formRef = useRef<HTMLFormElement>(null);
+  const sendRef = useRef<HTMLButtonElement>(null);
+  const priceRef = useRef<HTMLInputElement>(null);
+  const qtyRef = useRef<HTMLInputElement>(null);
+  const focusNext = useRef<'send' | 'field' | 'close' | null>(null);
+  // Bumped by a Close prefill (applied during render): the effect below
+  // takes it as a request to focus the prefilled order.
+  const [closeFocus, setCloseFocus] = useState(0);
+  const closeFocusSeen = useRef(0);
+  const holdFocus = (next: 'send' | 'field' | 'close') => {
+    focusNext.current = next;
+    const f = formRef.current;
+    if (f !== null && !f.contains(document.activeElement)) return;
+    f?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
+    if (closeFocus !== closeFocusSeen.current) {
+      closeFocusSeen.current = closeFocus;
+      focusNext.current = 'close';
+    }
+    const next = focusNext.current;
+    if (next === null) return;
+    const send = sendRef.current;
+    if (next === 'field') {
+      const field =
+        priceRef.current !== null && !priceRef.current.disabled ? priceRef.current : qtyRef.current;
+      if (field !== null && !field.disabled) {
+        field.focus();
+        focusNext.current = null;
+      }
+      return;
+    }
+    if (send !== null && !send.disabled) {
+      send.focus();
+      focusNext.current = null;
+    } else if (next === 'close' && qtyRef.current !== null) {
+      // A Close the ticket cannot send as it is (above the order maximum):
+      // the quantity is what to change.
+      qtyRef.current.focus();
+      focusNext.current = null;
+    }
+  });
+  // A spot sell is capped by the base balance (XYZ), not by USDC.
+  // The position on the ticket's instrument: below `minQty` a market order
+  // that reduces it is the dust close (CORE 8.3.5). Spot has no position
+  // the venue reduces (its fills move balances), so no dust close.
+  const dustOf = (i: Instrument): DustContext | null =>
+    i.kind === 'Spot'
+      ? null
+      : { position: orders.account.positionLots(i.id), side, atMarket: ordType === 'market' };
+  const spotBalance = (i: Instrument): { lots: bigint; text: string } | null => {
+    if (i.kind !== 'Spot' || side !== 'sell') return null;
+    const cv = orders.account.collateralView();
+    const q = orders.xyzQuantum();
+    if (cv === null || q === null) return null;
+    return {
+      lots: affordableLots(
+        exactMul(exactInt(cv.xyz), exact(q)),
+        exactMul(exact(i.lot), exact(i.contractSize)),
+      ),
+      text: `${formatAmount(cv.xyz, q)} XYZ`,
+    };
+  };
+  // A new run: the last run's results are not this ticket's any more.
+  const runId = orders.runId();
+  const [runOf, setRunOf] = useState(runId);
+  if (runId !== runOf) {
+    setRunOf(runId);
+    if (runOf !== null) {
+      setSent(null);
+      setEarlier([]);
+      setMessage(null);
+    }
+  }
+  // Sealing, or ended: what is shown is from the ended run, dimmed and said so.
+  const endedRun = orders.account.runEnded() || phase === 'sealing';
+  // The order type and TIF from before a Close prefill: the flatten's
+  // market IOC is for that one order, then the user's own come back.
+  const [before, setBefore] = useState<{ ordType: OrdType; tif: Tif } | null>(null);
+  const restore = () => {
+    if (before === null) return;
+    setOrdType(before.ordType);
+    setTif(before.tif);
+    setBefore(null);
+  };
+  // In liquidation the ticket starts on the order that closes the shown
+  // position: its side and size (at most the per-order maximum), market
+  // IOC, since a resting order is cancelled at the next pass. Once per
+  // instrument and liquidation report, kept on the orders client (a remount
+  // does not apply it again, and a position that arrives later still gets
+  // it); the user may change any of it, and the venue decides.
+  const liqView = orders.account.liquidationView();
+  const inLiquidation = liqView?.state === 'started';
+  const held = instrument === undefined ? 0n : orders.account.positionLots(instrument.id);
+  if (inLiquidation && instrument !== undefined && held !== 0n && instrument.kind !== 'Spot') {
+    const key = `${String(instrument.id)}:${String(liqView.seq)}`;
+    const done = liquidationPrefilled.get(orders) ?? new Set<string>();
+    if (!done.has(key)) {
+      done.add(key);
+      liquidationPrefilled.set(orders, done);
+      const size = held < 0n ? -held : held;
+      setSide(held > 0n ? 'sell' : 'buy');
+      setQty(
+        formatQuantity(
+          (size > instrument.maxQty ? instrument.maxQty : size) as Lots,
+          instrument.lot,
+        ),
+      );
+      setOrdType('market');
+      setTif('ioc');
+      setPrice('');
+    }
+  }
+  if (prefill !== undefined && instrument !== undefined && prefill.n !== seen) {
+    // A prefill applies once (set during render: React's derived state pattern).
+    setSeen(prefill.n);
+    if (prefill.price !== undefined) {
+      setPrice(
+        formatExact(priceExact(prefill.price, instrument.tick), priceDecimals(instrument.tick)),
+      );
+      setOrdType('limit');
+      if (before !== null) {
+        setTif(before.tif);
+        setBefore(null);
+      }
+    }
+    if (prefill.side !== undefined) setSide(prefill.side);
+    // A Close above the per-order maximum is one order of the maximum: the
+    // rest stays open, and the ticket says so (a Close again sends the next).
+    const closeQty = prefill.close === true ? prefill.qty : undefined;
+    const capped = closeQty !== undefined && closeQty > instrument.maxQty;
+    setCloseNote(
+      capped
+        ? `Close is limited to the per-order maximum of ${showQuantity(instrument.maxQty, instrument.lot)}: ${showQuantity((closeQty - instrument.maxQty) as Lots, instrument.lot)} of ${showQuantity(closeQty, instrument.lot)} stays open; Close again for the rest.`
+        : null,
+    );
+    if (prefill.qty !== undefined)
+      setQty(formatQuantity(capped ? instrument.maxQty : prefill.qty, instrument.lot));
+    if (prefill.close === true) {
+      // The prefilled order is what the user acts on next: focus goes to it.
+      setCloseFocus((n) => n + 1);
+      // A one-step flatten: never the last order's type, price or TIF.
+      setBefore((b) => b ?? { ordType, tif });
+      setOrdType('market');
+      setTif('ioc');
+      setPrice('');
+      setMessage(null);
+    }
+  }
+  const session = orders.account.sessionState();
+  const open = session === 'open';
+  const connected = orders.connectionState() === 'open';
+  // One order at a time from the ticket (O3): Send stays disabled from the
+  // click until the response or the edge reject with its reqRef.
+  const pendingReq = orders.pendingRequest('newOrder');
+  const pending = pendingReq !== undefined;
+  // The note is about this ticket's last order, or the pending one (sent
+  // from another instrument's ticket: it says why Send is disabled).
+  const answer = sent === null ? pendingReq : (orders.request(sent) ?? pendingReq);
+  const waited = useWaited(orders, pendingReq);
+
+  const fieldIds = useId();
+  const submit = (e: SyntheticEvent | null, farOk = false) => {
+    e?.preventDefault();
+    if (instrument === undefined || closed !== null) return;
+    const problem = ticketProblem(
+      instrument,
+      ordType,
+      price,
+      qty,
+      spotBalance(instrument),
+      dustOf(instrument),
+    );
+    if (problem !== null) {
+      setMessage(problem);
+      return;
+    }
+    if (!farOk && ordType !== 'market') {
+      try {
+        const far = farPriceNote(instrument, parsePrice(price, instrument.tick), market);
+        if (far !== null) {
+          setFarAsk(far);
+          return;
+        }
+      } catch (err) {
+        if (!(err instanceof UnitsError)) throw err;
+      }
+    }
+    setFarAsk(null);
+    try {
+      const lots = parseQuantity(qty, instrument.lot);
+      const ticks = ordType === 'market' ? (0n as Ticks) : parsePrice(price, instrument.tick);
+      const reqId = orders.newOrder({
+        instrument: instrument.id,
+        side,
+        ordType,
+        price: ticks,
+        qty: lots,
+        tif,
+        // A position's Close still in the ticket (not yet the user's own again).
+        close: before !== null,
+      });
+      if (reqId !== null) {
+        holdFocus('send');
+        setCloseNote(null);
+      }
+      if (reqId !== null && sent !== null) setEarlier((e) => [sent, ...e].slice(0, EARLIER_KEPT));
+      setSent(reqId);
+      // The flatten is out: the ticket is the user's own again.
+      if (reqId !== null) restore();
+      setMessage(reqId === null ? 'Not sent: no open session, or an order is pending' : null);
+    } catch (err) {
+      if (err instanceof UnitsError) setMessage(`Refused: ${err.message}`);
+      else throw err;
+    }
+  };
+
+  if (instrument === undefined) return null;
+  const i = instrument;
+  const buy = side === 'buy';
+  const parsed = parsedTicket(i, ordType, price, qty);
+  const isOption = i.kind === 'Option';
+  const trim = variant === 'chain';
+  const balance = spotBalance(i);
+  const liqWarning = inLiquidation
+    ? liquidationWarning(i, side, qty, orders.account.positionLots(i.id))
+    : null;
+  const dust = dustOf(i);
+  const problem = ticketProblem(i, ordType, price, qty, balance, dust);
+  const problems = ticketProblems(i, ordType, price, qty, balance, dust);
+  // A field is invalid once it holds text that is wrong (an empty field is
+  // only a prompt, under Send).
+  const priceBad = ordType !== 'market' && price.trim() !== '' ? problems.price : null;
+  const qtyBad = qty.trim() !== '' ? problems.qty : null;
+  const priceProblemId = `${fieldIds}-price-problem`;
+  const priceFarId = `${fieldIds}-price-far`;
+  const farNote = (() => {
+    if (ordType === 'market' || priceBad !== null || price.trim() === '') return null;
+    try {
+      return farPriceNote(i, parsePrice(price, i.tick), market);
+    } catch (err) {
+      if (err instanceof UnitsError) return null;
+      throw err;
+    }
+  })();
+  const qtyProblemId = `${fieldIds}-qty-problem`;
+  const contractId = `${fieldIds}-contract`;
+  const contract = contractHint(i);
+  const liqWarningId = `${fieldIds}-liquidation`;
+  const c = orders.account.collateralView();
+  const d = orders.account.decimals();
+  const available = c !== null && d !== null ? showMoney((c.collateral - c.im) as Quanta, d) : null;
+  // The slider's price: the ticket's limit, or for a market order the side's best (else the mark).
+  const sliderPrice: Ticks | null = (() => {
+    if (ordType !== 'market') {
+      try {
+        return parsePrice(price, i.tick);
+      } catch (e) {
+        if (e instanceof UnitsError) return null;
+        throw e;
+      }
+    }
+    if (market === undefined) return null;
+    const top = market.top(i.id);
+    const best = buy ? top?.ask?.price : top?.bid?.price;
+    return best ?? markTicks(market, i, buy);
+  })();
+  const imShare = c === null || c.collateral <= 0n ? null : ratioOf(c.im, c.collateral, 100n, 1);
+  const sessionCod = orders.account.sessionCod();
+  const sessionCodText =
+    sessionCod === null
+      ? 'unknown'
+      : typeof sessionCod === 'string'
+        ? COD_TEXT[sessionCod]
+        : `unknown ${sessionCod.unknown}`;
+  const codBox = (
+    <label
+      className={`${ui.checkbox} ${trim ? '' : styles.compactHide}`}
+      title={
+        open
+          ? "The open session's choice: it changes only with a new session"
+          : 'Used when you open the order session'
+      }
+    >
+      <input
+        type="checkbox"
+        checked={open ? sessionCod === 'on' : cod === 'on'}
+        disabled={open}
+        onChange={(e) => {
+          setCod(e.target.checked ? 'on' : 'off');
+        }}
+      />
+      Cancel on disconnect ({open ? sessionCodText : COD_TEXT[cod]})
+    </label>
+  );
+  // Read when clicked, so a stepper on an empty field starts from the market now.
+  // Read at the click, not at render: the stream may have dropped since.
+  const start = () => (market === undefined ? null : referencePrice(market, i, !buy));
+  return (
+    <>
+      <form
+        ref={formRef}
+        tabIndex={-1}
+        className={styles.ticket}
+        aria-label="order ticket"
+        onSubmit={submit}
+      >
+        {/* While entry is closed every field and control is disabled, not only Send. */}
+        <fieldset
+          className={styles.ticketFields}
+          disabled={closed !== null}
+          aria-disabled={closed !== null}
+          title={closed ?? undefined}
+        >
+          <div className={styles.side} role="group" aria-label="side">
+            <button
+              type="button"
+              aria-pressed={buy}
+              className={buy ? styles.buyOn : ''}
+              onClick={() => {
+                setSide('buy');
+              }}
+            >
+              {isOption ? 'Buy' : 'Buy / Long'}
+            </button>
+            <button
+              type="button"
+              aria-pressed={!buy}
+              className={!buy ? styles.sellOn : ''}
+              onClick={() => {
+                setSide('sell');
+              }}
+            >
+              {isOption ? 'Sell' : 'Sell / Short'}
+            </button>
+          </div>
+          <div className={ui.segment} role="group" aria-label="type">
+            {(['limit', 'market'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={ui.segmentTab}
+                aria-pressed={ordType === t}
+                onClick={() => {
+                  // Leaving the Close's market IOC: the user's own TIF is back, as shown.
+                  if (before !== null) {
+                    setTif(before.tif);
+                    setBefore(null);
+                  }
+                  setOrdType(t);
+                }}
+              >
+                {t === 'limit' ? 'Limit' : 'Market'}
+              </button>
+            ))}
+          </div>
+          {/* The option ticket is as the chain frame draws it: no Available row, no COD box. */}
+          <div className={`${ui.row} ${styles.compactHide} ${trim ? styles.optionHide : ''}`}>
+            <span className={`${ui.caption} ${ui.secondary}`}>Available</span>
+            <span className={ui.num}>
+              {/* A spot sell spends the base asset, not USDC. */}
+              {balance !== null ? balance.text : available === null ? '—' : `${available} USDC`}
+            </span>
+          </div>
+          <div className={styles.fieldPair}>
+            <div className={`${ui.field} ${styles.priceField}`}>
+              <span className={ui.fieldLabel}>
+                <span>Price</span>
+                <span className={ui.fieldHint}>
+                  tick {showPublished(i.tick, priceDecimals(i.tick))}
+                </span>
+              </span>
+              <span className={ui.inputBox}>
+                <button
+                  type="button"
+                  className={ui.stepper}
+                  aria-label="price down"
+                  title="Lower the price by one tick"
+                  disabled={ordType === 'market'}
+                  onClick={() => {
+                    const v = stepPrice(price, i.tick, -1n, start());
+                    if (v !== null) setPrice(v);
+                  }}
+                >
+                  <Icon name="minus" />
+                </button>
+                <input
+                  ref={priceRef}
+                  aria-label="price"
+                  placeholder={ordType === 'market' ? 'market' : 'price'}
+                  inputMode="decimal"
+                  aria-invalid={priceBad !== null}
+                  aria-describedby={
+                    priceBad !== null ? priceProblemId : farNote !== null ? priceFarId : undefined
+                  }
+                  value={ordType === 'market' ? '' : price}
+                  disabled={ordType === 'market'}
+                  onChange={(e) => {
+                    setPrice(e.target.value);
+                  }}
+                />
+                <span className={ui.unit}>USDC</span>
+                <button
+                  type="button"
+                  className={ui.stepper}
+                  aria-label="price up"
+                  title="Raise the price by one tick"
+                  disabled={ordType === 'market'}
+                  onClick={() => {
+                    const v = stepPrice(price, i.tick, 1n, start());
+                    if (v !== null) setPrice(v);
+                  }}
+                >
+                  <Icon name="plus" />
+                </button>
+              </span>
+              {priceBad !== null && (
+                <span id={priceProblemId} className={`${ui.caption} ${styles.fieldProblem}`}>
+                  {priceBad}
+                </span>
+              )}
+              {priceBad === null && farNote !== null && (
+                <span id={priceFarId} className={`${ui.caption} ${styles.fieldWarn}`}>
+                  {farNote}
+                </span>
+              )}
+            </div>
+            {market !== undefined && !trim && !compact && (
+              <Shortcuts
+                market={market}
+                instrument={i}
+                up={!buy}
+                disabled={ordType === 'market'}
+                onPrice={setPrice}
+              />
+            )}
+            <div className={`${ui.field} ${styles.qtyField}`}>
+              <span className={ui.fieldLabel}>
+                <span>{isOption ? 'Contracts' : 'Quantity'}</span>
+                <span className={ui.fieldHint}>
+                  lot {formatPublished(i.lot)} · min {showQuantity(i.minQty, i.lot)} · max{' '}
+                  {showQuantity(i.maxQty, i.lot)}
+                </span>
+              </span>
+              <span className={ui.inputBox}>
+                <button
+                  type="button"
+                  className={ui.stepper}
+                  aria-label="quantity down"
+                  title="Lower the quantity by one lot"
+                  onClick={() => {
+                    const v = stepQuantity(qty, i, -1n);
+                    if (v !== null) setQty(v);
+                  }}
+                >
+                  <Icon name="minus" />
+                </button>
+                <input
+                  ref={qtyRef}
+                  aria-label="quantity"
+                  placeholder="quantity"
+                  inputMode="decimal"
+                  aria-invalid={qtyBad !== null}
+                  aria-describedby={
+                    [qtyBad === null ? null : qtyProblemId, contract === null ? null : contractId]
+                      .filter((x) => x !== null)
+                      .join(' ') || undefined
+                  }
+                  value={qty}
+                  onChange={(e) => {
+                    setQty(e.target.value);
+                  }}
+                />
+                <button
+                  type="button"
+                  className={ui.stepper}
+                  aria-label="quantity up"
+                  title="Raise the quantity by one lot"
+                  onClick={() => {
+                    const v = stepQuantity(qty, i, 1n);
+                    if (v !== null) setQty(v);
+                  }}
+                >
+                  <Icon name="plus" />
+                </button>
+              </span>
+              {/* Its own line, so the compact ticket (which hides the
+                  label's hint) still says what one unit is. */}
+              {contract !== null && (
+                <span id={contractId} className={`${ui.caption} ${styles.contractLine}`}>
+                  {contract}
+                </span>
+              )}
+              {qtyBad !== null && (
+                <span id={qtyProblemId} className={`${ui.caption} ${styles.fieldProblem}`}>
+                  {qtyBad}
+                </span>
+              )}
+            </div>
+          </div>
+          {!trim && (
+            <QuantitySlider
+              instrument={i}
+              whole={
+                balance !== null
+                  ? balance.lots < i.maxQty
+                    ? balance.lots
+                    : i.maxQty
+                  : affordableSize(
+                      i,
+                      c === null || d === null ? null : quantaExact(c.collateral - c.im, d),
+                      sliderPrice,
+                      side,
+                    )
+              }
+              qty={qty}
+              onQty={(v) => {
+                setQty(v);
+              }}
+            />
+          )}
+          <div className={`${ui.row} ${styles.compactHide}`}>
+            <span className={`${ui.caption} ${ui.secondary}`}>Time in force</span>
+            <select
+              className={ui.select}
+              aria-label="time in force"
+              value={tif}
+              onChange={(e) => {
+                setTif(e.target.value as Tif);
+                // The user's own choice: nothing to restore over it.
+                setBefore(null);
+              }}
+            >
+              <option value="gtc">GTC</option>
+              <option value="ioc">IOC</option>
+              <option value="fok">FOK</option>
+            </select>
+          </div>
+          {!trim && codBox}
+          <div role="group" className={styles.preview} aria-label="pre-trade preview">
+            {isOption ? (
+              <OptionRows i={i} side={side} ordType={ordType} price={price} qty={qty} />
+            ) : ordType === 'market' && market !== undefined ? (
+              <MarketNotional market={market} instrument={i} buy={buy} qty={qty} />
+            ) : (
+              <div className={ui.row}>
+                <span className={ui.secondary}>Notional</span>
+                <span
+                  className={ui.num}
+                  {...(parsed.notional === null
+                    ? {}
+                    : { title: `${formatExact(parsed.notional)} USDC` })}
+                >
+                  {parsed.notional === null ? '—' : `${showMoneyExact(parsed.notional)} USDC`}
+                </span>
+              </div>
+            )}
+            <TicketPreview
+              account={orders.account}
+              market={market}
+              i={i}
+              side={side}
+              ordType={ordType}
+              price={price}
+              qty={qty}
+            />
+          </div>
+          <SessionNotes orders={orders} phase={phase} />
+          {/* The one live region for it (the account events line is not). */}
+          {inLiquidation && (
+            <p className={`${ui.notice} ${ui.caption}`} role="status">
+              {LIQUIDATION_NOTE}
+            </p>
+          )}
+          <div className={`${ui.row} ${styles.compactOnly}`}>
+            <span className={`${ui.caption} ${ui.secondary}`}>Available {available ?? '—'}</span>
+            <span className={`${ui.caption} ${ui.secondary}`}>
+              IM {imShare === null ? '—' : `${formatExact(imShare)}%`}
+            </span>
+          </div>
+          {closed !== null ? (
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
+              disabled
+              title={closed}
+            >
+              {phase === 'sealing'
+                ? 'Market closed · sealing'
+                : phase === 'starting'
+                  ? 'Waiting for the run'
+                  : closed}
+            </button>
+          ) : !connected ? (
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.large} ${styles.closedButton}`}
+              disabled
+            >
+              Reconnecting…
+            </button>
+          ) : !open ? (
+            <>
+              {/* The chain's ticket: the choice is taped with the session, so it stays in view here. */}
+              {trim && codBox}
+              <button
+                type="button"
+                className={`${ui.button} ${ui.block} ${ui.large}`}
+                disabled={
+                  session === 'opening' ||
+                  session === 'closing' ||
+                  orders.account.runEnded() ||
+                  orders.openRetryAt() !== null
+                }
+                title="Opens the order session (taped): one per connection"
+                onClick={() => {
+                  if (orders.openSession(cod)) holdFocus('field');
+                }}
+              >
+                {session === 'opening'
+                  ? 'Opening the order session…'
+                  : orders.hadSession()
+                    ? 'Reopen order session'
+                    : 'Open order session'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="submit"
+              ref={sendRef}
+              className={`${ui.button} ${ui.large} ${buy ? ui.buyButton : ui.sellButton}`}
+              disabled={pending || problem !== null}
+              title={problem ?? undefined}
+              aria-describedby={
+                [
+                  problem !== null && problem !== priceBad && problem !== qtyBad
+                    ? 'ticket-problem'
+                    : null,
+                  qtyBad === null ? null : qtyProblemId,
+                  priceBad === null ? null : priceProblemId,
+                  liqWarning === null ? null : liqWarningId,
+                ]
+                  .filter((x) => x !== null)
+                  .join(' ') || undefined
+              }
+            >
+              {/* A value the ticket refuses, for any reason, is left out. */}
+              {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
+              {isOption ? optionShortName(i.symbol) : i.symbol}{' '}
+              {ordType === 'market'
+                ? 'at market'
+                : priceBad !== null || sendPrice(price, i.tick) === ''
+                  ? ''
+                  : `@ ${sendPrice(price, i.tick)}`}
+            </button>
+          )}
+        </fieldset>
+        {problem !== null &&
+          problem !== priceBad &&
+          problem !== qtyBad &&
+          message === null &&
+          open && (
+            <p id="ticket-problem" className={`${ui.caption} ${ui.muted}`}>
+              {problem}
+            </p>
+          )}
+        {liqWarning !== null && open && (
+          <p id={liqWarningId} className={`${ui.caption} ${ui.sell}`}>
+            {liqWarning}
+          </p>
+        )}
+        {closeNote !== null && (
+          <p role="status" className={`${ui.caption} ${ui.secondary}`}>
+            {closeNote}
+          </p>
+        )}
+        {farAsk !== null && (
+          <ConfirmBar
+            text={`Send at a price far from the market? ${farAsk}.`}
+            openerRef={sendRef}
+            detail={[]}
+            action="Send anyway"
+            onConfirm={() => {
+              submit(null, true);
+            }}
+            onCancel={() => {
+              setFarAsk(null);
+            }}
+          />
+        )}
+        {message !== null && <p role="status">{message}</p>}
+        {message === null && answer !== undefined && (
+          <p role="status" className={endedRun ? ui.muted : undefined}>
+            {endedRun && 'From the ended run: '}
+            {requestNote(answer, orders, i)}
+            {answer.state === 'pending' && waited && !endedRun && (
+              <>
+                {' '}
+                No answer yet. The order may still be live: after Dismiss, sending again can create
+                a second order; check the open orders first.{' '}
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                  onClick={() => {
+                    orders.dismiss(answer.reqId);
+                  }}
+                >
+                  Dismiss
+                </button>
+              </>
+            )}
+          </p>
+        )}
+        {earlier.length > 0 && (
+          <ul className={styles.earlier} aria-label="earlier orders from this ticket">
+            {earlier.map((id) => {
+              const r = orders.request(id);
+              return r === undefined ? null : (
+                <li key={id} className={endedRun ? ui.muted : undefined}>
+                  {endedRun && 'From the ended run: '}
+                  {requestNote(r, orders, i)}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </form>
+      {/* The Stop form is its own form after the ticket: Enter in it never sends the ticket's order. */}
+      <div className={styles.stops}>
+        <StopTab orders={orders} instrument={i} market={market} />
+      </div>
+    </>
+  );
+}
+
+/**
+ * A refused logon: a busy reason reads neutral, with the wait before Open
+ * comes back; a final one stays red. The orders socket was reset already;
+ * "Close connection" does it again on demand (any held slot is freed).
+ */
+/** Why a busy refusal happened, in words, per reason. */
+export function busyCause(reason: string): string {
+  if (reason === 'SessionLimit')
+    return 'another session holds this account, or the last one is still closing';
+  if (reason.startsWith('IngressFull')) return 'the gateway is busy';
+  if (reason === 'Timeout') return `no answer within ${String(OPEN_TIMEOUT_MS / 1_000)} s`;
+  return 'the gateway cannot take a session now';
+}
+
+/** Seconds left before Open is offered again after a busy refusal (0 when none), ticking. */
+function useRetryLeft(orders: OrdersClient): number {
+  const at = orders.openRetryAt();
+  const [now, setNow] = useState(() => orders.now());
+  useEffect(() => {
+    if (at === null) return;
+    const t = setInterval(() => {
+      setNow(orders.now());
+    }, 1_000);
+    return () => {
+      clearInterval(t);
+    };
+  }, [at, orders]);
+  return at === null ? 0 : Math.max(0, Math.ceil((at - now) / 1_000));
+}
+
+/** After "Close connection": a neutral confirmation, the backoff kept. */
+function ConnectionClosed({ orders }: { orders: OrdersClient }) {
+  const left = useRetryLeft(orders);
+  return (
+    // Only the state is in the live region: the countdown beside it changes
+    // every second and is not announced.
+    <p>
+      <span role="status" aria-label="connection closed">
+        Connection closed: the server frees the slot once it notices.
+      </span>
+      {left > 0 && ` Try again in ${String(left)} s.`}
+    </p>
+  );
+}
+
+function SessionRefusal({ orders, reason }: { orders: OrdersClient; reason: string }) {
+  const left = useRetryLeft(orders);
+  if (refusalKind(reason) === 'final') {
+    return (
+      <p className={ui.sell} role="alert">
+        Order session refused: {reason}
+      </p>
+    );
+  }
+  return (
+    // As ConnectionClosed: the state announced, the countdown not.
+    <p>
+      <span role="status" aria-label="session busy">
+        Session busy ({reason}): {busyCause(reason)}.
+      </span>{' '}
+      {left > 0 ? `Try again in ${String(left)} s.` : 'Try again now.'}{' '}
+      <button
+        type="button"
+        className={styles.linkButton}
+        onClick={() => {
+          orders.resetConnection();
+        }}
+      >
+        Close connection
+      </button>
+    </p>
+  );
+}
+
+/** The order session's refusal, the run's end and a replay gap, beside the ticket (the panel the design does not have). */
+function SessionNotes({ orders, phase }: { orders: OrdersClient; phase: RunPhase }) {
+  const account = orders.account;
+  useAccount(account, 'session');
+  useOrders(orders);
+  // Sealing or ended: only the run's end is said; a refusal or a closed
+  // connection belongs to a session this run can no longer open.
+  const over = account.runEnded() || phase === 'sealing';
+  const refusal = over ? null : (account.sessionRefusal() ?? orders.logonRefusal());
+  const fatal = orders.fatal();
+  const gap = account.replayGap();
+  const next = account.awaitingRun();
+  const closed = !over && refusal === null && orders.connectionClosed();
+  if (refusal === null && fatal === null && gap === null && !over && !next && !closed) return null;
+  return (
+    <div className={styles.sessionNotes}>
+      {next && <p role="status">A new run is live: reconnecting the orders stream to it.</p>}
+      {over && <p role="alert">The run has ended: no order can be sent.</p>}
+      {fatal !== null && (
+        <p className={ui.sell} role="alert">
+          Orders connection refused: {fatal}
+        </p>
+      )}
+      {refusal !== null && <SessionRefusal orders={orders} reason={refusal} />}
+      {closed && <ConnectionClosed orders={orders} />}
+      {gap !== null && (
+        <p className={styles.note}>
+          Reports before {gap.toString()} are no longer kept; the account view shows the current
+          state.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The 0, 25, 50, 75 and Max slider under Quantity: a share of the instrument's max order size. */
+function QuantitySlider({
+  instrument: i,
+  whole,
+  qty,
+  onQty,
+}: {
+  instrument: Instrument;
+  /** The affordable size in lots (`affordableSize`), or `null` with no price or no account view. */
+  whole: bigint | null;
+  qty: string;
+  onQty: (text: string) => void;
+}) {
+  const none = whole === null || whole <= 0n;
+  const top = whole ?? 0n;
+  const at = percentAt(qty, i, top);
+  return (
+    <div className={styles.slider}>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={1}
+        value={at}
+        disabled={none}
+        aria-label="quantity, percent of the affordable size"
+        aria-valuetext={`${String(at)}% of ${showQuantity(top as Lots, i.lot)}`}
+        title={
+          none
+            ? 'Needs a price and the account view (available collateral)'
+            : `Share of ${showQuantity(top as Lots, i.lot)}: what the available collateral pays for in full at this price, capped at the max order size (a margin based max size needs backend)`
+        }
+        style={{ ['--p' as string]: `${String(at)}%` }}
+        onChange={(e) => {
+          const v = quantityAt(i, e.target.valueAsNumber, top);
+          if (v !== null) onQty(v);
+        }}
+      />
+      <span className={styles.sliderMarks}>
+        {([0, 25, 50, 75, 100] as const).map((p) => (
+          <button
+            key={p}
+            type="button"
+            disabled={none}
+            onClick={() => {
+              const v = quantityAt(i, p, top);
+              if (v !== null) onQty(v);
+            }}
+          >
+            {p === 100 ? 'Max' : p === 0 ? '0' : `${String(p)}%`}
+          </button>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+/** The published mark on the tick grid, rounded toward the passive side; none while the market stream is down. */
+function markTicks(market: MarketStore, i: Instrument, up: boolean): Ticks | null {
+  if (market.connectionState() !== 'open') return null;
+  const mark = market.mark(i.id);
+  return mark === null ? null : snapToTick(mark, i.tick, up);
+}
+
+/** Where a price stepper starts on an empty field: the mid, else the last trade, else the mark. */
+function referencePrice(market: MarketStore, i: Instrument, up: boolean): Ticks | null {
+  const top = market.top(i.id);
+  if (top?.bid && top.ask) return midTicks(top.bid.price, top.ask.price, up);
+  // A held (stale) last trade or mark is not a price to start from.
+  if (market.connectionState() !== 'open') return null;
+  const last = market.trades(i.id)[0];
+  if (last !== undefined) return last.price;
+  return markTicks(market, i, up);
+}
+
+/** Bid, mid, ask, last and mark: subscribed to the book, the trades and the mark (a stale price is worse than none). */
+function Shortcuts({
+  market,
+  instrument: i,
+  up,
+  disabled,
+  onPrice,
+}: {
+  market: MarketStore;
+  instrument: Instrument;
+  up: boolean;
+  disabled: boolean;
+  onPrice: (text: string) => void;
+}) {
+  useStoreKey(market, `book:${i.id}`);
+  useStoreKey(market, `trades:${i.id}`);
+  useStoreKey(market, `mark:${i.id}`);
+  useStoreKey(market, 'connection');
+  const top = market.top(i.id);
+  const last = market.connectionState() === 'open' ? market.trades(i.id)[0] : undefined;
+  const mark = markTicks(market, i, up);
+  const mid = top?.bid && top.ask ? midTicks(top.bid.price, top.ask.price, up) : null;
+  // The title is in the display format (grouped, at the tick's decimals);
+  // the click writes the field's format.
+  const shown = (t: Ticks) => showPrice(t, i.tick);
+  const rawMark = market.connectionState() === 'open' ? market.mark(i.id) : null;
+  const item = (label: string, value: string | null, title: string | null = null) => (
+    <button
+      type="button"
+      className={ui.chip}
+      disabled={value === null || disabled}
+      title={value === null ? `${label}: none yet` : (title ?? `${label} ${value}`)}
+      onClick={() => {
+        if (value !== null) onPrice(value);
+      }}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className={styles.shortcuts} role="group" aria-label="price shortcuts">
+      {item(
+        'Bid',
+        top?.bid ? formatPrice(top.bid.price, i.tick) : null,
+        top?.bid ? `Bid ${shown(top.bid.price)}` : null,
+      )}
+      {item(
+        'Mid',
+        mid === null ? null : formatPrice(mid, i.tick),
+        mid === null ? null : `Mid ${shown(mid)} on the tick`,
+      )}
+      {item(
+        'Ask',
+        top?.ask ? formatPrice(top.ask.price, i.tick) : null,
+        top?.ask ? `Ask ${shown(top.ask.price)}` : null,
+      )}
+      {item(
+        'Last',
+        last ? formatPrice(last.price, i.tick) : null,
+        last ? `Last ${shown(last.price)}` : null,
+      )}
+      {item(
+        'Mark',
+        mark === null ? null : formatPrice(mark, i.tick),
+        mark === null
+          ? null
+          : `Mark ${rawMark === null ? shown(mark) : showPublished(rawMark, priceDecimals(i.tick))} (${shown(mark)} on the tick)`,
+      )}
+    </div>
+  );
+}
+
+/** What is wrong with each field of the ticket, or `null` per field. */
+export interface TicketProblems {
+  readonly qty: string | null;
+  readonly price: string | null;
+}
+
+interface FieldProblems {
+  readonly price: string | null;
+  readonly qty: string | null;
+}
+const NO_FIELD_PROBLEM: FieldProblems = { price: null, qty: null };
+
+function qtyProblem(
+  i: Instrument,
+  qty: string,
+  balance: { readonly lots: bigint; readonly text: string } | null,
+  dust: DustContext | null = null,
+): string | null {
+  if (qty.trim() === '') return 'Enter a quantity';
+  if (plainDecimal(qty) === null) return 'Quantity is not a number';
+  // The sign first: 0 or below is a multiple of any lot.
+  const qtySign = textSign(qty);
+  if (qtySign !== null && qtySign <= 0) {
+    return `Quantity must be at least one lot (${formatPublished(i.lot)})`;
+  }
+  try {
+    const lots = parseQuantity(qty, i.lot);
+    const size = sizeProblem(i, lots, dust);
+    if (size !== null) return size;
+    if (balance !== null && lots > balance.lots) {
+      return `Quantity is above your balance of ${balance.text}`;
+    }
+  } catch (e) {
+    if (e instanceof UnitsError)
+      return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
+    throw e;
+  }
+  return null;
+}
+
+function priceProblem(i: Instrument, price: string): string | null {
+  if (price.trim() === '') return 'Enter a price';
+  if (plainDecimal(price) === null) return 'Price is not a number';
+  const priceSign = textSign(price);
+  if (priceSign !== null && priceSign <= 0) return 'Price must be above 0';
+  try {
+    if (parsePrice(price, i.tick) <= 0n) return 'Price must be above 0';
+  } catch (e) {
+    if (e instanceof UnitsError)
+      return `Price must be a multiple of the tick ${formatPublished(i.tick)}`;
+    throw e;
+  }
+  return null;
+}
+
+/**
+ * Each field's problem: the quantity (and the price of a limit order) must
+ * be a number on the grid. A number may carry thousands separators, as the
+ * app writes it (`1,002.2`).
+ */
+export function ticketProblems(
+  i: Instrument,
+  ordType: OrdType,
+  price: string,
+  qty: string,
+  /** A spot sell's cap: the base balance in lots, and how to say it. */
+  balance: { readonly lots: bigint; readonly text: string } | null = null,
+  /** The position and the side, for the dust close below `minQty`. */
+  dust: DustContext | null = null,
+): TicketProblems {
+  return {
+    qty: qtyProblem(i, qty, balance, dust),
+    price: ordType === 'market' ? null : priceProblem(i, price),
+  };
+}
+
+/** The liquidation prefills a ticket applied, per orders client. */
+const liquidationPrefilled = new WeakMap<OrdersClient, Set<string>>();
+
+/** Said above the ticket while the account is in liquidation. */
+export const LIQUIDATION_NOTE =
+  'Your account is in liquidation: the venue accepts only orders that reduce its risk, and cancels resting orders at each pass, so close with a market or IOC order.';
+
+/**
+ * A warning for an order that would grow the position on this instrument
+ * while the account is in liquidation, or `null`. The venue admits only
+ * risk-reducing orders then (a ReduceOnly reject otherwise), but a hedge on
+ * another instrument may reduce the account's risk, so the venue decides:
+ * the ticket warns, it does not block. On spot, a buy of XYZ.
+ */
+export function liquidationWarning(
+  i: Instrument,
+  side: OrderSide,
+  qty: string,
+  position: bigint,
+): string | null {
+  const refused = "the venue refuses it unless it reduces the account's risk.";
+  if (i.kind === 'Spot') return side === 'sell' ? null : `This buys XYZ: ${refused}`;
+  if (position === 0n) return `This opens a ${i.symbol} position: ${refused}`;
+  const closing: OrderSide = position > 0n ? 'sell' : 'buy';
+  const size = position < 0n ? -position : position;
+  const grows = `This grows your ${i.symbol} ${position > 0n ? 'long' : 'short'}: ${refused}`;
+  if (side !== closing) return grows;
+  try {
+    if (qty.trim() !== '' && parseQuantity(qty, i.lot) > size)
+      return `This is more than your ${showQuantity(size as Lots, i.lot)} ${position > 0n ? 'long' : 'short'} and opens the other side: ${refused}`;
+  } catch (e) {
+    if (!(e instanceof UnitsError)) throw e;
+  }
+  return null;
+}
+
+/**
+ * Why the ticket cannot be sent yet, in plain words, or `null`: an empty
+ * field's prompt first (quantity, then price), then the quantity's
+ * problem, then the price's.
+ */
+export function ticketProblem(
+  i: Instrument,
+  ordType: OrdType,
+  price: string,
+  qty: string,
+  balance: { readonly lots: bigint; readonly text: string } | null = null,
+  dust: DustContext | null = null,
+): string | null {
+  const p = ticketProblems(i, ordType, price, qty, balance, dust);
+  if (qty.trim() === '') return p.qty;
+  if (ordType !== 'market' && price.trim() === '') return p.price;
+  return p.qty ?? p.price;
+}
+
+/** A market order's notional, estimated on the live book at the touch ("—" when stale or too thin). */
+function MarketNotional({
+  market,
+  instrument: i,
+  buy,
+  qty,
+}: {
+  market: MarketStore;
+  instrument: Instrument;
+  buy: boolean;
+  qty: string;
+}) {
+  useStoreKey(market, `book:${i.id}`);
+  useStoreKey(market, 'connection');
+  let lots: bigint | null = null;
+  try {
+    lots = qty.trim() === '' ? null : parseQuantity(qty, i.lot);
+  } catch (e) {
+    if (!(e instanceof UnitsError)) throw e;
+  }
+  const book = market.connectionState() === 'open' ? market.book(i.id) : undefined;
+  const est = lots === null ? null : marketNotional(buy ? book?.asks : book?.bids, lots, i);
+  return (
+    <div className={ui.row}>
+      <span
+        className={ui.secondary}
+        title="Walked through the live book on the far side; the fill may differ"
+      >
+        Notional (est.)
+      </span>
+      <span className={ui.num} {...(est === null ? {} : { title: `${formatExact(est)} USDC` })}>
+        {est === null ? '—' : `${showMoneyExact(est)} USDC`}
+      </span>
+    </div>
+  );
+}
+
+/** The ticket's text as ticks and lots when it parses, for the notional only. */
+function parsedTicket(
+  i: Instrument,
+  ordType: OrdType,
+  price: string,
+  qty: string,
+): { notional: Exact | null } {
+  if (ordType === 'market') return { notional: null };
+  try {
+    return { notional: notional(parsePrice(price, i.tick), parseQuantity(qty, i.lot), i) };
+  } catch (e) {
+    if (e instanceof UnitsError) return { notional: null };
+    throw e;
+  }
+}
+
+/** An option ticket's premium, max loss and break-even at expiry, exact from the price and strike. */
+function OptionRows({
+  i,
+  side,
+  ordType,
+  price,
+  qty,
+}: {
+  i: Instrument;
+  side: OrderSide;
+  ordType: OrdType;
+  price: string;
+  qty: string;
+}) {
+  let p: OptionPreview | null = null;
+  if (ordType === 'limit') {
+    try {
+      p = optionPreview(i, side, parsePrice(price, i.tick), parseQuantity(qty, i.lot));
+    } catch (e) {
+      if (!(e instanceof UnitsError)) throw e;
+    }
+  }
+  const money = (v: Exact | null | undefined) =>
+    v === null || v === undefined ? '—' : `${showMoneyExact(v)} USDC`;
+  const dp = priceDecimals(i.tick);
+  return (
+    <>
+      <div className={ui.row}>
+        <span className={ui.secondary}>Premium</span>
+        <span className={ui.num} title={p === null ? undefined : formatExact(p.premium)}>
+          {money(p?.premium)}
+        </span>
+      </div>
+      <div className={ui.row}>
+        <span className={ui.secondary}>Max loss ({side === 'buy' ? 'long' : 'short'})</span>
+        <span className={ui.num}>
+          {p === null ? '—' : p.maxLoss === null ? 'Unbounded' : money(p.maxLoss)}
+        </span>
+      </div>
+      <div className={ui.row}>
+        <span className={ui.secondary}>Break-even at expiry</span>
+        <span className={ui.num} title={p === null ? undefined : formatExact(p.breakEven)}>
+          {p === null ? '—' : showExact(p.breakEven, dp)}
+        </span>
+      </div>
+    </>
+  );
+}
+
+/** Earlier orders kept under the ticket. */
+const EARLIER_KEPT = 3;
+
+/**
+ * An accepted order's fills as the ticket says them, from this run's fills
+ * of its order id (the average at the tick, rounded) and the quantity this
+ * client sent: `Filled 15 @ 1,006.20`; `Partially filled 10 of 15 @ …`
+ * while it is open; once it ended short, `Partially filled 10 of 15 @ avg
+ * …, 5 cancelled (IOC)`, or for a position's Close `10 of 15 closed @ avg
+ * …; 5 remain open`.
+ */
+export function fillNote(
+  orders: OrdersClient,
+  i: Instrument,
+  orderId: bigint,
+  clOrdId: bigint | null = null,
+  session: number | null = null,
+): string | null {
+  let qty = 0n;
+  let cash = 0n;
+  for (const f of orders.account.runFills(i.id)) {
+    if (f.orderId !== orderId) continue;
+    qty += f.qty;
+    cash += f.qty * f.price;
+  }
+  if (qty === 0n) return null;
+  const avg = averageFill({ pq: cash, q: qty }, i.tick);
+  const at = avg === null ? '' : ` @ ${showExact(avg, priceDecimals(i.tick))}`;
+  const open = orders.account.openOrders().some((o) => o.orderId === orderId);
+  const q = showQuantity(qty as Lots, i.lot);
+  const s = clOrdId === null ? undefined : orders.account.sentOrder(session, clOrdId);
+  // Measured against the order as it is now: a Modify that changed the
+  // quantity sets a new whole (filled then plus the new open quantity).
+  const replaced = orders.account.orderQtyAfterReplace(orderId);
+  const whole = replaced ?? s?.qty;
+  const of = whole === undefined ? '' : ` of ${showQuantity(whole, i.lot)}`;
+  const modified =
+    replaced !== undefined && s !== undefined && replaced !== s.qty
+      ? ` (modified from ${showQuantity(s.qty, i.lot)})`
+      : '';
+  if (open) return `Partially filled ${q}${of}${at}${modified}`;
+  if (whole === undefined || qty >= whole) return `Filled ${q}${at}${modified}`;
+  const rest = showQuantity((whole - qty) as Lots, i.lot);
+  const avgAt = avg === null ? '' : ` @ avg ${showExact(avg, priceDecimals(i.tick))}`;
+  if (s?.close === true) return `${q}${of} closed${avgAt}; ${rest} remain open`;
+  return `Partially filled ${q}${of}${avgAt}, ${rest} cancelled${s?.tif === 'ioc' ? ' (IOC)' : ''}${modified}`;
+}
+
+/** What a request's note says: its ClOrdId and session, and its state. */
+function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): string {
+  const who = `ClOrdId ${r.clOrdId.toString()}, session ${r.session ?? 'none'}`;
+  switch (r.state) {
+    case 'pending':
+      return `Sent (${who}): waiting for the answer`;
+    case 'accepted': {
+      const filled =
+        orders !== undefined && i !== undefined && r.kind === 'newOrder' && r.orderId !== 0n
+          ? fillNote(orders, i, r.orderId, r.clOrdId, r.session)
+          : null;
+      return filled === null ? `Accepted (${who})` : `${filled} (${who})`;
+    }
+    case 'rejected': {
+      const { text, code } = rejectText(r.reason ?? '');
+      return `Rejected (${who}): ${text}${code === null ? '' : ` · ${code}`}`;
+    }
+    case 'unconfirmed':
+      return `Not confirmed (${who}): no answer before the session ended or it was dismissed; check the open orders`;
+    case 'ended':
+      return `Order ended (${who}): ${r.reason ?? ''}${r.detail === null ? '' : ` (then ${r.detail})`}`;
+  }
+}
+
+/** True once `r` has waited `NO_ANSWER_MS` (re-rendered by a one-second tick). */
+function useWaited(orders: OrdersClient, r: RequestEntry | undefined): boolean {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (r === undefined) return;
+    const handle = setInterval(() => {
+      tick((n) => n + 1);
+    }, 1000);
+    return () => {
+      clearInterval(handle);
+    };
+  }, [r]);
+  return r !== undefined && orders.now() - r.sentAt >= NO_ANSWER_MS;
+}
+
+function lookup(market: MarketStore, id: number): Instrument | null {
+  return market.instrument(id) ?? null;
+}
+
+/**
+ * A full-width row's text kept inside the visible part of its scroll box:
+ * the row's cell is as wide as the table, which may be wider than the box,
+ * so the text holds to the box's left edge and wraps at its width.
+ */
+function InBox({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el === null || typeof ResizeObserver === 'undefined') return;
+    let box: HTMLElement | null = null;
+    for (let a = el.parentElement; a !== null && box === null; a = a.parentElement) {
+      const x = getComputedStyle(a).overflowX;
+      if (x === 'auto' || x === 'scroll') box = a;
+    }
+    if (box === null) return;
+    const b = box;
+    const fit = () => {
+      el.style.maxWidth = `${String(Math.max(0, b.clientWidth - 24))}px`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(b);
+    return () => {
+      ro.disconnect();
+    };
+  }, []);
+  return (
+    <div ref={ref} className={styles.inBox}>
+      {children}
+    </div>
+  );
+}
+
+/** One open order, with Modify (`replaceOrder`) and Cancel. */
+function OpenOrderRow({
+  orders,
+  market,
+  o,
+  open,
+  phase,
+  wide = false,
+  silent = false,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  o: OpenOrder;
+  open: boolean;
+  phase: RunPhase;
+  /** The Portfolio layout: ids first, original qty, leaves and status. */
+  wide?: boolean;
+  /** A bulk action touched it: the feedback shows but is not announced. */
+  silent?: boolean;
+}) {
+  useStoreKey(market, `instrument:${o.instrument}`);
+  const i = lookup(market, o.instrument);
+  // Modify is order entry: closed while the run starts or seals, or the instrument is not Active.
+  const closed = entryClosed(phase, i?.status);
+  const [edit, setEdit] = useState<{ price: string; qty: string } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  // A field's problem, worded as the ticket words it and tied to its input.
+  const [bad, setBad] = useState<FieldProblems>(NO_FIELD_PROBLEM);
+  const fieldIds = useId();
+  const priceErrId = `${fieldIds}-price`;
+  const qtyErrId = `${fieldIds}-qty`;
+  const noAnswerId = `${fieldIds}-no-answer`;
+  // This row's last Modify: a rejection is said in the row (and announced).
+  const [lastReplace, setLastReplace] = useState<string | null>(null);
+  const replacing = orders.pendingRequest('replaceOrder', o.orderId);
+  const lastAnswer = lastReplace === null ? undefined : orders.request(lastReplace);
+  const replaceRejected =
+    lastAnswer?.state === 'rejected'
+      ? (() => {
+          const { text, code } = rejectText(lastAnswer.reason ?? '');
+          return `Modify rejected: ${text}${code === null ? '' : ` · ${code}`} `;
+        })()
+      : null;
+  const ended = orders.orderEnded(o.orderId);
+  // Focus goes back to Modify when the editor closes (Save, Keep, Escape).
+  const modify = useRef<HTMLButtonElement>(null);
+  const editing = edit !== null;
+  // After Save, Modify is disabled until the replace is answered: focus
+  // waits for it to be enabled again, so it never falls to the body.
+  const wasEditing = useRef(false);
+  const refocus = useRef(false);
+  const idle = replacing === undefined;
+  useEffect(() => {
+    if (wasEditing.current && !editing) refocus.current = true;
+    wasEditing.current = editing;
+    const b = modify.current;
+    if (refocus.current && !editing && b !== null && !b.disabled) {
+      b.focus();
+      refocus.current = false;
+    }
+  }, [editing, idle]);
+  // Enter saves and Escape keeps the order, as in the ticket form.
+  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      save();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setEdit(null);
+    }
+  };
+  const save = () => {
+    if (i === null || edit === null || closed !== null) return;
+    const problems = { price: priceProblem(i, edit.price), qty: qtyProblem(i, edit.qty, null) };
+    setBad(problems);
+    if (problems.price !== null || problems.qty !== null) {
+      setNote(null);
+      return;
+    }
+    // Both fields passed the checks above, so they parse.
+    const r = orders.replace(
+      o.orderId,
+      parsePrice(edit.price, i.tick),
+      parseQuantity(edit.qty, i.lot),
+    );
+    setNote(r === null ? 'Not sent: no open session, or a replace is pending' : null);
+    if (r !== null) {
+      setLastReplace(r);
+      setEdit(null);
+    }
+  };
+  const rowText =
+    replacing !== undefined
+      ? 'Modify sent '
+      : orders.pendingRequest('cancelOrder', o.orderId) !== undefined
+        ? 'Cancel sent '
+        : (replaceRejected ?? '');
+  const rowTone = replaceRejected !== null && rowText === replaceRejected ? ui.sell : ui.muted;
+  // The sticky action cell holds its buttons only, so it never grows with
+  // text and covers the inputs: the live region in it is visually hidden,
+  // and what it says shows in a full-width row under the order.
+  const actions = (
+    <td className={styles.actions} data-sticky="end">
+      {/* Short feedback of the row's own action; it clears when the report answers it. */}
+      {/* The live region stays mounted and polite; while a bulk note speaks
+          for the row, its text sits in an aria-hidden child. */}
+      <span className={ui.srOnly} role="status" aria-live="polite">
+        {silent ? <span aria-hidden="true">{rowText}</span> : rowText}
+      </span>
+      {edit === null ? (
+        <button
+          type="button"
+          ref={modify}
+          className={styles.linkButton}
+          aria-label={`modify ${o.orderId.toString()}`}
+          disabled={!open || ended || replacing !== undefined || i === null || closed !== null}
+          title={closed ?? undefined}
+          onClick={() => {
+            if (i === null) return;
+            setNote(null);
+            setLastReplace(null);
+            setBad(NO_FIELD_PROBLEM);
+            setEdit({
+              price: formatPrice(o.price, i.tick),
+              qty: formatQuantity(o.leaves, i.lot),
+            });
+          }}
+        >
+          Modify
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.small}`}
+            aria-label={`save ${o.orderId.toString()}`}
+            disabled={closed !== null}
+            title={closed ?? undefined}
+            onClick={save}
+          >
+            Save
+          </button>{' '}
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            onClick={() => {
+              setEdit(null);
+            }}
+          >
+            Keep
+          </button>
+        </>
+      )}{' '}
+      <CancelCell orders={orders} orderId={o.orderId} open={open} noAnswerId={noAnswerId} />
+    </td>
+  );
+  const priceCell = (
+    <td>
+      {edit === null ? (
+        i ? (
+          showPrice(o.price, i.tick)
+        ) : (
+          o.price.toString()
+        )
+      ) : (
+        <input
+          className={styles.cellInput}
+          aria-label={`new price ${o.orderId.toString()}`}
+          autoFocus
+          aria-invalid={bad.price !== null}
+          aria-describedby={bad.price === null ? undefined : priceErrId}
+          onKeyDown={onKey}
+          value={edit.price}
+          onChange={(e) => {
+            setEdit({ ...edit, price: e.target.value });
+          }}
+        />
+      )}
+    </td>
+  );
+  const leavesCell = (
+    <td>
+      {edit === null ? (
+        i ? (
+          showQuantity(o.leaves, i.lot)
+        ) : (
+          o.leaves.toString()
+        )
+      ) : (
+        <input
+          className={styles.cellInput}
+          aria-label={`new quantity ${o.orderId.toString()}`}
+          aria-invalid={bad.qty !== null}
+          aria-describedby={bad.qty === null ? undefined : qtyErrId}
+          onKeyDown={onKey}
+          value={edit.qty}
+          onChange={(e) => {
+            setEdit({ ...edit, qty: e.target.value });
+          }}
+        />
+      )}
+    </td>
+  );
+  const lot = (v: Lots) => (i ? showQuantity(v, i.lot) : v.toString());
+  const total = (o.cumQty + o.leaves) as Lots;
+  const pct = wholePercent(o.cumQty, total);
+  const statusCell = (
+    <td>
+      <span className={`${ui.badge} ${o.cumQty > 0n ? styles.partialBadge : ''}`}>
+        {o.cumQty > 0n ? `Partial ${String(pct ?? 0n)}%` : 'New'}
+      </span>
+    </td>
+  );
+  const cancelPending = orders.pendingRequest('cancelOrder', o.orderId);
+  const cancelWaited = useWaited(orders, cancelPending);
+  const noAnswer = cancelPending !== undefined && cancelWaited;
+  const priceBad = edit !== null && bad.price !== null;
+  const qtyBad = edit !== null && bad.qty !== null;
+  const problems =
+    note !== null || priceBad || qtyBad || noAnswer || rowText.trim() !== '' ? (
+      <tr className={styles.rowProblems}>
+        <td colSpan={wide ? 11 : 9}>
+          <InBox>
+            {note !== null && <span className={ui.sell}>{note} </span>}
+            {priceBad && (
+              <span id={priceErrId} className={ui.sell}>
+                Refused: {bad.price}{' '}
+              </span>
+            )}
+            {qtyBad && (
+              <span id={qtyErrId} className={ui.sell}>
+                Refused: {bad.qty}{' '}
+              </span>
+            )}
+            {noAnswer && <span id={noAnswerId}>No answer yet; the order may still be live. </span>}
+            {/* Said by the action cell's live region; shown here. */}
+            <span className={rowTone} aria-hidden="true">
+              {rowText}
+            </span>
+          </InBox>
+        </td>
+      </tr>
+    ) : null;
+  const row = wide ? (
+    <tr>
+      <td>{o.orderId.toString()}</td>
+      <td>{o.clOrdId.toString()}</td>
+      <td className={ui.text}>{i?.symbol ?? o.instrument}</td>
+      <td>{sideBadge(name(o.side))}</td>
+      {priceCell}
+      <td>{lot(total)}</td>
+      <td>{lot(o.cumQty)}</td>
+      {leavesCell}
+      {statusCell}
+      <td>{o.session === 0 ? 'venue' : o.session}</td>
+      {actions}
+    </tr>
+  ) : (
+    <tr>
+      <td className={ui.text}>{i?.symbol ?? o.instrument}</td>
+      <td>{sideBadge(name(o.side))}</td>
+      {priceCell}
+      {leavesCell}
+      <td>{i ? showQuantity(o.cumQty, i.lot) : o.cumQty.toString()}</td>
+      <td>{o.orderId.toString()}</td>
+      <td>{o.clOrdId.toString()}</td>
+      <td>{o.session === 0 ? 'venue' : o.session}</td>
+      {actions}
+    </tr>
+  );
+  return (
+    <>
+      {row}
+      {problems}
+    </>
+  );
+}
+
+/** Open orders of the account, every session's, each with modify and cancel by `OrderId`. */
+export function OpenOrders({
+  orders,
+  market,
+  only = null,
+  phase = 'live',
+  wide = false,
+  silent,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  only?: InstrumentId | null;
+  /** The run phase: Modify is closed unless the run is live. */
+  phase?: RunPhase;
+  /** The Portfolio layout (see `OpenOrderRow`). */
+  wide?: boolean;
+  /** Orders a bulk action touched: their row feedback is not announced (the bulk note is). */
+  silent?: ReadonlySet<bigint> | undefined;
+}) {
+  useAccount(orders.account, 'orders');
+  useAccount(orders.account, 'session');
+  useOrders(orders);
+  const list = orders.account.openOrders().filter((o) => only === null || o.instrument === only);
+  const open = orders.account.sessionState() === 'open';
+  return (
+    <section aria-label="open orders">
+      <StreamNote orders={orders} />
+      {list.length === 0 ? (
+        <p className={ui.empty}>{emptyText('open orders', only, market)}</p>
+      ) : (
+        <table className={ui.table}>
+          <thead>
+            {wide ? (
+              <tr>
+                <th>Order ID</th>
+                <th>ClOrdId</th>
+                <th className={ui.text}>Instrument</th>
+                <th className={styles.sideCell}>Side</th>
+                <th>Price</th>
+                <th>Qty</th>
+                <th>Filled</th>
+                <th>Leaves</th>
+                <th className={styles.sideCell}>Status</th>
+                <th>Session</th>
+                <th data-sticky="end">
+                  <span className={ui.srOnly}>Actions</span>
+                </th>
+              </tr>
+            ) : (
+              <tr>
+                <th>Instrument</th>
+                <th className={styles.sideCell}>Side</th>
+                <th>Price</th>
+                <th>Open</th>
+                <th>Filled</th>
+                <th>Order</th>
+                <th>ClOrdId</th>
+                <th>Session</th>
+                <th data-sticky="end">
+                  <span className={ui.srOnly}>Actions</span>
+                </th>
+              </tr>
+            )}
+          </thead>
+          <tbody>
+            {list.map((o) => (
+              <OpenOrderRow
+                key={o.orderId.toString()}
+                orders={orders}
+                market={market}
+                o={o}
+                open={open}
+                phase={phase}
+                wide={wide}
+                silent={silent?.has(o.orderId) === true}
+              />
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+/**
+ * A row's cancel: disabled while a cancel is pending or once the order's
+ * done report arrived (before the view drops the row); a cancel with no
+ * answer after `NO_ANSWER_MS` can be dismissed.
+ */
+function CancelCell({
+  orders,
+  orderId,
+  open,
+  noAnswerId,
+}: {
+  orders: OrdersClient;
+  orderId: bigint;
+  open: boolean;
+  /** The row's "no answer yet" sentence, which Dismiss is about. */
+  noAnswerId: string;
+}) {
+  const pending = orders.pendingRequest('cancelOrder', orderId);
+  const waited = useWaited(orders, pending);
+  const ended = orders.orderEnded(orderId);
+  return (
+    <>
+      <button
+        type="button"
+        className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.cancelButton}`}
+        aria-label={`cancel ${orderId.toString()}`}
+        disabled={!open || pending !== undefined || ended}
+        onClick={(e) => {
+          const b = e.currentTarget;
+          if (orders.cancel(orderId) !== null && document.activeElement === b) focusAfterCancel(b);
+        }}
+      >
+        {ended ? 'Ended' : pending !== undefined ? 'Cancelling' : 'Cancel'}
+      </button>
+      {pending !== undefined && waited && (
+        <>
+          {' '}
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            aria-label={`dismiss cancel ${orderId.toString()}`}
+            aria-describedby={noAnswerId}
+            onClick={() => {
+              orders.dismiss(pending.reqId);
+            }}
+          >
+            Dismiss
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * A row's Cancel is disabled at once and its row goes with the order:
+ * focus moves to the next row's Cancel (else the one before), else to the
+ * panel's selected tab or the panel itself, never to the page.
+ */
+function focusAfterCancel(button: HTMLButtonElement): void {
+  const row = button.closest('tr');
+  const cancelOf = (r: Element | null) =>
+    r?.querySelector<HTMLButtonElement>('button[aria-label^="cancel "]:not(:disabled)') ?? null;
+  for (let r = row?.nextElementSibling ?? null; r !== null; r = r.nextElementSibling) {
+    const c = cancelOf(r);
+    if (c !== null) {
+      c.focus();
+      return;
+    }
+  }
+  for (let r = row?.previousElementSibling ?? null; r !== null; r = r.previousElementSibling) {
+    const c = cancelOf(r);
+    if (c !== null) {
+      c.focus();
+      return;
+    }
+  }
+  const panel = button.closest('section');
+  const tab = panel?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  if (tab) {
+    tab.focus();
+    return;
+  }
+  if (panel !== null) {
+    if (!panel.hasAttribute('tabindex')) panel.tabIndex = -1;
+    panel.focus();
+  }
+}
+
+/**
+ * An account list's empty state, as a sentence: with "This instrument"
+ * ticked it names the instrument, so a filter hiding rows is not read as
+ * none at all.
+ */
+function emptyText(
+  what: string,
+  only: InstrumentId | null,
+  market: MarketStore,
+  yet = false,
+): string {
+  const symbol = only === null ? null : (market.instrument(only)?.symbol ?? null);
+  return symbol === null
+    ? `No ${what}${yet ? ' yet' : ''}.`
+    : `No ${what} on ${symbol}${yet ? ' yet' : ''}; untick This instrument to see every instrument.`;
+}
+
+/** Portfolio's fills per page. */
+export const FILLS_PAGE = 50;
+
+/** "Showing the latest 50 of 414" under a list that keeps the newest only. */
+export function KeptNote({
+  shown,
+  total,
+  csv = false,
+}: {
+  shown: number;
+  total: number;
+  csv?: boolean;
+}) {
+  if (total <= shown) return null;
+  return (
+    <p className={`${ui.caption} ${ui.muted}`}>
+      Showing the latest {shown} of {total}
+      {csv ? '; Export CSV has all.' : '.'}
+    </p>
+  );
+}
+
+/**
+ * A PnL or cash figure: ▲ or ▼ and the sign, so it does not rely on colour
+ * alone; money at 2 decimals, half to even (the display rule for money).
+ */
+const signed = (e: Exact, scale: number): string => {
+  const money = scale === MONEY_DECIMALS;
+  const s = exactSign(money ? exactRoundEven(e, scale) : exactRound(e, scale));
+  return `${s > 0 ? '▲ ' : s < 0 ? '▼ ' : ''}${money ? showSignedMoney(e) : showSigned(e, scale)}`;
+};
+const tone = (e: Exact): string =>
+  (exactSign(e) > 0 ? ui.buy : exactSign(e) < 0 ? ui.sell : undefined) ?? '';
+
+const KIND_LABEL: Partial<Record<string, string>> = {
+  Perpetual: 'Perp',
+  Future: 'Future',
+  Option: 'Option',
+  Spot: 'Spot',
+};
+
+/**
+ * A position's delta in the underlying: the size for a linear instrument;
+ * for an option, its Black-76 delta (derived from the mark and the
+ * forward) times the size and the contract size.
+ */
+export function positionDelta(market: MarketStore, i: Instrument, lots: bigint): string {
+  const size = exactMul(exactMul(exactInt(lots), exact(i.lot)), exact(i.contractSize));
+  if (i.kind !== 'Option') return showSigned(size, 2);
+  const d = derivedNow(market, i);
+  return d === null ? '—' : formatSignedGeometry(scaledDelta(d.delta, exactGeometry(size)), 2);
+}
+
+function DeltaCell({ market, i, lots }: { market: MarketStore; i: Instrument; lots: bigint }) {
+  return (
+    <td title={i.kind === 'Option' ? 'Derived: Black-76 on the mark and the forward' : undefined}>
+      {positionDelta(market, i, lots)}
+    </td>
+  );
+}
+
+/**
+ * One position: size from the account view; average entry and PnL derived
+ * from this run's fills and the mark, shown only when the fills the client
+ * saw add up to the view's position (else part of the history is missing).
+ */
+function PositionRow({
+  orders,
+  market,
+  instrument: id,
+  lots,
+  onClose,
+  wide = false,
+  onTpSlGone,
+  onRowFocus,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  instrument: InstrumentId;
+  lots: bigint;
+  onClose?: ((id: InstrumentId, side: OrderSide, qty: Lots) => void) | undefined;
+  /** The Portfolio layout: kind, delta and liquidation price columns, arrows on PnL. */
+  wide?: boolean;
+  /** Its TP/SL dialog went with the position while it held the focus. */
+  onTpSlGone?: (symbol: string) => void;
+  /** The focus entered the row (or its TP/SL dialog, a portal child). */
+  onRowFocus?: (id: InstrumentId) => void;
+}) {
+  useStoreKey(market, `mark:${id}`);
+  useStoreKey(market, wide ? 'reference' : 'none');
+  useStoreKey(market, wide ? 'clock' : 'none');
+  useStoreKey(market, `instrument:${id}`);
+  useAccount(orders.account, wide ? 'collateral' : 'none');
+  const i = lookup(market, id);
+  if (i === null) {
+    return (
+      <tr>
+        <td className={ui.text}>{id}</td>
+        {wide && <td />}
+        <td />
+        <td>{lots.toString()}</td>
+        <td colSpan={wide ? 9 : 6} />
+      </tr>
+    );
+  }
+  const { stats, complete } = positionStats(orders.account, id, lots);
+  const scale = priceDecimals(i.tick);
+  // Shown rounded once, at the tick's scale; the title has two decimals more.
+  const avg = complete ? averagePrice(stats, i, scale) : null;
+  const avgFine = complete ? averagePrice(stats, i, scale + 2) : null;
+  const mark = market.mark(id);
+  const cash = MONEY_DECIMALS;
+  const upnl = complete && mark !== null ? unrealized(stats, mark, i) : null;
+  const d = orders.account.decimals();
+  const net = d === null ? null : ledgerRealisedNet(orders.account.runFills(id), specOf(i), d);
+  const rpnl = complete ? (net ?? quoteOf(stats.realized, i)) : null;
+  const absLots = lots < 0n ? -lots : lots;
+  const notionalAtMark =
+    mark === null
+      ? null
+      : exactMul(
+          exactMul(exactMul(exact(mark), exactInt(absLots)), exact(i.lot)),
+          exact(i.contractSize),
+        );
+  const missing = 'Fills before this client connected, or before a replay gap, are missing';
+  const pnl = (v: Exact | null) => (v === null ? '—' : signed(v, cash));
+  return (
+    <tr
+      onFocus={() => {
+        onRowFocus?.(id);
+      }}
+    >
+      <td className={ui.text}>{i.symbol}</td>
+      {wide && (
+        <td>
+          <span className={`${ui.badge} ${styles.kindBadge}`}>
+            {typeof i.kind === 'string' ? (KIND_LABEL[i.kind] ?? i.kind) : 'unknown'}
+          </span>
+        </td>
+      )}
+      <td className={styles.sideCell}>
+        {lots === 0n ? '' : sideBadge(lots > 0n ? 'long' : 'short')}
+      </td>
+      <td>{showQuantity(absLots as Lots, i.lot)}</td>
+      <td title={complete ? (avgFine === null ? undefined : formatExact(avgFine)) : missing}>
+        {avg === null ? '—' : showExact(avg, scale)}
+      </td>
+      <td title={mark === null ? undefined : formatPublished(mark)}>
+        {mark === null ? '—' : showPublished(mark, scale)}
+      </td>
+      <td title={notionalAtMark === null ? undefined : formatExact(notionalAtMark)}>
+        {notionalAtMark === null ? '—' : showMoneyExact(notionalAtMark)}
+      </td>
+      <td
+        className={upnl === null ? '' : tone(upnl)}
+        title={complete ? (upnl === null ? undefined : formatExact(upnl)) : missing}
+      >
+        {pnl(upnl)}
+      </td>
+      <td
+        className={rpnl === null ? '' : tone(rpnl)}
+        title={complete ? (rpnl === null ? undefined : formatExact(rpnl)) : missing}
+      >
+        {pnl(rpnl)}
+      </td>
+      {wide && <DeltaCell market={market} i={i} lots={lots} />}
+      {wide && <ImCell account={orders.account} instrument={id} />}
+      {wide && (
+        <td>
+          <LiquidationPrice account={orders.account} market={market} only={id} />
+        </td>
+      )}
+      <td className={styles.actions} data-sticky="end">
+        {!wide && (
+          <TpSl
+            orders={orders}
+            market={market}
+            instrument={i}
+            lots={lots}
+            onGone={() => onTpSlGone?.(i.symbol)}
+          />
+        )}{' '}
+        {onClose !== undefined && lots !== 0n && (
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            aria-label={`Close ${i.symbol} position`}
+            title={`Close ${i.symbol} position: fill the ticket with the closing order (you still send it)`}
+            onClick={() => {
+              onClose(id, lots > 0n ? 'sell' : 'buy', absLots as Lots);
+            }}
+          >
+            Close
+          </button>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/** The scenario rule margins the account as one portfolio: the gateway lists no per-position IM. */
+export const PORTFOLIO_TITLE =
+  'The scenario rule margins the account as one portfolio, netted: there is no per-position split';
+
+/** Whether the run's margin rule is the scenario (portfolio) rule, from the welcome's economics. */
+export function portfolioMargined(account: AccountStore): boolean {
+  return account.economics()?.margin.rule === SCENARIO_RULE;
+}
+
+/** A position's IM from the last collateral view (XM8-16); a dash when it is not listed. */
+function ImCell({ account, instrument }: { account: AccountStore; instrument: InstrumentId }) {
+  if (portfolioMargined(account)) {
+    return <td title={PORTFOLIO_TITLE}>Portfolio margin</td>;
+  }
+  const c = account.collateralView();
+  const d = account.decimals();
+  const m = c?.margins?.find((x) => x.instrument === instrument);
+  if (m === undefined || d === null) {
+    return (
+      <td title="Not in the last collateral view: no view yet, or a position it could not price">
+        —
+      </td>
+    );
+  }
+  return <td title={`MM ${showMoney(m.mm, d)}`}>{showMoney(m.im, d)}</td>;
+}
+
+/** Positions: size from the account view, average entry and PnL from this run's fills. */
+export function Positions({
+  orders,
+  market,
+  only = null,
+  onClose,
+  wide = false,
+  match,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  only?: InstrumentId | null;
+  onClose?: (id: InstrumentId, side: OrderSide, qty: Lots) => void;
+  /** The Portfolio layout (see `PositionRow`). */
+  wide?: boolean;
+  /** Keep only these instruments (the Portfolio's All / Linear / Options chips). */
+  match?: (i: Instrument | undefined) => boolean;
+}) {
+  useAccount(orders.account, 'positions');
+  useAccount(orders.account, 'events');
+  const section = useRef<HTMLElement>(null);
+  // The row that last held the focus (its instrument, its index), and a TP/SL
+  // dialog that went with its row while it held the focus.
+  const focused = useRef<{ id: InstrumentId; index: number } | null>(null);
+  const dialogGone = useRef<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
+  const tpSlGone = useCallback((symbol: string) => {
+    dialogGone.current = symbol;
+  }, []);
+  // A replay gap or the end of recovery changes whether the fills add up.
+  useAccount(orders.account, 'session');
+  // Flat rows are dropped; what they realised stays in the run's rPnL line
+  // below, from the fills (after a reload, once they are replayed). Spot is
+  // not a position, as in the design: what was bought or sold is in the XYZ
+  // balance (Margin & risk), which counts the run's starting XYZ too.
+  useStoreKey(market, 'instruments');
+  const list = orders.account
+    .positionList()
+    .filter(
+      (p) =>
+        isPosition(p, market) &&
+        (only === null || p.instrument === only) &&
+        (match === undefined || match(market.instrument(p.instrument))),
+    );
+  const realized = runRealized(orders, market);
+  const ids = list.map((p) => p.instrument).join(',');
+  // The focused row went (closed, filtered out, a new run) and the focus
+  // fell to the page: to the row now at its place, else the last row, else
+  // the panel. "Closed" is said only when the position went flat.
+  useEffect(() => {
+    const was = focused.current;
+    const symbol = dialogGone.current;
+    dialogGone.current = null;
+    const s = section.current;
+    if (was === null || s === null) return;
+    if (ids.split(',').includes(String(was.id))) return;
+    focused.current = null;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && document.contains(active)) return;
+    const rows = [...s.querySelectorAll('tbody tr')];
+    const row = rows[Math.min(was.index, rows.length - 1)];
+    const target =
+      row?.querySelector<HTMLButtonElement>('button:not(:disabled)') ??
+      (row as HTMLElement | undefined);
+    (target ?? s).focus({ preventScroll: true });
+    const p = orders.account.positionList().find((x) => x.instrument === was.id);
+    if (p === undefined || p.lots !== 0n) return;
+    const name = market.instrument(was.id)?.symbol ?? String(was.id);
+    const text = `${name} position closed${symbol === null ? '' : '; TP/SL not placed'}`;
+    setNotice((n) => ({ text, n: (n?.n ?? 0) + 1 }));
+  }, [ids, orders, market]);
+  const rowFocus = useCallback(
+    (id: InstrumentId) => {
+      focused.current = { id, index: ids.split(',').indexOf(String(id)) };
+    },
+    [ids],
+  );
+  return (
+    <section aria-label="positions" ref={section} tabIndex={-1}>
+      <p className={ui.srOnly} aria-live="polite">
+        {/* A new node each time, so the same text is said again. */}
+        {notice !== null && <span key={notice.n}>{notice.text}</span>}
+      </p>
+      <StreamNote orders={orders} />
+      {list.length === 0 ? (
+        <p className={ui.empty}>{emptyText('positions', only, market)}</p>
+      ) : (
+        <table className={ui.table}>
+          <thead>
+            <tr>
+              <th>Instrument</th>
+              {wide && <th className={styles.sideCell}>Kind</th>}
+              <th className={styles.sideCell}>Side</th>
+              <th>Size</th>
+              <th>Avg entry</th>
+              <th>Mark</th>
+              <th>Notional</th>
+              <th title="Unrealized PnL">uPnL</th>
+              <th title="Realized PnL">rPnL</th>
+              {wide && (
+                <th title="Options: Black-76 delta (derived) times size; linear: the size">
+                  Delta
+                </th>
+              )}
+              {wide && (
+                <th title="Initial margin of the position at the last collateral view (M2 rule)">
+                  IM
+                </th>
+              )}
+              {wide && <th>Liq. price</th>}
+              <th data-sticky="end">
+                <span className={ui.srOnly}>Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((p) => (
+              <PositionRow
+                key={p.instrument}
+                orders={orders}
+                market={market}
+                instrument={p.instrument}
+                lots={p.lots}
+                onClose={onClose}
+                wide={wide}
+                onTpSlGone={tpSlGone}
+                onRowFocus={rowFocus}
+              />
+            ))}
+          </tbody>
+        </table>
+      )}
+      {!wide && (
+        <>
+          <p className={`${ui.caption} ${styles.runRealized}`}>
+            <span className={ui.secondary}>Realized this run, every instrument: </span>
+            <span
+              className={`${ui.num} ${realized === null ? '' : tone(realized)}`}
+              title={realized === null ? missingTitle(orders) : formatExact(realized)}
+            >
+              {realized === null ? '—' : `${signed(realized, MONEY_DECIMALS)} USDC`}
+            </span>
+          </p>
+          <p className={styles.footnote}>
+            <Icon name="warning" size={12} /> Avg entry, uPnL and rPnL are derived in the client
+            from this run&apos;s fills and the mark; rPnL is after the fees the server sends and
+            before funding. They show &quot;—&quot; while part of the fill history is missing.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** The usage bar's width: the percentage, clamped to 0..100 (the number beside it is not). */
+function usageWidth(usage: Exact | null): string {
+  if (usage === null || exactSign(usage) <= 0) return '0%';
+  if (exactSign(exactSub(usage, exactInt(100n))) >= 0) return '100%';
+  return `${formatExact(usage)}%`;
+}
+
+/** The margin panel: the collateral view, in the run's cash decimals, by its own seq. */
+/** The sum of the positions' uPnL at the mark, or `null` while any is unknown (a mark or part of the fills missing). */
+export function totalUnrealized(orders: OrdersClient, market: MarketStore): Exact | null {
+  let sum: Exact = exactInt(0n);
+  for (const p of orders.account.positionList()) {
+    if (!isPosition(p, market)) continue;
+    const i = market.instrument(p.instrument);
+    const mark = market.mark(p.instrument);
+    if (i === undefined || mark === null) return null;
+    const { stats, complete } = positionStats(orders.account, p.instrument, p.lots);
+    if (!complete) return null;
+    sum = exactAdd(sum, unrealized(stats, mark, i));
+  }
+  return sum;
+}
+
+/** The margin panel's uPnL row: re-read on the clock (marks move with it). */
+function UnrealizedRow({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
+  useStoreKey(market, 'clock');
+  useAccount(orders.account, 'positions');
+  useAccount(orders.account, 'events');
+  const u = totalUnrealized(orders, market);
+  return (
+    <div className={ui.row}>
+      <span className={ui.secondary}>Unrealized PnL</span>
+      <span
+        className={`${ui.num} ${u === null ? '' : tone(u)}`}
+        title={u === null ? "Needs every position's mark and this run's fills" : formatExact(u)}
+      >
+        {u === null ? '—' : `${signed(u, MONEY_DECIMALS)} USDC`}
+      </span>
+    </div>
+  );
+}
+
+export function Collateral({
+  orders,
+  xyzQuantum,
+  market,
+}: {
+  orders: OrdersClient;
+  xyzQuantum: PublishedDecimal | null;
+  /** For the uPnL row. */
+  market?: MarketStore;
+}) {
+  useAccount(orders.account, 'collateral');
+  useAccount(orders.account, 'liquidation');
+  const c = orders.account.collateralView();
+  const d = orders.account.decimals();
+  const liq = orders.account.liquidationView();
+  const header = (
+    <div className={ui.panelHeader}>
+      {/* The panel's visible title is its heading. */}
+      <h2 className={ui.headingReset}>Margin &amp; risk</h2>
+      <span className={ui.spacer} />
+      {c !== null && (
+        <span className={`${ui.num} ${ui.muted} ${ui.caption}`} title="simulated time of the view">
+          {formatSimTime(c.t).slice(11)}
+        </span>
+      )}
+    </div>
+  );
+  if (c === null || d === null) {
+    return (
+      <section className={`${ui.panel} ${styles.margin}`} aria-label="collateral">
+        {header}
+        <div className={styles.marginBody}>
+          <StreamNote orders={orders} />
+          <p className={ui.muted}>No collateral view yet.</p>
+        </div>
+      </section>
+    );
+  }
+  const q = (v: bigint) => showMoney(v as Quanta, d);
+  const usage = c.collateral > 0n ? ratioOf(c.im, c.collateral, 100n, 1) : null;
+  const row = (label: string, v: bigint, extra = '') => (
+    <div className={ui.row}>
+      <span className={ui.secondary}>{label}</span>
+      <span className={`${ui.num} ${extra}`} title={formatQuanta(v as Quanta, d)}>
+        {q(v)} USDC
+      </span>
+    </div>
+  );
+  return (
+    <section className={`${ui.panel} ${styles.margin}`} aria-label="collateral">
+      {header}
+      {/* It may scroll (a short window): a Tab stop, so the keyboard reaches its rows. */}
+      <div className={styles.marginBody} tabIndex={0} role="group" aria-label="collateral rows">
+        <StreamNote orders={orders} />
+        <div className={styles.equity}>
+          <span className={`${ui.caption} ${ui.muted}`}>Equity</span>
+          <span className={`${ui.num} ${styles.equityValue}`} title={formatQuanta(c.equity, d)}>
+            {q(c.equity)}
+          </span>
+        </div>
+        <div className={styles.usage}>
+          <div className={ui.row}>
+            <span className={`${ui.caption} ${ui.secondary}`}>IM / collateral</span>
+            <span className={ui.num}>{usage === null ? '—' : `${formatExact(usage)}%`}</span>
+          </div>
+          <span className={styles.usageBar} style={{ ['--u' as string]: usageWidth(usage) }} />
+          <span className={`${ui.caption} ${ui.muted} ${ui.num}`}>
+            <span className={styles.legendDot} data-of="im" aria-hidden="true" />
+            IM {q(c.im)} · <span className={styles.legendDot} data-of="mm" aria-hidden="true" />
+            MM {q(c.mm)}
+          </span>
+        </div>
+        {market !== undefined && <UnrealizedRow orders={orders} market={market} />}
+        {row('Cash', c.cash)}
+        {xyzQuantum !== null && (
+          <div className={ui.row}>
+            <span className={ui.secondary}>XYZ balance</span>
+            <span className={ui.num}>{formatAmount(c.xyz, xyzQuantum)} XYZ</span>
+          </div>
+        )}
+        {row('Collateral', c.collateral)}
+        {row('Initial margin', c.im)}
+        {row('Maintenance margin', c.mm)}
+        {row('Available', c.collateral - c.im, c.collateral - c.im >= 0n ? ui.buy : ui.sell)}
+        <div className={ui.row}>
+          <span className={ui.secondary}>Liquidation</span>
+          <span
+            className={`${ui.badge} ${liq === null || name(liq.state) === 'ended' ? ui.badgeBuy : ui.badgeSell}`}
+          >
+            {liq === null ? 'none' : name(liq.state)}
+          </span>
+        </div>
+        <div className={ui.row}>
+          <span className={ui.secondary}>Liquidation price</span>
+          {market === undefined ? (
+            '—'
+          ) : (
+            <LiquidationPrice account={orders.account} market={market} />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Liquidation status, ADL closes and rejections with their S1 reason. */
+export function AccountEvents({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
+  useAccount(orders.account, 'liquidation');
+  useAccount(orders.account, 'events');
+  // The replay's end (the history loaded) is a session change.
+  useAccount(orders.account, 'session');
+  const a = orders.account;
+  const liq = a.liquidationView();
+  const d = a.decimals();
+  return (
+    <section className={styles.events} aria-label="account events">
+      {liq !== null && (
+        <p>
+          {formatSimTime(liq.t)} {liquidationText(liq)}
+        </p>
+      )}
+      {a.settlements().map((s) => (
+        <p key={`s${s.seq.toString()}:${String(s.instrument)}`}>
+          {formatSimTime(s.t)} {settledText(market, s, d)}
+        </p>
+      ))}
+      {a.adlCloses().map((x) => {
+        const i = lookup(market, x.instrument);
+        return (
+          <p key={x.acctSeq.toString()}>
+            {formatSimTime(x.t)} ADL closed {adlText(x, i ?? undefined, d)}
+            {x.replayed ? ' (recovered)' : ''}
+          </p>
+        );
+      })}
+      {a.rejectionList().map((r, k) => (
+        <p key={k} className={ui.sell}>
+          {r.replayed && 'recovered: '}
+          {r.t !== null && `${formatSimTime(r.t)} `}
+          {r.kind} rejected:{' '}
+          {typeof r.reason === 'string'
+            ? rejectLine(r.reason, r.text)
+            : `unknown ${r.reason.unknown}`}
+          {typeof r.reason !== 'string' && r.text !== '' && ` (${r.text})`}
+          {r.clOrdId !== 0n && `, ClOrdId ${r.clOrdId.toString()}`}
+          {r.orderId !== 0n && `, order ${r.orderId.toString()}`}
+        </p>
+      ))}
+      {liq === null && a.adlCloses().length === 0 && a.rejectionList().length === 0 && (
+        <p className={ui.muted}>
+          {a.historyLoaded() ? 'No account events yet.' : HISTORY_NOT_LOADED}
+        </p>
+      )}
+      <KeptNote shown={a.rejectionList().length} total={a.rejectionCount()} />
+    </section>
+  );
+}
+
+/** Recent fills of the account, from the fill reports (13.8.4). */
+export function Fills({
+  orders,
+  market,
+  only = null,
+  wide = false,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  only?: InstrumentId | null;
+  /** The Portfolio layout: liquidity, trade, order, cash and fee columns. */
+  wide?: boolean;
+}) {
+  useAccount(orders.account, 'events');
+  // The replay's end (the history loaded) is a session change.
+  useAccount(orders.account, 'session');
+  // The page is held by its first fill, not its number: new fills do not
+  // shift an older page under the reader. `null` is the newest page.
+  const [top, setTop] = useState<bigint | null>(null);
+  const list = orders.account.fillList().filter((f) => only === null || f.instrument === only);
+  if (wide) {
+    // Every fill of the run, newest first, a page of FILLS_PAGE at a time.
+    const all = orders.account
+      .ledgerInstruments()
+      .filter((id) => only === null || id === only)
+      .flatMap((id) => orders.account.runFills(id))
+      .slice()
+      .sort((a, b) => (a.acctSeq > b.acctSeq ? -1 : a.acctSeq < b.acctSeq ? 1 : 0));
+    const found = top === null ? 0 : all.findIndex((f) => f.acctSeq <= top);
+    const start = found < 0 ? Math.max(0, all.length - FILLS_PAGE) : found;
+    const shown = all.slice(start, start + FILLS_PAGE);
+    const goTo = (n: number) => {
+      setTop(n <= 0 ? null : (all[n]?.acctSeq ?? null));
+    };
+    return (
+      <>
+        <WideFills
+          market={market}
+          list={shown}
+          realized={realizedOf(orders, shown)}
+          ledger={ledgerRealisedOf(orders, market, shown)}
+          decimals={orders.account.decimals()}
+          total={shown.length}
+          loaded={orders.account.historyLoaded()}
+        />
+        {all.length > FILLS_PAGE && (
+          <nav className={ui.row} aria-label="fills pages">
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+              disabled={start === 0}
+              onClick={() => {
+                goTo(start - FILLS_PAGE);
+              }}
+            >
+              Newer
+            </button>
+            <span className={`${ui.caption} ${ui.secondary}`} aria-live="polite">
+              {start + 1} to {start + shown.length} of {all.length}
+            </span>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+              disabled={start + FILLS_PAGE >= all.length}
+              onClick={() => {
+                goTo(start + FILLS_PAGE);
+              }}
+            >
+              Older
+            </button>
+          </nav>
+        )}
+      </>
+    );
+  }
+  return (
+    <section aria-label="fills">
+      {list.length === 0 ? (
+        <p className={ui.empty}>
+          {orders.account.historyLoaded()
+            ? emptyText('fills', only, market, true)
+            : HISTORY_NOT_LOADED}
+        </p>
+      ) : (
+        <table className={ui.table}>
+          <thead>
+            <tr>
+              <th>Sim time</th>
+              <th>Instrument</th>
+              <th className={styles.sideCell}>Side</th>
+              <th>Price</th>
+              <th>Qty</th>
+              <th>
+                <span className={ui.srOnly}>Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((f) => {
+              const i = lookup(market, f.instrument);
+              return (
+                <tr key={f.acctSeq.toString()}>
+                  {/* The time only, as the tape and Portfolio; the date is in the title. */}
+                  <td title={formatSimTime(f.t)}>{formatSimTime(f.t).slice(11)}</td>
+                  <td className={ui.text}>{i?.symbol ?? f.instrument}</td>
+                  <td>{sideBadge(name(f.side))}</td>
+                  <td>{i ? showPrice(f.price, i.tick) : f.price.toString()}</td>
+                  <td>{i ? showQuantity(f.qty, i.lot) : f.qty.toString()}</td>
+                  <td className={ui.muted}>{f.replayed ? 'recovered' : ''}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+/**
+ * A fill's cash effect before its fee: the fallback for a fill the server
+ * sent no fee with; a fill with a fee is booked after it by the ledger. Spot and
+ * options pay the notional or premium on a buy and receive it on a sell.
+ * A perpetual or future is margined: cash moves only by the realised PnL
+ * of the fill (`realized`, ticks times lots; 0 when it opens or adds), or
+ * `null` when the fill history is incomplete.
+ */
+export function fillCash(f: FillEvent, i: Instrument, realized: bigint | null): Exact | null {
+  if (i.kind === 'Perpetual' || i.kind === 'Future') {
+    return realized === null ? null : quoteOf(realized, i);
+  }
+  const n = notional(f.price, f.qty, i);
+  return f.side === 'buy' ? exactSub(exactInt(0n), n) : n;
+}
+
+/** Each fill's realised PnL by `acctSeq`, for the instruments whose history is complete. */
+function realizedOf(
+  orders: OrdersClient,
+  list: readonly FillEvent[],
+): (f: FillEvent) => bigint | null {
+  // A lookup over the memoised per-instrument maps, not a copy of them.
+  const maps = new Map<InstrumentId, ReadonlyMap<bigint, bigint>>();
+  for (const id of new Set(list.map((f) => f.instrument))) {
+    const p = positionStats(orders.account, id, orders.account.positionLots(id));
+    if (p.complete) maps.set(id, realizedByFill(orders.account.runFills(id)));
+  }
+  return (f) => maps.get(f.instrument)?.get(f.acctSeq) ?? null;
+}
+
+/** Each fill's realised amount in quanta, as the ledger books it (XM8-14), for the instruments whose history is complete. */
+function ledgerRealisedOf(
+  orders: OrdersClient,
+  market: MarketStore,
+  list: readonly FillEvent[],
+): (f: FillEvent) => bigint | null {
+  const d = orders.account.decimals();
+  const maps = new Map<InstrumentId, ReadonlyMap<bigint, bigint>>();
+  for (const id of new Set(list.map((f) => f.instrument))) {
+    const i = lookup(market, id);
+    const k = i === null || d === null ? null : kCash(specOf(i), d);
+    const p = positionStats(orders.account, id, orders.account.positionLots(id));
+    if (k !== null && p.complete)
+      maps.set(id, ledgerRealisedByFill(orders.account.runFills(id), k));
+  }
+  return (f) => maps.get(f.instrument)?.get(f.acctSeq) ?? null;
+}
+
+function WideFills({
+  market,
+  list,
+  realized,
+  ledger,
+  decimals,
+  total,
+  loaded,
+}: {
+  market: MarketStore;
+  list: readonly FillEvent[];
+  realized: (f: FillEvent) => bigint | null;
+  ledger: (f: FillEvent) => bigint | null;
+  decimals: number | null;
+  /** The run's fills: the list keeps the newest only. */
+  total: number;
+  /** The account history has come (an empty list is then none, not unknown). */
+  loaded: boolean;
+}) {
+  return (
+    <section aria-label="fills">
+      <KeptNote shown={list.length} total={total} csv />
+      {list.length === 0 ? (
+        <p className={ui.empty}>{loaded ? 'No fills yet.' : HISTORY_NOT_LOADED}</p>
+      ) : (
+        <table className={ui.table}>
+          <thead>
+            <tr>
+              <th>Sim time</th>
+              <th className={ui.text}>Instrument</th>
+              <th className={styles.sideCell}>Side</th>
+              <th>Price</th>
+              <th>Qty</th>
+              <th className={styles.sideCell}>Liquidity</th>
+              <th>Trade ID</th>
+              <th>Order ID</th>
+              <th title="The cash the fill moved, after its fee, as the ledger books it: the notional or premium for spot and options, the realised PnL for perpetuals and futures; a fill sent with no fee shows its cash before fees">
+                Cash
+              </th>
+              <th>Fee</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((f) => {
+              const i = lookup(market, f.instrument);
+              const booked =
+                i === null || decimals === null
+                  ? null
+                  : ledgerFillCash(f, specOf(i), ledger(f), decimals);
+              const cash =
+                booked ?? (i === null || f.fee !== undefined ? null : fillCash(f, i, realized(f)));
+              const fee =
+                f.fee === undefined || decimals === null ? null : quantaExact(f.fee, decimals);
+              return (
+                <tr key={f.acctSeq.toString()}>
+                  <td>{formatSimClock(f.t)}</td>
+                  <td className={ui.text}>{i?.symbol ?? f.instrument}</td>
+                  <td>{sideBadge(name(f.side))}</td>
+                  <td>{i ? showPrice(f.price, i.tick) : f.price.toString()}</td>
+                  <td>{i ? showQuantity(f.qty, i.lot) : f.qty.toString()}</td>
+                  <td>
+                    {f.liquidity === undefined ? (
+                      '—'
+                    ) : (
+                      <span className={ui.badge}>{f.liquidity}</span>
+                    )}
+                  </td>
+                  <td>{f.tradeId?.toString() ?? '—'}</td>
+                  <td>{f.orderId.toString()}</td>
+                  <td
+                    className={cash === null ? '' : tone(cash)}
+                    title={cash === null ? undefined : formatExact(cash)}
+                  >
+                    {cash === null ? '—' : signed(cash, MONEY_DECIMALS)}
+                  </td>
+                  <td
+                    {...(fee === null
+                      ? { title: 'This server sends no fee per fill' }
+                      : {
+                          title: `${formatExact(fee)} USDC${f.fee !== undefined && f.fee < 0n ? ' (rebate)' : ''}`,
+                        })}
+                  >
+                    {fee === null ? '—' : showMoneyExact(fee)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+/** Orders that ended this run (filled, cancelled, rejected), newest first. */
+export function OrderHistory({
+  orders,
+  market,
+  only = null,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  only?: InstrumentId | null;
+}) {
+  useAccount(orders.account, 'events');
+  // The replay's end (the history loaded) is a session change.
+  useAccount(orders.account, 'session');
+  const list = orders.account.orderHistory().filter((h) => only === null || h.instrument === only);
+  // Grouped once per render, not scanned per row.
+  const totals = fillTotals(orders.account.fillList());
+  return (
+    <section aria-label="order history">
+      {only === null && (
+        <KeptNote
+          shown={orders.account.orderHistory().length}
+          total={orders.account.historyCount()}
+        />
+      )}
+      {list.length === 0 ? (
+        <p className={ui.empty}>
+          {orders.account.historyLoaded()
+            ? emptyText('ended orders', only, market, true)
+            : HISTORY_NOT_LOADED}
+        </p>
+      ) : (
+        <table className={ui.table}>
+          <thead>
+            <tr>
+              <th title="The time of the order's last event (sim time)">Last update</th>
+              <th>Instrument</th>
+              <th className={styles.sideCell}>Side</th>
+              <th className={styles.sideCell}>Type</th>
+              <th>Price</th>
+              <th>Avg fill</th>
+              <th>Filled</th>
+              <th title="The quantity sent, when this client sent the order">Qty</th>
+              <th className={styles.sideCell}>Status</th>
+              <th>Order</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((h) => {
+              const i = lookup(market, h.instrument);
+              return (
+                <tr key={h.acctSeq.toString()}>
+                  <td
+                    title={
+                      h.sentWall === null
+                        ? undefined
+                        : `Submitted ${new Date(h.sentWall).toISOString().slice(11, 19)} UTC (this browser’s clock)`
+                    }
+                  >
+                    {formatSimTime(h.t)}
+                  </td>
+                  <td className={ui.text}>{i?.symbol ?? h.instrument}</td>
+                  <td>{sideBadge(name(h.side))}</td>
+                  <td className={ui.text}>
+                    {h.ordType === null ? '—' : h.ordType === 'market' ? 'Market' : 'Limit'}
+                  </td>
+                  {h.ordType === 'market' ? (
+                    // A market order's limit is the server's protection collar, not its price.
+                    <td
+                      className={ui.muted}
+                      title={
+                        h.price === null || !i
+                          ? undefined
+                          : `Protection limit ${showPrice(h.price, i.tick)}`
+                      }
+                    >
+                      Market
+                    </td>
+                  ) : h.ordType === null && h.price !== null ? (
+                    // Type unknown (sent from another tab, or before a reload): the
+                    // reports carry no type, so this may be a market order's collar.
+                    <td
+                      className={ui.muted}
+                      title="The limit, or a market order's protection limit: the report does not say which"
+                    >
+                      {i ? showPrice(h.price, i.tick) : h.price.toString()}{' '}
+                      <span className={ui.caption}>limit?</span>
+                    </td>
+                  ) : (
+                    <td>
+                      {h.price === null ? '—' : i ? showPrice(h.price, i.tick) : h.price.toString()}
+                    </td>
+                  )}
+                  {(() => {
+                    const avg = i ? averageFill(totals.get(h.orderId), i.tick) : null;
+                    return (
+                      <td title={avg === null ? undefined : formatExact(avg)}>
+                        {avg === null || !i ? '—' : showExact(avg, priceDecimals(i.tick))}
+                      </td>
+                    );
+                  })()}
+                  <td>{i ? showQuantity(h.cumQty, i.lot) : h.cumQty.toString()}</td>
+                  <td>
+                    {h.orderQty === null
+                      ? '—'
+                      : i
+                        ? showQuantity(h.orderQty, i.lot)
+                        : h.orderQty.toString()}
+                  </td>
+                  <td className={ui.text}>
+                    {h.status}
+                    {h.reason !== null && (
+                      <span
+                        className={ui.muted}
+                        // A reject's S1 name in plain words (cancel reasons are not S1 names).
+                        title={h.status === 'rejected' ? rejectTitle(h.reason) : undefined}
+                      >
+                        {' '}
+                        · {h.reason}
+                      </span>
+                    )}
+                    {h.replayed && <span className={ui.muted}> · recovered</span>}
+                  </td>
+                  {/* A rejected order got no order id (0 on the wire). */}
+                  <td>{h.orderId === 0n ? '' : h.orderId.toString()}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+/** The Send label's price: as the ladder shows it, or nothing while it is not a price on the tick grid. */
+export function sendPrice(text: string, tick: PublishedDecimal): string {
+  try {
+    return showPrice(parsePrice(text, tick), tick);
+  } catch (e) {
+    if (e instanceof UnitsError) return '';
+    throw e;
+  }
+}
+
+/** The Send label's quantity and a space: grouped, or nothing while it is not a whole number of lots. */
+export function sendQuantity(text: string, lot: PublishedDecimal): string {
+  try {
+    return `${showQuantity(parseQuantity(text, lot), lot)} `;
+  } catch (e) {
+    if (e instanceof UnitsError) return '';
+    throw e;
+  }
+}
+
+type FillLike = { readonly orderId: bigint; readonly price: Ticks; readonly qty: Lots };
+
+/** Σ price·qty (ticks·lots) and Σ qty of each order's fills, in one pass over the ledger. */
+export function fillTotals(fills: readonly FillLike[]): Map<bigint, { pq: bigint; q: bigint }> {
+  const by = new Map<bigint, { pq: bigint; q: bigint }>();
+  for (const f of fills) {
+    const t = by.get(f.orderId) ?? { pq: 0n, q: 0n };
+    t.pq += f.price * f.qty;
+    t.q += f.qty;
+    by.set(f.orderId, t);
+  }
+  return by;
+}
+
+/** Digits kept beyond the tick's in an average fill (its exact value, for the title). */
+const AVG_EXTRA = 4;
+
+/**
+ * An average fill price as an exact value (Σ price·qty / Σ qty, to the
+ * tick's decimals plus four), as Positions' avg entry is: never rounded to
+ * a whole tick. `null` with no fill.
+ */
+export function averageFill(
+  t: { readonly pq: bigint; readonly q: bigint } | undefined,
+  tick: PublishedDecimal,
+): Exact | null {
+  if (t === undefined || t.q === 0n) return null;
+  return exactDiv(priceExact(t.pq, tick), exactInt(t.q), priceDecimals(tick) + AVG_EXTRA);
+}
+
+/**
+ * A row of Positions: not flat, and not spot (a spot holding is the XYZ
+ * balance, as in the design). The tab count, the list, Close all and the
+ * total uPnL all use it.
+ */
+export function isPosition(p: PositionView, market: MarketStore): boolean {
+  return p.lots !== 0n && market.instrument(p.instrument)?.kind !== 'Spot';
+}
+
+export function closeAllPlan(
+  positions: readonly PositionView[],
+  market: MarketStore,
+): { tickets: Ticket[]; skipped: string[] } {
+  const tickets: Ticket[] = [];
+  const skipped: string[] = [];
+  for (const p of positions) {
+    if (!isPosition(p, market)) continue;
+    if (p.lots === 0n) continue;
+    const i = market.instrument(p.instrument);
+    const signed: bigint = p.lots;
+    const size = signed < 0n ? -signed : signed;
+    const label = i?.symbol ?? String(p.instrument);
+    if (i === undefined) {
+      skipped.push(`${label}: unknown instrument`);
+      continue;
+    }
+    if (i.maxQty > 0n && size > i.maxQty) {
+      skipped.push(`${label}: larger than the max order size, close it from the ticket`);
+      continue;
+    }
+    // A position below `minQty` closes at market: the venue admits that dust
+    // close (CORE 8.3.5).
+    tickets.push({
+      instrument: p.instrument,
+      side: signed > 0n ? 'sell' : 'buy',
+      ordType: 'market',
+      price: 0n as Ticks,
+      qty: size as Lots,
+      tif: 'ioc',
+      close: true,
+    });
+  }
+  return { tickets, skipped };
+}
+
+/** Why Close all has nothing to send: the plan's reasons, or no position at all. */
+export function nothingToClose(plan: { readonly skipped: readonly string[] }): string {
+  return plan.skipped.length === 0 ? 'No position to close' : plan.skipped.join('; ');
+}
+
+/** How long a Close all or Cancel all note stays, unless a later action clears it. */
+export const BULK_NOTE_MS = 10_000;
+
+/** The full name of a label shortened where space is tight. */
+const FULL_NAME: Readonly<Record<string, string>> = {
+  uPnL: 'Unrealized PnL',
+  rPnL: 'Realized PnL',
+};
+
+/** A symbol up to this length goes in the filtered bulk button; a longer one is in its title. */
+const SHORT_SYMBOL = 10;
+
+/**
+ * A fat-finger guard: a limit more than 50% away from the mark (or the mid
+ * when there is no mark) is said under the price and asks for a confirm
+ * before Send ("2,500.00 is far from the mark 57.98"). `null` when the
+ * price is near, or there is nothing to compare it with.
+ */
+/** The floor, in ticks, under which an option's limit is never "far" (see farPriceNote). */
+export const OPTION_FAR_TICKS = 20n;
+
+export function farPriceNote(
+  i: Instrument,
+  ticks: Ticks,
+  market: MarketStore | undefined,
+): string | null {
+  if (market === undefined) return null;
+  const mark = market.mark(i.id);
+  const [ref, what] = ((): [Exact | null, string] => {
+    if (mark !== null) return [exact(mark), 'mark'];
+    const top = market.top(i.id);
+    const sp = top === null ? null : spreadOf(top.bid ?? undefined, top.ask ?? undefined);
+    if (sp === null) return [null, 'mid'];
+    return [
+      exactDiv(priceExact(sp.midTwice, i.tick), exactInt(2n), priceDecimals(i.tick) + 1),
+      'mid',
+    ];
+  })();
+  if (ref === null || exactSign(ref) <= 0) return null;
+  const d = exactSub(priceExact(ticks, i.tick), ref);
+  const away = exactSign(d) < 0 ? exactSub(exactInt(0n), d) : d;
+  if (exactSign(exactSub(exactMul(away, exactInt(2n)), ref)) <= 0) return null;
+  // An option's premium is small: 50% of a 0.10 mark is a tick or two, and
+  // a buy at the ask would ask every time. An option is far only when it is
+  // also more than OPTION_FAR_TICKS ticks away.
+  if (
+    i.kind === 'Option' &&
+    exactCmp(away, exactMul(exactInt(OPTION_FAR_TICKS), exact(i.tick))) <= 0
+  ) {
+    return null;
+  }
+  const dp = priceDecimals(i.tick);
+  return `${showPrice(ticks, i.tick)} is far from the ${what} ${showExact(ref, dp)}`;
+}
+
+type Tab = 'positions' | 'orders' | 'fills' | 'history' | 'events';
+
+/** The compact account panel's one line: counts, uPnL, equity, available, liquidation. */
+function AccountSummary({
+  orders,
+  market,
+  onExpand,
+  toggleRef,
+  panel,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  onExpand: () => void;
+  /** Set on the Expand button: takes the focus back after a Collapse. */
+  toggleRef?: ((el: HTMLButtonElement | null) => void) | undefined;
+  /** The id of the panel Expand opens. */
+  panel: string;
+}) {
+  const a = orders.account;
+  const c = a.collateralView();
+  const d = a.decimals();
+  const upnl = totalUnrealized(orders, market);
+  const liq = a.liquidationView();
+  const item = (label: string, value: string, cls = '') => (
+    <span className={styles.summaryItem}>
+      {/* Short labels where space is tight: the full name in the title. */}
+      <span className={`${ui.caption} ${ui.muted}`} title={FULL_NAME[label]}>
+        {label}
+      </span>
+      <span className={`${ui.num} ${cls}`}>{value}</span>
+    </span>
+  );
+  return (
+    <div role="group" className={styles.summary} aria-label="account summary">
+      {item('Positions', String(a.positionList().filter((p) => isPosition(p, market)).length))}
+      {item(
+        'uPnL',
+        upnl === null ? '—' : signed(upnl, MONEY_DECIMALS),
+        upnl === null ? '' : tone(upnl),
+      )}
+      {item('Open orders', String(a.openOrders().length))}
+      {item('Equity', c === null || d === null ? '—' : showMoney(c.equity, d))}
+      {item(
+        'Available',
+        c === null || d === null ? '—' : showMoney((c.collateral - c.im) as Quanta, d),
+      )}
+      {item(
+        'Liquidation',
+        liq === null ? 'none' : name(liq.state),
+        liq === null ? ui.buy : ui.sell,
+      )}
+      <span className={ui.spacer} />
+      <button
+        type="button"
+        className={styles.expand}
+        aria-expanded={false}
+        aria-controls={panel}
+        ref={toggleRef}
+        onClick={onExpand}
+      >
+        Expand <span aria-hidden="true">˄</span>
+      </button>
+    </div>
+  );
+}
+
+/** The account panel's tabs: positions, open orders, fills, account events. */
+export function AccountTabs({
+  orders,
+  market,
+  selected,
+  onClose,
+  phase = 'live',
+  collapsible = false,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  selected: InstrumentId | null;
+  phase?: RunPhase;
+  onClose?: (id: InstrumentId, side: OrderSide, qty: Lots) => void;
+  /** The compact layout: a summary row until the user expands the panel. */
+  collapsible?: boolean;
+}) {
+  useAccount(orders.account, 'positions');
+  useAccount(orders.account, 'orders');
+  useAccount(orders.account, 'events');
+  useAccount(orders.account, 'collateral');
+  const [expanded, setExpanded] = useState(false);
+  // Printed, the panel shows its rows: a summary line alone left the
+  // printed Trade page without the positions.
+  const printing = usePrinting();
+  // Expand and Collapse are two buttons in two branches: the one clicked
+  // unmounts, so the other takes the focus as it mounts (keyboard users
+  // stay on the toggle).
+  const refocus = useRef(false);
+  const toggleRef = (el: HTMLButtonElement | null) => {
+    if (el !== null && refocus.current) {
+      refocus.current = false;
+      el.focus();
+    }
+  };
+  const panelId = useId();
+  const [tab, setTab] = useState<Tab>('positions');
+  const [only, setOnly] = useState(false);
+  const filter = only ? selected : null;
+  const a = orders.account;
+  const [confirm, setConfirm] = useState(false);
+  const bulkOpenerRef = useRef<HTMLButtonElement>(null);
+  // The bulk note, with the requests sent when it was set: a later action
+  // in the panel (a new order, a Modify, a row Cancel) clears it, and it
+  // expires after BULK_NOTE_MS.
+  const [bulkNote, setBulkNote] = useState<{ text: string; sent: number } | null>(null);
+  // Orders a Cancel all touched: their rows stay silent, the bulk note speaks.
+  const [bulkIds, setBulkIds] = useState<ReadonlySet<bigint>>(() => new Set());
+  const setNote = (text: string | null) => {
+    setBulkNote(text === null ? null : { text, sent: orders.requestsSent() });
+  };
+  useOrders(orders);
+  useAccount(a, 'session');
+  const note = bulkNote !== null && orders.requestsSent() === bulkNote.sent ? bulkNote.text : null;
+  useEffect(() => {
+    if (bulkNote === null) return;
+    const t = setTimeout(() => {
+      setBulkNote(null);
+    }, BULK_NOTE_MS);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [bulkNote]);
+  const keep = <T extends { instrument: InstrumentId }>(xs: readonly T[]): T[] =>
+    xs.filter((x) => filter === null || x.instrument === filter);
+  const positions = keep(a.positionList()).filter((p) => isPosition(p, market));
+  const openOrders = keep(a.openOrders());
+  const plan = closeAllPlan(positions, market);
+  const sessionOpen = a.sessionState() === 'open';
+  const entry = entryClosed(phase, undefined);
+  // Under "This instrument" the bulk actions act on that instrument only, and say so.
+  const on = filter === null ? null : (market.instrument(filter)?.symbol ?? String(filter));
+  const scoped = (verb: string) =>
+    on === null
+      ? { label: verb, full: verb }
+      : {
+          label: on.length <= SHORT_SYMBOL ? `${verb} on ${on}` : `${verb} here`,
+          full: `${verb} on ${on}`,
+        };
+  const closeAll = scoped('Close all');
+  const cancelAll = scoped('Cancel all');
+  // Close all is on the positions tab and Cancel all on the open orders tab.
+  const bulk =
+    tab === 'positions'
+      ? {
+          label: closeAll.label,
+          full: closeAll.full,
+          disabled: !sessionOpen || entry !== null || plan.tickets.length === 0,
+          why: !sessionOpen
+            ? 'Open the order session first'
+            : (entry ?? (plan.tickets.length === 0 ? nothingToClose(plan) : undefined)),
+        }
+      : tab === 'orders'
+        ? {
+            label: cancelAll.label,
+            full: cancelAll.full,
+            disabled: !sessionOpen || openOrders.length === 0,
+            why: !sessionOpen
+              ? 'Open the order session first'
+              : openOrders.length === 0
+                ? 'No open order'
+                : undefined,
+          }
+        : null;
+  const count = (n: number) => <span className={ui.tabCount}>{n}</span>;
+  const item = (t: Tab, label: string, n: number | null) => (
+    <button
+      key={t}
+      type="button"
+      className={ui.tab}
+      {...tabProps(tab === t, panelId)}
+      onClick={() => {
+        setTab(t);
+        // A tab click on the collapsed panel shows that tab.
+        if (collapsible) setExpanded(true);
+      }}
+    >
+      {label}
+      {n !== null && count(n)}
+    </button>
+  );
+  return (
+    <section className={`${ui.panel} ${styles.account}`} aria-label="account">
+      <div className={ui.tabs}>
+        <span
+          role="tablist"
+          aria-label="account view"
+          className={`${styles.tabGroup} ${styles.accountTabs}`}
+          onKeyDown={onTabKeys}
+        >
+          {item('positions', 'Positions', positions.length)}
+          {item('orders', 'Open orders', openOrders.length)}
+          {item('fills', 'Fills', keep(a.fillList()).length)}
+          {item('history', 'Order history', keep(a.orderHistory()).length)}
+          {item('events', 'Account events', null)}
+        </span>
+        {/* Never squeezed: the tabs scroll first, the actions stay whole at the right. */}
+        <span className={styles.accountActions}>
+          <label className={ui.checkbox}>
+            <input
+              type="checkbox"
+              checked={only}
+              disabled={selected === null}
+              onChange={(e) => {
+                setOnly(e.target.checked);
+              }}
+            />
+            This instrument
+          </label>
+          {bulk !== null && (
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+              disabled={bulk.disabled}
+              title={bulk.why ?? (bulk.full === bulk.label ? undefined : bulk.full)}
+              onClick={(e) => {
+                bulkOpenerRef.current = e.currentTarget;
+                setNote(null);
+                setConfirm(true);
+              }}
+            >
+              {bulk.label}
+            </button>
+          )}
+        </span>
+      </div>
+      {confirm && bulk !== null && !bulk.disabled && (
+        <ConfirmBar
+          openerRef={bulkOpenerRef}
+          action={bulk.full}
+          text={
+            tab === 'positions'
+              ? `Close ${String(plan.tickets.length)} position${plan.tickets.length === 1 ? '' : 's'}${on === null ? '' : ` on ${on}`} at market (IOC)?`
+              : `Cancel ${String(openOrders.length)} open order${openOrders.length === 1 ? '' : 's'}${on === null ? '' : ` on ${on}`}?`
+          }
+          detail={
+            tab === 'positions'
+              ? [
+                  ...plan.tickets.map((t) => {
+                    const i = market.instrument(t.instrument);
+                    return `${t.side === 'buy' ? 'Buy' : 'Sell'} ${i ? formatQuantity(t.qty, i.lot) : t.qty.toString()} ${i?.symbol ?? String(t.instrument)}`;
+                  }),
+                  ...plan.skipped,
+                ]
+              : []
+          }
+          onCancel={() => {
+            setConfirm(false);
+          }}
+          onConfirm={() => {
+            setConfirm(false);
+            if (tab === 'positions') {
+              const sent = orders.newOrders(plan.tickets);
+              setNote(`${String(sent)} of ${String(plan.tickets.length)} close orders sent`);
+            } else {
+              let sent = 0;
+              for (const o of openOrders) if (orders.cancel(o.orderId) !== null) sent += 1;
+              setBulkIds(new Set(openOrders.map((o) => o.orderId)));
+              setNote(`${String(sent)} of ${String(openOrders.length)} cancels sent`);
+            }
+          }}
+        />
+      )}
+      {note !== null && (
+        <p className={styles.note} role="status">
+          {note}
+        </p>
+      )}
+      {collapsible && !expanded && !printing ? (
+        <AccountSummary
+          orders={orders}
+          market={market}
+          panel={panelId}
+          toggleRef={toggleRef}
+          onExpand={() => {
+            refocus.current = true;
+            setExpanded(true);
+          }}
+        />
+      ) : (
+        <div
+          className={styles.accountBody}
+          id={panelId}
+          role="tabpanel"
+          aria-label={`account: ${tab}`}
+        >
+          {collapsible && (
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.collapse}`}
+              aria-expanded
+              aria-controls={panelId}
+              ref={toggleRef}
+              onClick={() => {
+                refocus.current = true;
+                setExpanded(false);
+              }}
+            >
+              Collapse <span aria-hidden="true">˅</span>
+            </button>
+          )}
+          {tab === 'positions' && (
+            <Positions
+              orders={orders}
+              market={market}
+              only={filter}
+              {...(onClose === undefined ? {} : { onClose })}
+            />
+          )}
+          {tab === 'orders' && (
+            <OpenOrders
+              orders={orders}
+              market={market}
+              only={filter}
+              phase={phase}
+              // Silent only while the bulk note speaks for them.
+              silent={note === null ? undefined : bulkIds}
+            />
+          )}
+          {tab === 'orders' && <OpenTriggers orders={orders} market={market} />}
+          {tab === 'fills' && <Fills orders={orders} market={market} only={filter} />}
+          {tab === 'history' && <OrderHistory orders={orders} market={market} only={filter} />}
+          {tab === 'events' && <AccountEvents orders={orders} market={market} />}
+        </div>
+      )}
+    </section>
+  );
+}

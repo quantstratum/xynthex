@@ -1,0 +1,9 @@
+# Exemptions of scripts/private-refs-gate.sh (XM7-04): <path ERE><TAB><match ERE>.
+# Keep it short; every line says why the hit is public. Empty at XM7-04.
+# D8 (owner, X-M7 plan section 7): the public author address of the published crates.
+Cargo[.]toml	jb@t[a]unais[.]com
+(.*/)?xynthex-[a-z]+-[0-9]+[.][0-9]+[.][0-9]+/Cargo[.]toml	jb@t[a]unais[.]com
+crates/xynthex-rl-py/pyproject[.]toml	jb@t[a]unais[.]com
+(.*/)?xynthex_rl_py-[0-9]+[.][0-9]+[.][0-9]+[.]dist-info/METADATA	jb@t[a]unais[.]com
+# Public contact email in README.md.
+README[.]md	joaquin[.]bejar@quantstratum[.]com

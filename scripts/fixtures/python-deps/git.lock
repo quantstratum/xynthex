@@ -1,0 +1,2 @@
+foo @ git+https://example.org/foo.git \
+    --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

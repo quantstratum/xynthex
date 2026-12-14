@@ -1,0 +1,7 @@
+# Files where wrapping arithmetic is the specified behaviour of hash and
+# generator state, arithmetic modulo 2^64 by definition (CORE 2.4 rule 5
+# exception): FNV-1a and SplitMix64, and xoshiro256++. Exact file paths, one
+# per line; scripts/wrapping-gate.sh enforces them. The distributions in
+# crates/xynthex-kernels/src/rng/mod.rs are deliberately not listed.
+crates/xynthex-kernels/src/rng/splitmix.rs
+crates/xynthex-kernels/src/rng/xoshiro.rs

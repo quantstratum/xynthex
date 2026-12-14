@@ -1,0 +1,138 @@
+// The run state pill (phase, run id, wall countdown), shared by the top
+// bar and the login card. Kept apart from the top bar so the login
+// screen's bundle does not pull the trading screen in.
+
+import { useEffect, useRef, useState } from 'react';
+import type { PublicStatus } from '../client/status';
+import type { RunPhase } from '../store/run';
+import { wallAheadNs, wallCountdown } from '../units';
+import styles from './App.module.css';
+import ui from './ui.module.css';
+
+export const PHASE_LABEL: Record<RunPhase, string> = {
+  starting: 'Starting',
+  live: 'Live',
+  sealing: 'Sealing',
+};
+
+/** A run id as the design writes it: the first 8 hex digits, `7f3a·0142`, no UUID hyphen. */
+export function shortRunId(runId: string): string {
+  const hex = runId.replaceAll('-', '').slice(0, 8);
+  return hex.length > 4 ? `${hex.slice(0, 4)}·${hex.slice(4)}` : hex;
+}
+
+/** The run state pill: phase, run id and the countdown the wire cannot give. */
+export function RunStatePill({
+  phase,
+  runId,
+  endWall,
+  onEnd,
+}: {
+  phase: RunPhase;
+  runId: string | null;
+  /** The run's end (or its running estimate) in wall time, from `runStatus`. */
+  endWall?: bigint | undefined;
+  /**
+   * Called once when the countdown reaches 0 while still live; again only
+   * after the countdown was seen ahead (a new run, or a later end). The
+   * live `endWall` is an estimate recomputed on every answer, so it is no
+   * key.
+   */
+  onEnd?: (() => void) | undefined;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const counting = phase === 'live' && endWall !== undefined;
+  useEffect(() => {
+    if (!counting) return;
+    const t = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(t);
+    };
+  }, [counting]);
+  useEffect(() => {
+    if (!counting) return;
+    // The first value now, not at the interval's first tick.
+    const t = setTimeout(() => {
+      setNowMs(Date.now());
+    }, 0);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [counting]);
+  const left = counting ? wallCountdown(endWall, nowMs) : null;
+  // At 0 (under a second left counts: it reads 00:00) the run is ending.
+  const zero = left !== null && (!left.ahead || left.text === '00:00');
+  // Latched: the live endWall is an estimate recomputed on every answer
+  // (about now, at the end), so its jitter must not bring 00:00 or a new
+  // countdown back. Cleared when the phase leaves live, when the run id
+  // changes, and when the end moves more than 5 s ahead (a real extension).
+  const [latched, setLatched] = useState(false);
+  const [latchedRun, setLatchedRun] = useState(runId);
+  const farAhead =
+    phase === 'live' && endWall !== undefined && wallAheadNs(endWall, nowMs) > 5_000_000_000n;
+  let latch = latched;
+  if (latchedRun !== runId) {
+    setLatchedRun(runId);
+    latch = false;
+  }
+  if (phase !== 'live' || farAhead) latch = false;
+  if (zero && phase === 'live') latch = true;
+  if (latch !== latched) setLatched(latch);
+  const ending = phase === 'live' && latch;
+  const over = left !== null && !left.ahead;
+  const armed = useRef(true);
+  useEffect(() => {
+    if (left?.ahead === true) armed.current = true;
+  });
+  useEffect(() => {
+    // A new run re-arms.
+    armed.current = true;
+  }, [runId]);
+  useEffect(() => {
+    if (!over || !armed.current) return;
+    armed.current = false;
+    onEnd?.();
+  }, [over, onEnd]);
+  return (
+    <span
+      className={styles.runState}
+      data-phase={phase}
+      title={runId === null ? undefined : `run id ${runId}`}
+    >
+      {/* The live region holds the phase only: the countdown ticks every second outside it. */}
+      <span className={styles.runStatus} role="status" aria-label={`run ${phase}`}>
+        <span className={styles.dot} />
+        <span className={ui.overline}>{PHASE_LABEL[phase]}</span>
+        {runId !== null && (
+          <>
+            <span className={styles.sep} />
+            <span className={`${ui.num} ${styles.runId}`}>run {shortRunId(runId)}</span>
+          </>
+        )}
+      </span>
+      {left !== null && (
+        <span
+          role="group"
+          className={`${ui.num} ${styles.countdown}`}
+          title="Wall time left in the run (runStatus.endWall)"
+          aria-label="wall time left in the run"
+        >
+          {/* At 0 the run is ending: the next status says how it ended. */}
+          {ending ? 'ending…' : left.text}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * The pill's phase from the public status: an ended run is sealing until
+ * the next one starts. `null` when the status is unavailable or says no
+ * phase.
+ */
+export function statusPillPhase(s: PublicStatus | null): RunPhase | null {
+  if (s === null || s.phase === null) return null;
+  return s.phase === 'ended' ? 'sealing' : s.phase;
+}

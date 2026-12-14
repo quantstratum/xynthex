@@ -1,0 +1,610 @@
+{
+  "comment": "Golden JSON vectors of WS trigger orders (XM8-15b; gateway.md 13.8.4): the trigger reports, the account view's open triggers and the trigger requests. As ws-orders.json: valid server frames carry their expected decoded value (digit strings kept, unknown enumerated names as {\"unknown\": name}); requests are the exact client frames. Rust decodes and encodes the same file (crates/xynthex-ws/tests/trigger_vectors.rs).",
+  "valid": [
+    {
+      "name": "trigger_accepted",
+      "frame": {
+        "type": "triggerAccepted",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "triggerId": "4",
+        "clOrdId": "77",
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      },
+      "expect": {
+        "type": "triggerAccepted",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "triggerId": "4",
+        "clOrdId": "77",
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      }
+    },
+    {
+      "name": "trigger_accepted_market",
+      "frame": {
+        "type": "triggerAccepted",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "triggerId": "5",
+        "clOrdId": "78",
+        "instrument": 42,
+        "side": "buy",
+        "qty": "1",
+        "source": "last",
+        "op": "atOrAbove",
+        "level": "105000",
+        "ordType": "market",
+        "price": "0",
+        "tif": "",
+        "reduceOnly": false,
+        "oco": "0"
+      },
+      "expect": {
+        "type": "triggerAccepted",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "triggerId": "5",
+        "clOrdId": "78",
+        "instrument": 42,
+        "side": "buy",
+        "qty": "1",
+        "source": "last",
+        "op": "atOrAbove",
+        "level": "105000",
+        "ordType": "market",
+        "price": "0",
+        "tif": "",
+        "reduceOnly": false,
+        "oco": "0"
+      }
+    },
+    {
+      "name": "trigger_rejected",
+      "frame": {
+        "type": "triggerRejected",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "clOrdId": "77",
+        "reason": "duplicateClOrdId"
+      },
+      "expect": {
+        "type": "triggerRejected",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "clOrdId": "77",
+        "reason": "duplicateClOrdId"
+      }
+    },
+    {
+      "name": "trigger_fired",
+      "frame": {
+        "type": "triggerFired",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "triggerId": "4",
+        "clOrdId": "77",
+        "qty": "2"
+      },
+      "expect": {
+        "type": "triggerFired",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "triggerId": "4",
+        "clOrdId": "77",
+        "qty": "2"
+      }
+    },
+    {
+      "name": "trigger_cancelled",
+      "frame": {
+        "type": "triggerCancelled",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "0",
+        "reqSession": 0,
+        "triggerId": "4",
+        "reason": "sessionClosed"
+      },
+      "expect": {
+        "type": "triggerCancelled",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "0",
+        "reqSession": 0,
+        "triggerId": "4",
+        "reason": "sessionClosed"
+      }
+    },
+    {
+      "name": "trigger_cancelled_requested",
+      "frame": {
+        "type": "triggerCancelled",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "triggerId": "5",
+        "reason": "requested"
+      },
+      "expect": {
+        "type": "triggerCancelled",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "triggerId": "5",
+        "reason": "requested"
+      }
+    },
+    {
+      "name": "trigger_deferred",
+      "frame": {
+        "type": "triggerDeferred",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "triggerId": "4"
+      },
+      "expect": {
+        "type": "triggerDeferred",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "triggerId": "4"
+      }
+    },
+    {
+      "name": "account_snapshot_with_triggers",
+      "frame": {
+        "type": "accountSnapshot",
+        "id": 2,
+        "seq": "340",
+        "t": "1806048000000000000",
+        "orders": [],
+        "triggers": [
+          {
+            "triggerId": "4",
+            "clOrdId": "77",
+            "session": 3,
+            "instrument": 42,
+            "side": "sell",
+            "qty": "2",
+            "source": "mark",
+            "op": "atOrBelow",
+            "level": "95000",
+            "ordType": "limit",
+            "price": "94000",
+            "tif": "ioc",
+            "reduceOnly": true,
+            "oco": "9"
+          },
+          {
+            "triggerId": "5",
+            "clOrdId": "78",
+            "session": 3,
+            "instrument": 42,
+            "side": "buy",
+            "qty": "1",
+            "source": "last",
+            "op": "atOrAbove",
+            "level": "105000",
+            "ordType": "market",
+            "price": "0",
+            "tif": "",
+            "reduceOnly": false,
+            "oco": "0"
+          }
+        ],
+        "positions": [],
+        "collateral": null,
+        "liquidation": null
+      },
+      "expect": {
+        "type": "accountSnapshot",
+        "id": 2,
+        "seq": "340",
+        "t": "1806048000000000000",
+        "orders": [],
+        "triggers": [
+          {
+            "triggerId": "4",
+            "clOrdId": "77",
+            "session": 3,
+            "instrument": 42,
+            "side": "sell",
+            "qty": "2",
+            "source": "mark",
+            "op": "atOrBelow",
+            "level": "95000",
+            "ordType": "limit",
+            "price": "94000",
+            "tif": "ioc",
+            "reduceOnly": true,
+            "oco": "9"
+          },
+          {
+            "triggerId": "5",
+            "clOrdId": "78",
+            "session": 3,
+            "instrument": 42,
+            "side": "buy",
+            "qty": "1",
+            "source": "last",
+            "op": "atOrAbove",
+            "level": "105000",
+            "ordType": "market",
+            "price": "0",
+            "tif": "",
+            "reduceOnly": false,
+            "oco": "0"
+          }
+        ],
+        "positions": [],
+        "collateral": null,
+        "liquidation": null
+      }
+    },
+    {
+      "name": "open_trigger_open",
+      "frame": {
+        "type": "openTrigger",
+        "seq": "340",
+        "t": "1806048000000000000",
+        "status": "open",
+        "triggerId": "4",
+        "clOrdId": "77",
+        "session": 3,
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      },
+      "expect": {
+        "type": "openTrigger",
+        "seq": "340",
+        "t": "1806048000000000000",
+        "status": "open",
+        "triggerId": "4",
+        "clOrdId": "77",
+        "session": 3,
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      }
+    },
+    {
+      "name": "open_trigger_fired",
+      "frame": {
+        "type": "openTrigger",
+        "seq": "341",
+        "t": "1806048000000000000",
+        "status": "fired",
+        "triggerId": "4",
+        "clOrdId": "77",
+        "session": 3,
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      },
+      "expect": {
+        "type": "openTrigger",
+        "seq": "341",
+        "t": "1806048000000000000",
+        "status": "fired",
+        "triggerId": "4",
+        "clOrdId": "77",
+        "session": 3,
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      }
+    },
+    {
+      "name": "open_trigger_unknown_source",
+      "frame": {
+        "type": "openTrigger",
+        "seq": "342",
+        "t": "1806048000000000000",
+        "status": "cancelled",
+        "triggerId": "4",
+        "clOrdId": "77",
+        "session": 3,
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "vwap",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      },
+      "expect": {
+        "type": "openTrigger",
+        "seq": "342",
+        "t": "1806048000000000000",
+        "status": "cancelled",
+        "triggerId": "4",
+        "clOrdId": "77",
+        "session": 3,
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": {
+          "unknown": "vwap"
+        },
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      }
+    },
+    {
+      "name": "trigger_rejected_unknown_reason",
+      "frame": {
+        "type": "triggerRejected",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "clOrdId": "77",
+        "reason": "tooEarly"
+      },
+      "expect": {
+        "type": "triggerRejected",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "clOrdId": "77",
+        "reason": {
+          "unknown": "tooEarly"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "trigger_fired_without_id",
+      "frame": {
+        "type": "triggerFired",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "clOrdId": "77"
+      }
+    },
+    {
+      "name": "open_trigger_level_as_number",
+      "frame": {
+        "type": "openTrigger",
+        "seq": "340",
+        "t": "1",
+        "status": "open",
+        "triggerId": "4",
+        "clOrdId": "77",
+        "session": 3,
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": 95000,
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      }
+    },
+    {
+      "name": "trigger_accepted_reduce_only_as_string",
+      "frame": {
+        "type": "triggerAccepted",
+        "acctSeq": "21",
+        "seq": "340",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "triggerId": "4",
+        "clOrdId": "77",
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": "true",
+        "oco": "9"
+      }
+    }
+  ],
+  "requests": [
+    {
+      "name": "place_trigger_stop_limit",
+      "message": {
+        "type": "placeTrigger",
+        "reqId": "15",
+        "clOrdId": "77",
+        "instrument": 42,
+        "side": "sell",
+        "qty": "2",
+        "source": "mark",
+        "op": "atOrBelow",
+        "level": "95000",
+        "ordType": "limit",
+        "price": "94000",
+        "tif": "ioc",
+        "reduceOnly": true,
+        "oco": "9"
+      }
+    },
+    {
+      "name": "place_trigger_stop_market",
+      "message": {
+        "type": "placeTrigger",
+        "reqId": "16",
+        "clOrdId": "78",
+        "instrument": 42,
+        "side": "buy",
+        "qty": "1",
+        "source": "last",
+        "op": "atOrAbove",
+        "level": "105000",
+        "ordType": "market",
+        "price": "0",
+        "tif": "",
+        "reduceOnly": false,
+        "oco": "0"
+      }
+    },
+    {
+      "name": "cancel_trigger",
+      "message": {
+        "type": "cancelTrigger",
+        "reqId": "17",
+        "clOrdId": "77"
+      }
+    }
+  ]
+}

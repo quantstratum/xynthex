@@ -1,0 +1,67 @@
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 8px;
+  min-width: 0;
+}
+.title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.table td,
+.table th {
+  padding: 1px 6px;
+  text-align: right;
+  white-space: nowrap;
+}
+.table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.bid {
+  color: var(--live);
+}
+.ask {
+  color: var(--down);
+}
+.bar {
+  position: relative;
+}
+.bar::before {
+  content: '';
+  position: absolute;
+  inset: 1px auto 1px 0;
+  width: var(--w);
+  background: currentColor;
+  opacity: 0.12;
+}
+.strike {
+  text-align: center;
+  font-weight: 600;
+}
+.placeholder {
+  color: var(--muted);
+}
+.wall {
+  color: var(--muted);
+  /* Keeps the two spaces between k and lag. */
+  white-space: pre;
+}
+
+/* The venue behind its wall schedule: the sealing amber, as a warning. */
+.behind {
+  color: var(--status-sealing);
+  font-weight: 600;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}

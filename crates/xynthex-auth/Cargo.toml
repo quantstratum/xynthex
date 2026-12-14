@@ -1,0 +1,32 @@
+[package]
+name = "xynthex-auth"
+description = "Public account management, Google OIDC, temporary guest sessions, and Ed25519 API key issuer for Xynthex."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+blake3.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+uuid = { workspace = true, features = ["v4"] }
+xynthex-gateway.workspace = true
+xynthex-types.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

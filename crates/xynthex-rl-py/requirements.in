@@ -1,0 +1,14 @@
+# XM6-09a: the Python packages of the gate, compiled to the hash pinned
+# `requirements.lock` (PyPI releases only; scripts/released-deps-gate.sh):
+#   uv pip compile --universal --generate-hashes --python-version 3.12 --no-header \
+#     requirements.in -o requirements.lock
+# The wheel build backend.
+# 1.9.4 or later: the first that sets PYO3_BUILD_EXTENSION_MODULE (pyo3 0.30).
+maturin>=1.9.4
+# The wrappers of XM6-09b (D3; DES-MARL 2.2, 2.3).
+gymnasium
+pettingzoo
+# N-PY1 (DES-MARL 7.1): the trainer and its dependencies.
+stable-baselines3
+torch
+numpy

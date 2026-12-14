@@ -1,0 +1,311 @@
+.panel {
+  flex: 1 1 auto;
+}
+.scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.ladder {
+  display: flex;
+  flex-direction: column;
+}
+/* Both sides: the ladder fills the panel and each side gets half, the
+   best levels next to the middle row; the farther levels are cut. */
+.ladder[data-show='both'] {
+  height: 100%;
+}
+.ladder[data-show='both'] > .asksPane,
+.ladder[data-show='both'] > .bidsPane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.ladder[data-show='both'] > .asksPane {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-num);
+  font-size: 12px;
+  line-height: 16px;
+}
+.table th {
+  height: 24px;
+  /* One line always: a long unit never wraps the head row. */
+  white-space: nowrap;
+  padding: 0 12px;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  text-align: right;
+  text-transform: uppercase;
+}
+.table th:first-child,
+.table td:first-child {
+  text-align: left;
+}
+.table td {
+  height: var(--size-row-dense);
+  padding: 0 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+.table tr {
+  cursor: pointer;
+}
+.table tr:hover {
+  background: var(--bg-hover);
+}
+.bid {
+  background: linear-gradient(
+    to left,
+    var(--book-buy-depth, var(--buy-depth)) var(--w),
+    transparent var(--w)
+  );
+}
+.bid .price {
+  color: var(--buy-text);
+}
+.ask {
+  background: linear-gradient(
+    to left,
+    var(--book-sell-depth, var(--sell-depth)) var(--w),
+    transparent var(--w)
+  );
+}
+.ask .price {
+  color: var(--sell-text);
+}
+.placeholder {
+  padding: 12px;
+  color: var(--text-muted);
+}
+.middle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  font-size: 11px;
+  line-height: 14px;
+}
+.lastPrice {
+  font-size: 13px;
+  font-weight: 600;
+}
+.middleCol {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  white-space: nowrap;
+}
+.right {
+  align-items: flex-end;
+}
+/* A 24 x 24 target (WCAG 2.5.8) around the same 18 x 20 look: the pressed
+   background is drawn 3 px and 2 px in from the edges. */
+.viewToggle {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 2px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.viewToggle[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  inset: 2px 3px;
+  z-index: -1;
+  border-radius: 3px;
+  background: var(--bg-hover);
+}
+/* Clear of the live dot before it (the 24 px target reaches its pressed look). */
+.viewFirst {
+  margin-left: 8px;
+}
+.viewToggle span {
+  width: 10px;
+  height: 2px;
+}
+.group {
+  height: 24px;
+  /* The width is set from the longest option (groupWidth). */
+  flex: none;
+  padding-inline: 6px;
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+.imbalance {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.imbalanceBar {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--buy-default) var(--b), var(--sell-default) var(--b));
+}
+.depth {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 98px;
+  border-top: 1px solid var(--border-subtle);
+}
+.depthLabel {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+}
+.depthAxis {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 8px 2px;
+  font-size: 10px;
+}
+
+/* The trade tape. */
+.tape {
+  flex: 0 0 236px;
+}
+.tapeRows {
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+/* Which side a table is: words, not colour alone. */
+.side {
+  padding: 2px 12px;
+  caption-side: top;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  text-align: left;
+  text-transform: uppercase;
+}
+.pick {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.pick:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* The Book and Depth tabs. */
+.bookTabs {
+  display: flex;
+  align-self: stretch;
+}
+.depthLarge {
+  height: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+/* STALE: the ladder's depth bars fade and its figures turn grey, which
+   still reads at AA contrast (WCAG 1.4.3); an opacity on the whole ladder
+   took its text to 2.4:1. */
+.scroll[data-stale='true'] {
+  --book-buy-depth: color-mix(in srgb, var(--buy-depth) 40%, transparent);
+  --book-sell-depth: color-mix(in srgb, var(--sell-depth) 40%, transparent);
+}
+.scroll[data-stale='true'],
+.scroll[data-stale='true'] * {
+  color: var(--text-secondary) !important;
+}
+
+/* The running total, the units in the headers and your orders' dots. */
+.total {
+  color: var(--text-secondary);
+}
+.unit {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.own {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 3px;
+  background: var(--accent-default, var(--accent-text));
+  vertical-align: middle;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* The tab panel is for assistive tech only: it does not change the layout. */
+.tabPanel {
+  display: contents;
+}
+
+.miniMiddle {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 12px;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+/* Print: the ladder at its own height, each side whole. On screen the two
+   sides share the panel's height and the asks hang from its bottom; with
+   the page's overflow made visible the asks then printed over the rows
+   above them. */
+@media print {
+  .ladder[data-show='both'] {
+    height: auto;
+  }
+  .ladder[data-show='both'] > .asksPane,
+  .ladder[data-show='both'] > .bidsPane {
+    flex: none;
+  }
+  /* The trades tape prints as on screen, its newest rows at its own
+     height: the page's visible overflow let its hundreds of rows run on,
+     unpainted, into a blank last page. */
+  .tape {
+    height: 236px;
+  }
+  .tape .tapeRows {
+    overflow: hidden !important;
+  }
+  /* The wide layout's depth strip under the ladder (the Depth tab prints
+     its own, large one). */
+  .depth:not(.depthLarge) {
+    display: none;
+  }
+}

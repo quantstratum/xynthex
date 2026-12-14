@@ -1,0 +1,39 @@
+[package]
+name = "xynthex-rl-py"
+description = "The Python package of the Xynthex RL environment: a wrapper over the lockstep pool (D2, DES-MARL 2)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "xynthex_rl_py"
+# `cdylib` is the extension module maturin builds; `rlib` serves the Rust
+# parity test.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The Python binding. Off in the workspace build, so `cargo` needs no
+# Python; the wheel build turns it on (`pyproject.toml`).
+python = ["dep:pyo3"]
+
+[dependencies]
+# The stable ABI from Python 3.12 (the lock's floor): one wheel per platform.
+pyo3 = { version = "0.30", optional = true, features = ["abi3-py312"] }
+market-maker-rs = { version = "0.10", default-features = false, features = ["rl"] }
+tessera-rl-core = "0.3"
+tessera-rl-engine = { version = "0.3", features = ["host"] }
+tessera-rl-num = "0.3"
+thiserror.workspace = true
+xynthex-driver.workspace = true
+xynthex-rl.workspace = true
+xynthex-scenarios.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

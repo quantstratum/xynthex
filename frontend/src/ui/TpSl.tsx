@@ -1,0 +1,527 @@
+// Take profit and stop loss on a position (XM8-15b): two reduce-only
+// market triggers on the closing side in one OCO group, so the venue
+// cancels the other when one fires.
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from 'react';
+import { createPortal } from 'react-dom';
+import type { OrdersClient, TriggerTicket } from '../client/orders';
+import type { Instrument, MarketStore } from '../store/market';
+import {
+  formatPublished,
+  formatQuantity,
+  parsePrice,
+  parseQuantity,
+  showPrice,
+  showQuantity,
+  UnitsError,
+  type Lots,
+  type Ticks,
+} from '../units';
+import { sizeProblem } from './sizeLimits';
+import type { TriggerSource } from '../wire/orders';
+import { ConfirmBar } from './ConfirmBar';
+import { triggerClosed } from '../store/run';
+import { Icon } from './Icon';
+import { useStoreKey } from './hooks';
+import { loopTab, tabStops, usePopover } from './popover';
+import { triggerOp, useOrdersVersion } from './StopTab';
+import { acrossText, showValue, sourceValue, triggerCrossed } from './triggerCross';
+import { rejectText } from './triggerText';
+import popover from './popover.module.css';
+import ui from './ui.module.css';
+
+/**
+ * The quantity a pair protects by default: the whole position, or the max
+ * order size when the position is larger (protected in parts).
+ */
+export function tpSlDefaultQty(i: Instrument, lots: bigint): Lots {
+  const size = lots > 0n ? lots : -lots;
+  return (size > i.maxQty ? i.maxQty : size) as Lots;
+}
+
+/** The quantity field as the app writes a quantity, or "the quantity" while it is not one. */
+function capText(i: Instrument, qty: string): string {
+  try {
+    return showQuantity(parseQuantity(qty, i.lot), i.lot);
+  } catch (e) {
+    if (e instanceof UnitsError) return 'the quantity';
+    throw e;
+  }
+}
+
+/** Said when the venue refused one leg of a TP/SL pair: the other leg is cancelled. */
+export const pairRefusalText = (reason: string): string =>
+  `TP/SL not placed: the venue refused one leg (${rejectText(reason)}), so the other leg is cancelled`;
+
+/** The note for a position above the max order size, or `null`. */
+export function tpSlPartsNote(i: Instrument, lots: bigint): string | null {
+  const size = (lots > 0n ? lots : -lots) as Lots;
+  if (size <= i.maxQty) return null;
+  return `The position (${showQuantity(size, i.lot)}) is larger than the max order size (${showQuantity(i.maxQty, i.lot)}): protect it in parts, up to ${showQuantity(i.maxQty, i.lot)} per pair.`;
+}
+
+/**
+ * The pair for a position of `lots` (signed), or why not: the closing side,
+ * reduce only, for `qty` (the whole position by default; at most the max
+ * order size, and below the min only for the whole position). A blank
+ * price leaves its leg out.
+ */
+export function tpSlTickets(
+  i: Instrument,
+  lots: bigint,
+  tp: string,
+  sl: string,
+  source: TriggerSource,
+  qtyText: string | null = null,
+): TriggerTicket[] | string {
+  if (lots === 0n) return 'No position to protect';
+  const side = lots > 0n ? 'sell' : 'buy';
+  let qty: Lots = (lots > 0n ? lots : -lots) as Lots;
+  if (qtyText !== null) {
+    if (qtyText.trim() === '') return 'Enter a quantity';
+    try {
+      qty = parseQuantity(qtyText, i.lot);
+    } catch (e) {
+      if (e instanceof UnitsError)
+        return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
+      throw e;
+    }
+  }
+  // The venue checks the size limits at placement (CORE 8.3.5): the
+  // popover never sends a pair it would refuse.
+  const size = sizeProblem(i, qty, { position: lots, side, atMarket: false });
+  if (size !== null) return size;
+  const leg = (text: string, kind: 'stop' | 'takeProfit'): TriggerTicket | string | null => {
+    if (text.trim() === '') return null;
+    let level: Ticks;
+    try {
+      level = parsePrice(text, i.tick);
+    } catch (e) {
+      if (e instanceof UnitsError) return 'Prices must be positive multiples of the tick';
+      throw e;
+    }
+    return {
+      instrument: i.id,
+      side,
+      qty,
+      source,
+      op: triggerOp(kind, side),
+      level,
+      ordType: 'market',
+      price: 0n as Ticks,
+      tif: 'gtc',
+      reduceOnly: true,
+    };
+  };
+  const out: TriggerTicket[] = [];
+  for (const l of [leg(tp, 'takeProfit'), leg(sl, 'stop')]) {
+    if (typeof l === 'string') return l;
+    if (l !== null) out.push(l);
+  }
+  return out.length === 0 ? 'Enter a take profit or a stop loss price' : out;
+}
+
+/**
+ * The legs of a pair that are already across their level: they fire at
+ * the source's next value. Each as "Take profit 1600: mark 1650 now".
+ */
+export function legsAcross(
+  market: MarketStore,
+  i: Instrument,
+  legs: readonly TriggerTicket[],
+): string[] {
+  const out: string[] = [];
+  for (const t of legs) {
+    const now = sourceValue(market, i, t.source);
+    if (now === null || !triggerCrossed(t.op, t.level, i, now)) continue;
+    const kind = t.op === triggerOp('takeProfit', t.side) ? 'Take profit' : 'Stop loss';
+    out.push(`${kind} ${showPrice(t.level, i.tick)}: ${t.source} ${showValue(now, i)} now`);
+  }
+  return out;
+}
+
+/** The pair's fields, their check and Place: in the row's popover and in the Stop tab. */
+export function TpSlFields({
+  orders,
+  market,
+  instrument: i,
+  lots,
+  source = 'mark',
+  onSent,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  instrument: Instrument;
+  lots: bigint;
+  source?: TriggerSource;
+  onSent?: () => void;
+}) {
+  useOrdersVersion(orders);
+  useStoreKey(market, `trades:${i.id}`);
+  useStoreKey(market, `mark:${i.id}`);
+  useStoreKey(market, 'connection');
+  const [tp, setTp] = useState('');
+  const [sl, setSl] = useState('');
+  const [qty, setQty] = useState(() => formatQuantity(tpSlDefaultQty(i, lots), i.lot));
+  const qtyId = useId();
+  const parts = tpSlPartsNote(i, lots);
+  const [note, setNote] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<string[] | null>(null);
+  const place = useRef<HTMLButtonElement>(null);
+  const tpId = useId();
+  const slId = useId();
+  // Closed on a settling or expired instrument, as the ticket says it.
+  const shut = triggerClosed(i.status);
+  const live =
+    orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
+  const t = tpSlTickets(i, lots, tp, sl, source, qty);
+  const across = typeof t === 'string' ? [] : legsAcross(market, i, t);
+  const send = () => {
+    setConfirm(null);
+    if (typeof t === 'string') {
+      setNote(t);
+      return;
+    }
+    const [a, b] = t;
+    const sent =
+      a !== undefined && b !== undefined
+        ? orders.placeOco(a, b)
+        : a !== undefined && orders.placeTrigger(a) !== null
+          ? 1
+          : 0;
+    setNote(
+      sent === t.length
+        ? 'Sent'
+        : 'Not sent: no open session, a placement is pending, or the connection failed (a first leg sent is cancelled)',
+    );
+    if (sent === t.length) onSent?.();
+  };
+  return (
+    <div
+      role="group"
+      className={ui.field}
+      aria-label={`TP/SL fields ${i.symbol}`}
+      onKeyDown={(e) => {
+        // Enter in a price places the pair (no nested form inside the Stop form).
+        if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        place.current?.click();
+      }}
+    >
+      <div className={ui.field}>
+        <label className={ui.fieldLabel} htmlFor={tpId}>
+          <span>Take profit</span>
+          <span className={ui.fieldHint}>{source}</span>
+        </label>
+        <span className={ui.inputBox}>
+          <input
+            id={tpId}
+            aria-label="take profit price"
+            inputMode="decimal"
+            value={tp}
+            onChange={(e) => {
+              setTp(e.target.value);
+            }}
+          />
+        </span>
+      </div>
+      <div className={ui.field}>
+        <label className={ui.fieldLabel} htmlFor={slId}>
+          <span>Stop loss</span>
+          <span className={ui.fieldHint}>{source}</span>
+        </label>
+        <span className={ui.inputBox}>
+          <input
+            id={slId}
+            aria-label="stop loss price"
+            inputMode="decimal"
+            value={sl}
+            onChange={(e) => {
+              setSl(e.target.value);
+            }}
+          />
+        </span>
+      </div>
+      <div className={ui.field}>
+        <label className={ui.fieldLabel} htmlFor={qtyId}>
+          <span>Quantity</span>
+        </label>
+        <span className={ui.inputBox}>
+          <input
+            id={qtyId}
+            aria-label="TP/SL quantity"
+            inputMode="decimal"
+            value={qty}
+            onChange={(e) => {
+              setQty(e.target.value);
+            }}
+          />
+        </span>
+      </div>
+      {parts !== null && (
+        <span className={ui.caption} role="status">
+          {parts}
+        </span>
+      )}
+      <span className={ui.caption}>
+        Each leg closes up to the position at fire time, at most {capText(i, qty)}.
+      </span>
+      {across.length > 0 && confirm === null && (
+        <strong className={ui.noticeError} role="alert">
+          <Icon name="warning" size={12} /> {acrossText(source)}: {across.join('; ')}.
+        </strong>
+      )}
+      <button
+        ref={place}
+        type="button"
+        className={`${ui.button} ${ui.small}`}
+        aria-disabled={!live || orders.pending('placeTrigger')}
+        disabled={!live}
+        onClick={() => {
+          if (orders.pending('placeTrigger')) return;
+          if (across.length > 0) setConfirm(across);
+          else send();
+        }}
+      >
+        Place TP/SL
+      </button>
+      {shut !== null && (
+        <p className={ui.muted} role="status">
+          {shut}
+        </p>
+      )}
+      {confirm !== null && (
+        <ConfirmBar
+          text={acrossText(source)}
+          detail={confirm}
+          action="Place anyway"
+          openerRef={place}
+          onConfirm={send}
+          onCancel={() => {
+            setConfirm(null);
+          }}
+        />
+      )}
+      {note !== null && (
+        <span className={ui.caption} role="status">
+          {note}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Where the popover goes for its button: below, or above near the bottom; never past the window. */
+function placeFor(r: DOMRect): CSSProperties {
+  const below = window.innerHeight - r.bottom - 12;
+  const above = r.top - 12;
+  const up = below < 280 && above > below;
+  return {
+    position: 'fixed',
+    top: up ? 'auto' : r.bottom + 4,
+    bottom: up ? window.innerHeight - r.top + 4 : 'auto',
+    left: 'auto',
+    right: Math.max(8, window.innerWidth - r.right),
+    width: 240,
+    maxWidth: 'calc(100vw - 16px)',
+    maxHeight: Math.max(120, up ? above : below),
+    overflowY: 'auto',
+    padding: 12,
+  };
+}
+
+/** True when `el` is in the window and not scrolled out of a clipping ancestor. */
+function inView(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect();
+  if (r.bottom <= 0 || r.top >= window.innerHeight || r.width === 0) return false;
+  for (let a = el.parentElement; a !== null && a !== document.body; a = a.parentElement) {
+    const o = getComputedStyle(a).overflowY;
+    if (o === 'visible') continue;
+    const c = a.getBoundingClientRect();
+    if (r.bottom <= c.top || r.top >= c.bottom) return false;
+  }
+  return true;
+}
+
+/**
+ * TP/SL on a position's row: a button that opens the fields in a dialog
+ * anchored to it, drawn over the page so the table never widens. It
+ * follows its button on a scroll or a resize, and closes when the row
+ * scrolls out of view. Tab stays inside it; Escape or closing returns the
+ * focus to the button.
+ */
+/** A ref's value when called: the cleanup wants the latest, not the first. */
+const now = <T,>(r: RefObject<T>): T => r.current;
+
+/**
+ * Inside the open dialog: when it goes with its position (the row unmounts,
+ * or the size reaches 0) while it holds the focus, `onGone` is told, so the
+ * caller can say so and move the focus. A close by the user is not that.
+ */
+function GoneWatch({
+  closing,
+  onGone,
+}: {
+  closing: RefObject<boolean>;
+  onGone: (() => void) | undefined;
+}) {
+  // The latest callback, so a new one each render does not end the watch.
+  const told = useRef(onGone);
+  useLayoutEffect(() => {
+    told.current = onGone;
+  });
+  // Its own marker: the dialog's ref is not set yet when this mounts, and
+  // already cleared when this unmounts.
+  const mark = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = mark.current?.parentElement;
+    return () => {
+      // The dialog's nodes are still in place while this runs.
+      if (!now(closing) && el?.contains(document.activeElement) === true) told.current?.();
+    };
+  }, [closing]);
+  return <span ref={mark} hidden />;
+}
+
+export function TpSl({
+  orders,
+  market,
+  instrument: i,
+  lots,
+  source = 'mark',
+  onGone,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  instrument: Instrument;
+  lots: bigint;
+  source?: TriggerSource;
+  /** The position closed while the open dialog held the focus. */
+  onGone?: () => void;
+}) {
+  useOrdersVersion(orders);
+  const [at, setAtState] = useState<CSSProperties | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const shutId = useId();
+  // Set when the user (or a scroll) closes it; a dialog that goes without
+  // it went with its position.
+  const closing = useRef(false);
+  const setAt = useCallback((v: CSSProperties | null) => {
+    closing.current = v === null;
+    setAtState(v);
+  }, []);
+  const close = useCallback(() => {
+    setAt(null);
+  }, [setAt]);
+  usePopover(at !== null, close, button, panel);
+  const open = at !== null;
+  useEffect(() => {
+    if (!open) return;
+    const follow = () => {
+      const b = button.current;
+      if (b === null || !inView(b)) {
+        const had = panel.current?.contains(document.activeElement) === true;
+        setAt(null);
+        if (had) b?.focus({ preventScroll: true });
+        return;
+      }
+      setAt(placeFor(b.getBoundingClientRect()));
+    };
+    // Capture: a scroll of any panel moves the row.
+    window.addEventListener('scroll', follow, true);
+    window.addEventListener('resize', follow);
+    return () => {
+      window.removeEventListener('scroll', follow, true);
+      window.removeEventListener('resize', follow);
+    };
+  }, [open, setAt]);
+  // Closed on a settling or expired instrument, as the ticket says it.
+  const shut = triggerClosed(i.status);
+  const live =
+    orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
+  const refusal = orders.pairRefusal();
+  if (lots === 0n) return null;
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={`TP/SL ${i.symbol} position`}
+        // Shut by the instrument's status, it stays focusable and says why
+        // (a disabled button can't be reached, nor its title read).
+        aria-disabled={!live}
+        disabled={!live && shut === null}
+        aria-describedby={shut === null ? undefined : shutId}
+        data-shut={shut === null ? undefined : ''}
+        title="Take profit and stop loss: reduce-only market triggers, one cancels the other; each closes up to the position at fire time"
+        onClick={(e) => {
+          if (!live) return;
+          setAt(open ? null : placeFor(e.currentTarget.getBoundingClientRect()));
+        }}
+        onKeyDown={(e) => {
+          // Open, the dialog is next in the tab order (it is drawn at the end of the page).
+          if (!open || e.key !== 'Tab' || e.shiftKey || panel.current === null) return;
+          const first = tabStops(panel.current)[0];
+          if (first === undefined) return;
+          e.preventDefault();
+          first.focus();
+        }}
+      >
+        TP/SL
+      </button>
+      {refusal !== null && refusal.instrument === i.id && (
+        <span className={ui.caption} role="status">
+          {pairRefusalText(refusal.reason)}
+        </span>
+      )}
+      {shut !== null && (
+        <span id={shutId} className={ui.srOnly}>
+          {shut}
+        </span>
+      )}
+      {at !== null &&
+        createPortal(
+          <div
+            ref={panel}
+            role="dialog"
+            // The row's name, as its button; the visible title names the instrument.
+            aria-label={`TP/SL ${i.symbol} position`}
+            className={popover.menu}
+            style={at}
+            onKeyDown={(e) => {
+              // A dialog focus loop: Tab from the last control to the first, and back.
+              loopTab(e, panel.current);
+            }}
+          >
+            <GoneWatch closing={closing} onGone={onGone} />
+            <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL {i.symbol}</p>
+            <TpSlFields
+              orders={orders}
+              market={market}
+              instrument={i}
+              lots={lots}
+              source={source}
+              onSent={() => {
+                setAt(null);
+                button.current?.focus();
+              }}
+            />
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}

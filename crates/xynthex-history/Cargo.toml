@@ -1,0 +1,23 @@
+[package]
+name = "xynthex-history"
+description = "The persistent market history store: bars, index, funding, settlements and instruments across runs (edge crate)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-history"
+readme = "../../README.md"
+keywords = ["exchange", "history", "simulation", "trading", "sqlite"]
+categories = ["simulation", "finance"]
+publish = true
+
+[dependencies]
+rusqlite = { workspace = true }
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

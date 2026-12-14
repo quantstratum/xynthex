@@ -1,0 +1,973 @@
+{
+  "comment": "Golden JSON vectors of the WS market data protocol (gateway.md 13.4, 13.8). Each valid vector has the expected decoded value, with every integer that the wire sends as a digit string written as that string, enumerated values unknown to the client as {\"unknown\": name}, and absent optional fields as null. XM4-14 decodes the same file in Rust to the same values (ADR 0015 decision 6).",
+  "valid": [
+    {
+      "name": "welcome",
+      "frame": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 2,
+        "heartbeatMs": 1000,
+        "account": 7,
+        "runId": "3f1e",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001"
+      },
+      "expect": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 2,
+        "heartbeatMs": 1000,
+        "account": 7,
+        "runId": "3f1e",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001"
+      }
+    },
+    {
+      "name": "welcome_with_times",
+      "frame": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 2,
+        "heartbeatMs": 1000,
+        "account": 7,
+        "runId": "3f1e",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001",
+        "startT": "1799053200000000000",
+        "endT": "1799054400000000000"
+      },
+      "expect": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 2,
+        "heartbeatMs": 1000,
+        "account": 7,
+        "runId": "3f1e",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001",
+        "startT": "1799053200000000000",
+        "endT": "1799054400000000000"
+      }
+    },
+    {
+      "name": "welcome_operator",
+      "frame": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 1,
+        "heartbeatMs": 1000,
+        "account": null,
+        "runId": "3f1e",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001"
+      },
+      "expect": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 1,
+        "heartbeatMs": 1000,
+        "account": null,
+        "runId": "3f1e",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001"
+      }
+    },
+    {
+      "name": "error_with_id",
+      "frame": {
+        "type": "error",
+        "reason": "UnknownInstrument",
+        "id": 4
+      },
+      "expect": {
+        "type": "error",
+        "reason": "UnknownInstrument",
+        "id": 4,
+        "instrument": null
+      }
+    },
+    {
+      "name": "error_without_id",
+      "frame": {
+        "type": "error",
+        "reason": "NotAuthorized"
+      },
+      "expect": {
+        "type": "error",
+        "reason": "NotAuthorized",
+        "id": null,
+        "instrument": null
+      }
+    },
+    {
+      "name": "subscribed",
+      "frame": {
+        "type": "subscribed",
+        "id": 3
+      },
+      "expect": {
+        "type": "subscribed",
+        "id": 3
+      }
+    },
+    {
+      "name": "definitions_end",
+      "frame": {
+        "type": "definitionsEnd",
+        "id": 2,
+        "defSeq": "18446744073709551615"
+      },
+      "expect": {
+        "type": "definitionsEnd",
+        "id": 2,
+        "defSeq": "18446744073709551615"
+      }
+    },
+    {
+      "name": "definition_option",
+      "frame": {
+        "feedSeq": "18446744073709551615",
+        "releaseT": "10000",
+        "type": "instrumentDefinition",
+        "defSeq": "5",
+        "eventT": "999999999",
+        "instrument": 42,
+        "symbol": "XYZ-20270326-1500-C",
+        "kind": "Option",
+        "underlying": "XYZ",
+        "quote": "USDC",
+        "settlement": "USDC",
+        "contractSize": "1",
+        "tick": "0.5",
+        "lot": "0.01",
+        "minQty": "1",
+        "maxQty": "100000",
+        "feeSchedule": 3,
+        "expiry": "1806048000000000000",
+        "listingTime": "0",
+        "settlementWindow": "30000000000",
+        "strike": "1500",
+        "putCall": "Call",
+        "status": "Active"
+      },
+      "expect": {
+        "feedSeq": "18446744073709551615",
+        "releaseT": "10000",
+        "type": "instrumentDefinition",
+        "defSeq": "5",
+        "eventT": "999999999",
+        "instrument": 42,
+        "symbol": "XYZ-20270326-1500-C",
+        "kind": "Option",
+        "underlying": "XYZ",
+        "quote": "USDC",
+        "settlement": "USDC",
+        "contractSize": "1",
+        "tick": "0.5",
+        "lot": "0.01",
+        "minQty": "1",
+        "maxQty": "100000",
+        "feeSchedule": 3,
+        "expiry": "1806048000000000000",
+        "listingTime": "0",
+        "settlementWindow": "30000000000",
+        "strike": "1500",
+        "putCall": "Call",
+        "status": "Active"
+      }
+    },
+    {
+      "name": "definition_unknown_status",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "instrumentDefinition",
+        "defSeq": "1",
+        "eventT": "1",
+        "instrument": 1,
+        "symbol": "XYZ-USDC",
+        "kind": "Spot",
+        "underlying": "XYZ",
+        "quote": "USDC",
+        "settlement": "USDC",
+        "contractSize": "1",
+        "tick": "0.01",
+        "lot": "0.001",
+        "minQty": "1",
+        "maxQty": "1000000",
+        "feeSchedule": 1,
+        "expiry": "0",
+        "listingTime": "0",
+        "strike": "0",
+        "putCall": "None",
+        "status": "Suspended"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "instrumentDefinition",
+        "defSeq": "1",
+        "eventT": "1",
+        "instrument": 1,
+        "symbol": "XYZ-USDC",
+        "kind": "Spot",
+        "underlying": "XYZ",
+        "quote": "USDC",
+        "settlement": "USDC",
+        "contractSize": "1",
+        "tick": "0.01",
+        "lot": "0.001",
+        "minQty": "1",
+        "maxQty": "1000000",
+        "feeSchedule": 1,
+        "expiry": "0",
+        "listingTime": "0",
+        "strike": "0",
+        "putCall": "None",
+        "status": {
+          "unknown": "Suspended"
+        }
+      }
+    },
+    {
+      "name": "instrument_status",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "instrumentStatus",
+        "defSeq": "6",
+        "eventT": "7",
+        "instrument": 42,
+        "status": "Settling"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "instrumentStatus",
+        "defSeq": "6",
+        "eventT": "7",
+        "instrument": 42,
+        "status": "Settling"
+      }
+    },
+    {
+      "name": "snapshot_u128_price",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookSnapshot",
+        "instrument": 42,
+        "instSeq": "7",
+        "part": 0,
+        "lastPart": true,
+        "levels": [
+          {
+            "side": "bid",
+            "price": "340282366920938463463374607431768211455",
+            "qty": "18446744073709551615"
+          },
+          {
+            "side": "ask",
+            "price": "3001",
+            "qty": "2"
+          }
+        ]
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookSnapshot",
+        "instrument": 42,
+        "instSeq": "7",
+        "part": 0,
+        "lastPart": true,
+        "levels": [
+          {
+            "side": "bid",
+            "price": "340282366920938463463374607431768211455",
+            "qty": "18446744073709551615"
+          },
+          {
+            "side": "ask",
+            "price": "3001",
+            "qty": "2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "delta",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "instSeq": "8",
+        "levels": [
+          {
+            "side": "bid",
+            "price": "2999",
+            "qty": "0"
+          }
+        ]
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "instSeq": "8",
+        "levels": [
+          {
+            "side": "bid",
+            "price": "2999",
+            "qty": "0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "delta_unknown_side",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "instSeq": "8",
+        "levels": [
+          {
+            "side": "mid",
+            "price": "1",
+            "qty": "1"
+          }
+        ]
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "instSeq": "8",
+        "levels": [
+          {
+            "side": {
+              "unknown": "mid"
+            },
+            "price": "1",
+            "qty": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "trade",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "trade",
+        "instrument": 42,
+        "instSeq": "9",
+        "eventT": "8",
+        "tradeId": "123456789012345678",
+        "price": "3000",
+        "qty": "5",
+        "takerSide": "ask"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "trade",
+        "instrument": 42,
+        "instSeq": "9",
+        "eventT": "8",
+        "tradeId": "123456789012345678",
+        "price": "3000",
+        "qty": "5",
+        "takerSide": "ask"
+      }
+    },
+    {
+      "name": "trade_unknown_taker_side",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "trade",
+        "instrument": 42,
+        "instSeq": "9",
+        "eventT": "8",
+        "tradeId": "123456789012345678",
+        "price": "3000",
+        "qty": "5",
+        "takerSide": "cross"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "trade",
+        "instrument": 42,
+        "instSeq": "9",
+        "eventT": "8",
+        "tradeId": "123456789012345678",
+        "price": "3000",
+        "qty": "5",
+        "takerSide": {
+          "unknown": "cross"
+        }
+      }
+    },
+    {
+      "name": "mark",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "1500.123400"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "1500.123400"
+      }
+    },
+    {
+      "name": "mark_with_open_interest",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "1500.123400",
+        "openInterest": "7"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "1500.123400",
+        "openInterest": "7"
+      }
+    },
+    {
+      "name": "funding_rate",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "fundingRate",
+        "instrument": 43,
+        "instSeq": "3",
+        "eventT": "8",
+        "rate": "0.0001000000",
+        "premium": "0.000050",
+        "interest": "0.000050",
+        "mark": "1500.200000"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "fundingRate",
+        "instrument": 43,
+        "instSeq": "3",
+        "eventT": "8",
+        "rate": "0.0001000000",
+        "premium": "0.000050",
+        "interest": "0.000050",
+        "mark": "1500.200000"
+      }
+    },
+    {
+      "name": "index",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "indexValue",
+        "refSeq": "3",
+        "eventT": "8",
+        "value": "1500.000000",
+        "stale": false
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "indexValue",
+        "refSeq": "3",
+        "eventT": "8",
+        "value": "1500.000000",
+        "stale": false
+      }
+    },
+    {
+      "name": "option_forward",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "optionForward",
+        "refSeq": "4",
+        "eventT": "8",
+        "expiry": "1806048000000000000",
+        "value": "1501.250000"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "optionForward",
+        "refSeq": "4",
+        "eventT": "8",
+        "expiry": "1806048000000000000",
+        "value": "1501.250000"
+      }
+    },
+    {
+      "name": "fixing",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "fixing",
+        "refSeq": "5",
+        "eventT": "8",
+        "expiry": "1806048000000000000",
+        "k": "12",
+        "value": "1499.000000"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "fixing",
+        "refSeq": "5",
+        "eventT": "8",
+        "expiry": "1806048000000000000",
+        "k": "12",
+        "value": "1499.000000"
+      }
+    },
+    {
+      "name": "settlement",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "settlement",
+        "refSeq": "6",
+        "eventT": "8",
+        "expiry": "1806048000000000000",
+        "price": "1500.000000"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "settlement",
+        "refSeq": "6",
+        "eventT": "8",
+        "expiry": "1806048000000000000",
+        "price": "1500.000000"
+      }
+    },
+    {
+      "name": "ref_snapshot",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "refSnapshot",
+        "refSeq": "2",
+        "index": {
+          "eventT": "8",
+          "value": "1500.000000",
+          "stale": true
+        },
+        "forwards": [
+          {
+            "expiry": "1806048000000000000",
+            "eventT": "8",
+            "value": "1501.000000"
+          }
+        ],
+        "fixings": [
+          {
+            "expiry": "1806048000000000000",
+            "k": "1",
+            "value": "1498.000000"
+          }
+        ]
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "refSnapshot",
+        "refSeq": "2",
+        "index": {
+          "eventT": "8",
+          "value": "1500.000000",
+          "stale": true
+        },
+        "forwards": [
+          {
+            "expiry": "1806048000000000000",
+            "eventT": "8",
+            "value": "1501.000000"
+          }
+        ],
+        "fixings": [
+          {
+            "expiry": "1806048000000000000",
+            "k": "1",
+            "value": "1498.000000"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ref_snapshot_empty",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "refSnapshot",
+        "refSeq": "1",
+        "index": null,
+        "forwards": [],
+        "fixings": []
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "refSnapshot",
+        "refSeq": "1",
+        "index": null,
+        "forwards": [],
+        "fixings": []
+      }
+    },
+    {
+      "name": "release_end",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "releaseEnd"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "releaseEnd"
+      }
+    },
+    {
+      "name": "heartbeat",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "heartbeat"
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "heartbeat"
+      }
+    },
+    {
+      "name": "run_status",
+      "frame": {
+        "type": "runStatus",
+        "k": "1.5",
+        "lagNs": "2500000",
+        "lateCount": "3",
+        "sealed": false
+      },
+      "expect": {
+        "type": "runStatus",
+        "k": "1.5",
+        "lagNs": "2500000",
+        "lateCount": "3",
+        "sealed": false
+      }
+    },
+    {
+      "name": "run_status_with_times",
+      "frame": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false,
+        "phase": "live",
+        "t": "1799053260000000000",
+        "startT": "1799053200000000000",
+        "endT": "1799054400000000000",
+        "startWall": "1796372497942988664",
+        "endWall": "1796373637942988664"
+      },
+      "expect": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false,
+        "phase": "live",
+        "t": "1799053260000000000",
+        "startT": "1799053200000000000",
+        "endT": "1799054400000000000",
+        "startWall": "1796372497942988664",
+        "endWall": "1796373637942988664"
+      }
+    },
+    {
+      "name": "run_ended",
+      "frame": {
+        "type": "runEnded",
+        "feedSeq": "99"
+      },
+      "expect": {
+        "type": "runEnded",
+        "feedSeq": "99"
+      }
+    },
+    {
+      "name": "report_passthrough",
+      "frame": {
+        "type": "orderAccepted",
+        "acctSeq": "1"
+      },
+      "expect": {
+        "type": "other",
+        "name": "orderAccepted",
+        "raw": {
+          "type": "orderAccepted",
+          "acctSeq": "1"
+        }
+      }
+    },
+    {
+      "name": "error_names_instrument",
+      "frame": {
+        "type": "error",
+        "reason": "UnknownInstrument",
+        "id": 5,
+        "instrument": 42
+      },
+      "expect": {
+        "type": "error",
+        "reason": "UnknownInstrument",
+        "id": 5,
+        "instrument": 42
+      }
+    },
+    {
+      "name": "run_status_null_times",
+      "frame": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false,
+        "phase": null,
+        "t": null,
+        "startT": null,
+        "endT": null,
+        "startWall": null,
+        "endWall": null
+      },
+      "expect": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false
+      }
+    },
+    {
+      "name": "run_status_unknown_phase",
+      "frame": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false,
+        "phase": "paused"
+      },
+      "expect": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false,
+        "phase": {
+          "unknown": "paused"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "welcome_without_cash_decimals",
+      "frame": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 2,
+        "heartbeatMs": 1000,
+        "account": 7,
+        "runId": "3f1e",
+        "xyzQuantum": "0.001"
+      }
+    },
+    {
+      "name": "price_as_number",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "instSeq": "8",
+        "levels": [
+          {
+            "side": "bid",
+            "price": 2999,
+            "qty": "0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "price_above_u128",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "instSeq": "8",
+        "levels": [
+          {
+            "side": "bid",
+            "price": "340282366920938463463374607431768211456",
+            "qty": "0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "negative_qty",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "instSeq": "8",
+        "levels": [
+          {
+            "side": "bid",
+            "price": "1",
+            "qty": "-1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing_inst_seq",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "bookDelta",
+        "instrument": 42,
+        "levels": []
+      }
+    },
+    {
+      "name": "mark_float",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "1.5e3"
+      }
+    },
+    {
+      "name": "instrument_above_u32",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 4294967296,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "1"
+      }
+    },
+    {
+      "name": "lag_as_number",
+      "frame": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": 2500000,
+        "lateCount": "0",
+        "sealed": false
+      }
+    },
+    {
+      "name": "snapshot_without_release",
+      "frame": {
+        "type": "bookSnapshot",
+        "instrument": 42,
+        "instSeq": "7",
+        "part": 0,
+        "lastPart": true,
+        "levels": []
+      }
+    },
+    {
+      "name": "definitions_end_request_id_name",
+      "frame": {
+        "type": "definitionsEnd",
+        "requestId": 2,
+        "defSeq": "1"
+      }
+    },
+    {
+      "name": "run_status_start_t_as_number",
+      "frame": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false,
+        "startT": 5
+      }
+    },
+    {
+      "name": "run_status_phase_as_number",
+      "frame": {
+        "type": "runStatus",
+        "k": "1",
+        "lagNs": "0",
+        "lateCount": "0",
+        "sealed": false,
+        "phase": 1
+      }
+    },
+    {
+      "name": "welcome_end_t_as_number",
+      "frame": {
+        "type": "welcome",
+        "protocol": 1,
+        "feed": 2,
+        "heartbeatMs": 1000,
+        "account": 7,
+        "runId": "3f1e",
+        "cashDecimals": 6,
+        "xyzQuantum": "0.001",
+        "endT": 1799054400000000000
+      }
+    }
+  ]
+}

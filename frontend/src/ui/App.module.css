@@ -1,0 +1,1202 @@
+/* The Trading frame of the design (XM8-02): a 48 px top bar, then the
+   rail, the chart and account column, the book column and the entry
+   column, 4 px apart on the canvas. */
+.app {
+  display: grid;
+  /* One column no wider than the window: without it the column takes the
+     top bar's full content width and the page scrolls sideways. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 48px auto minmax(0, 1fr);
+  height: 100vh;
+  background: var(--bg-canvas);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 16px;
+  min-width: 0;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wordmark {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  letter-spacing: 2.2px;
+}
+.divider {
+  width: 1px;
+  height: 24px;
+  background: var(--border-default);
+}
+.selectorWrap,
+.prefsWrap {
+  position: relative;
+}
+.selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+/* The chevron; the symbol keeps the primary text colour. */
+.selector > :last-child {
+  color: var(--text-muted);
+}
+.popover {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 340px;
+  height: 480px;
+  display: flex;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+}
+.popover > nav {
+  flex: 1 1 auto;
+}
+.last {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-num);
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 28px;
+  letter-spacing: -0.3px;
+}
+.arrow {
+  font-size: 12px;
+  line-height: 16px;
+}
+/* The instrument's stats give way first when the bar is narrow, so the run
+   state, the connections and the account chip stay whole. */
+/* The last price, then the stats: the price never shrinks, the stats
+   give way. */
+.quote {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-start;
+  column-gap: 14px;
+  min-width: 0;
+}
+/* Centred on the stats' first line (32 px), as when it was one of them. */
+.quote > .last {
+  flex: none;
+  margin-top: 2px;
+}
+.ticker {
+  /* Stats that do not fit wrap onto a second line that is cut off: a stat
+     is shown whole or not at all, never cut mid word. */
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  --ticker-gap: 14px;
+  column-gap: var(--ticker-gap);
+  row-gap: 48px;
+  height: 34px;
+  min-width: 0;
+  overflow: hidden;
+}
+/* An empty first item on the visible line: a stat that does not fit even
+   alone wraps to the hidden line instead of being cut there (the first
+   item of a line is never wrapped). Its margin cancels the gap after it. */
+.ticker::before {
+  content: '';
+  flex: none;
+  width: 0;
+  height: 32px;
+  margin-right: calc(-1 * var(--ticker-gap));
+}
+.stat {
+  flex: none;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.clock {
+  display: inline-flex;
+  flex: none;
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 14px;
+}
+.clock > span {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.clock [title='simulated time (UTC)'] {
+  color: var(--text-secondary);
+  text-transform: uppercase;
+}
+.clock [title='wall time, not simulated'] {
+  color: var(--text-muted);
+}
+.runState {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  --tone: var(--status-starting);
+  background: var(--status-starting-subtle);
+  color: var(--tone);
+}
+.runState[data-phase='live'] {
+  --tone: var(--status-live);
+  background: var(--status-live-subtle);
+}
+.runState[data-phase='sealing'] {
+  --tone: var(--status-sealing);
+  background: var(--status-sealing-subtle);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+.sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-strong);
+}
+.runId {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.streams {
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+}
+/* Shown only in the compact header (at 1280 px and under). */
+.streamSummary {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--status-error);
+}
+.streamSummary[data-state='open'] {
+  color: var(--status-live);
+}
+.streamSummary[data-state='connecting'] {
+  color: var(--status-sealing);
+}
+.stream {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--status-error);
+}
+.stream[data-state='open'] {
+  color: var(--status-live);
+}
+.stream[data-state='connecting'],
+.stream[data-state='reconnecting'] {
+  color: var(--status-sealing);
+}
+.account {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.account > :last-child {
+  color: var(--text-muted);
+}
+.body {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 300px 300px;
+  gap: 4px;
+  padding: 4px;
+  min-height: 0;
+}
+.rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.navItem {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-muted);
+  font-size: 8px;
+  font-weight: 600;
+  line-height: 12px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.navItem[aria-current='page'] {
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+.prefsSet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.prefs {
+  position: absolute;
+  z-index: 10;
+  left: calc(100% + 8px);
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 200px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+/* The Trade screen's landmark: its columns stay items of the body grid. */
+.tradeMain {
+  display: contents;
+}
+/* The root takes the focus only to reset the Tab start (then blurs and is not focusable again). */
+.app[data-focus-root]:focus {
+  outline: none;
+}
+/* A link to an instrument this run does not list: one message across the screen. */
+.unknown {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.column {
+  /* The containing block of what is absolutely placed inside (screen
+     reader text): without it, text scrolled out of the column still made
+     the page scroll (194 px on an option's Trade at 1360 x 900). */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.chartPanel {
+  position: relative;
+  flex: 0 0 auto;
+  height: 640px;
+  max-height: 68vh;
+}
+/* The chain under an option's chart: its own height (the column scrolls), never squeezed. */
+.optionChain {
+  flex: none;
+  overflow: visible;
+}
+.accountPanel {
+  flex: 1 1 auto;
+  min-height: 240px;
+}
+.main {
+  padding: 16px;
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+/* The wide layout's tape: no box of its own on screen (its panel is the
+   column's flex item); see the print rules. */
+.wideTape {
+  display: contents;
+}
+/* The settlement notice: a few lines at most, scrolled past that, so a
+   long run of expiries never pushes the chart out of view. */
+.settledNotice {
+  max-height: 160px;
+  overflow-y: auto;
+}
+.notice {
+  margin: 0;
+}
+
+/* STALE: the chart's badge and its dimmed data while market data is down.
+   Only the data dims: the plot (canvas) fades, and the figures beside it
+   (the OHLC readout, the study values, the RSI and MACD legends) all change
+   the same way: each figure turns secondary and italic, and each label
+   muted, so the labels stay dimmer than the figures. Both stay at AA
+   contrast (WCAG 1.4.3). The toolbar and its chips keep their colours. */
+.chartPanel[data-stale='true'] canvas {
+  opacity: 0.55;
+}
+.chartPanel[data-stale='true'] [data-chart-figures],
+.chartPanel[data-stale='true'] [data-chart-figures] :not([data-figure]) {
+  color: var(--text-muted) !important;
+}
+.chartPanel[data-stale='true'] [data-chart-figures] [data-figure] {
+  color: var(--text-secondary) !important;
+  font-style: italic;
+}
+.staleAt {
+  position: absolute;
+  z-index: 2;
+  top: 46px;
+  right: 76px;
+}
+
+/* The login (TokenGate) of the design. */
+.gatePage {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 440px;
+  align-items: center;
+  gap: 48px;
+  min-height: 100vh;
+  padding: 0 120px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+/* The decorative candles and their fade, behind the pitch and the card. */
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+/* The pitch sits above the card's centre line, as in the design (y 300 of 1000). */
+.pitch {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 520px;
+  align-self: start;
+  margin-top: max(24px, calc(50vh - 200px));
+}
+.pitchBrand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 34px;
+  letter-spacing: 5px;
+  color: var(--text-primary);
+}
+.pitchText {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.1px;
+}
+.stats {
+  display: flex;
+  gap: 28px;
+  margin: 0;
+  white-space: nowrap;
+}
+.stats > div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+}
+.stats dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: -0.1px;
+}
+.stats dt {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: 0.2px;
+}
+.cardText {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-primary);
+}
+.gatewaySelect {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 36px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-muted);
+}
+.gatewaySelect select {
+  flex: 1 1 auto;
+  height: 100%;
+  padding: 0 40px 0 12px;
+  border: 0;
+  outline: none;
+  appearance: none;
+  background: none;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.gatewaySelect:focus-within {
+  border-color: var(--focus-ring);
+}
+.gatewaySelect > span {
+  position: absolute;
+  right: 12px;
+  pointer-events: none;
+}
+.paste {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+.refusal {
+  align-items: flex-start;
+}
+.runRow {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+}
+.runState[data-phase='unknown'] {
+  --tone: var(--text-muted);
+  background: var(--bg-inset);
+  color: var(--text-muted);
+}
+.countdown {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--tone);
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 32px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+}
+.card[data-state='rejected'] {
+  border-color: var(--status-error);
+}
+.card[data-state='connecting'] {
+  border-color: var(--status-starting);
+}
+.card[data-state='mismatch'] {
+  border-color: var(--status-sealing);
+}
+.cardHead {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* The login's heading (an h1 for the page outline), at the title's size. */
+.cardTitle {
+  margin: 0;
+}
+.cardHead p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+.tokenField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  color: var(--text-muted);
+}
+.tokenField:focus-within {
+  border: 1.5px solid var(--focus-ring);
+}
+.tokenField[data-error='true'] {
+  border: 1.5px solid var(--status-error);
+}
+.tokenField input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font-family: var(--font-num);
+  font-size: 12px;
+}
+.reveal {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-primary);
+}
+.steps li::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bg-hover);
+}
+.steps li[data-step='done']::before {
+  background: var(--status-live);
+}
+.steps li[data-step='now']::before {
+  background: var(--status-starting);
+}
+.steps li[data-step='todo'] {
+  color: var(--text-muted);
+}
+.rule {
+  height: 1px;
+  border: 0;
+  margin: 0;
+  background: var(--border-subtle);
+}
+.footnote {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: 0.2px;
+}
+/* The login page from 1024 down to a phone: the stats wrap instead of
+   running under the card, the side padding shrinks, and under 1000 px the
+   pitch and the card stack. */
+@media (width < 1280px) {
+  .gatePage {
+    gap: 32px;
+    padding: 0 40px;
+  }
+  .stats {
+    flex-wrap: wrap;
+    column-gap: 24px;
+    row-gap: 12px;
+  }
+}
+@media (width < 1000px) {
+  .gatePage {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding: 24px 16px;
+  }
+  .pitch {
+    margin-top: 0;
+  }
+}
+@media (width < 480px) {
+  .card {
+    padding: 20px 16px;
+  }
+}
+
+.error {
+  color: var(--status-error);
+}
+.muted {
+  color: var(--text-muted);
+}
+
+/* "Since connect" labels: a dotted underline says the title carries a note. */
+.noted {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* The account chip's menu. */
+.accountMenu {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 6px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 260px;
+  padding: 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+  white-space: normal;
+}
+.accountMenu > button {
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.accountMenu > button:hover,
+.accountMenu > button:focus-visible {
+  background: var(--bg-hover);
+}
+.menuHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 4px;
+}
+.menuNote {
+  padding: 6px 8px 2px;
+}
+
+/* Compact (the 1280 x 800 trading frame, kept up to 1563 px): the book and
+   the ticket share one column, the chart and the account panel take the
+   rest up to 896 px (what they have at 1280), and past that the shared
+   column widens. From 1564 px the three columns give the centre 896 px
+   too, so it never narrows as the window grows. The frame's trims (the
+   tape a tab of the book, the margin panel on Portfolio) hold to 1563:
+   with the tape and depth beside it, a 336 px column left the book one
+   level a side at 1366 x 768. */
+@media (max-width: 1563px) {
+  /* The frame has no rail; the app keeps one (it is the only way between
+     screens) at 32 px, icons only (their names stay for screen readers). */
+  .body {
+    grid-template-columns: 32px minmax(0, 896px) minmax(336px, 1fr);
+    grid-template-rows: minmax(0, 446fr) minmax(0, 294fr);
+  }
+  /* On Trade, .body > :nth-child(2) is the display: contents <main>, where
+     grid-row does nothing; its first column gets the rows from
+     .tradeMain > :nth-child(1). Chain's and Portfolio's main take them here. */
+  .body > :nth-child(1),
+  .body > :nth-child(2),
+  .tradeMain > :nth-child(1) {
+    grid-row: 1 / 3;
+  }
+  .tradeMain > :nth-child(2) {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .tradeMain > :nth-child(3) {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  /* The margin panel moves to the Portfolio screen; the ticket keeps its available line. */
+  .tradeMain > :nth-child(3) > :not(:first-child) {
+    display: none;
+  }
+  .chartPanel {
+    height: auto;
+    flex: 1 1 auto;
+    max-height: none;
+    /* Never under the drawing tools' column: 320 px with one toolbar row,
+       380 px under 1024 px, where the toolbar wraps. */
+    min-height: 320px;
+  }
+
+  .accountPanel {
+    flex: 0 0 auto;
+    min-height: 0;
+    max-height: 45vh;
+  }
+}
+
+/* The chain and portfolio headers. */
+.chainTitle {
+  display: inline-flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  padding: 0 10px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font-size: 14px;
+}
+.screenTitle {
+  flex: none;
+  align-self: center;
+  font-size: 16px;
+  font-weight: 600;
+}
+.accountChip {
+  /* Shrinks with an ellipsis rather than run under the run state pill. */
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  align-self: center;
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+@media (max-width: 1280px) {
+  /* No floor: the last price is apart and never shrinks, and the stats
+     drop whole when they do not fit (a floor here made them overflow and
+     paint over the run pill and the account chip). */
+  .ticker {
+    --ticker-gap: 12px;
+  }
+  /* The two streams as one "2/2" count (each state in its title; screen
+     readers keep each stream's status), as in the compact header's design. */
+  .stream > [aria-hidden='true'] {
+    display: none;
+  }
+  .streamSummary {
+    display: inline-flex;
+  }
+  /* At 1280 px the clock shows its time of day only: no date, no k and lag
+     line (under 1280 px it gives way entirely, see below). */
+  .clock [data-part='date'],
+  .clock [title='wall time, not simulated'] {
+    display: none;
+  }
+}
+
+.screenHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+@media (max-width: 1563px) {
+  .navItem {
+    width: 28px;
+    height: 32px;
+  }
+  .navItem > .navLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.runStatus {
+  display: contents;
+}
+
+/* Under 1280 px the top bar keeps the instrument, the run pill, the
+   streams and the account: the simulated clock gives way (the run pill
+   keeps the time left). */
+@media (width < 1280px) {
+  .clock {
+    display: none;
+  }
+}
+/* Under 1100 px the pill keeps the phase and the time left; the run id
+   stays in the pill's title. */
+@media (width < 1100px) {
+  .runState .runId,
+  .runState .sep {
+    display: none;
+  }
+}
+/* Under 1024 px (no full layout is promised there, but the header fits):
+   the wordmark goes (the streams are already the compact count from 1280
+   down); the instrument stats already drop whole as the ticker narrows. */
+@media (width < 1024px) {
+  .bar {
+    gap: 12px;
+    padding: 0 10px;
+  }
+  .wordmark {
+    display: none;
+  }
+}
+/* Under 640 px: the stats go, the last price stays; the account chip is
+   its icon and chevron (its name is the button's label and title). */
+@media (width < 640px) {
+  .bar {
+    gap: 8px;
+    padding: 0 8px;
+  }
+  .divider,
+  .ticker,
+  .selector > :nth-child(2),
+  .accountName {
+    display: none;
+  }
+  /* The Portfolio chip keeps its numbers ("417 · 12"); the words stay in
+     its title and for screen readers (visually hidden, not removed). */
+  .chipWord {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* With the stats gone, the symbol gives way (an ellipsis, its name in
+     the title and the button's label), never the last price. */
+  .selectorWrap:has(> .selector) {
+    min-width: 0;
+  }
+  .selector {
+    max-width: 100%;
+  }
+  .selector > :first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .last {
+    font-size: 16px;
+  }
+}
+/* Under 560 px the account chip is its icon alone. */
+@media (width < 560px) {
+  .account > :last-child {
+    display: none;
+  }
+}
+
+/* Under 760 px the three columns stack (chart and account, then the book,
+   then the ticket), each at a height of its own, and the page scrolls:
+   side by side every panel would be a sliver, and squeezed into one
+   screen the book showed no level and the ticket was a 100 px scroller. */
+@media (width < 760px) {
+  .app {
+    height: auto;
+    min-height: 100vh;
+  }
+  .body {
+    grid-template-columns: 32px minmax(0, 1fr);
+    grid-template-rows: auto minmax(420px, 60vh) max-content;
+    min-height: 0;
+  }
+  .body > :nth-child(1) {
+    grid-row: 1 / 4;
+    align-self: start;
+    position: sticky;
+    top: 0;
+  }
+  .tradeMain > :nth-child(1) {
+    grid-row: 1;
+  }
+  .tradeMain > :nth-child(2) {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .tradeMain > :nth-child(3) {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  /* The chart and account column, and the ticket's, take their content's
+     height; the book's column keeps its row's height for the ladder. */
+  .tradeMain > :nth-child(1),
+  .tradeMain > :nth-child(3) {
+    overflow: visible;
+  }
+  .tradeMain > :nth-child(1) > .chartPanel {
+    flex: none;
+    height: 60vh;
+    min-height: 320px;
+    max-height: none;
+  }
+  .tradeMain > :nth-child(1) > .accountPanel {
+    max-height: none;
+  }
+}
+
+@media (width < 1024px) {
+  .chartPanel {
+    min-height: 380px;
+  }
+}
+/* A tall wide window (1920 x 1080): the chart takes the height the account
+   panel would leave empty under its rows (310 px keeps the bar, the tabs
+   and about five rows). */
+@media (width >= 1440px) and (height >= 1000px) {
+  .chartPanel {
+    height: calc(100vh - 310px);
+    max-height: none;
+  }
+}
+
+/* From 760 px up an option's column holds the chart, the compact chain and
+   the account panel in the window's height: the chain takes what is left
+   (it scrolls inside), the chart gives way down to its tools' height, and
+   the account panel keeps its tabs and first rows, so none is pushed out
+   of view. Under 760 px the page scrolls and each keeps its own height. */
+@media (width >= 760px) {
+  .column:has(> .optionChain) > .chartPanel {
+    flex: 1 1 0;
+    height: auto;
+  }
+  .column:has(> .optionChain) > .optionChain {
+    flex: 1 1 0;
+    /* 150 px: at 760 to 1023 x 720 the chart (380), the account (120) and
+       this fill the column exactly; it scrolls to its ATM row. */
+    min-height: 150px;
+    /* The chain's rows scroll inside it (OptionsChain .compactRows). */
+    overflow: hidden;
+  }
+  .column:has(> .optionChain) > .accountPanel {
+    flex: none;
+    /* 120 px up to 900 high, then up to 240 px at 1140 high. */
+    height: clamp(120px, 50vh - 330px, 240px);
+    min-height: 0;
+    max-height: none;
+  }
+}
+/* With three columns the chart has no other minimum: the tools' height. */
+@media (width > 1563px) {
+  .column:has(> .optionChain) > .chartPanel {
+    min-height: 320px;
+    max-height: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .tokenField:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+/* A note that only the printed page carries. */
+.printOnly {
+  display: none;
+}
+/* The instrument's name in the printed header (the picker is not printed). */
+.printName {
+  display: none;
+}
+/* Print: the page flows to its full height (no 100vh frame, nothing cut by
+   an overflow), without the rail, the top bar's controls or the ticket;
+   tables print whole, a row never split across pages. */
+@media print {
+  .printOnly {
+    display: block;
+    margin: 8px 0 0;
+    font-size: 12px;
+  }
+  .printName {
+    display: inline;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .app,
+  .body {
+    display: block;
+    height: auto;
+  }
+  .body {
+    padding-bottom: 0;
+  }
+  /* The ticket's column: no box of its own (no gap, no blank space onto a
+     last page), the order ticket and the no-account panel not printed;
+     the margin panel prints where its screen rules show it (a reduced
+     print scale lays the page out wide). */
+  .ticketColumn {
+    display: contents;
+  }
+  /* The wide layout's trades tape under the book: the compact layout (and
+     an A4 page) has it as a tab; printed, it ran the page onto a third. */
+  .wideTape {
+    display: none;
+  }
+  .rail,
+  .streams,
+  .ticketColumn > :global(#order-ticket),
+  .ticketColumn > .noEntry,
+  .bar :global(button),
+  :global(form[aria-label='order ticket']),
+  :global(form[aria-label='stop orders']) {
+    display: none !important;
+  }
+  .body :global(*) {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .body :global(th) {
+    position: static !important;
+  }
+  :global(thead) {
+    display: table-header-group;
+  }
+  :global(tr) {
+    break-inside: avoid;
+  }
+  .column {
+    height: auto;
+  }
+  /* One chart height whatever the window: the screen's (up to the window
+     height less 310 px) made the page's length depend on the window, and
+     a tall one ran a few pixels onto a blank last page. The panel takes
+     its tools and the canvas's print height (CandleChart.module.css); the
+     option page's screen rule (0,3,0) is matched so this one wins. */
+  .column > .chartPanel,
+  .column:has(> .optionChain) > .chartPanel {
+    flex: none;
+    height: auto;
+    max-height: none;
+  }
+  /* The page at 85%: with the account panel's position rows the Trade
+     page still fits two A4 landscape pages at a print dialog's width. */
+  .app {
+    zoom: 0.85;
+  }
+}
+
+/* The instrument's status in the Trade header when it is not trading. */
+.statusBadge {
+  background: var(--status-sealing-subtle);
+  color: var(--status-sealing);
+  text-transform: uppercase;
+}
+/* Phones of 320 to 420 px: the less important parts go first, so the
+   symbol, the last price, the run's time and the account never overlap.
+   The brand goes (the rail keeps the screens), the run pill keeps its dot
+   and phase word but drops the time left, the gaps tighten and the last
+   price steps down a size. */
+@media (width < 420px) {
+  .bar {
+    gap: 6px;
+    padding: 0 6px;
+  }
+  .bar .brand {
+    display: none;
+  }
+  /* The pill keeps its phase word (colour alone never says the phase):
+     the time left goes instead. Header only: the login pill is untouched. */
+  .bar .countdown {
+    display: none;
+  }
+  .bar .runState {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .last {
+    font-size: 15px;
+  }
+}
+/* With the stats gone (under 640 px), the quote is the last price alone:
+   it keeps its width, and the symbol before it is what gives way. A
+   shrinking quote let the price run under the run pill. */
+@media (width < 640px) {
+  .quote {
+    flex: none;
+  }
+}
+/* Under 380 px the Portfolio chip has no room beside the run pill: it goes
+   (the account menu names the account). The picker's chevron goes too (the
+   symbol is still the button),
+   and under 360 px the "2/2" stream count (each stream keeps its status
+   for screen readers, and the reconnect banner says when one is down): the
+   symbol keeps a few letters more. */
+@media (width < 380px) {
+  .accountChip {
+    display: none;
+  }
+  .selector > [aria-hidden='true']:last-child {
+    display: none;
+  }
+}
+@media (width < 360px) {
+  .streamSummary {
+    display: none;
+  }
+}

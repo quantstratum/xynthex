@@ -1,0 +1,252 @@
+/*
+ * Design tokens (XM8-02), generated from the design file's variables in
+ * its three modes: Dark (the default), Light and Dark CVD (blue for buy,
+ * orange for sell). The root's `data-theme` selects one (`theme.ts`).
+ *
+ * Two values differ from the design file, on its designer's notes:
+ * - Dark CVD `--chart-ema-fast` is a light neutral, not the yellow of the
+ *   other dark mode, which sat too close to the sell orange;
+ * - Light `--text-muted` is #5f6673 (5.8:1 on the panel, 5.0:1 on the
+ *   canvas), not #8a92a0 (3.1:1).
+ *
+ * After review, every text token is at least 4.5:1 on every background of
+ * its theme, and the CVD chart and status colours stay apart under
+ * simulated colour blindness; `test/tokens.test.ts` checks both. Changed:
+ * dark muted and axis text (#858d9b), light buy, sell and status text and
+ * the light buy button, and the CVD status and chart line colours.
+ *
+ * Fonts are self hosted (SIL Open Font License, `fonts/OFL.txt`): Geist
+ * for the interface, Geist Mono with tabular figures for every number.
+ */
+
+@font-face {
+  font-family: 'Geist';
+  src: url('./fonts/Geist-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('./fonts/GeistMono-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root,
+:root[data-theme='dark'],
+:root[data-theme='cvd'] {
+  --font-ui: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-num: 'Geist Mono', ui-monospace, 'SFMono-Regular', monospace;
+
+  --bg-canvas: #090a0d;
+  --bg-panel: #0d0f13;
+  --bg-elevated: #13161b;
+  --bg-inset: #191d24;
+  --bg-hover: #20252d;
+  --border-subtle: #191d24;
+  --border-default: #20252d;
+  --border-strong: #2f353f;
+  --text-primary: #f5f6f8;
+  --text-secondary: #b3b9c4;
+  --text-muted: #858d9b;
+  --text-inverse: #0d0f13;
+  --text-on-accent: #ffffff;
+  --text-on-side: #090a0d;
+  --accent-default: #6e5cf6;
+  --accent-subtle: #6e5cf629;
+  --accent-text: #b3a8ff;
+  --focus-ring: #8f80ff;
+
+  --buy-default: #22c38e;
+  --buy-text: #5fe0a8;
+  --buy-subtle: #22c38e24;
+  --buy-depth: #22c38e38;
+  --sell-default: #f4516c;
+  --sell-text: #ff8a93;
+  --sell-subtle: #f4516c24;
+  --sell-depth: #f4516c38;
+
+  --status-live: #22c38e;
+  --status-live-subtle: #22c38e24;
+  --status-starting: #33c7e0;
+  --status-starting-subtle: #33c7e024;
+  --status-sealing: #f5b83d;
+  --status-sealing-subtle: #f5b83d24;
+  --status-error: #f4516c;
+  --status-error-subtle: #f4516c24;
+
+  --chart-grid: #191d24;
+  --chart-axis: #858d9b;
+  --chart-band: #8a92a0;
+  --chart-band-fill: #8a92a00f;
+  --chart-ema-fast: #f5b83d;
+  --chart-ema-slow: #33c7e0;
+  --chart-vwap: #b3a8ff;
+
+  --space-0: 0;
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 12px;
+  --radius-full: 999px;
+  --size-control: 32px;
+  --size-control-sm: 26px;
+  --size-row-dense: 20px;
+
+  color-scheme: dark;
+  --option-itm: #8f80ff24;
+  --option-atm: #f5b83d;
+}
+
+:root[data-theme='cvd'] {
+  --buy-default: #3d9bff;
+  --buy-text: #86beff;
+  --buy-subtle: #3d9bff29;
+  --buy-depth: #3d9bff3d;
+  --sell-default: #ff9f1c;
+  --sell-text: #ffc070;
+  --sell-subtle: #ff9f1c29;
+  --sell-depth: #ff9f1c3d;
+  /* Live, starting and sealing differ in lightness as well as hue. */
+  --status-live: #3d9bff;
+  --status-live-subtle: #3d9bff24;
+  --status-starting: #e2e5ea;
+  --status-starting-subtle: #e2e5ea1f;
+  /* Distinct from the sell orange by lightness and hue (designer's note). */
+  --chart-ema-fast: #e2e5ea;
+  /* EMA 50 (and MACD) and VWAP stay apart from buy, sell and EMA 20 under
+     simulated deuteranopia and protanopia (test/tokens.test.ts). */
+  --chart-ema-slow: #ad7373;
+  --chart-vwap: #ffff66;
+}
+
+:root[data-theme='light'] {
+  --bg-canvas: #eceef2;
+  --bg-panel: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-inset: #f5f6f8;
+  --bg-hover: #eceef2;
+  --border-subtle: #eceef2;
+  --border-default: #d7dbe2;
+  --border-strong: #b3b9c4;
+  --text-primary: #0d0f13;
+  --text-secondary: #474e5b;
+  /* 5.8:1 on the panel (the design file's #8a92a0 was 3.1:1). */
+  --text-muted: #5f6673;
+  --text-inverse: #ffffff;
+  --text-on-accent: #ffffff;
+  --text-on-side: #ffffff;
+  --accent-default: #5a47e0;
+  --accent-subtle: #6e5cf61a;
+  --accent-text: #5a47e0;
+  --focus-ring: #6e5cf6;
+
+  --buy-default: #0a835b;
+  --buy-text: #097a54;
+  --buy-subtle: #0a835b1a;
+  --buy-depth: #0a835b29;
+  --sell-default: #cc2f4e;
+  --sell-text: #c62e4c;
+  --sell-subtle: #cc2f4e1a;
+  --sell-depth: #cc2f4e29;
+
+  --status-live: #097a54;
+  --status-live-subtle: #097a541f;
+  --status-starting: #0c7486;
+  --status-starting-subtle: #0c74861f;
+  --status-sealing: #8b6205;
+  --status-sealing-subtle: #8b62051f;
+  --status-error: #c62e4c;
+  --status-error-subtle: #c62e4c1a;
+
+  --chart-grid: #eceef2;
+  --chart-axis: #5f6673;
+  --chart-band: #8a92a0;
+  --chart-band-fill: #8a92a014;
+  --chart-ema-fast: #8b6205;
+  --chart-ema-slow: #0c7486;
+  --chart-vwap: #5a47e0;
+
+  color-scheme: light;
+  --option-itm: #6e5cf61a;
+  /* 5.2:1 for the ATM badge on its tint over the inset rows (#8b6205 gave 4.3). */
+  --option-atm: #7a5604;
+}
+
+/* The names the views before XM8-02 use, on the new tokens. */
+:root {
+  --font: var(--font-ui);
+  --bg: var(--bg-panel);
+  --fg: var(--text-primary);
+  --muted: var(--text-muted);
+  --line: var(--border-default);
+  --accent: var(--accent-text);
+  --live: var(--status-live);
+  --syncing: var(--status-sealing);
+  --down: var(--status-error);
+  --row: 28px;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Every number: Geist Mono with tabular figures. */
+.num {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Forced colors: a selected or pressed control is drawn by its background,
+   which forced colors drop, so it gets a Highlight outline; an unselected
+   tab's transparent underline would be painted as text, so it is Canvas;
+   the Chain's in-the-money cells (shaded) get a dashed outline, as the
+   legend's swatch. */
+@media (forced-colors: active) {
+  button[aria-pressed='true'],
+  [role='tab'][aria-selected='true'],
+  [aria-current='page'],
+  [aria-current='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  [role='tab']:not([aria-selected='true']) {
+    border-bottom-color: Canvas;
+  }
+  td[data-itm='true'],
+  [data-kind='itm'] {
+    outline: 1px dashed CanvasText;
+    outline-offset: -3px;
+  }
+}

@@ -1,0 +1,398 @@
+# Deployment: the simulator as a container stack
+
+`Docker/docker-compose.yml` defines a portable container stack for
+running the simulator and web frontend. Two services communicate over an
+isolated container network (`${XYNTHEX_NETWORK:-xynthex}`):
+
+- `serve`: `xynthex serve <config.json>` (`crates/xynthex-scenarios/src/serve.rs`),
+  an R-FULL run in paced mode with the gateway: spot, the futures, the
+  perpetual and the options, with the scenario's makers, noise traders
+  and arbitrageur, plus the external accounts an operator or a client
+  trades with. Image `Docker/Dockerfile.serve`.
+- `web`: the built frontend (`frontend/`) served by nginx, which proxies
+  `/ws` (WebSocket upgrade) and `/api` to `${XYNTHEX_GATEWAY:-serve:8080}`,
+  so the page and the gateway share one origin unless a dedicated API
+  port is exposed separately. Image `Docker/Dockerfile.web`.
+
+## Stack environment
+
+The repository contains no private hostnames, registry paths, deployment
+orchestrator tokens, or production credentials (`make private-refs`).
+Environment-specific settings are injected at deploy time via variables or
+an external compose override outside the repository:
+
+| Variable | Meaning |
+|---|---|
+| `XYNTHEX_IMAGE_REPO` | image repository prefix (`ghcr.io/quantstratum/xynthex` by default) |
+| `XYNTHEX_IMAGE_TAG` | image tag to deploy (`latest` by default) |
+| `XYNTHEX_NETWORK` | container network name (`xynthex` by default) |
+| `XYNTHEX_WEB_PORT` | published host port for `web` (`8080` by default) |
+| `XYNTHEX_API_PORT` | published host port for `serve:8080` REST/WS (`8444` by default) |
+| `XYNTHEX_FIX_PORT` | published host port for FIX 4.4 order entry (`9878` by default) |
+| `XYNTHEX_SBE_OE_PORT` | published host port for SBE order entry (`9879` by default) |
+| `XYNTHEX_SBE_MD_PORT` | published host port for SBE market data (`9880` by default) |
+| `XYNTHEX_OPERATOR_TOKEN_SECRET` | secret name for the operator token (default `xynthex_operator_token_v1`) |
+| `XYNTHEX_ACCOUNT_TOKENS_SECRET` | secret name for the account tokens (default `xynthex_account_tokens_v1`) |
+| `XYNTHEX_GATEWAY` | upstream target nginx sends `/api` and `/ws` to (default `serve:8080`) |
+
+Every variable of the next table can be set in the environment too; the
+compose file passes each one to `serve` with the default shown. Production
+host placement constraints, TLS termination proxy labels, and secrets are
+kept outside the repository.
+
+## The run
+
+By default each run is the `seconds` preset of R-FULL with
+`XYNTHEX_LENGTH=1200`: the CORE 14 B4 market and agents with no warm-up,
+over 20 minutes of simulated time at real time speed
+(`XYNTHEX_SPEED=1`). B4 is the full instrument set on a real calendar; it
+has no expiry inside the run, so prices, funding and option quotes read as
+real trading. The `seconds` and `short` presets run with a market profile
+(`MarketProfile::LIQUID`, XM8-26): ten levels a side on every linear book
+with a spread of about 2 bps, sized by notional (about 500 USDC a level on
+spot, 2,500 on a future, 10,000 on the perpetual), noise flow weighted to
+the linear books (about 4 perpetual trades a second), and option marks at
+the fundamental's volatility (80 % at 30 days) with a skew and a term
+structure. `cargo run --release -p xynthex-scenarios --example
+market_probe` prints the perpetual's book, the trade rates, the realized
+volatility and the implied volatility of each expiry for the `seconds`
+preset with the profile, run as fast as possible and without external
+participants. `XYNTHEX_PRESET=b4` (with `XYNTHEX_LENGTH` empty) gives the
+full B4 run of 65 minutes, at the cost of a long verification (below).
+
+The `continuous` preset (XM9-M4) is the same market made to run for ever:
+every roll inside the run, funding at 00, 08 and 16 UTC, a weak pull of
+the fundamental toward its start value and agent cash top ups. With no
+`length` it has no end in practice; `length` sets it in days.
+
+A `serve` run ends by closing its run directory (its inputs and live
+output hash; `docs/design/seal-async.md`), and a run directory must not
+exist beforehand. The entrypoint (`Docker/serve-entrypoint.sh`) checks the
+environment and the secret files once (on any error it exits before
+touching a run directory), then loops, one run a pass:
+
+1. classes the run directories. A sealed run has a `manifest.json`; a
+   closed run waiting for its verification has a `pending.json` (written
+   last, after its `diag/`); a run whose replay differed has a
+   `mismatch.json`, and one that could not be verified an
+   `unverifiable.json`. Closed, mismatched and unverifiable runs are never
+   pruned (remove a failed run by hand once it is looked at), nor is the
+   previous run. The oldest sealed runs are removed so that at most
+   `XYNTHEX_KEEP_RUNS` (default 20) remain (runs the verifier sealed since
+   the last pass are counted at the next one). What an aborted or killed
+   run left (`<name>.diag-staging`, or a run directory with none of these
+   files) is pruned on its own to the newest `XYNTHEX_KEEP_ABORTED`
+   (default 5);
+2. makes the run directory `/data/runs/<UTC timestamp>` (with `-1`, `-2`
+   if the name is taken) on the named volume `xynthex_runs`;
+3. writes the configuration from the secret files to `/dev/shm` (memory
+   only, never logged) and runs `xynthex serve` as its child; with
+   `"continue": true` when `/data/runs/carry.json` exists (below).
+
+### Continuity between runs
+
+Each run starts where the previous one ended. Once a run is committed
+(its `pending.json` written, or its files sealed), `serve` writes
+`/data/runs/carry.json` atomically (a temporary file, synced, renamed):
+the simulated instant of the run's last input, its last published index,
+its last fundamental value, the preset and a hash of the configuration a
+continuation must share (the calendar, the fundamental's parameters, the
+strike rule, the fundamental step, the funding and premium intervals, the
+market profile). A run killed or failed before its commit leaves the
+previous carry.
+
+The next run starts at the carried instant rounded up to the schedule
+grid (the premium sample's minute, a multiple of the index, mark and
+option mark interval of 1 s), so the system steps keep their phase and
+option marks are published. The carried index becomes its fundamental's
+initial value and the centre of its strike spacing, so its first index is
+the previous run's last one, the strike chain keeps its width around it,
+and the simulated clock runs on from run to run (the fundamental's steps
+after the last index publication, within one index interval, are not
+carried; nothing outside the core sees them). The start and the initial
+values are recorded in the run's manifest, so they enter its scenario
+hash and run id, and a replay rebuilds them.
+
+The roll is not supported yet, so no listed expiry may fall inside a run:
+if the options listed at the carried start include one before the run's
+end, the run starts 1 s after that expiry instead (each day at 08:00 UTC),
+on the grid. A run shorter than the listing lead of one hour never lists
+an expiry it would reach, so the deployed 20 minute runs run on through
+08:00 without a gap.
+
+The run starts at the preset's start and value instead, and `serve` logs
+`serve: WARNING: no continuity` with the reason, without `carry.json`
+(the first run on a fresh volume), with one that does not read or is
+implausible (an index more than 1,000 times off the preset's), or with
+one written under another preset or configuration. A `start` or `s0`
+declared in the scenario wins over the carried one, with a `serve:
+WARNING` line. A run that continued from a carry and failed has the carry
+moved to `carry.json.bad` (the entrypoint logs a WARNING), so the next
+run starts fresh rather than failing on it again. To start the simulated
+clock over, stop the stack and remove `carry.json` from the volume. The
+header's clock shows the simulated date and time (`sim`) beside the run.
+
+With a fixed `XYNTHEX_SEED`, every continued run draws the same shocks
+from its own start: the paths differ in level but repeat their returns.
+The default seed is random each run.
+
+`serve` keeps one verifier alive while closed runs wait: `xynthex verify
+--next /data/runs` at `nice 19` (with `ionice -c3`, which takes effect only
+under the BFQ IO scheduler), one at a time (a lock in the runs directory),
+started again if it ends with runs still waiting. It replays each closed
+run, oldest first, and seals it, or writes `mismatch.json` (its replay
+differed) or `unverifiable.json` (this build cannot replay it), with a line
+in the run's `diag/verify.log` and the service log. A replay that fails on
+IO (a full disk) removes its partial files at once and is tried again;
+after five failures in a row the run is made unverifiable (`reason: io`)
+and the verifier goes on with the next. With `XYNTHEX_MAX_PENDING` (default 2) runs closed and not
+yet verified, the next run holds in `starting` until one is: its status
+says `waitingFor: verification` and names the run (`waitingOn`), and run
+control answers 503. Mismatched and unverifiable runs do not count. The
+entrypoint refuses to start without `nice`, `ionice` or `od`.
+
+Each run has a new seed (8 random bytes from `/dev/urandom`, printed only
+to the service log; set `XYNTHEX_SEED` to fix it). The seed must not be
+guessable: with the seed and the public preset anyone can compute the
+run's exogenous path ahead of the live run, and a seed derived from the
+time is found in a few tries from the run's public start time
+(`startWall`) and id (`runId`, a UUIDv5 of the scenario and the seed).
+After `XYNTHEX_MAX_FAILURES` (default 5) failed runs in a row the
+entrypoint exits, and Swarm restarts the container 10 s later
+(`restart_policy: condition: any`); a crash loop stops after 5 attempts in
+10 minutes; update or restart the service according to your orchestrator to start it
+again. SIGTERM stops the current run (it is closed, or, while it holds for
+a verification, no run starts) and ends the loop; a stopped run is no
+failure.
+
+The public status (`GET /api/v1/status`), `/api/v1/run` and `runStatus`
+name the previous run and its verification (`previous.verification`:
+`verifying`, `verified`, `mismatch` or `unverifiable`, with its `reason`),
+and `verifyMismatch` and `verifyUnverifiable` count the run directories
+that failed it or could not be verified. The client shows a banner for
+any of them.
+
+A run closed by an older build (a deploy changed the core) is
+unverifiable (`reason: build`) for the new one. To seal it, verify it with
+the old image, or with the new one and the drift allowed (recorded in its
+`diag/verify.log`):
+
+```sh
+docker exec <serve container> xynthex verify --allow-core-drift --force /data/runs/<name>
+```
+
+`xynthex verify <run-dir>` takes the runs directory's lock first: while
+the service's verifier holds it, it prints "waiting for the verifier of
+/data/runs to finish" and waits, and the service starts no verifier while
+it holds it. It exits 0 when the run is sealed, 3 on a mismatch and 4 when
+it cannot verify the run; a run that ended so, without `--force`, is
+skipped with the same code. Exit 1 is an IO error or a directory that is
+not a closed run.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `XYNTHEX_PRESET` | `seconds` | `b4`, `rm3`, `seconds`, `short` or `rm3_days` (the presets of `parse_config`) |
+| `XYNTHEX_LENGTH` | `1200` | the length of `seconds` (s), `short` (min) or `rm3_days` (compressed days) |
+| `XYNTHEX_SPEED` | `1` | the speed factor `k` at the start, a decimal above 0 |
+| `XYNTHEX_SEED` | 8 random bytes | the scenario seed (keep it private: see above) |
+| `XYNTHEX_KEEP_RUNS` | `20` | sealed runs kept on the volume, the previous one included |
+| `XYNTHEX_KEEP_ABORTED` | `5` | leftovers of aborted runs kept for inspection |
+| `XYNTHEX_ACCOUNT_CASH` | `10000000000000` | each external account's USDC, in cash quanta (10,000,000 USDC) |
+| `XYNTHEX_ACCOUNT_BASE` | `100000` | each external account's XYZ, in base quanta (100 XYZ) |
+| `XYNTHEX_STOP_GRACE_MS` | `60000` | how long a stop may wait for the run to end before it aborts |
+| `XYNTHEX_MAX_PENDING` | `2` | closed runs waiting for their verification before the next run holds in `starting` |
+| `XYNTHEX_MAX_FAILURES` | `5` | failed runs in a row before the entrypoint exits |
+
+`XYNTHEX_STOP_GRACE_MS` and the compose `stop_grace_period` (3 min) go
+together: on a stop (a deploy, `docker service update`, a node drain)
+Swarm sends SIGTERM, the run ends and is closed, and Swarm kills the task
+after `stop_grace_period`. Keep `stop_grace_period` above the stop grace
+plus the close, which takes seconds (it writes the inputs and the live
+results; the replay is the verifier's, later). A run held for a
+verification stops at once. A run closed but not yet verified when the
+container stops is verified after the next start. The verification of a
+20 minute run took about 11 to 19 minutes on the bench host; a full B4 run
+takes 15 to 30 minutes, so the backlog cap may hold the next run.
+
+The candle history (`GET /api/v1/candles`, XM8-24) keeps
+`gateway.candle_history_s` seconds of one second bars per instrument
+(serve config; default 7,200, 1 to 31,536,000; no stack variable). The
+deployment run is 1,200 s, so the whole run is kept; the memory bound is
+in `docs/design/candle-history.md` section 3.1.
+
+## Ports
+
+Default published ports in `Docker/docker-compose.yml` (all configurable via
+environment variables):
+
+| Default host port | Container | What |
+|---|---|---|
+| `${XYNTHEX_WEB_PORT:-8080}` | web 8080 | the frontend; `/api` (REST) and `/ws` (WebSocket) when proxied via nginx |
+| `${XYNTHEX_FIX_PORT:-9878}` | serve 9878 | FIX 4.4 order entry |
+| `${XYNTHEX_SBE_OE_PORT:-9879}` | serve 9879 | SBE order entry |
+| `${XYNTHEX_SBE_MD_PORT:-9880}` | serve 9880 | SBE market data |
+| `${XYNTHEX_API_PORT:-8444}` | serve 8080 | the gateway's WS and REST listener, direct |
+
+API clients may use either `web` (through nginx) or the direct REST/WS
+port; both reach the same listener.
+
+Container listeners themselves are plaintext HTTP/WS/TCP; for public
+deployments terminate TLS in front of the web, dedicated API/WS, FIX,
+and SBE ports at a reverse proxy or ingress controller so credentials never
+cross an untrusted network in the clear.
+
+## Secrets
+
+Two external Swarm secrets, created by hand on the Swarm manager before the first
+deploy; they are never in the repository.
+
+- `xynthex_operator_token_v1`: one line, the operator token. It gives
+  the operator view and the run control (speed, stop).
+- `xynthex_account_tokens_v1`: one `<account> <token>` a line (`#`
+  starts a comment), accounts 100 to 999. Each token is the account's
+  WS and REST token and also its FIX and SBE order entry secret: the WS
+  edge checks an account token against the account's secret, so they
+  are one value. The FIX SenderCompID of account `N` is `ACCN`. Each
+  account has one order session at a time (`max_sessions` 1), whichever
+  of FIX, SBE or WS opens it.
+
+Tokens are at least 24 characters of `A-Z a-z 0-9 . _ ~ + / = -`, all
+different (no account token equal to another or to the operator token),
+and each account appears once; the entrypoint refuses anything else.
+Create them on a manager node, generating each value into a variable
+first:
+
+```sh
+OP=$(openssl rand -hex 24)
+A100=$(openssl rand -hex 24)
+A101=$(openssl rand -hex 24)
+# Save $OP, $A100 and $A101 in the team's password store now: a Swarm
+# secret cannot be read back.
+printf '%s\n' "$OP" | docker secret create xynthex_operator_token_v1 -
+printf '100 %s\n101 %s\n' "$A100" "$A101" | docker secret create xynthex_account_tokens_v1 -
+unset OP A100 A101
+```
+
+The secret files are mounted read only for the service's user (uid
+10001, mode 0400).
+
+To rotate one (here the operator token; the account tokens are the same
+with `XYNTHEX_ACCOUNT_TOKENS_SECRET`):
+
+1. generate and save the new value, then
+   `printf '%s\n' "$OP" | docker secret create xynthex_operator_token_v2 -`;
+2. in your deployment configuration, set `XYNTHEX_OPERATOR_TOKEN_SECRET=xynthex_operator_token_v2`
+   and redeploy the stack: the current run is stopped (it is closed) and the
+   next run starts with the new token;
+3. once the service runs, `docker secret rm xynthex_operator_token_v1`.
+
+## Operating
+
+- Frontend: `http://<host>:<web-port>/` (default `8080`, or HTTPS via TLS proxy); paste the operator token or an
+  account token in the token prompt.
+- REST, with `Authorization: Bearer <token>`:
+
+  ```sh
+  curl -H "Authorization: Bearer $TOKEN" http://<host>:8444/api/v1/run
+  curl -H "Authorization: Bearer $TOKEN" http://<host>:8444/api/v1/instruments
+  ```
+
+- Run control, operator token only:
+
+  ```sh
+  curl -X POST -H "Authorization: Bearer $OP" -H 'Content-Type: application/json' \
+       -d '{"k":"1.2"}' http://<host>:8444/api/v1/run/speed
+  curl -X POST -H "Authorization: Bearer $OP" http://<host>:8444/api/v1/run/stop
+  ```
+
+  A stop closes the run, and the next run starts at once. A speed change lasts until the end of that run. Raise
+  `k` with care: B4 runs only slightly faster than real time on one core
+  of a current x86_64 host, so a `k` the host cannot drive makes the run
+  lag. While the run holds for a verification, run control answers 503
+  with the run it waits for.
+- Pause: scale the `serve` service to 0 replicas to stop the current run (it
+  is closed) and start none; scale back to 1 to resume
+  with a new run.
+- The frontend survives the end of a run: it shows that the run ended,
+  reconnects with backoff while the next run starts, and starts afresh
+  on the next run's welcome (another `runId`). An open order session
+  does not carry over; open a new one.
+- WebSocket: `ws://<host>:8444/ws` (or `wss://...` behind TLS), first message
+  `{"type":"hello","protocol":1,"token":"<token>"}`; with an account
+  token, `{"type":"openSession","id":1,"cod":"accountDefault"}` opens the
+  order session (`docs/design/gateway.md` 13.8).
+- Logs: the service log shows the run name, the preset and seed, the
+  bound listeners, `closed:` with the live output hash at each run's end,
+  and the verifier's lines (`verify: sealed run …`, `verify: mismatch
+  run …`, `verify: unverifiable run …`); never a token.
+
+## Run directories
+
+Runs live on the named volume `xynthex_runs` at `/data/runs/<UTC
+timestamp>` in the `serve` container. A sealed run (the newest
+`XYNTHEX_KEEP_RUNS` of them are kept) replays with `xynthex replay
+<run-dir>`. A closed run (`pending.json`, `pending.xm`, `inputs.xt`,
+`diag/`) does not replay until it is verified; a mismatched one keeps its
+replay's outputs as `outputs.mismatch` beside `mismatch.json`. An aborted
+run leaves `<name>.diag-staging` beside it (and maybe a run directory with
+no manifest); the newest `XYNTHEX_KEEP_ABORTED` of those are kept.
+
+A B4 run writes about 8 MB of tape a simulated minute, so a 20 minute run
+is about 160 MB and 20 kept runs about 3 GB (a full B4 run is about
+500 MB). The live run holds its tape in memory until its close, and the
+verifier holds one run's inputs and a core while it replays: the
+service's memory limit (4 GB) covers both, and the kernel kills the
+verifier first under pressure (`oom_score_adj` 500); `serve` starts it
+again. A run keeps real time only while the host keeps up: a higher `k`
+than the host can drive makes the run lag.
+
+The history store (XM9-M1b, `docs/design/history-store.md`) is off
+unless the serve configuration has `"history"` (the stack's entrypoint
+writes `"history": true` by default; `XYNTHEX_HISTORY=0` turns it off):
+`true` for the defaults, or an object with `path` (default `<runs_dir>/history.db`),
+`feed` (default the first external feed), `queue` (65,536 releases),
+`restart_warn` (3) and `retention` (`linear_1s_days` 30,
+`option_1s_days` 3, `linear_1m_days` null for ever,
+`option_1m_after_expiry_days` 90). It lives on the runs volume and
+outlives every run; at the B4 rate it grows about 6 MB a simulated
+hour, about 4.3 GB at 30 days of 1 s bars. It needs the carried start
+(XM9-M1a): without it each run goes back in time, starts a new segment
+of the store (the earlier timeline is kept, hidden from the default
+reads) and the status warns. A lost or corrupt file, or one of the
+first schema (version 1, refused at open with "schema version 1, this
+build reads 2"), is rebuilt from the kept runs with
+`xynthex history rebuild [--feed <id>] [--config <serve.json>] <db>
+<run-dir>...`, into a new path, from every kept run in order, with
+serve stopped; then the new file replaces the old one. `--config`
+takes the serve configuration's `history.retention`, so the rebuild
+ages what the live store aged. Never rebuild into the live file: a run
+replayed into a store that holds later rows reads as time going back
+and starts a segment over the store's history. The command refuses a file that
+holds rows unless `--force` is given. A damaged file found at open is
+moved aside with its `-wal` and `-shm` (`history.db.corrupt-<secs>`);
+any other open error (a lock held, a full disk, a bad path) leaves the
+file alone and the run goes on without the store, which the status
+reports as `failed`.
+
+## Building the images
+
+```sh
+export XYNTHEX_IMAGE_REPO=<registry>/<group>/xynthex
+scripts/docker-images.sh                 # build serve and web from HEAD
+scripts/docker-images.sh --push [<commit>]   # and push them
+```
+
+The images are always built for `linux/amd64` (the Swarm nodes), also
+on another host. The script builds from a clean shallow clone of the
+commit, so uncommitted changes are never in an image and it works from
+a worktree; the `serve` build reads the core fingerprint from that
+clone's git (`crates/xynthex-scenarios/build.rs`). The tag is
+`<version>-<short commit>` and the label
+`org.opencontainers.image.revision` holds the full commit. The build
+needs no credential; the push needs a registry login. The manual CI job
+`docker-images:linux-x86_64` (tags and the default branch) does the same
+with the project's registry.
+
+A push prints each image as `<repo>/<name>:<tag>@sha256:<digest>`. Pass
+`XYNTHEX_IMAGE_TAG` / digests via your deployment environment or an external
+override outside the public repository.

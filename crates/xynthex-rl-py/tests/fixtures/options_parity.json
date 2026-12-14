@@ -1,0 +1,17 @@
+{
+  "note": "XM6-10c options parity episode: two agents, jump crash on the live process, options gate profile, role None; the same action rows sent from Rust and from Python give these sealed hashes. Agent 41 quotes slot 0 and is refused at step 1 (a hedge on an option slot, resent as Hold); agent 42 holds.",
+  "env": "options",
+  "scenario": "jump-crash",
+  "agents": 2,
+  "max_steps": 4,
+  "seed": 4,
+  "actions": [
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  ],
+  "input_hash": "0b47a234f9494b5c983328fefe3e4bd14e204a039bca3f66699e838f5414ac50",
+  "output_hash": "d9cfe5bc9d25bc2f0fd94594bf74d748f2940ab896883bd509986972aefd6b0a",
+  "refusals": [[41, 1000002250000000]]
+}

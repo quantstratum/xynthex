@@ -1,0 +1,854 @@
+//! The FIX edge: configuration, the CompID lookup, the connection task and
+//! the accept loop (`docs/design/gateway.md` 12.2, 12.3, 7.2).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use ironfix_core::types::CompId;
+use ironfix_engine::{
+    Acceptor, AcceptorRegistry, InboundValidation, LogonIdentity, LookupError, SessionConfig,
+    SessionLookup, ValidationPolicy,
+};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use xynthex_core::sessions::CloseReason;
+use xynthex_gateway::auth::{Credentials, SignedTokenVerifier};
+use xynthex_gateway::registry::Registry;
+use xynthex_types::AccountId;
+
+use crate::app::{CONNECTION, Context, FixApp, Live, ViewSource, close_reason_of};
+use crate::definitions::{security_list, security_list_refused, security_status};
+use crate::dictionary::xynthex_fix44;
+use crate::inbound::OwnOrder;
+use crate::outbound::{Report, end_marker, gap_marker, record_instrument, render, replayed};
+use ironfix_core::MsgType;
+use ironfix_engine::Connection;
+use xynthex_core::outputs::CoreOutput;
+use xynthex_core::venue::VenueOutput;
+use xynthex_gateway::reports::ReplayCursor;
+
+/// The FIX edge's part of the gateway configuration (gateway.md 7.2, 12.3).
+/// It holds no secret: the passwords are in the gateway's [`Credentials`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixConfig {
+    /// `TargetCompID (56)` of every session: `XYNTHEX`.
+    pub target_comp_id: String,
+    /// Each client `SenderCompID` and the account it is declared for. An
+    /// account lists at least `max_sessions` CompIDs.
+    pub comp_ids: BTreeMap<String, AccountId>,
+    /// The bound on the wait for an open's pairing (default 10 s).
+    pub open_wait: Duration,
+    /// The largest `HeartBtInt (108)` a client may ask for, in seconds
+    /// (default [`DEFAULT_MAX_HEARTBEAT_SECS`]), well under the engine's
+    /// 3 600; 0 is always refused.
+    pub max_heartbeat_secs: u64,
+    /// The most connections at once; more are refused at accept.
+    pub max_connections: usize,
+    /// The run's cash decimals, for `CashDecimals (20017)`.
+    pub cash_decimals: u32,
+    /// The XYZ base quantum as a published decimal, for `XyzQuantum (20018)`.
+    pub xyz_quantum: String,
+}
+
+/// The default largest `HeartBtInt` a client may ask for.
+pub const DEFAULT_MAX_HEARTBEAT_SECS: u64 = 120;
+
+impl FixConfig {
+    /// The account `comp_id` is declared for.
+    #[must_use]
+    pub fn account_of(&self, comp_id: &str) -> Option<AccountId> {
+        self.comp_ids.get(comp_id).copied()
+    }
+}
+
+/// The [`SessionLookup`] of the edge: a Logon from a declared CompID to
+/// `XYNTHEX` gets a session, any other is refused by the engine.
+pub struct CompIdLookup {
+    app: Arc<FixApp>,
+    config: Arc<FixConfig>,
+    validation: InboundValidation,
+}
+
+impl std::fmt::Debug for CompIdLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompIdLookup").finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl SessionLookup<FixApp> for CompIdLookup {
+    async fn lookup(
+        &self,
+        identity: &LogonIdentity,
+    ) -> Result<Option<Acceptor<FixApp>>, LookupError> {
+        let target = identity.target_comp_id().as_str();
+        let sender = identity.sender_comp_id().as_str();
+        if target != self.config.target_comp_id
+            || (self.config.account_of(sender).is_none() && !self.app.allows_dynamic_comp_ids())
+        {
+            return Ok(None);
+        }
+        let ours = CompId::new(&self.config.target_comp_id)
+            .map_err(|e| LookupError::new(e.to_string()))?;
+        let theirs = CompId::new(sender).map_err(|e| LookupError::new(e.to_string()))?;
+        let config = SessionConfig::new(ours, theirs, "FIX.4.4");
+        Ok(Some(
+            Acceptor::new(config, Arc::clone(&self.app))
+                .with_inbound_validation(self.validation.clone()),
+        ))
+    }
+}
+
+/// What one connection task pushed when it ended (12.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionEnd {
+    /// The handshake failed with no accepted open: nothing was pushed.
+    Refused,
+    /// The handshake failed after the open was accepted: one close,
+    /// `Disconnect`.
+    HandshakeFailed,
+    /// The established session ended: one close with this reason.
+    Closed(CloseReason),
+}
+
+/// Why the edge could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum FixError {
+    /// The dictionary failed to load.
+    #[error("the FIX 4.4 dictionary: {0}")]
+    Dictionary(String),
+    /// An account lists fewer CompIDs than its `max_sessions`: its
+    /// concurrent sessions need distinct CompIDs (12.3).
+    #[error("account {account} lists {listed} CompIDs for {max_sessions} sessions")]
+    TooFewCompIds {
+        /// The account.
+        account: u32,
+        /// CompIDs listed.
+        listed: usize,
+        /// Its `max_sessions`.
+        max_sessions: u32,
+    },
+}
+
+/// The FIX order entry edge.
+pub struct FixEdge {
+    registry: Arc<AcceptorRegistry<FixApp>>,
+    app: Arc<FixApp>,
+    connections: Arc<Semaphore>,
+    max_connections: usize,
+    accept_errors: AtomicU64,
+}
+
+impl std::fmt::Debug for FixEdge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixEdge")
+            .field("max_connections", &self.max_connections)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FixEdge {
+    /// The edge over the gateway's session registry and configured secrets.
+    ///
+    /// # Errors
+    ///
+    /// [`FixError`] if the dictionary fails to load.
+    pub fn new(
+        registry: Arc<Registry>,
+        credentials: Arc<Credentials>,
+        config: FixConfig,
+        views: Arc<dyn ViewSource>,
+    ) -> Result<Self, FixError> {
+        Self::new_with_verifier(registry, credentials, None, config, views)
+    }
+
+    /// The edge over the gateway's session registry, configured secrets, and an
+    /// optional Ed25519 [`SignedTokenVerifier`] for dynamic `SenderCompID`
+    /// public logons (ADR 0019).
+    ///
+    /// # Errors
+    ///
+    /// [`FixError`] if the dictionary fails to load or static CompIDs are
+    /// insufficient.
+    pub fn new_with_verifier(
+        registry: Arc<Registry>,
+        credentials: Arc<Credentials>,
+        signed_verifier: Option<SignedTokenVerifier>,
+        config: FixConfig,
+        views: Arc<dyn ViewSource>,
+    ) -> Result<Self, FixError> {
+        // Each declared account with CompIDs lists at least max_sessions of
+        // them (12.3; review L6).
+        let mut listed: std::collections::BTreeMap<AccountId, usize> =
+            std::collections::BTreeMap::new();
+        for account in config.comp_ids.values() {
+            *listed.entry(*account).or_default() += 1;
+        }
+        for (account, n) in &listed {
+            if let Some(a) = registry.account(*account)
+                && *n < a.max_sessions as usize
+            {
+                return Err(FixError::TooFewCompIds {
+                    account: account.0,
+                    listed: *n,
+                    max_sessions: a.max_sessions,
+                });
+            }
+        }
+        let dict = xynthex_fix44().map_err(|e| FixError::Dictionary(e.to_string()))?;
+        let validation = InboundValidation::new(Arc::new(dict), ValidationPolicy::Reject);
+        let config = Arc::new(config);
+        let mut fix_app = FixApp::new(registry, credentials, Arc::clone(&config), views);
+        if let Some(verifier) = signed_verifier {
+            fix_app = fix_app.with_signed_verifier(verifier);
+        }
+        let app = Arc::new(fix_app);
+        let lookup = CompIdLookup {
+            app: Arc::clone(&app),
+            config: Arc::clone(&config),
+            validation,
+        };
+        let max_connections = config.max_connections;
+        Ok(Self {
+            registry: Arc::new(AcceptorRegistry::new().with_lookup(Arc::new(lookup))),
+            app,
+            connections: Arc::new(Semaphore::new(max_connections)),
+            max_connections,
+            accept_errors: AtomicU64::new(0),
+        })
+    }
+
+    /// Serves one connection to its end and pushes at most one close for
+    /// it (12.3, keyed by connection). Socketless tests call it on an
+    /// in-memory stream.
+    pub async fn serve_connection<S>(&self, stream: S) -> ConnectionEnd
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let registry = Arc::clone(&self.registry);
+        let app = Arc::clone(&self.app);
+        CONNECTION
+            .scope(std::cell::RefCell::new(Context::default()), async move {
+                let served = registry.serve_stream(stream).await;
+                let opened = CONNECTION.with(|c| c.borrow_mut().opened.take());
+                match (served, opened) {
+                    (Err(_), None) => ConnectionEnd::Refused,
+                    (Err(_), Some(session)) => {
+                        close_off_runtime(&session, CloseReason::Disconnect);
+                        ConnectionEnd::HandshakeFailed
+                    }
+                    (Ok(connection), opened) => {
+                        let live = CONNECTION.with(|c| c.borrow_mut().live.take());
+                        match live {
+                            Some((live, inbox)) => {
+                                session_loop(&app, &connection, &live, inbox).await;
+                                app.forget(connection.session_id(), &live);
+                            }
+                            None => connection.wait_closed().await,
+                        }
+                        let reason = close_reason_of(connection.close_reason().as_ref());
+                        match opened {
+                            Some(session) => {
+                                close_off_runtime(&session, reason);
+                                ConnectionEnd::Closed(reason)
+                            }
+                            // An established session always went through
+                            // from_admin in this task; without an accepted
+                            // open nothing is pushed.
+                            None => ConnectionEnd::Refused,
+                        }
+                    }
+                }
+            })
+            .await
+    }
+
+    /// The accept loop: at most `max_connections` connections at once; a
+    /// connection over the limit is closed at accept, before any FIX byte.
+    ///
+    /// # Errors
+    ///
+    /// The listener failed.
+    pub async fn run(self: Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
+        self.run_on(listener).await
+    }
+
+    /// The accept loop over any [`Listen`]: a transient accept error (out
+    /// of descriptors, an aborted connection) is counted, followed by a
+    /// short pause, and the loop goes on; only an error that means the
+    /// listener itself is gone ends it (review M3).
+    ///
+    /// # Errors
+    ///
+    /// The listener is gone.
+    pub async fn run_on<L: Listen>(self: Arc<Self>, mut listener: L) -> std::io::Result<()> {
+        loop {
+            let stream = match listener.accept().await {
+                Ok(stream) => stream,
+                Err(e) if transient(&e) => {
+                    self.accept_errors.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let Ok(permit) = Arc::clone(&self.connections).try_acquire_owned() else {
+                drop(stream);
+                continue;
+            };
+            let edge = Arc::clone(&self);
+            tokio::spawn(async move {
+                let _end = edge.serve_connection(stream).await;
+                drop(permit);
+            });
+        }
+    }
+
+    /// `AdlClose` records not rendered for a missing position side, a hub
+    /// defect: `serve` reports it in `diag/` with
+    /// [`FixEdge::accept_errors`] (XM4-16).
+    #[must_use]
+    pub fn adl_without_side(&self) -> u64 {
+        self.app.adl_without_side.load(Ordering::Relaxed)
+    }
+
+    /// Transient accept errors seen so far.
+    #[must_use]
+    pub fn accept_errors(&self) -> u64 {
+        self.accept_errors.load(Ordering::Relaxed)
+    }
+}
+
+/// The pause after a transient accept error.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
+
+/// Accept errors that pass: the listener is still there.
+fn transient(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        e.kind(),
+        K::ConnectionAborted | K::ConnectionReset | K::Interrupted | K::WouldBlock | K::TimedOut
+    ) || e.raw_os_error().is_some_and(|code| {
+        // Out of descriptors, buffers or memory: the libc values of the
+        // target, so Linux and macOS behave the same (ENOBUFS is 105 on
+        // one and 55 on the other).
+        [libc::ENFILE, libc::EMFILE, libc::ENOBUFS, libc::ENOMEM].contains(&code)
+    })
+}
+
+/// A source of accepted connections.
+pub trait Listen: Send {
+    /// The accepted stream.
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+    /// The next connection.
+    fn accept(&mut self)
+    -> impl std::future::Future<Output = std::io::Result<Self::Stream>> + Send;
+}
+
+impl Listen for TcpListener {
+    type Stream = tokio::net::TcpStream;
+    async fn accept(&mut self) -> std::io::Result<Self::Stream> {
+        TcpListener::accept(self).await.map(|(s, _)| s)
+    }
+}
+
+/// Pushes a session's close without blocking the async runtime (review
+/// M2): `try_close` never waits; when the ingress reserve is full the
+/// registry defers it and pushes it, with this reason, at a later notice.
+/// It is the session's one close either way.
+fn close_off_runtime(session: &xynthex_gateway::registry::GatewaySession, reason: CloseReason) {
+    let _ = session.try_close(reason);
+}
+
+/// Writes one report to the connection.
+async fn send(connection: &Connection, report: &Report) {
+    let Ok(msg_type) = report.msg_type.parse::<MsgType>() else {
+        return;
+    };
+    let mut message = connection.acquire(msg_type);
+    for (tag, value) in &report.fields {
+        message.push_str(*tag, value);
+    }
+    let _ = connection.send(message).await;
+}
+
+/// An established session (12.6): the records the hub queues for it,
+/// rendered in order, and the edge rejects of its inbound messages, until
+/// the connection closes. The session's own `Accepted` records feed its
+/// `ClOrdId` map (S5) before their `8` is written.
+async fn session_loop(
+    app: &FixApp,
+    connection: &Connection,
+    live: &Live,
+    mut inbox: tokio::sync::mpsc::UnboundedReceiver<Report>,
+) {
+    let me = live.gateway.id().0;
+    // At most one record taken from the queue and not yet written: one whose
+    // instrument the session's catalog does not know, waiting for a refresh
+    // to learn it (nothing is rendered with a guessed
+    // tick). While it waits nothing more is taken, so later records stay in
+    // the bounded queue, whose overflow closes the session `SlowConsumer`
+    // (8.3, I13).
+    let mut blocked: Option<Held> = None;
+    // The answer to the `U1` being served (12.8): at most 1,000 records and
+    // two markers, taken from the store only while the live queue is below
+    // half its capacity (S7) and only once the previous answer is written.
+    let mut answer: std::collections::VecDeque<Held> = std::collections::VecDeque::new();
+    let mut replay: Option<Replay> = None;
+    // The session's definition subscription (12.5, `263 = 1`), if any.
+    let mut listing = Listings::default();
+    loop {
+        listing.serve(app, connection, live).await;
+        // A queue the hub marked slow (8.3, I13): the session is closed
+        // `SlowConsumer` (the one close, if no other was taken first) and the
+        // client is logged out with that reason.
+        if live.gateway.reports().state() == xynthex_gateway::outbound::OutboundState::Slow {
+            if live.gateway.reports().take_slow_close() {
+                close_off_runtime(&live.gateway, CloseReason::SlowConsumer);
+            }
+            let _ = connection.logout_with_text("SlowConsumer").await;
+            connection.wait_closed().await;
+            return;
+        }
+        if replay.is_none()
+            && answer.is_empty()
+            && let Some((req, from)) = live
+                .replays
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front()
+        {
+            match live.gateway.store() {
+                Some(store) => {
+                    replay = Some(Replay {
+                        cursor: ReplayCursor::new(store, from),
+                        req,
+                        left: REPLAY_MAX,
+                    });
+                }
+                None => answer.push_back(Held::End(end_marker(&req, from - 1, 0))),
+            }
+        }
+        // One slice of the answer at a time, each taken only while the live
+        // queue is below half its capacity, with the live queue drained
+        // between slices: a replay cannot push the live
+        // queue into `SlowConsumer`.
+        if answer.is_empty()
+            && let Some(r) = &mut replay
+            && let Some(step) = r
+                .cursor
+                .step(live.gateway.reports(), REPLAY_SLICE.min(r.left))
+        {
+            if let Some(oldest) = step.gap {
+                answer.push_back(Held::Marker(gap_marker(&r.req, oldest)));
+            }
+            let n = step.records.len();
+            for record in step.records {
+                answer.push_back(Held::Replay(record, r.req.clone()));
+            }
+            r.left -= n;
+            if r.left == 0 || n == 0 || step.through >= step.latest {
+                answer.push_back(Held::End(end_marker(&r.req, step.through, step.latest)));
+                replay = None;
+            }
+        }
+        let mut refreshed = false;
+        while let Some(item) = blocked
+            .take()
+            .or_else(|| answer.pop_front())
+            .or_else(|| live.gateway.reports().pop().map(Held::Live))
+        {
+            if let Some(id) = item.record().and_then(record_instrument) {
+                let known = |live: &Live| {
+                    live.catalog
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains_key(&id)
+                };
+                if !known(live) && !refreshed {
+                    refreshed = true;
+                    let _ = app.refresh(live).await;
+                }
+                if !known(live) {
+                    blocked = Some(item);
+                    break;
+                }
+            }
+            let catalog = FixApp::catalog_of(live);
+            let report = match item {
+                Held::Live(record) => {
+                    note_own_order(live, &record, me);
+                    count_defects(app, &record);
+                    render(
+                        &record,
+                        &catalog,
+                        Some(live.gateway.id()),
+                        app.cash_decimals(),
+                    )
+                }
+                Held::Replay(record, req) => {
+                    render(&record, &catalog, None, app.cash_decimals()).map(|r| replayed(r, &req))
+                }
+                Held::Marker(report) => Some(report),
+                Held::End(report) => {
+                    let _ = live.recoveries.try_update(
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                        |n| n.checked_sub(1),
+                    );
+                    Some(report)
+                }
+            };
+            if let Some(report) = report {
+                send(connection, &report).await;
+            }
+        }
+        // A pending `U1` is taken as soon as the previous answer is written.
+        let pending = !live
+            .replays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty();
+        let retry = async {
+            if blocked.is_some() {
+                tokio::time::sleep(HELD_RETRY).await;
+            } else if replay.is_some() || pending {
+                // The next slice or request, as soon as the live queue
+                // allows it.
+                tokio::task::yield_now().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = connection.wait_closed() => {
+                listing.close();
+                return;
+            }
+            () = live.wake.notified() => {}
+            () = retry => {}
+            Some(report) = inbox.recv() => send(connection, &report).await,
+        }
+    }
+}
+
+/// The most market data messages a definition subscription holds before
+/// the hub drops it (the subscriber policy, 8.3); the edge then subscribes
+/// again and sends a fresh snapshot.
+const LISTING_CAPACITY: usize = 1 << 16;
+
+/// A session's definition subscription (12.5).
+#[derive(Default)]
+struct Listings {
+    sub: Option<Subscription>,
+}
+
+/// A definition subscription: its queue, its `SecurityReqID`, and the
+/// specs it has sent with their statuses, for the `f` of a status change.
+type Subscription = (
+    xynthex_gateway::outbound::Outbound<Arc<xynthex_gateway::feeds::MdMessage>>,
+    String,
+    std::collections::BTreeMap<
+        xynthex_types::InstrumentId,
+        (
+            xynthex_types::ValidatedSpec,
+            xynthex_core::router::InstrumentStatus,
+        ),
+    >,
+);
+
+impl Listings {
+    fn close(&mut self) {
+        if let Some((queue, ..)) = self.sub.take() {
+            queue.close();
+        }
+    }
+
+    /// Answers the session's `x` requests and writes what its subscription
+    /// released: a `y` for each new instrument, an `f` for each status
+    /// change. A subscription the hub dropped for falling behind is
+    /// renewed with a fresh snapshot, which carries every status.
+    async fn serve(&mut self, app: &FixApp, connection: &Connection, live: &Live) {
+        loop {
+            let ask = live
+                .lists
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front();
+            let Some(req) = ask else {
+                break;
+            };
+            if req.updates {
+                self.close();
+                self.subscribe(app, connection, live, req.req_id).await;
+            } else {
+                let answer = app.definitions(live).await;
+                send(
+                    connection,
+                    &list_answer(&req.req_id, live.next_response(), &answer),
+                )
+                .await;
+            }
+            let _ = live
+                .list_asks
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        }
+        let dropped = self
+            .sub
+            .as_ref()
+            .is_some_and(|(q, ..)| q.state() == xynthex_gateway::outbound::OutboundState::Dropped);
+        if dropped && let Some((_, req, _)) = self.sub.take() {
+            self.subscribe(app, connection, live, req).await;
+        }
+        let Some((queue, req, specs)) = &mut self.sub else {
+            return;
+        };
+        let mut reports = Vec::new();
+        while let Some(m) = queue.pop() {
+            match &*m {
+                xynthex_gateway::feeds::MdMessage::Definition { spec, .. } => {
+                    let s = spec.spec();
+                    live.catalog
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(s.id, crate::app::listed_of(s));
+                    // A new instrument is active (13.2).
+                    let status = xynthex_core::router::InstrumentStatus::Active;
+                    specs.insert(s.id, (spec.clone(), status));
+                    reports.push(security_list(req, live.next_response(), [(s, status)]));
+                }
+                xynthex_gateway::feeds::MdMessage::Status {
+                    instrument, status, ..
+                } => {
+                    if let Some((spec, known)) = specs.get_mut(instrument) {
+                        *known = *status;
+                        reports.push(security_status(req, spec.spec(), *status));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for report in &reports {
+            send(connection, report).await;
+        }
+    }
+
+    async fn subscribe(&mut self, app: &FixApp, connection: &Connection, live: &Live, req: String) {
+        let wake = Arc::clone(&live.wake);
+        let queue = xynthex_gateway::outbound::Outbound::new(
+            xynthex_gateway::outbound::ConnectionKind::Subscriber,
+            LISTING_CAPACITY,
+            move || wake.notify_one(),
+        );
+        let answer = app.subscribe(live, queue.clone()).await;
+        send(
+            connection,
+            &list_answer(&req, live.next_response(), &answer),
+        )
+        .await;
+        match answer {
+            crate::app::Definitions::Released(defs) => {
+                let specs = defs
+                    .into_iter()
+                    .map(|(s, status)| (s.spec().id, (s, status)))
+                    .collect();
+                self.sub = Some((queue, req, specs));
+            }
+            _ => queue.close(),
+        }
+    }
+}
+
+/// The `y` of an `x` answer: the instruments with their statuses, an empty
+/// list for an account with no feed, or a refusal: `IngressFull` when the
+/// hub did not answer, `SessionLimit:subscribers` when the feed has its
+/// most subscribers (12.5).
+fn list_answer(req: &str, id: u64, answer: &crate::app::Definitions) -> Report {
+    match answer {
+        crate::app::Definitions::Released(defs) => {
+            security_list(req, id, defs.iter().map(|(s, status)| (s.spec(), *status)))
+        }
+        crate::app::Definitions::UnknownFeed => security_list(req, id, std::iter::empty()),
+        crate::app::Definitions::NoAnswer => security_list_refused(req, id, "IngressFull"),
+        crate::app::Definitions::Full => security_list_refused(req, id, "SessionLimit:subscribers"),
+    }
+}
+
+/// Counts a record the renderer refuses for a hub defect: an `AdlClose`
+/// without the side of the position before it (S7).
+fn count_defects(app: &FixApp, record: &xynthex_gateway::reports::Record) {
+    if matches!(record.output, VenueOutput::Core(CoreOutput::AdlClose(_)))
+        && record.position_side.is_none()
+    {
+        app.adl_without_side.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The most records in one `U1` answer (S7).
+const REPLAY_MAX: usize = 1_000;
+
+/// The records of an answer taken from the store at once.
+const REPLAY_SLICE: usize = 64;
+
+/// The `U1` being answered.
+struct Replay {
+    cursor: ReplayCursor,
+    req: String,
+    /// Records the answer may still hold.
+    left: usize,
+}
+
+/// One item the connection task writes.
+enum Held {
+    /// A record from the session's live queue.
+    Live(Arc<xynthex_gateway::reports::Record>),
+    /// A record replayed for a `U1`, with its `AccountReportReqID`.
+    Replay(Arc<xynthex_gateway::reports::Record>, String),
+    /// A `U2` gap marker.
+    Marker(Report),
+    /// The end `U2` of an answer: once written, the request is done.
+    End(Report),
+}
+
+impl Held {
+    fn record(&self) -> Option<&xynthex_gateway::reports::Record> {
+        match self {
+            Self::Live(r) | Self::Replay(r, _) => Some(r),
+            Self::Marker(_) | Self::End(_) => None,
+        }
+    }
+}
+
+/// How often a session retries the records it holds for an unknown
+/// instrument.
+const HELD_RETRY: Duration = Duration::from_millis(100);
+
+/// The session's `ClOrdId` map (S5): an own `Accepted` adds the order
+/// before its `8` is written, an own `Replaced` the session requested
+/// renames it to the replace's `ClOrdID` (strict FIX 4.4 chaining), and a
+/// terminal `Done` removes it.
+fn note_own_order(live: &Live, record: &xynthex_gateway::reports::Record, me: u32) {
+    let mut orders = live
+        .orders
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    bind_own_order(&mut orders, record, me);
+    // The core answered the session's `D` or `G`: its `ClOrdID` is no
+    // longer pending (bound above if accepted). Only that
+    // answer: an `F`'s answer never frees a name a pending `G` holds.
+    if record.requesting_session.map(|s| s.0) == Some(me)
+        && answers_new_or_replace(&record.output)
+        && let Some(name) = record
+            .request_ref
+            .as_ref()
+            .and_then(|r| crate::inbound::ids_of(r).0)
+            .and_then(|c| crate::numbers::cl_ord_id(&c))
+        // A refused trigger cancel names the trigger, not the `F`: it
+        // answers no `D`, so it frees nothing.
+        && !matches!(
+            &record.output,
+            VenueOutput::Trigger(xynthex_core::triggers::TriggerEvent::Rejected { cl_ord_id, .. })
+                if *cl_ord_id != name
+        )
+    {
+        orders.release(&name);
+    }
+}
+
+/// Whether `output` is the core's answer to a `New` or a `Replace`: the
+/// outputs that end a pending `ClOrdID` (S5).
+const fn answers_new_or_replace(output: &VenueOutput) -> bool {
+    matches!(
+        output,
+        VenueOutput::Core(
+            CoreOutput::Accepted { .. }
+                | CoreOutput::Rejected { .. }
+                | CoreOutput::Replaced { .. }
+                | CoreOutput::ReplaceRejected { .. }
+        ) | VenueOutput::Trigger(
+            xynthex_core::triggers::TriggerEvent::Accepted { .. }
+                | xynthex_core::triggers::TriggerEvent::Rejected { .. }
+        )
+    )
+}
+
+fn bind_own_order(
+    orders: &mut crate::inbound::OwnOrders,
+    record: &xynthex_gateway::reports::Record,
+    me: u32,
+) {
+    // The session's triggers (XM8-15b): named from their `Accepted` until
+    // they fire or are cancelled.
+    if let VenueOutput::Trigger(e) = &record.output {
+        use xynthex_core::triggers::TriggerEvent;
+        match e {
+            TriggerEvent::Accepted { id, trigger }
+                if trigger.owner
+                    == xynthex_core::orders::Owner::Session(xynthex_types::SessionId(me)) =>
+            {
+                orders.trigger_accepted(trigger.cl_ord_id, *id);
+            }
+            TriggerEvent::Fired { id, .. } | TriggerEvent::Cancelled { id, .. } => {
+                orders.trigger_ended(*id);
+            }
+            _ => {}
+        }
+        return;
+    }
+    let Some(a) = record.as_of.as_ref() else {
+        return;
+    };
+    if a.owner_session != me {
+        return;
+    }
+    match &record.output {
+        VenueOutput::Core(CoreOutput::Accepted { .. }) => {
+            orders.accepted(
+                a.cl_ord_id,
+                OwnOrder {
+                    order: a.order,
+                    instrument: a.instrument,
+                    side: a.side,
+                },
+            );
+        }
+        VenueOutput::Core(CoreOutput::Replaced { .. })
+            if record.requesting_session.map(|s| s.0) == Some(me) =>
+        {
+            let new = record
+                .request_ref
+                .as_ref()
+                .and_then(|r| crate::inbound::ids_of(r).0)
+                .and_then(|c| crate::numbers::cl_ord_id(&c));
+            if let Some(new) = new {
+                orders.replaced(a.order, new);
+            }
+        }
+        VenueOutput::Core(CoreOutput::Done { .. }) => orders.done(a.order),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_accept_errors_use_the_target_errno_values() {
+        for code in [libc::ENFILE, libc::EMFILE, libc::ENOBUFS, libc::ENOMEM] {
+            assert!(
+                transient(&std::io::Error::from_raw_os_error(code)),
+                "{code}"
+            );
+        }
+        assert!(transient(&std::io::Error::from(
+            std::io::ErrorKind::ConnectionAborted
+        )));
+        assert!(!transient(&std::io::Error::from_raw_os_error(libc::EBADF)));
+        assert!(!transient(&std::io::Error::other("listener gone")));
+    }
+}

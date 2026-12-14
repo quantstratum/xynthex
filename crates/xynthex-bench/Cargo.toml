@@ -1,0 +1,31 @@
+[package]
+name = "xynthex-bench"
+description = "The reference benchmark harness: the baseline roster, its points, the baseline runs configuration and benchmark group, and the result table."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-bench"
+readme = "../../README.md"
+keywords = ["benchmark", "market-making", "simulation", "trading", "baseline"]
+categories = ["simulation", "finance"]
+publish = true
+
+[dependencies]
+rust_decimal.workspace = true
+xynthex-agents.workspace = true
+xynthex-metrics.workspace = true
+xynthex-registry.workspace = true
+xynthex-scenarios.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+
+[dev-dependencies]
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+
+[lints]
+workspace = true

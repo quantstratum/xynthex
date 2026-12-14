@@ -1,0 +1,546 @@
+/* Shared components of the design system (XM8-02), on the tokens. */
+
+.icon {
+  display: inline-block;
+  flex: none;
+  background: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+}
+
+.num {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Text styles of the design (ui/... and num/...). */
+.overline {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 12px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+.caption {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: 0.2px;
+}
+.label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.heading {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.1px;
+}
+.muted {
+  color: var(--text-muted);
+}
+.secondary {
+  color: var(--text-secondary);
+}
+.buy {
+  color: var(--buy-text);
+}
+.sell {
+  color: var(--sell-text);
+}
+
+/* Badge: Accent, NeedsBackend (dashed), side tones. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 12px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+.needsBackend {
+  background: none;
+  border: 1px dashed var(--status-sealing);
+  color: var(--status-sealing);
+  padding: 1px 5px;
+}
+.badgeBuy {
+  background: var(--buy-subtle);
+  color: var(--buy-text);
+}
+.badgeSell {
+  background: var(--sell-subtle);
+  color: var(--sell-text);
+}
+
+/* Chip: timeframes, indicator toggles, shortcuts. */
+.chip {
+  height: 22px;
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--text-secondary);
+  font-family: var(--font-num);
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chip:hover {
+  background: var(--bg-hover);
+}
+.chip[aria-pressed='true'] {
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+.chip:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* Buttons. */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  height: var(--size-control);
+  padding: 0 var(--space-12);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--accent-default);
+  color: var(--text-on-accent);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.button:disabled,
+.button[data-shut] {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.secondaryButton {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.small {
+  height: var(--size-control-sm);
+  padding: 0 var(--space-8);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.buyButton {
+  background: var(--buy-default);
+  color: var(--text-on-side);
+}
+.sellButton {
+  background: var(--sell-default);
+  color: var(--text-on-side);
+}
+.block {
+  width: 100%;
+}
+.large {
+  height: 40px;
+}
+
+/* Underline tabs (panel headers) and segment tabs (compact switches). */
+.tabs {
+  display: flex;
+  /* Its own height in a panel's column: wrapped onto two rows it never
+     shrinks (a shrunk row was cut 7 px at the panel's top). */
+  flex: none;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 0;
+}
+.tabs.flush {
+  /* A heading over a table: its text on the table's first column. */
+  padding-inline: 0;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  height: 36px;
+  padding: 0 var(--space-12);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tab[aria-selected='true'],
+.tab.tabHeading {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-default);
+}
+.tabHeading {
+  margin: 0;
+  /* A heading, not a tab: no pointer. */
+  cursor: default;
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-default);
+}
+.tabCount {
+  font-family: var(--font-num);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 14px;
+}
+.tab[aria-selected='true'] .tabCount,
+.tabHeading .tabCount {
+  color: var(--accent-text);
+}
+.segment {
+  display: flex;
+  gap: var(--space-4);
+  width: 100%;
+}
+.segmentTab {
+  flex: 1 1 0;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.segmentTab[aria-pressed='true'] {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.segmentTab:disabled {
+  cursor: not-allowed;
+}
+
+/* Fields. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+}
+.fieldLabel {
+  /* The label and its hint keep a gap; a hint that does not fit beside
+     the label wraps under it (the label itself never breaks). */
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: 0.2px;
+  color: var(--text-secondary);
+}
+.fieldLabel > :first-child {
+  white-space: nowrap;
+}
+.fieldHint {
+  font-family: var(--font-num);
+  color: var(--text-muted);
+}
+.inputBox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  height: var(--size-control);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  overflow: hidden;
+}
+.inputBox:focus-within {
+  border: 1.5px solid var(--focus-ring);
+}
+.inputBox:has(input[aria-invalid='true']) {
+  border-color: var(--status-error);
+}
+.inputBox input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  text-align: right;
+  font-family: var(--font-num);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: -0.1px;
+  color: var(--text-primary);
+}
+.inputBox input:disabled {
+  color: var(--text-muted);
+}
+.unit {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 30px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.stepper:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+.select {
+  height: 28px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.checkbox input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent-default);
+}
+
+/* Panels. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+.panelHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: 32px;
+  padding: 0 var(--space-12);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.spacer {
+  flex: 1 1 auto;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: 16px;
+}
+.row > :first-child {
+  flex: 1 1 auto;
+}
+.notice {
+  display: flex;
+  gap: var(--space-8);
+  padding: var(--space-8) 10px;
+  border-radius: var(--radius-md);
+  background: var(--status-sealing-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.noticeError {
+  background: var(--status-error-subtle);
+}
+.empty {
+  padding: var(--space-12);
+  color: var(--text-muted);
+}
+
+/* Data tables. */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.table th {
+  /* Sticky in a scrolling table body, on a solid panel background so rows
+     never show through (every theme sets --bg-panel). The bottom line is
+     a shadow (a border scrolls away under border-collapse). */
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-panel);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+  height: 28px;
+  padding: 0 var(--space-8);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  text-align: right;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.table td {
+  height: 32px;
+  padding: 0 var(--space-8);
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-num);
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+.table th:first-child,
+.table td:first-child {
+  padding-left: var(--space-12);
+  text-align: left;
+}
+.table td.text {
+  font-family: var(--font-ui);
+  text-align: left;
+}
+.table th.text {
+  text-align: left;
+}
+
+/* Read by screen readers, not shown (a heading where the design has none). */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+/* The first Tab stop: hidden until it has the focus. */
+.skipLink {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 30;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  transform: translateY(-200%);
+}
+.skipLink:focus {
+  transform: none;
+}
+/* A heading element that looks like the element it replaces. */
+.headingReset {
+  margin: 0;
+  font: inherit;
+}
+
+/* Under 1024 px a panel's tab row wraps rather than run past the panel. */
+@media (width < 1024px) {
+  .tabs {
+    flex-wrap: wrap;
+  }
+}
+
+/* Forced colors (Windows high contrast): the mask icons paint their
+   background, which forced colors would turn into Canvas (blank); they take
+   the system text colours instead. A focused field shows an outline (forced
+   colors keep outlines; a 1.5 px border change is lost). */
+@media (forced-colors: active) {
+  .icon {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  button .icon,
+  a .icon {
+    background: ButtonText;
+  }
+  button:disabled .icon {
+    background: GrayText;
+  }
+  .inputBox:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+/* A badge column (side, kind, status, liquidity) is left aligned, as its
+   header (`sideCell` in Trading.module.css). */
+td:has(> .badge) {
+  text-align: left;
+}
+
+/* Forced colours drop box-shadow: the sticky column keeps a real border. */
+@media (forced-colors: active) {
+  .table [data-sticky] {
+    border-inline-start: 1px solid CanvasText;
+  }
+}
+
+/* A table's action column (Modify, Cancel, TP/SL, Close) stays at the right
+   edge of its scroll box, over the columns that scroll under it, so it is
+   never cut by a narrow panel; reveal.ts scrolls a focused cell out from
+   under it. */
+.table [data-sticky='end'] {
+  position: sticky;
+  right: 0;
+  background: var(--bg-panel);
+  box-shadow:
+    -8px 0 8px -8px rgb(0 0 0 / 45%),
+    inset 1px 0 0 var(--border-subtle);
+}
+.table td[data-sticky='end'] {
+  z-index: 1;
+}
+.table th[data-sticky='end'] {
+  z-index: 2;
+  box-shadow:
+    -8px 0 8px -8px rgb(0 0 0 / 45%),
+    inset 1px 0 0 var(--border-subtle),
+    inset 0 -1px 0 var(--border-subtle);
+}

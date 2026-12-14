@@ -1,0 +1,35 @@
+[package]
+name = "xynthex-sbe"
+description = "The SBE edge: market data and order entry over the IronSBE TCP transport (edge crate)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-sbe"
+readme = "../../README.md"
+keywords = ["sbe", "exchange", "simulation", "trading", "market-data"]
+categories = ["simulation", "finance"]
+publish = true
+
+[dependencies]
+async-trait = "0.1"
+ironfix-engine = { version = "0.5", default-features = false, features = ["fixp"] }
+ironfix-fixp = "0.5"
+ironsbe-core = "0.8"
+ironsbe-transport = "0.8"
+tokio.workspace = true
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+xynthex-gateway.workspace = true
+xynthex-types.workspace = true
+
+[build-dependencies]
+ironsbe-codegen = "0.8"
+ironsbe-schema = "0.8"
+
+[lints]
+workspace = true

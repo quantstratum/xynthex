@@ -1,0 +1,69 @@
+.nav {
+  height: 100%;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+.header {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--row);
+  line-height: var(--row);
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--bg);
+}
+.row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--row);
+  line-height: var(--row);
+  padding: 0 8px 0 16px;
+  display: flex;
+  justify-content: space-between;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.row:hover {
+  background: var(--line);
+}
+.selected {
+  color: var(--accent);
+  font-weight: 600;
+}
+.status {
+  color: var(--muted);
+  font-size: 12px;
+}
+.empty {
+  padding: 8px;
+  color: var(--muted);
+}
+.search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px;
+  background: var(--bg-elevated, var(--bg));
+}
+.search input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default, var(--line));
+  border-radius: 4px;
+  background: var(--bg-inset, var(--bg));
+  color: inherit;
+  font: inherit;
+}
+.active {
+  background: var(--bg-hover);
+}

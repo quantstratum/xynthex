@@ -1,0 +1,688 @@
+//! The JSON wire of WS order entry and account views (`docs/design/gateway.md`
+//! 13.6.3, 13.6.4, 13.8.4): the same fields as SBE, rendered from the S7
+//! store record alone. The golden vectors in
+//! `frontend/test/vectors/ws-orders.json` decode and encode to the same
+//! values as the TypeScript client (`tests/order_vectors.rs`).
+
+use std::fmt;
+
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::wire::{Digits, Digits128, Published};
+
+/// A signed integer (positions in lots, cash in quanta) as a string of
+/// decimal digits with an optional minus sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Signed(pub i128);
+
+impl Serialize for Signed {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&self.0)
+    }
+}
+
+struct SignedVisitor;
+
+impl Visitor<'_> for SignedVisitor {
+    type Value = i128;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a signed string of decimal digits")
+    }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<i128, E> {
+        let body = v.strip_prefix('-').unwrap_or(v);
+        if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(E::custom(format!("not a signed digit string: {v}")));
+        }
+        v.parse()
+            .map_err(|_| E::custom(format!("out of range: {v}")))
+    }
+}
+
+impl<'de> Deserialize<'de> for Signed {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_str(SignedVisitor).map(Self)
+    }
+}
+
+/// A position in lots (`i64`) as a signed digit string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct SignedLots(pub i64);
+
+impl Serialize for SignedLots {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for SignedLots {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = d.deserialize_str(SignedVisitor)?;
+        i64::try_from(n).map(Self).map_err(de::Error::custom)
+    }
+}
+
+/// An open order in the account view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(missing_docs)]
+pub struct OpenOrder {
+    pub order_id: Digits,
+    pub cl_ord_id: Digits,
+    pub session: u32,
+    pub instrument: u32,
+    pub side: String,
+    pub price: Digits128,
+    pub leaves: Digits,
+    pub cum_qty: Digits,
+    pub status: String,
+}
+
+/// An open trigger (XM8-15b): in the account snapshot, in a
+/// `triggerAccepted` report and in an `openTrigger` update. `ordType`
+/// `market` has `price` 0 and `tif` empty; `oco` 0 is no group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(missing_docs)]
+pub struct TriggerRow {
+    pub trigger_id: Digits,
+    pub cl_ord_id: Digits,
+    pub session: u32,
+    pub instrument: u32,
+    pub side: String,
+    pub qty: Digits,
+    pub source: String,
+    pub op: String,
+    pub level: Digits128,
+    pub ord_type: String,
+    pub price: Digits128,
+    pub tif: String,
+    pub reduce_only: bool,
+    pub oco: Digits,
+}
+
+/// One point of an account's equity curve (XM8-16).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EquityPoint {
+    /// The collateral view's time.
+    pub t: Digits,
+    /// Its equity, cash quanta.
+    pub equity: Signed,
+}
+
+/// A position in lots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(missing_docs)]
+pub struct Position {
+    pub instrument: u32,
+    pub lots: SignedLots,
+}
+
+/// A collateral view, with its own `seq` and `t` (13.8.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(missing_docs)]
+pub struct Collateral {
+    pub seq: Digits,
+    pub t: Digits,
+    pub cash: Signed,
+    pub xyz: Signed,
+    pub equity: Signed,
+    pub collateral: Signed,
+    pub im: Signed,
+    pub mm: Signed,
+    /// Each position with a margin, its `im` and `mm` under the M2 rule,
+    /// priced by the hub from the view's own input (XM8-16); live updates
+    /// and the snapshot's view alike. Absent when none is listed, and
+    /// always under the scenario rule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub margins: Vec<PositionMargin>,
+}
+
+/// One position's margin in a collateral view (XM8-16).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PositionMargin {
+    /// The instrument.
+    pub instrument: u32,
+    /// Its initial margin, cash quanta.
+    pub im: Signed,
+    /// Its maintenance margin, cash quanta.
+    pub mm: Signed,
+}
+
+/// The account's liquidation status in a snapshot: the last
+/// `liquidationStatus`, with its `seq` and `t` (13.8.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(missing_docs)]
+pub struct Liquidation {
+    pub state: String,
+    pub outcome: String,
+    pub seq: Digits,
+    pub t: Digits,
+}
+
+/// A position closed by its instrument's expiry (XM8-18; gateway.md
+/// 13.8.4): the `settled` update and a row of the snapshot's `settled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(missing_docs)]
+pub struct SettledRow {
+    pub seq: Digits,
+    pub t: Digits,
+    pub instrument: u32,
+    /// The position closed, in lots, signed (its side).
+    pub lots: SignedLots,
+    /// The settlement price, as published.
+    pub price: Published,
+    /// The cash it moved to the account, in quanta (negative when paid).
+    pub cash: Signed,
+}
+
+/// A server frame of order entry or the account view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+// No `deny_unknown_fields` on a server frame (as `Server`): a field added
+// later (`fill.fee`, XM8-14) must not break a client built before it. The
+// vector round trips stay strict: re-encoding must give the frame back.
+#[allow(missing_docs, clippy::large_enum_variant)] // a wire record, built and written at once
+pub enum OrderServer {
+    SessionInfo {
+        session: u32,
+        account: u32,
+        cod: String,
+        cash_decimals: u32,
+        xyz_quantum: Published,
+    },
+    OrderAccepted {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        cum_qty: Digits,
+        cum_cash: Signed,
+        leaves: Digits,
+        status: String,
+        req_ref: Digits,
+        req_session: u32,
+        limit: Digits128,
+    },
+    OrderRejected {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        cum_qty: Digits,
+        cum_cash: Signed,
+        leaves: Digits,
+        status: String,
+        req_ref: Digits,
+        req_session: u32,
+        reason: String,
+        sub_code: u32,
+        text: String,
+    },
+    Fill {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        cum_qty: Digits,
+        cum_cash: Signed,
+        leaves: Digits,
+        status: String,
+        trade_id: Digits,
+        liquidity: String,
+        price: Digits128,
+        qty: Digits,
+        /// This side's fee in signed cash quanta (ECON 10.4; XM8-14):
+        /// negative for a rebate. Absent from a server before it: `None`,
+        /// unknown, never read as 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fee: Option<Signed>,
+    },
+    OrderDone {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        cum_qty: Digits,
+        cum_cash: Signed,
+        leaves: Digits,
+        status: String,
+        terminal: String,
+        cancel_reason: Option<String>,
+    },
+    OrderReplaced {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        cum_qty: Digits,
+        cum_cash: Signed,
+        leaves: Digits,
+        status: String,
+        req_ref: Digits,
+        req_session: u32,
+        price: Digits128,
+        qty: Digits,
+    },
+    ReplaceRejected {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        cum_qty: Digits,
+        cum_cash: Signed,
+        leaves: Digits,
+        status: String,
+        req_ref: Digits,
+        req_session: u32,
+        reason: String,
+        sub_code: u32,
+    },
+    CancelRejected {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        cum_qty: Digits,
+        cum_cash: Signed,
+        leaves: Digits,
+        status: String,
+        req_ref: Digits,
+        req_session: u32,
+        reason: String,
+    },
+    EdgeReject {
+        ref_template: String,
+        req_ref: Digits,
+        cl_ord_id: Digits,
+        order_id: Digits,
+        reason: String,
+        text: String,
+    },
+    ReplayGap {
+        oldest: Digits,
+    },
+    ReplayComplete {
+        through: Digits,
+        latest: Digits,
+    },
+    SessionClosed {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        close_reason: String,
+        cancelled: u32,
+    },
+    /// The report's owner `session` is the row's.
+    TriggerAccepted {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        #[serde(flatten)]
+        trigger: TriggerRow,
+    },
+    TriggerRejected {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        cl_ord_id: Digits,
+        reason: String,
+    },
+    TriggerFired {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        trigger_id: Digits,
+        cl_ord_id: Digits,
+        /// The child's quantity: the trigger's, or a reduce-only child's
+        /// clipped to the position at fire time.
+        qty: Digits,
+    },
+    TriggerCancelled {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        trigger_id: Digits,
+        reason: String,
+    },
+    TriggerDeferred {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        trigger_id: Digits,
+    },
+    AdlClose {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        instrument: u32,
+        side: String,
+        lots: Digits,
+        position: SignedLots,
+        cash: Signed,
+        at_mark: bool,
+    },
+    LiquidationStatus {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        state: String,
+        outcome: String,
+    },
+    AccountSnapshot {
+        id: u32,
+        seq: Digits,
+        t: Digits,
+        orders: Vec<OpenOrder>,
+        /// The open triggers of the account's sessions (XM8-15b); absent
+        /// when none (and from a server before it).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        triggers: Vec<TriggerRow>,
+        positions: Vec<Position>,
+        /// Required, `null` when none.
+        #[serde(deserialize_with = "Option::deserialize")]
+        collateral: Option<Collateral>,
+        /// Required, `null` when none: a missing field is a decode error.
+        #[serde(deserialize_with = "Option::deserialize")]
+        liquidation: Option<Liquidation>,
+        /// The account's equity since the run started, oldest first, one
+        /// point per simulated second (XM8-16); absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        equity_history: Vec<EquityPoint>,
+        /// The account's last settlements, oldest first (XM8-18); absent
+        /// when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        settled: Vec<SettledRow>,
+    },
+    OpenOrder {
+        seq: Digits,
+        t: Digits,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        session: u32,
+        instrument: u32,
+        side: String,
+        price: Digits128,
+        leaves: Digits,
+        cum_qty: Digits,
+        status: String,
+    },
+    /// A trigger row after a change: `status` `open`, `fired` or
+    /// `cancelled` (XM8-15b); a fired or cancelled one leaves the view.
+    OpenTrigger {
+        seq: Digits,
+        t: Digits,
+        status: String,
+        #[serde(flatten)]
+        trigger: TriggerRow,
+    },
+    Position {
+        seq: Digits,
+        t: Digits,
+        instrument: u32,
+        lots: SignedLots,
+    },
+    /// A position closed by its instrument's expiry (XM8-18): one per
+    /// position, before the `position` update that clears it.
+    Settled {
+        #[serde(flatten)]
+        row: SettledRow,
+    },
+    Collateral {
+        seq: Digits,
+        t: Digits,
+        cash: Signed,
+        xyz: Signed,
+        equity: Signed,
+        collateral: Signed,
+        im: Signed,
+        mm: Signed,
+        /// Per position (XM8-16); absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        margins: Vec<PositionMargin>,
+    },
+}
+
+impl OrderServer {
+    /// The frame's JSON text.
+    ///
+    /// # Panics
+    ///
+    /// Never: every field serializes.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("an order frame serializes")
+    }
+}
+
+/// A client frame of order entry or the account view (13.6.3, 13.8.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+#[allow(missing_docs)]
+pub enum OrderClient {
+    OpenSession {
+        id: u32,
+        cod: String,
+    },
+    CloseSession {},
+    NewOrder {
+        req_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        qty: Digits,
+        ord_type: String,
+        price: Digits128,
+        tif: String,
+    },
+    CancelOrder {
+        req_id: Digits,
+        by: String,
+        order_id: Digits,
+        cl_ord_id: Digits,
+    },
+    ReplaceOrder {
+        req_id: Digits,
+        by: String,
+        order_id: Digits,
+        cl_ord_id: Digits,
+        price: Digits128,
+        qty: Digits,
+    },
+    ReportReplayRequest {
+        req_id: Digits,
+        from: Digits,
+    },
+    /// XM8-15b: `ordType` `market` (price 0) or `limit` (price and
+    /// `tif`); `source` `last`, `mark` or `index`; `op` `atOrAbove` or
+    /// `atOrBelow`; `oco` 0 for no group.
+    PlaceTrigger {
+        req_id: Digits,
+        cl_ord_id: Digits,
+        instrument: u32,
+        side: String,
+        qty: Digits,
+        source: String,
+        op: String,
+        level: Digits128,
+        ord_type: String,
+        price: Digits128,
+        tif: String,
+        reduce_only: bool,
+        oco: Digits,
+    },
+    /// XM8-15b: by the trigger's client id.
+    CancelTrigger {
+        req_id: Digits,
+        cl_ord_id: Digits,
+    },
+    Subscribe {
+        id: u32,
+        scope: String,
+    },
+}
+
+/// Known enumerated names (13.8.4); others are kept as unknown.
+pub mod names {
+    /// `side` of an order.
+    pub const SIDES: [&str; 2] = ["buy", "sell"];
+    /// `status`.
+    pub const STATUSES: [&str; 6] = [
+        "new",
+        "partiallyFilled",
+        "filled",
+        "cancelled",
+        "rejected",
+        "replaced",
+    ];
+    /// `terminal`.
+    pub const TERMINALS: [&str; 2] = ["filled", "cancelled"];
+    /// `liquidity`.
+    pub const LIQUIDITY: [&str; 2] = ["maker", "taker"];
+    /// `cod`.
+    pub const CODS: [&str; 3] = ["accountDefault", "on", "off"];
+    /// `state`.
+    pub const STATES: [&str; 2] = ["started", "ended"];
+    /// `outcome`.
+    pub const OUTCOMES: [&str; 7] = [
+        "none",
+        "recovered",
+        "open",
+        "uncovered",
+        "planUnavailable",
+        "closedCovered",
+        "closedByAdl",
+    ];
+    /// `closeReason`.
+    pub const CLOSE_REASONS: [&str; 5] = [
+        "logout",
+        "disconnect",
+        "heartbeatTimeout",
+        "slowConsumer",
+        "operator",
+    ];
+    /// `source` of a trigger.
+    pub const TRIGGER_SOURCES: [&str; 3] = ["last", "mark", "index"];
+    /// `op` of a trigger.
+    pub const TRIGGER_OPS: [&str; 2] = ["atOrAbove", "atOrBelow"];
+    /// `status` of an `openTrigger` update.
+    pub const TRIGGER_STATUSES: [&str; 3] = ["open", "fired", "cancelled"];
+    /// `reason` of a `triggerCancelled`.
+    pub const TRIGGER_CANCEL_REASONS: [&str; 6] = [
+        "requested",
+        "liquidation",
+        "reduceOnly",
+        "oco",
+        "expired",
+        "sessionClosed",
+    ];
+    /// `reason` of a `triggerRejected`.
+    pub const TRIGGER_REJECT_REASONS: [&str; 7] = [
+        "unknownAccount",
+        "unknownInstrument",
+        "invalid",
+        "duplicateClOrdId",
+        "unknownTrigger",
+        "notOwner",
+        "session",
+    ];
+    /// `cancelReason`.
+    pub const CANCEL_REASONS: [&str; 10] = [
+        "requested",
+        "iocRemainder",
+        "engineAbort",
+        "residualRefused",
+        "selfTradePrevention",
+        "massCancel",
+        "liquidation",
+        "autoDeleverage",
+        "replaceRejected",
+        "sessionClose",
+    ];
+}

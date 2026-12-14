@@ -1,0 +1,1402 @@
+//! The hub's released feed views (`docs/design/gateway.md` 6.2, 13.2;
+//! XM4-09) and the held collateral views (13.8.4, I29).
+//!
+//! For each declared external feed the hub keeps the outputs it has read
+//! in `Committed` notices that belong to the feed (the same [`FeedFilter`]
+//! as the driver's schedule), and at each `Release { feed, seq, t }` it
+//! applies those of every input up to `seq` to the feed's view and
+//! publishes the difference to the feed's subscribers: definitions and
+//! status changes first, then one book delta per changed instrument with
+//! the resulting quantities, every trade, the changed marks, funding
+//! records and reference values, and one release end.
+//!
+//! **No bypass (I19).** Everything a subscriber receives, snapshots
+//! included, is the view at a released `seq`, never the at-commit replica.
+//!
+//! **Held collateral views (I29).** A collateral view of input `s` is
+//! computed at the at-commit marks, so it waits until no committed input
+//! with seq at most `s` that carries outputs of the account's feed is still
+//! unreleased; then every mark it used is out. The held views of an account
+//! are a bounded FIFO released in seq order; an overflow drops the oldest
+//! and counts it. At the seal held views are dropped, never flushed.
+//!
+//! The counters `instSeq`, `defSeq` and `refSeq` count messages, so they
+//! depend on the feed's release schedule (taped through `t` and its
+//! `LAT_MD` stream) and not on subscribers. Nothing here reaches a record,
+//! an ingress item or a hash.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+use xynthex_core::funding::FundingRecord;
+use xynthex_core::ledger::collateral::{CollateralView, MarginParams, Prices, position_margin_of};
+use xynthex_core::orders::Side;
+use xynthex_core::outputs::{CoreOutput, Trade};
+use xynthex_core::reference::{Fixing, IndexEvent, MarkEvent};
+use xynthex_core::router::InstrumentStatus;
+use xynthex_core::venue::{ForwardEvent, VenueOutput};
+use xynthex_driver::external::{ExternalFeedSpec, FeedFilter};
+use xynthex_types::{
+    AccountId, CashQuantum, Decimal, InstrumentId, Lots, SimTime, Ticks, ValidatedSpec,
+};
+
+use crate::outbound::{Outbound, OutboundState};
+
+/// The default number of trades kept per instrument (13.2 `trades_kept`).
+pub const TRADES_KEPT: usize = 1_000;
+/// The default held collateral views per account (13.8.4
+/// `collateral_held`).
+pub const COLLATERAL_HELD: usize = 64;
+
+/// The most subscribers one feed keeps: a subscribe
+/// beyond it is refused with [`SubscribeRefused::Full`]. Closed and dropped
+/// queues are pruned first, so only live connections count.
+pub const MAX_SUBSCRIBERS: usize = 1_024;
+
+/// The most account view connections one account keeps, for its held
+/// views and for its records each: a
+/// connection beyond it is refused, its queue closed. Closed queues are
+/// pruned first.
+pub const MAX_ACCOUNT_VIEWS: usize = 16;
+
+/// Why a feed subscription was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscribeRefused {
+    /// No declared feed has this id.
+    UnknownFeed,
+    /// The feed has [`MAX_SUBSCRIBERS`] live subscribers.
+    Full,
+}
+
+/// One released market data message (protocol neutral; the edges render
+/// it). `feed_seq` is the release's `seq`, `release_t` its instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MdMessage {
+    /// A new instrument; it implies an empty book at `instSeq` 0.
+    Definition {
+        /// Per feed, definitions and status changes.
+        def_seq: u64,
+        /// The time of the input that listed it.
+        event_t: SimTime,
+        /// Its spec.
+        spec: ValidatedSpec,
+    },
+    /// An instrument's status changed.
+    Status {
+        /// As for a definition.
+        def_seq: u64,
+        /// The time of the input that changed it.
+        event_t: SimTime,
+        /// The instrument.
+        instrument: InstrumentId,
+        /// Its status now.
+        status: InstrumentStatus,
+    },
+    /// Every level of one book whose quantity differs from the previous
+    /// release, with the resulting quantity (0 removes the level).
+    BookDelta {
+        /// Per (feed, instrument).
+        inst_seq: u64,
+        /// The instrument.
+        instrument: InstrumentId,
+        /// `(side, price, qty)`: every changed bid, then every changed
+        /// ask, each in ascending price.
+        levels: Vec<(Side, Ticks, Lots)>,
+    },
+    /// One trade, in output order.
+    Trade {
+        /// Per (feed, instrument).
+        inst_seq: u64,
+        /// The time of its input.
+        event_t: SimTime,
+        /// The trade.
+        trade: Trade,
+    },
+    /// The last mark of an instrument, when it changed.
+    Mark {
+        /// Per (feed, instrument).
+        inst_seq: u64,
+        /// The time of its input.
+        event_t: SimTime,
+        /// The mark.
+        mark: MarkEvent,
+        /// The instrument's open interest in lots at this release (XM8-14):
+        /// the sum of the long positions, from the fills, ADL closes and
+        /// settlements of the inputs released. `None` for spot.
+        open_interest: Option<u64>,
+    },
+    /// The last funding record of an instrument, when it changed.
+    Funding {
+        /// Per (feed, instrument).
+        inst_seq: u64,
+        /// The time of its input.
+        event_t: SimTime,
+        /// The record.
+        funding: FundingRecord,
+    },
+    /// The index, when it changed.
+    Index {
+        /// Per feed, reference messages.
+        ref_seq: u64,
+        /// The time of its input.
+        event_t: SimTime,
+        /// The value.
+        index: IndexEvent,
+    },
+    /// An option expiry's forward, when it changed.
+    Forward {
+        /// Per feed.
+        ref_seq: u64,
+        /// The time of its input.
+        event_t: SimTime,
+        /// The forward.
+        forward: ForwardEvent,
+    },
+    /// A fixing of an open settlement window.
+    Fixing {
+        /// Per feed.
+        ref_seq: u64,
+        /// The time of its input.
+        event_t: SimTime,
+        /// The fixing.
+        fixing: Fixing,
+    },
+    /// An expiry's settlement price (price only).
+    Settlement {
+        /// Per feed.
+        ref_seq: u64,
+        /// The time of its input.
+        event_t: SimTime,
+        /// The expiry.
+        expiry: SimTime,
+        /// `A_T`.
+        price: Decimal,
+    },
+    /// The run is sealed: nothing follows. Sent once to every subscriber
+    /// of the feed, after the last release it saw; unreleased market data
+    /// never goes out after the end (13.8.4).
+    Sealed {
+        /// The last released `seq` (0 if none).
+        feed_seq: u64,
+        /// The last release instant, if any.
+        release_t: Option<SimTime>,
+    },
+    /// The end of one release.
+    ReleaseEnd {
+        /// The release's `seq`.
+        feed_seq: u64,
+        /// The release instant.
+        release_t: SimTime,
+    },
+}
+
+/// A message to an account view connection: a held collateral view, with
+/// its own `seq` and `t` (13.8.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCollateral {
+    /// The input that produced it.
+    pub seq: u64,
+    /// Its time.
+    pub t: SimTime,
+    /// The view.
+    pub view: CollateralView,
+    /// Each position's `(instrument, im, mm)` under the M2 rule, from the
+    /// positions, index and marks committed when the core computed the
+    /// view (XM8-16); a position with no margin (spot, a long option) is
+    /// left out. Empty under the scenario rule, which margins the account
+    /// as one portfolio.
+    pub margins: Vec<(InstrumentId, i128, i128)>,
+}
+
+/// One instrument in a feed view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrumentView {
+    /// Its definition.
+    pub spec: ValidatedSpec,
+    /// Its status.
+    pub status: InstrumentStatus,
+    /// Its book, full depth.
+    pub levels: BTreeMap<(Side, Ticks), Lots>,
+    /// Its last mark.
+    pub mark: Option<MarkEvent>,
+    /// Its open interest in lots at the last release; `None` for spot.
+    pub open_interest: Option<u64>,
+    /// Its last funding record.
+    pub funding: Option<FundingRecord>,
+    /// Its last trades, oldest first.
+    pub trades: VecDeque<Trade>,
+    /// Its message counter.
+    pub inst_seq: u64,
+}
+
+/// The state of a feed at its last release (13.2), what a snapshot shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewState {
+    /// The last released `seq`, 0 before the first release.
+    pub feed_seq: u64,
+    /// The last release instant.
+    pub release_t: Option<SimTime>,
+    /// Every instrument the feed has defined.
+    pub instruments: BTreeMap<InstrumentId, InstrumentView>,
+    /// The last index.
+    pub index: Option<IndexEvent>,
+    /// The last forward of each option expiry.
+    pub forwards: BTreeMap<SimTime, ForwardEvent>,
+    /// The fixings of each open expiry, in order; dropped at its
+    /// settlement.
+    pub fixings: BTreeMap<SimTime, Vec<Fixing>>,
+    /// The settlement price of each settled expiry.
+    pub settlements: BTreeMap<SimTime, Decimal>,
+    /// Definitions and status changes so far.
+    pub def_seq: u64,
+    /// Reference messages so far.
+    pub ref_seq: u64,
+}
+
+/// A position change of one input, for the open interest (XM8-14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OiChange {
+    /// A fill: the signed lots.
+    Delta(InstrumentId, AccountId, i64),
+    /// An ADL close: the position after.
+    Set(InstrumentId, AccountId, i64),
+    /// A settlement: every position of the instrument is closed.
+    Clear(InstrumentId),
+}
+
+/// One feed: the filter, the outputs read and not released, the view, and
+/// its subscribers.
+#[derive(Debug)]
+pub struct FeedView {
+    id: u32,
+    filter: FeedFilter,
+    pending: VecDeque<(u64, SimTime, Vec<VenueOutput>)>,
+    /// Position changes of the feed's instruments, by input, not released
+    /// yet (XM8-14). Kept apart from `pending`, which also drives the hold
+    /// of collateral views (I29): an input with only private outputs
+    /// must not delay them.
+    oi_pending: VecDeque<(u64, SimTime, Vec<OiChange>)>,
+    /// Released positions by instrument and account, in lots.
+    positions: BTreeMap<(InstrumentId, AccountId), i64>,
+    state: ViewState,
+    trades_kept: usize,
+    subscribers: Vec<Outbound<Arc<MdMessage>>>,
+    /// The `Sealed` message once the run is sealed: a later subscriber
+    /// gets it at once.
+    sealed: Option<Arc<MdMessage>>,
+    /// The snapshot of the last release, shared by every subscriber and
+    /// view request until the next release.
+    snapshot: Option<Arc<ViewState>>,
+}
+
+impl FeedView {
+    /// The view of feed `spec`.
+    #[must_use]
+    pub fn new(spec: &ExternalFeedSpec, trades_kept: usize) -> Self {
+        Self {
+            id: spec.id,
+            filter: FeedFilter::new(&spec.set),
+            pending: VecDeque::new(),
+            oi_pending: VecDeque::new(),
+            positions: BTreeMap::new(),
+            state: ViewState::default(),
+            trades_kept,
+            subscribers: Vec::new(),
+            sealed: None,
+            snapshot: None,
+        }
+    }
+
+    /// The feed's id.
+    #[must_use]
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The view at the last release: the only market data the hub serves.
+    #[must_use]
+    pub const fn state(&self) -> &ViewState {
+        &self.state
+    }
+
+    /// The view at the last release as one shared snapshot: built once per
+    /// release, then handed out by reference.
+    pub fn snapshot(&mut self) -> Arc<ViewState> {
+        Arc::clone(
+            self.snapshot
+                .get_or_insert_with(|| Arc::new(self.state.clone())),
+        )
+    }
+
+    /// The first committed input whose feed outputs are not released yet.
+    #[must_use]
+    pub fn oldest_pending(&self) -> Option<u64> {
+        self.pending.front().map(|(seq, ..)| *seq)
+    }
+
+    /// Reads input `seq`'s outputs: keeps those that belong to the feed.
+    pub fn on_committed<'a>(
+        &mut self,
+        seq: u64,
+        t: SimTime,
+        outputs: impl IntoIterator<Item = &'a VenueOutput>,
+    ) {
+        let mut mine: Vec<VenueOutput> = Vec::new();
+        let mut oi: Vec<OiChange> = Vec::new();
+        for o in outputs {
+            if self.filter.admit(o) {
+                mine.push(o.clone());
+            }
+            let member = |id: InstrumentId| self.filter.members().contains(&id);
+            match o {
+                VenueOutput::Core(CoreOutput::Fill(f)) if member(f.instrument) => {
+                    let lots = i64::try_from(f.qty.0).unwrap_or(i64::MAX);
+                    let delta = match f.side {
+                        Side::Buy => lots,
+                        Side::Sell => -lots,
+                    };
+                    oi.push(OiChange::Delta(f.instrument, f.account, delta));
+                }
+                VenueOutput::Core(CoreOutput::AdlClose(a)) if member(a.instrument) => {
+                    oi.push(OiChange::Set(a.instrument, a.account, a.position));
+                }
+                VenueOutput::Expiry(e) => {
+                    for s in &e.settlements {
+                        if member(s.instrument) {
+                            oi.push(OiChange::Clear(s.instrument));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !mine.is_empty() {
+            self.pending.push_back((seq, t, mine));
+        }
+        if !oi.is_empty() {
+            self.oi_pending.push_back((seq, t, oi));
+        }
+    }
+
+    /// Adds a subscriber between two releases, and returns the snapshot it
+    /// starts from: the view at the last release (I19). Its next message
+    /// for an instrument has `instSeq = snapshot + 1`.
+    ///
+    /// Closed and dropped queues are pruned first.
+    /// After the seal the queue gets [`MdMessage::Sealed`] at once and is
+    /// not kept.
+    ///
+    /// # Errors
+    ///
+    /// [`SubscribeRefused::Full`] at [`MAX_SUBSCRIBERS`] live subscribers.
+    pub fn subscribe(
+        &mut self,
+        queue: Outbound<Arc<MdMessage>>,
+    ) -> Result<Arc<ViewState>, SubscribeRefused> {
+        self.subscribers
+            .retain(|q| q.state() == OutboundState::Open);
+        if let Some(sealed) = &self.sealed {
+            let _ = queue.try_push(Arc::clone(sealed));
+            return Ok(self.snapshot());
+        }
+        if self.subscribers.len() >= MAX_SUBSCRIBERS {
+            return Err(SubscribeRefused::Full);
+        }
+        self.subscribers.push(queue);
+        Ok(self.snapshot())
+    }
+
+    /// Drops closed and dropped subscribers now.
+    pub fn prune(&mut self) {
+        self.subscribers
+            .retain(|q| q.state() == OutboundState::Open);
+    }
+
+    /// Live subscribers.
+    #[must_use]
+    pub fn subscribers(&self) -> usize {
+        self.subscribers.len()
+    }
+
+    /// At the seal: every subscriber gets [`MdMessage::Sealed`] with the
+    /// last release, and the feed takes no more subscribers' traffic.
+    pub fn seal(&mut self) {
+        let m = Arc::new(MdMessage::Sealed {
+            feed_seq: self.state.feed_seq,
+            release_t: self.state.release_t,
+        });
+        for q in &self.subscribers {
+            let _ = q.try_push(Arc::clone(&m));
+        }
+        self.subscribers.clear();
+        self.pending.clear();
+        self.oi_pending.clear();
+        self.sealed = Some(m);
+    }
+
+    /// The release of the feed up to `seq` at `release_t`: applies every
+    /// pending input up to `seq`, publishes the difference, and returns
+    /// the messages.
+    pub fn release(&mut self, seq: u64, release_t: SimTime) -> Vec<Arc<MdMessage>> {
+        self.snapshot = None;
+        let mut defs: Vec<MdMessage> = Vec::new();
+        let mut books: BTreeMap<InstrumentId, BTreeMap<(Side, Ticks), Lots>> = BTreeMap::new();
+        let mut trades: Vec<(SimTime, Trade)> = Vec::new();
+        let mut marks: BTreeMap<InstrumentId, (SimTime, MarkEvent)> = BTreeMap::new();
+        let mut fundings: BTreeMap<InstrumentId, (SimTime, FundingRecord)> = BTreeMap::new();
+        let mut refs: Vec<(SimTime, RefChange)> = Vec::new();
+        let st = &mut self.state;
+        while self.pending.front().is_some_and(|(s, ..)| *s <= seq) {
+            let Some((_, t, outputs)) = self.pending.pop_front() else {
+                break;
+            };
+            for out in outputs {
+                match out {
+                    VenueOutput::Listed(spec, ..) => {
+                        let id = spec.spec().id;
+                        if st.instruments.contains_key(&id) {
+                            continue;
+                        }
+                        st.instruments.insert(
+                            id,
+                            InstrumentView {
+                                spec: spec.clone(),
+                                status: InstrumentStatus::Active,
+                                levels: BTreeMap::new(),
+                                mark: None,
+                                open_interest: (!matches!(
+                                    spec.spec().kind,
+                                    xynthex_types::InstrumentKind::Spot
+                                ))
+                                .then_some(0),
+                                funding: None,
+                                trades: VecDeque::new(),
+                                inst_seq: 0,
+                            },
+                        );
+                        st.def_seq += 1;
+                        defs.push(MdMessage::Definition {
+                            def_seq: st.def_seq,
+                            event_t: t,
+                            spec,
+                        });
+                    }
+                    VenueOutput::Core(CoreOutput::Level(d)) => {
+                        if let Some(inst) = st.instruments.get_mut(&d.instrument) {
+                            let key = (d.side, d.price);
+                            if d.qty.0 == 0 {
+                                inst.levels.remove(&key);
+                            } else {
+                                inst.levels.insert(key, d.qty);
+                            }
+                            books.entry(d.instrument).or_default().insert(key, d.qty);
+                        }
+                    }
+                    VenueOutput::Core(CoreOutput::Trade(trade)) => {
+                        if let Some(inst) = st.instruments.get_mut(&trade.instrument) {
+                            inst.trades.push_back(trade);
+                            while inst.trades.len() > self.trades_kept {
+                                inst.trades.pop_front();
+                            }
+                            trades.push((t, trade));
+                        }
+                    }
+                    VenueOutput::Mark(m) => {
+                        marks.insert(m.instrument, (t, m));
+                    }
+                    VenueOutput::Funding(f) => {
+                        fundings.insert(f.instrument, (t, f));
+                    }
+                    VenueOutput::Index(i) => refs.push((t, RefChange::Index(i))),
+                    VenueOutput::Forward(f) => refs.push((t, RefChange::Forward(f))),
+                    VenueOutput::Fixing(f) => refs.push((t, RefChange::Fixing(f))),
+                    VenueOutput::Expiry(e) => {
+                        refs.push((t, RefChange::Settlement(e.expiry, e.price)));
+                        for s in &e.settlements {
+                            if let Some(inst) = st.instruments.get_mut(&s.instrument)
+                                && inst.status != InstrumentStatus::Expired
+                            {
+                                inst.status = InstrumentStatus::Expired;
+                                st.def_seq += 1;
+                                defs.push(MdMessage::Status {
+                                    def_seq: st.def_seq,
+                                    event_t: t,
+                                    instrument: s.instrument,
+                                    status: InstrumentStatus::Expired,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Open interest (XM8-14): the position changes of every input up to
+        // `seq`, never later ones, so it is never ahead of the release.
+        // Only instruments with an open interest (not spot) are tracked, and
+        // only a change of an instrument's total republishes its mark.
+        let mut touched: BTreeMap<InstrumentId, SimTime> = BTreeMap::new();
+        while self.oi_pending.front().is_some_and(|(s, ..)| *s <= seq) {
+            let Some((_, t, changes)) = self.oi_pending.pop_front() else {
+                break;
+            };
+            for change in changes {
+                let id = match change {
+                    OiChange::Delta(id, ..) | OiChange::Set(id, ..) | OiChange::Clear(id) => id,
+                };
+                if st
+                    .instruments
+                    .get(&id)
+                    .is_none_or(|i| i.open_interest.is_none())
+                {
+                    continue;
+                }
+                match change {
+                    OiChange::Delta(_, account, delta) => {
+                        let q = self.positions.entry((id, account)).or_default();
+                        *q = q.saturating_add(delta);
+                    }
+                    OiChange::Set(_, account, q) => {
+                        self.positions.insert((id, account), q);
+                    }
+                    OiChange::Clear(_) => {
+                        self.positions.retain(|(i, _), _| *i != id);
+                    }
+                }
+                touched.insert(id, t);
+            }
+        }
+        let mut oi_changed: BTreeMap<InstrumentId, SimTime> = BTreeMap::new();
+        for (id, t) in touched {
+            let total: i64 = self
+                .positions
+                .range((id, AccountId(0))..=(id, AccountId(u32::MAX)))
+                .map(|(_, q)| (*q).max(0))
+                .fold(0_i64, i64::saturating_add);
+            let total = Some(u64::try_from(total).unwrap_or(0));
+            if let Some(inst) = st.instruments.get_mut(&id)
+                && inst.open_interest != total
+            {
+                inst.open_interest = total;
+                oi_changed.insert(id, t);
+            }
+        }
+        let mut out: Vec<MdMessage> = defs;
+        for (id, changed) in books {
+            let Some(inst) = st.instruments.get_mut(&id) else {
+                continue;
+            };
+            inst.inst_seq += 1;
+            let mut levels: Vec<(Side, Ticks, Lots)> =
+                changed.into_iter().map(|((s, p), q)| (s, p, q)).collect();
+            levels.sort_by_key(|(s, p, _)| (matches!(s, Side::Sell), *p));
+            out.push(MdMessage::BookDelta {
+                inst_seq: inst.inst_seq,
+                instrument: id,
+                levels,
+            });
+        }
+        for (t, trade) in trades {
+            if let Some(inst) = st.instruments.get_mut(&trade.instrument) {
+                inst.inst_seq += 1;
+                out.push(MdMessage::Trade {
+                    inst_seq: inst.inst_seq,
+                    event_t: t,
+                    trade,
+                });
+            }
+        }
+        // A mark goes when it changed, or when the open interest of a
+        // marked instrument did (the mark repeated, with its own time).
+        let mut published_oi: BTreeMap<InstrumentId, Option<u64>> = BTreeMap::new();
+        for (id, (t, mark)) in &marks {
+            if let Some(inst) = st.instruments.get_mut(id)
+                && (inst.mark != Some(*mark) || oi_changed.contains_key(id))
+            {
+                inst.mark = Some(*mark);
+                inst.inst_seq += 1;
+                published_oi.insert(*id, inst.open_interest);
+                out.push(MdMessage::Mark {
+                    inst_seq: inst.inst_seq,
+                    event_t: *t,
+                    mark: *mark,
+                    open_interest: inst.open_interest,
+                });
+            }
+        }
+        for id in oi_changed.keys() {
+            if published_oi.contains_key(id) || marks.contains_key(id) {
+                continue;
+            }
+            if let Some(inst) = st.instruments.get_mut(id)
+                && let Some(mark) = inst.mark
+                && inst.open_interest.is_some()
+            {
+                inst.inst_seq += 1;
+                out.push(MdMessage::Mark {
+                    inst_seq: inst.inst_seq,
+                    event_t: mark.t,
+                    mark,
+                    open_interest: inst.open_interest,
+                });
+            }
+        }
+        for (id, (t, funding)) in fundings {
+            if let Some(inst) = st.instruments.get_mut(&id)
+                && inst.funding.as_ref() != Some(&funding)
+            {
+                inst.funding = Some(funding.clone());
+                inst.inst_seq += 1;
+                out.push(MdMessage::Funding {
+                    inst_seq: inst.inst_seq,
+                    event_t: t,
+                    funding,
+                });
+            }
+        }
+        // Reference values: the last of each that changed, in a fixed order.
+        let mut index: Option<(SimTime, IndexEvent)> = None;
+        let mut forwards: BTreeMap<SimTime, (SimTime, ForwardEvent)> = BTreeMap::new();
+        for (t, change) in refs {
+            match change {
+                RefChange::Index(i) => index = Some((t, i)),
+                RefChange::Forward(f) => {
+                    forwards.insert(f.expiry, (t, f));
+                }
+                RefChange::Fixing(f) => {
+                    st.fixings.entry(f.expiry).or_default().push(f);
+                    st.ref_seq += 1;
+                    out.push(MdMessage::Fixing {
+                        ref_seq: st.ref_seq,
+                        event_t: t,
+                        fixing: f,
+                    });
+                }
+                RefChange::Settlement(expiry, price) => {
+                    st.settlements.insert(expiry, price);
+                    st.forwards.remove(&expiry);
+                    // A settled expiry's fixings are done: the settlement
+                    // price stands for them.
+                    st.fixings.remove(&expiry);
+                    st.ref_seq += 1;
+                    out.push(MdMessage::Settlement {
+                        ref_seq: st.ref_seq,
+                        event_t: t,
+                        expiry,
+                        price,
+                    });
+                }
+            }
+        }
+        if let Some((t, i)) = index
+            && st.index != Some(i)
+        {
+            st.index = Some(i);
+            st.ref_seq += 1;
+            out.push(MdMessage::Index {
+                ref_seq: st.ref_seq,
+                event_t: t,
+                index: i,
+            });
+        }
+        for (expiry, (t, f)) in forwards {
+            if st.settlements.contains_key(&expiry) || st.forwards.get(&expiry) == Some(&f) {
+                continue;
+            }
+            st.forwards.insert(expiry, f);
+            st.ref_seq += 1;
+            out.push(MdMessage::Forward {
+                ref_seq: st.ref_seq,
+                event_t: t,
+                forward: f,
+            });
+        }
+        st.feed_seq = seq;
+        st.release_t = Some(release_t);
+        out.push(MdMessage::ReleaseEnd {
+            feed_seq: seq,
+            release_t,
+        });
+        let out: Vec<Arc<MdMessage>> = out.into_iter().map(Arc::new).collect();
+        self.subscribers.retain(|q| {
+            for m in &out {
+                if q.try_push(Arc::clone(m)).is_err() {
+                    break;
+                }
+            }
+            q.state() == OutboundState::Open
+        });
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RefChange {
+    Index(IndexEvent),
+    Forward(ForwardEvent),
+    Fixing(Fixing),
+    Settlement(SimTime, Decimal),
+}
+
+/// One point of an account's equity curve (XM8-16): the equity of the last
+/// view released in a simulated second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EquityPoint {
+    /// The view's time.
+    pub t: SimTime,
+    /// Its equity, cash quanta.
+    pub equity: i128,
+}
+
+/// The points kept per account: past it the curve is thinned, every other
+/// point, keeping the first (the run's start) and the last.
+pub const EQUITY_POINTS: usize = 3_600;
+
+/// The committed state an account's per-position margins are priced from
+/// (XM8-16): the M2 rates and `c_q`, every listed spec, the last index and
+/// marks, and the positions of the accounts with collateral views, all as
+/// of the output being read.
+#[derive(Debug, Default)]
+struct Committed {
+    margin: Option<(MarginParams, CashQuantum)>,
+    specs: BTreeMap<InstrumentId, ValidatedSpec>,
+    index: Option<Decimal>,
+    marks: BTreeMap<InstrumentId, Decimal>,
+    positions: BTreeMap<AccountId, BTreeMap<InstrumentId, i64>>,
+}
+
+impl Prices for Committed {
+    fn index(&self) -> Decimal {
+        self.index.unwrap_or(Decimal::ZERO)
+    }
+    fn mark(&self, instrument: InstrumentId) -> Option<Decimal> {
+        self.marks.get(&instrument).copied()
+    }
+}
+
+impl Committed {
+    /// Follows one output, in commit order.
+    fn on_output(&mut self, out: &VenueOutput, tracked: &BTreeMap<AccountId, u32>) {
+        match out {
+            VenueOutput::Listed(spec, ..) => {
+                self.specs.insert(spec.spec().id, spec.clone());
+            }
+            VenueOutput::Index(e) => self.index = Some(e.value),
+            VenueOutput::Mark(m) => {
+                self.marks.insert(m.instrument, m.value);
+            }
+            VenueOutput::Core(CoreOutput::Fill(f)) if tracked.contains_key(&f.account) => {
+                let lots = i64::try_from(f.qty.0).unwrap_or(i64::MAX);
+                let delta = match f.side {
+                    Side::Buy => lots,
+                    Side::Sell => -lots,
+                };
+                let q = self
+                    .positions
+                    .entry(f.account)
+                    .or_default()
+                    .entry(f.instrument)
+                    .or_default();
+                *q = q.saturating_add(delta);
+            }
+            VenueOutput::Core(CoreOutput::AdlClose(a)) if tracked.contains_key(&a.account) => {
+                self.positions
+                    .entry(a.account)
+                    .or_default()
+                    .insert(a.instrument, a.position);
+            }
+            VenueOutput::Expiry(e) => {
+                for s in &e.settlements {
+                    for p in self.positions.values_mut() {
+                        p.remove(&s.instrument);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `account`'s per-position margins now; empty without the M2 rule or
+    /// an index. A position the core could not price is left out.
+    fn margins(&self, account: AccountId) -> Vec<(InstrumentId, i128, i128)> {
+        let (Some((params, c_q)), Some(_)) = (self.margin, self.index) else {
+            return Vec::new();
+        };
+        self.positions
+            .get(&account)
+            .into_iter()
+            .flatten()
+            .filter(|(_, q)| **q != 0)
+            .filter_map(|(id, q)| {
+                let spec = self.specs.get(id)?.spec();
+                let (im, mm) = position_margin_of(spec, *id, *q, self, &params, c_q).ok()?;
+                // A position with no margin (spot, a long option) is not
+                // listed: the rows still sum to the view's `im` and `mm`.
+                (im != 0 || mm != 0).then_some((*id, im, mm))
+            })
+            .collect()
+    }
+}
+
+/// Every other point, keeping the first and the last: half the points
+/// over the same span, the run's start kept (XM8-16).
+fn thinned(points: &VecDeque<EquityPoint>) -> VecDeque<EquityPoint> {
+    let mut out: VecDeque<EquityPoint> = points.iter().step_by(2).copied().collect();
+    if let Some(last) = points.back()
+        && out.back() != Some(last)
+    {
+        out.push_back(*last);
+    }
+    out
+}
+
+/// The held collateral views of the external accounts (13.8.4, I29).
+#[derive(Debug, Default)]
+pub struct HeldViews {
+    /// Each account's feed.
+    feed_of: BTreeMap<AccountId, u32>,
+    held: BTreeMap<AccountId, VecDeque<HeldCollateral>>,
+    capacity: usize,
+    /// Views dropped by an overflow, per account (for `diag/`).
+    dropped: BTreeMap<AccountId, u64>,
+    outbound: BTreeMap<AccountId, Vec<Outbound<Arc<HeldCollateral>>>>,
+    /// The last view released per account, for an account snapshot.
+    last_sent: BTreeMap<AccountId, Arc<HeldCollateral>>,
+    /// What each view's per-position margins are priced from (XM8-16).
+    committed: Committed,
+    /// Each account's equity since the run started, one point per
+    /// simulated second, thinned past [`EQUITY_POINTS`] (XM8-16).
+    equity: BTreeMap<AccountId, VecDeque<EquityPoint>>,
+    sealed: bool,
+}
+
+impl HeldViews {
+    /// Held views for `accounts` and their feeds, `capacity` per account.
+    #[must_use]
+    pub fn new(accounts: impl IntoIterator<Item = (AccountId, u32)>, capacity: usize) -> Self {
+        Self {
+            feed_of: accounts.into_iter().collect(),
+            capacity: capacity.max(1),
+            ..Self::default()
+        }
+    }
+
+    /// Per-position margins under the M2 rule `params` with `c_q`
+    /// (XM8-16); `None` (the scenario rule, or unset) lists none.
+    pub fn set_margin(&mut self, margin: Option<(MarginParams, CashQuantum)>) {
+        self.committed.margin = margin;
+    }
+
+    /// The margin rule set by [`Self::set_margin`].
+    #[must_use]
+    pub const fn margin(&self) -> Option<(MarginParams, CashQuantum)> {
+        self.committed.margin
+    }
+
+    /// An instrument listed before the run (a venue built with its specs,
+    /// so no `Listed` output names it), for pricing margins (XM8-16).
+    pub fn define(&mut self, spec: ValidatedSpec) {
+        self.committed.specs.insert(spec.spec().id, spec);
+    }
+
+    /// An account view connection of `account`. A connection for an
+    /// account with no declared feed is refused: its queue is closed.
+    /// After the seal the queue is closed at once
+    /// (L6). Closed and dropped queues are pruned first.
+    pub fn subscribe(&mut self, account: AccountId, queue: Outbound<Arc<HeldCollateral>>) {
+        if self.sealed || !self.feed_of.contains_key(&account) {
+            queue.close();
+            return;
+        }
+        let conns = self.outbound.entry(account).or_default();
+        conns.retain(|q| q.state() == OutboundState::Open);
+        if conns.len() >= MAX_ACCOUNT_VIEWS {
+            queue.close();
+            return;
+        }
+        conns.push(queue);
+    }
+
+    /// Drops `account`'s closed and dropped connections now.
+    pub fn prune(&mut self, account: AccountId) {
+        if let Some(conns) = self.outbound.get_mut(&account) {
+            conns.retain(|q| q.state() == OutboundState::Open);
+        }
+    }
+
+    /// The equity curve of `account` released so far, oldest first
+    /// (XM8-16): what a client that connects late has not seen.
+    #[must_use]
+    pub fn equity_history(&self, account: AccountId) -> Vec<EquityPoint> {
+        self.equity
+            .get(&account)
+            .map(|q| q.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The last view released to `account` (I29), for its snapshot.
+    #[must_use]
+    pub fn last_sent(&self, account: AccountId) -> Option<Arc<HeldCollateral>> {
+        self.last_sent.get(&account).cloned()
+    }
+
+    /// Whether `account` reads a declared feed, so has collateral views.
+    #[must_use]
+    pub fn has_feed(&self, account: AccountId) -> bool {
+        self.feed_of.contains_key(&account)
+    }
+
+    /// Whether `account` can take one more view connection now: a declared
+    /// feed, not sealed, below [`MAX_ACCOUNT_VIEWS`] open connections.
+    #[must_use]
+    pub fn can_subscribe(&self, account: AccountId) -> bool {
+        !self.sealed
+            && self.feed_of.contains_key(&account)
+            && self.outbound.get(&account).map_or(0, |c| {
+                c.iter()
+                    .filter(|q| q.state() == OutboundState::Open)
+                    .count()
+            }) < MAX_ACCOUNT_VIEWS
+    }
+
+    /// Views of `account` dropped by an overflow.
+    #[must_use]
+    pub fn dropped(&self, account: AccountId) -> u64 {
+        self.dropped.get(&account).copied().unwrap_or(0)
+    }
+
+    /// Views of `account` held now.
+    #[must_use]
+    pub fn held(&self, account: AccountId) -> usize {
+        self.held.get(&account).map_or(0, VecDeque::len)
+    }
+
+    /// Holds the collateral views of input `seq`.
+    pub fn on_committed<'a>(
+        &mut self,
+        seq: u64,
+        t: SimTime,
+        outputs: impl IntoIterator<Item = &'a VenueOutput>,
+    ) {
+        for out in outputs {
+            // In commit order: the view's margins see what the core saw.
+            self.committed.on_output(out, &self.feed_of);
+            if let VenueOutput::Collateral(view) = out
+                && self.feed_of.contains_key(&view.account)
+            {
+                let margins = self.committed.margins(view.account);
+                let q = self.held.entry(view.account).or_default();
+                q.push_back(HeldCollateral {
+                    seq,
+                    t,
+                    view: *view,
+                    margins,
+                });
+                if q.len() > self.capacity {
+                    q.pop_front();
+                    *self.dropped.entry(view.account).or_default() += 1;
+                }
+            }
+        }
+    }
+
+    /// Releases every held view whose feed has no unreleased input at or
+    /// below its seq. `oldest_pending(feed)` is `Some` of the feed's first
+    /// unreleased input (`Some(None)`: nothing pending), or `None` when the
+    /// feed has no view: such an account's views are never released, only
+    /// held and dropped (fail closed). Returns what it
+    /// sent, per account, in seq order.
+    pub fn release(
+        &mut self,
+        oldest_pending: impl Fn(u32) -> Option<Option<u64>>,
+    ) -> Vec<Arc<HeldCollateral>> {
+        let mut sent = Vec::new();
+        for (account, q) in &mut self.held {
+            let Some(feed) = self.feed_of.get(account) else {
+                continue;
+            };
+            let Some(blocked) = oldest_pending(*feed) else {
+                continue;
+            };
+            while q.front().is_some_and(|h| blocked.is_none_or(|b| h.seq < b)) {
+                let Some(h) = q.pop_front() else {
+                    break;
+                };
+                let h = Arc::new(h);
+                if let Some(conns) = self.outbound.get_mut(account) {
+                    conns.retain(|c| {
+                        let _ = c.try_push(Arc::clone(&h));
+                        c.state() == OutboundState::Open
+                    });
+                }
+                // One point per simulated second: a later view of the same
+                // second replaces it.
+                let curve = self.equity.entry(*account).or_default();
+                let point = EquityPoint {
+                    t: h.t,
+                    equity: h.view.equity,
+                };
+                let second = |t: SimTime| t.0 / 1_000_000_000;
+                if curve.back().is_some_and(|p| second(p.t) == second(h.t)) {
+                    curve.pop_back();
+                }
+                curve.push_back(point);
+                if curve.len() > EQUITY_POINTS {
+                    *curve = thinned(curve);
+                }
+                self.last_sent.insert(*account, Arc::clone(&h));
+                sent.push(h);
+            }
+        }
+        sent
+    }
+
+    /// At the seal: held views are dropped, never flushed, and every
+    /// account view connection is closed, so it learns the run ended.
+    pub fn seal(&mut self) {
+        self.held.clear();
+        for conns in self.outbound.values() {
+            for q in conns {
+                q.close();
+            }
+        }
+        self.outbound.clear();
+        self.sealed = true;
+    }
+
+    /// The account of each declared feed account, for validation.
+    pub(crate) fn feeds_of(&self) -> impl Iterator<Item = (&AccountId, &u32)> {
+        self.feed_of.iter()
+    }
+}
+
+#[cfg(test)]
+mod oi_tests {
+    use super::*;
+    use xynthex_core::ledger::SettlementRecord;
+    use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
+    use xynthex_core::lifecycle::ExpiryRecord;
+    use xynthex_core::outputs::{AdlFill, Fill, Liquidity};
+    use xynthex_core::reference::MarkBranch;
+    use xynthex_driver::external::FeedSet;
+    use xynthex_driver::feed::{Conflation, LatencyModel};
+    use xynthex_types::{
+        AssetCode, CashQuantum, ExecId, FeeScheduleId, InstrumentKind, InstrumentSpec, OrderId,
+        Seq, SimDuration, TradeId,
+    };
+
+    const SPOT: InstrumentId = InstrumentId(0);
+    const PERP: InstrumentId = InstrumentId(1);
+
+    fn listed(id: InstrumentId, kind: InstrumentKind) -> VenueOutput {
+        let mut spec = InstrumentSpec {
+            id,
+            symbol: String::new(),
+            kind,
+            underlying: AssetCode::new("XYZ").unwrap(),
+            quote: AssetCode::new("USDC").unwrap(),
+            settlement: AssetCode::new("USDC").unwrap(),
+            contract_size: Decimal::ONE,
+            tick: Decimal::new(1, 2),
+            lot: Decimal::ONE,
+            min_qty: Lots(1),
+            max_qty: Lots(1_000),
+            fee_schedule: FeeScheduleId(0),
+            dated: None,
+        };
+        spec.symbol = spec.canonical_symbol().unwrap();
+        let fees = FeeSchedule {
+            maker_bps: Decimal::ZERO,
+            taker_bps: Decimal::ZERO,
+            basis: FeeBasis::Notional,
+        };
+        VenueOutput::Listed(spec.validate(CashQuantum::MICRO).unwrap(), Ticks(1), fees)
+    }
+
+    fn fill(id: InstrumentId, seq: u64, account: u32, side: Side, qty: u64) -> VenueOutput {
+        VenueOutput::Core(CoreOutput::Fill(Fill {
+            exec: ExecId {
+                seq: Seq(seq),
+                index: account,
+            },
+            trade: TradeId(seq),
+            order: OrderId(u64::from(account)),
+            account: AccountId(account),
+            instrument: id,
+            side,
+            liquidity: Liquidity::Maker,
+            price: Ticks(100),
+            qty: Lots(qty),
+            leaves: Lots(0),
+            fee: 0,
+        }))
+    }
+
+    fn adl(seq: u64, account: u32, position: i64) -> VenueOutput {
+        VenueOutput::Core(CoreOutput::AdlClose(AdlFill {
+            exec: ExecId {
+                seq: Seq(seq),
+                index: account,
+            },
+            account: AccountId(account),
+            instrument: PERP,
+            lots: Lots(1),
+            position,
+            cash: 0,
+            at_mark: true,
+        }))
+    }
+
+    fn expiry(t: SimTime) -> VenueOutput {
+        VenueOutput::Expiry(ExpiryRecord {
+            expiry: t,
+            price: Decimal::ONE,
+            samples: 1,
+            fixings: vec![],
+            stale_count: 0,
+            settlements: vec![SettlementRecord {
+                seq: Seq(9),
+                t,
+                instrument: PERP,
+                expiry: t,
+                price: Decimal::ONE,
+                rows: vec![],
+            }],
+        })
+    }
+
+    fn mark(t: SimTime, value: i64) -> VenueOutput {
+        VenueOutput::Mark(MarkEvent {
+            instrument: PERP,
+            t,
+            value: Decimal::from(value),
+            branch: MarkBranch::Model,
+            forward: None,
+        })
+    }
+
+    fn oi(v: &FeedView, id: InstrumentId) -> Option<u64> {
+        v.state().instruments.get(&id).and_then(|i| i.open_interest)
+    }
+
+    /// The `(instSeq, eventT, openInterest)` of each `Mark` of a release.
+    fn marks(out: &[Arc<MdMessage>]) -> Vec<(u64, SimTime, Option<u64>)> {
+        out.iter()
+            .filter_map(|m| match m.as_ref() {
+                MdMessage::Mark {
+                    inst_seq,
+                    event_t,
+                    open_interest,
+                    ..
+                } => Some((*inst_seq, *event_t, *open_interest)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn view() -> FeedView {
+        let spec = ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Listed,
+            latency: LatencyModel::Fixed(SimDuration::from_millis(1).unwrap()),
+            conflation: Conflation::EveryDelta,
+        };
+        FeedView::new(&spec, 8)
+    }
+
+    /// XM8-14: open interest moves only with the feed's release (I19): a
+    /// committed fill, ADL close or expiry changes it at the release that
+    /// reaches its `seq`, never before, and it is the sum of the long
+    /// positions.
+    #[test]
+    fn open_interest_never_runs_ahead_of_the_release() {
+        let mut v = view();
+        let t = SimTime(0);
+        v.on_committed(1, t, &[listed(PERP, InstrumentKind::Perpetual)]);
+        v.release(1, t);
+        assert_eq!(oi(&v, PERP), Some(0), "a listed perpetual starts at 0");
+        // 1 buys 3 from 2; then 2 buys 1 back from 1; then 3 buys 2 from 2.
+        v.on_committed(
+            2,
+            t,
+            &[
+                fill(PERP, 2, 1, Side::Buy, 3),
+                fill(PERP, 2, 2, Side::Sell, 3),
+            ],
+        );
+        v.on_committed(
+            3,
+            t,
+            &[
+                fill(PERP, 3, 2, Side::Buy, 1),
+                fill(PERP, 3, 1, Side::Sell, 1),
+            ],
+        );
+        v.on_committed(
+            4,
+            t,
+            &[
+                fill(PERP, 4, 3, Side::Buy, 2),
+                fill(PERP, 4, 2, Side::Sell, 2),
+            ],
+        );
+        // ADL closes account 3 to 1 lot, account 2 to -3.
+        v.on_committed(5, t, &[adl(5, 3, 1), adl(5, 2, -3)]);
+        v.on_committed(6, t, &[expiry(t)]);
+        assert_eq!(oi(&v, PERP), Some(0), "nothing released yet");
+        v.release(2, t);
+        assert_eq!(oi(&v, PERP), Some(3));
+        v.release(3, t);
+        assert_eq!(oi(&v, PERP), Some(2));
+        // A release short of the next commit changes nothing.
+        v.release(3, t);
+        assert_eq!(oi(&v, PERP), Some(2));
+        v.release(4, t);
+        assert_eq!(oi(&v, PERP), Some(4), "longs: 1 holds 2, 3 holds 2");
+        v.release(5, t);
+        assert_eq!(oi(&v, PERP), Some(3), "after ADL: 1 holds 2, 3 holds 1");
+        v.release(6, t);
+        assert_eq!(oi(&v, PERP), Some(0), "expiry clears every position");
+    }
+
+    /// XM8-14 (review finding 3): a mark is republished only when the
+    /// instrument's open interest changes, not on any position change; a
+    /// spot instrument has none and is not tracked.
+    #[test]
+    fn an_unchanged_open_interest_republishes_nothing() {
+        let mut v = view();
+        let t0 = SimTime(0);
+        let t1 = SimTime(10);
+        v.on_committed(
+            1,
+            t0,
+            &[
+                listed(SPOT, InstrumentKind::Spot),
+                listed(PERP, InstrumentKind::Perpetual),
+                mark(t0, 100),
+            ],
+        );
+        v.release(1, t0);
+        assert_eq!(oi(&v, SPOT), None, "spot has no open interest");
+        v.on_committed(
+            2,
+            t1,
+            &[
+                fill(PERP, 2, 1, Side::Buy, 2),
+                fill(PERP, 2, 2, Side::Sell, 2),
+            ],
+        );
+        let out = v.release(2, t1);
+        // The mark again, at its own instant, with the new open interest.
+        assert_eq!(marks(&out), vec![(2, t0, Some(2))]);
+        // 1 sells its 2 lots to 3: open interest stays 2.
+        v.on_committed(
+            3,
+            t1,
+            &[
+                fill(PERP, 3, 3, Side::Buy, 2),
+                fill(PERP, 3, 1, Side::Sell, 2),
+            ],
+        );
+        let out = v.release(3, t1);
+        assert_eq!(oi(&v, PERP), Some(2));
+        assert_eq!(marks(&out), vec![], "open interest unchanged at 2");
+        // Spot fills move no open interest and publish no mark.
+        v.on_committed(
+            4,
+            t1,
+            &[
+                fill(SPOT, 4, 1, Side::Buy, 5),
+                fill(SPOT, 4, 2, Side::Sell, 5),
+            ],
+        );
+        let out = v.release(4, t1);
+        assert_eq!(marks(&out), vec![]);
+        assert_eq!(oi(&v, SPOT), None);
+    }
+
+    fn cview(account: u32, equity: i128) -> VenueOutput {
+        VenueOutput::Collateral(CollateralView {
+            account: AccountId(account),
+            cash_usdc: 0,
+            xyz: 0,
+            equity,
+            collateral: equity,
+            im: 0,
+            mm: 0,
+            state: xynthex_core::ledger::collateral::AccountState::Healthy,
+            debt: 0,
+        })
+    }
+
+    fn pmark(id: InstrumentId, value: u64) -> VenueOutput {
+        VenueOutput::Mark(MarkEvent {
+            instrument: id,
+            t: SimTime(0),
+            value: Decimal::from(value),
+            branch: MarkBranch::Model,
+            forward: None,
+        })
+    }
+
+    fn pindex(value: u64) -> VenueOutput {
+        VenueOutput::Index(IndexEvent {
+            t: SimTime(0),
+            value: Decimal::from(value),
+            stale: false,
+            stale_count: 0,
+        })
+    }
+
+    /// XM8-16 (review P2): a view's margins are priced from the positions
+    /// and marks committed when the core computed it. A fill and a mark of
+    /// a later input, read before the view is released, do not reach it.
+    #[test]
+    fn a_views_margins_are_those_of_its_own_input() {
+        let mut held = HeldViews::new([(AccountId(7), 1)], 8);
+        held.set_margin(Some((MarginParams::default(), CashQuantum::MICRO)));
+        // A spot holding carries no margin: it is not listed (review N1).
+        let one = [
+            listed(SPOT, InstrumentKind::Spot),
+            listed(PERP, InstrumentKind::Perpetual),
+            pindex(100),
+            pmark(PERP, 100),
+            fill(SPOT, 1, 7, Side::Buy, 5),
+            fill(PERP, 1, 7, Side::Buy, 2),
+            cview(7, 1),
+        ];
+        held.on_committed(1, SimTime(1), &one);
+        let two = [
+            fill(PERP, 2, 7, Side::Buy, 4),
+            pmark(PERP, 200),
+            cview(7, 2),
+        ];
+        held.on_committed(2, SimTime(2), &two);
+        let sent = held.release(|_| Some(None));
+        // 2 lots at 100: IM 2 * 0.10 * 100 = 20 USDC, MM 10.
+        assert_eq!(sent[0].margins, [(PERP, 20_000_000, 10_000_000)]);
+        // 6 lots at 200: IM 120, MM 60.
+        assert_eq!(sent[1].margins, [(PERP, 120_000_000, 60_000_000)]);
+        // Without the M2 rule (the scenario rule) no margins are listed.
+        let mut pm = HeldViews::new([(AccountId(7), 1)], 8);
+        pm.on_committed(1, SimTime(1), &one);
+        assert!(pm.release(|_| Some(None))[0].margins.is_empty());
+    }
+
+    /// XM8-16 (review m1): past the cap the equity curve is thinned, not
+    /// cut: its first point, the run's start, stays.
+    #[test]
+    fn the_equity_curve_keeps_the_runs_start() {
+        let mut held = HeldViews::new([(AccountId(7), 1)], 8);
+        let n = EQUITY_POINTS as u64 + 1_000;
+        for s in 1..=n {
+            held.on_committed(s, SimTime(s * 1_000_000_000), [&cview(7, i128::from(s))]);
+            let _ = held.release(|_| Some(None));
+        }
+        let curve = held.equity_history(AccountId(7));
+        assert!(curve.len() <= EQUITY_POINTS);
+        assert_eq!(curve.first().map(|p| p.t), Some(SimTime(1_000_000_000)));
+        assert_eq!(curve.last().map(|p| p.t), Some(SimTime(n * 1_000_000_000)));
+        assert!(curve.windows(2).all(|w| w[0].t < w[1].t));
+    }
+}

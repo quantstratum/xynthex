@@ -1,0 +1,44 @@
+# Optional TLS stream proxy template for standalone public deployments (ADR 0019).
+#
+# Terminates TLS 1.2/1.3 on dedicated non-443 ports and forwards plaintext to the
+# internal `serve` container so certificate renewal never restarts the matching engine:
+#   - 8444 -> REST + WebSocket (`serve:8080`)
+#   - 9878 -> FIX 4.4 (`serve:9878`)
+#   - 9879 -> SBE Order Entry / FIXP (`serve:9879`)
+#   - 9880 -> SBE Market Data (`serve:9880`)
+#
+# Mount your certificate chain and private key at /etc/xynthex/tls/{fullchain,privkey}.pem
+# (or override XYNTHEX_TLS_CERT / XYNTHEX_TLS_KEY).
+
+stream {
+    ssl_certificate     ${XYNTHEX_TLS_CERT};
+    ssl_certificate_key ${XYNTHEX_TLS_KEY};
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_session_cache   shared:XYNTHEX_TLS:10m;
+    ssl_session_timeout 10m;
+
+    # Dedicated REST + WebSocket TLS listener (default port 8444)
+    server {
+        listen ${XYNTHEX_API_PORT} ssl;
+        proxy_pass ${XYNTHEX_SERVE_HOST}:8080;
+    }
+
+    # FIX 4.4 over TLS (default port 9878)
+    server {
+        listen ${XYNTHEX_FIX_PORT} ssl;
+        proxy_pass ${XYNTHEX_SERVE_HOST}:9878;
+    }
+
+    # SBE Order Entry (FIXP) over TLS (default port 9879)
+    server {
+        listen ${XYNTHEX_SBE_OE_PORT} ssl;
+        proxy_pass ${XYNTHEX_SERVE_HOST}:9879;
+    }
+
+    # SBE Market Data over TLS (default port 9880)
+    server {
+        listen ${XYNTHEX_SBE_MD_PORT} ssl;
+        proxy_pass ${XYNTHEX_SERVE_HOST}:9880;
+    }
+}

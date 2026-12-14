@@ -1,0 +1,445 @@
+//! Liquidation types (sub-step 2.9; ADR 0014 sections 2 to 4; XM3-11a).
+//!
+//! The venue runs the sub-step ([`crate::venue::Venue`]); this module holds
+//! its parameters, its taped records and the pure sizing of the spot sale.
+//!
+//! XM3-11a covers the trigger, the phase 1 cancels, the reassessment, the
+//! spot sale and the margin-rs plan for linear positions; XM3-12 the fund
+//! and auto-deleveraging. XM3-11b plans options too, under the core rule
+//! (`xynthex-m2/1`), with each instrument's taker fee and the free fund as
+//! the loss budget, and deleverages options. A plan that exceeds margin-rs's
+//! search budget ends the pass [`Outcome::PlanUnavailable`], never
+//! `Fatal`.
+
+use crate::ledger::collateral::CollateralView;
+use crate::orders::Side;
+use xynthex_types::{AccountId, Decimal, ExecId, InstrumentId, Lots, Ticks};
+
+/// Where the plan stops (`liq.target`, ADR 0014 section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// `cash >= 0` and `collateral >= mm`: the `Default` exit condition.
+    Maintenance,
+    /// `cash >= 0` and `collateral >= im`.
+    Initial,
+    /// Every position closed.
+    Flat,
+}
+
+/// The order of the plan's positions (`liq.order`, ADR 0014 section 4.1,
+/// D12, xynthex#2). The spot sale of step 2 comes first under both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Order {
+    /// Maintenance requirement, largest first, ties by instrument id
+    /// ascending: the order margin-rs gives the plan today. The default, and
+    /// the order of every manifest of config schema versions 2 to 10.
+    #[default]
+    LargestMm,
+    /// The cash closing a position at its mark brings to `cash_usdc`,
+    /// largest first; ties by `mm` descending, then instrument id. Refused
+    /// by [`LiquidationParams::validate`] until a margin-rs release offers
+    /// the ordering (coordinator decision (a)).
+    CashFirst,
+}
+
+impl Order {
+    /// The manifest spelling. No manifest reader parses `liq.order` yet:
+    /// no config schema version records it, and a version 11 manifest is
+    /// refused as an unknown schema version.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LargestMm => "largest-mm",
+            Self::CashFirst => "cash-first",
+        }
+    }
+
+    /// Parses the manifest spelling. No manifest reader calls it yet (see
+    /// [`Order::as_str`]).
+    ///
+    /// # Errors
+    ///
+    /// `"liq.order"` for an unknown value.
+    pub fn parse(s: &str) -> Result<Self, &'static str> {
+        match s {
+            "largest-mm" => Ok(Self::LargestMm),
+            "cash-first" => Ok(Self::CashFirst),
+            _ => Err("liq.order"),
+        }
+    }
+
+    /// Sorts the plan's positions by this order (ADR 0014 section 4.1
+    /// table). It states the order exactly; the venue's plan is ordered by
+    /// margin-rs, which gives `LargestMm` today.
+    pub fn sort(self, positions: &mut [Ranked]) {
+        match self {
+            Self::LargestMm => {
+                positions.sort_by(|a, b| b.mm.cmp(&a.mm).then(a.instrument.cmp(&b.instrument)));
+            }
+            Self::CashFirst => positions.sort_by(|a, b| {
+                b.cash
+                    .cmp(&a.cash)
+                    .then(b.mm.cmp(&a.mm))
+                    .then(a.instrument.cmp(&b.instrument))
+            }),
+        }
+    }
+}
+
+/// One position of the plan as [`Order::sort`] ranks it, in quanta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ranked {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Its maintenance requirement in the 2.8 view.
+    pub mm: i128,
+    /// The cash closing it at its mark brings to `cash_usdc`: a future or
+    /// perp its upnl, a long option its value, a short option minus its
+    /// value.
+    pub cash: i128,
+}
+
+/// The `liq.*` parameters. `None` in the venue means no liquidation: the M2
+/// meaning of every run before config schema 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiquidationParams {
+    /// The furthest a liquidation order trades from the mark (`I_t` for
+    /// spot), in `[0, 1)`. Default 0.05.
+    pub max_slippage: Decimal,
+    /// The most opposite-side levels offered to the plan per instrument.
+    pub max_levels: u32,
+    /// Where the plan stops. Default `Maintenance`.
+    pub target: Target,
+    /// The order of the plan's positions. Default `LargestMm`.
+    pub order: Order,
+}
+
+impl LiquidationParams {
+    /// The ECON and ADR 0014 domains.
+    ///
+    /// # Errors
+    ///
+    /// The name of the first field out of its domain.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.max_slippage < Decimal::ZERO || self.max_slippage >= Decimal::ONE {
+            return Err("liq.max_slippage");
+        }
+        if self.max_levels == 0 {
+            return Err("liq.max_levels");
+        }
+        // margin-rs 0.3 sorts the plan by maintenance itself and has no
+        // ordering option: `cash-first` is refused until a release offers it
+        // (ADR 0014 section 4.1, coordinator decision (a)).
+        if self.order != Order::LargestMm {
+            return Err("liq.order");
+        }
+        Ok(())
+    }
+}
+
+/// How one pass ends (ADR 0014 section 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The view is `Healthy`: the liquidation ends.
+    Recovered,
+    /// Work remains: the account is due again at the next view.
+    Open,
+    /// Flat, with a shortfall the fund does not cover (XM3-11a has no fund
+    /// draw: the whole shortfall stays in `debt`).
+    Uncovered,
+    /// margin-rs could not plan within its search budget: nothing is sent
+    /// beyond the spot sale, no draw is made, and the account stays in
+    /// liquidation, due again at the next view (XM3-11b).
+    PlanUnavailable,
+    /// Flat, and the fund covered the whole shortfall (XM3-12).
+    ClosedCovered,
+    /// Closed by auto-deleveraging with the shortfall fully allocated
+    /// (XM3-12).
+    ClosedByAdl,
+}
+
+/// One close of an ADL (ADR 0014 section 5 "Output").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdlRecordLine {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// The counterparty.
+    pub counterparty: AccountId,
+    /// Its rank on the instrument, from 0.
+    pub rank: u32,
+    /// Lots closed.
+    pub lots: Lots,
+    /// True if closed at the mark (a bankrupt counterparty).
+    pub at_mark: bool,
+    /// The execution of the bankrupt side.
+    pub exec_bankrupt: ExecId,
+    /// The execution of the counterparty side.
+    pub exec_counterparty: ExecId,
+}
+
+/// An ADL of one bankrupt account: the integers of section 5 and its
+/// closes in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdlRecord {
+    /// The bankrupt account.
+    pub account: AccountId,
+    /// `Y`, the shortfall the fund cannot cover.
+    pub y: i128,
+    /// `Y'`, the part carried by shifted prices.
+    pub y_prime: i128,
+    /// `N`, the closed value against counterparties that are not bankrupt.
+    pub n: i128,
+    /// `N_all`, the whole closed value.
+    pub n_all: i128,
+    /// The closes.
+    pub lines: Vec<AdlRecordLine>,
+}
+
+/// `insurance.*` and `adl.*` (ADR 0014 sections 4 and 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FundParams {
+    /// `insurance.endowment_usdc`, in quanta, posted at `t_0`.
+    pub endowment: i128,
+    /// `adl.max_shift`, in `[0, 1)`. Default 0.10.
+    pub max_shift: Decimal,
+}
+
+impl FundParams {
+    /// The largest endowment, in cash quanta: 10^18, a trillion USDC at the
+    /// default quantum. The ledger posts it from `EXTERNAL`, whose balance
+    /// must stay in range with every other endowment.
+    pub const MAX_ENDOWMENT: i128 = 1_000_000_000_000_000_000;
+
+    /// The domains: `0 <= insurance.endowment_usdc <= MAX_ENDOWMENT` and
+    /// `adl.max_shift` in `[0, 1)`.
+    ///
+    /// # Errors
+    ///
+    /// The name of the first field out of its domain.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.endowment < 0 || self.endowment > Self::MAX_ENDOWMENT {
+            return Err("insurance.endowment_usdc");
+        }
+        if self.max_shift < Decimal::ZERO || self.max_shift >= Decimal::ONE {
+            return Err("adl.max_shift");
+        }
+        Ok(())
+    }
+}
+
+/// One reduce-only order of the plan, as the core sends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanOrder {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// The side, opposite to the position.
+    pub side: Side,
+    /// Lots.
+    pub qty: Lots,
+    /// The limit, on the tick grid and within the slippage cap.
+    pub limit: Ticks,
+}
+
+/// A taped record of sub-step 2.9.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiquidationRecord {
+    /// Output of 2.8: the accounts due at `t`, in id order; the driver
+    /// pushes `(t, 2, 9)` on it.
+    Due(Vec<AccountId>),
+    /// A pass starts, with the reassessed view.
+    Started(CollateralView),
+    /// The plan: its rule and its orders in execution order.
+    Plan {
+        /// The account.
+        account: AccountId,
+        /// The margin rule's id and version.
+        rule: String,
+        /// The orders.
+        orders: Vec<PlanOrder>,
+    },
+    /// An ADL (section 5).
+    Adl(AdlRecord),
+    /// An earmark of the fund set or released (section 4).
+    Earmark {
+        /// The account.
+        account: AccountId,
+        /// Quanta.
+        amount: i128,
+        /// True when set, false when released.
+        set: bool,
+    },
+    /// A pass ends.
+    Ended {
+        /// The account.
+        account: AccountId,
+        /// The outcome.
+        outcome: Outcome,
+    },
+}
+
+/// The fewest lots of a spot sale whose proceeds, net of the maximum taker
+/// fee, reach `need` quanta, walking `bids` (price, lots, proceeds per lot
+/// net of fee) from the best; at most `holding` lots. `None` when the
+/// holding is empty or nothing is needed; the whole holding when the
+/// visible bids do not reach the need.
+///
+/// # Errors
+///
+/// An arithmetic overflow.
+pub fn spot_sale_size(
+    need: i128,
+    holding: u64,
+    bids: &[(Ticks, u64, i128)],
+) -> Result<Option<u64>, &'static str> {
+    const OVERFLOW: &str = "spot sale size overflow";
+    if holding == 0 || need <= 0 {
+        return Ok(None);
+    }
+    let mut lots = 0_u64;
+    let mut proceeds = 0_i128;
+    for (_, size, per_lot) in bids {
+        if *per_lot <= 0 {
+            continue;
+        }
+        let missing = need.checked_sub(proceeds).ok_or(OVERFLOW)?;
+        // ceil(missing / per_lot), both positive.
+        let wanted = missing
+            .checked_div(*per_lot)
+            .zip(missing.checked_rem(*per_lot))
+            .and_then(|(q, r)| q.checked_add(i128::from(r > 0)))
+            .ok_or(OVERFLOW)?;
+        let wanted = u64::try_from(wanted).unwrap_or(u64::MAX);
+        let room = holding.checked_sub(lots).ok_or(OVERFLOW)?;
+        let take = wanted.min(*size).min(room);
+        lots = lots.checked_add(take).ok_or(OVERFLOW)?;
+        let got = i128::from(take).checked_mul(*per_lot).ok_or(OVERFLOW)?;
+        proceeds = proceeds.checked_add(got).ok_or(OVERFLOW)?;
+        if proceeds >= need || lots == holding {
+            return Ok(Some(lots));
+        }
+    }
+    Ok(Some(holding))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sale_takes_the_fewest_lots_that_cover_the_need() {
+        let bids = [(Ticks(100), 5, 10), (Ticks(99), 10, 9)];
+        // 5 lots give 50; 3 more at 9 give 77 >= 70.
+        assert_eq!(spot_sale_size(70, 100, &bids), Ok(Some(8)));
+        assert_eq!(spot_sale_size(50, 100, &bids), Ok(Some(5)));
+        assert_eq!(spot_sale_size(1, 100, &bids), Ok(Some(1)));
+    }
+
+    #[test]
+    fn the_sale_is_capped_by_the_holding_and_offers_it_all_when_short() {
+        let bids = [(Ticks(100), 5, 10)];
+        assert_eq!(spot_sale_size(1_000, 3, &bids), Ok(Some(3)));
+        assert_eq!(spot_sale_size(1_000, 50, &bids), Ok(Some(50)));
+        assert_eq!(spot_sale_size(1_000, 50, &[]), Ok(Some(50)));
+    }
+
+    #[test]
+    fn nothing_is_sold_without_need_or_holding() {
+        let bids = [(Ticks(100), 5, 10)];
+        assert_eq!(spot_sale_size(0, 50, &bids), Ok(None));
+        assert_eq!(spot_sale_size(10, 0, &bids), Ok(None));
+    }
+
+    /// xynthex#2: cash -5, A losing (upnl -50, mm 50), B winning (upnl
+    /// +10, mm 25). `largest-mm` closes A first (cash -55, then -45);
+    /// `cash-first` closes B first (cash +5, then -45).
+    #[test]
+    fn the_issue_example_under_each_order() {
+        let a = Ranked {
+            instrument: InstrumentId(1),
+            mm: 50,
+            cash: -50,
+        };
+        let b = Ranked {
+            instrument: InstrumentId(2),
+            mm: 25,
+            cash: 10,
+        };
+        let path = |order: Order| {
+            let mut ps = [b, a];
+            order.sort(&mut ps);
+            let mut cash = -5;
+            let mut out = Vec::new();
+            for p in ps {
+                cash += p.cash;
+                out.push((p.instrument, cash));
+            }
+            out
+        };
+        assert_eq!(
+            path(Order::LargestMm),
+            vec![(InstrumentId(1), -55), (InstrumentId(2), -45)]
+        );
+        assert_eq!(
+            path(Order::CashFirst),
+            vec![(InstrumentId(2), 5), (InstrumentId(1), -45)]
+        );
+        // Ties, fed out of order: ids 1, 3, 2 with mm 3, 7, 7 and equal
+        // cash. Both orders give 2, 3 (mm 7, by id) then 1.
+        let r = |id, mm| Ranked {
+            instrument: InstrumentId(id),
+            mm,
+            cash: 1,
+        };
+        for order in [Order::LargestMm, Order::CashFirst] {
+            let mut ps = [r(1, 3), r(3, 7), r(2, 7)];
+            order.sort(&mut ps);
+            let ids: Vec<u32> = ps.iter().map(|p| p.instrument.0).collect();
+            assert_eq!(ids, vec![2, 3, 1], "{order:?}");
+        }
+        // Cash first: more cash wins over a larger mm.
+        let mut ps = [r(1, 7), Ranked { cash: 2, ..r(2, 3) }];
+        Order::CashFirst.sort(&mut ps);
+        assert_eq!(ps[0].instrument, InstrumentId(2));
+    }
+
+    /// `largest-mm` is the default and validates; `cash-first` parses but
+    /// is refused until margin-rs offers the ordering.
+    #[test]
+    fn cash_first_is_refused() {
+        assert_eq!(Order::default(), Order::LargestMm);
+        for o in [Order::LargestMm, Order::CashFirst] {
+            assert_eq!(Order::parse(o.as_str()), Ok(o));
+        }
+        assert_eq!(Order::parse("smallest-mm"), Err("liq.order"));
+        let mut p = LiquidationParams {
+            max_slippage: Decimal::new(5, 2),
+            max_levels: 1,
+            target: Target::Maintenance,
+            order: Order::LargestMm,
+        };
+        assert_eq!(p.validate(), Ok(()));
+        p.order = Order::CashFirst;
+        assert_eq!(p.validate(), Err("liq.order"));
+    }
+
+    #[test]
+    fn the_domains_are_checked() {
+        let ok = LiquidationParams {
+            max_slippage: Decimal::new(5, 2),
+            max_levels: 1,
+            target: Target::Maintenance,
+            order: crate::liquidation::Order::LargestMm,
+        };
+        assert_eq!(ok.validate(), Ok(()));
+        let cap = LiquidationParams {
+            max_slippage: Decimal::ONE,
+            ..ok
+        };
+        assert_eq!(cap.validate(), Err("liq.max_slippage"));
+        let levels = LiquidationParams {
+            max_levels: 0,
+            ..ok
+        };
+        assert_eq!(levels.validate(), Err("liq.max_levels"));
+    }
+}

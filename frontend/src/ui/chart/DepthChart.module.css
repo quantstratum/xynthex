@@ -1,0 +1,26 @@
+.wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.plot {
+  width: 100%;
+  height: 100%;
+}
+.readout {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  font: 500 11px/16px var(--font-num);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.readout[data-side='bid'] {
+  color: var(--buy-default);
+}
+.readout[data-side='ask'] {
+  color: var(--sell-default);
+}

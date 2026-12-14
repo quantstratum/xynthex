@@ -1,0 +1,795 @@
+// The Run States page of the design: the sealing modal, the
+// starting checklist, the reconnect banner and the STALE badges. Each
+// reads only what the wire carries; what it does not carry is marked
+// NEEDS BACKEND, as in the design.
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import type { MarketClient } from '../client/market';
+import type { OrdersClient } from '../client/orders';
+import type { PublicStatus } from '../client/status';
+import type { MarketStore } from '../store/market';
+import { notional, positionStats, quoteOf, realizedByFill } from '../store/pnl';
+import type { RunPhase } from '../store/run';
+import {
+  exactAdd,
+  exactSub,
+  quantaExact,
+  exactInt,
+  exactSign,
+  formatClock,
+  formatPrice,
+  formatQuantity,
+  formatSimClock,
+  formatSimTime,
+  type Exact,
+  showPublished,
+  showMoney,
+  showSignedMoney,
+  formatPublished,
+  formatExact,
+  formatQuanta,
+  wallCountdown,
+  windowMinutes,
+  priceDecimals,
+} from '../units';
+import type { InstrumentId, Unknown } from '../wire/messages';
+import type { Cod } from '../wire/orders';
+import { useStoreKey } from './hooks';
+import { Icon } from './Icon';
+import { specOf } from './TicketPreview';
+import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
+import { kCash } from '../store/preview';
+import { shortRunId } from './Shell';
+import { waitingText } from './PreviousRun';
+import styles from './RunStates.module.css';
+import ui from './ui.module.css';
+
+function useOrdersVersion(orders: OrdersClient): void {
+  useSyncExternalStore(
+    (l) => orders.subscribe(l),
+    () => orders.version(),
+  );
+}
+
+function useAccountKey(orders: OrdersClient, key: string): void {
+  useSyncExternalStore(
+    (l) => orders.account.subscribe(key, l),
+    () => orders.account.version(key),
+  );
+}
+
+/** Re-render every `ms` while `on` (countdowns and elapsed time). */
+function useTick(on: boolean, ms: number): void {
+  const [, setN] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const h = setInterval(() => {
+      setN((n) => n + 1);
+    }, ms);
+    return () => {
+      clearInterval(h);
+    };
+  }, [on, ms]);
+}
+
+/** Notification after a seal, armed by "Notify me when live". */
+const notifier = { armed: false };
+
+/** True when the browser can show a notification (a secure context, with permission asked). */
+export function canNotify(): boolean {
+  return typeof window !== 'undefined' && 'Notification' in window && window.isSecureContext;
+}
+
+/** Called by the app on each phase: shows the armed notification once the next run is live. */
+export function notifyIfLive(phase: RunPhase): void {
+  if (phase !== 'live' || !notifier.armed) return;
+  notifier.armed = false;
+  if (canNotify()) new Notification('Xynthex: the next run is live');
+}
+
+/** The element the app resets the Tab start to: its root (`data-focus-root`). */
+const FOCUS_ROOT = '[data-focus-root]';
+
+/**
+ * A modal that takes the focus when it appears and gives it back when it
+ * goes: to the element that had it, if that is still there and not inert,
+ * else to the top of the app (its root focused and blurred), so the next
+ * Tab is the skip link. The overlay was not opened by the user, so nothing
+ * else would put the focus back. Returns the dialog's ref.
+ */
+function useModalFocus(): (el: HTMLElement | null) => void {
+  const before = useRef<Element | null>(null);
+  useEffect(
+    () => () => {
+      // Runs after the commit that removed the overlay and the body's inert.
+      // Another modal that took the focus in that commit (Starting, then
+      // Sealing) keeps it.
+      const now = document.activeElement;
+      if (now !== null && now !== document.body) return;
+      const was = before.current;
+      if (
+        was instanceof HTMLElement &&
+        was.isConnected &&
+        was !== document.body &&
+        was.closest('[inert]') === null
+      ) {
+        was.focus({ preventScroll: true });
+        return;
+      }
+      const root = document.querySelector<HTMLElement>(FOCUS_ROOT);
+      if (root === null) return;
+      // Focusable only for the reset: a click on empty space and a popover's
+      // outside click behave as before.
+      root.tabIndex = -1;
+      root.focus({ preventScroll: true });
+      root.blur();
+      root.removeAttribute('tabindex');
+    },
+    [],
+  );
+  return useCallback((el: HTMLElement | null) => {
+    if (el === null || el.contains(document.activeElement)) return;
+    before.current = document.activeElement;
+    el.focus();
+  }, []);
+}
+
+/**
+ * One CSV field (RFC 4180): quoted when it holds a comma, a quote or a line
+ * break, quotes doubled; a field a spreadsheet would read as a formula
+ * (starting with = + - @, a tab or a carriage return) gets a leading `'`;
+ * a plain negative number (a cash or a rebate) stays a number.
+ */
+export function csvField(v: string): string {
+  const number = /^-\d+(\.\d+)?$/.test(v);
+  const safe = !number && /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+}
+
+export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
+  const lines = [
+    'acct_seq,sim_time,instrument,side,price,qty,recovered,liquidity,trade_id,order_id,cash,fee',
+  ];
+  // Each fill's cash, exact, as the Fills table: after its fee as the
+  // ledger books it when the fill carries its fee, else before fees (an
+  // older server). The notional or premium for spot and options, the
+  // realised amount for perpetuals and futures (empty when that
+  // instrument's fill history is incomplete). The fee: the server's, in USDC.
+  const d = orders.account.decimals();
+  const booked = new Map<InstrumentId, ReadonlyMap<bigint, bigint> | null>();
+  const bookedOf = (id: InstrumentId) => {
+    if (!booked.has(id)) {
+      const i = market.instrument(id);
+      const k = i === undefined || d === null ? null : kCash(specOf(i), d);
+      const p = positionStats(orders.account, id, orders.account.positionLots(id));
+      booked.set(
+        id,
+        k !== null && p.complete ? ledgerRealisedByFill(orders.account.runFills(id), k) : null,
+      );
+    }
+    return booked.get(id) ?? null;
+  };
+  const realized = new Map<InstrumentId, ReadonlyMap<bigint, bigint> | null>();
+  const realizedOf = (id: InstrumentId) => {
+    if (!realized.has(id)) {
+      const p = positionStats(orders.account, id, orders.account.positionLots(id));
+      realized.set(id, p.complete ? realizedByFill(orders.account.runFills(id)) : null);
+    }
+    return realized.get(id) ?? null;
+  };
+  const all = orders.account
+    .ledgerInstruments()
+    .flatMap((id) => orders.account.runFills(id))
+    .slice()
+    .sort((a, b) => (a.acctSeq < b.acctSeq ? -1 : a.acctSeq > b.acctSeq ? 1 : 0));
+  for (const f of all) {
+    const i = market.instrument(f.instrument);
+    const side = typeof f.side === 'string' ? f.side : `unknown ${f.side.unknown}`;
+    const cashText = (): string => {
+      if (i === undefined) return '';
+      if (f.fee !== undefined) {
+        if (d === null) return '';
+        const net = ledgerFillCash(f, specOf(i), bookedOf(f.instrument)?.get(f.acctSeq) ?? null, d);
+        return net === null ? '' : formatExact(net);
+      }
+      if (i.kind === 'Perpetual' || i.kind === 'Future') {
+        const r = realizedOf(f.instrument)?.get(f.acctSeq);
+        return r === undefined ? '' : formatExact(quoteOf(r, i));
+      }
+      const n = notional(f.price, f.qty, i);
+      return formatExact(f.side === 'buy' ? exactSub(exactInt(0n), n) : n);
+    };
+    lines.push(
+      [
+        f.acctSeq.toString(),
+        formatSimTime(f.t),
+        i?.symbol ?? String(f.instrument),
+        side,
+        i ? formatPrice(f.price, i.tick) : f.price.toString(),
+        i ? formatQuantity(f.qty, i.lot) : f.qty.toString(),
+        f.replayed ? 'yes' : 'no',
+        f.liquidity ?? '',
+        f.tradeId?.toString() ?? '',
+        f.orderId.toString(),
+        cashText(),
+        f.fee === undefined || d === null ? '' : formatExact(quantaExact(f.fee, d)),
+      ]
+        .map(csvField)
+        .join(','),
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * The export's file name: `fills-provisional.csv` before a welcome names
+ * the run. Always provisional: the run it covers is the live one, verified
+ * only after it ends (`docs/design/seal-async.md` 3).
+ */
+export const fillsFileName = (runId: string): string =>
+  runId === '' ? 'fills-provisional.csv' : `fills-${runId}-provisional.csv`;
+
+/** Download this run's fills as CSV (fields through `csvField`). */
+export function downloadFillsCsv(orders: OrdersClient, market: MarketStore, runId: string): void {
+  const blob = new Blob([fillsCsv(orders, market)], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fillsFileName(runId);
+  a.click();
+  // Revoked after the download has started, not before.
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 30_000);
+}
+
+/** Why a run total reads "—" before the account history is in. */
+export const HISTORY_NOT_LOADED = 'History not loaded: open the order session to load it';
+
+/** The title of a run total that is `null`: history not loaded, or part of it missing. */
+export const missingTitle = (orders: OrdersClient): string =>
+  orders.account.historyLoaded() ? 'Part of the fill history is missing' : HISTORY_NOT_LOADED;
+
+/** This run's realized PnL; `null` until the history is loaded, or with part of it missing. */
+export function runRealized(orders: OrdersClient, market: MarketStore): Exact | null {
+  if (!orders.account.historyLoaded()) return null;
+  let sum: Exact = exactInt(0n);
+  for (const id of orders.account.ledgerInstruments()) {
+    const i = market.instrument(id);
+    if (i === undefined) return null;
+    const p = positionStats(orders.account, id, orders.account.positionLots(id));
+    if (!p.complete) return null;
+    // After fees, as the ledger books it, when the fills carry their fee (XM8-14).
+    const d = orders.account.decimals();
+    const net = d === null ? null : ledgerRealisedNet(orders.account.runFills(id), specOf(i), d);
+    sum = exactAdd(sum, net ?? quoteOf(p.stats.realized, i));
+  }
+  return sum;
+}
+
+/** A summary card's value the stream gave before a reload and does not give again. */
+export const AFTER_RELOAD = 'n/a after reload';
+const AFTER_RELOAD_TITLE =
+  'Not available after a reload: this page did not see the run end, and the stream does not send it again';
+
+/** The sealing modal (Figma Run state · Sealing). */
+export function SealingModal({
+  market,
+  orders,
+  selected,
+  status: statusIn = null,
+}: {
+  market: MarketClient;
+  orders: OrdersClient;
+  selected: InstrumentId | null;
+  /**
+   * The public status the app polls while the run is ended: after a reload
+   * mid-seal the stream's runStatus is gone, and this still has the run's
+   * times (endWall, endT).
+   */
+  status?: PublicStatus | null;
+}) {
+  const focusRef = useModalFocus();
+  const store = market.store;
+  useStoreKey(store, 'run');
+  // Another run's status is no fallback: it must name this page's run, or
+  // stand alone when no welcome came (a reload with the stream down).
+  const welcomeRun = market.welcomeMessage()?.runId ?? null;
+  const status =
+    statusIn !== null && (welcomeRun === null || statusIn.runId === welcomeRun) ? statusIn : null;
+  useStoreKey(store, selected === null ? 'none' : `mark:${selected}`);
+  useAccountKey(orders, 'events');
+  useStoreKey(store, 'connection');
+  const fault = market.lastFault() ?? orders.lastFault();
+  const refusal = fault?.startsWith('server error: ') ? fault.slice('server error: '.length) : null;
+  useAccountKey(orders, 'collateral');
+  // Elapsed since the trading window's wall end (runStatus.endWall) when the
+  // backend sends it, else since this client saw the seal. No duration is
+  // promised: it depends on the host and the run.
+  const [since] = useState(() => market.now());
+  const [wallNow, setWallNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => {
+      setWallNow(Date.now());
+    }, 1_000);
+    return () => {
+      clearInterval(t);
+    };
+  }, []);
+  const rs = store.runStatus();
+  const endWall = rs?.endWall ?? status?.endWall;
+  // The window's length from the run's own times; no number when unknown.
+  const tradingMinutes = windowMinutes(rs?.startT ?? status?.startT, rs?.endT ?? status?.endT);
+  useTick(true, 1000);
+  const [armed, setArmed] = useState(notifier.armed);
+  const runId = market.welcomeMessage()?.runId ?? '';
+  // The sim end: as this page saw it, else the run's own end time.
+  const endedAt = store.runEndedAt() ?? status?.endT ?? null;
+  // This page did not see the run end (a reload mid-seal): what the stream
+  // gave before is gone, and the cards say so rather than a bare dash.
+  // The public status standing in for the stream is the sign of it.
+  const reloaded = store.runEndedAt() === null && rs?.endWall === undefined && status !== null;
+  const none = reloaded ? <span title={AFTER_RELOAD_TITLE}>{AFTER_RELOAD}</span> : '—';
+  // endWall is Unix wall time: compare it with Date.now(), as the run pill
+  // does (market.now() is a monotonic clock, performance.now() in a browser).
+  const fromEnd = endWall === undefined ? null : wallCountdown(endWall, wallNow);
+  const sealingFor =
+    fromEnd !== null && !fromEnd.ahead ? fromEnd.text : formatClock(market.now() - since);
+  const mark = selected === null ? null : store.mark(selected);
+  const c = orders.account.collateralView();
+  const d = orders.account.decimals();
+  const realized = runRealized(orders, store);
+  const i = selected === null ? undefined : store.instrument(selected);
+  const trading = orders.accountId() !== null;
+  return (
+    <div className={styles.overlay}>
+      <section
+        className={`${styles.card} ${styles.sealing}`}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        ref={focusRef}
+        aria-labelledby="sealing-title"
+      >
+        <div className={styles.head}>
+          <span className={styles.sealIcon} aria-hidden="true">
+            <Icon name="seal" size={16} />
+          </span>
+          <span className={styles.headText}>
+            <span id="sealing-title" className={ui.title}>
+              Run {shortRunId(runId)} is sealing
+            </span>
+            <span className={`${ui.num} ${styles.headSub} ${styles.sealingText}`}>
+              Trading ended{endedAt === null ? '' : ` ${formatSimClock(endedAt).slice(0, 8)} sim`} ·
+              market closed
+            </span>
+          </span>
+        </div>
+        <p className={styles.body}>
+          {tradingMinutes === null
+            ? 'The trading window'
+            : `The ${String(tradingMinutes)} minute trading window`}{' '}
+          is over and the run is being sealed. No orders are accepted until the next run starts;
+          this page reconnects to it by itself.
+          {refusal !== null && ` The gateway answered: ${refusal}.`}
+        </p>
+        <div className={styles.progress}>
+          <div className={ui.row}>
+            <span
+              className={`${ui.num} ${styles.elapsed}`}
+              title={
+                fromEnd !== null && !fromEnd.ahead
+                  ? 'Since the trading window ended'
+                  : 'Since this page saw the seal'
+              }
+            >
+              Sealing for {sealingFor}
+            </span>
+          </div>
+          {/* How long a seal takes depends on the host and the run: no scale, no value. */}
+          <span className={styles.sealBar} role="progressbar" aria-label="sealing">
+            <span className={styles.sealSweep} />
+          </span>
+        </div>
+        <div className={styles.tiles}>
+          <Tile label="Final mark">
+            {mark === null || i === undefined ? (
+              none
+            ) : (
+              <span title={formatPublished(mark)}>
+                {showPublished(mark, priceDecimals(i.tick))}
+              </span>
+            )}
+          </Tile>
+          <Tile
+            label="Fills"
+            {...(trading && !orders.account.historyLoaded() ? { title: HISTORY_NOT_LOADED } : {})}
+          >
+            {trading && orders.account.historyLoaded()
+              ? String(orders.account.ledgerCount())
+              : none}
+          </Tile>
+          <Tile
+            label="rPnL"
+            title={
+              realized === null
+                ? missingTitle(orders)
+                : "Gross, before fees and funding; '—' when fills are missing"
+            }
+          >
+            {realized === null ? (
+              none
+            ) : (
+              <span
+                className={
+                  exactSign(realized) > 0 ? ui.buy : exactSign(realized) < 0 ? ui.sell : ''
+                }
+                title={formatExact(realized)}
+              >
+                {showSignedMoney(realized)}
+              </span>
+            )}
+          </Tile>
+          <Tile label="Equity">
+            {c === null || d === null ? (
+              none
+            ) : (
+              <span title={formatQuanta(c.equity, d)}>{showMoney(c.equity, d)}</span>
+            )}
+          </Tile>
+        </div>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton}`}
+            disabled={!trading || orders.account.ledgerCount() === 0}
+            onClick={() => {
+              downloadFillsCsv(orders, store, runId);
+            }}
+          >
+            Export fills CSV
+          </button>
+          <button
+            type="button"
+            className={`${ui.button} ${styles.ghost}`}
+            aria-pressed={armed}
+            disabled={!canNotify()}
+            title={
+              canNotify()
+                ? 'A browser notification when the next run is live'
+                : 'Browser notifications need HTTPS here'
+            }
+            onClick={() => {
+              void Notification.requestPermission().then((p) => {
+                notifier.armed = p === 'granted';
+                setArmed(notifier.armed);
+              });
+            }}
+          >
+            {armed ? 'You will be notified' : 'Notify me when live'}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function Tile({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
+  return (
+    <span className={styles.tile} title={title}>
+      <span className={`${ui.caption} ${ui.muted}`}>{label}</span>
+      <span className={ui.num}>{children}</span>
+    </span>
+  );
+}
+
+type Step = 'done' | 'now' | 'todo';
+
+/**
+ * The Starting card's time line. No planned start time is on the wire: the
+ * gateway sets `startWall` only when the run starts taking inputs, so
+ * before that the card waits, and after it shows the time since.
+ */
+export function startCountdown(status: PublicStatus | null, nowMs: number): string {
+  if (status?.startWall === undefined) return 'Waiting for the run to start';
+  const c = wallCountdown(status.startWall, nowMs);
+  return c.ahead ? 'Starting now' : `Started ${c.text} ago`;
+}
+
+/** The starting checklist (the design's Run state · Starting): the handshake, then each snapshot. */
+export function StartingOverlay({
+  market,
+  orders,
+  selected,
+  status = null,
+}: {
+  market: MarketClient;
+  orders: OrdersClient;
+  selected: InstrumentId | null;
+  /** The public run status (`/api/v1/status`), while the stream is down or the run ended. */
+  status?: PublicStatus | null;
+}) {
+  const focusRef = useModalFocus();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => {
+      clearInterval(t);
+    };
+  }, []);
+  const store = market.store;
+  useStoreKey(store, 'connection');
+  useStoreKey(store, 'instruments');
+  useStoreKey(store, selected === null ? 'none' : `state:${selected}`);
+  useOrdersVersion(orders);
+  useAccountKey(orders, 'session');
+  useAccountKey(orders, 'orders');
+  const w = market.welcomeMessage();
+  const hs = market.handshake();
+  const socket = hs !== 'idle';
+  const hello = hs === 'hello' || hs === 'welcomed';
+  const welcomed = hs === 'welcomed';
+  const defs = store.definitionsState() === 'live';
+  const book = selected !== null && store.instrumentState(selected) === 'live';
+  const trading = orders.accountId() !== null;
+  const account = trading && orders.account.hasSnapshot();
+  const order: [boolean, string, string][] = [
+    [socket, 'Socket open', `${location.protocol === 'https:' ? 'wss' : 'ws'}://…/ws`],
+    [
+      hello,
+      'hello sent',
+      `account token · ${w?.account === null ? 'operator' : `acct ${String(w?.account ?? '…')}`}`,
+    ],
+    [
+      welcomed,
+      'welcome',
+      w === null ? 'runId …' : `runId ${w.runId} · cashDecimals ${String(w.cashDecimals)}`,
+    ],
+    [
+      defs,
+      'Instrument definitions',
+      `${String(store.instrumentList().length)} · until definitionsEnd`,
+    ],
+    [book, 'Book snapshots', 'subscribe scope instruments'],
+  ];
+  if (trading) order.push([account, 'Account snapshot', 'openSession · subscribe account']);
+  const firstOpen = order.findIndex(([d]) => !d);
+  const steps = order.map(([d, label, detail], n): [Step, string, string] => [
+    d ? 'done' : n === firstOpen ? 'now' : 'todo',
+    label,
+    detail,
+  ]);
+  const done = steps.filter(([s]) => s === 'done').length;
+  return (
+    <div className={`${styles.overlay} ${styles.clear}`}>
+      <section
+        className={`${styles.card} ${styles.starting}`}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        ref={focusRef}
+        aria-labelledby="starting-title"
+      >
+        <div className={styles.head}>
+          <span className={styles.spinner} aria-hidden="true">
+            <Icon name="spinner" size={36} />
+          </span>
+          <span className={styles.headText}>
+            <span id="starting-title" className={ui.title}>
+              Next run is starting
+            </span>
+            <span className={`${ui.num} ${styles.headSub} ${styles.startingText}`}>
+              run {w === null ? '…' : shortRunId(w.runId)} · protocol {String(w?.protocol ?? 1)}
+            </span>
+          </span>
+        </div>
+        <p className={`${ui.num} ${styles.headSub}`} role="timer" aria-label="start countdown">
+          {startCountdown(status, nowMs)}
+        </p>
+        {status?.waitingFor === 'verification' && (
+          <p className={`${ui.caption} ${ui.secondary}`}>{waitingText(status.waitingOn)}</p>
+        )}
+        <ol className={styles.checklist} aria-label="start steps">
+          {steps.map(([state, label, detail]) => (
+            <li key={label} data-step={state}>
+              <span className={styles.mark} aria-hidden="true">
+                {state === 'done' ? '✓' : state === 'now' ? '•' : '·'}
+              </span>
+              <span className={`${ui.label} ${styles.stepLabel}`}>{label}</span>
+              <span className={`${ui.num} ${styles.stepDetail}`}>{detail}</span>
+              <span className={styles.srOnly}>
+                {state === 'done' ? ' (done)' : state === 'now' ? ' (in progress)' : ' (to do)'}
+              </span>
+            </li>
+          ))}
+        </ol>
+        <span
+          className={styles.startBar}
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={steps.length}
+          aria-valuenow={done}
+          aria-label="steps done"
+          style={{ ['--fill' as string]: `${String((done / steps.length) * 100)}%` }}
+        />
+      </section>
+    </div>
+  );
+}
+
+const codText = (cod: Cod | Unknown | null): string | null => {
+  if (cod === 'on')
+    return 'Cancel on disconnect is ON for this session: the venue cancels your resting orders when the orders session closes.';
+  if (cod === 'off')
+    return 'Cancel on disconnect is OFF for this session: your resting orders stay on the book.';
+  if (cod === 'accountDefault')
+    return "Cancel on disconnect follows the account default for this session: the account's setting decides whether your resting orders are cancelled.";
+  return null;
+};
+
+/** What Reopen does about cancel on disconnect: your last choice, kept. */
+const codOnReopen = (cod: Cod): string =>
+  cod === 'on'
+    ? '; it reopens with Cancel on disconnect on, as you chose last.'
+    : cod === 'off'
+      ? '; it reopens with Cancel on disconnect off, as you chose last.'
+      : "; it reopens with the account's Cancel on disconnect default, as you chose last.";
+
+/** The reconnect banner (Figma Run state · Reconnecting): which stream, the next try, and what COD does. */
+export function ReconnectBanner({
+  market,
+  orders,
+}: {
+  market: MarketClient;
+  orders: OrdersClient;
+}) {
+  const store = market.store;
+  useStoreKey(store, 'connection');
+  useOrdersVersion(orders);
+  useAccountKey(orders, 'session');
+  const marketLost = store.connectionState() !== 'open' && market.fatal() === null;
+  const ordersLost = orders.connectionState() !== 'open';
+  useTick(marketLost || ordersLost, 250);
+  if (!marketLost && !ordersLost) {
+    // Back after a reconnect or in a new run: the session is not reopened by
+    // itself (ADR 0015 decision 11, gateway.md 13.8.4); offer it here too.
+    const st = orders.account.sessionState();
+    const reopen =
+      orders.hadSession() &&
+      orders.accountId() !== null &&
+      !orders.account.runEnded() &&
+      (st === 'none' || st === 'closed' || st === 'opening');
+    if (!reopen) return null;
+    return (
+      <div className={styles.banner} role="status" aria-live="polite">
+        <span className={styles.bannerIcon} aria-hidden="true">
+          <Icon name="warning" />
+        </span>
+        <span className={styles.bannerText}>
+          {orders.newRunSinceSession() ? (
+            <>
+              <span className={ui.heading}>A new run started</span>
+              <span className={`${ui.caption} ${ui.secondary}`}>
+                Orders and positions from the previous run are closed. Reopen the order session to
+                trade{codOnReopen(orders.preferredCod())}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className={ui.heading}>Order session closed by the reconnect</span>
+              <span className={`${ui.caption} ${ui.secondary}`}>
+                Prices are live again. No session is opened without you: reopen it to send orders
+                {codOnReopen(orders.preferredCod())} The venue cancelled the session&apos;s stops
+                and TP/SL when it closed; once it reopens they are listed to place again.
+              </span>
+            </>
+          )}
+        </span>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small}`}
+          disabled={st === 'opening'}
+          onClick={() => {
+            orders.openSession(orders.preferredCod());
+          }}
+        >
+          {st === 'opening' ? 'Reopening…' : 'Reopen order session'}
+        </button>
+      </div>
+    );
+  }
+  const ordersRefused = orders.fatal();
+  const what =
+    marketLost && ordersLost
+      ? 'Market data and orders streams lost'
+      : marketLost
+        ? 'Market data stream lost'
+        : 'Orders stream lost';
+  // The delay and the attempt of one socket: the one that retries first
+  // (else the one still lost), never one's delay with the other's count.
+  const lost = [
+    marketLost ? { at: market.nextRetryAt(), attempt: market.attempts() } : null,
+    ordersLost ? { at: orders.nextRetryAt(), attempt: orders.attempts() } : null,
+  ].filter((x) => x !== null);
+  const first =
+    lost
+      .filter((x): x is { at: number; attempt: number } => x.at !== null)
+      .sort((a, b) => a.at - b.at)[0] ?? lost[0];
+  const next = first?.at ?? undefined;
+  const attempt = first?.attempt ?? 0;
+  const when =
+    next === undefined
+      ? 'reconnecting'
+      : `reconnecting in ${String(Math.max(0, Math.ceil((next - market.now()) / 1000)))} s`;
+  const t = store.simulatedTime();
+  const fault = market.lastFault() ?? orders.lastFault();
+  const cod = codText(orders.account.sessionCod());
+  const session = orders.account.currentSession();
+  const ownTriggers = orders.account.openTriggers().filter((x) => x.session === session).length;
+  // Only the state is announced (lost, refused): the countdown and the
+  // attempt tick every second and stay out of the live region.
+  const said =
+    ordersRefused !== null && !marketLost ? `Orders stream refused: ${ordersRefused}` : what;
+  return (
+    <div className={styles.banner}>
+      <span className={ui.srOnly} role="status" aria-live="polite">
+        {said}
+      </span>
+      <span className={styles.bannerIcon} aria-hidden="true">
+        <Icon name="warning" />
+      </span>
+      <span className={styles.bannerText}>
+        <span className={ui.heading}>
+          {ordersRefused !== null && !marketLost
+            ? `Orders stream refused: ${ordersRefused}`
+            : `${what} · ${when} (attempt ${String(Math.max(1, attempt))})`}
+        </span>
+        <span className={`${ui.caption} ${ui.secondary}`}>
+          {marketLost &&
+            `Prices are frozen at ${t === null ? 'the last update' : `${formatSimClock(t)} sim`} and shown dimmed. `}
+          {cod ?? ''}
+          {ownTriggers > 0 &&
+            ` The order session's ${String(ownTriggers)} stops and TP/SL are cancelled when it closes; they are listed to place again after the reconnect.`}
+          {fault !== null && ` Last fault: ${fault}.`}
+        </span>
+      </span>
+      <button
+        type="button"
+        className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+        onClick={() => {
+          market.retryNow();
+          orders.retryNow();
+        }}
+      >
+        Retry now
+      </button>
+    </div>
+  );
+}
+
+/** "STALE · time" on a panel whose market data stopped (the chart and the book). */
+export function StaleBadge({ store, compact = false }: { store: MarketStore; compact?: boolean }) {
+  useStoreKey(store, 'connection');
+  if (store.connectionState() === 'open') return null;
+  const t = store.simulatedTime();
+  const text = `Stale${t === null ? '' : ` · ${formatSimClock(t).slice(0, 8)}`}`;
+  // `compact` (a panel header): a dot, its words in the title and for
+  // screen readers, as the stream badge.
+  return (
+    <span
+      className={`${ui.badge} ${styles.stale} ${compact ? styles.staleCompact : ''}`}
+      title={`${text}: market data stopped, values are frozen`}
+    >
+      <span className={styles.staleText}>{text}</span>
+    </span>
+  );
+}

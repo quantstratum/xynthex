@@ -1,0 +1,303 @@
+{
+  "agents": {
+    "blake3": "57de7469d8ec7ce38cf84c506466383597e0cefebe97f9040cf204694f79ecc4",
+    "bytes": 216,
+    "schema": 2,
+    "version": 9
+  },
+  "authoritative": "manifest.xm",
+  "build": {
+    "cargo_lock_blake3": "06c9c8c530bf5e0873736aecfc44abf1ff191ceb0bab5da130ac0fb7a1fe3d7e",
+    "dirty": false,
+    "features": [],
+    "git_commit": "61a699dffe16edb86f3e40f7e1a447bc4401de77",
+    "opt_level": "3",
+    "profile": "release",
+    "rustc": "1.99.1",
+    "target_triple": "aarch64-macos",
+    "version": "0.1.0"
+  },
+  "core_fingerprint": "00a3c1e8d1506d26212bac22e073306ec532a35aa6c17b6e0d8bd41822e9ccf1",
+  "dependencies": {
+    "agents": [],
+    "core_set": [
+      {
+        "checksum": "6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae",
+        "name": "blake3",
+        "version": "1.8.7"
+      },
+      {
+        "checksum": "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327",
+        "name": "chrono",
+        "version": "0.4.45"
+      },
+      {
+        "checksum": "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb",
+        "name": "crc32c",
+        "version": "0.6.9"
+      },
+      {
+        "checksum": "a26aca1064720b07e7334850d7d5f97bf8845729239cada037ccf407c9b3a8eb",
+        "name": "expiration_date",
+        "version": "0.6.0"
+      },
+      {
+        "checksum": "9b0721bc97e7f5db0ea754d1194e25f66eaccb9cc6ef4a51a01b9895bf25dbf2",
+        "name": "financial_types",
+        "version": "0.3.2"
+      },
+      {
+        "checksum": "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981",
+        "name": "libm",
+        "version": "0.2.16"
+      },
+      {
+        "checksum": "0a515ae5b0b4bf5b734e4da8529da92d1994b356f7874c51adc32f1b0443dee0",
+        "name": "margin-rs",
+        "version": "0.3.1"
+      },
+      {
+        "checksum": "83a06588ab65f7f602d3af5de5c523a2ebb2bc7fdf03001c9c5f2eaa9880cb37",
+        "name": "option-chain-orderbook",
+        "version": "0.15.0"
+      },
+      {
+        "checksum": "164270ab5d48e7e4afaa3560760f8cae26184a3859709d16ac855a9cc8a4df98",
+        "name": "option_type",
+        "version": "0.6.0"
+      },
+      {
+        "checksum": "4fa9abedce1d8b9ed4db12bef8bcdc61c8d2f00dd3d03d91720a000e41582d27",
+        "name": "optionstratlib",
+        "version": "0.24.1"
+      },
+      {
+        "checksum": "883b0ef9ade13f4a4f60169fcb2f7b22faae8dfec4bedaeeb94f4204924c1103",
+        "name": "optionstratlib-core",
+        "version": "0.24.0"
+      },
+      {
+        "checksum": "7f0f212188c89cbc684c9317b26a5f39ea097e36400feb53cc153e1a9d536271",
+        "name": "optionstratlib-math",
+        "version": "0.24.0"
+      },
+      {
+        "checksum": "362c5e7bbdb9cc2745422f6ed24ef8fe69e5f78e38c57ff3d33ed42d1f49b898",
+        "name": "optionstratlib-pricing",
+        "version": "0.24.1"
+      },
+      {
+        "checksum": "78adb662b0b38d81ddb53a69f644deb25b98749c2cd5a9478880c69d0820f75e",
+        "name": "orderbook-rs",
+        "version": "0.15.2"
+      },
+      {
+        "checksum": "789e509f19a274ab6a8a5722a30060684c5303fb3b9e8203a169a8a4492544ed",
+        "name": "positive",
+        "version": "0.8.0"
+      },
+      {
+        "checksum": "c780dd9a1ed96cc50b797ccab9c9f53c0b2eb40bc6200d79015b8e3b22c21bf1",
+        "name": "pricelevel",
+        "version": "0.10.2"
+      },
+      {
+        "checksum": "7653272e75dcac41dc199fbea6f5797633994fafd339943c06c9af16bf29cd3a",
+        "name": "rust_decimal",
+        "version": "1.43.0"
+      },
+      {
+        "checksum": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
+        "name": "thiserror",
+        "version": "2.0.21"
+      },
+      {
+        "checksum": "4a0e2d11620c50695fe12bbbfde96b3477fe606e7284c22d505c12ce51214514",
+        "name": "uuid",
+        "version": "1.29.0"
+      }
+    ]
+  },
+  "fingerprint_input": {
+    "config_schema": 7,
+    "core_set": [
+      {
+        "checksum": "6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae",
+        "name": "blake3",
+        "version": "1.8.7"
+      },
+      {
+        "checksum": "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327",
+        "name": "chrono",
+        "version": "0.4.45"
+      },
+      {
+        "checksum": "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb",
+        "name": "crc32c",
+        "version": "0.6.9"
+      },
+      {
+        "checksum": "a26aca1064720b07e7334850d7d5f97bf8845729239cada037ccf407c9b3a8eb",
+        "name": "expiration_date",
+        "version": "0.6.0"
+      },
+      {
+        "checksum": "9b0721bc97e7f5db0ea754d1194e25f66eaccb9cc6ef4a51a01b9895bf25dbf2",
+        "name": "financial_types",
+        "version": "0.3.2"
+      },
+      {
+        "checksum": "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981",
+        "name": "libm",
+        "version": "0.2.16"
+      },
+      {
+        "checksum": "0a515ae5b0b4bf5b734e4da8529da92d1994b356f7874c51adc32f1b0443dee0",
+        "name": "margin-rs",
+        "version": "0.3.1"
+      },
+      {
+        "checksum": "83a06588ab65f7f602d3af5de5c523a2ebb2bc7fdf03001c9c5f2eaa9880cb37",
+        "name": "option-chain-orderbook",
+        "version": "0.15.0"
+      },
+      {
+        "checksum": "164270ab5d48e7e4afaa3560760f8cae26184a3859709d16ac855a9cc8a4df98",
+        "name": "option_type",
+        "version": "0.6.0"
+      },
+      {
+        "checksum": "4fa9abedce1d8b9ed4db12bef8bcdc61c8d2f00dd3d03d91720a000e41582d27",
+        "name": "optionstratlib",
+        "version": "0.24.1"
+      },
+      {
+        "checksum": "883b0ef9ade13f4a4f60169fcb2f7b22faae8dfec4bedaeeb94f4204924c1103",
+        "name": "optionstratlib-core",
+        "version": "0.24.0"
+      },
+      {
+        "checksum": "7f0f212188c89cbc684c9317b26a5f39ea097e36400feb53cc153e1a9d536271",
+        "name": "optionstratlib-math",
+        "version": "0.24.0"
+      },
+      {
+        "checksum": "362c5e7bbdb9cc2745422f6ed24ef8fe69e5f78e38c57ff3d33ed42d1f49b898",
+        "name": "optionstratlib-pricing",
+        "version": "0.24.1"
+      },
+      {
+        "checksum": "78adb662b0b38d81ddb53a69f644deb25b98749c2cd5a9478880c69d0820f75e",
+        "name": "orderbook-rs",
+        "version": "0.15.2"
+      },
+      {
+        "checksum": "789e509f19a274ab6a8a5722a30060684c5303fb3b9e8203a169a8a4492544ed",
+        "name": "positive",
+        "version": "0.8.0"
+      },
+      {
+        "checksum": "c780dd9a1ed96cc50b797ccab9c9f53c0b2eb40bc6200d79015b8e3b22c21bf1",
+        "name": "pricelevel",
+        "version": "0.10.2"
+      },
+      {
+        "checksum": "7653272e75dcac41dc199fbea6f5797633994fafd339943c06c9af16bf29cd3a",
+        "name": "rust_decimal",
+        "version": "1.43.0"
+      },
+      {
+        "checksum": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
+        "name": "thiserror",
+        "version": "2.0.21"
+      },
+      {
+        "checksum": "4a0e2d11620c50695fe12bbbfde96b3477fe606e7284c22d505c12ce51214514",
+        "name": "uuid",
+        "version": "1.29.0"
+      }
+    ],
+    "features": [],
+    "opt_level": "3",
+    "profile": "release",
+    "rustc": "1.99.1",
+    "source_trees": [
+      {
+        "crate": "xynthex-core",
+        "tree": "9d4f940518df1e72143b171a555ff850ee7720f4"
+      },
+      {
+        "crate": "xynthex-kernels",
+        "tree": "e34a075aecd250f4115e52ee99071cc789582261"
+      },
+      {
+        "crate": "xynthex-tape",
+        "tree": "9cd618bb16bd2ab1c817cdf3d8fa89ce0bd152cc"
+      },
+      {
+        "crate": "xynthex-types",
+        "tree": "272fc73b1dd858aeabb80858674cc4303e85d30f"
+      }
+    ],
+    "tape_format": 1,
+    "xenc": 1
+  },
+  "format": {
+    "hash": "Blake3",
+    "tape_format": 1,
+    "xenc": 1
+  },
+  "fundamental": {
+    "blake3": "9ea4de1194939f43fe3654508aa062c7a5883f7e94fb2f54b5dcba17404eb9d3",
+    "bytes": 128,
+    "schema": 3,
+    "version": 9
+  },
+  "initial_config": {
+    "blake3": "149b71b78a1547ef6f3c24b479c364539aeadc7bc662edc120fbc8a22e01c9da",
+    "bytes": 3261,
+    "schema": 1,
+    "version": 9
+  },
+  "lockstep": {
+    "agents": [
+      {
+        "agent": 2,
+        "policy_hash": "1d719af236c5531ce99fd8eedb8a521b55c4ac17ce1ddd3754e5a0727074db6d"
+      }
+    ],
+    "max_commands": 3,
+    "role": "NoiseFloor",
+    "training_ref": "e424bb37df183d1a631714656ec88b0b03489296a7b55f7d6b7017932a11ceda"
+  },
+  "results": {
+    "end": "Stopped",
+    "final_t_ns": 21000000001,
+    "input_bytes": 37290,
+    "input_count": 637,
+    "input_hash": "8102385f1aea76f5c9540b9fcf72fc866c47ae5de9433803021f90a8627109b4",
+    "last_seq": 637,
+    "lockstep": {
+      "decisions": [
+        {
+          "agent": 2,
+          "decisions": 21
+        }
+      ],
+      "end": "Truncated"
+    },
+    "output_bytes": 97831,
+    "output_hash": "ab883361b5349678bc89dbe095cf989aeabc0a2f96cfe18f498ffd6a27d0b89d",
+    "outputs_persisted": true
+  },
+  "run": {
+    "clock_mode": "Lockstep",
+    "external_participants": false,
+    "run_id": "b650fa02-db35-546e-be71-af705d8fd7d5",
+    "seed": 2007,
+    "speed_factor": "1",
+    "start_ns": 0,
+    "stop": "AtTime(SimTime(960000000000))",
+    "tier": "External"
+  }
+}

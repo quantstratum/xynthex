@@ -1,0 +1,1224 @@
+# Changelog
+
+All notable changes to this project are documented here. The format is
+based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+the project uses [Semantic Versioning](https://semver.org/).
+
+0.1.0 is a lab release: there is no API stability promise before 1.0.
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-14
+
+### Public auth service, admin endpoints & web account UI (ADR 0019)
+
+- Added `xynthex-auth` crate with Google OIDC (PKCE), temporary 24h guest
+  accounts (deleted on logout or idle expiry), unified Ed25519 API key
+  issuance/revocation, self-service deposits, and admin bot configuration.
+- Gateway & WS: added live shared revocation across all edges, configurable
+  CORS (`gateway.cors_origin`), and operator admin endpoints for dynamic
+  `AccountOpen`, `AccountAdjust`, and token revocation.
+- Frontend: added Google & 24h guest login on `TokenGate`, cross-origin
+  API/WS support, and an Account modal for API keys, deposits, trading role
+  switching, and admin bot controls.
+- Docker: added `Docker/Dockerfile.auth`, `/auth/` nginx proxy, and public
+  `auth` service wiring in `Docker/docker-compose.yml`.
+
+### Public edges, signed auth & bot config (ADR 0019)
+
+- Upgraded `risk-rs` and `liquidation-rs` to 0.6.0.
+- Edges: wired Ed25519 signed bearer token verification across REST/WS,
+  FIX (with dynamic `SenderCompID` acceptance), SBE-OE (FIXP), and SBE-MD.
+- Serve config: added optional `scenario.margin_rule` (`m2`/`m2_v2`),
+  `scenario.bots` (`makers`/`takers` counts), and `gateway.signed_auth`
+  (`public_key_hex` or `public_key_file`, `default_feed`).
+- Docker: added portable `Docker/nginx-tls-streams.conf.template` for TLS
+  termination on dedicated ports `8444`, `9878`, `9879`, and `9880`.
+
+### Public accounts core & signed auth (ADR 0019)
+
+- Upgraded `ordstate-core` to 1.4.0.
+- Core: added `VenueInput::AccountOpen` (input tag 21) and
+  `VenueOutput::AccountOpened` / `AccountOpenRejected` (tags 22–23) for
+  dynamic external account creation with optional initial funding and full
+  checkpoint/restore support.
+- Gateway: added Ed25519 signed bearer token verification (`AuthMode`,
+  `SignedTokenVerifier`, `SignedTokenSigner`, `SignedTokenClaims`) and
+  dynamic runtime account registration (`Registry::register_account`).
+
+### Liquidation & ADL (`liquidation-rs`)
+
+- Integrated `liquidation-rs` 0.5.0 (`default-features = false`) in
+  `xynthex-core` for ADR 0014 residual waterfall routing (`decide_residual`
+  with `DefaultWaterfallPolicy::XynthexAdr0014`) and exact 256-bit ADL
+  counterparty ranking (`Adr0014Ranking`), preserving replay golden parity.
+
+### Pre-trade risk & rate limiting (`risk-rs`)
+
+- Integrated `risk-rs` 0.5.0 (`default-features = false`) in `xynthex-core`
+  for per-instrument risk-reducing checks (`is_per_instrument_reducing`) and
+  sliding-window rate limiting (`RingSlidingWindow`) while preserving exact
+  checkpoint and replay golden parity.
+- Added `xynthex_gateway::rate_limit` (`RateLimitPolicy::Disabled` default,
+  `SlidingWindow`, and `Bucketed`) backed by `risk-rs` for public edge
+  services.
+
+### Order lifecycle (`ordstate-core`)
+
+- Integrated `ordstate-core` 1.3.0 in `xynthex-gateway` and `xynthex-fix`
+  for canonical orthogonal order status projection (`project_ord_status`)
+  and FIX tag 39 mapping (`OrdStatus::to_fix_byte`), keeping
+  `xynthex-core` and replay goldens unchanged.
+
+### Public repository & deployment
+
+- Updated repository, homepage, documentation, and Python packaging URLs
+  to `https://github.com/quantstratum/xynthex`.
+- Made `Docker/docker-compose.yml` and `docs/deploy.md` portable and free
+  of private infrastructure details (`XYNTHEX_IMAGE_REPO`,
+  `XYNTHEX_IMAGE_TAG`, `XYNTHEX_NETWORK`, env-configured ports).
+- Added ADR 0019 (`docs/adr/0019-public-accounts-and-auth.md`) and
+  `docs/design/public-accounts.md` for self-service Google/guest
+  accounts, unified Ed25519 tokens, deposits, and admin bot controls.
+
+### Continuous market (XM9-M4)
+
+- Core: `VenueInput::AccountAdjust` (class 0), signed USDC and XYZ moved
+  between `EXTERNAL` and an account (`LedgerInput::Adjust`,
+  `Cause::Adjust`), recorded by `AccountAdjusted`, or refused with nothing
+  posted (`AccountAdjustRejected`): unknown account, or a withdrawal past a
+  balance. Input tag 20, cause tag 11; no existing tape changes.
+- Kernel: `GbmJump::resume` continues the process from a published value,
+  the chain's regime and the steps taken, on fresh streams (a cold
+  restart, continuous market design 5.1); `GbmJump::state` reads them.
+- R-FULL `continuous` (also a `serve` preset, `length` in days optional):
+  B4's agents with the live market profile, every roll inside the run,
+  no horizon (a century without `length`). Funding at 00, 08 and 16 UTC
+  and premium samples on the epoch grid; a weak pull of the fundamental
+  toward `S_0` (half life 30 days, 2.7e-8 a 100 ms step); agent accounts
+  topped back to their endowment, at most once a simulated day, when USDC
+  or XYZ falls below half of it, as taped `AccountAdjust` inputs.
+  Recorded in the fundamental block at R-FULL config version 13.
+- Roll aware agents in a continuous run: noise traders trade the live
+  listing, weighted by kind; takers stop trading an expiry when its
+  settlement window opens and makers 1 s before it, so no order reaches
+  a settled book; the parity arbitrageur moves to the second live
+  future's chain when its own settles; every feed follows the listings.
+  Other runs are unchanged: no golden or seeded hash moves.
+- `run_spooled` and `replay_spool`: a run's inputs streamed as they are
+  taped, and their replay one input at a time.
+- The soak, `make soak-continuous` (`tests/continuous_soak.rs`): the
+  preset AFAP at a light load (requotes every 5 s, 10 noise traders;
+  B4's load costs 0.35 wall s per simulated s), replayed beside the run
+  through memory, with every M4 acceptance check. Nightly for 6 simulated
+  hours from 05:00 UTC, across a settlement, a roll and a funding
+  (`NIGHTLY_CONTINUOUS_SOAK=1`); the 30 day run (about 8 days) is a
+  recorded one-off (`docs/ci.md`). Multi day work at B4's load deferred.
+
+### Deployment
+
+- `Docker/`: the `serve` and `web` images and a Docker Swarm stack that
+  runs the simulator continuously (one 20 minute R-FULL run on the B4 market
+  after another at real time speed, the frontend behind nginx on the same
+  origin), with `scripts/docker-images.sh` and a manual CI job that build
+  and push the images; see `docs/deploy.md`.
+- The frontend reconnects after a run ends and picks up the next run.
+- XM8-26: the `serve` presets `seconds` and `short` (the deployment's run)
+  use a market profile, `MarketProfile::LIQUID`. Linear books: ten levels
+  a side about 2 bps wide (B4: one level, 40 bps), sized by notional: 0.5
+  XYZ a level on spot, 2.5 on a future, 10 on the perpetual. Options: a 2
+  % half spread and marks at the fundamental's volatility (67 % at one day
+  to 87 % at six months at the money, a put skew, no static arbitrage on
+  any listed chain; B4: 300 % flat). Noise flow is weighted to the linear
+  books at B4's order rate: about 4 perpetual trades a second (B4: one
+  every 15 s). Recorded in the fundamental block at R-FULL config
+  version 12; other runs are unchanged. It changes the seeded run's
+  output hash in `docs/design/incremental-valuation.md` (section 6).
+- `examples/market_probe.rs` prints a run's perpetual book, trade rates,
+  realized volatility and implied volatility per expiry.
+- Continuity between runs: `serve` writes `carry.json` in the runs
+  directory once a run is committed (final simulated instant, last index
+  and fundamental value, preset and configuration hash), and the
+  entrypoint's next run, with `"continue": true`, starts there on the
+  schedule grid with its strikes centred on the index, or 1 s after a
+  listed expiry the run would reach. A missing, corrupt or foreign carry
+  starts the run as configured, said loudly; a carry whose run fails is
+  set aside as `carry.json.bad`. The scenario accepts `start` and `s0`,
+  both recorded in the manifest, and a start off the mark grid is
+  refused; see `docs/deploy.md`.
+- The seal is asynchronous (`docs/design/seal-async.md`): `serve` with
+  `"seal": "async"` (which needs `"runs_dir"`) closes its run (the inputs
+  and the live results) in seconds and prints `closed:`, not `sealed:`.
+  `xynthex verify` replays and seals it later; it exits 3 on a mismatch
+  (`mismatch.json`, the replay kept as `outputs.mismatch`) and 4 when it
+  cannot verify the run (`unverifiable.json`: another build, inputs that
+  do not decode). Both are kept, never retried without `--force` (a
+  skipped run exits 3 or 4 too), and do not count against the backlog
+  cap. `xynthex verify --next` verifies a runs directory's closed runs,
+  one verifier at a time (a file lock, which `xynthex verify <run-dir>`
+  waits for too). A failed replay removes its partial files; a run that
+  fails on IO 5 times is made unverifiable (`io`).
+- `serve` keeps that verifier alive (`"verifier"` in its configuration)
+  at `nice 19`, `ionice -c3` (BFQ only) and `oom_score_adj` 500. With
+  `XYNTHEX_MAX_PENDING` (2) runs waiting, the next run holds in
+  `starting`; its status says why and for which run (`waitingOn`), run
+  control answers 503, and SIGTERM ends it at once with no run started.
+- The entrypoint runs the run loop itself and exits after
+  `XYNTHEX_MAX_FAILURES` (5) failed runs in a row; a stopped run is no
+  failure. Closed, mismatched and unverifiable runs and the previous run
+  are never pruned. It refuses to start without `nice` or `ionice`. The
+  compose `stop_grace_period` is 3 minutes (was 15).
+- The status, `/api/v1/run` and `runStatus` name the previous run and its
+  verification (`verifying`, `verified`, `mismatch`, `unverifiable` with
+  its reason), read off the request path; `verifyMismatch` and
+  `verifyUnverifiable` count the failed runs.
+- The client shows the previous run as verifying or verified (login card,
+  Portfolio), and a banner when it or an earlier run failed or could not
+  be verified; the starting card says which run the next one waits for;
+  the fills export is labelled provisional (`fills-<run>-provisional.csv`).
+- The default seed of a deployment run is drawn from `/dev/urandom` and
+  printed only to the service log, no longer the start time, which was
+  guessable from the run's public start time and id; `XYNTHEX_SEED` still
+  sets it.
+
+### Edges
+
+- XM9-M1b: a persistent history store (`xynthex-history`, SQLite WAL,
+  `docs/design/history-store.md`). With `"history"` in the serve config,
+  the history feed's REST view writes 1 s, 1 m, 1 h and 1 d bars, index
+  bars, funding, settlements and instruments across runs, on a writer
+  thread that never blocks the view (a full channel is a recorded gap).
+  Candles before the run's start come from the store; `tf` adds `1h`,
+  `4h` and `1d`; answers carry `gaps` and `runStart`. New
+  `GET /api/v1/index`, `instruments?status=all` (`past`), and `history`
+  in `/api/v1/status` (a warning after 3 restarts in a row). A run that
+  starts before the store's end opens a segment: nothing is deleted,
+  reads see the lineage, `?segment=` the old timeline. Writer cost:
+  about 3 % of a core at 647 symbols trading every second; retention
+  runs on key ranges, in steps of at most 200 ms. A slower feed reads
+  only what it has released. Only a damaged file is set aside (with its WAL);
+  other open errors leave it and the status says `failed`.
+- XM9-M1b: the stack turns the store on (`XYNTHEX_HISTORY=0` turns it off).
+- XM9-M1b: `xynthex history rebuild [--force] [--feed <id>] [--config
+  <serve.json>] <db> <run-dir>...` rebuilds the store from sealed runs
+  into a new file with the serve's retention; it equals the live store,
+  and refuses a store with rows unless forced.
+- XM8-24: `GET /api/v1/candles/{symbol|id}` serves an instrument's one
+  second bars (and 5 s to 15 m) since the run started, with the `instSeq`
+  cut; kept per feed at the edge, `gateway.candle_history_s` (7,200 s).
+- XM8-16: WS definitions of dated instruments carry `settlementWindow`.
+- XM8-16: the account snapshot carries `equityHistory`, the equity curve
+  since the run started (one point per simulated second, thinned past
+  3,600 points); also served by `GET /api/v1/equity`.
+- XM8-16: live `collateral` views carry `margins` under the M2 rule: each
+  position's IM and MM, priced by the hub at the view's own input; none
+  under the scenario rule. The core exposes the rule as
+  `position_margin_of`; `Hub::with_margin` sets it.
+- `triggerRejected` reason `quantityOutOfRange`; SBE reason 7; FIX
+  `OrdRejReason (103) = 13` and the name in `Text` (XM8-18).
+- The account view's `settled` update and the snapshot's `settled` list:
+  each position an expiry closed, with its price and cash (XM8-18).
+- WS order entry writes a report (`orderAccepted`) before the account view
+  frame it causes (`openOrder`); a race could swap them (XM8-18).
+- A WS session that connects while the run seals gets `runStatus` (phase,
+  k, t and the walls) before the `RunEnded:sealing` refusal (XM8-18).
+- Trigger orders over WS and REST (XM8-15b): `placeTrigger` and
+  `cancelTrigger` requests; `triggerAccepted`, `triggerRejected`,
+  `triggerFired`, `triggerCancelled` and `triggerDeferred` reports; the
+  account snapshot's `triggers` and `openTrigger` updates; and
+  `GET /api/v1/triggers` (gateway.md 13.8). The hub keeps the open
+  triggers of external sessions. A close with cancel on disconnect now
+  cancels the session's triggers too, after its orders, each as its own
+  `Cancelled { SessionClosed }`; `SessionClosed.cancelled` counts orders
+  only.
+- A fired trigger's child order takes its side and quantity from the
+  trigger, not from the request of the input it fired in, and answers no
+  request; an order output uses a request's fields only when owner and
+  client id match.
+- Every session close cancels the session's triggers, with or without
+  cancel on disconnect. OCO groups are scoped by owner. A reduce-only
+  child is clipped to the position at fire time. `Fired` carries the
+  child's quantity (its stable encoding changes; no golden has one).
+  The WS `triggerFired` carries it as `qty`.
+- SBE schema version 3 (XM8-15b): `PlaceTrigger` (105) and
+  `CancelTrigger` (106) in; `TriggerAccepted`, `TriggerRejected`,
+  `TriggerFired`, `TriggerCancelled` and `TriggerDeferred` (125 to 129)
+  out. A 105 or 106 under an older header version is `Unsupported`.
+- FIX triggers (XM8-15b): a `D` with `OrdType` 3 (stop), 4 (stop limit)
+  or J (take profit) and `StopPx`; the direction follows the side;
+  `TriggerSource (20019)` picks last, mark or index. An `F` cancels one.
+  Every trigger event is an `8` with `OrderID` `T<id>` and
+  `TriggerDirection (20020)`; a fire is `ExecType L` (added to the
+  dictionary), the last report of `T<id>`; the child carries the
+  trigger's `ClOrdID`.
+
+- Fill reports carry the fee the ledger charged each side (XM8-14): WS
+  `fill.fee`, SBE `Fill.fee` (schema version 2) and FIX `Commission (12)`
+  with `CommType (13)` 3. Run hashes and goldens are unchanged: the fee
+  is not part of the stable output encoding.
+- The WS `welcome` and `GET /api/v1/run` carry the run's `economics`:
+  the fee schedules per class and the margin rule with its parameters.
+- `Mark` carries `openInterest` for futures, perpetuals and options
+  (WS, REST `/api/v1/marks` and SBE version 2), moved only with the
+  feed's release and republished only when it changes.
+- The Rust WS server frames (`OrderServer`, `Economics`) accept unknown
+  fields, as `Server` does: a later field does not break an older client.
+- Public Rust API changes: `outputs::Fill` has a `fee` field (its `Debug`
+  leaves it out, so `Debug`-hashed goldens stay); `fix::outbound::render`
+  takes `cash_decimals`; `MdMessage::Mark` and `InstrumentView` have
+  `open_interest`; `ws::session::RunInfo` has `economics`; the `wire::Server`
+  `Welcome` and `Mark` variants have optional `economics` and
+  `open_interest`;
+  `OrderServer::Fill` has an optional `fee`; `Ledger::pre_trade_figures`
+  and `Gate::admission_figures` (with `risk::AdmissionFigures`) expose
+  the figures an admission compares.
+
+### Frontend
+
+- Ticket preview supports `xynthex-m2/2` (`M2_V2_RULE`): independent
+  buy/sell IM extremes and per-order mark-loss bounds matching the core,
+  keeping `xynthex-m2/1` intact for historical runs.
+- XM8-27: on a narrow chart (a phone) the readout keeps one line per row
+  and stays clear of the price axis: the close stays, open, high, low and
+  volume give way, and indicator values that do not fit end in an
+  ellipsis. The portal's pitch describes the deep, tight books and runs
+  that continue where the last one ended.
+- The chart is keyed by symbol, so it stays across runs and pages back
+  into the earlier runs' stored bars; its VWAP and change stay the
+  run's (XM9-M1b).
+- The chart loads the run's candle history on connect, reconnect and an
+  instrument switch, merges live trades past its cut, and pages older
+  bars in; indicators span the bars held and the VWAP the whole run; a
+  failed read is retried; the History badge is gone (XM8-24).
+- The ticket, the Stop form and TP/SL check the size limits with the
+  ticket's sentences; a position below the minimum closes at market (XM8-18).
+- TP/SL on a position above the max order size prefills the maximum and
+  says to protect it in parts; it never sends a pair the venue refuses.
+- A disabled Close all gives the plan's reason, not "No position".
+- A settlement notice, and settlements in Account events and the
+  Portfolio timeline (XM8-18).
+- The settlement notice lists every expiry not yet dismissed, newest
+  first (five, then a count), not only the last one; Dismiss covers them
+  all, kept as one mark per run (the order session's run; XM8-18's keys
+  migrate), and the focus goes to the Trade heading (XM8-23).
+- Print: the light palette also when the browser fires no `beforeprint`,
+  or `afterprint` while still printing (a headless PDF); the header names
+  the instrument; the chart prints at one height and the ticket's empty
+  column and the trades tape's hidden rows no longer add a blank page.
+- Print: the account panel prints its position rows, not the compact
+  layout's summary line; the page prints at 85% to stay on two A4 pages.
+- Print from a browser's dialog: the chart prints as drawn, scaled to the
+  print box (never redrawn there), a Dark or CVD chart inverted to its
+  hues on white; no trades tape or depth strip under the wide layout's
+  book; the margin panel prints at a reduced scale.
+- Print: the chart prints from a copy kept on screen (a canvas refreshed
+  every few seconds), a plain image every PDF viewer draws alike; its
+  readout, pane labels and order tags scale with it, so the RSI and MACD
+  labels no longer print over the account panel (XM8-25).
+- The header warns "behind by" when the run lags its wall schedule by
+  5 s or more; with no `runStatus` it falls back to the public status.
+- A seal refusal no longer shows as a raw "fault" under the run notice.
+- The preferences panel is a dialog like TP/SL's: Tab stays inside it,
+  Escape or Done closes it and the focus goes back to Prefs.
+- Account events word an order rejection as the ticket and Order history
+  do: the sentence first, then the reason's name.
+- Inline Modify words a bad price or quantity as the ticket does, in a row
+  under the order, and marks the input with `aria-invalid` and
+  `aria-describedby`; nothing is sent.
+- Before the order session loads the account history, Fills, Order history,
+  Account events and the Trades "Mine" tab say "History not loaded: open
+  the order session to load it" rather than that they are empty.
+- When a contract is not one unit of the underlying, the ticket states its
+  size ("1 = 0.01 XYZ") on a line under the quantity, in every layout; the
+  ladder's size heads use the same words in their title.
+- The book's side filters are 24 x 24 px targets with the same look, and
+  the chain's column checkboxes stand 24 px apart when they wrap.
+- The action column of the open orders, positions and triggers tables sticks
+  to the right edge of its panel, and the chain's strike to both edges; a
+  cell focused by keyboard is scrolled into view, clear of the sticky
+  column.
+- Trade keeps its compact layout (the book and the ticket in one column) up
+  to 1563 px; the chart and account panel stop at 896 px there, so they
+  never narrow as the window widens into the three columns at 1564 px.
+- The Stop form and TP/SL are closed on a settling or expired instrument,
+  with the ticket's sentence (the positions' TP/SL stays focusable and is
+  described by it); a halted one still takes triggers. The Trade
+  header shows the instrument's status when it is not trading.
+- A stream that faults after every welcome (a frame it cannot decode, or a
+  stale stream) keeps its reconnect backoff instead of reconnecting at once;
+  after an ordinary outage it still reconnects as soon as the gateway is
+  back. The fault stays shown as a notice until a connection has been
+  healthy, saying "recovered" once the stream is open.
+- On a 320 to 420 px phone the Trade header drops its parts in turn (the
+  brand, the run's time left, the picker's chevron, the stream count) so
+  the symbol, the last price, the run phase and the account never overlap.
+  The run pill always keeps its phase word, never a coloured dot alone.
+- Print: on `beforeprint` the page switches to the light palette whatever
+  the theme, and back on `afterprint` unless the theme changed meanwhile.
+  The CSS colours, the depth chart and the uPlot charts (equity, IV smile,
+  term structure) are rebuilt in it, and the candle chart repaints at once
+  (tested on that event; the print preview itself is not checked). The
+  depth ladder prints at its own height, the margin health bar is drawn
+  with borders, and a note says the order ticket is not printed.
+- The protocol mismatch card names the protocol the gateway's welcome sent.
+- The Portfolio KPI labels and notes wrap rather than truncate (text spacing).
+- The Collateral note reads "10,099,746.12 + 3.500 XYZ" (cash, then XYZ
+  by its unit): with "cash" it wrapped and the card grew past 80 px.
+  Screen readers still hear "cash 10,099,746.12 + 3.500 XYZ".
+- During a reconnect only the stale data dims: the chart's plot fades;
+  every figure of its OHLC readout, studies and RSI and MACD legends turns
+  secondary and italic, and their labels muted (still AA); the ladder's
+  figures turn grey; the controls keep their contrast.
+- The login run pill reads "Last known: Live", muted, with "run
+  7f3a·0142 · 2 min ago" beside it, once two status reads in a row fail or
+  one is refused (403, 404). The age is on the wall clock and kept
+  current, outside the live region (only the change is announced). A
+  good read clears it. The first failed read after an answer (a seal's
+  slow poll too) is retried after 2 s, then 4 s, doubling up to 30 s.
+- Liquidations and ADL closes read as sentences on Trade and Portfolio: the
+  outcome in words, "ADL closed 2.00 of a short XYZ-PERP position at the
+  mark, cash +1,345.84 USDC", the cash grouped and signed, what is left.
+  The report's side is the position's before the close.
+- Portfolio event kinds read as words: "Trigger cancelled", "Order
+  rejected", "ADL close", not run-together names.
+- While the account is in liquidation the ticket says the venue accepts
+  only orders that reduce risk, starts on the closing market IOC for the
+  position (once per liquidation report), and warns under Send when an
+  order would grow it; the venue decides. The ReduceOnly rejection names
+  liquidation.
+- The chain's IV smile and Term structure panels take the height left
+  under the chain: they fill to the page bottom and shrink on short screens.
+- The Open triggers heading is a panel heading, aligned with its table.
+- The clock's second line reads "k 1.00× lag 3 ms", upright; the lag is
+  rounded, in seconds from 1000 ms, and a k under 0.01 reads "<0.01×".
+- The Portfolio account chip ellipsizes instead of running under LIVE, and
+  under 640 px shows only its numbers ("417 · 12").
+- The chain's click hint wraps on narrow screens.
+- At 1280 px and under the header shows the streams as a signal icon and a
+  "2/2" count, coloured as the wide indicators; at 1280 px the clock shows
+  the time of day only.
+- Named regions (clock, last price, spread and mid, imbalance, chart
+  readout, pre-trade preview, TP/SL fields) have a role, so their names
+  are read.
+- The depth ladder's ask and bid tables carry their own column heads. Its
+  sizes read XYZ only when a contract is one XYZ; otherwise the heads say
+  Size and Total, with the ticket's word (Quantity, Contracts) in a title.
+- The Term structure axis floors days to expiry, as the expiry strip does.
+- The RSI axis shows only its 70, 30 and value tags; MACD tick labels near
+  a value tag are left out, and the panes have room between their labels.
+- XM8-16: the last "Needs backend" marks are served: the equity curve
+  starts at the run, not at connecting; Portfolio shows IM by instrument
+  and an IM column ("Portfolio margin" under the scenario rule); the
+  chain header names the settlement method; the smile compares another
+  expiry; the clock shows a dash before runStatus; a fired trigger's
+  event shows its quantity and a reduce-only clip.
+- Trigger orders (XM8-15b): a Stop section on the ticket (stop market,
+  stop limit, take profit; last, mark or index; reduce only), TP/SL on a
+  position as a reduce-only OCO pair, and an open triggers list with
+  cancel beside the open orders. The Needs backend marks for stops are
+  gone. The Stop section previews the level against the source now, warns
+  when it would fire at once, and shows the child's notional. A TP/SL pair
+  whose second leg cannot be sent cancels the first.
+
+- The ticket labels the figures of a cash-funded buy its cash refuses
+  "Cash needed" and "Cash", not "Initial margin" and "Collateral after":
+  they are its cost with its resting buys and the account's cash.
+- Ticket preview, fill fees, liquidation price and open interest (XM8-14):
+  the ticket shows the estimated fee, initial margin, collateral after
+  and max size, computed from the run's published fee schedules and
+  margin rule; vectors from the venue's gate pin the verdict, the two
+  figures it compares and the max size. An unhealthy account shows
+  "Reduce only"; under the scenario rule a portfolio with options shows
+  "Margin: computed by the venue (portfolio holds options)".
+  Fills show their fee and the cash after it to the quantum (a
+  gross 0.085 no longer shows +0.09 when the cash moved +0.08), and the
+  realised PnL is after fees. The liquidation price is an estimate for a
+  lone futures or perpetual position and "—" otherwise. The Chain has an
+  OI column. Stop orders and TP/SL keep their badge.
+- Options Chain, Portfolio and Compact screens (XM8-03). The rail's
+  Chain and Acct items open them, and the screen is kept in the URL
+  fragment (`#i=<id>&v=chain`, `&v=portfolio`). The chain shows an expiry
+  strip, calls and puts around the strike, the ATM strike, ITM shading
+  against the option forward, the forward line, and bid, mark and ask from
+  the live books and marks. It has toggled columns for delta, gamma, theta,
+  vega, IV and position, an IV smile with the 25 delta risk reversal and
+  butterfly, and the term structure of forwards, basis and ATM IV. A
+  contract panel holds the greeks, the terms and a small book; clicking a
+  bid or an ask prefills the ticket. IV and greeks are derived in the
+  client: Black-76 is inverted on the mark and the forward (the solve
+  stops once the price it implies is within 1e-9 of the forward of the
+  mark) and the values are labelled derived. Only the shown
+  strikes and each expiry's ATM pair are watched. The Portfolio screen has
+  summary cards (equity, collateral, IM, MM, available, uPnL, rPnL), the
+  positions, open orders and fills, an equity curve since connecting, the
+  margin health (collateral / MM: liquidation below 1x or on negative cash
+  or equity, warning below 2x) and the account
+  events. Windows up to 1280 px wide use the compact trading layout, with
+  the book above the ticket in one column. Open interest, equity history
+  from before the connection, per position IM and liquidation prices need
+  backend; an option position's delta is derived (Black-76 on its mark and
+  forward).
+- When the market stream is welcomed into a new run, the orders side
+  drops the ended run at once and says it is reconnecting to the new run,
+  instead of "The run has ended" until its own welcome. The ticket marks a
+  result from an ended run as such.
+- The Starting state uses the public run status (`/api/v1/status`), polled
+  while the stream is down or the run has ended, and `runStatus.phase`
+  (`sealing` shows Sealing). One read at a time, with a 5 s timeout and
+  backoff to 30 s; a 4xx stops the polling. The card shows the time since
+  the run started (from its wall start time), or "Waiting for the run to
+  start" without one, and the run pill keeps Starting for at least 1.5 s
+  without blocking order entry. While live, the pill counts down to the
+  run's wall end time.
+- On a short chart the price pane keeps its 160 px floor and the
+  oscillator panes share what is left. The ticket's Stop tab shows a
+  visible needs backend badge.
+- Design pass on the three screens. Chain: a header with the expiry count,
+  index, forward, ATM IV, time to expiry and settlement; a contract panel
+  with a three level book and spread/mid; an option ticket (contracts,
+  premium, max loss and break-even exact, fee and IM marked Needs backend);
+  double click on a price opens the ticket prefilled; the smile gains a
+  bid-ask IV band, a "Run open" line from the first marks this client saw,
+  a hover card and the selected point; the Skew and Greeks by strike tabs
+  work. Portfolio: an account and session chip, positions with kind, delta
+  and a Needs backend liquidation price, kind chips, Close all and per row
+  Close; open orders and history with ids, filled, leaves and partial
+  status, Modify, Cancel and Cancel all; fills with liquidity, trade id,
+  order id and cash, a This run chip and CSV export; account events as a
+  timeline; summary sublines wrap. Compact (1280 px and below): the trade
+  tape is a Trades tab of the book, the ticket puts price and quantity side
+  by side, the account panel is a one line summary until expanded, and the
+  depth strip leaves the book (the Depth tab has it). RSI and MACD values
+  sit inside their panes, the order line cancel × sits inside the line's
+  label, and Funding stays next to Mark when the header narrows.
+- Review pass on the three screens. Prices show at least two decimals.
+  The chain fits 1440 x 900 with all columns, the smile axis and the last
+  term row; rows keep their identity across releases, the smile and the
+  term structure redraw at most once a second, and IV solves are cached.
+  The chain's ticket hides the shortcuts, the slider and the available
+  line, and keeps the COD choice beside Open while no session is open.
+  The contract mark shows the direction of its last move. Tabs follow the
+  ARIA tab pattern (arrow keys, Home, End) and the chain cells have scope
+  and labels. The screen and the instrument are written to the URL once
+  per change (push on a screen change). A retry during a connection
+  attempt reconnects at once when it fails; a fatal order reject stops
+  the wait for the account. The equity curve is thinned, not cut, past
+  its limit. Order line labels on the chart are outlined, with the cancel
+  × inside. Open orders: Modify is a text link and Cancel is outlined
+  red. The compact rail is 32 px, icons only.
+- A refused or unanswered order session logon (15 s) drops the orders
+  socket and connects again, so the server frees the slot it may still
+  count for that logon. A busy reason (SessionLimit, IngressFull, the
+  timeout) reads neutral, "Session busy", with a 30 s wait before Open
+  is offered again and a Close connection link; a final reason
+  (NotAuthorized and the like) stays a red refusal. Nothing reopens the
+  session by itself.
+- A position's Close prefills a market IOC for that one order: once it is
+  sent, or when the user picks Limit or Market, the ticket's earlier order
+  type and TIF come back, as shown. The account tab bar keeps "This
+  instrument" and Close all or Cancel all whole at the right at any width;
+  the tabs scroll sideways instead.
+- The depth chart draws a side with a single level: each side runs out to
+  the chart edge and in to the mid. A spot Sell shows the XYZ balance as
+  Available, scales the slider to it, and says so before Send when the size
+  is above it. Order history has Type and Avg fill columns; a market order's
+  Price reads "Market", with its protection limit in the title. A ticket
+  result from an ended run is dimmed and labelled, and cleared on a new run.
+- A ticket prefill (a position's Close, a ladder or chain price) is one
+  event: applied once, then dropped, so switching instruments and back never
+  re-arms the ticket, and a prefill for one instrument never reaches
+  another's ticket. The Send label shows the price grouped at the tick's
+  decimals. The instrument chip no longer shows a star that did nothing.
+- New trading screen (XM8-02): design tokens with dark, light and colour
+  vision deficiency themes (a persisted switcher), self-hosted Geist and
+  Geist Mono fonts, a top bar with last, mark, index and funding, a run
+  state pill (Starting, Live, Sealing) and one indicator per connection.
+  Order entry is disabled with a notice while the run starts or seals.
+- Candle chart on `lightweight-charts` 5.3.0: candles built in the client
+  from the trades it sees, timeframes from 1 s to 15 m on simulated time,
+  volume, VWAP, EMA 20 and 50, Bollinger 20·2, RSI 14 and MACD panes, an
+  OHLC readout, your orders and position as price lines and your fills as
+  markers. Drawing tools are a placeholder.
+- Order book with depth bars, grouping by tick, spread, mid, the bid and
+  ask share and a cumulative depth chart; a restyled trade tape with your
+  own fills.
+- Ticket with limit and market orders, GTC, IOC and FOK, steppers by tick
+  and lot within the instrument's limits and price shortcuts; open orders
+  can be modified (`replaceOrder`); positions show the average entry and
+  PnL derived from this run's fills and the mark; a margin panel from the
+  collateral view.
+- Login screen with the refused, connecting and protocol mismatch states.
+- Fee and margin preview, stop orders, the liquidation price, the run
+  countdown and candle history before connecting are marked as needing
+  backend support.
+- The login, run states, header, ticket, account panel, book and chart
+  now follow the design (XM8-FIX1, after the bug-hunt rounds 01 to 07):
+  - The login card: "Account token", the gateway select, a Paste link
+    that says how to paste when the page is not served over HTTPS, the
+    four connecting steps, the design's copy, the candle backdrop and
+    the stats row. The token is kept in this tab's `sessionStorage` only
+    once the gateway welcomed it, only with "Remember token in this
+    tab" ticked, and is forgotten when the gateway refuses it, so a
+    reload never resends a rejected token (ADR 0015 decision 11: never
+    `localStorage`).
+  - The order session opens from Connect, with the "Cancel my orders if
+    I disconnect (COD)" choice; the separate Order session panel is
+    gone. After a reconnect the ticket offers "Reopen order session":
+    nothing reopens a session by itself (ADR 0015, gateway.md 13.8.4).
+  - Run states: a sealing modal with the elapsed time, the run's final
+    mark, fills, rPnL and equity, a fills CSV export and a browser
+    notification when the next run is live; a starting checklist; a
+    reconnect banner with the next try, what cancel on disconnect does
+    and "Retry now"; STALE badges on the chart and the book. A
+    reconnect in a run that was live keeps the phase live.
+  - A refusal before the welcome other than `NotAuthorized` or
+    `Unsupported` (for example `SessionLimit` at a run restart) is now a
+    fault and a reconnect with backoff, not final; the orders
+    connection's refusal reason is shown.
+  - The header says "Run change" and "Run volume" (since this client
+    connected) and the account chip opens a menu to close the session
+    or log out and change the token.
+  - The account panel has an Order history tab, Close all (one market
+    IOC order per position) and Cancel all behind an in-app confirm, and
+    tab counts that follow "This instrument only".
+  - The ticket has a 0 to Max quantity slider (a share of the
+    instrument's max order size) and the closed, waiting and
+    reconnecting button states.
+  - The book has a Depth tab; the chart has chart type (candles or a
+    close line) and indicator dropdowns and an expand button.
+  - A refusal with `RunEnded:sealing` or `RunEnded` (gateway.md 13.8.2),
+    on a connection or a subscribe, shows the run as sealing: the client
+    stays logged in and reconnects with backoff until a new run's
+    welcome. `IngressFull:hub` is the hub's backpressure: shown as the
+    fault and retried, it changes no phase. Any other error after the welcome
+    with no request id is kept and shown (it was dropped). After a
+    reconnect or a new run the ticket and the banner offer "Reopen order
+    session"; nothing reopens it by itself.
+  - Numbers on screen: thousands separators; USDC at
+    2 decimals, a price at its tick's decimals, a quantity at its lot's.
+    Display rounding is exact (on the integers, half away from zero);
+    the exact value is the title, and every computation uses it.
+  - The ticket: the Mark shortcut snaps to the tick toward the passive
+    side; Send stays disabled, with the reason, until the quantity (and
+    a limit's price) is valid.
+  - The book: bars against the largest visible level (they were 0% on a
+    thin book), a Total column, units in the headers and a dot on your
+    own orders' levels; both sides get half the panel. ADR 0015 states
+    the new re-render bound.
+  - The logo is inline and follows the theme (its X was invisible on
+    Light); run ids are shown short (`7f3a·0142`).
+  - The chart toolbar keeps to one row; the position line shows uPnL,
+    each order line has a cancel button, PnL cells carry ▲ or ▼, the
+    margin panel shows uPnL and the IM and MM figures; the TradingView
+    attribution is a corner link instead of the logo on the canvas.
+  - The instrument list has a search field, which takes the focus when
+    it opens, and option expiries as dates. Flat positions are no longer
+    listed; the run's realised PnL stays under the positions.
+  - A position's Close fills a market IOC for
+    the whole size, whatever type, price and TIF the ticket held; the
+    `#i=` hash is followed on `hashchange` and `popstate`; the clock says
+    "needs backend" until a `runStatus` arrives; the ticket shows the
+    rejection's sub-reason, "Filled" or "Partially filled" with the
+    average, and its earlier orders, so a late answer after Dismiss still
+    shows; a short size is unsigned beside SHORT; the CVD EMA 50 colour
+    reaches 4.5:1 as readout text. The last book and marks stay through a
+    disconnect or the seal, dimmed and marked stale, until a new run; a
+    closed market disables every ticket field and control (the pending
+    order's Dismiss stays usable).
+  - A stale book or price never fills the ticket: a click on a stale
+    ladder, Last, Mark and the stepper's start need a live market
+    stream. A market order shows an estimated notional walked through
+    the live book ("—" when stale or too thin). Spot is not listed as a
+    position: the XYZ balance holds it.
+  - Exact values are the titles of every rounded figure (header Mark
+    and Index, the book's mark, the sealing tiles, the ticket's
+    notional); the sealing rPnL shows one sign; the fills CSV quotes its
+    fields (RFC 4180) and guards against spreadsheet formulas; Close all
+    leaves a size under the minimum; the average entry is rounded once.
+  - The login card shows the last fault, the attempt and the next try
+    while it connects; a Connect intent lasts only until the first
+    loss; "Reopen" is offered only after a session really opened.
+  - The sealing and starting overlays take the focus and make the app
+    behind them inert. Menus move with the arrow keys and close on Tab
+    out. The Modify editor takes the focus, saves on Enter, keeps on
+    Escape and gives the focus back. A chart cancel button is hidden off
+    the pane and disabled as the Open orders one, with a Cancelling
+    state.
+  - Instruments with a position or an open order stay subscribed, so
+    their rows keep mark, notional and uPnL; the last 4 instruments
+    shown keep their chart, tape and run stats. Indicators say how many
+    bars they need. At 1440 px the header and the chart chips show whole
+    items only, and each oscillator pane is 110 px tall, the price pane
+    taking the rest.
+- A refused public status read (a 404 on a backend without the status
+  endpoint) stops the polling for the rest of the page, or until another
+  run, across every reconnect; the retry backoff also survives a restart.
+- Portfolio KPI values are never cut: a long value steps down in size to
+  fit its card. The equity change percent is signed from the change and
+  reads "<0.01%" when a change rounds to zero.
+- Chart y axes are as wide as their widest label, so no label is cut; the
+  equity curve labels millions compactly (10.0997M), with the decimals the
+  tick step needs.
+- The option chain's Skew axis spans at least -1 to +1 vol points, so a
+  near-zero skew reads as flat, and the smile, skew and greeks axes label
+  with the decimals their step needs. After a busy refusal, Close
+  connection replaces the busy note with a neutral "Connection closed"
+  confirmation and keeps the wait before Open.
+- When the run seals or ends, the ticket shows only that the run has
+  ended: a session refusal, its wait and a "Connection closed" note are
+  cleared, and a new run starts with none of them.
+- In the compact layout, Expand and Collapse on the account panel keep the
+  keyboard focus on the toggle.
+- The instrument search is a combobox: ArrowDown and ArrowUp move through
+  the results, Enter picks the active one, and the focus returns to the
+  chooser after a pick. The preferences panel is a labelled non-modal
+  dialog that takes the focus when it opens.
+- Picking an instrument with Enter no longer reopens the picker: the
+  Enter's own activation is suppressed once the focus is back on the
+  chooser.
+- The public status is polled slowly while the run seals (doubling from
+  2 s to 15 s), instead of every 2 s for the whole seal; a starting or live
+  answer, or the next run's welcome, brings it back to 2 s. A starting or
+  live answer read while the market stream is down reconnects both streams
+  at once.
+- The Sealing screen no longer promises a duration: it shows "Sealing for
+  mm:ss", counted from the trading window's wall end when the backend sends
+  it (else from when the page saw the seal), over an indeterminate bar. The
+  login card says a seal usually takes under 30 min; the trading window's
+  length comes from the run's times, else it is not named.
+- The chart's price axis groups thousands at the price's decimals, like
+  its legend (`1,005.00`). The small charts (IV smile, skew, greeks, term
+  structure, equity) fit their x axis to the plotted points and the
+  forward marker. The term structure chart has room for three y
+  labels.
+- Portfolio Fills: the Cash column is the fill's cash effect before fees:
+  the notional or premium for spot and options, the realised PnL for
+  perpetuals and futures (it showed the notional for every kind).
+- The ticket names the sign first: "Price must be above 0", "Quantity must
+  be at least one lot (…)", then the tick or lot multiple.
+- A partial fill says so: "Partially filled 10 of 15 @ avg …, 5 cancelled
+  (IOC)", and a partial Close "10 of 15 closed …; 5 remain open". Order
+  history has the quantity sent; a rejected order keeps the type and price
+  sent and shows no order id.
+- No horizontal scroll from 1024 px: the top bar fits (the simulated clock
+  gives way under 1280 px, the run id under 1100 px, kept in the pill's
+  title), the book's grouping select fits, and the chain's column toggles
+  wrap under 1440 px.
+- Trade on an option shows the chain screen's chain (expiry strip, strike
+  window, bid, mark and ask at display precision, the forward row) in place
+  of the older mini chain with raw values and native controls. A side whose
+  stream is not live says why and offers no price; a status other than
+  Active shows beside the mark, and its prices are not offered.
+- The login card shows the live run pill from the public status (phase,
+  run id, time left; read every 15 s, not while the tab is hidden), or
+  "Run status unavailable"; the backend badge and the token note are
+  gone. The login page wraps its stats under 1280 px and stacks under
+  1000 px, down to a phone.
+- A theme chosen in one tab applies in the others.
+- A link to an instrument the run does not list (`#i=99999`) says so,
+  with a button to the default instrument or the picker, instead of an
+  empty Trade page; before the definitions load, the page says it is
+  loading.
+- Trade has a main landmark, a heading per panel (hidden where the design
+  shows none) and a "Skip to order ticket" link as the first Tab stop;
+  the Starting and Sealing overlays give the focus back when they close;
+  Chain and Portfolio have the same heading levels.
+- One name per concept: "Unrealized PnL" and "Maintenance margin" on
+  Portfolio, "Available" on the ticket; short headers (uPnL, rPnL) carry
+  the full name as a title, and the rail's Acct item names Portfolio.
+- The book's grouping select is as wide as its longest option, so 0.01
+  no longer reads "0.0"; under 1440 px the book's stream badge is a
+  coloured dot, with its label as the tooltip, to make room.
+- A refusal for lack of liquidity (a market order on an empty side, a
+  fill or kill that cannot fill whole, an immediate or cancel that fills
+  nothing) says so, with a hint to reduce the size or send a limit order.
+- At the end of the countdown the run pill says "ending…" in place of
+  "00:00", and the login page reads the status at once.
+- Under "This instrument" the bulk buttons say what they act on ("Cancel
+  all on XYZ-PERP", "Cancel 1 open order on XYZ-PERP?"); a long symbol
+  goes in the title.
+- The Cancel all or Close all note clears on the next order, Modify or
+  Cancel, or after 10 s; a row's Modify and Cancel say "Modify sent" and
+  "Cancel sent" until the report answers.
+- Leaving an option no longer drops the perpetual's tape, last price and
+  chart: chain rows linger apart from, and never evict, the instruments
+  the user selected or holds.
+- After a reload mid-seal, the Sealing card counts from the run's end
+  and shows its sim end time, from the public status; a summary card the
+  stream no longer gives says "n/a after reload" in place of a dash.
+- The account tables keep their header row in view while they scroll,
+  on Trade and on Portfolio, on the panel background in every theme. The
+  Order history time column is "Last update", with the submit time (this
+  browser's clock) in its title when this client sent the order.
+- A rejected order reads in plain words with a hint ("Not enough
+  collateral for this order if fully filled; reduce the size or close
+  positions"), the venue's reason code beside it; an unknown reason shows
+  as it came. Order history, the account events and the Portfolio
+  activity give a rejected row's code the same text as a tooltip.
+- "Go to" on the unknown-instrument card moves the focus to the order
+  ticket, the skip link's target, or to the Trade heading when there is
+  no ticket, instead of dropping it to the page.
+- Portfolio says "Realized this run", as Trade does.
+- The Chain view has a heading per section: the chain table, the chart
+  (IV smile, Skew or Greeks by strike) and the term structure; the
+  contract panel's heading is its symbol.
+- The Chain keeps its column toggles and strike window across views and
+  reloads (`localStorage`, `xynthex.chain.v1`, the window by name); a
+  stored value that does not parse falls back to the defaults, and an
+  unknown column or window falls back on its own.
+- The Depth tab's chart draws only the sides the toggles show, and has a
+  size axis (marks on whole lots) and a hover readout (side, price, running
+  total), formatted exactly from the book's levels. The bid curve now
+  steps at the level it reads: it was drawn one level deep.
+- The Chain's strike window stays inside its panel: the expiry row wraps
+  it under the expiries when the panel is narrow (1024 px).
+- The top bar fits down to 500 px. Under 1024 px the stream words are
+  hidden visually (the marks stay, and screen readers still hear each
+  change), the wordmark goes, and the instrument stats drop whole (a
+  stat is shown whole or not at all, and never over the run pill or the
+  account); the last price never shrinks. Under 640 px the stats and the kind
+  tag go, and only then may the symbol give way with an ellipsis (its name in
+  the title and in the picker's label, "choose instrument, XYZ-PERP"). The
+  account chip shows its icon and chevron, and under 560 px its icon, its name
+  in the label and title. The instrument, the run pill, the stream marks and
+  the account stay reachable. Under 1024 px the Chain's contract panel goes
+  under the chain, and the chain's screen reader text no longer widens the
+  page.
+- In the book's header the stale state is a hollow square, with its words
+  and time in the title, and a stream badge that is not live (syncing,
+  disconnected, not watched or error) is a dot at every width, so the side
+  toggles and grouping stay inside the panel.
+- The Chain says "Loading the instruments" until the definitions are live,
+  and "No options listed in this run." only when they are live and list
+  none; that state has the Chain's main landmark.
+- A Portfolio card's label wraps its Derived badge under it when the card
+  is narrow (1440 px), so the main column no longer scrolls sideways; no
+  Portfolio width from 500 to 1920 px scrolls sideways. A card's value
+  steps its size down with a margin per character, so a 13 or 15 character
+  value is never cut (a value that fits keeps 16 px), and from 1281 to
+  1439 px the cards are four per row (4 + 3), as at 1280 px and below,
+  and under 600 px two per row. The values of a row line up: a badge that
+  wraps under its label makes that label row taller in every card of the
+  row, and no other row grows.
+- Under 1440 px the Chain's IV smile legend and its tab row wrap whole
+  items onto more lines: "OTM puts" no longer runs over "ATM IV", and no
+  tab or badge (Needs backend) is cut.
+- The IV smile fills its panel's height (180 px at least) instead of a
+  fixed 180 px plot.
+- After a refused token the focus goes back to the token field, which is
+  marked invalid (`aria-invalid`) and described by the error, until the
+  token is edited.
+- The ticket's hint groups its quantities: "max 1,000,000", as the other
+  quantities show them.
+- The compact chain's strike window shrinks and wraps inside its column on
+  the Trade screen at 500 px instead of spilling out of it. From 500 to
+  1280 px no panel's content runs past the panel: the chart's toolbar, the
+  account panel's summary and tabs (which no longer scroll out of sight),
+  Portfolio's tab rows and the chart's order tags wrap or ellipsize; under
+  1024 px Portfolio is one column and the Chain's smile goes over the term
+  structure. Under 760 px Trade stacks the chart and account, the book and
+  the ticket, each at a height of its own, and the page scrolls. The
+  chart's toolbar grows with its rows and never draws over the chart, and
+  the chart is at least 320 px tall (380 px under 1024 px, where the
+  toolbar wraps), so every drawing tool shows. On an option or a future
+  the chart and the compact chain share the column's height, the account
+  panel keeps 120 to 240 px with its tabs in view (156 px from 1281 to
+  1399 px, where its tabs wrap, so a whole row and its Close show), and
+  the chain scrolls
+  inside to its ATM row on load, on a new instrument or expiry and when it
+  resizes. From 760 px up neither the page nor the column scrolls (the
+  page scrolled 194 px at 1360 x 900). The account panel's tabs wrap
+  under 1400 px and are never cut.
+- Under 760 px the expanded chart covers the whole window but the rail,
+  and the page under it no longer scrolls; restoring it (or Esc) brings
+  the page back where it was.
+- Portfolio's open orders, positions and fills tables scroll inside their
+  panel under 1440 px instead of being clipped: at 1280 px the open
+  orders' Cancel column was cut off. The scroller has its own height, so
+  the header row still sticks as the rows scroll. From 1440 px up they fit.
+- The order book is one Tab stop: the arrow keys, Home and End move between
+  the levels its panes show whole. A level clipped out of view is never
+  focusable (Enter on one put its price in the ticket), and this follows
+  the book's levels and its size. When the focused level leaves the book or
+  the view, the focus moves to the nearest shown level on its side.
+- Esc or Keep on the Close all and Cancel all confirms gives the focus back
+  to the button that opened them (taken from its click, so a click that
+  does not focus it counts too), not to the page.
+- Ticket validation: a price or quantity that is not a number says so
+  ("Price is not a number") instead of the tick or lot message, and a
+  number with thousands separators (`1,002.5`, as the app writes it) is
+  read, and so is the Unicode minus. Each invalid field is marked
+  (`aria-invalid`, a red box) and has its own message under it, linked
+  with `aria-describedby`; Send is described by every message. The Send
+  label shows the quantity and price as parsed (grouped), and leaves out a
+  value that is not valid.
+- The run pill says "ending…" from 00:00 until the status says the run
+  ended, not "LIVE 00:00" while the end estimate is recomputed on each
+  answer. The latch clears when the phase leaves live, the run id changes
+  or the end moves more than 5 s ahead.
+- Only a refused token marks the token field invalid; another refusal
+  (TooManySessions) describes the field but leaves it valid.
+- The Chain's ATM badge in the Light theme reads at 5.25:1 (was 4.31:1):
+  the Light `--option-atm` is a darker gold, `#7a5604`. Dark and the
+  colour blind safe theme are unchanged (7.09:1).
+- "Charts by TradingView" is plain muted text, without the 0.7 opacity:
+  5.74:1 in Dark and the colour blind safe theme, 5.78:1 in Light (was
+  3.38:1 and 3.05:1).
+- A rejected Modify is shown in its order's row with the reason and code,
+  and announced. A fill after a Modify measures against the modified
+  quantity ("modified from X"), not the original one.
+- Focus no longer falls to the page: after Connect it is on the screen's
+  heading; after Send the ticket holds it while pending, then Send; after
+  "Open order session" it is on the first field; after Cancel it is on the
+  next row's Cancel, the previous one, or the panel's tab; after a
+  position's Close it is on the prefilled Send. The Chain contract's ×
+  returns it to the mark that opened it.
+- The expanded chart makes the rest of the page inert; Escape closes it
+  and returns focus to the expand button. The chart's interval,
+  indicators and type are kept across instruments and reloads.
+- A Close above the per-order maximum is capped to it, and the ticket says
+  how much stays open and to Close again for the rest.
+- The reconnect banner announces only state changes, not each second of
+  its countdown; the delay and attempt come from the socket that retries
+  first.
+- A token refused on a reconnect says "Session ended": the token expired
+  or was revoked, the order session ended, and what Cancel on disconnect
+  does with the resting orders.
+- Lists that keep the newest rows say "Showing the latest 50 of N" (fills
+  add "Export CSV has all"); Portfolio's Fills count is the run's. A tab
+  heading reads "Fills, 14", not "Fills , 14".
+- Empty states are sentences with a full stop, and name the instrument
+  when "This instrument" filters the list.
+- Margin & risk scrolls its body when the column is short (1366x768,
+  1440x800, 1440x900), instead of cutting its last rows.
+- Forced colors: icons are drawn in the system text colours, selected tabs,
+  pressed toggles and the current view have an outline, in the money cells
+  a dashed one, and focused ticket and token fields an outline.
+- Accessibility: the Chain's mark button names its value; empty header
+  cells are named "Actions"; Portfolio has one positions landmark; the
+  smile note is a dt and dd pair; Login has an h1; the tape and
+  Portfolio's side column are focusable named scrollers.
+- Copy: quick price titles in the display format ("Bid 1,001.90", "Mark
+  1,007.98 (1,007.90 on the tick)"), "tick 0.10"; an option ticket says
+  Buy and Sell; Trade's fills show the time, with the date in the title;
+  book toggles are in sentence case; the steppers, the contract × and the
+  token eye have titles.
+- The chain beside an option scrolls only its rows: the expiry strip and
+  the strike window stay above them, and the column header sticks. The
+  scroll to the ATM row lands under the header, and happens on load and on
+  a new expiry or window, then on a new ATM strike or a resize only until
+  the rows are used by hand (a scroll, a click or a key); selecting a row
+  never scrolls them.
+- Send leaves out a quantity or a price the ticket refuses, for any
+  reason (out of range included).
+- The top bar symbol is in the primary text colour; the ticket keeps 10 px
+  between the price, its shortcuts and the quantity at every width.
+- The depth range, the spread and the indicator legend are grouped
+  ("1,008.30", "0.90", "EMA 20 1,008.09"). The depth chart marks the mid.
+- Positions' side is left aligned, the IM and MM legend has its markers,
+  and the XYZ balance its unit. At 1440 px wide and 1000 px high or more,
+  the Trade chart takes the height the account panel left empty.
+- Portfolio's equity chart no longer spills past its panel after a
+  resize.
+- The chain beside an option has a compact header: the expiry strip and
+  the strike window share a row where they fit, with a lower column
+  header, so at 800 px high it shows 6 whole rows around the ATM.
+- Order history keeps a modified order's new quantity and price.
+- Money on screen is rounded half to even on every panel (the ticket
+  preview, notional, the Stop preview, Fills cash and fee): 0.085 reads
+  0.08 everywhere. The ledger books cash to 1e-6 USDC.
+- After a new run, the banner says the run changed, that the previous
+  run's orders and positions are closed, and what Cancel on disconnect
+  the reopen uses.
+- The fills CSV has liquidity, trade id, order id, cash and fee columns:
+  the cash after the fill's fee as the ledger books it, and the fee the
+  server sent (empty from an older server).
+- "Session busy" and "Connection closed" announce the state once; their
+  countdown is shown but not read every second.
+- Before the forward places the ATM, the chain watches no strike (it
+  showed and watched the whole chain).
+- During a seal the client no longer reconnects with backoff: it waits for
+  the public status to say starting or live, with one attempt a minute at
+  most if the status does not answer.
+- The ATM has a dead band: it moves only when the forward is past the
+  midpoint between strikes by more than 10% of the step, so a forward
+  that hovers there no longer shifts the rows. The ITM shading and the
+  forward line stay exact. The forward's label is a filled amber chip.
+- Portfolio's KPI cards are 78 px high: the Derived chip sits at the end
+  of the label's line, and the label and the note ellipsize with a title. Badge
+  columns (kind, side, status, liquidity, type) are left aligned. The
+  Margin health labels are capitalized and centred under their segments.
+- The Starting and Sealing cards have no focus ring on the dialog itself,
+  and keep 16 px from each edge under 560 px.
+- A stream with a reconnect scheduled reads amber in the header with its
+  countdown ("market 3s"); red "down" is for a stream with none. Only
+  the state is announced.
+- A field label keeps a gap to its hint, and the hint wraps under it.
+- A limit more than 50% away from the mark (or the mid) is said under the
+  price and asks for a confirm before Send.
+- Each position's Close is named with its instrument.
+- Portfolio has an h2 for each panel.
+- Print: the page prints in full, without the rail, the top bar's controls
+  or the ticket, and no table row is split across pages.
+- The collapsed account's Expand stays at the top of its summary, inside
+  the panel, from 125 to 200% zoom.
+- A position's TP/SL opens in a popover anchored to its button, with
+  labelled fields; the positions table no longer widens. It is named "TP/SL
+  XYZ-PERP position". A leg already across its level is said, and Place
+  asks for a confirm, as the Stop form does. Near the bottom of the window
+  the popover opens above its button. A confirm in a narrow panel puts its
+  buttons under its text.
+- The Stop form has visible labels and its own Place after its fields, works
+  at every width (it was hidden up to 1280 px), and is offered on options,
+  watching the mark or the last trade. A stop already across its level asks
+  for a confirm.
+- The venue cancels a session's stops and TP/SL when the session closes. The
+  client keeps them: after a reconnect a banner lists them with Re-place
+  (fresh client ids, a confirm for any already across), they show in
+  Account events, and the reconnect banner says so.
+- Trigger rejects and cancels read in plain words, and each trigger is named
+  by instrument, side and level, not its id. Trigger prices, the Stop
+  preview and the liquidation estimate use the price format, with side
+  badges.
+- Trade's footnote: rPnL is after the fees the server sends. A risk
+  reducing order's "Collateral after" says "Risk reducing: no margin
+  check". The Fills Cash title says a fill with no fee is before fees.
+- The fills CSV writes a negative number (a rebate, a cash out) as a
+  number, without the leading `'`.
+- The Stop form is its own form after the order ticket: Enter in a Stop
+  field places the stop, never the ticket's order. A Stop error is
+  announced, marks its field invalid, and goes when the field is edited.
+  Place, Place TP/SL and a trigger's Cancel keep the focus. The trigger
+  events are a polite live region, and each Cancel is named like "Cancel
+  sell stop XYZ-PERP at 1,030.00". "Already across the level" is bold
+  with a warning icon.
+- Tab stays inside the expanded chart: it wraps from the chart's last
+  control to its first, and a focus that lands outside goes back to its
+  expand button.
+- Portfolio's fills show every fill of the run, 50 a page, with Newer and
+  Older; a page is held by its first fill, so new fills do not shift it.
+- Lost stops and TP/SL are offered again only for this tab's own sessions
+  (another tab's show in the events). Re-place groups OCO pairs by session
+  and group, sends each whole, and each leaves the list when the venue
+  accepts it; one refused or not sent stays, with the reason. The "Sent
+  again" note goes after a few seconds. Triggers a snapshot shows gone are
+  listed but not offered again (they may have fired).
+- A Re-place cut by a session drop is held until the replay after the
+  reopen says whether the venue took it, so it is never listed or sent
+  twice. Only whole pairs go out again: if the venue takes one leg and
+  refuses the other, the taken leg is cancelled and the pair is offered
+  again, so TP and SL never rest unlinked. A gateway error on a
+  placement again shows its reason instead of waiting.
+- When the focused position row goes, the focus moves to the row now in
+  its place (or the last row, or the panel). A polite status says
+  "XYZ-PERP position closed" (with "; TP/SL not placed" when its dialog
+  was open) only when the position went flat, each time.
+- A pair placed again whose taken leg is being cancelled (its other leg
+  was refused) is held until the venue reports that leg gone; if it fired
+  instead, its pair is not placed again. A gateway error sends that
+  cancel at once.
+- The Stop status matches the trigger by session and client id, and says
+  "no longer open" when its reports are gone.
+- The seal wait drops a status read that answers after the next wait or
+  after a stop, so it never polls twice at once; the first refusal after a
+  seal backs off from the start.
+- "Already across the level" is the venue's comparison: the exact mark or
+  index against the level's price, not one floored to the tick, in the
+  Stop form, TP/SL and Re-place. The preview shows the published value.
+- After a seal, a refusal for any other reason backs off as usual (it
+  reconnected every 2 s). The header says "waiting for the run" during a
+  seal instead of the 60 s cap.
+- TP/SL: the dialog is titled "TP/SL XYZ-PERP", follows its row on a
+  scroll or a resize and closes when the row scrolls away, keeps Tab
+  inside, and Escape on its confirm closes only the confirm. Enter in a
+  price places the pair.
+- The Stop form's status follows the trigger: resting, fired, or cancelled
+  and why. An edit, a new type or side clears its error and confirm.
+- The far-limit confirm asks on an option only when the limit is also more
+  than 20 ticks away; it goes when the price is edited, and gives the focus
+  back to Send.
+- Print leaves out the Stop form. The ticket shows a focus ring to the
+  keyboard while an order is pending.
+- The instrument chooser is named by its visible text and what it does
+  ("XYZ-PERP PERP, choose instrument").
+
+### Deployment (frontend image)
+
+- nginx sends one `Cache-Control` header on `/assets/` (it sent
+  `expires` and a second header).
+- A 502, 503 or 504 from nginx under `/api/` (the gateway down or not
+  answering) is a short JSON body, `{"error":"gateway unavailable"}`, with
+  the same status and the security headers, instead of nginx's HTML page.
+- nginx compresses CSS, JS, JSON and SVG (gzip level 6, from 1 KiB): the
+  main script goes out as 96 KB instead of 321 KB.
+- The security headers are in one include,
+  `Docker/nginx-security-headers.conf`, used by the server block and every
+  location with its own headers: a Content-Security-Policy limited to the
+  page's origin (and its `ws:` and `wss:` host), a Permissions-Policy, and
+  `X-Frame-Options: DENY`. `/api/` answers are `Cache-Control: no-store`.
+
+### Core
+
+- XM9-M2: the core checkpoint (`docs/design/checkpoint.md`).
+  `Venue::checkpoint` writes every class A field as `checkpoint.xc`
+  (tape framing, `xenc/1` bodies, `KIND_MORE` 4 MiB section chunking,
+  schema 1 with header migration hook, BLAKE3 trailer) at an instant
+  boundary only: between a 2.8 and its 2.9 it is refused.
+  `Venue::restore` installs it over a venue fresh from configuration and
+  checks every cross-component invariant; `state_digest` identifies a
+  venue's state. Books are exported in priority order (a size down in
+  place keeps its place) and restored through the normal add path on both
+  backends.
+- XM9-M2: bounded tables. The ledger's applied set is a watermark plus
+  the current input's fills (`LedgerError::StaleFill`); `take_journal`,
+  `journal_end` and `journal_from` bound its journal across drains;
+  client ids are a dense prefix plus outliers per owner, and a closed
+  session's ids and `Gate.recent` window are dropped. Exact semantics
+  are kept: every golden keeps its hashes.
+- XM9-M2: `xynthex_scenarios::rfull::{restore_venue, replay_split}`;
+  split anywhere tests on R-FULL and the five library scenarios
+  (`make gate`), three schema-1 fixtures (`checkpoint-v1*.xc`); 1,200 s
+  end checkpoint `2,693,128` B (encode `6.95 ms`, restore `19.76 ms` on
+  x86_64 Linux).
+- Margin rule `xynthex-m2/2` (`MarginRule::M2V2`): bounds per-line initial
+  margin by independent buy/sell extremes (`max(im(q), im(q + buys),
+  im(q - sells))`) and collateral loss per order (`sum max(0, d_o)`) on
+  both `Ledger::pre_trade_figures_v2` and `m2_aggregates`, preserving
+  `xynthex-m2/1` unchanged for historical replay and sealed goldens.
+- A trigger's quantity is checked against the instrument's `min_qty` and
+  `max_qty` at placement (XM8-18): `TriggerRejected` with the new reason
+  `QuantityOutOfRange`, after the checks an order takes first (CORE
+  8.3.5). No trigger below `min_qty` is placed.
+- The dust close (XM8-18): an order below `min_qty` is admitted when it
+  is immediate (market, IOC or FOK), reduces the account's position and
+  is at most its size; it never rests, opens or flips a position.
+- Liquidation orders (IOC) for a position below `min_qty` are admitted
+  under the dust close, whole or partial (XM8-18): before, they were
+  refused `QuantityOutOfRange`, so a run that liquidates such a position
+  now closes it.
+- Under M2 each account's collateral view comes from a record of its
+  positions' terms, kept between price publications (XM8-22): an order
+  pays for the positions written since, not a fold over all of them. The
+  views are the fold's; debug builds compare the two at every read.
+- Admission reads the ordering account's positions as one range of the
+  ledger instead of scanning every account's (XM8-18): the cost per order
+  no longer grows with the run's positions. Outputs are unchanged. A
+  criterion bench, `collateral_view`, times one account's view among
+  many accounts' positions.
+- External order latency under lag (issue #7): a session item is admitted
+  at `max((t_now > t_head ? t_head - 1 ns : t_now), t_last + 1 ns,
+  t_prev)`, with `t_head` the time of the event queue's next event, so a
+  lagging run (B4 at `k = 1` on one core) dispatches it next instead of
+  after the whole backlog. The admitted time is taped, so a tape replays to its
+  hashes, and an on time run keeps the hashes of the old rule
+  (gateway.md 4.2).
+- Trigger orders in the core (XM8-15a): `VenueInput::Trigger` places or
+  cancels a stop on the mark, the last trade or the index, with a market
+  or limit child, reduce-only checked when it fires, and OCO groups.
+  Triggers fire only at fixed points of an input, on the values that
+  input emitted, never on wall time; `Last` compares the input's low and
+  high. A level that does not fit a price, or a client id the owner
+  used, is refused; an accepted trigger reserves its id. A halted
+  instrument's triggers rest; a refused child ends its trigger. A
+  cascade fires at most `trigger_cap` per input (64 by default) and
+  defers the rest (`Deferred`). Liquidation, expiry and a closed session
+  cancel triggers. The table has a canonical encoding and is restorable.
+  A cap other than 64 is recorded in the manifest's new trigger block
+  (schema id 11) and enters the scenario hash; a default run writes no
+  block. Outputs: `VenueOutput::Trigger` with `Accepted`, `Fired`,
+  `Cancelled`, `Rejected` and `Deferred`. Input body tag 19 and output
+  tag 19 are new; a run without triggers keeps its tape, hashes and
+  goldens.
+- Public API: `xynthex_core::triggers`, `VenueInput::Trigger`,
+  `VenueOutput::Trigger`, `Venue::triggers`,
+  `Venue::set_trigger_cascade_cap`, `Venue::trigger_cascade_cap`,
+  `Rm2Config::trigger_cap`, `RFullConfig::trigger_cap`,
+  `Manifest::trigger_cap`, `xynthex_tape::manifest::triggers_block`,
+  `Exchange::reserve_cl_ord_id`, `Exchange::release_cl_ord_id` and
+  `OrderTable::release_cl_ord_id`.
+
+### Edges
+
+- WS `runStatus` is sent (gateway.md 13.8.2): `k`, `lagNs`, `lateCount`,
+  `sealed`, and the new optional `phase`, `t`, `startT`, `endT`,
+  `startWall` and `endWall` (an estimate of the end in wall time while
+  the run is live), once after the welcome, at once on a change of `k`,
+  `sealed` or the phase, and otherwise once a second. The welcome carries
+  `startT` and `endT`. Protocol 1 is unchanged. The TypeScript client
+  ignores the new fields; a Rust client on the 0.1.0 wire types refuses
+  them and must upgrade. `xynthex_ws::wire::Server` no longer denies
+  unknown fields, so clients ignore fields added later.
+- `GET /api/v1/run` adds `k`, `lagNs`, `lateCount` and the run's phase and
+  times; `GET /api/v1/status` is new and public (no token): the phase,
+  `runId` and the times, with no account data.
+- Once the run is over a subscribe, a hello's, an account view's and an
+  unanswered order session open included, is refused
+  `RunEnded:sealing` while the run's files are written and `RunEnded`
+  after, instead of `IngressFull:hub`; SBE market data answers S1 26
+  `RunEnded` instead of 19 `IngressFull`. A hub gone mid run stays
+  `IngressFull`.
+
+### CI
+
+- `release-check:package` repacks its persistent checkout into one pack
+  before `cargo package`: a pack per fetch had filled gitoxide's pack table
+  ("The slotmap turned out to be too small").
+
+## [0.1.0] - 2026-12-01
+
+First public release.
+
+### Core
+
+- A deterministic multi-instrument exchange on one underlying: a spot
+  book, dated futures, a perpetual swap with funding and option chains,
+  stepped by one sequencer on a single deterministic clock.
+- Ledger, collateral, margin, liquidation and an insurance fund.
+- Sealed run directories: manifest, input and output tapes, checkpoints
+  and results; `xynthex replay` and `xynthex resim` check a run against
+  the core, bit for bit, on x86_64 Linux and aarch64 macOS.
+- Agents: market makers, delta hedgers, arbitrageurs, noise and informed
+  traders; a live fundamental process; five library scenarios
+  (jump-crash, vol-spike, funding-squeeze, expiry-pinning,
+  liquidity-withdrawal) with occurrence conditions.
+
+### Edges
+
+- Order entry and market data over FIX, SBE and WebSocket gateways.
+- A web frontend to watch every instrument and send orders by hand.
+
+### Registry
+
+- A content addressed registry of runs with a content store:
+  `init`, `add`, `add-training`, `add-benchmark`, `verify`, `reproduce`,
+  `retire`, `repair`, a gate list and `gate-ids`.
+- `scripts/registry-reproduce.sh` reproduces the gate entries from a
+  clean checkout and takes a reproduce floor (`REPRO_FLOOR`) below which
+  entries are verified only.
+
+### RL
+
+- A lockstep RL environment with lockstep and options environment ids,
+  in Rust and from Python (`xynthex-rl-py`), with Gymnasium, PettingZoo
+  and Stable-Baselines3 views.
+- `xynthex-rl-py` wheels for CPython 3.12 or later (abi3) on Linux
+  x86_64 (manylinux_2_28) and macOS arm64, depending on numpy, with the
+  extras `gym`, `pettingzoo` and `sb3`; each ships the MIT `LICENSE` and
+  the third party notices of its extension module.
+- Training records with a learning criterion against an untrained
+  control and a noise floor.
+
+### Benchmark
+
+- A benchmark of a trained policy against a roster of market making
+  baselines on the five library scenarios, recorded as benchmark record
+  `b6b044d53a8bff0a02487962b7971af6be4e9406d21db6fff8d48be932565c0d`.
+- **Negative result**: 0 of 5 scenarios beat the best baseline by the
+  declared margin; see [docs/user/benchmark.md](docs/user/benchmark.md).
+- The benchmark registry is the release asset
+  `xynthex-0.1.0-benchmark-registry.tar.zst`, without the content store
+  (about 6.5 GB, not published); `xynthex registry verify --gate` on it
+  recomputes every verdict, but not the stored training and tuning runs
+  (see [docs/user/benchmark.md](docs/user/benchmark.md)).
+
+[0.1.0]: https://github.com/quantstratum/xynthex/releases/tag/v0.1.0

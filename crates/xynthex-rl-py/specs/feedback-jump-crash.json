@@ -1,0 +1,56 @@
+{
+  "scenario": "jump-crash",
+  "feedback": {
+    "lambda": "0.00001",
+    "cap": "0.01"
+  },
+  "max_steps": 16,
+  "pool_seed": 1260000,
+  "instances": 8,
+  "episodes_per_instance": 128,
+  "eval_seeds": [
+    1261000,
+    1261001,
+    1261002,
+    1261003,
+    1261004,
+    1261005,
+    1261006,
+    1261007,
+    1261008,
+    1261009
+  ],
+  "noise_seeds": [
+    1262000,
+    1262001,
+    1262002,
+    1262003,
+    1262004,
+    1262005,
+    1262006,
+    1262007,
+    1262008,
+    1262009
+  ],
+  "m_learn": "2",
+  "n_act": 0,
+  "n_fill": 0,
+  "n_eval": 10,
+  "n_train": 896,
+  "ppo": {
+    "learning_rate": "0.0003",
+    "n_steps": 64,
+    "batch_size": 256,
+    "n_epochs": 10,
+    "gamma": "0.99",
+    "gae_lambda": "0.95",
+    "clip_range": "0.2",
+    "ent_coef": "0.01",
+    "vf_coef": "0.5",
+    "max_grad_norm": "0.5",
+    "net_arch": [
+      64,
+      64
+    ]
+  }
+}

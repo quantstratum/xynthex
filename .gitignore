@@ -1,0 +1,17 @@
+.cargo-ci/
+.npm-ci/
+target-ws/
+target/
+target-rc/
+frontend/.e2e/
+target-sbe/
+*.orig
+.registry-reproduce/
+target-*/
+
+# The registry write lock (XM6-28).
+/registry/.lock
+
+# A `maturin develop` build of xynthex-rl-py (XM6-09a).
+crates/xynthex-rl-py/python/**/*.so
+__pycache__/

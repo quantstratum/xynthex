@@ -1,0 +1,143 @@
+//! XM4-16's REST run control in xynthex-ws (`docs/design/gateway.md`
+//! 13.2): `POST /api/v1/run/speed` and `/stop` with the operator token, a
+//! 202 when queued, and every refusal with its S1 name.
+
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+use xynthex_driver::scheduler::Speed;
+use xynthex_gateway::hub::{HubRequest, RequestRefused};
+use xynthex_types::AccountId;
+use xynthex_ws::wire::Published;
+use xynthex_ws::{
+    HubPort, Role, RunControl, RunControlRefused, RunInfo, Tokens, WsConfig, WsServer,
+};
+
+/// A hub that refuses everything (the endpoints need no hub).
+struct NoHub;
+
+impl HubPort for NoHub {
+    fn request(&self, _: HubRequest) -> Result<(), RequestRefused> {
+        Err(RequestRefused::Full)
+    }
+}
+
+#[derive(Default)]
+struct Control {
+    calls: Mutex<Vec<String>>,
+    answer: Mutex<Option<RunControlRefused>>,
+}
+
+impl RunControl for Control {
+    fn speed(&self, k: Speed) -> Result<(), RunControlRefused> {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push(format!("speed {}", k.value()));
+        self.answer.lock().expect("lock").map_or(Ok(()), Err)
+    }
+    fn stop(&self) -> Result<(), RunControlRefused> {
+        self.calls.lock().expect("lock").push("stop".to_owned());
+        self.answer.lock().expect("lock").map_or(Ok(()), Err)
+    }
+}
+
+fn post(addr: std::net::SocketAddr, path: &str, token: Option<&str>, body: &str) -> (u16, Value) {
+    let mut s = std::net::TcpStream::connect(addr).expect("connect");
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        s,
+        "POST {path} HTTP/1.1\r\nHost: x\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("write");
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).expect("read");
+    let code: u16 = buf[9..12].parse().expect("status");
+    let body = buf.split("\r\n\r\n").nth(1).unwrap_or("");
+    (code, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+fn server(control: Option<Arc<dyn RunControl>>) -> WsServer {
+    let tokens = Tokens::new([
+        ("op".to_owned(), Role::Operator { feed: 1 }),
+        (
+            "acct".to_owned(),
+            Role::Account {
+                account: AccountId(9),
+                feed: 1,
+            },
+        ),
+    ])
+    .expect("tokens");
+    WsServer::start_with_control(
+        WsConfig {
+            tokens,
+            ..WsConfig::default()
+        },
+        RunInfo {
+            run_id: "r".to_owned(),
+            cash_decimals: 6,
+            xyz_quantum: Published::new("0.001").expect("decimal"),
+            clock: None,
+            economics: None,
+        },
+        Arc::new(NoHub),
+        None,
+        control,
+    )
+    .expect("server")
+}
+
+#[test]
+fn the_operator_controls_the_run_and_every_refusal_has_its_reason() {
+    let control = Arc::new(Control::default());
+    let s = server(Some(Arc::clone(&control) as Arc<dyn RunControl>));
+    let addr = s.addr();
+    let reason = |v: &Value| v["reason"].as_str().map(str::to_owned);
+
+    let (code, v) = post(addr, "/api/v1/run/speed", Some("op"), r#"{"k":"2.5"}"#);
+    assert_eq!((code, v["accepted"].as_bool()), (202, Some(true)));
+    assert_eq!(post(addr, "/api/v1/run/stop", Some("op"), "").0, 202);
+    assert_eq!(*control.calls.lock().expect("lock"), ["speed 2.5", "stop"]);
+
+    assert_eq!(post(addr, "/api/v1/run/stop", None, "").0, 401);
+    let (code, v) = post(addr, "/api/v1/run/stop", Some("acct"), "");
+    assert_eq!((code, reason(&v)), (403, Some("NotAuthorized".to_owned())));
+    for bad in [
+        r#"{"k":"0"}"#,
+        r#"{"k":"2000000"}"#,
+        r#"{"k":"1.0000001"}"#,
+        r#"{"k":2.5}"#,
+        "nope",
+        "{}",
+    ] {
+        let (code, v) = post(addr, "/api/v1/run/speed", Some("op"), bad);
+        assert_eq!(
+            (code, reason(&v)),
+            (400, Some("Unsupported".to_owned())),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        control.calls.lock().expect("lock").len(),
+        2,
+        "a refused k never reaches ingress"
+    );
+
+    *control.answer.lock().expect("lock") = Some(RunControlRefused::RunEnded);
+    let (code, v) = post(addr, "/api/v1/run/stop", Some("op"), "");
+    assert_eq!((code, reason(&v)), (409, Some("RunEnded".to_owned())));
+    *control.answer.lock().expect("lock") = Some(RunControlRefused::IngressFull);
+    let (code, v) = post(addr, "/api/v1/run/speed", Some("op"), r#"{"k":"1"}"#);
+    assert_eq!((code, reason(&v)), (503, Some("IngressFull".to_owned())));
+    s.stop();
+
+    // No control: 404.
+    let s = server(None);
+    assert_eq!(post(s.addr(), "/api/v1/run/stop", Some("op"), "").0, 404);
+    s.stop();
+}

@@ -1,0 +1,57 @@
+# The Python package of the Xynthex RL environment (D2; DES-MARL 2;
+# XM6-09a). The gate uses a wheel built from the recording checkout
+# (`make python-check`), with the build backend from the hash pinned lock
+# `requirements.lock`. The PyPI wheels (X-M7 plan 2.2, XM7-06) are built
+# by `scripts/wheel-release.sh` in CI; there is no sdist (D3).
+[build-system]
+# 1.16 or later: the `sbom` key below (review H11).
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "xynthex-rl-py"
+dynamic = ["version"]
+description = "Python wrapper over the Xynthex lockstep RL environment (tessera-rl 0.3 host API)."
+readme = "README.md"
+license = "MIT"
+# LICENSE is a symlink to the workspace LICENSE; the notices are generated
+# by scripts/third-party-notices.py. Both land in .dist-info/licenses/.
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES"]
+requires-python = ">=3.12"
+authors = [{ name = "Joaquin Bejar", email = "jb@taunais.com" }]
+keywords = ["reinforcement-learning", "market-making", "exchange", "simulation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# Requirements are MAJOR.MINOR floors (X-M7 plan 2.2); the lock holds the
+# tested versions (numpy 2.5.5, gymnasium 1.4.0, pettingzoo 1.27.0,
+# stable-baselines3 2.9.2).
+dependencies = ["numpy>=2.5"]
+
+[project.optional-dependencies]
+# xynthex_rl_py.gym (Gymnasium single agent wrapper).
+gym = ["gymnasium>=1.4"]
+# xynthex_rl_py.pz (PettingZoo ParallelEnv); its spaces are Gymnasium's.
+pettingzoo = ["pettingzoo>=1.27", "gymnasium>=1.4"]
+# xynthex_rl_py.vec and xynthex_rl_py.train (Stable-Baselines3 VecEnv, PPO).
+sb3 = ["stable-baselines3>=2.9", "gymnasium>=1.4"]
+
+[project.urls]
+Homepage = "https://github.com/quantstratum/xynthex"
+Repository = "https://github.com/quantstratum/xynthex"
+Documentation = "https://github.com/quantstratum/xynthex/tree/HEAD/docs"
+Changelog = "https://github.com/quantstratum/xynthex/blob/HEAD/CHANGELOG.md"
+
+[tool.maturin]
+module-name = "xynthex_rl_py._native"
+python-source = "python"
+features = ["python"]
+locked = true
+# The SBOM of .dist-info/sboms/ is the one scripts/third-party-notices.py
+# writes (no local paths, no author addresses, no timestamp); maturin's
+# own Rust SBOM is off.
+sbom = { rust = false, include = ["sbom/xynthex-rl-py.cyclonedx.json"] }

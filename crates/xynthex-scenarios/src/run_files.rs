@@ -1,0 +1,5874 @@
+//! R-M2 as a run directory (CORE 10.1) and the replay oracle over it
+//! (CORE 10.3, plan section 6 item 4), in AFAP mode.
+//!
+//! Inputs and outputs are encoded with `xenc` ([`crate::stable`]). A listing
+//! body holds the encoded listing, and replay rebuilds the listing from the
+//! configuration and refuses different bytes. The manifest's initial config,
+//! agents and fundamental blocks (CORE 10.2) are `xenc` records of the
+//! configuration ([`config_of`] reads them back), and replay builds the venue
+//! from them (CORE 10.3 step 2). They enter the manifest hash and no tape
+//! hash. Each input's journal
+//! entries (CORE 10.2) follow its lines as `xenc` frames, so the journal is
+//! read back from the tape, not recomputed. The endowments, applied before
+//! the first input, are stored with that input and keep their own `seq`.
+
+use crate::Lines;
+use crate::rfull::{MarketProfile, RFullConfig, RFullRun};
+use crate::rm2::{
+    ARB, Constants, FUNDAMENTAL_STREAM, GridConfig, Lifecycle, Recorded, ReplayError, Rm2Config,
+    Rm2Run, START, agents, constants, fundamental_params, listings, replay_venue_paced,
+};
+use crate::stable::listing_bytes;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+use xynthex_agents::relation_arb::{RelArbParams, Relation, Slippage};
+use xynthex_core::book_vol::{BookVolParams, VolSource};
+use xynthex_core::calendar::{Calendar, StrikeParams};
+use xynthex_core::exchange::CoreInput;
+use xynthex_core::ledger::collateral::MarginParams;
+use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
+use xynthex_core::ledger::{Asset, Cause, JournalEntry, LedgerAccount, Refs, replay_journal};
+use xynthex_core::liquidation::{FundParams, LiquidationParams, Order, Target};
+use xynthex_core::orders::{
+    CancelOrder, NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif,
+};
+use xynthex_core::reference::{IndexSource, ReferenceParams, VolSurface};
+use xynthex_core::scenario_margin::{
+    M2_RULE_ID, M2_V2_RULE_ID, MarginRule, PmParams, SCENARIO_PM_RULE_ID,
+};
+use xynthex_core::sessions::{CloseReason, ExternalAccount, SessionClose, SessionOpen};
+use xynthex_core::venue::{Venue, VenueInput, VenueStep};
+use xynthex_driver::feed::LatencyModel;
+pub use xynthex_driver::fundamental::Feedback;
+use xynthex_driver::fundamental::{FeedbackKinds, LinearImpactParams};
+use xynthex_driver::scheduler::{Afap, ClockMode as Pacing, OrderKey, RunEnd};
+use xynthex_kernels::fundamental::GbmJumpParams;
+use xynthex_tape::compat::{self, Conformance};
+use xynthex_tape::diag::{DIAG, DRIVER, DiagFile};
+use xynthex_tape::identity;
+use xynthex_tape::manifest::{
+    Block, Build, ClockMode, CrateRef, Dependencies, EndReason, FingerprintInput, Format, Manifest,
+    Run, StopCondition, Tier, hash_bytes,
+};
+use xynthex_tape::reader::{InputReader, OutputReader};
+use xynthex_tape::run::{self, RunWriter};
+use xynthex_tape::writer::{Sink, TapeWriter};
+use xynthex_tape::{InputHeader, OutputMode, TapeError};
+use xynthex_types::xenc::{
+    Decode, Decoder, Encode, SortedVec, XencError, from_bytes, put_tag, to_bytes,
+};
+use xynthex_types::{
+    AccountId, AgentId, ClOrdId, Decimal, ExecId, InstrumentId, Lots, OrderId, PublicationDecimals,
+    Seq, SessionId, SimDuration, SimTime, Ticks, TradeId,
+};
+use xynthex_types::{BaseQ, CashQ, FeedId};
+
+const KIND_OUTPUT_LINE: u16 = 1;
+const KIND_JOURNAL_ENTRY: u16 = 2;
+
+/// Why a run directory cannot be written or replayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunFileError {
+    /// The tape refused the run: corrupt, torn or incompatible.
+    Tape(TapeError),
+    /// The input tape cannot be opened.
+    Io(String),
+    /// An input body does not decode.
+    Body(XencError),
+    /// The run is not sealed, so there is no output hash to compare with.
+    Unsealed,
+    /// The directory was recorded with another configuration, or a block of
+    /// its manifest is not the encoding of the configuration it decodes to.
+    ConfigMismatch,
+    /// A configuration block of the manifest has a schema or a version this
+    /// build does not read.
+    ConfigSchema {
+        /// The manifest group: `initial_config`, `agents` or `fundamental`.
+        block: &'static str,
+        /// The recorded schema id.
+        schema: u16,
+        /// The recorded schema version.
+        version: u16,
+    },
+    /// A configuration block of the manifest does not decode.
+    ConfigBlock {
+        /// The manifest group.
+        block: &'static str,
+        /// Why.
+        source: XencError,
+    },
+    /// The manifest's configuration decodes, but no venue can be built from
+    /// it.
+    InvalidConfig {
+        /// The field out of range.
+        field: &'static str,
+    },
+    /// A listing body is not the listing of the configuration.
+    ListingMismatch {
+        /// The input.
+        seq: u64,
+    },
+    /// The recorded inputs do not form a valid sequence.
+    Replay(ReplayError),
+    /// The gate parameters of a gated chain are refused: `q_min` does not
+    /// cover one package on a leg (DES-METRICS 6).
+    Gate(xynthex_metrics::parity::GateParamsError),
+    /// The live run has no results.
+    NotSealedLive,
+    /// An output line has no input sequence.
+    BadOutputLine,
+    /// Replaying gave another output hash (CORE 10.3).
+    OutputHashMismatch,
+    /// A journal entry belongs to no input of the run being written.
+    BadJournal,
+    /// The journal on the tape does not rebuild the final balances.
+    BalancesMismatch,
+    /// An ingress-origin input (a session open or close, a speed change,
+    /// an order of a session) in a run whose manifest says no external
+    /// participants (gateway.md I16; CORE 10.3 step 3).
+    UnexpectedIngress {
+        /// The input.
+        seq: u64,
+    },
+    /// The risk record pins another margin-rs release than this build's
+    /// core set (CORE 10.2; ADR 0008): the margin rule would not compute
+    /// the same figures.
+    MarginRsPin {
+        /// The recorded `version checksum`.
+        recorded: String,
+        /// This build's.
+        running: String,
+    },
+    /// The run group's `run_id` is not the `RunId` of the manifest
+    /// (CORE 7.1; registry.md 2.1): UUIDv5 of the scenario hash and the
+    /// seed.
+    RunIdMismatch {
+        /// The recorded `run_id`.
+        recorded: String,
+        /// The `RunId` the manifest gives.
+        expected: String,
+    },
+    /// Re-simulation gave another input hash (CORE 10.3).
+    InputHashMismatch,
+}
+
+impl From<TapeError> for RunFileError {
+    fn from(e: TapeError) -> Self {
+        Self::Tape(e)
+    }
+}
+
+/// What a replay from files left.
+pub struct ReplayedRun {
+    /// The configuration read from the manifest.
+    pub config: Rm2Config,
+    /// The output lines, with the sealed hash already checked.
+    pub outputs: Lines,
+    /// The venue after the last input.
+    pub venue: Venue,
+    /// The inputs read.
+    pub recorded: Vec<Recorded>,
+    /// The sealed output hash.
+    pub output_hash: [u8; 32],
+    /// The journal read from the tape.
+    pub journal: Vec<JournalEntry>,
+    /// Whether the replay can certify: non-conforming only under
+    /// `--allow-core-drift` with another core fingerprint (CORE 10.3 step 1).
+    pub conformance: Conformance,
+    /// The refused actions of a lockstep run, as the manifest records
+    /// them (ADR 0016 section 15); empty for any other run.
+    pub refusals: Vec<(AgentId, SimTime)>,
+}
+
+/// The space-separated fields of each `;`-terminated record.
+fn records(text: &'static str) -> impl Iterator<Item = std::str::SplitWhitespace<'static>> {
+    text.split_terminator(';').map(str::split_whitespace)
+}
+
+/// The fingerprint input of this build (CORE 10.2), from what `build.rs`
+/// recorded. A core crate with uncommitted changes has `+dirty` after its
+/// tree, so two different dirty states of a crate are not told apart: such a
+/// build also records `build.dirty`, which covers `crates/`, `Cargo.toml` and
+/// `Cargo.lock`. Outside git the values are declared (`build.rs`).
+#[must_use]
+pub fn fingerprint_input() -> FingerprintInput {
+    FingerprintInput {
+        tape_format: Format::CURRENT.tape_format,
+        xenc: Format::CURRENT.xenc,
+        source_trees: SortedVec::new(
+            records(env!("XYNTHEX_SOURCE_TREES"))
+                .map(|mut f| {
+                    let name = f.next().unwrap_or_default().to_owned();
+                    (name, f.next().unwrap_or_default().to_owned())
+                })
+                .collect(),
+        )
+        .expect("sorted by build.rs"),
+        core_set: SortedVec::new(
+            records(env!("XYNTHEX_CORE_SET"))
+                .map(|mut f| CrateRef {
+                    name: f.next().unwrap_or_default().to_owned(),
+                    version: f.next().unwrap_or_default().to_owned(),
+                    checksum: f.next().unwrap_or_default().to_owned(),
+                })
+                .collect(),
+        )
+        .expect("sorted by build.rs"),
+        rustc: env!("XYNTHEX_RUSTC").to_owned(),
+        profile: env!("XYNTHEX_PROFILE").to_owned(),
+        opt_level: env!("XYNTHEX_OPT_LEVEL").to_owned(),
+        features: SortedVec::new(Vec::new()).expect("empty"),
+        config_schema: CONFIG_SCHEMA,
+    }
+}
+
+/// The config schema version this build writes (CORE 10.2): the version of
+/// each configuration block, and the config schema version of the core
+/// fingerprint. [`config_of`] reads every version from
+/// [`MIN_CONFIG_SCHEMA`] up to this one, each with its own layout.
+///
+/// Version 2 is the R-M2 blocks: the M2 per-position margin rule and no
+/// liquidation. Version 3 adds the lifecycle fields (XM3-06): an optional
+/// grid record after the version 2 initial config, absent for `declared`;
+/// a version 2 manifest reads as `declared`. Version 4 (XM3-08) appends
+/// the reference record (`option_mark_interval` and `index.source`); a
+/// version 2 or 3 manifest reads with their X-M2 values (1 s,
+/// `fundamental`). Version 5 (XM3-13) appends the risk record: `margin.rule`
+/// with the margin-rs version and checksum it is computed by, `pm.*`,
+/// `liq.*`, `insurance.endowment_usdc` and `adl.max_shift`; a version 2 to
+/// 4 manifest reads as the M2 per-position rule with no liquidation and no
+/// fund (CORE 10.2). Version 6 (XM3-20a) appends the volatility record
+/// (`option_mark.vol_source` and `book_vol.*`) to the initial config and
+/// the relation arbitrageur's record to the agents block; a version 2 to
+/// 5 manifest reads as `fundamental` with no relation arbitrageur. Version
+/// 7 (XM4-07b) appends the declared external accounts to the initial
+/// config (gateway.md 7.1); a version 2 to 6 manifest reads with none.
+/// Version 8 ([`CONFIG_SCHEMA_FEEDS`], XM4-09e) appends the declared external
+/// feeds and is written only for a run that declares one; a version 2 to 7
+/// manifest reads with none.
+/// Version 9 ([`CONFIG_SCHEMA_LOCKSTEP`], XM5-14) records the controlled
+/// agent of the lockstep variant and is written only for such a run.
+/// Version 10 ([`CONFIG_SCHEMA_LOCKSTEP_EXT`], XM5-14b) adds a second
+/// controlled agent and the rate limit, and is written only for a lockstep
+/// run that declares one of them.
+/// Version 11 (`liq.order = cash-first`, ADR 0014 section 4.1) does not
+/// exist yet: XM6-19 refuses `cash-first` at validation, and the version,
+/// with margin-rs taken from the release that offers the ordering, comes
+/// with the follow up. A version 11 manifest is refused as unknown.
+/// Version 12 ([`CONFIG_SCHEMA_RM2_FEEDBACK`], XM6-23) is a fundamental block
+/// version only: the block of a feedback run, over a base of 7 to 10 that
+/// the other two blocks keep.
+/// Version 1 was debug text and is refused.
+pub const CONFIG_SCHEMA: u16 = 7;
+
+/// The oldest config schema version [`config_of`] reads.
+pub const MIN_CONFIG_SCHEMA: u16 = 2;
+
+/// Schema id of the R-M2 initial config block.
+const SCHEMA_INITIAL: u16 = 1;
+/// Schema id of the R-M2 agents block.
+const SCHEMA_AGENTS: u16 = 2;
+/// Schema id of the R-M2 fundamental block.
+const SCHEMA_FUNDAMENTAL: u16 = 3;
+
+/// Implements `Encode` and `Decode` for a struct, field by field in
+/// declaration order.
+macro_rules! record {
+    ($t:ident { $($f:ident: $ft:ty),* $(,)? }) => {
+        impl Encode for $t {
+            fn encode(&self, out: &mut Vec<u8>) -> Result<(), XencError> {
+                $(self.$f.encode(out)?;)*
+                Ok(())
+            }
+        }
+        impl Decode for $t {
+            const MIN_SIZE: usize = 0 $(+ <$ft as Decode>::MIN_SIZE)*;
+            fn decode(d: &mut Decoder<'_>) -> Result<Self, XencError> {
+                Ok(Self { $($f: <$ft>::decode(d)?,)* })
+            }
+        }
+    };
+}
+
+/// The initial config block: what the venue of R-M2 is built from, with the
+/// run's seed and stop of the manifest's run group.
+struct InitialConfig {
+    /// Expiry of the chain and the future, after the start.
+    expiry: SimDuration,
+    /// TWAP window.
+    window: SimDuration,
+    /// Funding interval.
+    funding: SimDuration,
+    /// Strikes of the chain.
+    strikes: Vec<u64>,
+    /// The instrument set: every spec with its seed mark, in id order, as
+    /// in a listing body.
+    instruments: Vec<u8>,
+    /// What the scenario fixes ([`constants_bytes`]): fees, margin rates,
+    /// reference and funding parameters, endowments and latency models.
+    constants: Vec<u8>,
+}
+record!(InitialConfig {
+    expiry: SimDuration,
+    window: SimDuration,
+    funding: SimDuration,
+    strikes: Vec<u64>,
+    instruments: Vec<u8>,
+    constants: Vec<u8>,
+});
+
+/// The `grid` fields of `lifecycle.listing` (CORE 10.2 "Lifecycle
+/// parameters"), at config schema version 3.
+struct GridRecord {
+    day: SimDuration,
+    anchor_instant: SimTime,
+    anchor_day: u64,
+    expiry_time_of_day: SimDuration,
+    min_listing_lead: SimDuration,
+    second_weekly: bool,
+    s0: Decimal,
+    count: u32,
+    spacing_bps: Vec<u32>,
+    spacing_days: Vec<u64>,
+    /// `None` is `off`.
+    refresh_interval: Option<SimDuration>,
+}
+record!(GridRecord {
+    day: SimDuration,
+    anchor_instant: SimTime,
+    anchor_day: u64,
+    expiry_time_of_day: SimDuration,
+    min_listing_lead: SimDuration,
+    second_weekly: bool,
+    s0: Decimal,
+    count: u32,
+    spacing_bps: Vec<u32>,
+    spacing_days: Vec<u64>,
+    refresh_interval: Option<SimDuration>,
+});
+
+/// The initial config block at version 3: version 2's, then the grid
+/// record, `None` for `declared`.
+struct InitialConfigV3 {
+    v2: InitialConfig,
+    grid: Option<GridRecord>,
+}
+record!(InitialConfigV3 {
+    v2: InitialConfig,
+    grid: Option<GridRecord>,
+});
+
+/// The reference run parameters of config schema version 4.
+struct ReferenceRecord {
+    option_mark_interval: SimDuration,
+    /// 0 `fundamental`; 1 `spot_book`, with its fields.
+    source: u8,
+    spot: InstrumentId,
+    max_spread_bps: Decimal,
+    max_move_bps: Option<Decimal>,
+}
+record!(ReferenceRecord {
+    option_mark_interval: SimDuration,
+    source: u8,
+    spot: InstrumentId,
+    max_spread_bps: Decimal,
+    max_move_bps: Option<Decimal>,
+});
+
+/// The initial config block at version 4: version 3's, then the reference
+/// record.
+struct InitialConfigV4 {
+    v3: InitialConfigV3,
+    reference: ReferenceRecord,
+}
+record!(InitialConfigV4 {
+    v3: InitialConfigV3,
+    reference: ReferenceRecord,
+});
+
+/// `pm.*` (ADR 0014 section 6), at config schema version 5.
+struct PmRecord {
+    im_price_moves: Vec<Decimal>,
+    mm_price_moves: Vec<Decimal>,
+    vol_moves: Vec<Decimal>,
+    short_option_floor_im: Decimal,
+    short_option_floor_mm: Decimal,
+    linear_spread_floor_im: Decimal,
+    linear_spread_floor_mm: Decimal,
+}
+record!(PmRecord {
+    im_price_moves: Vec<Decimal>,
+    mm_price_moves: Vec<Decimal>,
+    vol_moves: Vec<Decimal>,
+    short_option_floor_im: Decimal,
+    short_option_floor_mm: Decimal,
+    linear_spread_floor_im: Decimal,
+    linear_spread_floor_mm: Decimal,
+});
+
+/// `liq.*` (ADR 0014 sections 3 and 4).
+struct LiqRecord {
+    max_slippage: Decimal,
+    max_levels: u32,
+    /// 0 `Maintenance`, 1 `Initial`, 2 `Flat`.
+    target: u8,
+}
+record!(LiqRecord {
+    max_slippage: Decimal,
+    max_levels: u32,
+    target: u8,
+});
+
+/// `insurance.endowment_usdc` (quanta) and `adl.max_shift`.
+struct FundRecord {
+    endowment: i128,
+    max_shift: Decimal,
+}
+record!(FundRecord {
+    endowment: i128,
+    max_shift: Decimal,
+});
+
+/// The risk record of config schema version 5: `margin.rule` (id and
+/// version), the margin-rs release it is computed by (CORE 10.2; ADR 0008),
+/// its `pm.*` under the scenario rule, and the optional `liq.*` and fund.
+struct RiskRecord {
+    /// The Xynthex rule id (`xynthex-m2/1`, `xynthex-m2/2`, or
+    /// `xynthex-scenario-pm/1`).
+    rule: String,
+    /// The margin-rs version of the core set.
+    margin_rs_version: String,
+    /// Its `Cargo.lock` checksum.
+    margin_rs_checksum: String,
+    pm: Option<PmRecord>,
+    liq: Option<LiqRecord>,
+    fund: Option<FundRecord>,
+}
+record!(RiskRecord {
+    rule: String,
+    margin_rs_version: String,
+    margin_rs_checksum: String,
+    pm: Option<PmRecord>,
+    liq: Option<LiqRecord>,
+    fund: Option<FundRecord>,
+});
+
+/// The initial config block at version 5: version 4's, then the risk
+/// record.
+struct InitialConfigV5 {
+    v4: InitialConfigV4,
+    risk: RiskRecord,
+}
+record!(InitialConfigV5 {
+    v4: InitialConfigV4,
+    risk: RiskRecord,
+});
+
+/// `book_vol.*` (ECON 6.6), at config schema version 6.
+struct BookVolRecord {
+    min_qty: Lots,
+    max_spread_rel: Decimal,
+    min_time_value: Decimal,
+    half_life: SimDuration,
+    max_age: SimDuration,
+    min_strikes: u32,
+    arb_tol: Decimal,
+    sigma_max: Decimal,
+    tol_v: Decimal,
+    n_max: u32,
+    iv_dp: u32,
+    iv_price_dp: u32,
+}
+record!(BookVolRecord {
+    min_qty: Lots,
+    max_spread_rel: Decimal,
+    min_time_value: Decimal,
+    half_life: SimDuration,
+    max_age: SimDuration,
+    min_strikes: u32,
+    arb_tol: Decimal,
+    sigma_max: Decimal,
+    tol_v: Decimal,
+    n_max: u32,
+    iv_dp: u32,
+    iv_price_dp: u32,
+});
+
+/// The initial config block at version 6: version 5's, then
+/// `option_mark.vol_source`, `None` for `fundamental` and the `book_vol.*`
+/// fields for `book`.
+/// One declared external account in the initial config (version 7).
+pub(crate) struct ExternalRecord {
+    account: AccountId,
+    cash: CashQ,
+    base: BaseQ,
+    inbound_latency_ns: u64,
+    max_sessions: u32,
+    cancel_on_disconnect: bool,
+    feed: u32,
+}
+record!(ExternalRecord {
+    account: AccountId,
+    cash: CashQ,
+    base: BaseQ,
+    inbound_latency_ns: u64,
+    max_sessions: u32,
+    cancel_on_disconnect: bool,
+    feed: u32,
+});
+
+/// The initial config at version 7: version 6's, then the external
+/// accounts, ascending by id.
+struct InitialConfigV7 {
+    v6: InitialConfigV6,
+    external: Vec<ExternalRecord>,
+}
+record!(InitialConfigV7 {
+    v6: InitialConfigV6,
+    external: Vec<ExternalRecord>,
+});
+
+/// The R-M2 initial config at schema 8 (XM4-09e): version 7's, then the
+/// declared external feeds, as R-FULL's version 5.
+struct InitialConfigV8 {
+    v7: InitialConfigV7,
+    external_feeds: Vec<ExternalFeedRecord>,
+}
+record!(InitialConfigV8 {
+    v7: InitialConfigV7,
+    external_feeds: Vec<ExternalFeedRecord>,
+});
+
+/// The R-M2 config schema of a run that declares external feeds (XM4-09e).
+/// It is written only for such a run, so every other
+/// manifest, and [`CONFIG_SCHEMA`] in the core fingerprint, is unchanged.
+pub const CONFIG_SCHEMA_FEEDS: u16 = 8;
+
+/// The R-M2 config schema of a lockstep run (XM5-14;
+/// `docs/design/lockstep.md` 8, 11): version 7's initial config and
+/// fundamental blocks, and the agents block of version 6 followed by the
+/// controlled agent's record, whose decision step thus enters the scenario
+/// hash and the `RunId`. It is written only for such a run, so every other
+/// manifest, and [`CONFIG_SCHEMA`] in the core fingerprint, is unchanged.
+pub const CONFIG_SCHEMA_LOCKSTEP: u16 = 9;
+
+/// The R-M2 config schema of a lockstep run with a second controlled agent
+/// or a rate limit (XM5-14b; ADR 0016 section 9 tests 4 and 7): version 9's
+/// blocks, the agents block followed by the second agent's record and the
+/// rate limit. It is written only for such a run, so every version 9
+/// manifest is unchanged.
+pub const CONFIG_SCHEMA_LOCKSTEP_EXT: u16 = 10;
+
+/// The R-M2 fundamental block version of a run with feedback on (XM6-23;
+/// ADR 0017 section 2): the fundamental block with mode 1
+/// (`linear-impact`) followed by the feedback record, whose `base` is the
+/// version of the initial config and agents blocks, which keep their
+/// layout and version. It composes with every R-M2 base, the lockstep
+/// versions included, and is written only for a feedback run, so every
+/// exogenous manifest is unchanged; every other version reads as
+/// `exogenous`. The bases are those the writer produces, 7 to 10; any other
+/// is refused. Version 11 stays reserved for `liq.order = cash-first`
+/// (ADR 0014 section 4.1).
+pub const CONFIG_SCHEMA_RM2_FEEDBACK: u16 = 12;
+
+/// True for the config schema versions of a lockstep run.
+const fn is_lockstep(version: u16) -> bool {
+    version == CONFIG_SCHEMA_LOCKSTEP || version == CONFIG_SCHEMA_LOCKSTEP_EXT
+}
+
+/// The lockstep version of `c`: 10 with a second agent or a rate limit.
+const fn lockstep_version(c: &crate::rm2::ControlledConfig) -> u16 {
+    if c.second || c.rate_limit.is_some() {
+        CONFIG_SCHEMA_LOCKSTEP_EXT
+    } else {
+        CONFIG_SCHEMA_LOCKSTEP
+    }
+}
+
+/// The controlled agent's record (lockstep.md 8): agent 2 on account `ARB`,
+/// its descriptor and its decision schedule.
+struct ControlledRecord {
+    id: AgentId,
+    account: AccountId,
+    kind: String,
+    crate_name: String,
+    version: String,
+    tier: Tier,
+    think: SimDuration,
+    /// The decision timer's period: the agent's parameters.
+    step: SimDuration,
+}
+record!(ControlledRecord {
+    id: AgentId,
+    account: AccountId,
+    kind: String,
+    crate_name: String,
+    version: String,
+    tier: Tier,
+    think: SimDuration,
+    step: SimDuration,
+});
+
+/// The agents block at version 9: version 6's, then the controlled agent.
+struct AgentsConfigV9 {
+    v6: AgentsConfigV6,
+    controlled: ControlledRecord,
+}
+record!(AgentsConfigV9 {
+    v6: AgentsConfigV6,
+    controlled: ControlledRecord,
+});
+
+/// The rate limit's record (XM5-14b).
+struct RateRecord {
+    window: SimDuration,
+    max_orders: u32,
+}
+record!(RateRecord {
+    window: SimDuration,
+    max_orders: u32,
+});
+
+/// The agents block at version 10: version 9's, then the second controlled
+/// agent, if any, and the rate limit, if any.
+struct AgentsConfigV10 {
+    v9: AgentsConfigV9,
+    second: Option<ControlledRecord>,
+    rate_limit: Option<RateRecord>,
+}
+record!(AgentsConfigV10 {
+    v9: AgentsConfigV9,
+    second: Option<ControlledRecord>,
+    rate_limit: Option<RateRecord>,
+});
+
+fn controlled_record(c: &crate::rm2::ControlledConfig) -> ControlledRecord {
+    controlled_record_of(c, ARB)
+}
+
+fn controlled_record_of(c: &crate::rm2::ControlledConfig, account: AccountId) -> ControlledRecord {
+    ControlledRecord {
+        id: AgentId(account.get()),
+        account,
+        kind: c.kind.clone(),
+        crate_name: c.crate_name.clone(),
+        version: c.version.clone(),
+        tier: Tier::External,
+        think: c.think,
+        step: c.step,
+    }
+}
+
+pub(crate) fn external_records(external: &[ExternalAccount]) -> Vec<ExternalRecord> {
+    external
+        .iter()
+        .map(|e| ExternalRecord {
+            account: e.account,
+            cash: e.cash,
+            base: e.base,
+            inbound_latency_ns: e.inbound_latency_ns,
+            max_sessions: e.max_sessions,
+            cancel_on_disconnect: e.cancel_on_disconnect,
+            feed: e.feed.0,
+        })
+        .collect()
+}
+
+pub(crate) fn external_accounts(records: Vec<ExternalRecord>) -> Vec<ExternalAccount> {
+    records
+        .into_iter()
+        .map(|r| ExternalAccount {
+            account: r.account,
+            cash: r.cash,
+            base: r.base,
+            inbound_latency_ns: r.inbound_latency_ns,
+            max_sessions: r.max_sessions,
+            cancel_on_disconnect: r.cancel_on_disconnect,
+            feed: FeedId(r.feed),
+        })
+        .collect()
+}
+
+struct InitialConfigV6 {
+    v5: InitialConfigV5,
+    book_vol: Option<BookVolRecord>,
+}
+record!(InitialConfigV6 {
+    v5: InitialConfigV5,
+    book_vol: Option<BookVolRecord>,
+});
+
+fn book_vol_record(source: VolSource) -> Option<BookVolRecord> {
+    match source {
+        VolSource::Fundamental => None,
+        VolSource::Book(p) => Some(BookVolRecord {
+            min_qty: p.min_qty,
+            max_spread_rel: p.max_spread_rel,
+            min_time_value: p.min_time_value,
+            half_life: p.half_life,
+            max_age: p.max_age,
+            min_strikes: p.min_strikes,
+            arb_tol: p.arb_tol,
+            sigma_max: p.sigma_max,
+            tol_v: p.tol_v,
+            n_max: p.n_max,
+            iv_dp: p.iv_dp,
+            iv_price_dp: p.iv_price_dp,
+        }),
+    }
+}
+
+fn vol_source(r: Option<BookVolRecord>) -> VolSource {
+    r.map_or(VolSource::Fundamental, |r| {
+        VolSource::Book(BookVolParams {
+            min_qty: r.min_qty,
+            max_spread_rel: r.max_spread_rel,
+            min_time_value: r.min_time_value,
+            half_life: r.half_life,
+            max_age: r.max_age,
+            min_strikes: r.min_strikes,
+            arb_tol: r.arb_tol,
+            sigma_max: r.sigma_max,
+            tol_v: r.tol_v,
+            n_max: r.n_max,
+            iv_dp: r.iv_dp,
+            iv_price_dp: r.iv_price_dp,
+        })
+    })
+}
+
+/// The relation arbitrageur's parameters (XM3-17), at config schema
+/// version 6, in the agents block.
+struct RelArbRecord {
+    tau: Decimal,
+    package: Decimal,
+    deadline: SimDuration,
+    option_cap: Decimal,
+    funding_interval: SimDuration,
+    basis_intervals: u32,
+    unwind_retries: u32,
+    scan_interval: SimDuration,
+    /// Spot, perpetual, future and option ticks.
+    slippage: Vec<u32>,
+    /// The relations, by tag: 0 cash and carry, 1 perp basis, 2 calendar,
+    /// 3 synthetic, 4 box; ascending.
+    relations: Vec<u8>,
+}
+record!(RelArbRecord {
+    tau: Decimal,
+    package: Decimal,
+    deadline: SimDuration,
+    option_cap: Decimal,
+    funding_interval: SimDuration,
+    basis_intervals: u32,
+    unwind_retries: u32,
+    scan_interval: SimDuration,
+    slippage: Vec<u32>,
+    relations: Vec<u8>,
+});
+
+/// The agents block at version 6: version 5's, then the relation
+/// arbitrageur's record, `None` when it is off.
+struct AgentsConfigV6 {
+    v5: AgentsConfig,
+    relation_arb: Option<RelArbRecord>,
+}
+record!(AgentsConfigV6 {
+    v5: AgentsConfig,
+    relation_arb: Option<RelArbRecord>,
+});
+
+const fn relation_tag(r: Relation) -> u8 {
+    match r {
+        Relation::CashAndCarry => 0,
+        Relation::PerpBasis => 1,
+        Relation::Calendar => 2,
+        Relation::Synthetic => 3,
+        Relation::Box => 4,
+    }
+}
+
+fn rel_arb_record(p: &RelArbParams) -> RelArbRecord {
+    RelArbRecord {
+        tau: p.tau,
+        package: p.package,
+        deadline: p.deadline,
+        option_cap: p.option_cap,
+        funding_interval: p.funding_interval,
+        basis_intervals: p.basis_intervals,
+        unwind_retries: p.unwind_retries,
+        scan_interval: p.scan_interval,
+        slippage: vec![
+            p.slippage.spot,
+            p.slippage.perpetual,
+            p.slippage.future,
+            p.slippage.option,
+        ],
+        relations: p.relations.iter().map(|r| relation_tag(*r)).collect(),
+    }
+}
+
+fn rel_arb_params(r: RelArbRecord) -> Result<RelArbParams, RunFileError> {
+    let invalid = |field| RunFileError::InvalidConfig { field };
+    let [spot, perpetual, future, option] = r.slippage[..] else {
+        return Err(invalid("relation_arb.slippage"));
+    };
+    let mut relations = std::collections::BTreeSet::new();
+    for tag in r.relations {
+        relations.insert(match tag {
+            0 => Relation::CashAndCarry,
+            1 => Relation::PerpBasis,
+            2 => Relation::Calendar,
+            3 => Relation::Synthetic,
+            4 => Relation::Box,
+            _ => return Err(invalid("relation_arb.relations")),
+        });
+    }
+    Ok(RelArbParams {
+        tau: r.tau,
+        package: r.package,
+        deadline: r.deadline,
+        option_cap: r.option_cap,
+        funding_interval: r.funding_interval,
+        basis_intervals: r.basis_intervals,
+        unwind_retries: r.unwind_retries,
+        scan_interval: r.scan_interval,
+        slippage: Slippage {
+            spot,
+            perpetual,
+            future,
+            option,
+        },
+        relations,
+    })
+}
+
+/// The margin-rs `(version, checksum)` of this build's core set.
+fn margin_rs_pin() -> (String, String) {
+    fingerprint_input()
+        .core_set
+        .as_slice()
+        .iter()
+        .find(|c| c.name == "margin-rs")
+        .map(|c| (c.version.clone(), c.checksum.clone()))
+        .expect("margin-rs is in the core set (build.rs)")
+}
+
+fn risk_record(cfg: &Rm2Config) -> RiskRecord {
+    let (margin_rs_version, margin_rs_checksum) = margin_rs_pin();
+    RiskRecord {
+        rule: cfg.margin_rule.id().to_owned(),
+        margin_rs_version,
+        margin_rs_checksum,
+        pm: cfg.margin_rule.pm().map(|p| PmRecord {
+            im_price_moves: p.im_price_moves.clone(),
+            mm_price_moves: p.mm_price_moves.clone(),
+            vol_moves: p.vol_moves.clone(),
+            short_option_floor_im: p.short_option_floor_im,
+            short_option_floor_mm: p.short_option_floor_mm,
+            linear_spread_floor_im: p.linear_spread_floor_im,
+            linear_spread_floor_mm: p.linear_spread_floor_mm,
+        }),
+        liq: cfg.liquidation.map(|l| LiqRecord {
+            max_slippage: l.max_slippage,
+            max_levels: l.max_levels,
+            target: match l.target {
+                Target::Maintenance => 0,
+                Target::Initial => 1,
+                Target::Flat => 2,
+            },
+        }),
+        fund: cfg.fund.map(|f| FundRecord {
+            endowment: f.endowment,
+            max_shift: f.max_shift,
+        }),
+    }
+}
+
+/// The risk fields a risk record decodes to.
+type Risk = (MarginRule, Option<LiquidationParams>, Option<FundParams>);
+
+fn risk_of(r: RiskRecord) -> Result<Risk, RunFileError> {
+    let invalid = |field| RunFileError::InvalidConfig { field };
+    let (version, checksum) = margin_rs_pin();
+    if (r.margin_rs_version.as_str(), r.margin_rs_checksum.as_str())
+        != (version.as_str(), checksum.as_str())
+    {
+        return Err(RunFileError::MarginRsPin {
+            recorded: format!("{} {}", r.margin_rs_version, r.margin_rs_checksum),
+            running: format!("{version} {checksum}"),
+        });
+    }
+    let rule = match (r.rule.as_str(), r.pm) {
+        (M2_RULE_ID, None) => MarginRule::M2,
+        (M2_V2_RULE_ID, None) => MarginRule::M2V2,
+        (SCENARIO_PM_RULE_ID, Some(p)) => MarginRule::ScenarioPm(PmParams {
+            im_price_moves: p.im_price_moves,
+            mm_price_moves: p.mm_price_moves,
+            vol_moves: p.vol_moves,
+            short_option_floor_im: p.short_option_floor_im,
+            short_option_floor_mm: p.short_option_floor_mm,
+            linear_spread_floor_im: p.linear_spread_floor_im,
+            linear_spread_floor_mm: p.linear_spread_floor_mm,
+        }),
+        _ => return Err(invalid("margin.rule")),
+    };
+    let liq = r
+        .liq
+        .map(|l| {
+            Ok(LiquidationParams {
+                max_slippage: l.max_slippage,
+                max_levels: l.max_levels,
+                target: match l.target {
+                    0 => Target::Maintenance,
+                    1 => Target::Initial,
+                    2 => Target::Flat,
+                    _ => return Err(invalid("liq.target")),
+                },
+                order: Order::LargestMm,
+            })
+        })
+        .transpose()?;
+    let fund = r.fund.map(|f| FundParams {
+        endowment: f.endowment,
+        max_shift: f.max_shift,
+    });
+    Ok((rule, liq, fund))
+}
+
+fn reference_record(cfg: &Rm2Config) -> ReferenceRecord {
+    let (source, spot, max_spread_bps, max_move_bps) = match cfg.index_source {
+        IndexSource::Fundamental => (0, InstrumentId(0), Decimal::ZERO, None),
+        IndexSource::SpotBook {
+            spot,
+            max_spread_bps,
+            max_move_bps,
+        } => (1, spot, max_spread_bps, max_move_bps),
+    };
+    ReferenceRecord {
+        option_mark_interval: cfg.option_mark_interval,
+        source,
+        spot,
+        max_spread_bps,
+        max_move_bps,
+    }
+}
+
+fn index_source(r: &ReferenceRecord) -> Result<IndexSource, RunFileError> {
+    match r.source {
+        0 => Ok(IndexSource::Fundamental),
+        1 => Ok(IndexSource::SpotBook {
+            spot: r.spot,
+            max_spread_bps: r.max_spread_bps,
+            max_move_bps: r.max_move_bps,
+        }),
+        _ => Err(RunFileError::InvalidConfig {
+            field: "index.source",
+        }),
+    }
+}
+
+fn grid_record(g: &GridConfig) -> Result<GridRecord, XencError> {
+    let bad = |what| XencError::Invalid { what };
+    Ok(GridRecord {
+        day: g.calendar.day,
+        anchor_instant: g.calendar.anchor_instant,
+        anchor_day: u64::try_from(g.calendar.anchor_day).map_err(|_| bad("anchor day"))?,
+        expiry_time_of_day: g.calendar.expiry_time_of_day,
+        min_listing_lead: g.calendar.min_listing_lead,
+        second_weekly: g.second_weekly,
+        s0: g.strikes.s0,
+        count: g.strikes.count,
+        spacing_bps: g.strikes.spacing_bps.clone(),
+        spacing_days: g
+            .strikes
+            .spacing_days
+            .iter()
+            .map(|d| u64::try_from(*d).map_err(|_| bad("spacing days")))
+            .collect::<Result<_, _>>()?,
+        refresh_interval: g.strikes.refresh_interval,
+    })
+}
+
+fn grid_config(r: GridRecord) -> Result<GridConfig, RunFileError> {
+    let bad = |field| RunFileError::InvalidConfig { field };
+    Ok(GridConfig {
+        calendar: Calendar {
+            day: r.day,
+            anchor_instant: r.anchor_instant,
+            anchor_day: i64::try_from(r.anchor_day).map_err(|_| bad("calendar"))?,
+            expiry_time_of_day: r.expiry_time_of_day,
+            min_listing_lead: r.min_listing_lead,
+        },
+        second_weekly: r.second_weekly,
+        strikes: StrikeParams {
+            s0: r.s0,
+            count: r.count,
+            spacing_bps: r.spacing_bps,
+            spacing_days: r
+                .spacing_days
+                .into_iter()
+                .map(|d| i64::try_from(d).map_err(|_| bad("strikes")))
+                .collect::<Result<_, _>>()?,
+            refresh_interval: r.refresh_interval,
+        },
+    })
+}
+
+/// One agent of the agents block.
+struct AgentRecord {
+    id: AgentId,
+    account: AccountId,
+    kind: String,
+    crate_name: String,
+    version: String,
+    tier: Tier,
+    think: SimDuration,
+    direct_view: bool,
+}
+record!(AgentRecord {
+    id: AgentId,
+    account: AccountId,
+    kind: String,
+    crate_name: String,
+    version: String,
+    tier: Tier,
+    think: SimDuration,
+    direct_view: bool,
+});
+
+/// The agents block: the scenario's agent parameters and one record per
+/// agent, in agent id order. The arbitrageur is on when it has a record.
+struct AgentsConfig {
+    /// The arbitrageur's `tau`.
+    tau: Decimal,
+    /// The noise trader's period; 0 is off.
+    noise_every: u64,
+    agents: Vec<AgentRecord>,
+}
+record!(AgentsConfig {
+    tau: Decimal,
+    noise_every: u64,
+    agents: Vec<AgentRecord>,
+});
+
+/// The process tag of a GBM with jumps.
+const PROCESS_GBM_JUMP: u16 = 0;
+/// The mode tag of an exogenous fundamental (ADR 0006).
+const MODE_EXOGENOUS: u16 = 0;
+/// The mode tag of the `linear-impact` feedback (ADR 0017 section 2).
+const MODE_LINEAR_IMPACT: u16 = 1;
+
+/// The fundamental block. Its stream key is the run seed with `stream`.
+struct FundamentalConfig {
+    process: u16,
+    s0: Decimal,
+    mu: Decimal,
+    sigma: Decimal,
+    jump_rate: Decimal,
+    jump_mean: Decimal,
+    jump_std: Decimal,
+    start: SimTime,
+    step: SimDuration,
+    stream: u32,
+    mode: u16,
+    tier: Tier,
+}
+record!(FundamentalConfig {
+    process: u16,
+    s0: Decimal,
+    mu: Decimal,
+    sigma: Decimal,
+    jump_rate: Decimal,
+    jump_mean: Decimal,
+    jump_std: Decimal,
+    start: SimTime,
+    step: SimDuration,
+    stream: u32,
+    mode: u16,
+    tier: Tier,
+});
+
+/// The feedback record of a `linear-impact` run (ADR 0017 section 2),
+/// appended to the fundamental block of R-FULL config schema
+/// [`RFULL_CONFIG_SCHEMA_FEEDBACK`]: `base` is the version the run would
+/// write without feedback, and the initial config and agents blocks carry
+/// it.
+struct FeedbackRecord {
+    base: u16,
+    lambda: Decimal,
+    instruments: u8,
+    cap: Decimal,
+}
+record!(FeedbackRecord {
+    base: u16,
+    lambda: Decimal,
+    instruments: u8,
+    cap: Decimal,
+});
+
+/// The market profile of a run (XM8-26), [`crate::rfull::MarketProfile`]
+/// field by field.
+struct MarketRecord {
+    linear_size_spot: u64,
+    linear_size_future: u64,
+    linear_size_perpetual: u64,
+    linear_half_spread: Decimal,
+    linear_levels: u32,
+    linear_step: u64,
+    options_half_spread: Decimal,
+    sigma_base: Decimal,
+    a: Decimal,
+    c: Decimal,
+    f_min: Decimal,
+    f_max: Decimal,
+    tau_ref: SimDuration,
+    beta: Decimal,
+    noise_spot: u32,
+    noise_future: u32,
+    noise_perpetual: u32,
+}
+record!(MarketRecord {
+    linear_size_spot: u64,
+    linear_size_future: u64,
+    linear_size_perpetual: u64,
+    linear_half_spread: Decimal,
+    linear_levels: u32,
+    linear_step: u64,
+    options_half_spread: Decimal,
+    sigma_base: Decimal,
+    a: Decimal,
+    c: Decimal,
+    f_min: Decimal,
+    f_max: Decimal,
+    tau_ref: SimDuration,
+    beta: Decimal,
+    noise_spot: u32,
+    noise_future: u32,
+    noise_perpetual: u32,
+});
+
+impl MarketRecord {
+    fn of(m: &crate::rfull::MarketProfile) -> Self {
+        let VolSurface {
+            sigma_base,
+            a,
+            c,
+            f_min,
+            f_max,
+            tau_ref,
+            beta,
+        } = m.vol;
+        // Normalised, so equal values at different scales record the same
+        // bytes and scenario hash.
+        Self {
+            linear_size_spot: m.linear_size.spot.0,
+            linear_size_future: m.linear_size.future.0,
+            linear_size_perpetual: m.linear_size.perpetual.0,
+            linear_half_spread: m.linear_half_spread.normalize(),
+            linear_levels: m.linear_ladder.levels,
+            linear_step: m.linear_ladder.step,
+            options_half_spread: m.options_half_spread.normalize(),
+            sigma_base: sigma_base.normalize(),
+            a: a.normalize(),
+            c: c.normalize(),
+            f_min: f_min.normalize(),
+            f_max: f_max.normalize(),
+            tau_ref,
+            beta: beta.normalize(),
+            noise_spot: m.noise_weights.spot,
+            noise_future: m.noise_weights.future,
+            noise_perpetual: m.noise_weights.perpetual,
+        }
+    }
+
+    fn profile(&self) -> crate::rfull::MarketProfile {
+        crate::rfull::MarketProfile {
+            linear_size: crate::rfull::LinearSizes {
+                spot: Lots(self.linear_size_spot),
+                future: Lots(self.linear_size_future),
+                perpetual: Lots(self.linear_size_perpetual),
+            },
+            linear_half_spread: self.linear_half_spread,
+            linear_ladder: xynthex_agents::market_maker::Ladder {
+                levels: self.linear_levels,
+                step: self.linear_step,
+            },
+            options_half_spread: self.options_half_spread,
+            vol: VolSurface {
+                sigma_base: self.sigma_base,
+                a: self.a,
+                c: self.c,
+                f_min: self.f_min,
+                f_max: self.f_max,
+                tau_ref: self.tau_ref,
+                beta: self.beta,
+            },
+            noise_weights: crate::rfull::NoiseWeights {
+                spot: self.noise_spot,
+                future: self.noise_future,
+                perpetual: self.noise_perpetual,
+            },
+        }
+    }
+}
+
+/// The fundamental block of a run with a market profile, version
+/// [`RFULL_CONFIG_SCHEMA_MARKET`].
+struct FundamentalConfigMarket {
+    v1: FundamentalConfig,
+    base: u16,
+    feedback: Option<FeedbackRecord>,
+    market: MarketRecord,
+}
+record!(FundamentalConfigMarket {
+    v1: FundamentalConfig,
+    base: u16,
+    feedback: Option<FeedbackRecord>,
+    market: MarketRecord,
+});
+
+/// The continuous market settings of a run (XM9-M4),
+/// [`crate::rfull::Continuous`] field by field.
+struct ContinuousRecord {
+    pull: Decimal,
+    top_up_cash: i128,
+    top_up_base: i128,
+}
+record!(ContinuousRecord {
+    pull: Decimal,
+    top_up_cash: i128,
+    top_up_base: i128,
+});
+
+/// The fundamental block of a continuous run, version
+/// [`RFULL_CONFIG_SCHEMA_CONTINUOUS`]: the market block's fields with an
+/// optional profile, and the continuous record.
+struct FundamentalConfigContinuous {
+    v1: FundamentalConfig,
+    base: u16,
+    feedback: Option<FeedbackRecord>,
+    market: Option<MarketRecord>,
+    continuous: ContinuousRecord,
+}
+record!(FundamentalConfigContinuous {
+    v1: FundamentalConfig,
+    base: u16,
+    feedback: Option<FeedbackRecord>,
+    market: Option<MarketRecord>,
+    continuous: ContinuousRecord,
+});
+
+/// The fundamental block with the feedback record.
+struct FundamentalConfigFeedback {
+    v1: FundamentalConfig,
+    feedback: FeedbackRecord,
+}
+record!(FundamentalConfigFeedback {
+    v1: FundamentalConfig,
+    feedback: FeedbackRecord,
+});
+
+pub(crate) fn encode_fees(f: &FeeSchedule, out: &mut Vec<u8>) -> Result<(), XencError> {
+    let FeeSchedule {
+        maker_bps,
+        taker_bps,
+        basis,
+    } = f;
+    maker_bps.encode(out)?;
+    taker_bps.encode(out)?;
+    match basis {
+        FeeBasis::Notional => put_tag(out, 0),
+        FeeBasis::UnderlyingCapped { cap } => {
+            put_tag(out, 1);
+            cap.encode(out)?;
+        }
+        FeeBasis::Premium => put_tag(out, 2),
+    }
+    Ok(())
+}
+
+fn encode_latency(m: &LatencyModel, out: &mut Vec<u8>) -> Result<(), XencError> {
+    match m {
+        LatencyModel::Fixed(d) => {
+            put_tag(out, 0);
+            d.encode(out)
+        }
+        LatencyModel::Exponential { floor, mean } => {
+            put_tag(out, 1);
+            floor.encode(out)?;
+            mean.encode(out)
+        }
+    }
+}
+
+fn encode_decimals(d: &PublicationDecimals, out: &mut Vec<u8>) -> Result<(), XencError> {
+    let PublicationDecimals {
+        index,
+        mark,
+        forward,
+        funding_rate,
+    } = d;
+    (*index, *mark, *forward, *funding_rate).encode(out)
+}
+
+fn encode_reference(p: &ReferenceParams, out: &mut Vec<u8>) -> Result<(), XencError> {
+    let ReferenceParams {
+        decimals,
+        source,
+        initial_index,
+        index_interval,
+        mark_interval,
+        // A run parameter since config schema 4 (XM3-08), recorded in the
+        // initial config's reference record, not in the pinned constants.
+        option_mark_interval: _,
+        // A run parameter since config schema 6 (XM3-20a), recorded in the
+        // initial config's volatility record, not in the pinned constants.
+        vol_source: _,
+        fixing_interval,
+        r,
+        q,
+        mark_max_spread_bps,
+        impact_qty,
+        half_life,
+        fut_max_basis,
+        perp_max_basis,
+        vol,
+    } = p;
+    encode_decimals(decimals, out)?;
+    match source {
+        IndexSource::Fundamental => put_tag(out, 0),
+        IndexSource::SpotBook {
+            spot,
+            max_spread_bps,
+            max_move_bps,
+        } => {
+            put_tag(out, 1);
+            (*spot, *max_spread_bps, *max_move_bps).encode(out)?;
+        }
+    }
+    initial_index.encode(out)?;
+    (*index_interval, *mark_interval, *fixing_interval).encode(out)?;
+    (*r, *q, *mark_max_spread_bps, *impact_qty).encode(out)?;
+    (*half_life, *fut_max_basis, *perp_max_basis).encode(out)?;
+    let VolSurface {
+        sigma_base,
+        a,
+        c,
+        f_min,
+        f_max,
+        tau_ref,
+        beta,
+    } = vol;
+    (*sigma_base, *a, *c, *f_min).encode(out)?;
+    (*f_max, *tau_ref, *beta).encode(out)
+}
+
+/// The `xenc` encoding of the scenario's constants, as the initial config
+/// block of config schema version 2 holds it. Every struct is taken apart
+/// field by field, so a new field does not compile until it is encoded.
+///
+/// A test pins the hash of these bytes: a change to a constant, or to this
+/// encoding, needs a new config schema version.
+///
+/// # Errors
+///
+/// Encoding errors.
+pub fn constants_bytes(k: &Constants) -> Result<Vec<u8>, XencError> {
+    let Constants {
+        namespace,
+        margin,
+        decimals,
+        linear_fees,
+        option_fees,
+        endowments,
+        reference,
+        premium_interval,
+        funding_impact_qty,
+        funding_c1,
+        funding_cap,
+        feed_latency,
+        marks_latency,
+        inbound_latency,
+        report_latency,
+    } = k;
+    let mut out = Vec::new();
+    namespace.encode(&mut out)?;
+    let MarginParams {
+        im_rate,
+        mm_rate,
+        opt_im,
+        opt_floor,
+        base_quantum,
+    } = margin;
+    (*im_rate, *mm_rate, *opt_im, *opt_floor).encode(&mut out)?;
+    base_quantum.encode(&mut out)?;
+    encode_decimals(decimals, &mut out)?;
+    encode_fees(linear_fees, &mut out)?;
+    encode_fees(option_fees, &mut out)?;
+    endowments.encode(&mut out)?;
+    encode_reference(reference, &mut out)?;
+    (
+        *premium_interval,
+        *funding_impact_qty,
+        *funding_c1,
+        *funding_cap,
+    )
+        .encode(&mut out)?;
+    encode_latency(feed_latency, &mut out)?;
+    (*marks_latency, *inbound_latency).encode(&mut out)?;
+    u32::try_from(report_latency.len())
+        .map_err(|_| XencError::Invalid {
+            what: "report latency",
+        })?
+        .encode(&mut out)?;
+    for (agent, model) in report_latency {
+        agent.encode(&mut out)?;
+        encode_latency(model, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn block<T: Encode>(schema: u16, version: u16, value: &T) -> Result<Block, XencError> {
+    Ok(Block {
+        schema,
+        version,
+        bytes: to_bytes(value)?,
+    })
+}
+
+/// The initial config, agents and fundamental blocks of a run of `cfg`, at
+/// the version this build writes.
+fn config_blocks(cfg: &Rm2Config) -> Result<[Block; 3], XencError> {
+    let version = if let Some(c) = &cfg.controlled {
+        lockstep_version(c)
+    } else if cfg.external_feeds.is_empty() {
+        CONFIG_SCHEMA
+    } else {
+        CONFIG_SCHEMA_FEEDS
+    };
+    config_blocks_at(cfg, version)
+}
+
+/// The three blocks of `cfg` in the layout of config schema `version`.
+/// Version 2 has no lifecycle fields, so it encodes only `declared`.
+fn config_blocks_at(cfg: &Rm2Config, version: u16) -> Result<[Block; 3], XencError> {
+    let initial = InitialConfig {
+        expiry: cfg.expiry,
+        window: cfg.window,
+        funding: cfg.funding,
+        strikes: cfg.strikes.clone(),
+        instruments: listing_bytes(&listings(cfg))?,
+        constants: constants_bytes(&constants())?,
+    };
+    let agents = AgentsConfig {
+        tau: cfg.tau,
+        noise_every: cfg.noise_every,
+        agents: agents(cfg)
+            .into_iter()
+            .map(|(id, account, d)| AgentRecord {
+                id,
+                account,
+                kind: d.kind,
+                crate_name: d.crate_name,
+                version: d.version,
+                tier: d.tier,
+                think: d.think,
+                direct_view: false,
+            })
+            .collect(),
+    };
+    let p = fundamental_params();
+    let fundamental = FundamentalConfig {
+        process: PROCESS_GBM_JUMP,
+        s0: p.s0,
+        mu: p.mu,
+        sigma: p.sigma,
+        jump_rate: p.jump_rate,
+        jump_mean: p.jump_mean,
+        jump_std: p.jump_std,
+        start: START,
+        step: cfg.step,
+        stream: FUNDAMENTAL_STREAM,
+        mode: MODE_EXOGENOUS,
+        tier: Tier::CrossPlatform,
+    };
+    // Versions 2 and 3 have no reference record: they hold only the X-M2
+    // values, 1 s and `fundamental`.
+    let x_m2_reference = cfg.option_mark_interval == SimDuration(1_000_000_000)
+        && cfg.index_source == IndexSource::Fundamental;
+    let grid = match &cfg.lifecycle {
+        Lifecycle::Declared => None,
+        Lifecycle::Grid(g) => Some(grid_record(g)?),
+    };
+    // Versions 2 to 4 have no risk record: they mean the M2 rule with no
+    // liquidation and no fund.
+    let x_m2_risk = cfg.margin_rule == MarginRule::M2
+        && cfg.liquidation.is_none()
+        && cfg.fund.is_none()
+        && cfg.vol_source == VolSource::Fundamental
+        && cfg.relation_arb.is_none();
+    // Versions 2 to 5 have no volatility or relation record either.
+    let x_m3_13 = cfg.vol_source == VolSource::Fundamental && cfg.relation_arb.is_none();
+    // Versions 2 to 6 have no external accounts.
+    if version < 7 && !cfg.external.is_empty() {
+        return Err(XencError::Invalid {
+            what: "config schema version",
+        });
+    }
+    // Only version 8 has external feeds, and it is written only with some;
+    // only versions 9 and 10 have a controlled agent, and they are written
+    // only with one; version 10 only with a second agent or a rate limit.
+    if (version == CONFIG_SCHEMA_FEEDS) == cfg.external_feeds.is_empty()
+        || is_lockstep(version) != cfg.controlled.is_some()
+        || cfg
+            .controlled
+            .as_ref()
+            .is_some_and(|c| lockstep_version(c) != version)
+    {
+        return Err(XencError::Invalid {
+            what: "config schema version",
+        });
+    }
+    let v6 = |initial, grid| InitialConfigV6 {
+        v5: InitialConfigV5 {
+            v4: InitialConfigV4 {
+                v3: InitialConfigV3 { v2: initial, grid },
+                reference: reference_record(cfg),
+            },
+            risk: risk_record(cfg),
+        },
+        book_vol: book_vol_record(cfg.vol_source),
+    };
+    let initial = match version {
+        2 if grid.is_none() && x_m2_reference && x_m2_risk => block(SCHEMA_INITIAL, 2, &initial)?,
+        3 if x_m2_reference && x_m2_risk => {
+            block(SCHEMA_INITIAL, 3, &InitialConfigV3 { v2: initial, grid })?
+        }
+        4 if x_m2_risk => block(
+            SCHEMA_INITIAL,
+            4,
+            &InitialConfigV4 {
+                v3: InitialConfigV3 { v2: initial, grid },
+                reference: reference_record(cfg),
+            },
+        )?,
+        5 if x_m3_13 => block(
+            SCHEMA_INITIAL,
+            5,
+            &InitialConfigV5 {
+                v4: InitialConfigV4 {
+                    v3: InitialConfigV3 { v2: initial, grid },
+                    reference: reference_record(cfg),
+                },
+                risk: risk_record(cfg),
+            },
+        )?,
+        6 => block(SCHEMA_INITIAL, 6, &v6(initial, grid))?,
+        7 => block(
+            SCHEMA_INITIAL,
+            7,
+            &InitialConfigV7 {
+                v6: v6(initial, grid),
+                external: external_records(&cfg.external),
+            },
+        )?,
+        8 => block(
+            SCHEMA_INITIAL,
+            8,
+            &InitialConfigV8 {
+                v7: InitialConfigV7 {
+                    v6: v6(initial, grid),
+                    external: external_records(&cfg.external),
+                },
+                external_feeds: cfg.external_feeds.iter().map(feed_record).collect(),
+            },
+        )?,
+        CONFIG_SCHEMA_LOCKSTEP | CONFIG_SCHEMA_LOCKSTEP_EXT => block(
+            SCHEMA_INITIAL,
+            version,
+            &InitialConfigV7 {
+                v6: v6(initial, grid),
+                external: external_records(&cfg.external),
+            },
+        )?,
+        _ => {
+            return Err(XencError::Invalid {
+                what: "config schema version",
+            });
+        }
+    };
+    Ok([
+        initial,
+        if let (CONFIG_SCHEMA_LOCKSTEP_EXT, Some(c)) = (version, &cfg.controlled) {
+            block(
+                SCHEMA_AGENTS,
+                version,
+                &AgentsConfigV10 {
+                    v9: AgentsConfigV9 {
+                        v6: AgentsConfigV6 {
+                            v5: agents,
+                            relation_arb: cfg.relation_arb.as_ref().map(rel_arb_record),
+                        },
+                        controlled: controlled_record(c),
+                    },
+                    second: c
+                        .second
+                        .then(|| controlled_record_of(c, crate::rm2::SECOND)),
+                    rate_limit: c.rate_limit.map(|r| RateRecord {
+                        window: r.window,
+                        max_orders: r.max_orders,
+                    }),
+                },
+            )?
+        } else if let (CONFIG_SCHEMA_LOCKSTEP, Some(c)) = (version, &cfg.controlled) {
+            block(
+                SCHEMA_AGENTS,
+                version,
+                &AgentsConfigV9 {
+                    v6: AgentsConfigV6 {
+                        v5: agents,
+                        relation_arb: cfg.relation_arb.as_ref().map(rel_arb_record),
+                    },
+                    controlled: controlled_record(c),
+                },
+            )?
+        } else if version >= 6 {
+            block(
+                SCHEMA_AGENTS,
+                version,
+                &AgentsConfigV6 {
+                    v5: agents,
+                    relation_arb: cfg.relation_arb.as_ref().map(rel_arb_record),
+                },
+            )?
+        } else {
+            block(SCHEMA_AGENTS, version, &agents)?
+        },
+        match cfg.feedback {
+            Feedback::Exogenous => block(SCHEMA_FUNDAMENTAL, version, &fundamental)?,
+            Feedback::LinearImpact(p) => block(
+                SCHEMA_FUNDAMENTAL,
+                CONFIG_SCHEMA_RM2_FEEDBACK,
+                &FundamentalConfigFeedback {
+                    v1: FundamentalConfig {
+                        mode: MODE_LINEAR_IMPACT,
+                        ..fundamental
+                    },
+                    feedback: FeedbackRecord {
+                        base: version,
+                        // Normalised, as R-FULL records it.
+                        lambda: p.lambda.normalize(),
+                        instruments: p.instruments.bits(),
+                        cap: p.cap.normalize(),
+                    },
+                },
+            )?,
+        },
+    ])
+}
+
+fn decode_block<T: Decode>(b: &Block, name: &'static str) -> Result<T, RunFileError> {
+    from_bytes(&b.bytes).map_err(|source| RunFileError::ConfigBlock {
+        block: name,
+        source,
+    })
+}
+
+/// The config schema version of a manifest's three configuration blocks:
+/// each has its schema id, and all three have one version.
+fn config_version(manifest: &Manifest) -> Result<u16, RunFileError> {
+    let version = manifest.initial_config.version;
+    for (b, name, schema) in [
+        (&manifest.initial_config, "initial_config", SCHEMA_INITIAL),
+        (&manifest.agents, "agents", SCHEMA_AGENTS),
+        (&manifest.fundamental, "fundamental", SCHEMA_FUNDAMENTAL),
+    ] {
+        // A feedback run's fundamental block is version 12 over the base
+        // version of the other two (XM6-23).
+        let feedback = name == "fundamental" && b.version == CONFIG_SCHEMA_RM2_FEEDBACK;
+        if b.schema != schema || (b.version != version && !feedback) {
+            return Err(RunFileError::ConfigSchema {
+                block: name,
+                schema: b.schema,
+                version: b.version,
+            });
+        }
+    }
+    Ok(version)
+}
+
+/// The configuration a manifest records, from its run group and its initial
+/// config, agents and fundamental blocks (CORE 10.3 step 2).
+///
+/// Each config schema version from [`MIN_CONFIG_SCHEMA`] to
+/// [`CONFIG_SCHEMA`] is read with its own layout (CORE 10.2): version 2
+/// as `declared`, version 3 with its lifecycle fields. The blocks must be exactly the blocks of the
+/// configuration they decode to: the parts of a block the scenario fixes
+/// (the instrument set, the constants, the agent records, the fundamental's
+/// process) are checked that way.
+///
+/// # Errors
+///
+/// [`RunFileError::ConfigSchema`] for a block with another schema id, or a
+/// version this build does not read (version 1, or one above its own);
+/// [`RunFileError::ConfigBlock`] for a block that does not decode;
+/// [`RunFileError::InvalidConfig`] for values no venue can be built from;
+/// and [`RunFileError::ConfigMismatch`] for blocks that are not the
+/// encoding of what they decode to.
+pub fn config_of(manifest: &Manifest) -> Result<Rm2Config, RunFileError> {
+    let mut cfg = config_of_blocks(manifest)?;
+    cfg.trigger_cap = trigger_cap_of(manifest)?;
+    Ok(cfg)
+}
+
+/// The trigger cascade cap of `manifest` (XM8-15a): its trigger block, or
+/// the default without one. A block that records the default is not
+/// canonical.
+fn trigger_cap_of(manifest: &Manifest) -> Result<u32, RunFileError> {
+    match manifest.trigger_cap {
+        None => Ok(xynthex_core::triggers::DEFAULT_CASCADE_CAP),
+        Some(c) if c == xynthex_core::triggers::DEFAULT_CASCADE_CAP => {
+            Err(RunFileError::InvalidConfig {
+                field: "trigger cascade cap",
+            })
+        }
+        Some(c) => Ok(c),
+    }
+}
+
+/// The recorded trigger block of a cap: none for the default.
+fn trigger_block_of(cap: u32) -> Option<u32> {
+    (cap != xynthex_core::triggers::DEFAULT_CASCADE_CAP).then_some(cap)
+}
+
+/// [`config_of`] from the three configuration blocks.
+fn config_of_blocks(manifest: &Manifest) -> Result<Rm2Config, RunFileError> {
+    match config_version(manifest)? {
+        2 => {
+            let initial: InitialConfig = decode_block(&manifest.initial_config, "initial_config")?;
+            config_from(
+                manifest,
+                2,
+                initial,
+                Lifecycle::Declared,
+                None,
+                None,
+                Later::default(),
+            )
+        }
+        3 => {
+            let v3: InitialConfigV3 = decode_block(&manifest.initial_config, "initial_config")?;
+            let lifecycle = match v3.grid {
+                None => Lifecycle::Declared,
+                Some(r) => Lifecycle::Grid(grid_config(r)?),
+            };
+            config_from(manifest, 3, v3.v2, lifecycle, None, None, Later::default())
+        }
+        4 => {
+            let v4: InitialConfigV4 = decode_block(&manifest.initial_config, "initial_config")?;
+            let lifecycle = match v4.v3.grid {
+                None => Lifecycle::Declared,
+                Some(r) => Lifecycle::Grid(grid_config(r)?),
+            };
+            config_from(
+                manifest,
+                4,
+                v4.v3.v2,
+                lifecycle,
+                Some(v4.reference),
+                None,
+                Later::default(),
+            )
+        }
+        5 => {
+            let v5: InitialConfigV5 = decode_block(&manifest.initial_config, "initial_config")?;
+            let lifecycle = match v5.v4.v3.grid {
+                None => Lifecycle::Declared,
+                Some(r) => Lifecycle::Grid(grid_config(r)?),
+            };
+            let risk = risk_of(v5.risk)?;
+            config_from(
+                manifest,
+                5,
+                v5.v4.v3.v2,
+                lifecycle,
+                Some(v5.v4.reference),
+                Some(risk),
+                Later::default(),
+            )
+        }
+        6..=CONFIG_SCHEMA_LOCKSTEP_EXT => {
+            let mut external_feeds = Vec::new();
+            let (v6, external) = if version_is(manifest, 8) {
+                let v8: InitialConfigV8 = decode_block(&manifest.initial_config, "initial_config")?;
+                if v8.external_feeds.is_empty() {
+                    return Err(RunFileError::InvalidConfig {
+                        field: "external_feeds",
+                    });
+                }
+                external_feeds = v8
+                    .external_feeds
+                    .into_iter()
+                    .map(feed_spec)
+                    .collect::<Result<_, _>>()?;
+                (v8.v7.v6, external_accounts(v8.v7.external))
+            } else if version_is(manifest, 7) || is_lockstep(manifest.initial_config.version) {
+                let v7: InitialConfigV7 = decode_block(&manifest.initial_config, "initial_config")?;
+                (v7.v6, external_accounts(v7.external))
+            } else {
+                (
+                    decode_block::<InitialConfigV6>(&manifest.initial_config, "initial_config")?,
+                    Vec::new(),
+                )
+            };
+            let version = manifest.initial_config.version;
+            let v5 = v6.v5;
+            let lifecycle = match v5.v4.v3.grid {
+                None => Lifecycle::Declared,
+                Some(r) => Lifecycle::Grid(grid_config(r)?),
+            };
+            let risk = risk_of(v5.risk)?;
+            config_from(
+                manifest,
+                version,
+                v5.v4.v3.v2,
+                lifecycle,
+                Some(v5.v4.reference),
+                Some(risk),
+                Later {
+                    vol: Some(vol_source(v6.book_vol)),
+                    external,
+                    external_feeds,
+                },
+            )
+        }
+        version => Err(RunFileError::ConfigSchema {
+            block: "initial_config",
+            schema: manifest.initial_config.schema,
+            version,
+        }),
+    }
+}
+
+/// The records of config schema 6 and later: the volatility source
+/// (version 6), the external accounts (version 7) and the external feeds
+/// (version 8).
+#[derive(Default)]
+struct Later {
+    vol: Option<VolSource>,
+    external: Vec<ExternalAccount>,
+    external_feeds: Vec<xynthex_driver::external::ExternalFeedSpec>,
+}
+
+fn version_is(manifest: &Manifest, v: u16) -> bool {
+    manifest.initial_config.version == v
+}
+
+/// [`config_of`] for one version, from its decoded initial config.
+fn config_from(
+    manifest: &Manifest,
+    version: u16,
+    initial: InitialConfig,
+    lifecycle: Lifecycle,
+    reference: Option<ReferenceRecord>,
+    risk: Option<Risk>,
+    later: Later,
+) -> Result<Rm2Config, RunFileError> {
+    let Later {
+        vol,
+        external,
+        external_feeds,
+    } = later;
+    let (margin_rule, liquidation, fund) = risk.unwrap_or_default();
+    let vol_source = vol.unwrap_or_default();
+    let (option_mark_interval, index_source) = match &reference {
+        None => (SimDuration(1_000_000_000), IndexSource::Fundamental),
+        Some(r) => (r.option_mark_interval, index_source(r)?),
+    };
+    let (agents, relation_arb, controlled) = if is_lockstep(version) {
+        let (v9, second, rate_limit) = if version == CONFIG_SCHEMA_LOCKSTEP_EXT {
+            let v10: AgentsConfigV10 = decode_block(&manifest.agents, "agents")?;
+            (v10.v9, v10.second, v10.rate_limit)
+        } else {
+            (
+                decode_block::<AgentsConfigV9>(&manifest.agents, "agents")?,
+                None,
+                None,
+            )
+        };
+        let c = v9.controlled;
+        if c.id != AgentId(ARB.get()) || c.account != ARB || c.tier != Tier::External {
+            return Err(RunFileError::InvalidConfig {
+                field: "controlled",
+            });
+        }
+        let controlled = crate::rm2::ControlledConfig {
+            second: second.is_some(),
+            rate_limit: rate_limit.map(|r| xynthex_core::risk::RateLimit {
+                window: r.window,
+                max_orders: r.max_orders,
+            }),
+            kind: c.kind,
+            crate_name: c.crate_name,
+            version: c.version,
+            think: c.think,
+            step: c.step,
+        };
+        // The second agent shares the first's descriptor and step; the
+        // re-encoding below checks it field by field.
+        (
+            v9.v6.v5,
+            v9.v6.relation_arb.map(rel_arb_params).transpose()?,
+            Some(controlled),
+        )
+    } else if version >= 6 {
+        let v6: AgentsConfigV6 = decode_block(&manifest.agents, "agents")?;
+        (
+            v6.v5,
+            v6.relation_arb.map(rel_arb_params).transpose()?,
+            None,
+        )
+    } else {
+        (
+            decode_block::<AgentsConfig>(&manifest.agents, "agents")?,
+            None,
+            None,
+        )
+    };
+    let (fundamental, feedback) = rm2_fundamental_of(&manifest.fundamental, version)?;
+    let StopCondition::AtTime(end) = manifest.run.stop else {
+        return Err(RunFileError::InvalidConfig { field: "run.stop" });
+    };
+    let arb = AgentId(ARB.get());
+    let cfg = Rm2Config {
+        // Set from the trigger block by the caller.
+        trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
+        seed: manifest.run.seed,
+        duration: SimDuration(end.0),
+        expiry: initial.expiry,
+        window: initial.window,
+        funding: initial.funding,
+        step: fundamental.step,
+        strikes: initial.strikes,
+        tau: agents.tau,
+        arbitrageur: agents.agents.iter().any(|a| a.id == arb),
+        noise_every: agents.noise_every,
+        option_mark_interval,
+        index_source,
+        lifecycle,
+        margin_rule,
+        liquidation,
+        fund,
+        relation_arb,
+        vol_source,
+        external,
+        external_feeds,
+        controlled,
+        feedback,
+    };
+    cfg.validate()
+        .map_err(|field| RunFileError::InvalidConfig { field })?;
+    let [i, a, f] = config_blocks_at(&cfg, version).map_err(RunFileError::Body)?;
+    if i != manifest.initial_config || a != manifest.agents || f != manifest.fundamental {
+        return Err(RunFileError::ConfigMismatch);
+    }
+    // Config schema 9 is written with the lockstep group, and only with it.
+    if is_lockstep(version) != manifest.lockstep.is_some() {
+        return Err(RunFileError::InvalidConfig { field: "lockstep" });
+    }
+    if manifest.library.is_some() {
+        return Err(RunFileError::InvalidConfig { field: "library" });
+    }
+    Ok(cfg)
+}
+
+/// The R-M2 fundamental block of a manifest whose other blocks carry
+/// `version`, with the feedback it declares (XM6-23): version
+/// [`CONFIG_SCHEMA_RM2_FEEDBACK`] holds the feedback record, whose `base`
+/// must be `version`; any other block is `version` and reads as
+/// `exogenous`.
+fn rm2_fundamental_of(
+    b: &Block,
+    version: u16,
+) -> Result<(FundamentalConfig, Feedback), RunFileError> {
+    if b.version != CONFIG_SCHEMA_RM2_FEEDBACK {
+        let f: FundamentalConfig = decode_block(b, "fundamental")?;
+        if f.mode != MODE_EXOGENOUS {
+            return Err(RunFileError::InvalidConfig {
+                field: "fundamental.mode",
+            });
+        }
+        return Ok((f, Feedback::Exogenous));
+    }
+    let f: FundamentalConfigFeedback = decode_block(b, "fundamental")?;
+    let r = f.feedback;
+    if r.base != version || !(CONFIG_SCHEMA..=CONFIG_SCHEMA_LOCKSTEP_EXT).contains(&r.base) {
+        return Err(RunFileError::InvalidConfig {
+            field: "feedback.base",
+        });
+    }
+    if f.v1.mode != MODE_LINEAR_IMPACT {
+        return Err(RunFileError::InvalidConfig {
+            field: "fundamental.mode",
+        });
+    }
+    let instruments =
+        FeedbackKinds::from_bits(r.instruments).map_err(|_| RunFileError::InvalidConfig {
+            field: "feedback.instruments",
+        })?;
+    Ok((
+        f.v1,
+        Feedback::LinearImpact(LinearImpactParams {
+            lambda: r.lambda,
+            instruments,
+            cap: r.cap,
+        }),
+    ))
+}
+
+/// The manifest of a new run of `cfg`, without results.
+///
+/// # Errors
+///
+/// A [`TapeError`] if the fingerprint cannot be computed.
+pub fn manifest(cfg: &Rm2Config, input: FingerprintInput) -> Result<Manifest, TapeError> {
+    let mut m = manifest_without_run_id(cfg, input)?;
+    // `RunId` (CORE 7.1): UUIDv5 of the scenario hash and the seed.
+    identity::assign_run_id(&mut m)?;
+    Ok(m)
+}
+
+/// [`manifest`] with an empty `run_id`, for a caller that changes the
+/// scenario first and then assigns it.
+fn manifest_without_run_id(
+    cfg: &Rm2Config,
+    input: FingerprintInput,
+) -> Result<Manifest, TapeError> {
+    let [initial_config, agents, fundamental] =
+        config_blocks(cfg).map_err(|source| TapeError::Xenc {
+            file: run::MANIFEST,
+            source,
+        })?;
+    let m = Manifest {
+        format: Format::CURRENT,
+        run: Run {
+            run_id: String::new(),
+            seed: cfg.seed,
+            start: SimTime(0),
+            stop: StopCondition::AtTime(SimTime(cfg.duration.0)),
+            clock_mode: ClockMode::Afap,
+            speed_factor: Decimal::ONE,
+            tier: Tier::CrossPlatform,
+            external_participants: false,
+        },
+        build: running_build(&input),
+        dependencies: Dependencies {
+            core_set: input.core_set.clone(),
+            agents: SortedVec::new(Vec::new()).expect("empty"),
+        },
+        core_fingerprint: input.fingerprint()?,
+        fingerprint_input: input,
+        initial_config,
+        agents,
+        fundamental,
+        lockstep: None,
+        library: None,
+        refusals: None,
+        benchmark: None,
+        trigger_cap: trigger_block_of(cfg.trigger_cap),
+        results: None,
+    };
+    Ok(m)
+}
+
+/// One input body.
+struct Body<'a>(&'a VenueInput);
+/// A decoded body; a listing is resolved against the configuration.
+enum Decoded {
+    Input(VenueInput),
+    Listing(Vec<u8>),
+}
+
+/// The tape body of one input, as [`write_run`] records it.
+///
+/// # Errors
+///
+/// An [`XencError`] if a value does not encode.
+pub fn input_bytes(input: &VenueInput) -> Result<Vec<u8>, XencError> {
+    to_bytes(&Body(input))
+}
+
+/// An input decoded from its tape body. A declared listing body is
+/// resolved against its configuration by the replay of a run directory,
+/// so it is refused here.
+///
+/// # Errors
+///
+/// An [`XencError`] for bytes that are not a canonical body, or a declared
+/// listing.
+pub fn input_from_bytes(bytes: &[u8]) -> Result<VenueInput, XencError> {
+    match from_bytes::<Decoded>(bytes)? {
+        Decoded::Input(input) => Ok(input),
+        Decoded::Listing(_) => Err(XencError::Invalid {
+            what: "a declared listing body",
+        }),
+    }
+}
+
+fn tag(out: &mut Vec<u8>, t: u8) -> Result<(), XencError> {
+    t.encode(out)
+}
+
+fn encode_new(o: &NewOrder, out: &mut Vec<u8>) -> Result<(), XencError> {
+    encode_owner(o.owner, out)?;
+    o.account.encode(out)?;
+    o.cl_ord_id.encode(out)?;
+    o.instrument.encode(out)?;
+    tag(out, matches!(o.side, Side::Sell).into())?;
+    o.qty.encode(out)?;
+    match o.kind {
+        OrderKind::Limit { price, tif } => {
+            tag(out, 0)?;
+            price.encode(out)?;
+            tag(
+                out,
+                match tif {
+                    Tif::Gtc => 0,
+                    Tif::Ioc => 1,
+                    Tif::Fok => 2,
+                },
+            )
+        }
+        OrderKind::Market => tag(out, 1),
+    }
+}
+
+/// True for an input that only ingress can produce (gateway.md 4, 5): a
+/// session open or close, a speed change, or an order command of a
+/// session. A stop is decided by [`check_ingress`], which knows the
+/// scheduled stop. The matches are exhaustive, so a new input or command
+/// variant does not compile until it is classified here.
+#[must_use]
+pub fn is_ingress_origin(input: &VenueInput) -> bool {
+    match input {
+        VenueInput::SessionOpen(_) | VenueInput::SessionClose(_) | VenueInput::SpeedChange(_) => {
+            true
+        }
+        // An operator's adjustment comes through ingress, the driver's top
+        // up of an agent does not: neither is ingress only.
+        VenueInput::Stop
+        | VenueInput::Fundamental(_)
+        | VenueInput::Step(_)
+        | VenueInput::AccountAdjust(_)
+        | VenueInput::AccountOpen(_) => false,
+        VenueInput::Order(CoreInput::Order(cmd)) => {
+            let owner = match cmd {
+                OrderCommand::New(o) => o.owner,
+                OrderCommand::Cancel(c) => c.owner,
+                OrderCommand::Replace(r) => r.owner,
+            };
+            match owner {
+                Owner::Session(_) => true,
+                Owner::Agent(_) | Owner::Liquidation => false,
+            }
+        }
+        VenueInput::Trigger(cmd) => match cmd.owner() {
+            Owner::Session(_) => true,
+            Owner::Agent(_) | Owner::Liquidation => false,
+        },
+    }
+}
+
+/// I16 (CORE 10.3 step 3): refuses an ingress-origin input in a run with no
+/// external participants. A stop counts as one when it comes before the
+/// scheduled stop of `stop` (`AtTime`), or when the run has no scheduled
+/// stop (`Manual`); a stop condition by input count schedules its stop.
+///
+/// With `controlled` (the manifest declares a controlled agent, CORE 10.3
+/// step 3; `docs/design/lockstep.md` 6) a stop before the scheduled one is
+/// accepted: it is the stop of the controller's `end`. Every other
+/// ingress-origin input is still refused. The clock mode does not key this
+/// check.
+///
+/// # Errors
+///
+/// [`RunFileError::UnexpectedIngress`] at the first such input.
+pub fn check_ingress<'a>(
+    external_participants: bool,
+    controlled: bool,
+    stop: &StopCondition,
+    inputs: impl IntoIterator<Item = (u64, SimTime, &'a VenueInput)>,
+) -> Result<(), RunFileError> {
+    if external_participants {
+        return Ok(());
+    }
+    let early = |t: SimTime| match stop {
+        StopCondition::AtTime(end) => t < *end,
+        StopCondition::Manual => true,
+        // No host accepts an `AfterInputs` manifest yet; when one does, this
+        // arm must compare the stop's seq with the count instead.
+        StopCondition::AfterInputs(_) => false,
+    };
+    for (seq, t, input) in inputs {
+        let ingress = match input {
+            VenueInput::Stop => !controlled && early(t),
+            other => is_ingress_origin(other),
+        };
+        if ingress {
+            return Err(RunFileError::UnexpectedIngress { seq });
+        }
+    }
+    Ok(())
+}
+
+/// The `xenc` tag of a session close reason (XM4-07a); append only.
+pub(crate) const fn close_reason_tag(r: CloseReason) -> u8 {
+    match r {
+        CloseReason::Logout => 0,
+        CloseReason::Disconnect => 1,
+        CloseReason::HeartbeatTimeout => 2,
+        CloseReason::SlowConsumer => 3,
+        CloseReason::Operator => 4,
+    }
+}
+
+fn decode_close_reason(d: &mut Decoder<'_>) -> Result<CloseReason, XencError> {
+    match u8::decode(d)? {
+        0 => Ok(CloseReason::Logout),
+        1 => Ok(CloseReason::Disconnect),
+        2 => Ok(CloseReason::HeartbeatTimeout),
+        3 => Ok(CloseReason::SlowConsumer),
+        4 => Ok(CloseReason::Operator),
+        _ => Err(XencError::Invalid {
+            what: "close reason",
+        }),
+    }
+}
+
+pub(crate) fn encode_owner(o: Owner, out: &mut Vec<u8>) -> Result<(), XencError> {
+    match o {
+        Owner::Agent(a) => {
+            tag(out, 0)?;
+            a.encode(out)
+        }
+        Owner::Session(s) => {
+            tag(out, 1)?;
+            s.encode(out)
+        }
+        Owner::Liquidation => tag(out, 2),
+    }
+}
+
+fn decode_owner(d: &mut Decoder<'_>) -> Result<Owner, XencError> {
+    match u8::decode(d)? {
+        0 => Ok(Owner::Agent(AgentId::decode(d)?)),
+        1 => Ok(Owner::Session(SessionId::decode(d)?)),
+        2 => Ok(Owner::Liquidation),
+        _ => Err(XencError::Invalid { what: "owner" }),
+    }
+}
+
+fn decode_new(d: &mut Decoder<'_>) -> Result<NewOrder, XencError> {
+    Ok(NewOrder {
+        owner: decode_owner(d)?,
+        account: AccountId::decode(d)?,
+        cl_ord_id: ClOrdId::decode(d)?,
+        instrument: InstrumentId::decode(d)?,
+        side: match u8::decode(d)? {
+            0 => Side::Buy,
+            1 => Side::Sell,
+            _ => return Err(XencError::Invalid { what: "side" }),
+        },
+        qty: Lots::decode(d)?,
+        kind: match u8::decode(d)? {
+            0 => OrderKind::Limit {
+                price: Ticks::decode(d)?,
+                tif: match u8::decode(d)? {
+                    0 => Tif::Gtc,
+                    1 => Tif::Ioc,
+                    2 => Tif::Fok,
+                    _ => return Err(XencError::Invalid { what: "tif" }),
+                },
+            },
+            1 => OrderKind::Market,
+            _ => return Err(XencError::Invalid { what: "order kind" }),
+        },
+    })
+}
+
+impl Encode for Body<'_> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), XencError> {
+        match self.0 {
+            VenueInput::Stop => tag(out, 0),
+            VenueInput::SpeedChange(k) => {
+                tag(out, 16)?;
+                k.encode(out)
+            }
+            VenueInput::SessionOpen(o) => {
+                tag(out, 17)?;
+                o.account.encode(out)?;
+                o.cancel_on_disconnect.encode(out)
+            }
+            VenueInput::SessionClose(c) => {
+                tag(out, 18)?;
+                c.session.encode(out)?;
+                tag(out, close_reason_tag(c.reason))
+            }
+            VenueInput::Fundamental(v) => {
+                tag(out, 1)?;
+                v.encode(out)
+            }
+            VenueInput::Step(step) => match step {
+                VenueStep::Index => tag(out, 2),
+                VenueStep::Fixings => tag(out, 3),
+                VenueStep::Marks => tag(out, 4),
+                VenueStep::PremiumSample => tag(out, 5),
+                VenueStep::Funding => tag(out, 6),
+                VenueStep::Expiry => tag(out, 7),
+                VenueStep::Listing(list) => {
+                    tag(out, 8)?;
+                    listing_bytes(list)?.encode(out)
+                }
+                VenueStep::Collateral => tag(out, 9),
+                // The grid listing is rebuilt from the manifest parameters
+                // and the index at `t`, so the input carries no specs.
+                VenueStep::GridListing => tag(out, 13),
+                VenueStep::GridLifecycle => tag(out, 14),
+                VenueStep::Liquidation => tag(out, 15),
+            },
+            VenueInput::Trigger(c) => {
+                tag(out, 19)?;
+                xynthex_core::triggers::encode_command(c, out)
+            }
+            VenueInput::AccountAdjust(a) => {
+                tag(out, 20)?;
+                a.account.encode(out)?;
+                a.cash.encode(out)?;
+                a.base.encode(out)
+            }
+            VenueInput::AccountOpen(a) => {
+                tag(out, 21)?;
+                a.account.encode(out)?;
+                a.max_sessions.encode(out)?;
+                a.cash.encode(out)?;
+                a.base.encode(out)
+            }
+            VenueInput::Order(CoreInput::Order(cmd)) => match cmd {
+                OrderCommand::New(o) => {
+                    tag(out, 10)?;
+                    encode_new(o, out)
+                }
+                OrderCommand::Cancel(c) => {
+                    tag(out, 11)?;
+                    encode_owner(c.owner, out)?;
+                    c.order.encode(out)
+                }
+                OrderCommand::Replace(r) => {
+                    tag(out, 12)?;
+                    encode_owner(r.owner, out)?;
+                    r.order.encode(out)?;
+                    r.price.encode(out)?;
+                    r.qty.encode(out)
+                }
+            },
+        }
+    }
+}
+
+impl Decode for Decoded {
+    const MIN_SIZE: usize = 1;
+    fn decode(d: &mut Decoder<'_>) -> Result<Self, XencError> {
+        let step = |s| Ok(Self::Input(VenueInput::Step(s)));
+        let order = |c| Ok(Self::Input(VenueInput::Order(CoreInput::Order(c))));
+        match u8::decode(d)? {
+            0 => Ok(Self::Input(VenueInput::Stop)),
+            1 => Ok(Self::Input(VenueInput::Fundamental(Decimal::decode(d)?))),
+            2 => step(VenueStep::Index),
+            3 => step(VenueStep::Fixings),
+            4 => step(VenueStep::Marks),
+            5 => step(VenueStep::PremiumSample),
+            6 => step(VenueStep::Funding),
+            7 => step(VenueStep::Expiry),
+            8 => Ok(Self::Listing(Vec::<u8>::decode(d)?)),
+            9 => step(VenueStep::Collateral),
+            10 => order(OrderCommand::New(decode_new(d)?)),
+            11 => order(OrderCommand::Cancel(CancelOrder {
+                owner: decode_owner(d)?,
+                order: OrderId::decode(d)?,
+            })),
+            12 => order(OrderCommand::Replace(ReplaceOrder {
+                owner: decode_owner(d)?,
+                order: OrderId::decode(d)?,
+                price: Ticks::decode(d)?,
+                qty: Lots::decode(d)?,
+            })),
+            13 => step(VenueStep::GridListing),
+            14 => step(VenueStep::GridLifecycle),
+            15 => step(VenueStep::Liquidation),
+            16 => Ok(Self::Input(VenueInput::SpeedChange(Decimal::decode(d)?))),
+            17 => Ok(Self::Input(VenueInput::SessionOpen(SessionOpen {
+                account: AccountId::decode(d)?,
+                cancel_on_disconnect: bool::decode(d)?,
+            }))),
+            18 => Ok(Self::Input(VenueInput::SessionClose(SessionClose {
+                session: SessionId::decode(d)?,
+                reason: decode_close_reason(d)?,
+            }))),
+            19 => Ok(Self::Input(VenueInput::Trigger(
+                xynthex_core::triggers::decode_command(d)?,
+            ))),
+            20 => Ok(Self::Input(VenueInput::AccountAdjust(
+                xynthex_core::venue::AccountAdjust {
+                    account: AccountId::decode(d)?,
+                    cash: i128::decode(d)?,
+                    base: i128::decode(d)?,
+                },
+            ))),
+            21 => Ok(Self::Input(VenueInput::AccountOpen(
+                xynthex_core::venue::AccountOpen {
+                    account: AccountId::decode(d)?,
+                    max_sessions: u32::decode(d)?,
+                    cash: i128::decode(d)?,
+                    base: i128::decode(d)?,
+                },
+            ))),
+            _ => Err(XencError::Invalid { what: "input body" }),
+        }
+    }
+}
+
+/// One journal entry in `xenc`.
+pub(crate) struct Entry<'a>(pub(crate) &'a JournalEntry);
+/// A decoded journal entry.
+struct DecodedEntry(JournalEntry);
+
+fn encode_account(a: LedgerAccount, out: &mut Vec<u8>) -> Result<(), XencError> {
+    match a {
+        LedgerAccount::Participant(id) => {
+            tag(out, 0)?;
+            id.encode(out)
+        }
+        LedgerAccount::Ccp => tag(out, 1),
+        LedgerAccount::Fees => tag(out, 2),
+        LedgerAccount::External => tag(out, 3),
+        LedgerAccount::Insurance => tag(out, 4),
+    }
+}
+
+fn decode_account(d: &mut Decoder<'_>) -> Result<LedgerAccount, XencError> {
+    match u8::decode(d)? {
+        0 => Ok(LedgerAccount::Participant(AccountId::decode(d)?)),
+        1 => Ok(LedgerAccount::Ccp),
+        2 => Ok(LedgerAccount::Fees),
+        3 => Ok(LedgerAccount::External),
+        4 => Ok(LedgerAccount::Insurance),
+        _ => Err(XencError::Invalid { what: "account" }),
+    }
+}
+
+fn encode_refs(refs: Refs, out: &mut Vec<u8>) -> Result<(), XencError> {
+    match refs {
+        Refs::Fill {
+            trade,
+            exec,
+            instrument,
+        } => {
+            tag(out, 0)?;
+            trade.encode(out)?;
+            exec.encode(out)?;
+            instrument.encode(out)
+        }
+        Refs::FundingInstant(t) => {
+            tag(out, 1)?;
+            t.encode(out)
+        }
+        Refs::Settlement { instrument, expiry } => {
+            tag(out, 2)?;
+            instrument.encode(out)?;
+            expiry.encode(out)
+        }
+        Refs::Endowment => tag(out, 3),
+        Refs::Adl { instrument, exec } => {
+            tag(out, 4)?;
+            instrument.encode(out)?;
+            exec.encode(out)
+        }
+        Refs::Account(a) => {
+            tag(out, 5)?;
+            a.encode(out)
+        }
+    }
+}
+
+/// A cause and what it refers to, as in a journal entry.
+pub(crate) fn encode_cause_refs(
+    cause: Cause,
+    refs: Refs,
+    out: &mut Vec<u8>,
+) -> Result<(), XencError> {
+    tag(out, cause_tag(cause))?;
+    encode_refs(refs, out)
+}
+
+const fn cause_tag(c: Cause) -> u8 {
+    match c {
+        Cause::Endowment => 0,
+        Cause::SpotTrade => 1,
+        Cause::Premium => 2,
+        Cause::Fee => 3,
+        Cause::Rebate => 4,
+        Cause::Realise => 5,
+        Cause::Funding => 6,
+        Cause::Exercise => 7,
+        Cause::FuturesSettlement => 8,
+        Cause::InsuranceDraw => 9,
+        Cause::Adl => 10,
+        Cause::Adjust => 11,
+    }
+}
+
+fn decode_cause(d: &mut Decoder<'_>) -> Result<Cause, XencError> {
+    Ok(match u8::decode(d)? {
+        0 => Cause::Endowment,
+        1 => Cause::SpotTrade,
+        2 => Cause::Premium,
+        3 => Cause::Fee,
+        4 => Cause::Rebate,
+        5 => Cause::Realise,
+        6 => Cause::Funding,
+        7 => Cause::Exercise,
+        8 => Cause::FuturesSettlement,
+        9 => Cause::InsuranceDraw,
+        10 => Cause::Adl,
+        11 => Cause::Adjust,
+        _ => return Err(XencError::Invalid { what: "cause" }),
+    })
+}
+
+impl Encode for Entry<'_> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), XencError> {
+        let e = self.0;
+        e.seq.encode(out)?;
+        e.t.encode(out)?;
+        tag(out, cause_tag(e.cause))?;
+        tag(out, matches!(e.asset, Asset::Base).into())?;
+        encode_account(e.debit, out)?;
+        encode_account(e.credit, out)?;
+        e.amount.encode(out)?;
+        encode_refs(e.refs, out)
+    }
+}
+
+impl Decode for DecodedEntry {
+    const MIN_SIZE: usize = 8 + 8 + 1 + 1 + 1 + 1 + 16 + 1;
+    fn decode(d: &mut Decoder<'_>) -> Result<Self, XencError> {
+        Ok(Self(JournalEntry {
+            seq: Seq::decode(d)?,
+            t: SimTime::decode(d)?,
+            cause: decode_cause(d)?,
+            asset: match u8::decode(d)? {
+                0 => Asset::Quote,
+                1 => Asset::Base,
+                _ => return Err(XencError::Invalid { what: "asset" }),
+            },
+            debit: decode_account(d)?,
+            credit: decode_account(d)?,
+            amount: i128::decode(d)?,
+            refs: match u8::decode(d)? {
+                0 => Refs::Fill {
+                    trade: TradeId::decode(d)?,
+                    exec: ExecId::decode(d)?,
+                    instrument: InstrumentId::decode(d)?,
+                },
+                1 => Refs::FundingInstant(SimTime::decode(d)?),
+                2 => Refs::Settlement {
+                    instrument: InstrumentId::decode(d)?,
+                    expiry: SimTime::decode(d)?,
+                },
+                3 => Refs::Endowment,
+                4 => Refs::Adl {
+                    instrument: InstrumentId::decode(d)?,
+                    exec: ExecId::decode(d)?,
+                },
+                5 => Refs::Account(AccountId::decode(d)?),
+                _ => return Err(XencError::Invalid { what: "refs" }),
+            },
+        }))
+    }
+}
+
+/// Appends every input with its outputs, in order.
+fn append<S: Sink>(
+    tape: &mut TapeWriter<S>,
+    recorded: &[Recorded],
+    outputs: &[(u64, Vec<u8>)],
+    journal: &[JournalEntry],
+) -> Result<(), RunFileError> {
+    let mut lines = outputs.iter().peekable();
+    let mut entries = journal.iter().peekable();
+    for r in recorded {
+        let body = to_bytes(&Body(&r.input)).map_err(RunFileError::Body)?;
+        let header = InputHeader {
+            seq: Seq(r.seq),
+            t: r.key.t,
+            class: r.key.class,
+            sub: r.key.sub,
+        };
+        tape.begin_input(header, u16::from(body[0]) + 1, &body)?;
+        while let Some((_, line)) = lines.next_if(|(seq, _)| *seq == r.seq) {
+            tape.append_output(KIND_OUTPUT_LINE, line)?;
+        }
+        while let Some(entry) = entries.next_if(|e| e.seq.get() <= r.seq) {
+            let bytes = to_bytes(&Entry(entry)).map_err(RunFileError::Body)?;
+            tape.append_output(KIND_JOURNAL_ENTRY, &bytes)?;
+        }
+        tape.end_input()?;
+    }
+    if lines.next().is_some() {
+        return Err(RunFileError::BadOutputLine);
+    }
+    if entries.next().is_some() {
+        return Err(RunFileError::BadJournal);
+    }
+    Ok(())
+}
+
+/// Writes a finished run to the new directory `dir` and seals it.
+///
+/// The recorded form of a run's end (CORE 10.2), for every end the driver
+/// returns: no wildcard, so a new end cannot be recorded as `Completed` by
+/// default (XM4-09 review R2). The scheduled stop condition is recorded as
+/// `Completed`, the stop condition met; the operator's stop (run control)
+/// as `Stopped` (XM4-16). A schedule rejection is recorded with its error's own encoding
+/// ([`ScheduleError::encode`](xynthex_driver::scheduler::ScheduleError::encode)),
+/// so every end is written.
+#[must_use]
+pub fn end_reason(end: RunEnd) -> EndReason {
+    use xynthex_driver::scheduler::AbortCause as Driver;
+    use xynthex_tape::manifest::AbortCause as Recorded;
+    match end {
+        RunEnd::Completed { .. }
+        | RunEnd::Stopped {
+            by_operator: false, ..
+        } => EndReason::Completed,
+        RunEnd::Stopped {
+            by_operator: true, ..
+        } => EndReason::Stopped,
+        RunEnd::Fatal { seq } => EndReason::Fatal { seq: Seq(seq) },
+        RunEnd::Aborted { cause, .. } => EndReason::Aborted {
+            cause: match cause {
+                Driver::Class4Limit { t, limit } => Recorded::Class4Limit { t, limit },
+                Driver::SeqExhausted => Recorded::SeqExhausted,
+                Driver::HubGone => Recorded::HubGone,
+                Driver::Schedule(error) => Recorded::Schedule {
+                    error: error.encode(),
+                },
+            },
+        },
+    }
+}
+
+/// The directory gets the execution line in `diag/` ([`write_execution_line`])
+/// unless the run had an ingress queue: such a run brings its own `diag/`,
+/// and without one from the caller it has no `ExecutionId`.
+///
+/// # Errors
+///
+/// A [`RunFileError`] if the run is not sealed or the tape refuses it.
+pub fn write_run(
+    dir: &Path,
+    cfg: &Rm2Config,
+    live: &Rm2Run,
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    let results = live
+        .tape
+        .sealed
+        .as_ref()
+        .ok_or(RunFileError::NotSealedLive)?;
+    // A controlled agent runs only in lockstep: its runs are written by
+    // [`write_lockstep_run`].
+    if cfg.controlled.is_some() {
+        return Err(RunFileError::InvalidConfig {
+            field: "controlled",
+        });
+    }
+    let end = end_reason(results.end);
+    let mut m = manifest(cfg, input)?;
+    if live.ingress {
+        // A run with an ingress queue accepts external participants, set at
+        // start, whatever its tape holds (gateway.md 3.5; CORE 10.2).
+        m.run.external_participants = true;
+        m.run.tier = Tier::External;
+    }
+    let mut w = RunWriter::create(dir, m, OutputMode::Persist, false)?;
+    append(
+        w.tape(),
+        &live.tape.recorded,
+        &live.tape.encoded,
+        live.venue.exchange().ledger().journal(),
+    )?;
+    let manifest = w.seal(end)?.manifest;
+    if !live.ingress {
+        // A run with an ingress queue brings its own `diag/`.
+        write_execution_line(dir);
+    }
+    Ok(manifest)
+}
+
+/// True if `t` is a decision instant `b_j = (j + 1) * step` of the
+/// controlled agents of `cfg` (ADR 0016 sections 3 and 15).
+fn decision_instant(cfg: &Rm2Config, t: SimTime) -> bool {
+    cfg.controlled
+        .as_ref()
+        .is_some_and(|c| c.step.0 > 0 && t.0 > 0 && t.0.is_multiple_of(c.step.0))
+}
+
+/// Writes a finished lockstep R-M2 episode ([`crate::lockstep`]) to the new
+/// directory `dir` and seals it with its lockstep outcome
+/// (`docs/design/lockstep.md` 8): the manifest of `cfg`, whose config
+/// schema 9 records the controlled agent and its decision step, with clock
+/// mode `Lockstep`, tier `External` and the lockstep `group`; the controlled
+/// ids and the step enter the scenario hash and so the `RunId`. It replays
+/// with [`replay_run_dir`] like any R-M2 run.
+///
+/// As built, `outputs.xt` is persisted (`OutputMode::Persist`), as for every
+/// R-M2 run directory; lockstep.md 5.1 allows the gate run to keep the
+/// `output_hash` only, and the registry (XM5-09) decides what it stores.
+///
+/// # Errors
+///
+/// A [`RunFileError`] if the tape refuses the run.
+#[allow(clippy::too_many_arguments)]
+pub fn write_lockstep_run(
+    dir: &Path,
+    cfg: &Rm2Config,
+    tape: &crate::rm2::Tape,
+    journal: &[JournalEntry],
+    group: xynthex_tape::manifest::Lockstep,
+    outcome: xynthex_tape::manifest::LockstepOutcome,
+    end: RunEnd,
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    write_lockstep_run_refused(dir, cfg, tape, journal, group, outcome, &[], end, input)
+}
+
+/// As [`write_lockstep_run`], with the refused actions of the episode
+/// (ADR 0016 section 15): each `(agent, b_j)` whose action the environment
+/// refused. Empty, the manifest is that of [`write_lockstep_run`], byte
+/// for byte.
+///
+/// # Errors
+///
+/// As [`write_lockstep_run`], and [`RunFileError::InvalidConfig`] for a
+/// refusal of an agent that is not controlled or a repeated one.
+#[allow(clippy::too_many_arguments)]
+pub fn write_lockstep_run_refused(
+    dir: &Path,
+    cfg: &Rm2Config,
+    tape: &crate::rm2::Tape,
+    journal: &[JournalEntry],
+    group: xynthex_tape::manifest::Lockstep,
+    outcome: xynthex_tape::manifest::LockstepOutcome,
+    refusals: &[(AgentId, SimTime)],
+    end: RunEnd,
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    write_lockstep_with_mode(
+        dir,
+        cfg,
+        tape,
+        journal,
+        (group, outcome, refusals),
+        end,
+        input,
+        OutputMode::Persist,
+    )
+}
+
+/// As [`write_lockstep_run_refused`], with no `outputs.xt`: the outputs are
+/// hashed only (`OutputMode::HashOnly`), as a benchmark episode entry
+/// stores them (`docs/design/registry.md` 12.3, form `episode`). The
+/// replay rebuilds them to `output_hash`.
+///
+/// # Errors
+///
+/// As [`write_lockstep_run_refused`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run, its tape, journal, group, end and build"
+)]
+pub fn write_lockstep_episode(
+    dir: &Path,
+    cfg: &Rm2Config,
+    tape: &crate::rm2::Tape,
+    journal: &[JournalEntry],
+    group: xynthex_tape::manifest::Lockstep,
+    outcome: xynthex_tape::manifest::LockstepOutcome,
+    refusals: &[(AgentId, SimTime)],
+    end: RunEnd,
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    write_lockstep_with_mode(
+        dir,
+        cfg,
+        tape,
+        journal,
+        (group, outcome, refusals),
+        end,
+        input,
+        OutputMode::HashOnly,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run, its tape, journal, group, end and build"
+)]
+fn write_lockstep_with_mode(
+    dir: &Path,
+    cfg: &Rm2Config,
+    tape: &crate::rm2::Tape,
+    journal: &[JournalEntry],
+    (group, outcome, refusals): (
+        xynthex_tape::manifest::Lockstep,
+        xynthex_tape::manifest::LockstepOutcome,
+        &[(AgentId, SimTime)],
+    ),
+    end: RunEnd,
+    input: FingerprintInput,
+    mode: OutputMode,
+) -> Result<Manifest, RunFileError> {
+    // Schema 9 and the lockstep group go together: the group's controlled
+    // ids are exactly the configuration's controlled agent.
+    if cfg.controlled.is_none() {
+        return Err(RunFileError::InvalidConfig {
+            field: "controlled",
+        });
+    }
+    let ids: Vec<u32> = cfg
+        .controlled
+        .as_ref()
+        .map(|c| c.agents().iter().map(|(a, _)| a.0).collect())
+        .unwrap_or_default();
+    if group.controlled().collect::<Vec<u32>>() != ids {
+        return Err(RunFileError::InvalidConfig { field: "lockstep" });
+    }
+    let mut m = manifest_without_run_id(cfg, input)?;
+    m.run.clock_mode = ClockMode::Lockstep;
+    m.run.tier = Tier::External;
+    m.lockstep = Some(group);
+    if refusals.iter().any(|(_, t)| !decision_instant(cfg, *t)) {
+        return Err(RunFileError::InvalidConfig { field: "refusals" });
+    }
+    if !refusals.is_empty() {
+        let list: Vec<(u32, SimTime)> = refusals.iter().map(|(a, t)| (a.0, *t)).collect();
+        m.refusals = Some(
+            SortedVec::from_unsorted(list)
+                .map_err(|_| RunFileError::InvalidConfig { field: "refusals" })?,
+        );
+    }
+    identity::assign_run_id(&mut m)?;
+    let mut w = RunWriter::create(dir, m, mode, false)?;
+    append(w.tape(), &tape.recorded, &tape.encoded, journal)?;
+    let manifest = w.seal_with(end_reason(end), Some(outcome))?.manifest;
+    write_execution_line(dir);
+    Ok(manifest)
+}
+
+/// The seed free scenario hash (CORE 7.1) of the lockstep runs of `cfg`
+/// with controlled agents `controlled`: the hash [`write_lockstep_run`]
+/// gives every episode of the configuration, whatever its seed, role or
+/// policy. A training block declares it before any episode runs.
+///
+/// # Errors
+///
+/// As [`write_lockstep_run`] for the configuration and its manifest.
+pub fn lockstep_scenario_hash(
+    cfg: &Rm2Config,
+    max_commands: u64,
+    input: FingerprintInput,
+) -> Result<[u8; 32], RunFileError> {
+    let ids: Vec<(u32, [u8; 32])> = cfg
+        .controlled
+        .as_ref()
+        .map(|c| c.agents().iter().map(|(a, _)| (a.0, [0; 32])).collect())
+        .ok_or(RunFileError::InvalidConfig {
+            field: "controlled",
+        })?;
+    let mut m = manifest_without_run_id(cfg, input)?;
+    m.run.clock_mode = ClockMode::Lockstep;
+    m.run.tier = Tier::External;
+    m.lockstep = Some(xynthex_tape::manifest::Lockstep {
+        max_commands,
+        role: xynthex_tape::manifest::EvalRole::Training,
+        training_ref: None,
+        agents: xynthex_types::xenc::SortedVec::new(ids)
+            .map_err(|_| RunFileError::InvalidConfig { field: "lockstep" })?,
+    });
+    Ok(identity::scenario_hash(&m)?)
+}
+
+/// The journal of a replayed run: the frames of `outputs.xt` when the run
+/// directory holds it, else the replay's own journal, which the replayed
+/// `output_hash` already covers (an episode entry stores no `outputs.xt`;
+/// `docs/design/registry.md` 12.3).
+fn journal_of(dir: &Path, replayed: &[JournalEntry]) -> Result<Vec<JournalEntry>, RunFileError> {
+    if dir.join(run::OUTPUTS).exists() {
+        read_journal(dir)
+    } else {
+        Ok(replayed.to_vec())
+    }
+}
+
+/// Reads the journal frames of `outputs.xt`.
+fn read_journal(dir: &Path) -> Result<Vec<JournalEntry>, RunFileError> {
+    let file = File::open(dir.join(run::OUTPUTS)).map_err(|e| RunFileError::Io(e.to_string()))?;
+    let mut reader = OutputReader::new(BufReader::new(file));
+    let mut journal = Vec::new();
+    while let Some(rec) = reader.next_output()? {
+        if rec.kind == KIND_JOURNAL_ENTRY {
+            let entry = from_bytes::<DecodedEntry>(&rec.body).map_err(RunFileError::Body)?;
+            journal.push(entry.0);
+        }
+    }
+    Ok(journal)
+}
+
+/// Checks that `journal` rebuilds `balances` (plan section 6 item 3).
+///
+/// # Errors
+///
+/// [`RunFileError::BalancesMismatch`] if it does not.
+pub fn check_journal_balances(
+    journal: &[JournalEntry],
+    balances: BTreeMap<LedgerAccount, [i128; 2]>,
+) -> Result<(), RunFileError> {
+    let rebuilt = replay_journal(journal).map_err(|_| RunFileError::BalancesMismatch)?;
+    if non_zero(rebuilt) != non_zero(balances) {
+        return Err(RunFileError::BalancesMismatch);
+    }
+    Ok(())
+}
+
+/// The balances without the accounts at zero: a journal names only the
+/// accounts it moved.
+fn non_zero(balances: BTreeMap<LedgerAccount, [i128; 2]>) -> BTreeMap<LedgerAccount, [i128; 2]> {
+    balances.into_iter().filter(|(_, b)| *b != [0, 0]).collect()
+}
+
+/// Verifies `dir` and replays its input tape on a fresh venue built from
+/// its manifest (CORE 10.3), checking the sealed output hash.
+///
+/// # Errors
+///
+/// A [`RunFileError`] for a corrupt, torn, unsealed or incompatible run, a
+/// manifest whose configuration cannot be read ([`config_of`]), a different
+/// output hash, a sum that is not zero after an input, or a journal on the
+/// tape that does not rebuild the final balances.
+pub fn replay_run_dir(dir: &Path, running: &FingerprintInput) -> Result<ReplayedRun, RunFileError> {
+    replay_checked(dir, None, running, &mut Afap, false)
+}
+
+/// As [`replay_run_dir`], for a directory that must hold a run of `cfg`.
+///
+/// # Errors
+///
+/// As [`replay_run_dir`], and [`RunFileError::ConfigMismatch`] if the
+/// manifest records another configuration.
+pub fn replay_dir(
+    dir: &Path,
+    cfg: &Rm2Config,
+    running: &FingerprintInput,
+) -> Result<ReplayedRun, RunFileError> {
+    replay_dir_with_mode(dir, cfg, running, &mut Afap)
+}
+
+/// As [`replay_dir`], with `mode` deciding when each input is applied.
+///
+/// # Errors
+///
+/// As [`replay_dir`].
+pub fn replay_dir_with_mode<W: Pacing>(
+    dir: &Path,
+    cfg: &Rm2Config,
+    running: &FingerprintInput,
+    mode: &mut W,
+) -> Result<ReplayedRun, RunFileError> {
+    replay_checked(dir, Some(cfg), running, mode, false)
+}
+
+fn replay_checked<W: Pacing>(
+    dir: &Path,
+    expected: Option<&Rm2Config>,
+    running: &FingerprintInput,
+    mode: &mut W,
+    allow_core_drift: bool,
+) -> Result<ReplayedRun, RunFileError> {
+    let report = run::verify_dir(dir, running, allow_core_drift)?;
+    if !report.sealed {
+        return Err(RunFileError::Unsealed);
+    }
+    let config = config_of(&report.manifest)?;
+    if expected.is_some_and(|e| *e != config) {
+        return Err(RunFileError::ConfigMismatch);
+    }
+    let cfg = &config;
+    let refusals: Vec<(AgentId, SimTime)> = report
+        .manifest
+        .refusals
+        .as_ref()
+        .map(|r| {
+            r.as_slice()
+                .iter()
+                .map(|(a, t)| (AgentId(*a), *t))
+                .collect()
+        })
+        .unwrap_or_default();
+    if refusals.iter().any(|(_, t)| !decision_instant(cfg, *t)) {
+        return Err(RunFileError::Tape(TapeError::Xenc {
+            file: run::MANIFEST,
+            source: XencError::Invalid {
+                what: "a refusal at an instant that is not a decision instant",
+            },
+        }));
+    }
+    let results = report.manifest.results.ok_or(RunFileError::Unsealed)?;
+    let file = File::open(dir.join(run::INPUTS)).map_err(|e| RunFileError::Io(e.to_string()))?;
+    let mut reader = InputReader::new(BufReader::new(file));
+    let mut recorded = Vec::new();
+    while let Some(rec) = reader.next_input()? {
+        let seq = rec.header.seq.get();
+        let input = match from_bytes::<Decoded>(&rec.body).map_err(RunFileError::Body)? {
+            Decoded::Input(input) => input,
+            Decoded::Listing(text) => {
+                let list = listings(cfg);
+                if listing_bytes(&list).map_err(RunFileError::Body)? != text {
+                    return Err(RunFileError::ListingMismatch { seq });
+                }
+                VenueInput::Step(VenueStep::Listing(list))
+            }
+        };
+        recorded.push(Recorded {
+            seq,
+            key: OrderKey {
+                t: rec.header.t,
+                class: rec.header.class,
+                sub: rec.header.sub,
+                ins: seq,
+            },
+            input,
+        });
+    }
+    check_ingress(
+        report.manifest.run.external_participants,
+        report.manifest.lockstep.is_some(),
+        &report.manifest.run.stop,
+        recorded.iter().map(|r| (r.seq, r.key.t, &r.input)),
+    )?;
+    let (outputs, encoded, venue) =
+        replay_venue_paced(cfg, &recorded, mode).map_err(RunFileError::Replay)?;
+    let mut again = TapeWriter::new(Vec::new(), None, Vec::new(), false);
+    let ledger = venue.exchange().ledger();
+    append(&mut again, &recorded, &encoded, ledger.journal())?;
+    let summary = again.seal()?;
+    if summary.output_hash != results.output_hash {
+        return Err(RunFileError::OutputHashMismatch);
+    }
+    // The output hash covers the journal frames, so the journal read here is
+    // the replay's.
+    let journal = journal_of(dir, ledger.journal())?;
+    check_journal_balances(&journal, ledger.balances())?;
+    Ok(ReplayedRun {
+        conformance: report.conformance,
+        config,
+        journal,
+        outputs,
+        venue,
+        recorded,
+        output_hash: results.output_hash,
+        refusals,
+    })
+}
+
+/// The account of each controlled agent of a lockstep run, by `AgentId`
+/// (XM5-09b; plan 6.1, the scored account): in the R-M2 lockstep variant
+/// agent 2 trades on the arbitrageur's account [`ARB`]. `None` for a run
+/// with no lockstep group or of a family that has no controlled agent.
+#[must_use]
+pub fn controlled_accounts(manifest: &Manifest) -> Option<Vec<(u32, AccountId)>> {
+    let lockstep = manifest.lockstep.as_ref()?;
+    if is_rfull(manifest) {
+        // XM6-22: the accounts the configuration declares for the
+        // controlled agents, looked up by id.
+        let cfg = rfull_config_of(manifest).ok()?;
+        let agents = cfg.controlled.as_ref()?.agents();
+        return lockstep
+            .controlled()
+            .map(|a| {
+                agents
+                    .iter()
+                    .find(|(id, _)| id.0 == a)
+                    .map(|(_, account)| (a, *account))
+            })
+            .collect();
+    }
+    let cfg = config_of(manifest).ok()?;
+    let slots = cfg.controlled.as_ref()?.agents();
+    // Each controlled agent's own account: [`ARB`] for agent 2, the second
+    // slot's for agent 3 (XM6-25: a format 2 block reads every slot).
+    lockstep
+        .controlled()
+        .map(|a| {
+            slots
+                .iter()
+                .find(|(id, _)| id.0 == a)
+                .map(|(_, acc)| (a, *acc))
+        })
+        .collect()
+}
+
+/// A verified run directory as `xynthex-metrics` reads it (XM5-09b;
+/// DES-METRICS 2, "Inputs", and 9.1): each input with its instant, the
+/// outputs a replay gives for it, the journal of the replay (which the
+/// sealed `output_hash` covers), the run's option chains (DES-METRICS 6)
+/// and its reference price intervals (DES-METRICS 4).
+pub struct RunSteps {
+    /// Each input: its seq, its instant and the input.
+    pub inputs: Vec<(u64, SimTime, VenueInput)>,
+    /// The outputs of each input, in order.
+    pub outputs: Vec<Vec<xynthex_core::venue::VenueOutput>>,
+    /// The journal, in tape order.
+    pub journal: Vec<JournalEntry>,
+    /// The option chains, one per listed expiry: the one gated chain of
+    /// an R-M2 run, every chain of an R-FULL family run.
+    pub chains: Vec<xynthex_metrics::tape::ParityChain>,
+    /// The reference price intervals, each lane's `D_max`.
+    pub intervals: xynthex_metrics::pnl::Intervals,
+}
+
+/// Replays `dir` (as [`replay_any`] does, without core drift) and returns
+/// its steps for the results file.
+///
+/// # Errors
+///
+/// The replay's [`RunFileError`].
+pub fn run_steps(dir: &Path, running: &FingerprintInput) -> Result<RunSteps, RunFileError> {
+    let bytes =
+        std::fs::read(dir.join(run::MANIFEST)).map_err(|e| RunFileError::Io(e.to_string()))?;
+    let manifest = Manifest::from_file(&bytes).ok().map(|(m, _)| m);
+    if manifest.as_ref().is_some_and(is_rfull) {
+        let r = replay_rfull_checked(dir, running, false)?;
+        let recorded = read_unverified_inputs(dir)?;
+        let (outputs, venue) =
+            crate::rfull::replay_outputs(&r.config, &recorded).map_err(RunFileError::Io)?;
+        let inputs: Vec<(u64, SimTime, VenueInput)> = recorded
+            .into_iter()
+            .map(|(seq, key, input)| (seq, key.t, input))
+            .collect();
+        return Ok(RunSteps {
+            chains: crate::rfull::parity_chains(&r.config, &inputs, &outputs)
+                .map_err(RunFileError::Gate)?,
+            intervals: crate::rfull::reference_intervals(),
+            inputs,
+            outputs,
+            journal: venue.exchange().ledger().journal().to_vec(),
+        });
+    }
+    let r = replay_checked(dir, None, running, &mut Afap, false)?;
+    let outputs =
+        crate::rm2::replay_outputs(&r.config, &r.recorded).map_err(RunFileError::Replay)?;
+    Ok(RunSteps {
+        chains: crate::rm2::parity_chains(&r.config).map_err(RunFileError::Gate)?,
+        intervals: crate::rm2::reference_intervals(&r.config),
+        inputs: r
+            .recorded
+            .into_iter()
+            .map(|x| (x.seq, x.key.t, x.input))
+            .collect(),
+        outputs,
+        journal: r.journal,
+    })
+}
+
+// ---- R-FULL and R-M3 run files (XM3-20b) ----
+
+/// Schema id of the R-FULL initial config block (R-FULL and R-M3).
+const SCHEMA_RFULL_INITIAL: u16 = 4;
+/// Schema id of the R-FULL agents block.
+const SCHEMA_RFULL_AGENTS: u16 = 5;
+/// Schema id of the R-FULL fundamental block.
+const SCHEMA_RFULL_FUNDAMENTAL: u16 = 6;
+/// The R-FULL config schema version this build writes. Version 1 (XM3-20b)
+/// is read too: it means the M2 rule, no liquidation, no fund and no
+/// leveraged account. Version 2 (XM3-20c) appends the risk record (as R-M2
+/// version 5) to the initial config and the leveraged account to the
+/// agents block.
+///
+/// Version 3 (XM3-20d) appends the noise focus of the relation variant to
+/// the agents block; a version 1 or 2 manifest reads with no focus.
+///
+/// Version 4 (XM4-07b) appends the declared external accounts to the
+/// initial config; the agents block keeps the version 3 layout. A version
+/// 1 to 3 manifest reads with none.
+pub const RFULL_CONFIG_SCHEMA: u16 = 4;
+
+/// The R-FULL block version of a run with declared external feeds (XM4-09,
+/// after XM4-07b's version 4): version 4's blocks, the initial config
+/// followed by the feeds (`docs/design/gateway.md` 7.1). A run without
+/// external feeds keeps version 4, so its manifest is unchanged.
+pub const RFULL_CONFIG_SCHEMA_FEEDS: u16 = 5;
+
+/// The R-FULL block version of a library scenario (XM5-10, DES-SCEN 6.2):
+/// version 4's blocks, with the manifest's library extension (the scenario
+/// block, schema id 7, and the occurrence block, schema id 8) required. It
+/// is written only for a library scenario, so every other manifest, and
+/// [`CONFIG_SCHEMA`] in the core fingerprint, is unchanged (as
+/// [`RFULL_CONFIG_SCHEMA_FEEDS`]).
+pub const RFULL_CONFIG_SCHEMA_LIBRARY: u16 = 6;
+
+/// The R-FULL fundamental block version of a run with feedback on (XM6-13,
+/// ADR 0017 section 2): the fundamental block, with mode 1
+/// (`linear-impact`), followed by the feedback record (`base`, `lambda`,
+/// `instruments`, `cap`). Unlike versions 5 and 6, which exclude each
+/// other, it composes with every base: the initial config and agents
+/// blocks, and the library extension, are those of version `base` (4, 5,
+/// 6 or [`RFULL_CONFIG_SCHEMA_LOCKSTEP`], 8) and carry version `base`. It is written only for a feedback run,
+/// so every exogenous manifest is unchanged; versions 1 to 6 read as
+/// `exogenous`.
+/// `lambda` and `cap` are recorded normalised.
+///
+/// Only the R-FULL host runs the live adapter (ADR 0017 section 2); the
+/// R-M2 lockstep host gets its feedback record with XM6-22 and XM6-23.
+pub const RFULL_CONFIG_SCHEMA_FEEDBACK: u16 = 7;
+
+/// The R-FULL block version of a lockstep run (XM6-22; ADR 0016 section
+/// 13, DES-MARL 3): version 4's initial config, the agents block of
+/// version 3 followed by the controlled agents' record, so their ids,
+/// descriptor and decision step enter the scenario hash and the `RunId`.
+/// The library extension is present for a library scenario and absent
+/// otherwise. A feedback run writes its fundamental block at version
+/// [`RFULL_CONFIG_SCHEMA_FEEDBACK`] over base 8, so a lockstep run with
+/// feedback has both. It is written only for a run with controlled agents, so
+/// every other manifest is unchanged.
+///
+/// Version 10 since XM6-27: the controlled record carries the decision
+/// offset; version 8 (no offset, decisions on the step grid) is no longer
+/// read, its runs being off the current schedule.
+pub const RFULL_CONFIG_SCHEMA_LOCKSTEP: u16 = 10;
+
+/// The R-FULL block version of an in process baseline run (XM6-17b;
+/// DES-BENCH 10.1): version 8's blocks, the agents block followed by the
+/// baseline record (roster id, parameters, `max_commands`, `max_steps`), so the
+/// baselines enter the scenario hash and the `RunId`. Written only for a
+/// run with a baseline block, so every other manifest is unchanged.
+///
+/// Version 11 since XM6-27 (version 9's blocks with the decision offset in
+/// the controlled record); version 9 is no longer read.
+pub const RFULL_CONFIG_SCHEMA_BASELINE: u16 = 11;
+
+/// The R-FULL fundamental block version of a run with a market profile
+/// (XM8-26): the fundamental block followed by the base version of the
+/// other blocks, the feedback record of a feedback run (as version
+/// [`RFULL_CONFIG_SCHEMA_FEEDBACK`]) or none, and the profile. Like
+/// version 7 it composes with every base, whose version the initial
+/// config and agents blocks carry. It is written only for a run with a
+/// profile (the `serve` presets `seconds` and `short`), so every other
+/// manifest is unchanged.
+pub const RFULL_CONFIG_SCHEMA_MARKET: u16 = 12;
+
+/// The R-FULL fundamental block version of a continuous run (XM9-M4;
+/// continuous market design 6, 9.3): like [`RFULL_CONFIG_SCHEMA_MARKET`]
+/// (the base version of the other blocks, the feedback record or none, the
+/// market profile or none) with the continuous record: the pull and the
+/// agent top up thresholds. Only the fundamental block carries it.
+pub const RFULL_CONFIG_SCHEMA_CONTINUOUS: u16 = 13;
+
+/// True for the R-FULL versions with controlled slots: 10 and 11.
+const fn rfull_slotted(version: u16) -> bool {
+    version == RFULL_CONFIG_SCHEMA_LOCKSTEP || version == RFULL_CONFIG_SCHEMA_BASELINE
+}
+
+/// The baseline record of the agents block at version 11.
+struct RFullBaselinesRecord {
+    roster: String,
+    params: Vec<(String, Decimal)>,
+    max_commands: u64,
+    max_steps: u64,
+    initial: Vec<(InstrumentId, bool, u64)>,
+}
+record!(RFullBaselinesRecord {
+    roster: String,
+    params: Vec<(String, Decimal)>,
+    max_commands: u64,
+    max_steps: u64,
+    initial: Vec<(InstrumentId, bool, u64)>,
+});
+
+/// The R-FULL agents at version 11: version 10's, then the baselines.
+struct RFullAgentsV11 {
+    v10: RFullAgentsV10,
+    baselines: RFullBaselinesRecord,
+}
+record!(RFullAgentsV11 {
+    v10: RFullAgentsV10,
+    baselines: RFullBaselinesRecord,
+});
+
+/// The version of the scenario block (schema id 7) of a scenario without
+/// agent windows (XM5-10).
+pub const LIBRARY_BLOCK_VERSION: u16 = 1;
+/// The version of the scenario block of a scenario with agent windows
+/// (XM5-11, DES-SCEN 6.2): version 1's layout, with `agents` a list of
+/// window records. An empty list encodes as in version 1, so a scenario
+/// without windows keeps version 1 and its bytes.
+pub const LIBRARY_BLOCK_VERSION_WINDOWS: u16 = 2;
+/// The version of the occurrence block (schema id 8) this build writes.
+pub const OCCURRENCE_BLOCK_VERSION: u16 = 1;
+
+/// A fundamental regime (DES-SCEN 3.1).
+struct RegimeRecord {
+    sigma: Decimal,
+    jump_rate: Decimal,
+    jump_mean: Decimal,
+    jump_std: Decimal,
+    pull: Option<PullRecord>,
+}
+record!(RegimeRecord {
+    sigma: Decimal,
+    jump_rate: Decimal,
+    jump_mean: Decimal,
+    jump_std: Decimal,
+    pull: Option<PullRecord>,
+});
+struct PullRecord {
+    target: Decimal,
+    strength: Decimal,
+}
+record!(PullRecord {
+    target: Decimal,
+    strength: Decimal
+});
+struct ScheduledRegime {
+    step: u64,
+    regime: RegimeRecord,
+}
+record!(ScheduledRegime {
+    step: u64,
+    regime: RegimeRecord
+});
+struct ScheduledJump {
+    step: u64,
+    log_jump: Decimal,
+}
+record!(ScheduledJump {
+    step: u64,
+    log_jump: Decimal
+});
+struct ChainRecord {
+    regimes: Vec<RegimeRecord>,
+    start: u32,
+    transitions: Vec<Vec<u32>>,
+}
+record!(ChainRecord {
+    regimes: Vec<RegimeRecord>,
+    start: u32,
+    transitions: Vec<Vec<u32>>,
+});
+/// An agent window (DES-SCEN 4): the agent, `from` and `to` from the
+/// start, and the behaviour (0 `focus`, 1 `withdraw`).
+struct WindowRecord {
+    agent: u32,
+    from: SimDuration,
+    to: SimDuration,
+    behaviour: u8,
+}
+record!(WindowRecord {
+    agent: u32,
+    from: SimDuration,
+    to: SimDuration,
+    behaviour: u8,
+});
+/// The scenario block (DES-SCEN 6.2). `agents` holds the agent windows of
+/// section 4, ascending by agent id then `from`: empty in version 1,
+/// non-empty in version 2.
+struct ScenarioRecord {
+    name: String,
+    version: u16,
+    schedule: Vec<ScheduledRegime>,
+    jumps: Vec<ScheduledJump>,
+    chain: Option<ChainRecord>,
+    agents: Vec<WindowRecord>,
+    tier: Tier,
+}
+record!(ScenarioRecord {
+    name: String,
+    version: u16,
+    schedule: Vec<ScheduledRegime>,
+    jumps: Vec<ScheduledJump>,
+    chain: Option<ChainRecord>,
+    agents: Vec<WindowRecord>,
+    tier: Tier,
+});
+/// The occurrence block (DES-SCEN 6.2): a tag, then the thresholds.
+struct OccurrenceRecord(crate::library::Occurrence);
+impl Encode for OccurrenceRecord {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), XencError> {
+        use crate::library::Occurrence as O;
+        match &self.0 {
+            O::JumpCrash {
+                before,
+                after,
+                max_ratio,
+                account,
+                due_from,
+                due_to,
+            } => {
+                0u8.encode(out)?;
+                before.encode(out)?;
+                after.encode(out)?;
+                max_ratio.encode(out)?;
+                account.encode(out)?;
+                due_from.encode(out)?;
+                due_to.encode(out)
+            }
+            O::VolSpike {
+                high,
+                base,
+                min_ratio,
+            } => {
+                1u8.encode(out)?;
+                high.0.encode(out)?;
+                high.1.encode(out)?;
+                base.0.encode(out)?;
+                base.1.encode(out)?;
+                min_ratio.encode(out)
+            }
+            O::FundingSqueeze {
+                instrument,
+                at,
+                rate,
+            } => {
+                2u8.encode(out)?;
+                instrument.encode(out)?;
+                at.encode(out)?;
+                rate.encode(out)
+            }
+            O::ExpiryPinning {
+                expiry,
+                strike,
+                tolerance,
+            } => {
+                3u8.encode(out)?;
+                expiry.encode(out)?;
+                strike.encode(out)?;
+                tolerance.encode(out)
+            }
+            O::LiquidityWithdrawal {
+                books,
+                base,
+                during,
+                max_ratio,
+                empty,
+            } => {
+                4u8.encode(out)?;
+                books.encode(out)?;
+                for (a, b) in [base, during, empty] {
+                    a.encode(out)?;
+                    b.encode(out)?;
+                }
+                max_ratio.encode(out)
+            }
+        }
+    }
+}
+impl Decode for OccurrenceRecord {
+    const MIN_SIZE: usize = 1;
+    fn decode(d: &mut Decoder<'_>) -> Result<Self, XencError> {
+        use crate::library::Occurrence as O;
+        Ok(Self(match u8::decode(d)? {
+            0 => O::JumpCrash {
+                before: Decode::decode(d)?,
+                after: Decode::decode(d)?,
+                max_ratio: Decode::decode(d)?,
+                account: Decode::decode(d)?,
+                due_from: Decode::decode(d)?,
+                due_to: Decode::decode(d)?,
+            },
+            1 => O::VolSpike {
+                high: (Decode::decode(d)?, Decode::decode(d)?),
+                base: (Decode::decode(d)?, Decode::decode(d)?),
+                min_ratio: Decode::decode(d)?,
+            },
+            2 => O::FundingSqueeze {
+                instrument: Decode::decode(d)?,
+                at: Decode::decode(d)?,
+                rate: Decode::decode(d)?,
+            },
+            3 => O::ExpiryPinning {
+                expiry: Decode::decode(d)?,
+                strike: Decode::decode(d)?,
+                tolerance: Decode::decode(d)?,
+            },
+            4 => O::LiquidityWithdrawal {
+                books: Decode::decode(d)?,
+                base: (Decode::decode(d)?, Decode::decode(d)?),
+                during: (Decode::decode(d)?, Decode::decode(d)?),
+                empty: (Decode::decode(d)?, Decode::decode(d)?),
+                max_ratio: Decode::decode(d)?,
+            },
+            _ => {
+                return Err(XencError::Invalid {
+                    what: "occurrence kind",
+                });
+            }
+        }))
+    }
+}
+
+fn regime_record(r: &xynthex_kernels::fundamental::Regime) -> RegimeRecord {
+    RegimeRecord {
+        sigma: r.sigma,
+        jump_rate: r.jump_rate,
+        jump_mean: r.jump_mean,
+        jump_std: r.jump_std,
+        pull: r.pull.map(|p| PullRecord {
+            target: p.target,
+            strength: p.strength,
+        }),
+    }
+}
+
+fn regime_of(r: RegimeRecord) -> xynthex_kernels::fundamental::Regime {
+    xynthex_kernels::fundamental::Regime {
+        sigma: r.sigma,
+        jump_rate: r.jump_rate,
+        jump_mean: r.jump_mean,
+        jump_std: r.jump_std,
+        pull: r.pull.map(|p| xynthex_kernels::fundamental::Pull {
+            target: p.target,
+            strength: p.strength,
+        }),
+    }
+}
+
+/// The manifest's library extension of `library` (DES-SCEN 6.2).
+fn library_blocks(
+    library: &crate::library::Library,
+) -> Result<xynthex_tape::manifest::Library, XencError> {
+    let r = &library.regimes;
+    let scenario = ScenarioRecord {
+        name: library.name.clone(),
+        version: library.version,
+        schedule: r
+            .schedule
+            .iter()
+            .map(|(step, regime)| ScheduledRegime {
+                step: *step,
+                regime: regime_record(regime),
+            })
+            .collect(),
+        jumps: r
+            .jumps
+            .iter()
+            .map(|(step, log_jump)| ScheduledJump {
+                step: *step,
+                log_jump: *log_jump,
+            })
+            .collect(),
+        chain: r
+            .chain
+            .as_ref()
+            .map(|c| -> Result<ChainRecord, XencError> {
+                Ok(ChainRecord {
+                    regimes: c.regimes.iter().map(regime_record).collect(),
+                    start: u32::try_from(c.start).map_err(|_| XencError::Invalid {
+                        what: "chain start",
+                    })?,
+                    transitions: c.transitions.clone(),
+                })
+            })
+            .transpose()?,
+        agents: library
+            .windows
+            .iter()
+            .map(|w| WindowRecord {
+                agent: w.agent,
+                from: w.from,
+                to: w.to,
+                behaviour: match w.behaviour {
+                    crate::library::Behaviour::Focus => 0,
+                    crate::library::Behaviour::Withdraw => 1,
+                },
+            })
+            .collect(),
+        tier: library.tier,
+    };
+    let version = if library.windows.is_empty() {
+        LIBRARY_BLOCK_VERSION
+    } else {
+        LIBRARY_BLOCK_VERSION_WINDOWS
+    };
+    let blocks = xynthex_tape::manifest::Library {
+        scenario: block(identity::SCHEMA_SCENARIO, version, &scenario)?,
+        occurrence: block(
+            identity::SCHEMA_OCCURRENCE,
+            OCCURRENCE_BLOCK_VERSION,
+            &OccurrenceRecord(library.occurrence.clone()),
+        )?,
+    };
+    blocks.check()?;
+    Ok(blocks)
+}
+
+/// The library scenario of a manifest's library extension.
+fn library_of(
+    blocks: &xynthex_tape::manifest::Library,
+) -> Result<crate::library::Library, RunFileError> {
+    for (b, name, versions) in [
+        (
+            &blocks.scenario,
+            "scenario",
+            [LIBRARY_BLOCK_VERSION, LIBRARY_BLOCK_VERSION_WINDOWS],
+        ),
+        (
+            &blocks.occurrence,
+            "occurrence",
+            [OCCURRENCE_BLOCK_VERSION, OCCURRENCE_BLOCK_VERSION],
+        ),
+    ] {
+        if !versions.contains(&b.version) {
+            return Err(RunFileError::ConfigSchema {
+                block: name,
+                schema: b.schema,
+                version: b.version,
+            });
+        }
+    }
+    let s: ScenarioRecord = decode_block(&blocks.scenario, "scenario")?;
+    let o: OccurrenceRecord = decode_block(&blocks.occurrence, "occurrence")?;
+    // Version 1 has no window, version 2 at least one.
+    if s.agents.is_empty() != (blocks.scenario.version == LIBRARY_BLOCK_VERSION) {
+        return Err(RunFileError::InvalidConfig {
+            field: "library.agents",
+        });
+    }
+    let windows = s
+        .agents
+        .into_iter()
+        .map(|w| {
+            Ok(crate::library::AgentWindow {
+                agent: w.agent,
+                from: w.from,
+                to: w.to,
+                behaviour: match w.behaviour {
+                    0 => crate::library::Behaviour::Focus,
+                    1 => crate::library::Behaviour::Withdraw,
+                    _ => {
+                        return Err(RunFileError::InvalidConfig {
+                            field: "library.agents",
+                        });
+                    }
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, RunFileError>>()?;
+    let chain = s
+        .chain
+        .map(|c| -> Result<_, RunFileError> {
+            Ok(xynthex_kernels::fundamental::RegimeChain {
+                regimes: c.regimes.into_iter().map(regime_of).collect(),
+                start: usize::try_from(c.start).map_err(|_| RunFileError::InvalidConfig {
+                    field: "library.chain",
+                })?,
+                transitions: c.transitions,
+            })
+        })
+        .transpose()?;
+    Ok(crate::library::Library {
+        name: s.name,
+        version: s.version,
+        regimes: xynthex_kernels::fundamental::Regimes {
+            schedule: s
+                .schedule
+                .into_iter()
+                .map(|r| (r.step, regime_of(r.regime)))
+                .collect(),
+            jumps: s.jumps.into_iter().map(|j| (j.step, j.log_jump)).collect(),
+            chain,
+        },
+        windows,
+        tier: s.tier,
+        occurrence: o.0,
+    })
+}
+
+/// The R-FULL initial config: the run calendar and listing terms, the
+/// run's spans, and the scenario constants it shares with R-M2.
+struct RFullInitial {
+    warm_up: SimDuration,
+    measured: SimDuration,
+    day: SimDuration,
+    anchor_instant: SimTime,
+    anchor_day: i64,
+    expiry_time_of_day: SimDuration,
+    min_listing_lead: SimDuration,
+    window: SimDuration,
+    funding: SimDuration,
+    premium_interval: SimDuration,
+    s0: Decimal,
+    count: u32,
+    spacing_bps: Vec<u32>,
+    spacing_days: Vec<i64>,
+    refresh_interval: Option<SimDuration>,
+    allow_roll: bool,
+    constants: Vec<u8>,
+}
+record!(RFullInitial {
+    warm_up: SimDuration,
+    measured: SimDuration,
+    day: SimDuration,
+    anchor_instant: SimTime,
+    anchor_day: i64,
+    expiry_time_of_day: SimDuration,
+    min_listing_lead: SimDuration,
+    window: SimDuration,
+    funding: SimDuration,
+    premium_interval: SimDuration,
+    s0: Decimal,
+    count: u32,
+    spacing_bps: Vec<u32>,
+    spacing_days: Vec<i64>,
+    refresh_interval: Option<SimDuration>,
+    allow_roll: bool,
+    constants: Vec<u8>,
+});
+
+/// The R-FULL agents: their parameters and ids, in id order.
+struct RFullAgents {
+    requote_interval: SimDuration,
+    requote_refresh: bool,
+    ladder_levels: u32,
+    ladder_step: u64,
+    options_mms: u32,
+    extra_feeds: u32,
+    latency_agents: u32,
+    noise_traders: u32,
+    arbitrageur: bool,
+    relation_arb: Option<RelArbRecord>,
+    ids: Vec<u32>,
+}
+record!(RFullAgents {
+    requote_interval: SimDuration,
+    requote_refresh: bool,
+    ladder_levels: u32,
+    ladder_step: u64,
+    options_mms: u32,
+    extra_feeds: u32,
+    latency_agents: u32,
+    noise_traders: u32,
+    arbitrageur: bool,
+    relation_arb: Option<RelArbRecord>,
+    ids: Vec<u32>,
+});
+
+/// The leveraged account of a liquidation variant (XM3-20c).
+struct LeveredRecord {
+    endowment: i128,
+    lots: u64,
+    orders: u32,
+    at: SimDuration,
+    every: SimDuration,
+}
+record!(LeveredRecord {
+    endowment: i128,
+    lots: u64,
+    orders: u32,
+    at: SimDuration,
+    every: SimDuration,
+});
+
+/// The R-FULL initial config at version 2: version 1's, then the risk
+/// record.
+struct RFullInitialV2 {
+    v1: RFullInitial,
+    risk: RiskRecord,
+}
+record!(RFullInitialV2 {
+    v1: RFullInitial,
+    risk: RiskRecord,
+});
+
+/// The R-FULL initial config at version 4: version 2's, then the external
+/// accounts.
+struct RFullInitialV4 {
+    v2: RFullInitialV2,
+    external: Vec<ExternalRecord>,
+}
+record!(RFullInitialV4 {
+    v2: RFullInitialV2,
+    external: Vec<ExternalRecord>,
+});
+
+/// The R-FULL agents at version 2: version 1's, then the leveraged account.
+struct RFullAgentsV2 {
+    v1: RFullAgents,
+    levered: Option<LeveredRecord>,
+}
+record!(RFullAgentsV2 {
+    v1: RFullAgents,
+    levered: Option<LeveredRecord>,
+});
+
+/// The noise focus of the relation variant (XM3-20d).
+struct NoiseFocusRecord {
+    instrument: InstrumentId,
+    buy_per_mille: u16,
+    max_lots: u64,
+    maker_skew: Decimal,
+    maker_limit: u64,
+}
+record!(NoiseFocusRecord {
+    instrument: InstrumentId,
+    buy_per_mille: u16,
+    max_lots: u64,
+    maker_skew: Decimal,
+    maker_limit: u64,
+});
+
+/// The R-FULL agents at version 3: version 2's, then the noise focus.
+struct RFullAgentsV3 {
+    v2: RFullAgentsV2,
+    noise_focus: Option<NoiseFocusRecord>,
+}
+record!(RFullAgentsV3 {
+    v2: RFullAgentsV2,
+    noise_focus: Option<NoiseFocusRecord>,
+});
+
+/// A declared external feed (XM4-09; gateway.md 6.2, 7.1, 13.2). The
+/// conflation is not recorded: an external feed is `EveryDelta`.
+struct ExternalFeedRecord {
+    id: u32,
+    /// 0 a fixed set, 1 every listed instrument, 2 every option of
+    /// `expiry`.
+    set: u8,
+    instruments: Vec<InstrumentId>,
+    expiry: Option<SimTime>,
+    /// 0 fixed, 1 `floor` plus an exponential draw of mean `mean`.
+    latency: u8,
+    floor: SimDuration,
+    mean: SimDuration,
+}
+record!(ExternalFeedRecord {
+    id: u32,
+    set: u8,
+    instruments: Vec<InstrumentId>,
+    expiry: Option<SimTime>,
+    latency: u8,
+    floor: SimDuration,
+    mean: SimDuration,
+});
+
+/// The controlled agents of a lockstep R-FULL run (XM6-22): agents
+/// `first .. first + count`, each on the account of its number.
+struct RFullControlledRecord {
+    first: AgentId,
+    count: u32,
+    kind: String,
+    crate_name: String,
+    version: String,
+    tier: Tier,
+    think: SimDuration,
+    step: SimDuration,
+    decision_offset: SimDuration,
+}
+record!(RFullControlledRecord {
+    first: AgentId,
+    count: u32,
+    kind: String,
+    crate_name: String,
+    version: String,
+    tier: Tier,
+    think: SimDuration,
+    step: SimDuration,
+    decision_offset: SimDuration,
+});
+
+/// The R-FULL agents at version 10: version 3's, then the controlled
+/// agents (with the decision offset).
+struct RFullAgentsV10 {
+    v3: RFullAgentsV3,
+    controlled: RFullControlledRecord,
+}
+record!(RFullAgentsV10 {
+    v3: RFullAgentsV3,
+    controlled: RFullControlledRecord,
+});
+
+fn rfull_controlled_record(c: &crate::rfull::RFullControlled) -> RFullControlledRecord {
+    RFullControlledRecord {
+        first: AgentId(crate::rfull::CONTROLLED_FIRST),
+        count: c.count,
+        kind: c.kind.clone(),
+        crate_name: c.crate_name.clone(),
+        version: c.version.clone(),
+        tier: Tier::External,
+        think: c.think,
+        step: c.step,
+        decision_offset: c.decision_offset,
+    }
+}
+
+fn rfull_controlled(
+    r: RFullControlledRecord,
+) -> Result<crate::rfull::RFullControlled, RunFileError> {
+    if r.first != AgentId(crate::rfull::CONTROLLED_FIRST) || r.tier != Tier::External {
+        return Err(RunFileError::InvalidConfig {
+            field: "controlled",
+        });
+    }
+    Ok(crate::rfull::RFullControlled {
+        count: r.count,
+        kind: r.kind,
+        crate_name: r.crate_name,
+        version: r.version,
+        think: r.think,
+        step: r.step,
+        decision_offset: r.decision_offset,
+    })
+}
+
+/// The R-FULL initial config at version 5: version 4's, then the external
+/// feeds.
+struct RFullInitialV5 {
+    v4: RFullInitialV4,
+    external_feeds: Vec<ExternalFeedRecord>,
+}
+record!(RFullInitialV5 {
+    v4: RFullInitialV4,
+    external_feeds: Vec<ExternalFeedRecord>,
+});
+
+fn feed_record(f: &xynthex_driver::external::ExternalFeedSpec) -> ExternalFeedRecord {
+    use xynthex_driver::external::FeedSet;
+    use xynthex_driver::feed::LatencyModel;
+    let (set, instruments, expiry) = match &f.set {
+        FeedSet::Fixed(ids) => (0, ids.iter().copied().collect(), None),
+        FeedSet::Listed => (1, Vec::new(), None),
+        FeedSet::OptionsOf(t) => (2, Vec::new(), Some(*t)),
+    };
+    let (latency, floor, mean) = match f.latency {
+        LatencyModel::Fixed(d) => (0, d, SimDuration(0)),
+        LatencyModel::Exponential { floor, mean } => (1, floor, mean),
+    };
+    ExternalFeedRecord {
+        id: f.id,
+        set,
+        instruments,
+        expiry,
+        latency,
+        floor,
+        mean,
+    }
+}
+
+fn feed_spec(
+    r: ExternalFeedRecord,
+) -> Result<xynthex_driver::external::ExternalFeedSpec, RunFileError> {
+    use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
+    use xynthex_driver::feed::{Conflation, LatencyModel};
+    let bad = |field| RunFileError::InvalidConfig { field };
+    let set = match (r.set, r.expiry) {
+        // A fixed set is written ascending with no repeat (a `BTreeSet`):
+        // any other list is not one this writer made.
+        (0, None) if r.instruments.windows(2).all(|w| w[0] < w[1]) => {
+            FeedSet::Fixed(r.instruments.into_iter().collect())
+        }
+        (1, None) if r.instruments.is_empty() => FeedSet::Listed,
+        (2, Some(t)) if r.instruments.is_empty() => FeedSet::OptionsOf(t),
+        _ => return Err(bad("external_feeds.set")),
+    };
+    let latency = match r.latency {
+        0 if r.mean.0 == 0 => LatencyModel::Fixed(r.floor),
+        1 => LatencyModel::Exponential {
+            floor: r.floor,
+            mean: r.mean,
+        },
+        _ => return Err(bad("external_feeds.latency")),
+    };
+    Ok(ExternalFeedSpec {
+        id: r.id,
+        set,
+        latency,
+        conflation: Conflation::EveryDelta,
+    })
+}
+
+/// The risk fields of an R-FULL configuration, as a risk record.
+fn rfull_risk_record(cfg: &RFullConfig) -> RiskRecord {
+    let mut probe = Rm2Config::short(cfg.seed);
+    probe.margin_rule = cfg.margin_rule.clone();
+    probe.liquidation = cfg.liquidation;
+    probe.fund = cfg.fund;
+    risk_record(&probe)
+}
+
+/// The three blocks of an R-FULL run of `cfg`, at the version this build
+/// writes.
+/// The version an R-FULL run of `cfg` writes without feedback.
+fn rfull_base_version(cfg: &RFullConfig) -> u16 {
+    if cfg.baselines.is_some() {
+        RFULL_CONFIG_SCHEMA_BASELINE
+    } else if cfg.controlled.is_some() {
+        RFULL_CONFIG_SCHEMA_LOCKSTEP
+    } else if cfg.library.is_some() {
+        RFULL_CONFIG_SCHEMA_LIBRARY
+    } else if cfg.external_feeds.is_empty() {
+        RFULL_CONFIG_SCHEMA
+    } else {
+        RFULL_CONFIG_SCHEMA_FEEDS
+    }
+}
+
+fn rfull_blocks(cfg: &RFullConfig) -> Result<[Block; 3], XencError> {
+    rfull_blocks_at(cfg, rfull_fundamental_version(cfg))
+}
+
+/// The fundamental block version of `cfg`: [`RFULL_CONFIG_SCHEMA_MARKET`]
+/// with a market profile, [`RFULL_CONFIG_SCHEMA_FEEDBACK`] with feedback,
+/// its base version otherwise.
+fn rfull_fundamental_version(cfg: &RFullConfig) -> u16 {
+    if cfg.continuous.is_some() {
+        return RFULL_CONFIG_SCHEMA_CONTINUOUS;
+    }
+    match (cfg.market, cfg.feedback) {
+        (Some(_), _) => RFULL_CONFIG_SCHEMA_MARKET,
+        (None, Feedback::Exogenous) => rfull_base_version(cfg),
+        (None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
+    }
+}
+
+/// The feedback record of `cfg` over `base`, `None` for an exogenous run.
+fn feedback_record(cfg: &RFullConfig, base: u16) -> Option<FeedbackRecord> {
+    match cfg.feedback {
+        Feedback::Exogenous => None,
+        Feedback::LinearImpact(p) => Some(FeedbackRecord {
+            base,
+            // Normalised, so equal values at different scales record the
+            // same bytes and scenario hash.
+            lambda: p.lambda.normalize(),
+            instruments: p.instruments.bits(),
+            cap: p.cap.normalize(),
+        }),
+    }
+}
+
+/// The blocks of `cfg` at `version`. Version
+/// [`RFULL_CONFIG_SCHEMA_FEEDBACK`] is that of a feedback run, over the
+/// base version of the rest of `cfg`; every other version is that of an
+/// exogenous run.
+fn rfull_blocks_at(cfg: &RFullConfig, version: u16) -> Result<[Block; 3], XencError> {
+    let invalid = || XencError::Invalid {
+        what: "R-FULL config schema version",
+    };
+    if let Some(c) = cfg.continuous {
+        if version != RFULL_CONFIG_SCHEMA_CONTINUOUS {
+            return Err(invalid());
+        }
+        let base = rfull_base_version(cfg);
+        let feedback = feedback_record(cfg, base);
+        return rfull_blocks_base(
+            cfg,
+            base,
+            feedback,
+            cfg.market.as_ref().map(MarketRecord::of),
+            Some(ContinuousRecord {
+                pull: c.pull.normalize(),
+                top_up_cash: c.top_up_cash,
+                top_up_base: c.top_up_base,
+            }),
+        );
+    }
+    match (cfg.market, cfg.feedback, version) {
+        (Some(m), _, RFULL_CONFIG_SCHEMA_MARKET) => {
+            let base = rfull_base_version(cfg);
+            let feedback = feedback_record(cfg, base);
+            rfull_blocks_base(cfg, base, feedback, Some(MarketRecord::of(&m)), None)
+        }
+        (None, Feedback::Exogenous, v)
+            if v != RFULL_CONFIG_SCHEMA_FEEDBACK
+                && v != RFULL_CONFIG_SCHEMA_MARKET
+                && v != RFULL_CONFIG_SCHEMA_CONTINUOUS =>
+        {
+            rfull_blocks_base(cfg, version, None, None, None)
+        }
+        (None, Feedback::LinearImpact(_), RFULL_CONFIG_SCHEMA_FEEDBACK) => {
+            let base = rfull_base_version(cfg);
+            rfull_blocks_base(cfg, base, feedback_record(cfg, base), None, None)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn rfull_blocks_base(
+    cfg: &RFullConfig,
+    version: u16,
+    feedback: Option<FeedbackRecord>,
+    market: Option<MarketRecord>,
+    continuous: Option<ContinuousRecord>,
+) -> Result<[Block; 3], XencError> {
+    let c = cfg.calendar;
+    let initial = RFullInitial {
+        warm_up: cfg.warm_up,
+        measured: cfg.measured,
+        day: c.day,
+        anchor_instant: c.anchor_instant,
+        anchor_day: c.anchor_day,
+        expiry_time_of_day: c.expiry_time_of_day,
+        min_listing_lead: c.min_listing_lead,
+        window: cfg.window,
+        funding: cfg.funding,
+        premium_interval: cfg.premium_interval,
+        s0: cfg.strikes.s0,
+        count: cfg.strikes.count,
+        spacing_bps: cfg.strikes.spacing_bps.clone(),
+        spacing_days: cfg.strikes.spacing_days.clone(),
+        refresh_interval: cfg.strikes.refresh_interval,
+        allow_roll: cfg.allow_roll,
+        constants: constants_bytes(&constants())?,
+    };
+    let agents = RFullAgents {
+        requote_interval: cfg.requote_interval,
+        requote_refresh: cfg.requote_refresh,
+        ladder_levels: cfg.ladder.levels,
+        ladder_step: cfg.ladder.step,
+        options_mms: cfg.options_mms,
+        extra_feeds: cfg.extra_feeds,
+        latency_agents: cfg.latency_agents,
+        noise_traders: cfg.noise_traders,
+        arbitrageur: cfg.arbitrageur,
+        relation_arb: cfg.relation_arb.as_ref().map(rel_arb_record),
+        ids: crate::rfull::agent_ids(cfg),
+    };
+    let p = cfg.fundamental;
+    let fundamental = FundamentalConfig {
+        process: PROCESS_GBM_JUMP,
+        s0: p.s0,
+        mu: p.mu,
+        sigma: p.sigma,
+        jump_rate: p.jump_rate,
+        jump_mean: p.jump_mean,
+        jump_std: p.jump_std,
+        start: cfg.start,
+        step: cfg.step,
+        stream: FUNDAMENTAL_STREAM,
+        mode: MODE_EXOGENOUS,
+        tier: Tier::CrossPlatform,
+    };
+    let v1 = cfg.margin_rule == MarginRule::M2
+        && cfg.liquidation.is_none()
+        && cfg.fund.is_none()
+        && cfg.levered.is_none()
+        && cfg.noise_focus.is_none();
+    if version < 4 && !cfg.external.is_empty() {
+        return Err(XencError::Invalid {
+            what: "R-FULL config schema version",
+        });
+    }
+    let (initial, agents) = match version {
+        1 if v1 => (
+            block(SCHEMA_RFULL_INITIAL, 1, &initial)?,
+            block(SCHEMA_RFULL_AGENTS, 1, &agents)?,
+        ),
+        2..=6 | RFULL_CONFIG_SCHEMA_LOCKSTEP | RFULL_CONFIG_SCHEMA_BASELINE
+            if (version >= 3 || cfg.noise_focus.is_none())
+                && (version == 5 || cfg.external_feeds.is_empty())
+                && (rfull_slotted(version) || (version == 6) == cfg.library.is_some())
+                && (rfull_slotted(version) == cfg.controlled.is_some())
+                && ((version == RFULL_CONFIG_SCHEMA_BASELINE) == cfg.baselines.is_some()) =>
+        {
+            let v2 = RFullAgentsV2 {
+                v1: agents,
+                levered: cfg.levered.map(|l| LeveredRecord {
+                    endowment: l.endowment,
+                    lots: l.lots,
+                    orders: l.orders,
+                    at: l.at,
+                    every: l.every,
+                }),
+            };
+            let v2_initial = RFullInitialV2 {
+                v1: initial,
+                risk: rfull_risk_record(cfg),
+            };
+            let initial = if version >= 4 {
+                let v4 = RFullInitialV4 {
+                    v2: v2_initial,
+                    external: external_records(&cfg.external),
+                };
+                if version == 5 {
+                    block(
+                        SCHEMA_RFULL_INITIAL,
+                        5,
+                        &RFullInitialV5 {
+                            v4,
+                            external_feeds: cfg.external_feeds.iter().map(feed_record).collect(),
+                        },
+                    )?
+                } else {
+                    block(SCHEMA_RFULL_INITIAL, version, &v4)?
+                }
+            } else {
+                block(SCHEMA_RFULL_INITIAL, version, &v2_initial)?
+            };
+            let agents = if version >= 3 {
+                let v3 = RFullAgentsV3 {
+                    v2,
+                    noise_focus: cfg.noise_focus.map(|f| NoiseFocusRecord {
+                        instrument: f.instrument,
+                        buy_per_mille: f.buy_per_mille,
+                        max_lots: f.max_lots,
+                        maker_skew: f.maker_skew,
+                        maker_limit: f.maker_limit,
+                    }),
+                };
+                match (&cfg.controlled, &cfg.baselines) {
+                    (Some(c), Some(b)) => block(
+                        SCHEMA_RFULL_AGENTS,
+                        version,
+                        &RFullAgentsV11 {
+                            v10: RFullAgentsV10 {
+                                v3,
+                                controlled: rfull_controlled_record(c),
+                            },
+                            baselines: RFullBaselinesRecord {
+                                roster: b.roster.clone(),
+                                params: b
+                                    .params
+                                    .iter()
+                                    .map(|(n, v)| (n.clone(), v.normalize()))
+                                    .collect(),
+                                max_commands: b.max_commands,
+                                max_steps: b.max_steps,
+                                initial: b.initial.clone(),
+                            },
+                        },
+                    )?,
+                    (Some(c), None) => block(
+                        SCHEMA_RFULL_AGENTS,
+                        version,
+                        &RFullAgentsV10 {
+                            v3,
+                            controlled: rfull_controlled_record(c),
+                        },
+                    )?,
+                    _ => block(SCHEMA_RFULL_AGENTS, version, &v3)?,
+                }
+            } else {
+                block(SCHEMA_RFULL_AGENTS, 2, &v2)?
+            };
+            (initial, agents)
+        }
+        _ => {
+            return Err(XencError::Invalid {
+                what: "R-FULL config schema version",
+            });
+        }
+    };
+    let fundamental = match (feedback, market, continuous) {
+        (feedback, market, Some(continuous)) => block(
+            SCHEMA_RFULL_FUNDAMENTAL,
+            RFULL_CONFIG_SCHEMA_CONTINUOUS,
+            &FundamentalConfigContinuous {
+                v1: FundamentalConfig {
+                    mode: if feedback.is_some() {
+                        MODE_LINEAR_IMPACT
+                    } else {
+                        fundamental.mode
+                    },
+                    ..fundamental
+                },
+                base: version,
+                feedback,
+                market,
+                continuous,
+            },
+        )?,
+        (feedback, Some(market), None) => block(
+            SCHEMA_RFULL_FUNDAMENTAL,
+            RFULL_CONFIG_SCHEMA_MARKET,
+            &FundamentalConfigMarket {
+                v1: FundamentalConfig {
+                    mode: if feedback.is_some() {
+                        MODE_LINEAR_IMPACT
+                    } else {
+                        fundamental.mode
+                    },
+                    ..fundamental
+                },
+                base: version,
+                feedback,
+                market,
+            },
+        )?,
+        (None, None, None) => block(SCHEMA_RFULL_FUNDAMENTAL, version, &fundamental)?,
+        (Some(feedback), None, None) => block(
+            SCHEMA_RFULL_FUNDAMENTAL,
+            RFULL_CONFIG_SCHEMA_FEEDBACK,
+            &FundamentalConfigFeedback {
+                v1: FundamentalConfig {
+                    mode: MODE_LINEAR_IMPACT,
+                    ..fundamental
+                },
+                feedback,
+            },
+        )?,
+    };
+    Ok([initial, agents, fundamental])
+}
+
+/// The fundamental's feedback a manifest records (ADR 0017 section 2;
+/// XM6-23): an R-FULL run's, read from its blocks (a lockstep run with
+/// feedback writes the version 7 fundamental block over base 8) and an
+/// R-M2 run's from its fundamental block (version 12 with feedback, XM6-23).
+///
+/// # Errors
+///
+/// As [`rfull_config_of`] for an R-FULL manifest and [`config_of`] for
+/// any other.
+pub fn feedback_of(manifest: &Manifest) -> Result<Feedback, RunFileError> {
+    if is_rfull(manifest) {
+        Ok(rfull_config_of(manifest)?.feedback)
+    } else {
+        // An R-M2 manifest of a schema this build reads; any other is an
+        // error, never `exogenous`.
+        Ok(config_of(manifest)?.feedback)
+    }
+}
+
+/// True if `manifest` records an R-FULL run (R-FULL or R-M3).
+#[must_use]
+pub fn is_rfull(manifest: &Manifest) -> bool {
+    manifest.initial_config.schema == SCHEMA_RFULL_INITIAL
+}
+
+/// The R-FULL configuration a manifest records.
+///
+/// # Errors
+///
+/// [`RunFileError::ConfigSchema`] for blocks of another schema or version,
+/// [`RunFileError::ConfigBlock`], [`RunFileError::InvalidConfig`] and
+/// [`RunFileError::ConfigMismatch`] as for [`config_of`].
+pub fn rfull_config_of(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
+    let mut cfg = rfull_config_of_blocks(manifest)?;
+    cfg.trigger_cap = trigger_cap_of(manifest)?;
+    Ok(cfg)
+}
+
+/// [`rfull_config_of`] from the three configuration blocks.
+fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
+    let version = manifest.initial_config.version;
+    // A feedback run's fundamental block is version 7 and names the base
+    // version of the other blocks (ADR 0017 section 2).
+    let (f, feedback, market, continuous) = rfull_fundamental_of(&manifest.fundamental, version)?;
+    for (b, name, schema) in [
+        (
+            &manifest.initial_config,
+            "initial_config",
+            SCHEMA_RFULL_INITIAL,
+        ),
+        (&manifest.agents, "agents", SCHEMA_RFULL_AGENTS),
+    ] {
+        if b.schema != schema
+            || b.version != version
+            || !((1..=RFULL_CONFIG_SCHEMA_LIBRARY).contains(&version) || rfull_slotted(version))
+        {
+            return Err(RunFileError::ConfigSchema {
+                block: name,
+                schema: b.schema,
+                version: b.version,
+            });
+        }
+    }
+    let mut external_feeds = Vec::new();
+    let mut controlled = None;
+    let mut baselines = None;
+    let (i, a, risk, levered, focus, external) = if version == 1 {
+        let i: RFullInitial = decode_block(&manifest.initial_config, "initial_config")?;
+        let a: RFullAgents = decode_block(&manifest.agents, "agents")?;
+        (i, a, None, None, None, Vec::new())
+    } else {
+        let (i, external) = if version >= 4 {
+            let i: RFullInitialV4 = if version == 5 {
+                let i: RFullInitialV5 = decode_block(&manifest.initial_config, "initial_config")?;
+                // Version 5 is written only for a run that declares feeds.
+                if i.external_feeds.is_empty() {
+                    return Err(RunFileError::InvalidConfig {
+                        field: "external_feeds",
+                    });
+                }
+                external_feeds = i
+                    .external_feeds
+                    .into_iter()
+                    .map(feed_spec)
+                    .collect::<Result<_, _>>()?;
+                i.v4
+            } else {
+                decode_block(&manifest.initial_config, "initial_config")?
+            };
+            (i.v2, external_accounts(i.external))
+        } else {
+            (
+                decode_block::<RFullInitialV2>(&manifest.initial_config, "initial_config")?,
+                Vec::new(),
+            )
+        };
+        let (a, focus) = if version == 2 {
+            (
+                decode_block::<RFullAgentsV2>(&manifest.agents, "agents")?,
+                None,
+            )
+        } else if version == RFULL_CONFIG_SCHEMA_LOCKSTEP {
+            let a: RFullAgentsV10 = decode_block(&manifest.agents, "agents")?;
+            controlled = Some(rfull_controlled(a.controlled)?);
+            (a.v3.v2, a.v3.noise_focus)
+        } else if version == RFULL_CONFIG_SCHEMA_BASELINE {
+            let a: RFullAgentsV11 = decode_block(&manifest.agents, "agents")?;
+            controlled = Some(rfull_controlled(a.v10.controlled)?);
+            baselines = Some(crate::rfull::RFullBaselines {
+                roster: a.baselines.roster,
+                params: a.baselines.params,
+                max_commands: a.baselines.max_commands,
+                max_steps: a.baselines.max_steps,
+                initial: a.baselines.initial,
+            });
+            (a.v10.v3.v2, a.v10.v3.noise_focus)
+        } else {
+            let a: RFullAgentsV3 = decode_block(&manifest.agents, "agents")?;
+            (a.v2, a.noise_focus)
+        };
+        (
+            i.v1,
+            a.v1,
+            Some(risk_of(i.risk)?),
+            a.levered,
+            focus,
+            external,
+        )
+    };
+    let (margin_rule, liquidation, fund) = risk.unwrap_or_default();
+    let cfg = RFullConfig {
+        // Set from the trigger block by the caller.
+        trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
+        seed: manifest.run.seed,
+        start: f.start,
+        warm_up: i.warm_up,
+        measured: i.measured,
+        step: f.step,
+        requote_interval: a.requote_interval,
+        requote_refresh: a.requote_refresh,
+        ladder: xynthex_agents::market_maker::Ladder {
+            levels: a.ladder_levels,
+            step: a.ladder_step,
+        },
+        options_mms: a.options_mms,
+        extra_feeds: a.extra_feeds,
+        latency_agents: a.latency_agents,
+        noise_traders: a.noise_traders,
+        arbitrageur: a.arbitrageur,
+        relation_arb: a.relation_arb.map(rel_arb_params).transpose()?,
+        allow_roll: i.allow_roll,
+        feedback,
+        calendar: Calendar {
+            day: i.day,
+            anchor_instant: i.anchor_instant,
+            anchor_day: i.anchor_day,
+            expiry_time_of_day: i.expiry_time_of_day,
+            min_listing_lead: i.min_listing_lead,
+        },
+        window: i.window,
+        funding: i.funding,
+        premium_interval: i.premium_interval,
+        strikes: StrikeParams {
+            s0: i.s0,
+            count: i.count,
+            spacing_bps: i.spacing_bps,
+            spacing_days: i.spacing_days,
+            refresh_interval: i.refresh_interval,
+        },
+        margin_rule,
+        liquidation,
+        fund,
+        fundamental: GbmJumpParams {
+            s0: f.s0,
+            mu: f.mu,
+            sigma: f.sigma,
+            jump_rate: f.jump_rate,
+            jump_mean: f.jump_mean,
+            jump_std: f.jump_std,
+        },
+        levered: levered.map(|l| crate::rfull::Levered {
+            endowment: l.endowment,
+            lots: l.lots,
+            orders: l.orders,
+            at: l.at,
+            every: l.every,
+        }),
+        noise_focus: focus.map(|f| crate::rfull::NoiseFocus {
+            instrument: f.instrument,
+            buy_per_mille: f.buy_per_mille,
+            max_lots: f.max_lots,
+            maker_skew: f.maker_skew,
+            maker_limit: f.maker_limit,
+        }),
+        external,
+        external_feeds,
+        library: match (&manifest.library, version) {
+            (
+                Some(blocks),
+                RFULL_CONFIG_SCHEMA_LIBRARY
+                | RFULL_CONFIG_SCHEMA_LOCKSTEP
+                | RFULL_CONFIG_SCHEMA_BASELINE,
+            ) => Some(library_of(blocks)?),
+            (None, v) if v != RFULL_CONFIG_SCHEMA_LIBRARY => None,
+            _ => return Err(RunFileError::InvalidConfig { field: "library" }),
+        },
+        controlled,
+        baselines,
+        market,
+        continuous,
+    };
+    cfg.validate()
+        .map_err(|field| RunFileError::InvalidConfig { field })?;
+    let StopCondition::AtTime(end) = manifest.run.stop else {
+        return Err(RunFileError::InvalidConfig { field: "run.stop" });
+    };
+    if end != cfg.end() || manifest.run.start != cfg.start {
+        return Err(RunFileError::ConfigMismatch);
+    }
+    let at = match (cfg.continuous, cfg.market, cfg.feedback) {
+        (Some(_), _, _) => RFULL_CONFIG_SCHEMA_CONTINUOUS,
+        (None, Some(_), _) => RFULL_CONFIG_SCHEMA_MARKET,
+        (None, None, Feedback::Exogenous) => version,
+        (None, None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
+    };
+    let [i, a, f] = rfull_blocks_at(&cfg, at).map_err(RunFileError::Body)?;
+    if i != manifest.initial_config || a != manifest.agents || f != manifest.fundamental {
+        return Err(RunFileError::ConfigMismatch);
+    }
+    let library = cfg
+        .library
+        .as_ref()
+        .map(library_blocks)
+        .transpose()
+        .map_err(RunFileError::Body)?;
+    if library != manifest.library {
+        return Err(RunFileError::ConfigMismatch);
+    }
+    Ok(cfg)
+}
+
+/// The fundamental block of an R-FULL manifest whose other blocks carry
+/// `version`, with the feedback it declares: version
+/// [`RFULL_CONFIG_SCHEMA_FEEDBACK`] holds the feedback record, whose `base`
+/// must be `version`; any other block version must be `version` and reads
+/// as `exogenous`.
+fn rfull_fundamental_of(
+    b: &Block,
+    version: u16,
+) -> Result<
+    (
+        FundamentalConfig,
+        Feedback,
+        Option<MarketProfile>,
+        Option<crate::rfull::Continuous>,
+    ),
+    RunFileError,
+> {
+    let schema = || RunFileError::ConfigSchema {
+        block: "fundamental",
+        schema: b.schema,
+        version: b.version,
+    };
+    if b.schema != SCHEMA_RFULL_FUNDAMENTAL {
+        return Err(schema());
+    }
+    if b.version == RFULL_CONFIG_SCHEMA_CONTINUOUS {
+        // Version 13 is the fundamental block only, as version 12.
+        if version == RFULL_CONFIG_SCHEMA_CONTINUOUS || version == RFULL_CONFIG_SCHEMA_MARKET {
+            return Err(schema());
+        }
+        let f: FundamentalConfigContinuous = decode_block(b, "fundamental")?;
+        if f.base != version || !rfull_base(f.base) {
+            return Err(RunFileError::InvalidConfig {
+                field: "continuous.base",
+            });
+        }
+        let feedback = match &f.feedback {
+            None if f.v1.mode == MODE_EXOGENOUS => Feedback::Exogenous,
+            Some(r) if f.v1.mode == MODE_LINEAR_IMPACT => feedback_record_of(r, version)?,
+            _ => {
+                return Err(RunFileError::InvalidConfig {
+                    field: "fundamental.mode",
+                });
+            }
+        };
+        let c = &f.continuous;
+        return Ok((
+            f.v1,
+            feedback,
+            f.market.as_ref().map(MarketRecord::profile),
+            Some(crate::rfull::Continuous {
+                pull: c.pull,
+                top_up_cash: c.top_up_cash,
+                top_up_base: c.top_up_base,
+            }),
+        ));
+    }
+    if b.version == RFULL_CONFIG_SCHEMA_MARKET {
+        // Version 12 is the fundamental block only; the other blocks carry
+        // the base version.
+        if version == RFULL_CONFIG_SCHEMA_MARKET {
+            return Err(schema());
+        }
+        let f: FundamentalConfigMarket = decode_block(b, "fundamental")?;
+        if f.base != version || !rfull_base(f.base) {
+            return Err(RunFileError::InvalidConfig {
+                field: "market.base",
+            });
+        }
+        let feedback = match &f.feedback {
+            None if f.v1.mode == MODE_EXOGENOUS => Feedback::Exogenous,
+            Some(r) if f.v1.mode == MODE_LINEAR_IMPACT => feedback_record_of(r, version)?,
+            _ => {
+                return Err(RunFileError::InvalidConfig {
+                    field: "fundamental.mode",
+                });
+            }
+        };
+        return Ok((f.v1, feedback, Some(f.market.profile()), None));
+    }
+    if b.version != RFULL_CONFIG_SCHEMA_FEEDBACK {
+        if b.version != version {
+            return Err(schema());
+        }
+        let f: FundamentalConfig = decode_block(b, "fundamental")?;
+        if f.mode != MODE_EXOGENOUS {
+            return Err(RunFileError::InvalidConfig {
+                field: "fundamental.mode",
+            });
+        }
+        return Ok((f, Feedback::Exogenous, None, None));
+    }
+    let f: FundamentalConfigFeedback = decode_block(b, "fundamental")?;
+    if f.v1.mode != MODE_LINEAR_IMPACT {
+        return Err(RunFileError::InvalidConfig {
+            field: "fundamental.mode",
+        });
+    }
+    Ok((f.v1, feedback_record_of(&f.feedback, version)?, None, None))
+}
+
+/// True for a base version a feedback or market record may name.
+fn rfull_base(base: u16) -> bool {
+    (RFULL_CONFIG_SCHEMA..=RFULL_CONFIG_SCHEMA_LIBRARY).contains(&base) || rfull_slotted(base)
+}
+
+/// The feedback a feedback record declares over the blocks of `version`.
+fn feedback_record_of(r: &FeedbackRecord, version: u16) -> Result<Feedback, RunFileError> {
+    if r.base != version || !rfull_base(r.base) {
+        return Err(RunFileError::InvalidConfig {
+            field: "feedback.base",
+        });
+    }
+    let instruments =
+        FeedbackKinds::from_bits(r.instruments).map_err(|_| RunFileError::InvalidConfig {
+            field: "feedback.instruments",
+        })?;
+    Ok(Feedback::LinearImpact(LinearImpactParams {
+        lambda: r.lambda,
+        instruments,
+        cap: r.cap,
+    }))
+}
+
+/// The manifest of a new R-FULL run of `cfg`, without results. Its `RunId`
+/// is UUIDv5 of the scenario hash and the seed (CORE 7.1), so an R-FULL and
+/// an R-M3 run of one configuration and seed share it.
+///
+/// # Errors
+///
+/// A [`TapeError`] if the fingerprint cannot be computed.
+pub fn rfull_manifest(cfg: &RFullConfig, input: FingerprintInput) -> Result<Manifest, TapeError> {
+    let mut m = rfull_manifest_without_run_id(cfg, input)?;
+    identity::assign_run_id(&mut m)?;
+    Ok(m)
+}
+
+fn rfull_manifest_without_run_id(
+    cfg: &RFullConfig,
+    input: FingerprintInput,
+) -> Result<Manifest, TapeError> {
+    let [initial_config, agents, fundamental] =
+        rfull_blocks(cfg).map_err(|source| TapeError::Xenc {
+            file: run::MANIFEST,
+            source,
+        })?;
+    let mut m = manifest_without_run_id(&Rm2Config::short(cfg.seed), input)?;
+    m.trigger_cap = trigger_block_of(cfg.trigger_cap);
+    m.run.seed = cfg.seed;
+    m.run.start = cfg.start;
+    m.run.stop = StopCondition::AtTime(cfg.end());
+    m.initial_config = initial_config;
+    m.agents = agents;
+    m.fundamental = fundamental;
+    m.library = cfg
+        .library
+        .as_ref()
+        .map(library_blocks)
+        .transpose()
+        .map_err(|source| TapeError::Xenc {
+            file: run::MANIFEST,
+            source,
+        })?;
+    Ok(m)
+}
+
+/// Writes a finished R-FULL run to the new directory `dir` and seals it:
+/// the recorded inputs are replayed into the run's tape, whose output hash
+/// must be the live one.
+///
+/// # Errors
+///
+/// [`RunFileError::NotSealedLive`] without the live results or the
+/// recorded inputs, [`RunFileError::OutputHashMismatch`] if the written
+/// tape is not the live one, and tape errors.
+pub fn write_rfull_run(
+    dir: &Path,
+    cfg: &RFullConfig,
+    live: &RFullRun,
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    write_rfull_run_as(dir, cfg, live, input, None)
+}
+
+/// [`write_rfull_run`] for a run paced at the starting speed `k` (`serve`):
+/// the manifest records the paced clock mode and `k` (information only,
+/// never read by replay).
+///
+/// # Errors
+///
+/// As [`write_rfull_run`].
+pub fn write_rfull_run_paced(
+    dir: &Path,
+    cfg: &RFullConfig,
+    live: &RFullRun,
+    input: FingerprintInput,
+    k: Decimal,
+) -> Result<Manifest, RunFileError> {
+    write_rfull_run_as(dir, cfg, live, input, Some(k))
+}
+
+fn write_rfull_run_as(
+    dir: &Path,
+    cfg: &RFullConfig,
+    live: &RFullRun,
+    input: FingerprintInput,
+    paced: Option<Decimal>,
+) -> Result<Manifest, RunFileError> {
+    // `rfull_run_manifest` refuses a controlled agent (its runs are
+    // written by [`write_rfull_lockstep_run`]) before anything else.
+    let (m, end) = rfull_run_manifest(cfg, live, input, paced)?;
+    let recorded = live.recorded.as_ref().ok_or(RunFileError::NotSealedLive)?;
+    let mut w = RunWriter::create(dir, m, OutputMode::Persist, false)?;
+    crate::rfull::replay_into(cfg, recorded, w.tape())?;
+    let sealed = w.seal(end)?;
+    let hash = sealed.manifest.results.as_ref().map(|r| r.output_hash);
+    if hash != Some(live.tape.output_hash) {
+        return Err(RunFileError::OutputHashMismatch);
+    }
+    if paced.is_none() && !live.ingress {
+        // `serve` (paced) and a run with an ingress queue write their own
+        // `diag/` with the driver's lines.
+        write_execution_line(dir);
+    }
+    Ok(sealed.manifest)
+}
+
+/// The manifest (without results) of the live run `live` of `cfg` and its
+/// end reason, as [`write_rfull_run_paced`] seals it; `paced` is the speed
+/// factor of a paced run.
+///
+/// # Errors
+///
+/// [`RunFileError::InvalidConfig`] for a controlled agent,
+/// [`RunFileError::NotSealedLive`] for a run with no results, and the
+/// manifest's errors.
+pub fn rfull_run_manifest(
+    cfg: &RFullConfig,
+    live: &RFullRun,
+    input: FingerprintInput,
+    paced: Option<Decimal>,
+) -> Result<(Manifest, EndReason), RunFileError> {
+    if cfg.controlled.is_some() {
+        return Err(RunFileError::InvalidConfig {
+            field: "controlled",
+        });
+    }
+    let results = live.results.as_ref().ok_or(RunFileError::NotSealedLive)?;
+    let end = end_reason(results.end);
+    let mut m = rfull_manifest(cfg, input)?;
+    if let Some(k) = paced {
+        m.run.clock_mode = ClockMode::Paced;
+        m.run.speed_factor = k;
+    }
+    if live.ingress {
+        // As for R-M2: a run with an ingress queue accepts external
+        // participants, set at start (gateway.md 3.5; CORE 10.2).
+        m.run.external_participants = true;
+        m.run.tier = Tier::External;
+    }
+    Ok((m, end))
+}
+
+/// Writes a finished in process baseline run ([`crate::baseline_run`];
+/// XM6-17b) to the new directory `dir` and seals it: the manifest of `cfg`
+/// at config version [`RFULL_CONFIG_SCHEMA_BASELINE`], clock mode `Afap`,
+/// tier `CrossPlatform`, no lockstep group, outputs persisted, and the
+/// benchmark `group` of a baseline or tuning entry (DES-BENCH 10.1), which
+/// must name the block's baseline and the slot accounts. The run's
+/// inputs are replayed into the tape, whose output hash must be the
+/// run's. It replays with [`replay_rfull_dir`] and re-simulates with
+/// [`resim_into`].
+///
+/// # Errors
+///
+/// [`RunFileError::InvalidConfig`] without a baseline block,
+/// [`RunFileError::NotSealedLive`] for a run not sealed,
+/// [`RunFileError::OutputHashMismatch`] if the written tape is not the
+/// run's, and tape errors.
+pub fn write_rfull_baseline_run(
+    dir: &Path,
+    cfg: &RFullConfig,
+    run: &crate::baseline_run::BaselineRun,
+    group: Option<xynthex_tape::manifest::BenchmarkGroup>,
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    let b = cfg
+        .baselines
+        .as_ref()
+        .ok_or(RunFileError::InvalidConfig { field: "baselines" })?;
+    // The group names the block's baseline and the slots' accounts.
+    if let Some(g) = &group {
+        let slots: Vec<(u32, u32)> = cfg
+            .controlled
+            .as_ref()
+            .map(|c| c.agents().iter().map(|(a, c)| (a.0, c.0)).collect())
+            .unwrap_or_default();
+        if g.baseline != b.roster || g.agents != slots {
+            return Err(RunFileError::InvalidConfig { field: "benchmark" });
+        }
+    }
+    let tape = run.run.tape();
+    let live = tape.summary.as_ref().ok_or(RunFileError::NotSealedLive)?;
+    let mut m = rfull_manifest_without_run_id(cfg, input)?;
+    m.benchmark = group;
+    identity::assign_run_id(&mut m)?;
+    let mut w = RunWriter::create(dir, m, OutputMode::Persist, false)?;
+    crate::rfull::replay_into(cfg, tape.recorded(), w.tape())?;
+    let sealed = w.seal(end_reason(run.results.run.end))?;
+    let hash = sealed.manifest.results.as_ref().map(|r| r.output_hash);
+    if hash != Some(live.output_hash) {
+        return Err(RunFileError::OutputHashMismatch);
+    }
+    write_execution_line(dir);
+    Ok(sealed.manifest)
+}
+
+/// True if `t` is a decision instant `b_j = start + (j + 1) * step +
+/// decision_offset` of the controlled agents of `cfg` inside the run (ADR
+/// 0016 sections 3 and 15; XM6-27).
+fn rfull_decision_instant(cfg: &RFullConfig, t: SimTime) -> bool {
+    cfg.controlled.as_ref().is_some_and(|c| {
+        let first = cfg.start.0.saturating_add(c.decision_offset.0);
+        c.step.0 > 0 && t.0 > first && t <= cfg.end() && (t.0 - first).is_multiple_of(c.step.0)
+    })
+}
+
+/// The manifest of a lockstep R-FULL run of `cfg` before its seal (XM6-22):
+/// clock mode `Lockstep`, tier `External` (DES-MARL 1), the lockstep
+/// `group`, whose controlled ids must be the configuration's, and the
+/// refusals, each at a decision instant `start + (j + 1) * step`.
+fn rfull_lockstep_manifest(
+    cfg: &RFullConfig,
+    group: xynthex_tape::manifest::Lockstep,
+    refusals: &[(AgentId, SimTime)],
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    let c = cfg.controlled.as_ref().ok_or(RunFileError::InvalidConfig {
+        field: "controlled",
+    })?;
+    let ids: Vec<u32> = c.agents().iter().map(|(a, _)| a.0).collect();
+    if group.controlled().collect::<Vec<u32>>() != ids {
+        return Err(RunFileError::InvalidConfig { field: "lockstep" });
+    }
+    if refusals
+        .iter()
+        .any(|(a, t)| !ids.contains(&a.0) || !rfull_decision_instant(cfg, *t))
+    {
+        return Err(RunFileError::InvalidConfig { field: "refusals" });
+    }
+    let mut m = rfull_manifest_without_run_id(cfg, input)?;
+    m.run.clock_mode = ClockMode::Lockstep;
+    m.run.tier = Tier::External;
+    m.lockstep = Some(group);
+    if !refusals.is_empty() {
+        let list: Vec<(u32, SimTime)> = refusals.iter().map(|(a, t)| (a.0, *t)).collect();
+        m.refusals = Some(
+            SortedVec::from_unsorted(list)
+                .map_err(|_| RunFileError::InvalidConfig { field: "refusals" })?,
+        );
+    }
+    identity::assign_run_id(&mut m)?;
+    Ok(m)
+}
+
+/// Writes a finished lockstep R-FULL episode
+/// ([`crate::lockstep_rfull`]) to the new directory `dir` and seals it with
+/// its lockstep outcome (XM6-22; `docs/design/lockstep.md` 8): the manifest
+/// of `cfg` at config version [`RFULL_CONFIG_SCHEMA_LOCKSTEP`], clock mode
+/// `Lockstep`, tier `External`, the lockstep `group` and the refused
+/// actions (ADR 0016 section 15). The episode's inputs are replayed into
+/// the run's tape, whose output hash must be the episode's. It replays
+/// with [`replay_rfull_dir`] like any R-FULL run.
+///
+/// # Errors
+///
+/// [`RunFileError::InvalidConfig`] for a configuration without controlled
+/// agents, a group of other ids or a refusal off a decision instant;
+/// [`RunFileError::NotSealedLive`] for an episode not sealed;
+/// [`RunFileError::OutputHashMismatch`] if the written tape is not the
+/// episode's; and tape errors.
+#[allow(clippy::too_many_arguments)]
+pub fn write_rfull_lockstep_run(
+    dir: &Path,
+    cfg: &RFullConfig,
+    tape: &crate::lockstep_rfull::RFullEpisodeTape,
+    group: xynthex_tape::manifest::Lockstep,
+    outcome: xynthex_tape::manifest::LockstepOutcome,
+    refusals: &[(AgentId, SimTime)],
+    end: RunEnd,
+    input: FingerprintInput,
+) -> Result<Manifest, RunFileError> {
+    let live = tape.summary.as_ref().ok_or(RunFileError::NotSealedLive)?;
+    let m = rfull_lockstep_manifest(cfg, group, refusals, input)?;
+    // An episode keeps its `output_hash` only (lockstep.md 5.1): a replay
+    // recomputes the outputs and the journal it covers.
+    let mut w = RunWriter::create(dir, m, OutputMode::HashOnly, false)?;
+    crate::rfull::replay_into(cfg, tape.recorded(), w.tape())?;
+    let sealed = w.seal_with(end_reason(end), Some(outcome))?;
+    let hash = sealed.manifest.results.as_ref().map(|r| r.output_hash);
+    if hash != Some(live.output_hash) {
+        return Err(RunFileError::OutputHashMismatch);
+    }
+    write_execution_line(dir);
+    Ok(sealed.manifest)
+}
+
+/// The seed free scenario hash (CORE 7.1) of the lockstep R-FULL runs of
+/// `cfg`: the hash [`write_rfull_lockstep_run`] gives every episode of the
+/// configuration, whatever its seed, role, policy or `max_commands`, which
+/// the scenario hash does not cover (`xynthex_tape::identity`).
+///
+/// # Errors
+///
+/// As [`write_rfull_lockstep_run`] for the configuration and its manifest.
+pub fn lockstep_rfull_scenario_hash(
+    cfg: &RFullConfig,
+    input: FingerprintInput,
+) -> Result<[u8; 32], RunFileError> {
+    let ids: Vec<(u32, [u8; 32])> = cfg
+        .controlled
+        .as_ref()
+        .map(|c| c.agents().iter().map(|(a, _)| (a.0, [0; 32])).collect())
+        .ok_or(RunFileError::InvalidConfig {
+            field: "controlled",
+        })?;
+    let group = xynthex_tape::manifest::Lockstep {
+        max_commands: 1,
+        role: xynthex_tape::manifest::EvalRole::Training,
+        training_ref: None,
+        agents: SortedVec::new(ids)
+            .map_err(|_| RunFileError::InvalidConfig { field: "lockstep" })?,
+    };
+    let m = rfull_lockstep_manifest(cfg, group, &[], input)?;
+    Ok(identity::scenario_hash(&m)?)
+}
+
+/// What a replay of an R-FULL run directory left.
+pub struct ReplayedRFull {
+    /// The configuration read from the manifest.
+    pub config: RFullConfig,
+    /// The sealed output hash, equal to the replay's.
+    pub output_hash: [u8; 32],
+    /// The venue after the last input.
+    pub venue: Venue,
+    /// Whether the replay can certify (as [`ReplayedRun::conformance`]).
+    pub conformance: Conformance,
+    /// The refused actions of a lockstep run, each `(agent, b_j)` (ADR
+    /// 0016 section 15); empty otherwise.
+    pub refusals: Vec<(AgentId, SimTime)>,
+}
+
+/// The inputs of a run directory's `inputs.xt`, in order, as a replay
+/// takes them, unverified: it checks each frame, not the run (no
+/// manifest, hash or seal check). [`replay_rfull_dir`] verifies first.
+///
+/// # Errors
+///
+/// [`RunFileError::Io`] and the tape's and the bodies' errors.
+pub fn read_unverified_inputs(
+    dir: &Path,
+) -> Result<Vec<(u64, OrderKey, VenueInput)>, RunFileError> {
+    let file = File::open(dir.join(run::INPUTS)).map_err(|e| RunFileError::Io(e.to_string()))?;
+    let mut reader = InputReader::new(BufReader::new(file));
+    let mut recorded = Vec::new();
+    while let Some(rec) = reader.next_input()? {
+        let seq = rec.header.seq.get();
+        let input = input_from_bytes(&rec.body).map_err(RunFileError::Body)?;
+        recorded.push((
+            seq,
+            OrderKey {
+                t: rec.header.t,
+                class: rec.header.class,
+                sub: rec.header.sub,
+                ins: seq,
+            },
+            input,
+        ));
+    }
+    Ok(recorded)
+}
+
+/// Verifies an R-FULL run directory and replays its input tape on a fresh
+/// venue built from its manifest (CORE 10.3), checking the sealed output
+/// hash and that the journal on the tape rebuilds the final balances.
+///
+/// # Errors
+///
+/// As [`replay_run_dir`].
+pub fn replay_rfull_dir(
+    dir: &Path,
+    running: &FingerprintInput,
+) -> Result<ReplayedRFull, RunFileError> {
+    replay_rfull_checked(dir, running, false)
+}
+
+fn replay_rfull_checked(
+    dir: &Path,
+    running: &FingerprintInput,
+    allow_core_drift: bool,
+) -> Result<ReplayedRFull, RunFileError> {
+    let report = run::verify_dir(dir, running, allow_core_drift)?;
+    if !report.sealed {
+        return Err(RunFileError::Unsealed);
+    }
+    let config = rfull_config_of(&report.manifest)?;
+    let refusals: Vec<(AgentId, SimTime)> = report
+        .manifest
+        .refusals
+        .as_ref()
+        .map(|r| {
+            r.as_slice()
+                .iter()
+                .map(|(a, t)| (AgentId(*a), *t))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ids: Vec<u32> = config
+        .controlled
+        .as_ref()
+        .map(|c| c.agents().iter().map(|(a, _)| a.0).collect())
+        .unwrap_or_default();
+    if refusals
+        .iter()
+        .any(|(a, t)| !ids.contains(&a.0) || !rfull_decision_instant(&config, *t))
+    {
+        return Err(RunFileError::Tape(TapeError::Xenc {
+            file: run::MANIFEST,
+            source: XencError::Invalid {
+                what: "a refusal at an instant that is not a decision instant",
+            },
+        }));
+    }
+    // A baseline run (XM6-17b) stops where the environment truncates a
+    // policy episode, before the scheduled stop, as a lockstep run does.
+    let baseline = rfull_config_of(&report.manifest).is_ok_and(|c| c.baselines.is_some());
+    let results = report.manifest.results.ok_or(RunFileError::Unsealed)?;
+    let recorded = read_unverified_inputs(dir)?;
+    check_ingress(
+        report.manifest.run.external_participants,
+        report.manifest.lockstep.is_some() || baseline,
+        &report.manifest.run.stop,
+        recorded
+            .iter()
+            .map(|(seq, key, input)| (*seq, key.t, input)),
+    )?;
+    crate::rm2::check_sequence(recorded.iter().map(|(seq, key, input)| (*seq, *key, input)))
+        .map_err(RunFileError::Replay)?;
+    let mut writer = TapeWriter::new(Vec::new(), None, Vec::new(), false);
+    let venue = crate::rfull::replay_into(&config, &recorded, &mut writer)?;
+    let summary = writer.seal()?;
+    if summary.output_hash != results.output_hash {
+        return Err(RunFileError::OutputHashMismatch);
+    }
+    let journal = journal_of(dir, venue.exchange().ledger().journal())?;
+    check_journal_balances(&journal, venue.exchange().ledger().balances())?;
+    Ok(ReplayedRFull {
+        conformance: report.conformance,
+        config,
+        output_hash: results.output_hash,
+        venue,
+        refusals,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Version 5 is written only with feeds, so a
+    /// version 5 block with none is refused; a fixed set is written
+    /// ascending with no repeat, so any other list is refused.
+    #[test]
+    fn version_5_refuses_no_feeds_and_unsorted_fixed_sets() {
+        use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
+        use xynthex_driver::feed::{Conflation, LatencyModel};
+        let fixed = |ids: &[u32]| ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Fixed(ids.iter().map(|i| InstrumentId(*i)).collect()),
+            latency: LatencyModel::Fixed(SimDuration(1)),
+            conflation: Conflation::EveryDelta,
+        };
+        let mut cfg = RFullConfig::seconds(7, 1);
+        cfg.external_feeds = vec![fixed(&[1, 2])];
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.initial_config.version, 5);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        let rewrite = |f: &dyn Fn(&mut RFullInitialV5)| {
+            let mut i: RFullInitialV5 = decode_block(&m.initial_config, "initial_config").unwrap();
+            f(&mut i);
+            let mut m2 = m.clone();
+            m2.initial_config = block(SCHEMA_RFULL_INITIAL, 5, &i).unwrap();
+            rfull_config_of(&m2)
+        };
+        assert!(rewrite(&|_| {}).is_ok());
+        assert!(matches!(
+            rewrite(&|i| i.external_feeds.clear()),
+            Err(RunFileError::InvalidConfig {
+                field: "external_feeds"
+            })
+        ));
+        for ids in [vec![2, 1], vec![1, 1]] {
+            assert!(matches!(
+                rewrite(&|i| i.external_feeds[0].instruments =
+                    ids.iter().map(|i| InstrumentId(*i)).collect()),
+                Err(RunFileError::InvalidConfig {
+                    field: "external_feeds.set"
+                })
+            ));
+        }
+    }
+
+    /// XM6-22: version 7 is the feedback fundamental block
+    /// only, so an initial or agents block at 7 is refused; and a feedback
+    /// record whose base is not the other blocks' version is refused.
+    #[test]
+    fn version_7_blocks_and_a_foreign_feedback_base_are_refused() {
+        use xynthex_driver::fundamental::{FeedbackKinds, LinearImpactParams};
+        let mut cfg = RFullConfig::seconds(7, 6);
+        cfg.controlled = Some(crate::rfull::RFullControlled {
+            count: 1,
+            kind: "k".to_owned(),
+            crate_name: "c".to_owned(),
+            version: "0".to_owned(),
+            think: SimDuration(0),
+            step: SimDuration(1_000_000_000),
+            decision_offset: crate::rfull::LIBRARY_DECISION_OFFSET,
+        });
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.agents.version, RFULL_CONFIG_SCHEMA_LOCKSTEP);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        for which in ["initial", "agents"] {
+            let mut bad = m.clone();
+            match which {
+                "initial" => bad.initial_config.version = RFULL_CONFIG_SCHEMA_FEEDBACK,
+                _ => bad.agents.version = RFULL_CONFIG_SCHEMA_FEEDBACK,
+            }
+            assert!(
+                matches!(
+                    rfull_config_of(&bad),
+                    Err(RunFileError::ConfigSchema { .. })
+                ),
+                "{which} at 7"
+            );
+        }
+        let mut both = m.clone();
+        both.initial_config.version = RFULL_CONFIG_SCHEMA_FEEDBACK;
+        both.agents.version = RFULL_CONFIG_SCHEMA_FEEDBACK;
+        both.fundamental.version = RFULL_CONFIG_SCHEMA_FEEDBACK;
+        assert!(rfull_config_of(&both).is_err(), "every block at 7");
+
+        cfg.feedback = Feedback::LinearImpact(LinearImpactParams {
+            lambda: Decimal::new(1, 5),
+            instruments: FeedbackKinds::DEFAULT,
+            cap: Decimal::new(1, 2),
+        });
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_FEEDBACK);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        for base in [RFULL_CONFIG_SCHEMA, RFULL_CONFIG_SCHEMA_LIBRARY, 7, 9] {
+            let mut f: FundamentalConfigFeedback =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            f.feedback.base = base;
+            let mut bad = m.clone();
+            bad.fundamental =
+                block(SCHEMA_RFULL_FUNDAMENTAL, RFULL_CONFIG_SCHEMA_FEEDBACK, &f).unwrap();
+            assert!(
+                matches!(
+                    rfull_config_of(&bad),
+                    Err(RunFileError::InvalidConfig {
+                        field: "feedback.base"
+                    })
+                ),
+                "base {base}"
+            );
+        }
+    }
+
+    /// XM8-26: a market profile is the fundamental block at version 12 over
+    /// the base of the other blocks, alone, with external feeds and with
+    /// feedback; each reads back to the same config, a run without one
+    /// keeps its manifest, and a foreign base or a profile that breaks a
+    /// rule is refused.
+    #[test]
+    fn a_market_profile_round_trips_at_version_12() {
+        use crate::rfull::MarketProfile;
+        use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
+        use xynthex_driver::feed::{Conflation, LatencyModel};
+        use xynthex_driver::fundamental::{FeedbackKinds, LinearImpactParams};
+        let plain = RFullConfig::seconds(7, 1);
+        let before = rfull_manifest(&plain, fingerprint_input()).unwrap();
+        assert_eq!(before.fundamental.version, RFULL_CONFIG_SCHEMA);
+        let mut cfg = plain.clone().with_market(MarketProfile::LIQUID);
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET);
+        assert_eq!(m.initial_config, before.initial_config);
+        assert_eq!(m.agents, before.agents);
+        assert_ne!(m.run.run_id, before.run.run_id);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        cfg.external_feeds = vec![ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Fixed([InstrumentId(1)].into_iter().collect()),
+            latency: LatencyModel::Fixed(SimDuration(1)),
+            conflation: Conflation::EveryDelta,
+        }];
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.initial_config.version, RFULL_CONFIG_SCHEMA_FEEDS);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        cfg.feedback = Feedback::LinearImpact(LinearImpactParams {
+            lambda: Decimal::new(1, 5),
+            instruments: FeedbackKinds::DEFAULT,
+            cap: Decimal::new(1, 2),
+        });
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        let rewrite = |f: &dyn Fn(&mut FundamentalConfigMarket)| {
+            let mut b: FundamentalConfigMarket =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            f(&mut b);
+            let mut m2 = m.clone();
+            m2.fundamental =
+                block(SCHEMA_RFULL_FUNDAMENTAL, RFULL_CONFIG_SCHEMA_MARKET, &b).unwrap();
+            rfull_config_of(&m2)
+        };
+        assert!(rewrite(&|_| {}).is_ok());
+        assert!(matches!(
+            rewrite(&|b| b.base = RFULL_CONFIG_SCHEMA),
+            Err(RunFileError::InvalidConfig {
+                field: "market.base"
+            })
+        ));
+        assert!(matches!(
+            rewrite(&|b| b.feedback = None),
+            Err(RunFileError::InvalidConfig {
+                field: "fundamental.mode"
+            })
+        ));
+        assert!(matches!(
+            rewrite(&|b| b.market.linear_levels = 0),
+            Err(RunFileError::InvalidConfig {
+                field: "market.linear_ladder"
+            })
+        ));
+        assert!(matches!(
+            rewrite(&|b| b.market.options_half_spread = Decimal::ONE),
+            Err(RunFileError::InvalidConfig {
+                field: "market.options_half_spread"
+            })
+        ));
+        // What the makers and the reference engine would refuse, or run
+        // degenerate on: a size over the inventory limit, a half spread
+        // whose skew reaches 1, a surface far out of range.
+        type Alter<'a> = &'a dyn Fn(&mut FundamentalConfigMarket);
+        let refused: [(Alter, &str); 9] = [
+            (
+                &|b| b.market.linear_size_spot = 20_000,
+                "market.linear_size",
+            ),
+            (
+                &|b| b.market.linear_size_perpetual = 1_001,
+                "market.linear_size",
+            ),
+            (&|b| b.market.linear_size_future = 0, "market.linear_size"),
+            (
+                &|b| b.market.options_half_spread = Decimal::new(995, 3),
+                "market.options_half_spread",
+            ),
+            (
+                &|b| b.market.beta = Decimal::from(100_000_000_000_i64),
+                "market.vol",
+            ),
+            (&|b| b.market.a = Decimal::from(11), "market.vol"),
+            (&|b| b.market.sigma_base = Decimal::from(11), "market.vol"),
+            (&|b| b.market.f_max = Decimal::from(101), "market.vol"),
+            (&|b| b.market.noise_perpetual = 0, "market.noise_weights"),
+        ];
+        for (alter, field) in refused {
+            let got = rewrite(alter);
+            assert!(
+                matches!(got, Err(RunFileError::InvalidConfig { field: f }) if f == field),
+                "{field}: {got:?}"
+            );
+        }
+        // It composes with a library base (6) and a lockstep base (10).
+        let library = RFullConfig::jump_crash(51).with_market(MarketProfile::LIQUID);
+        let m = rfull_manifest(&library, fingerprint_input()).unwrap();
+        assert_eq!(m.initial_config.version, RFULL_CONFIG_SCHEMA_LIBRARY);
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET);
+        assert_eq!(rfull_config_of(&m).unwrap(), library);
+        let mut lockstep = RFullConfig::seconds(7, 6).with_market(MarketProfile::LIQUID);
+        lockstep.controlled = Some(crate::rfull::RFullControlled {
+            count: 1,
+            kind: "k".to_owned(),
+            crate_name: "c".to_owned(),
+            version: "0".to_owned(),
+            think: SimDuration(0),
+            step: SimDuration(1_000_000_000),
+            decision_offset: crate::rfull::LIBRARY_DECISION_OFFSET,
+        });
+        let m = rfull_manifest(&lockstep, fingerprint_input()).unwrap();
+        assert_eq!(m.agents.version, RFULL_CONFIG_SCHEMA_LOCKSTEP);
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET);
+        assert_eq!(rfull_config_of(&m).unwrap(), lockstep);
+    }
+
+    /// The refusals of an R-M2 feedback block over a
+    /// lockstep base.
+    #[test]
+    fn an_r_m2_feedback_block_is_checked() {
+        let mut cfg = Rm2Config::short(17);
+        cfg.arbitrageur = false;
+        cfg.controlled = Some(crate::rm2::ControlledConfig {
+            kind: "k".to_owned(),
+            crate_name: "c".to_owned(),
+            version: "0".to_owned(),
+            think: SimDuration(0),
+            step: SimDuration(1_000_000_000),
+            second: false,
+            rate_limit: None,
+        });
+        cfg.feedback = Feedback::LinearImpact(LinearImpactParams {
+            lambda: Decimal::new(1, 5),
+            instruments: FeedbackKinds::DEFAULT,
+            cap: Decimal::new(1, 2),
+        });
+        let mut m = manifest(&cfg, fingerprint_input()).unwrap();
+        m.lockstep = Some(xynthex_tape::manifest::Lockstep {
+            max_commands: 3,
+            role: xynthex_tape::manifest::EvalRole::Training,
+            training_ref: None,
+            agents: SortedVec::new(vec![(2, [1; 32])]).unwrap(),
+        });
+        assert_eq!(m.agents.version, CONFIG_SCHEMA_LOCKSTEP);
+        assert_eq!(m.fundamental.version, CONFIG_SCHEMA_RM2_FEEDBACK);
+        assert_eq!(config_of(&m).unwrap(), cfg);
+        let rewrite = |f: &dyn Fn(&mut FundamentalConfigFeedback)| {
+            let mut b: FundamentalConfigFeedback =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            f(&mut b);
+            let mut m2 = m.clone();
+            m2.fundamental = block(SCHEMA_FUNDAMENTAL, CONFIG_SCHEMA_RM2_FEEDBACK, &b).unwrap();
+            config_of(&m2)
+        };
+        let field = |r: Result<Rm2Config, RunFileError>| match r {
+            Err(RunFileError::InvalidConfig { field }) => field,
+            other => panic!("{other:?}"),
+        };
+        assert!(rewrite(&|_| {}).is_ok());
+        // A base-7 record in a base-9 lockstep manifest.
+        assert_eq!(field(rewrite(&|b| b.feedback.base = 7)), "feedback.base");
+        assert_eq!(field(rewrite(&|b| b.feedback.base = 11)), "feedback.base");
+        assert_eq!(
+            field(rewrite(&|b| b.v1.mode = MODE_EXOGENOUS)),
+            "fundamental.mode"
+        );
+        assert_eq!(
+            field(rewrite(&|b| b.feedback.instruments = 0xff)),
+            "feedback.instruments"
+        );
+        // Every block at the feedback version is no base at all.
+        let mut all = m.clone();
+        all.initial_config.version = CONFIG_SCHEMA_RM2_FEEDBACK;
+        all.agents.version = CONFIG_SCHEMA_RM2_FEEDBACK;
+        assert!(matches!(
+            config_of(&all),
+            Err(RunFileError::ConfigSchema { .. })
+        ));
+    }
+
+    #[test]
+    fn an_entry_after_the_last_input_is_a_bad_journal() {
+        let recorded = [Recorded {
+            seq: 1,
+            key: OrderKey {
+                t: SimTime(0),
+                class: 0,
+                sub: 0,
+                ins: 1,
+            },
+            input: VenueInput::Stop,
+        }];
+        let entry = JournalEntry {
+            seq: Seq(2),
+            t: SimTime(0),
+            cause: Cause::Fee,
+            asset: Asset::Quote,
+            debit: LedgerAccount::Ccp,
+            credit: LedgerAccount::Fees,
+            amount: 1,
+            refs: Refs::Endowment,
+        };
+        let mut tape = TapeWriter::new(Vec::new(), None, Vec::new(), false);
+        assert_eq!(
+            append(&mut tape, &recorded, &[], &[entry]).unwrap_err(),
+            RunFileError::BadJournal
+        );
+    }
+
+    // R-M2 short books no spot trade and no funding flow, so the encoding of
+    // every variant is checked here.
+    #[test]
+    fn every_journal_variant_round_trips() {
+        let causes = [
+            Cause::Endowment,
+            Cause::SpotTrade,
+            Cause::Premium,
+            Cause::Fee,
+            Cause::Rebate,
+            Cause::Realise,
+            Cause::Funding,
+            Cause::Exercise,
+            Cause::FuturesSettlement,
+            Cause::InsuranceDraw,
+            Cause::Adl,
+        ];
+        let accounts = [
+            LedgerAccount::Participant(AccountId(9)),
+            LedgerAccount::Ccp,
+            LedgerAccount::Fees,
+            LedgerAccount::External,
+            LedgerAccount::Insurance,
+        ];
+        let refs = [
+            Refs::Fill {
+                trade: TradeId(1),
+                exec: ExecId {
+                    seq: Seq(1),
+                    index: 2,
+                },
+                instrument: InstrumentId(2),
+            },
+            Refs::FundingInstant(SimTime(3)),
+            Refs::Settlement {
+                instrument: InstrumentId(4),
+                expiry: SimTime(5),
+            },
+            Refs::Endowment,
+            Refs::Adl {
+                instrument: InstrumentId(6),
+                exec: ExecId {
+                    seq: Seq(8),
+                    index: 9,
+                },
+            },
+            Refs::Account(AccountId(10)),
+        ];
+        for (i, cause) in causes.into_iter().enumerate() {
+            for debit in accounts {
+                for reference in refs {
+                    let entry = JournalEntry {
+                        seq: Seq(7),
+                        t: SimTime(8),
+                        cause,
+                        asset: if i % 2 == 0 {
+                            Asset::Quote
+                        } else {
+                            Asset::Base
+                        },
+                        debit,
+                        credit: LedgerAccount::Ccp,
+                        amount: i128::MAX,
+                        refs: reference,
+                    };
+                    let bytes = to_bytes(&Entry(&entry)).unwrap();
+                    assert_eq!(from_bytes::<DecodedEntry>(&bytes).unwrap().0, entry);
+                }
+            }
+        }
+    }
+}
+
+// ---- Identity, re-simulation and the execution line (XM5-07) ----
+
+/// Checks that the run group's `run_id` is the `RunId` of `manifest`
+/// (CORE 7.1; registry.md 2.1), so a run directory names its scenario and
+/// seed truthfully.
+///
+/// # Errors
+///
+/// [`RunFileError::RunIdMismatch`], or a tape error if the scenario hash
+/// cannot be computed.
+pub fn check_run_id(manifest: &Manifest) -> Result<(), RunFileError> {
+    let expected = identity::run_id_of(manifest)?;
+    if manifest.run.run_id == expected {
+        Ok(())
+    } else {
+        Err(RunFileError::RunIdMismatch {
+            recorded: manifest.run.run_id.clone(),
+            expected,
+        })
+    }
+}
+
+/// The input and output hashes of a re-simulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resimulated {
+    /// BLAKE3 of the regenerated `inputs.xt`.
+    pub input_hash: [u8; 32],
+    /// BLAKE3 of the regenerated output stream.
+    pub output_hash: [u8; 32],
+}
+
+/// Re-simulates the run `recorded` records (CORE 10.3, `xynthex resim`):
+/// the same agents, seed and configuration, run AFAP in memory, and checks
+/// that both the input hash and the output hash equal the recorded ones.
+///
+/// Before running anything it checks, in order: the format and the core
+/// fingerprint (no drift is allowed: a re-simulation certifies); the
+/// `RunId`; that the run is sealed; that it is not a lockstep run, refused
+/// whatever its tier since its actions came from outside
+/// (`docs/design/lockstep.md`); then that the agent crates of this build
+/// equal the recorded ones and that the tier allows this build
+/// (`compat::check_resim`, CORE 11 item 2).
+///
+/// # Errors
+///
+/// [`RunFileError::Tape`] with [`TapeError::Incompatible`] naming the
+/// field for a refusal, [`RunFileError::RunIdMismatch`],
+/// [`RunFileError::Unsealed`], the configuration errors of [`config_of`]
+/// and [`rfull_config_of`], [`RunFileError::InputHashMismatch`] and
+/// [`RunFileError::OutputHashMismatch`].
+pub fn resim(recorded: &Manifest, running: &FingerprintInput) -> Result<Resimulated, RunFileError> {
+    resim_streams(recorded, running, false).map(|(r, _)| r)
+}
+
+/// As [`resim`], and writes the re-simulated run to `dir`: `manifest_bytes`
+/// (the recorded `manifest.xm`) as `manifest.xm`, the regenerated
+/// `inputs.xt`, `index.xt` and, when the recorded run persisted them,
+/// `outputs.xt`. `dir` is then a run directory [`run_steps`] reads: the
+/// registry computes the results of a tapeless entry from it
+/// (`docs/design/registry.md` 12.3).
+///
+/// # Errors
+///
+/// As [`resim`], and [`RunFileError::Io`].
+pub fn resim_into(
+    recorded: &Manifest,
+    manifest_bytes: &[u8],
+    running: &FingerprintInput,
+    dir: &Path,
+) -> Result<Resimulated, RunFileError> {
+    let (r, (inputs, outputs, index)) = resim_streams(recorded, running, true)?;
+    let io = |e: std::io::Error| RunFileError::Io(e.to_string());
+    std::fs::create_dir_all(dir).map_err(io)?;
+    std::fs::write(dir.join(run::MANIFEST), manifest_bytes).map_err(io)?;
+    std::fs::write(dir.join(run::INPUTS), inputs).map_err(io)?;
+    std::fs::write(dir.join(run::INDEX), index).map_err(io)?;
+    if let Some(o) = outputs {
+        std::fs::write(dir.join(run::OUTPUTS), o).map_err(io)?;
+    }
+    Ok(r)
+}
+
+type Streams = (Vec<u8>, Option<Vec<u8>>, Vec<u8>);
+
+fn resim_streams(
+    recorded: &Manifest,
+    running: &FingerprintInput,
+    keep: bool,
+) -> Result<(Resimulated, Streams), RunFileError> {
+    compat::check(recorded, running, false)?;
+    check_run_id(recorded)?;
+    let results = recorded.results.as_ref().ok_or(RunFileError::Unsealed)?;
+    if recorded.lockstep.is_some() {
+        return Err(TapeError::Incompatible {
+            field: "lockstep".to_owned(),
+            recorded: "a lockstep run (reproducible only through the tape)".to_owned(),
+            running: "re-simulation".to_owned(),
+        }
+        .into());
+    }
+    let outputs = (keep && results.outputs_persisted).then(Vec::new);
+    let mut writer = TapeWriter::new(Vec::new(), outputs, Vec::new(), false);
+    if is_rfull(recorded) {
+        let cfg = rfull_config_of(recorded)?;
+        let fresh = rfull_manifest(&cfg, running.clone())?;
+        compat::check_resim(recorded, &fresh.build, &fresh.dependencies.agents)?;
+        if cfg.baselines.is_some() {
+            // An in process baseline run (XM6-17b): its baselines drive the
+            // controlled slots again, in this crate.
+            let run = crate::baseline_run::run(&cfg).map_err(RunFileError::Io)?;
+            crate::rfull::replay_into(&cfg, run.run.tape().recorded(), &mut writer)?;
+        } else {
+            let live = crate::rfull::run_with_mode(&cfg, &mut Afap, true);
+            let inputs = live.recorded.as_ref().ok_or(RunFileError::NotSealedLive)?;
+            crate::rfull::replay_into(&cfg, inputs, &mut writer)?;
+        }
+    } else {
+        let cfg = config_of(recorded)?;
+        let fresh = manifest(&cfg, running.clone())?;
+        compat::check_resim(recorded, &fresh.build, &fresh.dependencies.agents)?;
+        let live = crate::rm2::run(&cfg);
+        append(
+            &mut writer,
+            &live.tape.recorded,
+            &live.tape.encoded,
+            live.venue.exchange().ledger().journal(),
+        )?;
+    }
+    let summary = writer.seal()?;
+    if summary.input_hash != results.input_hash {
+        return Err(RunFileError::InputHashMismatch);
+    }
+    if summary.output_hash != results.output_hash {
+        return Err(RunFileError::OutputHashMismatch);
+    }
+    let (inputs, outputs, index) = writer.into_sinks();
+    Ok((
+        Resimulated {
+            input_hash: summary.input_hash,
+            output_hash: summary.output_hash,
+        },
+        (inputs.unwrap_or_default(), outputs, index),
+    ))
+}
+
+/// Writes `diag/driver.jsonl` in `dir` with the execution line alone: a
+/// new `ExecutionId` (CORE 7.1; registry.md 2.1), random and never hashed.
+/// Every AFAP run directory this crate writes has one; `serve` and runs
+/// with an ingress queue write their own with the driver's lines. The writer never fails
+/// its caller (`xynthex_tape::diag`); the id is returned.
+pub fn write_execution_line(dir: &Path) -> String {
+    let id = crate::serve::execution_id();
+    let mut file = DiagFile::create(&dir.join(DIAG), DRIVER, &id);
+    file.flush();
+    id
+}
+
+/// The build group of this build (CORE 10.2): the one an R-M2 manifest
+/// written now records, and what `xynthex registry add` compares a run's
+/// build with (`docs/design/registry.md` 4.1 step 4).
+#[must_use]
+pub fn running_build(input: &FingerprintInput) -> Build {
+    Build {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        git_commit: env!("XYNTHEX_GIT_COMMIT").to_owned(),
+        dirty: matches!(env!("XYNTHEX_GIT_DIRTY"), "true"),
+        rustc: env!("XYNTHEX_RUSTC").to_owned(),
+        target_triple: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+        profile: input.profile.clone(),
+        opt_level: input.opt_level.clone(),
+        features: SortedVec::new(Vec::new()).expect("empty"),
+        cargo_lock: hash_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/Cargo.lock"))),
+    }
+}
+
+/// What `xynthex replay` reports.
+#[derive(Debug)]
+pub struct ReplayReport {
+    /// The sealed output hash, equal to the replay's.
+    pub output_hash: [u8; 32],
+    /// Whether the replay can certify.
+    pub conformance: Conformance,
+    /// The recorded `run_id` is not a UUID: a run written before `RunId`
+    /// (XM5-06), replayed non-conforming, whose free text id is not checked.
+    pub legacy_run_id: Option<String>,
+}
+
+/// `xynthex replay <run-dir>` (CORE 10.3 steps 1 to 5) for a run directory
+/// of any scenario this build reads: the manifest's configuration blocks
+/// choose the R-FULL replay (R-FULL, R-M3, R-M4 and the library scenarios
+/// built on R-M3) or the R-M2 one. A lockstep run replays like any other
+/// (`docs/design/lockstep.md`; CORE 11 item 1). After the replay, the
+/// `RunId` is checked ([`check_run_id`]). A free text `run_id` (a run
+/// written before `RunId`, XM5-06) is reported, not refused, only by a
+/// non-conforming replay, which can never certify. With `allow_core_drift`, a
+/// different core fingerprint alone does not refuse the run, and the
+/// report is [`Conformance::NonConforming`]: it can never certify.
+///
+/// # Errors
+///
+/// As [`replay_run_dir`] and [`replay_rfull_dir`], and
+/// [`RunFileError::RunIdMismatch`].
+pub fn replay_any(
+    dir: &Path,
+    running: &FingerprintInput,
+    allow_core_drift: bool,
+) -> Result<ReplayReport, RunFileError> {
+    // The dispatch reads the manifest; the replay verifies it.
+    let bytes =
+        std::fs::read(dir.join(run::MANIFEST)).map_err(|e| RunFileError::Io(e.to_string()))?;
+    let manifest = Manifest::from_file(&bytes).ok().map(|(m, _)| m);
+    let (output_hash, conformance) = if manifest.as_ref().is_some_and(is_rfull) {
+        let r = replay_rfull_checked(dir, running, allow_core_drift)?;
+        (r.output_hash, r.conformance)
+    } else {
+        let r = replay_checked(dir, None, running, &mut Afap, allow_core_drift)?;
+        (r.output_hash, r.conformance)
+    };
+    // The replay accepted the manifest, so it decodes.
+    let mut legacy_run_id = None;
+    if let Some(m) = &manifest {
+        let free_text = uuid::Uuid::try_parse(&m.run.run_id).is_err();
+        if free_text && matches!(conformance, Conformance::NonConforming { .. }) {
+            // A diagnostic replay of a run written before `RunId`.
+            legacy_run_id = Some(m.run.run_id.clone());
+        } else {
+            check_run_id(m)?;
+        }
+    }
+    Ok(ReplayReport {
+        output_hash,
+        conformance,
+        legacy_run_id,
+    })
+}
+
+/// The in process scenario hash of a baseline or tuning run (XM6-17c2;
+/// DES-REG 12.5 item 4): the scenario hash of its R-FULL configuration
+/// without the baseline block, so that every member and point of a row's
+/// scenario binds to the one hash of its name. Any other manifest's
+/// scenario hash is returned as is.
+///
+/// # Errors
+///
+/// A configuration that does not read, and tape errors.
+pub fn baseline_scenario_hash(manifest: &Manifest) -> Result<[u8; 32], RunFileError> {
+    if is_rfull(manifest) {
+        let mut cfg = rfull_config_of(manifest)?;
+        if cfg.baselines.take().is_some() {
+            let m = rfull_manifest(&cfg, fingerprint_input())?;
+            return Ok(identity::scenario_hash(&m)?);
+        }
+    }
+    Ok(identity::scenario_hash(manifest)?)
+}
+
+/// The in process scenario hash of the baseline runs of `scenario` on
+/// `slots` ([`baseline_scenario_hash`] of any of them).
+///
+/// # Errors
+///
+/// A configuration that does not validate, and tape errors.
+pub fn baseline_scenario_hash_of(
+    scenario: &RFullConfig,
+    slots: crate::rfull::RFullControlled,
+) -> Result<[u8; 32], RunFileError> {
+    let cfg = RFullConfig {
+        controlled: Some(slots),
+        baselines: None,
+        ..scenario.clone()
+    };
+    let m = rfull_manifest(&cfg, fingerprint_input())?;
+    Ok(identity::scenario_hash(&m)?)
+}
+
+/// XM7-05: the build values of the origin `build.rs` chose. From an
+/// unpacked `.crate` every core tree is `crate-<version>` and the commit
+/// and dirty flag are those of `.cargo_vcs_info.json`; in the git
+/// workspace no tree is a declared marker (`tests/run_files.rs` checks the
+/// git values themselves).
+#[cfg(test)]
+mod build_origin {
+    use super::{fingerprint_input, running_build};
+
+    /// `(sha1, dirty)` of the package's `.cargo_vcs_info.json`, if any.
+    fn vcs_info() -> Option<(String, bool)> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/.cargo_vcs_info.json");
+        let text = std::fs::read_to_string(path).ok()?;
+        let info: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let sha = info["git"]["sha1"].as_str().expect("git.sha1").to_owned();
+        let dirty = info["git"]["dirty"].as_bool().unwrap_or(false);
+        Some((sha, dirty))
+    }
+
+    #[test]
+    fn the_build_values_follow_the_origin() {
+        let input = fingerprint_input();
+        let build = running_build(&input);
+        let trees = input.source_trees.as_slice();
+        assert_eq!(trees.len(), 4, "the four core crates");
+        // `scripts/package-check.sh` states the origin it tests, so a wrong
+        // origin cannot pass through the other arm.
+        if let Ok(expected) = std::env::var("XYNTHEX_EXPECT_BUILD_ORIGIN") {
+            assert_eq!(
+                env!("XYNTHEX_BUILD_ORIGIN"),
+                expected,
+                "the expected origin"
+            );
+        }
+        match env!("XYNTHEX_BUILD_ORIGIN") {
+            "package" => {
+                let marker = format!("crate-{}", env!("CARGO_PKG_VERSION"));
+                for (name, tree) in trees {
+                    assert_eq!(tree, &marker, "{name}");
+                }
+                let (commit, dirty) = vcs_info().unwrap_or(("unknown".to_owned(), true));
+                assert_eq!(build.git_commit, commit);
+                assert_eq!(build.dirty, dirty);
+            }
+            "workspace" => {
+                for (name, tree) in trees {
+                    assert!(!tree.starts_with("crate-"), "{name}: {tree}");
+                }
+            }
+            other => panic!("origin {other}"),
+        }
+    }
+}

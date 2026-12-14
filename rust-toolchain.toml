@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned for bit reproducible builds on both reference targets
+# (x86_64 Linux and aarch64 macOS); the same pin as bench/.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

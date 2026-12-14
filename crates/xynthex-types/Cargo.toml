@@ -1,0 +1,26 @@
+[package]
+name = "xynthex-types"
+description = "Ids, units, quanta, instrument configuration and publication rounding."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-types"
+readme = "../../README.md"
+keywords = ["exchange", "simulation", "trading", "decimal", "options"]
+categories = ["simulation", "finance"]
+publish = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = { version = "1.6", default-features = false, features = ["std"] }
+rust_decimal_macros = "1.40"

@@ -1,0 +1,524 @@
+// Trigger orders on the ticket (XM8-15b; gateway.md 13.8.4): a stop
+// market, a stop limit or a take profit, watching the last trade, the mark
+// or the index. The venue holds the trigger and sends the child when the
+// value crosses the level; nothing is evaluated in the browser.
+import {
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type SyntheticEvent,
+  type ReactNode,
+} from 'react';
+import type { OrdersClient, TriggerTicket } from '../client/orders';
+import type { Instrument, MarketStore } from '../store/market';
+import { notional } from '../store/pnl';
+import { useStoreKey } from './hooks';
+import {
+  formatPublished,
+  parsePrice,
+  parseQuantity,
+  showMoneyExact,
+  showPrice,
+  UnitsError,
+  type Lots,
+  type Ticks,
+} from '../units';
+import type { OrderSide, Tif, TriggerOp, TriggerSource } from '../wire/orders';
+import { TpSlFields } from './TpSl';
+import { cancelText, rejectText } from './triggerText';
+import { acrossText, showValue, sourceValue, triggerCrossed } from './triggerCross';
+import { ConfirmBar } from './ConfirmBar';
+import { triggerClosed } from '../store/run';
+import { Icon } from './Icon';
+import { sideBadge } from './sideBadge';
+import { sizeProblem } from './sizeLimits';
+import ui from './ui.module.css';
+
+/** What the Stop tab places. `tpsl` is a take profit and stop loss pair on the position. */
+export type StopKind = 'stopMarket' | 'stopLimit' | 'takeProfit' | 'tpsl';
+
+/**
+ * The comparison of a stop or a take profit, as FIX gives it from the side
+ * (OrdType 3 and 4 against J): a buy stop triggers at or above its level, a
+ * sell stop at or below; a take profit the other way.
+ */
+export function triggerOp(kind: 'stop' | 'takeProfit', side: OrderSide): TriggerOp {
+  const above = side === 'buy';
+  return (kind === 'stop') === above ? 'atOrAbove' : 'atOrBelow';
+}
+
+export function useOrdersVersion(orders: OrdersClient): number {
+  return useSyncExternalStore(
+    (l) => orders.subscribe(l),
+    () => orders.version(),
+  );
+}
+
+export function useAccountKey(orders: OrdersClient, key: string): number {
+  return useSyncExternalStore(
+    (l) => orders.account.subscribe(key, l),
+    () => orders.account.version(key),
+  );
+}
+
+/** The ticket of the form, or why it cannot be sent. */
+export function stopTicket(
+  i: Instrument,
+  f: {
+    kind: Exclude<StopKind, 'tpsl'>;
+    side: OrderSide;
+    source: TriggerSource;
+    level: string;
+    price: string;
+    tif: Tif;
+    qty: string;
+    reduceOnly: boolean;
+  },
+  /** The account's signed position on `i`: a reduce-only trigger for all of it may be below `minQty`. */
+  position = 0n,
+): TriggerTicket | string {
+  let level: Ticks;
+  let qty: Lots;
+  let price = 0n as Ticks;
+  try {
+    level = parsePrice(f.level, i.tick);
+  } catch (e) {
+    if (e instanceof UnitsError) return 'Trigger price must be a positive multiple of the tick';
+    throw e;
+  }
+  try {
+    qty = parseQuantity(f.qty, i.lot);
+  } catch (e) {
+    if (e instanceof UnitsError)
+      return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
+    throw e;
+  }
+  // The venue checks the size limits at placement (CORE 8.3.5).
+  // A trigger rests: below the minimum it is refused, with the sentence
+  // that sends a reduce-only one to Close (no dust close for a trigger).
+  const size = sizeProblem(
+    i,
+    qty,
+    f.reduceOnly && i.kind !== 'Spot' ? { position, side: f.side, atMarket: false } : null,
+  );
+  if (size !== null) return size;
+  if (f.kind === 'stopLimit') {
+    try {
+      price = parsePrice(f.price, i.tick);
+    } catch (e) {
+      if (e instanceof UnitsError) return 'Limit price must be a positive multiple of the tick';
+      throw e;
+    }
+  }
+  return {
+    instrument: i.id,
+    side: f.side,
+    qty,
+    source: f.source,
+    op: triggerOp(f.kind === 'takeProfit' ? 'takeProfit' : 'stop', f.side),
+    level,
+    ordType: f.kind === 'stopLimit' ? 'limit' : 'market',
+    price,
+    tif: f.tif,
+    reduceOnly: f.reduceOnly,
+  };
+}
+
+/**
+ * An accepted trigger's state now, from the account view and its reports:
+ * resting while open; fired, or cancelled and why, once it left.
+ */
+export function restingText(orders: OrdersClient, clOrdId: bigint, session: number | null): string {
+  const a = orders.account;
+  if (a.openTriggers().some((t) => t.clOrdId === clOrdId && t.session === session)) {
+    return 'Trigger resting at the venue';
+  }
+  const notes = a.triggerEvents();
+  const id = notes.find(
+    (n) => n.what === 'accepted' && n.clOrdId === clOrdId && n.session === session,
+  )?.triggerId;
+  // Its accept has left the kept reports, and it is not open.
+  if (id === undefined || id === null) return 'Trigger no longer open';
+  const end = notes.find(
+    (n) => n.triggerId === id && (n.what === 'fired' || n.what === 'cancelled'),
+  );
+  // Accepted, and no end reported (the view may follow the report): resting.
+  if (end === undefined) return 'Trigger resting at the venue';
+  return end.what === 'fired'
+    ? 'The trigger fired: its child order was sent'
+    : `The trigger was ${cancelText(end.reason ?? '')}`;
+}
+
+/** The ticket's preview line: the level against the source now, and the child's notional. */
+function Preview({ market, i, t }: { market: MarketStore; i: Instrument; t: TriggerTicket }) {
+  useStoreKey(market, `trades:${i.id}`);
+  useStoreKey(market, `mark:${i.id}`);
+  useStoreKey(market, 'reference');
+  useStoreKey(market, 'connection');
+  const now = sourceValue(market, i, t.source);
+  const at = t.ordType === 'limit' ? t.price : t.level;
+  const cash = notional(at, t.qty, i);
+  return (
+    <p role="group" className={ui.caption} aria-label="trigger preview">
+      {sideBadge(t.side)} {t.ordType === 'limit' ? 'limit' : 'market'} when {t.source}{' '}
+      {t.op === 'atOrAbove' ? '≥' : '≤'} {showPrice(t.level, i.tick)}
+      {now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about{' '}
+      {showMoneyExact(cash)} USDC{t.ordType === 'market' ? ' at the level' : ''}.
+      {now !== null && triggerCrossed(t.op, t.level, i, now) && (
+        <strong className={ui.noticeError} role="alert">
+          {' '}
+          <Icon name="warning" size={12} /> {acrossText(t.source)}.
+        </strong>
+      )}
+    </p>
+  );
+}
+
+const KINDS: readonly { value: StopKind; label: string }[] = [
+  { value: 'stopMarket', label: 'Stop market' },
+  { value: 'stopLimit', label: 'Stop limit' },
+  { value: 'takeProfit', label: 'Take profit' },
+  { value: 'tpsl', label: 'TP/SL on position' },
+];
+
+const SOURCES: readonly { value: TriggerSource; label: string }[] = [
+  { value: 'last', label: 'Last' },
+  { value: 'mark', label: 'Mark' },
+  { value: 'index', label: 'Index' },
+];
+
+/** The sources an instrument's triggers can watch: an option has no index of its own. */
+export function sourcesOf(i: Instrument): readonly { value: TriggerSource; label: string }[] {
+  return i.kind === 'Option' ? SOURCES.filter((s) => s.value !== 'index') : SOURCES;
+}
+
+/** A field with its visible label, as the ticket's fields. */
+function Field({
+  label,
+  hint,
+  id,
+  children,
+}: {
+  label: string;
+  hint?: string | undefined;
+  id: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={ui.field}>
+      <label className={ui.fieldLabel} htmlFor={id}>
+        <span>{label}</span>
+        {hint !== undefined && <span className={ui.fieldHint}>{hint}</span>}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+export function StopTab({
+  orders,
+  instrument: i,
+  market,
+}: {
+  orders: OrdersClient;
+  instrument: Instrument;
+  market?: MarketStore | undefined;
+}) {
+  useOrdersVersion(orders);
+  useAccountKey(orders, 'session');
+  useAccountKey(orders, 'positions');
+  useAccountKey(orders, 'triggers');
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<StopKind>('stopMarket');
+  const [side, setSide] = useState<OrderSide>('sell');
+  const [picked, setSource] = useState<TriggerSource>('last');
+  const [level, setLevel] = useState('');
+  const [price, setPrice] = useState('');
+  const [tif, setTif] = useState<Tif>('gtc');
+  const [qty, setQty] = useState('');
+  const [reduceOnly, setReduceOnly] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<string[] | null>(null);
+  const placeRef = useRef<HTMLButtonElement>(null);
+  const sources = sourcesOf(i);
+  // An option has no index: a source picked on another instrument falls back to the mark.
+  const source = sources.some((x) => x.value === picked) ? picked : 'mark';
+  // Closed on a settling or expired instrument, as the ticket says it.
+  const shut = triggerClosed(i.status);
+  const live =
+    orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
+  const r = sent === null ? undefined : orders.request(sent);
+  const pending = orders.pending('placeTrigger');
+  const ticket =
+    kind === 'tpsl'
+      ? 'n/a'
+      : stopTicket(
+          i,
+          { kind, side, source, level, price, tif, qty, reduceOnly },
+          orders.account.positionLots(i.id),
+        );
+  const now =
+    market === undefined || typeof ticket === 'string'
+      ? null
+      : sourceValue(market, i, ticket.source);
+  const across =
+    typeof ticket !== 'string' && now !== null && triggerCrossed(ticket.op, ticket.level, i, now);
+  const send = () => {
+    setConfirm(null);
+    if (kind === 'tpsl') return;
+    const t = stopTicket(
+      i,
+      { kind, side, source, level, price, tif, qty, reduceOnly },
+      orders.account.positionLots(i.id),
+    );
+    if (typeof t === 'string') {
+      setProblem(t);
+      return;
+    }
+    setProblem(null);
+    const reqId = orders.placeTrigger(t);
+    if (reqId === null) setProblem('Not sent: no open session, or a placement is pending');
+    else setSent(reqId);
+  };
+  // Which field the problem is about, for its aria-invalid.
+  const bad = (what: string) =>
+    problem?.startsWith(what) === true
+      ? { 'aria-invalid': true, 'aria-describedby': `${id}e` }
+      : {};
+  // The form's submit: Place, or Enter in a field (the native implicit submit).
+  const onSubmit = (e: SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (kind === 'tpsl' || pending || !live) return;
+    if (across) {
+      setConfirm([
+        `${ticket.source} ${showValue(now, i)} now, level ${showPrice(ticket.level, i.tick)}`,
+      ]);
+    } else send();
+  };
+  const label = KINDS.find((k) => k.value === kind)?.label.toLowerCase() ?? '';
+  return (
+    <form aria-label="stop orders" onSubmit={onSubmit}>
+      <div className={ui.row}>
+        <span className={ui.secondary}>Stop / trigger orders</span>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          {open ? 'Hide' : 'Stop'}
+        </button>
+      </div>
+      {open && (
+        <div className={ui.field}>
+          <div className={ui.row}>
+            <Field label="Type" id={`${id}k`}>
+              <select
+                id={`${id}k`}
+                className={ui.select}
+                aria-label="trigger type"
+                value={kind}
+                onChange={(e) => {
+                  setKind(e.target.value as StopKind);
+                  setProblem(null);
+                  setConfirm(null);
+                }}
+              >
+                {KINDS.map((k) => (
+                  <option key={k.value} value={k.value}>
+                    {k.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Watches" id={`${id}s`}>
+              <select
+                id={`${id}s`}
+                className={ui.select}
+                aria-label="trigger source"
+                value={source}
+                onChange={(e) => {
+                  setSource(e.target.value as TriggerSource);
+                }}
+              >
+                {sources.map((x) => (
+                  <option key={x.value} value={x.value}>
+                    {x.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          {kind === 'tpsl' ? (
+            market === undefined ? null : orders.account.positionLots(i.id) === 0n ? (
+              <p className={ui.caption}>No position to protect</p>
+            ) : (
+              <TpSlFields
+                orders={orders}
+                market={market}
+                instrument={i}
+                lots={orders.account.positionLots(i.id)}
+                source={source}
+              />
+            )
+          ) : (
+            <>
+              <div className={ui.row}>
+                <Field label="Side" id={`${id}d`}>
+                  <select
+                    id={`${id}d`}
+                    className={ui.select}
+                    aria-label="trigger side"
+                    value={side}
+                    onChange={(e) => {
+                      setSide(e.target.value as OrderSide);
+                      setProblem(null);
+                      setConfirm(null);
+                    }}
+                  >
+                    <option value="buy">Buy</option>
+                    <option value="sell">Sell</option>
+                  </select>
+                </Field>
+                <label className={ui.secondary}>
+                  <input
+                    type="checkbox"
+                    className={ui.checkbox}
+                    aria-label="reduce only"
+                    checked={reduceOnly}
+                    onChange={(e) => {
+                      setReduceOnly(e.target.checked);
+                    }}
+                  />{' '}
+                  Reduce only
+                </label>
+              </div>
+              <Field label="Trigger price" hint={`tick ${formatPublished(i.tick)}`} id={`${id}l`}>
+                <span className={ui.inputBox}>
+                  <input
+                    id={`${id}l`}
+                    aria-label="trigger price"
+                    {...bad('Trigger price')}
+                    inputMode="decimal"
+                    value={level}
+                    onChange={(e) => {
+                      setLevel(e.target.value);
+                      setProblem(null);
+                      setConfirm(null);
+                    }}
+                  />
+                </span>
+              </Field>
+              {kind === 'stopLimit' && (
+                <div className={ui.row}>
+                  <Field label="Limit price" id={`${id}p`}>
+                    <span className={ui.inputBox}>
+                      <input
+                        id={`${id}p`}
+                        aria-label="limit price"
+                        {...bad('Limit price')}
+                        inputMode="decimal"
+                        value={price}
+                        onChange={(e) => {
+                          setPrice(e.target.value);
+                          setProblem(null);
+                          setConfirm(null);
+                        }}
+                      />
+                    </span>
+                  </Field>
+                  <Field label="Time in force" id={`${id}t`}>
+                    <select
+                      id={`${id}t`}
+                      className={ui.select}
+                      aria-label="stop time in force"
+                      value={tif}
+                      onChange={(e) => {
+                        setTif(e.target.value as Tif);
+                      }}
+                    >
+                      <option value="gtc">GTC</option>
+                      <option value="ioc">IOC</option>
+                      <option value="fok">FOK</option>
+                    </select>
+                  </Field>
+                </div>
+              )}
+              <Field
+                label={i.kind === 'Option' ? 'Contracts' : 'Quantity'}
+                hint={`lot ${formatPublished(i.lot)}`}
+                id={`${id}q`}
+              >
+                <span className={ui.inputBox}>
+                  <input
+                    id={`${id}q`}
+                    aria-label="trigger quantity"
+                    {...bad('Quantity')}
+                    inputMode="decimal"
+                    value={qty}
+                    onChange={(e) => {
+                      setQty(e.target.value);
+                      setProblem(null);
+                      setConfirm(null);
+                    }}
+                  />
+                </span>
+              </Field>
+              {market !== undefined && typeof ticket !== 'string' && (
+                <Preview market={market} i={i} t={ticket} />
+              )}
+              <button
+                type="submit"
+                className={`${ui.button} ${ui.small}`}
+                ref={placeRef}
+                // Not disabled while the answer is pending: the focus stays on it.
+                aria-disabled={!live || pending}
+                disabled={!live}
+              >
+                Place {label}
+              </button>
+              {shut !== null && (
+                <p className={ui.muted} role="status">
+                  {shut}
+                </p>
+              )}
+              {confirm !== null && (
+                <ConfirmBar
+                  text={acrossText(source)}
+                  detail={confirm}
+                  action={`Place ${label} anyway`}
+                  openerRef={placeRef}
+                  onConfirm={send}
+                  onCancel={() => {
+                    setConfirm(null);
+                  }}
+                />
+              )}
+              {problem !== null && (
+                <p id={`${id}e`} className={ui.noticeError} role="alert">
+                  {problem}
+                </p>
+              )}
+              {r !== undefined && problem === null && (
+                <p className={ui.caption} role="status">
+                  {r.state === 'rejected'
+                    ? `Rejected: ${rejectText(r.reason ?? '')}`
+                    : r.state === 'accepted'
+                      ? restingText(orders, r.clOrdId, r.session)
+                      : r.state === 'pending'
+                        ? 'Sent'
+                        : 'Not confirmed'}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </form>
+  );
+}

@@ -1,0 +1,3981 @@
+//! The venue state machine (XM2-18a): a whole small run through every step
+//! of CORE 2.2, with the ledger at zero after every input, the same outputs
+//! on every run and a golden hash in both CI jobs.
+
+use rust_decimal_macros::dec;
+use uuid::Uuid;
+use xynthex_core::checkpoint::{Checkpoint, CheckpointError, SegmentMeta, WorldId, state_digest};
+use xynthex_core::exchange::{CoreInput, Exchange};
+use xynthex_core::funding::{FundingEngine, FundingParams};
+use xynthex_core::ledger::collateral::CollateralView;
+use xynthex_core::ledger::collateral::MarginParams;
+use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
+use xynthex_core::ledger::{Asset, Ledger, LedgerAccount, LedgerInput};
+use xynthex_core::liquidation::{
+    AdlRecord, LiquidationParams, LiquidationRecord, Outcome, PlanOrder, Target,
+};
+use xynthex_core::orders::{NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif};
+use xynthex_core::outputs::{CoreOutput, RejectReason};
+use xynthex_core::posting::LedgeredExchange;
+use xynthex_core::reference::{IndexSource, ReferenceEngine, ReferenceParams, VolSurface};
+use xynthex_core::risk::Gate;
+use xynthex_core::router::{InstrumentStatus, Router};
+use xynthex_core::scenario_margin::{MarginRule, PmParams};
+use xynthex_core::sessions::{CloseReason, SessionClose, SessionOpen};
+use xynthex_core::triggers::{
+    CancelTrigger, PlaceTrigger, TriggerCancelReason, TriggerChild, TriggerCommand, TriggerEvent,
+    TriggerOp, TriggerReject, TriggerSource,
+};
+use xynthex_core::venue::{Venue, VenueInput, VenueOutput, VenueStep};
+use xynthex_core::{BookClockSetter, SimBookClock};
+use xynthex_types::{
+    AccountId, AgentId, AssetCode, BaseQ, CashQ, CashQuantum, ClOrdId, DatedTerms, Decimal,
+    FeeScheduleId, InstrumentId, InstrumentKind, InstrumentSpec, Lots, OptionRight,
+    PublicationDecimals, Seq, SimDuration, SimTime, Ticks, ValidatedSpec,
+};
+
+const MM: AccountId = AccountId(1);
+const TAKER: AccountId = AccountId(2);
+const SPOT: InstrumentId = InstrumentId(0);
+const PERP: InstrumentId = InstrumentId(1);
+const FUT: InstrumentId = InstrumentId(2);
+const CALL: InstrumentId = InstrumentId(3);
+const PUT: InstrumentId = InstrumentId(4);
+/// Expiry 120 s after t0, with a 4 s window.
+const EXPIRY_S: u64 = 120;
+
+fn sec(s: u64) -> SimTime {
+    SimTime::from_millis(s * 1_000).unwrap()
+}
+fn dur(s: u64) -> SimDuration {
+    SimDuration::from_millis(s * 1_000).unwrap()
+}
+
+fn spec(id: InstrumentId, kind: InstrumentKind, m: Decimal) -> ValidatedSpec {
+    let dated = kind.is_dated().then(|| DatedTerms {
+        expiry: sec(EXPIRY_S),
+        listing_time: sec(0),
+        settlement_window: dur(4),
+        date_key: None,
+    });
+    let lot = if kind == InstrumentKind::Spot {
+        dec!(0.001)
+    } else {
+        Decimal::ONE
+    };
+    let mut spec = InstrumentSpec {
+        id,
+        symbol: String::new(),
+        kind,
+        underlying: AssetCode::new("XYZ").unwrap(),
+        quote: AssetCode::new("USDC").unwrap(),
+        settlement: AssetCode::new("USDC").unwrap(),
+        contract_size: m,
+        tick: dec!(0.01),
+        lot,
+        min_qty: Lots(1),
+        max_qty: Lots(1_000_000),
+        fee_schedule: FeeScheduleId(0),
+        dated,
+    };
+    spec.symbol = spec.canonical_symbol().unwrap();
+    spec.validate(CashQuantum::MICRO).unwrap()
+}
+
+fn specs() -> Vec<ValidatedSpec> {
+    vec![
+        spec(SPOT, InstrumentKind::Spot, Decimal::ONE),
+        spec(PERP, InstrumentKind::Perpetual, Decimal::ONE),
+        spec(FUT, InstrumentKind::Future, dec!(0.01)),
+        spec(
+            CALL,
+            InstrumentKind::Option {
+                strike: 100,
+                right: OptionRight::Call,
+            },
+            dec!(0.1),
+        ),
+        spec(
+            PUT,
+            InstrumentKind::Option {
+                strike: 100,
+                right: OptionRight::Put,
+            },
+            dec!(0.1),
+        ),
+    ]
+}
+
+fn fees(spec: &ValidatedSpec) -> FeeSchedule {
+    if matches!(spec.spec().kind, InstrumentKind::Option { .. }) {
+        FeeSchedule {
+            maker_bps: dec!(3),
+            taker_bps: dec!(3),
+            basis: FeeBasis::UnderlyingCapped { cap: dec!(0.125) },
+        }
+    } else {
+        FeeSchedule {
+            maker_bps: dec!(-1),
+            taker_bps: dec!(5),
+            basis: FeeBasis::Notional,
+        }
+    }
+}
+
+fn venue() -> (Venue, BookClockSetter) {
+    venue_with(&[MM, TAKER], 0)
+}
+
+/// A venue over `accounts`, each endowed with 1,000,000 USDC and 1000 XYZ,
+/// and MM's cash moved by `mm_cash` quanta.
+fn venue_with(accounts: &[AccountId], mm_cash: i128) -> (Venue, BookClockSetter) {
+    venue_funded(accounts, mm_cash, 0)
+}
+
+/// [`venue_with`] with `fund` quanta in `INSURANCE`.
+fn venue_funded(accounts: &[AccountId], mm_cash: i128, fund: i128) -> (Venue, BookClockSetter) {
+    let grants: Vec<_> = accounts
+        .iter()
+        .map(|a| {
+            let extra = if *a == MM { mm_cash } else { 0 };
+            (*a, 1_000_000_000_000 + extra, 1_000_000)
+        })
+        .collect();
+    venue_custom(&grants, fund)
+}
+
+/// A venue over `grants` (account, USDC quanta, XYZ lots), with `fund`
+/// quanta in `INSURANCE`.
+fn venue_custom(grants: &[(AccountId, i128, i128)], fund: i128) -> (Venue, BookClockSetter) {
+    venue_rule(grants, fund, MarginRule::M2)
+}
+
+/// [`venue_custom`] under `margin.rule = rule`.
+fn venue_rule(
+    grants: &[(AccountId, i128, i128)],
+    fund: i128,
+    rule: MarginRule,
+) -> (Venue, BookClockSetter) {
+    venue_listed(grants, fund, rule, &specs())
+}
+
+/// [`venue_rule`] over the instruments `listed`.
+fn venue_listed(
+    grants: &[(AccountId, i128, i128)],
+    fund: i128,
+    rule: MarginRule,
+    listed: &[ValidatedSpec],
+) -> (Venue, BookClockSetter) {
+    let accounts: Vec<AccountId> = grants.iter().map(|g| g.0).collect();
+    let accounts = &accounts[..];
+    let (clock, setter) = SimBookClock::pair();
+    let router = Router::new(clock, Uuid::from_u128(18), false);
+    let mut ledger = Ledger::new(
+        CashQuantum::MICRO,
+        accounts,
+        listed
+            .iter()
+            .cloned()
+            .map(|s| {
+                let f = fees(&s);
+                (s, f)
+            })
+            .collect(),
+    )
+    .unwrap();
+    ledger
+        .apply(&LedgerInput::Endowment {
+            seq: Seq(0),
+            t: sec(0),
+            grants: grants
+                .iter()
+                .map(|(a, usdc, xyz)| (*a, CashQ(*usdc), BaseQ(*xyz)))
+                .collect(),
+        })
+        .unwrap();
+    ledger
+        .apply(&LedgerInput::InsuranceEndowment {
+            seq: Seq(0),
+            t: sec(0),
+            amount: CashQ(fund),
+        })
+        .unwrap();
+    let gate = Gate::new(MarginParams::default(), None).with_rule(rule);
+    let exchange = LedgeredExchange::new(Exchange::new(router, gate), ledger).unwrap();
+    let refs = ReferenceEngine::new(ReferenceParams {
+        decimals: PublicationDecimals::default(),
+        source: IndexSource::Fundamental,
+        initial_index: dec!(100),
+        index_interval: dur(1),
+        mark_interval: dur(1),
+        option_mark_interval: dur(1),
+        fixing_interval: dur(1),
+        r: dec!(0.04),
+        q: Decimal::ZERO,
+        mark_max_spread_bps: dec!(100),
+        impact_qty: Lots(1),
+        half_life: dur(60),
+        fut_max_basis: dec!(0.05),
+        perp_max_basis: dec!(0.03),
+        vol: VolSurface {
+            sigma_base: dec!(0.8),
+            a: dec!(-0.1),
+            c: dec!(0.5),
+            f_min: dec!(0.5),
+            f_max: dec!(3),
+            tau_ref: dur(30 * 86_400),
+            beta: Decimal::ZERO,
+        },
+        vol_source: xynthex_core::book_vol::VolSource::Fundamental,
+    })
+    .unwrap();
+    let funding = FundingEngine::new(
+        FundingParams {
+            interval: dur(60),
+            premium_interval: dur(10),
+            impact_qty: Lots(1),
+            r: dec!(0.04),
+            q: Decimal::ZERO,
+            c1: dec!(0.0005),
+            cap: dec!(0.0075),
+        },
+        &[PERP],
+    )
+    .unwrap();
+    let v = Venue::new(
+        exchange,
+        refs,
+        funding,
+        MarginParams::default(),
+        PublicationDecimals::default(),
+        accounts.to_vec(),
+    );
+    (v, setter)
+}
+
+fn order(
+    account: AccountId,
+    cl: u64,
+    id: InstrumentId,
+    side: Side,
+    price: u128,
+    qty: u64,
+    tif: Tif,
+) -> VenueInput {
+    VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        owner: Owner::Agent(AgentId(account.get())),
+        account,
+        cl_ord_id: ClOrdId(cl),
+        instrument: id,
+        side,
+        qty: Lots(qty),
+        kind: OrderKind::Limit {
+            price: Ticks(price),
+            tif,
+        },
+    })))
+}
+
+/// Runs the scenario and returns every output, in order.
+/// ADR 0018 section 5: `account`'s M2 admission sums from its record equal
+/// those of a record built from scratch (in release builds too). The check
+/// syncs the record, which no output reads.
+fn assert_sums(v: &mut Venue, account: AccountId) {
+    if let Some([record, fresh]) = v.admission_sums(account) {
+        assert_eq!(record, fresh, "the M2 sums of {account:?}");
+    }
+}
+
+fn scenario() -> Vec<String> {
+    let (mut v, mut setter) = venue();
+    let mut seq = 0_u64;
+    let mut log = Vec::new();
+    let mut step = |v: &mut Venue, t: SimTime, input: VenueInput, log: &mut Vec<String>| {
+        seq += 1;
+        setter.set(t).unwrap();
+        let out = v.apply(Seq(seq), t, &input);
+        assert!(
+            !out.iter().any(VenueOutput::is_fatal),
+            "{input:?} -> {out:?}"
+        );
+        v.exchange().ledger().check_zero_sum().unwrap();
+        // Every venue event of the run (fills, funding, expiry, marks)
+        // keeps the M2 records equal to a recomputation.
+        assert_sums(v, MM);
+        assert_sums(v, TAKER);
+        log.extend(out.iter().map(|o| format!("{seq} {o:?}")));
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    step(
+        &mut v,
+        sec(0),
+        VenueInput::Step(VenueStep::Listing(collars)),
+        &mut log,
+    );
+    let mut cl = 0;
+    for s in 1..=EXPIRY_S {
+        let t = sec(s);
+        // A deterministic walk of the fundamental.
+        let walk = Decimal::from(s % 7) * dec!(0.05) - dec!(0.15);
+        step(
+            &mut v,
+            t,
+            VenueInput::Fundamental(dec!(100) + walk),
+            &mut log,
+        );
+        for sub in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+            step(&mut v, t, VenueInput::Step(sub), &mut log);
+        }
+        if s % 10 == 0 {
+            step(
+                &mut v,
+                t,
+                VenueInput::Step(VenueStep::PremiumSample),
+                &mut log,
+            );
+        }
+        if s % 60 == 0 {
+            step(&mut v, t, VenueInput::Step(VenueStep::Funding), &mut log);
+        }
+        if s == EXPIRY_S {
+            step(&mut v, t, VenueInput::Step(VenueStep::Expiry), &mut log);
+        }
+        step(&mut v, t, VenueInput::Step(VenueStep::Collateral), &mut log);
+        if s < EXPIRY_S - 4 && s % 5 == 1 {
+            // The MM rests a two-sided book; the taker lifts one lot.
+            let at = t.checked_add(SimDuration(1)).unwrap();
+            for (id, bid, ask) in [
+                (PERP, 9_990, 10_010),
+                (FUT, 10_000, 10_020),
+                (CALL, 500, 520),
+                (PUT, 480, 500),
+                (SPOT, 9_995, 10_005),
+            ] {
+                cl += 1;
+                step(
+                    &mut v,
+                    at,
+                    order(MM, cl, id, Side::Buy, bid, 2, Tif::Gtc),
+                    &mut log,
+                );
+                cl += 1;
+                step(
+                    &mut v,
+                    at,
+                    order(MM, cl, id, Side::Sell, ask, 2, Tif::Gtc),
+                    &mut log,
+                );
+                cl += 1;
+                let side = if s % 2 == 1 { Side::Buy } else { Side::Sell };
+                let price = if side == Side::Buy { ask } else { bid };
+                step(
+                    &mut v,
+                    at,
+                    order(TAKER, cl, id, side, price, 1, Tif::Ioc),
+                    &mut log,
+                );
+            }
+        }
+    }
+    log
+}
+
+fn fnv(lines: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for line in lines {
+        for b in line.bytes().chain(std::iter::once(b'\n')) {
+            // FNV-1a, modulo 2^64 by masking a u128 product.
+            let x = u128::from(h ^ u64::from(b)) * 0x0100_0000_01b3;
+            h = u64::try_from(x & u128::from(u64::MAX)).unwrap();
+        }
+    }
+    h
+}
+
+#[test]
+fn a_whole_run_settles_and_is_deterministic() {
+    let first = scenario();
+    assert_eq!(first, scenario());
+    let has = |p: &str| first.iter().any(|l| l.contains(p));
+    for kind in [
+        "Fundamental(",
+        "Index(",
+        "Fixing(",
+        "Mark(",
+        "Funding(",
+        "Expiry(",
+        "Collateral(",
+        "Fill(",
+    ] {
+        assert!(has(kind), "no {kind} output");
+    }
+    assert_eq!((fnv(&first), first.len()), GOLDEN);
+}
+
+/// The hash of every output line of the run, and their count, the same in
+/// both CI jobs.
+const GOLDEN: (u64, usize) = (0xe932_3b26_8d1b_49b5, 2774);
+
+/// A failed listing keeps the seed of the listing before it, then stops.
+#[test]
+fn a_fatal_keeps_the_committed_prefix() {
+    let (mut v, mut setter) = venue();
+    setter.set(sec(0)).unwrap();
+    let spot = spec(SPOT, InstrumentKind::Spot, Decimal::ONE);
+    let out = v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(vec![
+            (spot.clone(), Ticks(1)),
+            (spot, Ticks(1)),
+        ])),
+    );
+    assert!(
+        matches!(
+            out.as_slice(),
+            [VenueOutput::Mark(_), VenueOutput::Fatal(_)]
+        ),
+        "{out:?}"
+    );
+}
+
+/// The state a view publishes is the one admission and the next view use.
+#[test]
+fn a_published_default_persists() {
+    let (mut v, mut setter) = venue();
+    setter.set(sec(0)).unwrap();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    setter.set(sec(1)).unwrap();
+    v.apply(
+        Seq(2),
+        sec(1),
+        &order(TAKER, 1, CALL, Side::Buy, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(
+        Seq(3),
+        sec(1),
+        &order(MM, 2, CALL, Side::Sell, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(Seq(4), sec(1), &VenueInput::Fundamental(dec!(1000)));
+    v.apply(Seq(5), sec(1), &VenueInput::Step(VenueStep::Index));
+    v.apply(Seq(6), sec(1), &VenueInput::Step(VenueStep::Marks));
+    let views = v.apply(Seq(7), sec(1), &VenueInput::Step(VenueStep::Collateral));
+    let mm = views.iter().find_map(|o| match o {
+        VenueOutput::Collateral(view) if view.account == MM => Some(view.state),
+        _ => None,
+    });
+    assert_eq!(
+        mm,
+        Some(xynthex_core::ledger::collateral::AccountState::Default)
+    );
+    assert_eq!(v.exchange().exchange().admission().state(MM), mm);
+}
+
+/// A zero fundamental (the R-FULL host's stand-in for a kernel failure)
+/// halts the run at the index step: the index refuses a value that is not
+/// positive.
+#[test]
+fn a_zero_fundamental_halts_at_the_index() {
+    let (mut v, mut setter) = venue();
+    setter.set(sec(1)).unwrap();
+    let _ = v.apply(Seq(1), sec(1), &VenueInput::Fundamental(Decimal::ZERO));
+    let out = v.apply(Seq(2), sec(1), &VenueInput::Step(VenueStep::Index));
+    assert!(out.iter().any(VenueOutput::is_fatal), "{out:?}");
+}
+
+/// XM3-10 (ADR 0014 section 7): the exported margin view equals the
+/// collateral view of sub-step 2.8 at the same `seq`, with the account's
+/// positions and resting orders at that input.
+#[test]
+fn the_margin_view_equals_the_core_view_at_the_same_seq() {
+    let (mut v, mut setter) = venue();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    let mut seq = 0;
+    let mut step = |v: &mut Venue, t: SimTime, input: VenueInput| {
+        seq += 1;
+        setter.set(t).unwrap();
+        let out = v.apply(Seq(seq), t, &input);
+        assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+        (seq, out)
+    };
+    step(
+        &mut v,
+        sec(0),
+        VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    step(&mut v, sec(1), VenueInput::Fundamental(dec!(100)));
+    for s in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        step(&mut v, sec(1), VenueInput::Step(s));
+    }
+    // MM rests a bid and an ask; the taker lifts the ask: MM is short one
+    // future and still has its bid resting.
+    step(
+        &mut v,
+        sec(1),
+        order(MM, 1, FUT, Side::Buy, 9_900, 2, Tif::Gtc),
+    );
+    step(
+        &mut v,
+        sec(1),
+        order(MM, 2, FUT, Side::Sell, 10_100, 1, Tif::Gtc),
+    );
+    step(
+        &mut v,
+        sec(1),
+        order(TAKER, 1, FUT, Side::Buy, 10_100, 1, Tif::Ioc),
+    );
+    let (at, out) = step(&mut v, sec(2), VenueInput::Step(VenueStep::Collateral));
+    let core = out
+        .iter()
+        .find_map(|o| match o {
+            VenueOutput::Collateral(c) if c.account == MM => Some(*c),
+            _ => None,
+        })
+        .unwrap();
+    let exported = v.margin_view(MM).unwrap();
+    assert_eq!(exported.seq, Seq(at));
+    assert_eq!(exported.view, core);
+    assert_eq!(exported.positions.len(), 1);
+    assert_eq!(exported.positions[0].instrument, FUT);
+    assert_eq!(exported.positions[0].contracts, dec!(-1));
+    assert_eq!(exported.reservations.len(), 1);
+    assert_eq!(exported.reservations[0].side, Side::Buy);
+}
+
+/// `liq.*` for the XM3-11a tests: a 5 % cap, 10 levels, to `target`.
+fn liq(target: Target) -> LiquidationParams {
+    LiquidationParams {
+        max_slippage: dec!(0.05),
+        max_levels: 10,
+        target,
+        order: xynthex_core::liquidation::Order::LargestMm,
+    }
+}
+
+/// The liquidation records of `out`.
+fn records(out: &[VenueOutput]) -> Vec<LiquidationRecord> {
+    out.iter()
+        .filter_map(|o| match o {
+            VenueOutput::Liquidation(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A third account, short like MM in [`Shock::shorts`].
+const SHORT2: AccountId = AccountId(3);
+
+/// A perp scenario for 2.9: each of `shorts` sells 1500 perps to the
+/// taker at 100 (MM also rests a future bid), the fundamental moves to
+/// `fundamental`, the taker offers `ask` perps at `ask_at` times the mark
+/// and bids for `bid` lots of spot at 990, then 2.8 runs.
+struct Shock {
+    params: Option<LiquidationParams>,
+    accounts: Vec<AccountId>,
+    shorts: Vec<AccountId>,
+    /// Lots each short sells, in order; 1500 when absent.
+    lots: Vec<u64>,
+    mm_cash: i128,
+    /// Quanta in `INSURANCE`, the plan's loss budget; ample by default, so
+    /// the budget does not bind.
+    fund: i128,
+    fundamental: Decimal,
+    ask_at: Decimal,
+    ask: u64,
+    bid: u64,
+    bid_px: u128,
+    halt_perp: bool,
+    /// Triggers placed before 2.8.
+    triggers: Vec<PlaceTrigger>,
+    /// External accounts, one session each.
+    external: Vec<AccountId>,
+}
+
+impl Shock {
+    fn new(params: Option<LiquidationParams>) -> Self {
+        Self {
+            params,
+            accounts: vec![MM, TAKER],
+            shorts: vec![MM],
+            lots: Vec::new(),
+            mm_cash: 0,
+            fund: 1_000_000_000_000_000,
+            fundamental: dec!(1000),
+            ask_at: Decimal::ONE,
+            ask: 2_000,
+            bid: 100_000,
+            bid_px: 99_000,
+            halt_perp: false,
+            triggers: Vec::new(),
+            external: Vec::new(),
+        }
+    }
+}
+
+/// A venue mid-scenario: the next `seq` and the book clock.
+struct Run {
+    v: Venue,
+    setter: BookClockSetter,
+    seq: u64,
+    /// Every input applied, with its outputs, in order.
+    log: Vec<(Seq, SimTime, VenueInput, Vec<VenueOutput>)>,
+}
+
+impl Run {
+    fn step(&mut self, t: SimTime, input: VenueInput) -> Vec<VenueOutput> {
+        self.seq += 1;
+        self.setter.set(t).unwrap();
+        let out = self.v.apply(Seq(self.seq), t, &input);
+        assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+        self.log.push((Seq(self.seq), t, input, out.clone()));
+        out
+    }
+
+    fn mark(&self, id: InstrumentId) -> Decimal {
+        self.v.marks()[&id]
+    }
+}
+
+/// Runs `s` through 2.8 at 2 s; returns the run and the 2.8 outputs.
+fn shock(s: &Shock) -> (Run, Vec<VenueOutput>) {
+    let (v, setter) = venue_funded(&s.accounts, s.mm_cash, s.fund);
+    let v = match s.params {
+        Some(p) => v.with_liquidation(p),
+        None => v,
+    };
+    let v = if s.external.is_empty() {
+        v
+    } else {
+        v.with_external_accounts(s.external.iter().map(|a| (*a, 1)))
+            .unwrap()
+    };
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    for (n, a) in s.shorts.iter().enumerate() {
+        let cl = 10 + n as u64;
+        let lots = s.lots.get(n).copied().unwrap_or(1_500);
+        r.step(
+            sec(1),
+            order(*a, cl, PERP, Side::Sell, 10_000, lots, Tif::Gtc),
+        );
+        r.step(
+            sec(1),
+            order(TAKER, cl, PERP, Side::Buy, 10_000, lots, Tif::Ioc),
+        );
+    }
+    r.step(sec(1), order(MM, 2, FUT, Side::Buy, 9_000, 1, Tif::Gtc));
+    r.step(sec(2), VenueInput::Fundamental(s.fundamental));
+    r.step(sec(2), VenueInput::Step(VenueStep::Index));
+    r.step(sec(2), VenueInput::Step(VenueStep::Marks));
+    if s.ask > 0 {
+        let ask = (r.mark(PERP) * s.ask_at / dec!(0.01))
+            .ceil()
+            .to_string()
+            .parse::<u128>()
+            .unwrap();
+        r.step(
+            sec(2),
+            order(TAKER, 2, PERP, Side::Sell, ask, s.ask, Tif::Gtc),
+        );
+    }
+    if s.bid > 0 {
+        r.step(
+            sec(2),
+            order(TAKER, 3, SPOT, Side::Buy, s.bid_px, s.bid, Tif::Gtc),
+        );
+    }
+    if s.halt_perp {
+        assert!(r.v.set_status(PERP, InstrumentStatus::Halted));
+    }
+    for p in &s.triggers {
+        r.step(sec(2), VenueInput::Trigger(TriggerCommand::Place(*p)));
+    }
+    let views = r.step(sec(2), VenueInput::Step(VenueStep::Collateral));
+    (r, views)
+}
+
+/// The previous helper's shape: the default shock.
+fn shocked_perp(
+    params: Option<LiquidationParams>,
+) -> (Venue, BookClockSetter, u64, Vec<VenueOutput>) {
+    let (r, views) = shock(&Shock::new(params));
+    (r.v, r.setter, r.seq + 1, views)
+}
+
+/// The view of `account` in `out`.
+fn view_of(out: &[VenueOutput], account: AccountId) -> Option<CollateralView> {
+    out.iter().find_map(|o| match o {
+        VenueOutput::Collateral(c) if c.account == account => Some(*c),
+        _ => None,
+    })
+}
+
+/// The trades of `out` as `(instrument, price, qty)`.
+fn trades(out: &[VenueOutput]) -> Vec<(InstrumentId, Ticks, Lots)> {
+    out.iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Trade(t)) => Some((t.instrument, t.price, t.qty)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Liquidation off (`None`, every run before schema 5): no record, no
+/// state.
+#[test]
+fn liquidation_off_records_nothing() {
+    let (v, _, _, views) = shocked_perp(None);
+    assert!(records(&views).is_empty());
+    assert!(v.in_liquidation().is_empty());
+}
+
+/// XM3-11a (ADR 0014 sections 2 to 4): the stressed account is due at 2.8;
+/// at 2.9 phase 1 cancels its future bid, the spot sale hits the taker's
+/// bid, and the margin-rs plan closes the perp against the taker's offer.
+/// Flat with base left to sell, the pass ends `Open`.
+#[test]
+fn a_due_linear_account_is_cancelled_sold_and_closed() {
+    let (mut v, mut setter, seq, views) = shocked_perp(Some(liq(Target::Flat)));
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+    assert!(v.in_liquidation().contains(&MM));
+    setter.set(sec(2)).unwrap();
+    let out = v.apply(Seq(seq), sec(2), &VenueInput::Step(VenueStep::Liquidation));
+    assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+    // Phase 1: the future bid, cancelled for liquidation, first.
+    assert!(
+        matches!(out.first(), Some(VenueOutput::Core(o)) if format!("{o:?}").contains("Liquidation")),
+        "{out:?}"
+    );
+    let recs = records(&out);
+    assert!(matches!(&recs[0], LiquidationRecord::Started(view) if view.account == MM));
+    let plan = recs
+        .iter()
+        .find_map(|r| match r {
+            LiquidationRecord::Plan { orders, rule, .. } => Some((orders.clone(), rule.clone())),
+            _ => None,
+        })
+        .expect("a plan");
+    assert_eq!(plan.1, "xynthex-m2/1");
+    assert_eq!(plan.0.len(), 1);
+    assert_eq!(plan.0[0].instrument, PERP);
+    assert_eq!(plan.0[0].side, Side::Buy);
+    assert_eq!(plan.0[0].qty, Lots(1_500));
+    assert_eq!(
+        recs.last(),
+        Some(&LiquidationRecord::Ended {
+            account: MM,
+            outcome: Outcome::Open,
+        })
+    );
+    let after = v.margin_view(MM).unwrap();
+    assert!(
+        after
+            .positions
+            .iter()
+            .all(|p| p.kind == InstrumentKind::Spot || p.contracts.is_zero())
+    );
+    assert!(after.reservations.is_empty());
+    // 100 XYZ sold: the holding fell by the taker's bid.
+    assert_eq!(after.view.xyz, 1_000_000 - 100_000);
+    assert!(v.in_liquidation().contains(&MM));
+    v.exchange().ledger().check_zero_sum().unwrap();
+    // The phase 1 cancel and the plan's fills reach MM's M2 record.
+    assert_sums(&mut v, MM);
+}
+
+/// A liquidation step with no account due is a broken schedule: fatal.
+#[test]
+fn a_liquidation_step_with_nothing_due_is_fatal() {
+    let (mut v, mut setter) = venue();
+    v = v.with_liquidation(liq(Target::Maintenance));
+    setter.set(sec(1)).unwrap();
+    let out = v.apply(Seq(1), sec(1), &VenueInput::Step(VenueStep::Liquidation));
+    assert!(out.iter().any(VenueOutput::is_fatal), "{out:?}");
+}
+
+/// An option position enters the plan (XM3-11b). The short call finds
+/// no ask within the cap, so the plan has no order; with an empty fund the
+/// shortfall goes to ADL, which closes the call against the long taker
+/// while MM's unsold XYZ keeps the pass `Open`.
+/// An option close pays its cash in full, as a premium: the bankrupt side
+/// pays `A * (N - Y') / N` = 8100.000117 for a value of 9000.00013 and
+/// `Y'` = 900.000013 (the 10 % cap), the taker receives it, and the ledger
+/// sums to zero.
+#[test]
+fn an_option_position_is_planned_and_deleveraged() {
+    let (v, mut setter) = venue();
+    let mut v = v.with_liquidation(liq(Target::Maintenance));
+    setter.set(sec(0)).unwrap();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    setter.set(sec(1)).unwrap();
+    v.apply(
+        Seq(2),
+        sec(1),
+        &order(TAKER, 1, CALL, Side::Buy, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(
+        Seq(3),
+        sec(1),
+        &order(MM, 2, CALL, Side::Sell, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(Seq(4), sec(1), &VenueInput::Fundamental(dec!(1000)));
+    v.apply(Seq(5), sec(1), &VenueInput::Step(VenueStep::Index));
+    v.apply(Seq(6), sec(1), &VenueInput::Step(VenueStep::Marks));
+    let views = v.apply(Seq(7), sec(1), &VenueInput::Step(VenueStep::Collateral));
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+    let out = v.apply(Seq(8), sec(1), &VenueInput::Step(VenueStep::Liquidation));
+    assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+    let recs = records(&out);
+    assert!(recs.iter().any(|r| matches!(
+        r,
+        LiquidationRecord::Plan { orders, rule, .. } if orders.is_empty() && rule == "xynthex-m2/1"
+    )));
+    let closes: Vec<(AccountId, i128, i64)> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::AdlClose(f)) if f.instrument == CALL => {
+                Some((f.account, f.cash, f.position))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        closes,
+        vec![(MM, -8_100_000_117_000, 0), (TAKER, 8_100_000_117_000, 0)]
+    );
+    // MM still holds XYZ the empty spot book could not buy: the pass is
+    // `Open`, and with an empty fund there is nothing to earmark.
+    assert_eq!(outcome_of(&out, MM), Some(Outcome::Open));
+    assert!(v.earmarks().is_empty());
+    v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+/// The outcome of `account` in `out`.
+fn outcome_of(out: &[VenueOutput], account: AccountId) -> Option<Outcome> {
+    records(out).into_iter().find_map(|r| match r {
+        LiquidationRecord::Ended {
+            account: a,
+            outcome,
+        } if a == account => Some(outcome),
+        _ => None,
+    })
+}
+
+/// The plan orders of `account` in `out`.
+fn plan_of(out: &[VenueOutput], account: AccountId) -> Option<Vec<PlanOrder>> {
+    records(out).into_iter().find_map(|r| match r {
+        LiquidationRecord::Plan {
+            account: a, orders, ..
+        } if a == account => Some(orders),
+        _ => None,
+    })
+}
+
+/// ADR 0014 section 7: the trigger is `collateral < mm`. At
+/// `collateral == mm` the account is not due; one quantum less, it is.
+#[test]
+fn the_trigger_is_strictly_below_maintenance() {
+    let mut s = Shock::new(Some(liq(Target::Maintenance)));
+    s.fundamental = dec!(110);
+    s.ask = 0;
+    s.bid = 0;
+    let (_, views) = shock(&s);
+    let v = view_of(&views, MM).unwrap();
+    let excess = v.collateral - v.mm;
+    assert!(excess > 0, "{v:?}");
+    s.mm_cash = -excess;
+    let (_, views) = shock(&s);
+    let at = view_of(&views, MM).unwrap();
+    assert_eq!(at.collateral, at.mm);
+    assert!(records(&views).is_empty(), "{views:?}");
+    s.mm_cash = -excess - 1;
+    let (_, views) = shock(&s);
+    let below = view_of(&views, MM).unwrap();
+    assert_eq!(below.collateral, below.mm - 1);
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+}
+
+/// `liq.order = cash-first` reaching the venue (validation bypassed) is
+/// fatal at the start of 2.9: no cancel, no spot sale, no plan.
+#[test]
+fn a_cash_first_order_is_fatal_before_any_cancel() {
+    let mut p = liq(Target::Flat);
+    p.order = xynthex_core::liquidation::Order::CashFirst;
+    let (mut r, _) = shock(&Shock::new(Some(p)));
+    r.seq += 1;
+    r.setter.set(sec(2)).unwrap();
+    let out = r.v.apply(
+        Seq(r.seq),
+        sec(2),
+        &VenueInput::Step(VenueStep::Liquidation),
+    );
+    assert!(out.iter().any(VenueOutput::is_fatal), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|o| o.is_fatal() && format!("{o:?}").contains("liq.order")),
+        "{out:?}"
+    );
+    assert!(trades(&out).is_empty(), "{out:?}");
+    assert!(
+        !out.iter()
+            .any(|o| format!("{o:?}").contains("Cancelled(Liquidation)")),
+        "{out:?}"
+    );
+}
+
+/// Phase 1 runs before any liquidation order: every cancel of reason
+/// `Liquidation` precedes the first trade of the step.
+#[test]
+fn cancels_come_before_orders() {
+    let (mut r, _) = shock(&Shock::new(Some(liq(Target::Flat))));
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    let first_trade = out
+        .iter()
+        .position(|o| matches!(o, VenueOutput::Core(CoreOutput::Trade(_))))
+        .unwrap();
+    let cancels: Vec<usize> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| format!("{o:?}").contains("Cancelled(Liquidation)"))
+        .map(|(n, _)| n)
+        .collect();
+    assert!(!cancels.is_empty(), "{out:?}");
+    assert!(cancels.iter().all(|n| *n < first_trade));
+}
+
+/// Two due accounts short the same perp: in id order, the first plan
+/// takes 1500 of the 2000 offered, the second the 500 left, and stays
+/// `Open`. Partial fill of the spot sale: the second account's sale finds
+/// no bid left and nothing trades.
+#[test]
+fn two_due_accounts_share_one_book_in_id_order() {
+    let mut s = Shock::new(Some(liq(Target::Flat)));
+    s.accounts = vec![MM, TAKER, SHORT2];
+    s.shorts = vec![MM, SHORT2];
+    let (mut r, views) = shock(&s);
+    assert_eq!(
+        records(&views),
+        vec![LiquidationRecord::Due(vec![MM, SHORT2])]
+    );
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    assert_eq!(plan_of(&out, MM).unwrap()[0].qty, Lots(1_500));
+    assert_eq!(plan_of(&out, SHORT2).unwrap()[0].qty, Lots(500));
+    assert_eq!(outcome_of(&out, SHORT2), Some(Outcome::Open));
+    let spot: Vec<_> = trades(&out).into_iter().filter(|t| t.0 == SPOT).collect();
+    assert_eq!(spot, vec![(SPOT, Ticks(99_000), Lots(100_000))]);
+    r.v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+/// The spot sale fills partially (100 of 1000 XYZ); the rest is offered
+/// again at the next view when a new bid appears.
+#[test]
+fn unfilled_base_is_offered_again() {
+    let (mut r, _) = shock(&Shock::new(Some(liq(Target::Flat))));
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    assert_eq!(outcome_of(&out, MM), Some(Outcome::Open));
+    r.step(
+        sec(3),
+        order(TAKER, 4, SPOT, Side::Buy, 99_000, 100_000, Tif::Gtc),
+    );
+    let views = r.step(sec(3), VenueInput::Step(VenueStep::Collateral));
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+    let out = r.step(sec(3), VenueInput::Step(VenueStep::Liquidation));
+    assert_eq!(trades(&out), vec![(SPOT, Ticks(99_000), Lots(100_000))]);
+    assert_eq!(r.v.margin_view(MM).unwrap().view.xyz, 800_000);
+}
+
+/// Nothing trades beyond the cap: perps offered 6 % above the mark and a
+/// spot bid below `I_t * 0.95` are left alone; the plan is empty and the
+/// account stays `Open`.
+#[test]
+fn no_order_trades_beyond_the_cap() {
+    let mut s = Shock::new(Some(liq(Target::Flat)));
+    s.ask_at = dec!(1.06);
+    s.bid_px = 94_000;
+    let (mut r, _) = shock(&s);
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    assert!(trades(&out).is_empty(), "{out:?}");
+    assert_eq!(plan_of(&out, MM), Some(Vec::new()));
+    assert_eq!(outcome_of(&out, MM), Some(Outcome::Open));
+}
+
+/// A position in a halted instrument stays open with no Fatal: it does
+/// not enter the plan, and the pass ends `Open`.
+#[test]
+fn a_halted_instrument_is_not_offered() {
+    let mut s = Shock::new(Some(liq(Target::Flat)));
+    s.halt_perp = true;
+    let (mut r, _) = shock(&s);
+    // `step` asserts no Fatal.
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    assert_eq!(plan_of(&out, MM), None);
+    assert!(trades(&out).iter().all(|t| t.0 != PERP));
+    assert_eq!(outcome_of(&out, MM), Some(Outcome::Open));
+    let held = r.v.margin_view(MM).unwrap().positions;
+    assert!(
+        held.iter()
+            .any(|p| p.instrument == PERP && p.contracts == dec!(-1500))
+    );
+}
+
+/// With an empty book the pass ends `Open`, and the account is due again
+/// at each later view.
+#[test]
+fn an_empty_book_leaves_the_account_open_per_view() {
+    let mut s = Shock::new(Some(liq(Target::Maintenance)));
+    s.ask = 0;
+    s.bid = 0;
+    let (mut r, _) = shock(&s);
+    for t in [2, 3, 4] {
+        if t > 2 {
+            let views = r.step(sec(t), VenueInput::Step(VenueStep::Collateral));
+            assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+        }
+        let out = r.step(sec(t), VenueInput::Step(VenueStep::Liquidation));
+        assert!(trades(&out).is_empty());
+        assert_eq!(outcome_of(&out, MM), Some(Outcome::Open));
+    }
+    assert!(r.v.in_liquidation().contains(&MM));
+}
+
+// XM3-12 (ADR 0014 section 4 step 5 and section 5; section 7 XM3-12 row).
+
+const L: AccountId = AccountId(11);
+const C1: AccountId = AccountId(12);
+const C2: AccountId = AccountId(13);
+const D: AccountId = AccountId(14);
+/// 1 USDC in quanta.
+const USDC: i128 = 1_000_000;
+
+/// A run over `grants` with `fund` in `INSURANCE` and `adl.max_shift`
+/// `shift`: at 1 s each `(seller, buyer, lots)` trades the perp at 100;
+/// at 2 s the fundamental moves to 300 and the marks are published.
+fn adl_run(
+    grants: &[(AccountId, i128, i128)],
+    fund: i128,
+    shift: Decimal,
+    trades: &[(AccountId, AccountId, u64)],
+) -> Run {
+    let perp: Vec<_> = trades.iter().map(|(s, b, n)| (*s, *b, PERP, *n)).collect();
+    adl_run_on(grants, fund, shift, &perp)
+}
+
+/// [`adl_run`] with `(seller, buyer, instrument, lots)`, each at 100.
+fn adl_run_on(
+    grants: &[(AccountId, i128, i128)],
+    fund: i128,
+    shift: Decimal,
+    trades: &[(AccountId, AccountId, InstrumentId, u64)],
+) -> Run {
+    let (v, setter) = venue_custom(grants, fund);
+    let v = v
+        .with_liquidation(liq(Target::Maintenance))
+        .with_adl_max_shift(shift);
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    for (n, (seller, buyer, id, lots)) in trades.iter().enumerate() {
+        let cl = 100 + n as u64;
+        r.step(
+            sec(1),
+            order(*seller, cl, *id, Side::Sell, 10_000, *lots, Tif::Gtc),
+        );
+        r.step(
+            sec(1),
+            order(*buyer, cl, *id, Side::Buy, 10_000, *lots, Tif::Ioc),
+        );
+    }
+    r.step(sec(2), VenueInput::Fundamental(dec!(300)));
+    r.step(sec(2), VenueInput::Step(VenueStep::Index));
+    r.step(sec(2), VenueInput::Step(VenueStep::Marks));
+    assert_eq!(r.mark(PERP), dec!(300));
+    r
+}
+
+impl Run {
+    fn cash(&self, a: AccountId) -> i128 {
+        self.v
+            .exchange()
+            .ledger()
+            .balance(LedgerAccount::Participant(a), Asset::Quote)
+            .unwrap()
+    }
+
+    fn fund(&self) -> i128 {
+        self.v
+            .exchange()
+            .ledger()
+            .balance(LedgerAccount::Insurance, Asset::Quote)
+            .unwrap()
+    }
+
+    fn q(&self, a: AccountId, id: InstrumentId) -> i64 {
+        self.v.exchange().ledger().position(a, id).q
+    }
+
+    /// `X` of a linear account with no XYZ: `-(cash + upnl)`, at least 0.
+    fn x(&self, a: AccountId) -> i128 {
+        let upnl = self
+            .v
+            .exchange()
+            .ledger()
+            .upnl(a, PERP, self.mark(PERP))
+            .unwrap()
+            .get();
+        (-(self.cash(a) + upnl)).max(0)
+    }
+
+    /// 2.8 then 2.9 at `t`; the 2.9 outputs.
+    fn liquidate(&mut self, t: u64) -> Vec<VenueOutput> {
+        let views = self.step(sec(t), VenueInput::Step(VenueStep::Collateral));
+        assert!(
+            records(&views)
+                .iter()
+                .any(|r| matches!(r, LiquidationRecord::Due(_))),
+            "{views:?}"
+        );
+        let out = self.step(sec(t), VenueInput::Step(VenueStep::Liquidation));
+        self.v.exchange().ledger().check_zero_sum().unwrap();
+        let mut sums: std::collections::BTreeMap<InstrumentId, i64> = Default::default();
+        for ((_, id), p) in self.v.exchange().ledger().positions() {
+            *sums.entry(*id).or_default() += p.q;
+        }
+        for (id, sum) in sums {
+            if id != SPOT {
+                assert_eq!(sum, 0, "positions of {id:?} sum to zero");
+            }
+        }
+        out
+    }
+}
+
+/// The ADL record of `out`.
+fn adl_of(out: &[VenueOutput]) -> Option<AdlRecord> {
+    records(out).into_iter().find_map(|r| match r {
+        LiquidationRecord::Adl(a) => Some(a),
+        _ => None,
+    })
+}
+
+const RICH: i128 = 1_000_000 * USDC;
+
+/// Section 4 step 5: a flat debtor with no XYZ and a fund that covers it:
+/// `INSURANCE` falls by exactly the shortfall, `ClosedCovered`.
+#[test]
+fn the_fund_covers_a_flat_debtor_exactly() {
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 0), (C1, RICH, 0)],
+        5_000 * USDC,
+        dec!(0.1),
+        &[(L, C1, 10)],
+    );
+    // C1 offers the perp back at the mark: the plan closes L.
+    r.step(sec(2), order(C1, 9, PERP, Side::Sell, 30_000, 10, Tif::Gtc));
+    let fund = r.fund();
+    let out = r.liquidate(2);
+    assert_eq!(r.q(L, PERP), 0);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedCovered));
+    assert!(adl_of(&out).is_none());
+    assert_eq!(r.cash(L), 0);
+    let x = fund - r.fund();
+    assert!(x > 0);
+    assert!(!r.v.in_liquidation().contains(&L));
+}
+
+/// A flat debtor and an empty fund: `Uncovered`, and not due again.
+#[test]
+fn a_flat_debtor_with_an_empty_fund_is_uncovered_once() {
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 0), (C1, RICH, 0)],
+        0,
+        dec!(0.1),
+        &[(L, C1, 10)],
+    );
+    r.step(sec(2), order(C1, 9, PERP, Side::Sell, 30_000, 10, Tif::Gtc));
+    let out = r.liquidate(2);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Uncovered));
+    assert!(r.cash(L) < 0);
+    let views = r.step(sec(3), VenueInput::Step(VenueStep::Collateral));
+    assert!(records(&views).is_empty(), "{views:?}");
+    assert!(!r.v.in_liquidation().contains(&L));
+}
+
+/// A flat debtor holding sellable XYZ with an empty spot book: no draw,
+/// `Open`; the draw comes at the pass where the XYZ is sold.
+#[test]
+fn a_flat_debtor_with_sellable_xyz_waits_for_the_sale() {
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 1_000), (C1, RICH, 0)],
+        5_000 * USDC,
+        dec!(0.1),
+        &[(L, C1, 10)],
+    );
+    r.step(sec(2), order(C1, 9, PERP, Side::Sell, 30_000, 10, Tif::Gtc));
+    let fund = r.fund();
+    let out = r.liquidate(2);
+    assert_eq!(r.q(L, PERP), 0);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Open));
+    assert_eq!(r.fund(), fund);
+    // A bid for the XYZ: the next pass sells it, then draws.
+    r.step(
+        sec(3),
+        order(C1, 10, SPOT, Side::Buy, 29_000, 1_000, Tif::Gtc),
+    );
+    let out = r.liquidate(3);
+    assert_eq!(trades(&out), vec![(SPOT, Ticks(29_000), Lots(1_000))]);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedCovered));
+    assert!(r.fund() < fund);
+    assert_eq!(r.cash(L), 0);
+}
+
+/// Positions and `X <= INSURANCE`: no draw and no ADL; `Open`.
+#[test]
+fn a_covered_shortfall_with_positions_stays_open() {
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 0), (C1, RICH, 0)],
+        5_000 * USDC,
+        dec!(0.1),
+        &[(L, C1, 10)],
+    );
+    let fund = r.fund();
+    let out = r.liquidate(2);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Open));
+    assert!(adl_of(&out).is_none());
+    assert_eq!(r.fund(), fund);
+    assert_eq!(r.q(L, PERP), -10);
+}
+
+/// The fund exhausted and the shortfall fully allocated
+/// (`adl.max_shift` 0.5): `Y`, `Y'`, `N` and `N_all` by hand; the bankrupt
+/// account pays `p = m (N - Y') / N`, the fund is drawn after the closes,
+/// and its cash ends at exactly zero: `ClosedByAdl`.
+#[test]
+fn a_fully_allocated_adl_leaves_the_bankrupt_account_at_zero() {
+    let fund = 400 * USDC;
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 0), (C1, RICH, 0)],
+        fund,
+        dec!(0.5),
+        &[(L, C1, 10)],
+    );
+    let x = r.x(L);
+    let c1 = r.cash(C1);
+    let out = r.liquidate(2);
+    let a = adl_of(&out).expect("an ADL");
+    let n = 10 * 300 * USDC;
+    assert_eq!((a.y, a.n, a.n_all), (x - fund, n, n));
+    assert_eq!(a.y_prime, a.y);
+    assert_eq!(a.lines.len(), 1);
+    assert_eq!((a.lines[0].counterparty, a.lines[0].lots), (C1, Lots(10)));
+    assert!(!a.lines[0].at_mark);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedByAdl));
+    assert_eq!(r.cash(L), 0);
+    assert_eq!(r.fund(), 0);
+    // C1 closes its long at the shifted price: it gives up Y'.
+    assert_eq!(r.cash(C1) - c1, 10 * 200 * USDC - a.y_prime);
+    assert_eq!((r.q(L, PERP), r.q(C1, PERP)), (0, 0));
+    // Each side has its ADL close, addressed to its account.
+    let closes: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::AdlClose(f)) => Some((f.account, f.position)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closes, vec![(L, 0), (C1, 0)]);
+    // The ADL closes reach both accounts' M2 records.
+    assert_sums(&mut r.v, L);
+    assert_sums(&mut r.v, C1);
+}
+
+/// The cap (`adl.max_shift` 0.1): `Y' = floor(0.1 N) < Y`, no top-up, and
+/// `Y - Y'` stays in the debt of the bankrupt account: `Uncovered`.
+#[test]
+fn the_cap_leaves_the_rest_in_debt() {
+    let fund = 400 * USDC;
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 0), (C1, RICH, 0)],
+        fund,
+        dec!(0.1),
+        &[(L, C1, 10)],
+    );
+    let out = r.liquidate(2);
+    let a = adl_of(&out).expect("an ADL");
+    assert_eq!(a.y_prime, 300 * USDC);
+    assert!(a.y_prime < a.y);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Uncovered));
+    assert_eq!(r.cash(L), -(a.y - a.y_prime));
+    assert_eq!(r.fund(), 0);
+}
+
+/// The ranking: `u > 0` first, then the score `(u n) / (b k)` descending,
+/// then `AccountId`; the last counterparty is closed in part, and its
+/// resting perp order is cancelled first, reason `AutoDeleverage`.
+#[test]
+fn the_ranking_orders_by_score_then_id_and_closes_the_last_in_part() {
+    for (c2_cash, first) in [(RICH, C1), (RICH / 10, C2)] {
+        let mut r = adl_run(
+            &[
+                (L, 1_500 * USDC, 0),
+                (C1, RICH, 0),
+                (C2, c2_cash, 0),
+                (D, RICH, 0),
+            ],
+            0,
+            dec!(0.1),
+            &[(L, C1, 10), (L, C2, 5), (D, C2, 5)],
+        );
+        r.step(sec(2), order(C2, 50, PERP, Side::Buy, 1_000, 1, Tif::Gtc));
+        let out = r.liquidate(2);
+        let a = adl_of(&out).expect("an ADL");
+        let got: Vec<_> = a.lines.iter().map(|l| (l.counterparty, l.lots)).collect();
+        let second = if first == C1 { C2 } else { C1 };
+        assert_eq!(got, vec![(first, Lots(10)), (second, Lots(5))], "{a:?}");
+        assert!(
+            out.iter()
+                .any(|o| format!("{o:?}").contains("Cancelled(AutoDeleverage)"))
+        );
+        assert_eq!(r.q(D, PERP), -5);
+    }
+}
+
+const L2: AccountId = AccountId(15);
+
+/// N1: two liquidating accounts on opposite sides of the perp with no
+/// other holder and an empty book close against each other. `C2` is
+/// bankrupt by its short future, so `L`'s perp closes against it at the
+/// mark: `N = 0`, `Y' = 0`, `C2` receives exactly the mark value, and the
+/// whole shortfall of `L` stays in its debt.
+#[test]
+fn two_liquidating_accounts_close_against_each_other_at_the_mark() {
+    let mut r = adl_run_on(
+        &[(L, 1_000 * USDC, 0), (C2, 20_000 * USDC, 0), (D, RICH, 0)],
+        0,
+        dec!(0.1),
+        &[(L, C2, PERP, 10), (C2, D, FUT, 100_000)],
+    );
+    let x = r.x(L);
+    let out = r.liquidate(2);
+    let due = records(&out);
+    assert!(
+        due.iter()
+            .any(|r| matches!(r, LiquidationRecord::Started(v) if v.account == C2))
+    );
+    let a = adl_of(&out).expect("an ADL");
+    assert_eq!(a.account, L);
+    assert_eq!((a.n, a.n_all, a.y_prime), (0, 10 * 300 * USDC, 0));
+    assert_eq!(a.lines.len(), 1);
+    assert!(a.lines[0].at_mark);
+    assert_eq!(a.lines[0].counterparty, C2);
+    let c2_close = out
+        .iter()
+        .find_map(|o| match o {
+            VenueOutput::Core(CoreOutput::AdlClose(f))
+                if f.account == C2 && f.instrument == PERP =>
+            {
+                Some(f.cash)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(c2_close, 10 * 300 * USDC);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Uncovered));
+    assert_eq!(r.cash(L), -x);
+    assert_eq!((r.q(L, PERP), r.q(C2, PERP)), (0, 0));
+}
+
+/// An account in liquidation ranks after every other counterparty, even
+/// with the higher score.
+#[test]
+fn a_counterparty_in_liquidation_ranks_last() {
+    let mut r = adl_run_on(
+        &[
+            (L, 1_000 * USDC, 0),
+            (C1, RICH, 0),
+            (C2, 20_000 * USDC, 0),
+            (D, RICH, 0),
+        ],
+        0,
+        dec!(0.1),
+        &[(L, C1, PERP, 5), (L, C2, PERP, 5), (C2, D, FUT, 100_000)],
+    );
+    let out = r.liquidate(2);
+    let a = adl_of(&out).expect("an ADL");
+    let got: Vec<_> = a
+        .lines
+        .iter()
+        .map(|l| (l.counterparty, l.at_mark))
+        .collect();
+    assert_eq!(got, vec![(C1, false), (C2, true)]);
+}
+
+/// The earmark: ADL runs while `L` holds unsold XYZ and only the draw
+/// waits; `X - Y` is earmarked, a second debtor cannot draw it, and the
+/// later draw of `L` uses it.
+#[test]
+fn the_earmark_is_kept_for_the_bankrupt_account() {
+    let mut r = adl_run(
+        &[
+            (L, 1_000 * USDC, 1_000),
+            (C1, RICH, 0),
+            (L2, 1_000 * USDC, 0),
+        ],
+        400 * USDC,
+        dec!(0.5),
+        &[(L, C1, 10)],
+    );
+    let out = r.liquidate(2);
+    assert!(adl_of(&out).is_some());
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Open));
+    assert_eq!(r.q(L, PERP), 0);
+    assert_eq!(r.v.earmarks().get(&L), Some(&(400 * USDC)));
+    assert_eq!(r.fund(), 400 * USDC);
+    // L2 goes short and is flattened at a loss: a flat debtor that finds
+    // the whole fund earmarked.
+    r.step(sec(3), order(L2, 1, PERP, Side::Sell, 30_000, 10, Tif::Gtc));
+    r.step(sec(3), order(C1, 11, PERP, Side::Buy, 30_000, 10, Tif::Ioc));
+    r.step(sec(3), VenueInput::Fundamental(dec!(500)));
+    r.step(sec(3), VenueInput::Step(VenueStep::Index));
+    r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    r.step(
+        sec(3),
+        order(C1, 12, PERP, Side::Sell, 50_000, 10, Tif::Gtc),
+    );
+    // The earmark also leaves L2 no loss budget: its plan cannot take the
+    // loss, so the fund counts as exhausted and L2 is deleveraged (section
+    // 4, earmark: no other draw or loss budget can use it).
+    let out = r.liquidate(3);
+    assert_eq!(r.q(L2, PERP), 0);
+    assert_eq!(outcome_of(&out, L2), Some(Outcome::ClosedByAdl));
+    assert_eq!(r.fund(), 400 * USDC);
+    // A bid for L's XYZ: sold, then the draw takes the earmark.
+    r.step(
+        sec(4),
+        order(C1, 13, SPOT, Side::Buy, 49_000, 1_000, Tif::Gtc),
+    );
+    let out = r.liquidate(4);
+    assert!(trades(&out).iter().any(|t| t.0 == SPOT));
+    assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedCovered));
+    assert!(r.v.earmarks().is_empty());
+    assert!(r.fund() < 400 * USDC);
+    assert_eq!(r.cash(L), 0);
+}
+
+/// The earmark is released when its account is `Recovered`.
+#[test]
+fn the_earmark_is_released_on_recovery() {
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 3_000), (C1, RICH, 0)],
+        100 * USDC,
+        dec!(0.5),
+        &[(L, C1, 10)],
+    );
+    let out = r.liquidate(2);
+    assert!(adl_of(&out).is_some());
+    assert_eq!(r.v.earmarks().get(&L), Some(&(100 * USDC)));
+    r.step(
+        sec(3),
+        order(C1, 13, SPOT, Side::Buy, 33_000, 3_000, Tif::Gtc),
+    );
+    let out = r.liquidate(3);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Recovered));
+    assert!(r.v.earmarks().is_empty());
+    assert!(records(&out).contains(&LiquidationRecord::Earmark {
+        account: L,
+        amount: 100 * USDC,
+        set: false,
+    }));
+    assert_eq!(r.fund(), 100 * USDC);
+}
+
+/// XYZ at liquidation value above the derivative loss: no shortfall, no
+/// draw.
+#[test]
+fn xyz_worth_more_than_the_loss_draws_nothing() {
+    let mut r = adl_run(
+        &[(L, 1_000 * USDC, 10_000), (C1, RICH, 0)],
+        5_000 * USDC,
+        dec!(0.1),
+        &[(L, C1, 10)],
+    );
+    r.step(sec(2), order(C1, 9, PERP, Side::Sell, 30_000, 10, Tif::Gtc));
+    let out = r.liquidate(2);
+    assert_eq!(r.q(L, PERP), 0);
+    assert_eq!(r.fund(), 5_000 * USDC);
+    assert!(adl_of(&out).is_none());
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Open));
+}
+
+/// n7: the second due account on the same perp is reassessed after the
+/// first took its share of the book, and may end `Recovered`: short 1100,
+/// it closes the 1000 left and is healthy again.
+#[test]
+fn the_second_due_account_may_recover() {
+    let mut s = Shock::new(Some(liq(Target::Flat)));
+    s.accounts = vec![MM, TAKER, SHORT2];
+    s.shorts = vec![MM, SHORT2];
+    s.lots = vec![1_500, 1_100];
+    s.ask = 2_500;
+    let (mut r, views) = shock(&s);
+    assert_eq!(
+        records(&views),
+        vec![LiquidationRecord::Due(vec![MM, SHORT2])]
+    );
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    assert_eq!(plan_of(&out, SHORT2).unwrap()[0].qty, Lots(1_000));
+    assert_eq!(outcome_of(&out, SHORT2), Some(Outcome::Recovered));
+    assert!(!r.v.in_liquidation().contains(&SHORT2));
+}
+
+/// XYZ below one spot lot counts as zero. A balance is a whole number of
+/// spot lots, so the boundary is 0 against 1: with no lot the flat debtor
+/// is drawn at once; with one lot the XYZ is sellable, its value counts,
+/// and the draw waits for the sale.
+#[test]
+fn xyz_below_one_spot_lot_counts_as_zero() {
+    for (xyz, outcome) in [(0, Outcome::ClosedCovered), (1, Outcome::Open)] {
+        let mut r = adl_run(
+            &[(L, 1_000 * USDC, xyz), (C1, RICH, 0)],
+            5_000 * USDC,
+            dec!(0.1),
+            &[(L, C1, 10)],
+        );
+        r.step(sec(2), order(C1, 9, PERP, Side::Sell, 30_000, 10, Tif::Gtc));
+        let fund = r.fund();
+        let out = r.liquidate(2);
+        assert_eq!(outcome_of(&out, L), Some(outcome), "xyz {xyz}");
+        assert_eq!(r.fund() == fund, xyz == 1, "xyz {xyz}");
+    }
+}
+
+/// XM3-11b: the plan buys back a short option against visible asks. MM is
+/// short 100000 calls; the taker offers them back at the call's mark, well
+/// inside the cap, and the fund is ample. The plan sends one privileged
+/// buy on the call, it trades, MM's short shrinks and the premium leaves
+/// its cash; the ledger sums to zero.
+#[test]
+fn a_short_option_is_bought_back_by_the_plan() {
+    let (v, mut setter) = venue_funded(&[MM, TAKER], 0, 1_000_000_000_000_000);
+    let mut v = v.with_liquidation(liq(Target::Maintenance));
+    setter.set(sec(0)).unwrap();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    setter.set(sec(1)).unwrap();
+    v.apply(
+        Seq(2),
+        sec(1),
+        &order(TAKER, 1, CALL, Side::Buy, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(
+        Seq(3),
+        sec(1),
+        &order(MM, 2, CALL, Side::Sell, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(Seq(4), sec(1), &VenueInput::Fundamental(dec!(1000)));
+    v.apply(Seq(5), sec(1), &VenueInput::Step(VenueStep::Index));
+    v.apply(Seq(6), sec(1), &VenueInput::Step(VenueStep::Marks));
+    let mark = v.marks()[&CALL];
+    let ask = (mark / dec!(0.01))
+        .ceil()
+        .to_string()
+        .parse::<u128>()
+        .unwrap();
+    v.apply(
+        Seq(7),
+        sec(1),
+        &order(TAKER, 3, CALL, Side::Sell, ask, 100_000, Tif::Gtc),
+    );
+    let views = v.apply(Seq(8), sec(1), &VenueInput::Step(VenueStep::Collateral));
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+    let cash_before = v.margin_view(MM).unwrap().view.cash_usdc;
+    let out = v.apply(Seq(9), sec(1), &VenueInput::Step(VenueStep::Liquidation));
+    assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+    let plan = plan_of(&out, MM).expect("a plan");
+    assert_eq!(plan.len(), 1);
+    assert_eq!((plan[0].instrument, plan[0].side), (CALL, Side::Buy));
+    let bought: u64 = trades(&out)
+        .iter()
+        .filter(|t| t.0 == CALL)
+        .map(|t| t.2.0)
+        .sum();
+    assert_eq!(bought, plan[0].qty.0);
+    let after = v.exchange().ledger().position(MM, CALL).q;
+    assert_eq!(after, -100_000 + i64::try_from(bought).unwrap());
+    assert!(v.margin_view(MM).unwrap().view.cash_usdc < cash_before);
+    v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+/// XM3-11b: the loss budget is the free fund. The default shock with an
+/// ample fund closes all 1500 perps; with an empty fund the plan may not
+/// bring the projected equity below zero, so it takes fewer, and the
+/// shortfall left goes to the residual.
+#[test]
+fn the_loss_budget_bounds_the_plan() {
+    let mut s = Shock::new(Some(liq(Target::Flat)));
+    let (mut r, _) = shock(&s);
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    let ample = plan_of(&out, MM).unwrap()[0].qty;
+    assert_eq!(ample, Lots(1_500));
+    s.fund = 0;
+    let (mut r, _) = shock(&s);
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+    let bounded: u64 = plan_of(&out, MM).unwrap().iter().map(|o| o.qty.0).sum();
+    assert!(bounded < ample.0, "{bounded}");
+    r.v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+/// The visible depth of every book, by instrument: `(price, lots)` per
+/// level, bids then asks.
+/// `(price, lots)` per level of one side.
+type Depth = Vec<(u128, u64)>;
+
+fn books(v: &Venue) -> Vec<(InstrumentId, Depth, Depth)> {
+    use xynthex_core::router::Book;
+    let router = v.exchange().exchange().router();
+    let mut out = Vec::new();
+    for id in [SPOT, PERP, FUT, CALL, PUT] {
+        let Some(slot) = router.slot(id) else {
+            continue;
+        };
+        let snapshot = match &slot.book {
+            Book::Linear(b) => b.snapshot(100),
+            Book::Leaf(l) => l.snapshot(100),
+            Book::Released(_) => continue,
+        }
+        .unwrap();
+        let bids = snapshot
+            .bids
+            .iter()
+            .map(|l| (l.price().as_u128(), l.visible_quantity().as_u64()))
+            .collect();
+        let asks = snapshot
+            .asks
+            .iter()
+            .map(|l| (l.price().as_u128(), l.visible_quantity().as_u64()))
+            .collect();
+        out.push((id, bids, asks));
+    }
+    out
+}
+
+/// Replays the inputs of `s` on a fresh venue in CORE order (each instant
+/// takes class 1, then class 2 in sub-step order, then class 3), with 2.9
+/// applied exactly when the 2.8 input of the instant emitted a due list,
+/// and checks CORE 9 item 13 (section 2.2 rule 2, as ADR 0014 amends it):
+/// outside class 3 a book changes only in 2.6, 2.7 (listing) and 2.9, and
+/// every step of 2.1 to 2.8 at `t` sees the books as they were before `t`.
+/// Returns whether 2.9 changed a book.
+fn check_books_outside_class_3(s: &Shock) -> bool {
+    let (v, setter) = venue_funded(&s.accounts, s.mm_cash, s.fund);
+    let mut replay = Run {
+        v: v.with_liquidation(s.params.unwrap()),
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let (live, _) = shock(s);
+    let class = |input: &VenueInput| match input {
+        VenueInput::Fundamental(_) => 1,
+        VenueInput::Step(_) => 2,
+        _ => 3,
+    };
+    let mut changed_in_2_9 = false;
+    let mut k = 0;
+    while k < live.log.len() {
+        let t = live.log[k].1;
+        let mut instant: Vec<VenueInput> = live.log[k..]
+            .iter()
+            .take_while(|e| e.1 == t)
+            .map(|e| e.2.clone())
+            .collect();
+        k += instant.len();
+        instant.sort_by_key(|input| class(input));
+        let at_start = books(&replay.v);
+        for input in instant {
+            let before = books(&replay.v);
+            let out = replay.step(t, input.clone());
+            let after = books(&replay.v);
+            match input {
+                VenueInput::Step(
+                    VenueStep::Expiry
+                    | VenueStep::Listing(_)
+                    | VenueStep::GridListing
+                    | VenueStep::GridLifecycle,
+                ) => {}
+                VenueInput::Step(step) => {
+                    assert_eq!(before, after, "{step:?} changed a book");
+                    assert_eq!(before, at_start, "{step:?} saw books changed at {t:?}");
+                    if step == VenueStep::Collateral && !records(&out).is_empty() {
+                        let before = books(&replay.v);
+                        replay.step(t, VenueInput::Step(VenueStep::Liquidation));
+                        changed_in_2_9 |= before != books(&replay.v);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    changed_in_2_9
+}
+
+/// The fixed liquidation scenarios: the property holds and 2.9 trades.
+#[test]
+fn books_change_outside_class_3_only_in_2_6_and_2_9() {
+    let mut two = Shock::new(Some(liq(Target::Flat)));
+    two.accounts = vec![MM, TAKER, SHORT2];
+    two.shorts = vec![MM, SHORT2];
+    let mut bounded = Shock::new(Some(liq(Target::Flat)));
+    bounded.fund = 0;
+    for s in [
+        Shock::new(Some(liq(Target::Flat))),
+        Shock::new(Some(liq(Target::Maintenance))),
+        two,
+        bounded,
+    ] {
+        assert!(check_books_outside_class_3(&s));
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 64,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(0x11b),
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+    /// CORE 9 item 13 as a property over generated shocks: the fundamental
+    /// move, the shorts and their sizes, MM's cash, the fund, the target,
+    /// and the taker's perp offer and spot bid.
+    #[test]
+    fn books_outside_class_3_property(
+        fundamental in 900_u32..1300,
+        second in proptest::prelude::any::<bool>(),
+        lots in (100_u64..2_000, 100_u64..2_000),
+        mm_cash in -500_000_000_000_i128..500_000_000_000,
+        fund in proptest::prop_oneof![
+            proptest::strategy::Just(0_i128),
+            proptest::strategy::Just(1_000_000_000_i128),
+            proptest::strategy::Just(1_000_000_000_000_000_i128),
+        ],
+        target in 0_u8..3,
+        ask in 0_u64..3_000,
+        ask_at in 100_u32..108,
+        bid in 0_u64..200_000,
+    ) {
+        let target = [Target::Maintenance, Target::Initial, Target::Flat][usize::from(target)];
+        let mut s = Shock::new(Some(liq(target)));
+        if second {
+            s.accounts = vec![MM, TAKER, SHORT2];
+            s.shorts = vec![MM, SHORT2];
+        }
+        s.lots = vec![lots.0, lots.1];
+        s.mm_cash = mm_cash;
+        s.fund = fund;
+        s.fundamental = Decimal::from(fundamental);
+        s.ask = ask;
+        s.ask_at = Decimal::new(i64::from(ask_at), 2);
+        s.bid = bid;
+        check_books_outside_class_3(&s);
+    }
+}
+
+/// Replay equals live across a liquidation: the recorded inputs of the
+/// liquidation scenarios, applied to a fresh venue, give the same outputs
+/// input by input, and the same ledger.
+#[test]
+fn replay_equals_live_across_a_liquidation() {
+    let mut cases = vec![Shock::new(Some(liq(Target::Flat)))];
+    let mut bounded = Shock::new(Some(liq(Target::Maintenance)));
+    bounded.fund = 0;
+    cases.push(bounded);
+    for s in &cases {
+        let (mut live, _) = shock(s);
+        live.step(sec(2), VenueInput::Step(VenueStep::Liquidation));
+        let (v, setter) = venue_funded(&s.accounts, s.mm_cash, s.fund);
+        let mut replay = Run {
+            v: v.with_liquidation(s.params.unwrap()),
+            setter,
+            seq: 0,
+            log: Vec::new(),
+        };
+        for (seq, t, input, out) in &live.log {
+            let again = replay.step(*t, input.clone());
+            assert_eq!(&again, out, "{seq:?}");
+        }
+        assert_eq!(
+            replay.v.exchange().ledger().journal(),
+            live.v.exchange().ledger().journal()
+        );
+    }
+}
+
+/// A short option buy-back with little cash: the core claims options
+/// monotone, but buying back spends cash, so the meeting counts can be a
+/// band. MM is short 100000 deep in-the-money calls whose full buy-back
+/// (about 8.1 million USDC at the mark) is far above its cash (about 1.05
+/// million); the taker offers them back at the mark. The pass must end with a valid plan (every order
+/// reduce-only, the ledger summing to zero), never a `Fatal`; with
+/// margin-rs 0.3.1 it plans rather than ending `PlanUnavailable`.
+#[test]
+fn a_low_cash_short_option_buy_back_stays_valid() {
+    let (v, mut setter) = venue_funded(&[MM, TAKER], 0, 1_000_000_000_000_000);
+    let mut v = v.with_liquidation(liq(Target::Maintenance));
+    setter.set(sec(0)).unwrap();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    setter.set(sec(1)).unwrap();
+    v.apply(
+        Seq(2),
+        sec(1),
+        &order(TAKER, 1, CALL, Side::Buy, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(
+        Seq(3),
+        sec(1),
+        &order(MM, 2, CALL, Side::Sell, 500, 100_000, Tif::Gtc),
+    );
+    v.apply(Seq(4), sec(1), &VenueInput::Fundamental(dec!(1000)));
+    v.apply(Seq(5), sec(1), &VenueInput::Step(VenueStep::Index));
+    v.apply(Seq(6), sec(1), &VenueInput::Step(VenueStep::Marks));
+    let mark = v.marks()[&CALL];
+    let ask = (mark / dec!(0.01))
+        .ceil()
+        .to_string()
+        .parse::<u128>()
+        .unwrap();
+    v.apply(
+        Seq(7),
+        sec(1),
+        &order(TAKER, 3, CALL, Side::Sell, ask, 100_000, Tif::Gtc),
+    );
+    let views = v.apply(Seq(8), sec(1), &VenueInput::Step(VenueStep::Collateral));
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+    let out = v.apply(Seq(9), sec(1), &VenueInput::Step(VenueStep::Liquidation));
+    assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+    // margin-rs 0.3.1 walks the level whose last count fails on cash, so
+    // the plan exists (a regression to `PlanUnavailable` fails here).
+    let plan = plan_of(&out, MM).expect("a plan, not PlanUnavailable");
+    assert_ne!(outcome_of(&out, MM), Some(Outcome::PlanUnavailable));
+    for o in &plan {
+        assert_eq!((o.instrument, o.side), (CALL, Side::Buy));
+        assert!(o.qty.0 <= 100_000);
+    }
+    v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+// ---- XM3-13: the scenario rule in the venue ----
+
+/// The inputs of a liquidation of a short option position under `rule`:
+/// MM sells 100,000 calls at 5, the fundamental jumps to 1000, MM is due
+/// and its plan buys back against TAKER's ask at the new mark.
+fn option_liquidation(rule: MarginRule) -> Vec<Vec<VenueOutput>> {
+    let (v, mut setter) = venue_rule(
+        &[
+            (MM, 1_000_000_000_000, 1_000_000),
+            (TAKER, 1_000_000_000_000_000, 1_000_000),
+        ],
+        1_000_000_000_000_000,
+        rule,
+    );
+    let mut v = v.with_liquidation(liq(Target::Maintenance));
+    let mut outs = Vec::new();
+    setter.set(sec(0)).unwrap();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    outs.push(v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(collars)),
+    ));
+    setter.set(sec(1)).unwrap();
+    outs.push(v.apply(
+        Seq(2),
+        sec(1),
+        &order(TAKER, 1, CALL, Side::Buy, 500, 100_000, Tif::Gtc),
+    ));
+    outs.push(v.apply(
+        Seq(3),
+        sec(1),
+        &order(MM, 2, CALL, Side::Sell, 500, 100_000, Tif::Gtc),
+    ));
+    outs.push(v.apply(Seq(4), sec(1), &VenueInput::Fundamental(dec!(1000))));
+    outs.push(v.apply(Seq(5), sec(1), &VenueInput::Step(VenueStep::Index)));
+    outs.push(v.apply(Seq(6), sec(1), &VenueInput::Step(VenueStep::Marks)));
+    let mark = v.marks()[&CALL];
+    let ask = (mark / dec!(0.01))
+        .ceil()
+        .to_string()
+        .parse::<u128>()
+        .unwrap();
+    outs.push(v.apply(
+        Seq(7),
+        sec(1),
+        &order(TAKER, 3, CALL, Side::Sell, ask, 100_000, Tif::Gtc),
+    ));
+    outs.push(v.apply(Seq(8), sec(1), &VenueInput::Step(VenueStep::Collateral)));
+    outs.push(v.apply(Seq(9), sec(1), &VenueInput::Step(VenueStep::Liquidation)));
+    v.exchange().ledger().check_zero_sum().unwrap();
+    outs
+}
+
+/// Under `xynthex-scenario-pm/1` the 2.8 view carries the scenario figures,
+/// the plan targets them over the option position and is taped with the
+/// Xynthex rule id, and replay (the same inputs on a fresh venue) equals
+/// live, output for output.
+#[test]
+fn under_the_scenario_rule_an_option_liquidation_replays() {
+    let rule = MarginRule::ScenarioPm(PmParams::default());
+    let live = option_liquidation(rule.clone());
+    for step in &live {
+        assert!(!step.iter().any(VenueOutput::is_fatal), "{step:?}");
+    }
+    let views = &live[7];
+    assert_eq!(records(views), vec![LiquidationRecord::Due(vec![MM])]);
+    let view = view_of(views, MM).unwrap();
+    // The scenario figures, not the M2 ones of the same account.
+    let m2 = option_liquidation(MarginRule::M2);
+    let m2_view = view_of(&m2[7], MM).unwrap();
+    assert_eq!(view.collateral, m2_view.collateral);
+    assert_ne!((view.im, view.mm), (m2_view.im, m2_view.mm));
+    assert!(view.im >= view.mm);
+    let plan = live[8]
+        .iter()
+        .find_map(|o| match o {
+            VenueOutput::Liquidation(LiquidationRecord::Plan { rule, orders, .. }) => {
+                Some((rule.clone(), orders.clone()))
+            }
+            _ => None,
+        })
+        .expect("a plan");
+    assert_eq!(plan.0, "xynthex-scenario-pm/1");
+    assert_eq!((plan.1[0].instrument, plan.1[0].side), (CALL, Side::Buy));
+    assert!(trades(&live[8]).iter().any(|t| t.0 == CALL));
+    let replay = option_liquidation(rule);
+    assert_eq!(format!("{live:?}"), format!("{replay:?}"));
+}
+
+/// D4 fallback: `margin.rule = xynthex-m2/1` gives the outputs of a venue
+/// built without a rule, and its plan is taped `xynthex-m2/1`.
+#[test]
+fn the_m2_rule_is_the_default_venue() {
+    let m2 = option_liquidation(MarginRule::M2);
+    let plan_rule = m2[8].iter().find_map(|o| match o {
+        VenueOutput::Liquidation(LiquidationRecord::Plan { rule, .. }) => Some(rule.clone()),
+        _ => None,
+    });
+    assert_eq!(plan_rule.as_deref(), Some("xynthex-m2/1"));
+}
+
+/// XM3-13b review: a hedged book in liquidation under the scenario rule.
+/// MM is long 10,000 calls against 500 short perps, both opened at
+/// `t_0` prices; the fundamental jumps to 130. The calls more than cover
+/// the perps in every scenario (`mm` about 0), but they count zero in
+/// collateral while the perps' `upnl` is about -15,000: MM is due. The
+/// plan, under the scenario rule, works the book with TAKER's quotes at
+/// the new marks; the run has no `Fatal`, the ledger sums to zero, and
+/// replay equals live.
+fn hedged_liquidation() -> (Vec<Vec<VenueOutput>>, Option<CollateralView>) {
+    let (v, mut setter) = venue_rule(
+        &[
+            (MM, 6_000_000_000, 0),
+            (TAKER, 1_000_000_000_000_000, 1_000_000),
+        ],
+        1_000_000_000_000_000,
+        MarginRule::ScenarioPm(PmParams::default()),
+    );
+    let mut v = v.with_liquidation(liq(Target::Maintenance));
+    let mut outs = Vec::new();
+    let mut seq = 0;
+    let mut step = |v: &mut Venue, t: SimTime, input: VenueInput| {
+        seq += 1;
+        let out = v.apply(Seq(seq), t, &input);
+        assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+        out
+    };
+    setter.set(sec(0)).unwrap();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    outs.push(step(
+        &mut v,
+        sec(0),
+        VenueInput::Step(VenueStep::Listing(collars)),
+    ));
+    setter.set(sec(1)).unwrap();
+    for (account, cl, id, side, price, qty) in [
+        (TAKER, 1, CALL, Side::Sell, 500, 10_000),
+        (MM, 2, CALL, Side::Buy, 500, 10_000),
+        (TAKER, 3, PERP, Side::Buy, 10_000, 500),
+        (MM, 4, PERP, Side::Sell, 10_000, 500),
+    ] {
+        outs.push(step(
+            &mut v,
+            sec(1),
+            order(account, cl, id, side, price, qty, Tif::Gtc),
+        ));
+    }
+    assert_eq!(v.exchange().ledger().position(MM, CALL).q, 10_000);
+    assert_eq!(v.exchange().ledger().position(MM, PERP).q, -500);
+    outs.push(step(&mut v, sec(1), VenueInput::Fundamental(dec!(130))));
+    outs.push(step(&mut v, sec(1), VenueInput::Step(VenueStep::Index)));
+    outs.push(step(&mut v, sec(1), VenueInput::Step(VenueStep::Marks)));
+    let ticks = |m: Decimal, up: bool| {
+        let t = m / dec!(0.01);
+        let t = if up { t.ceil() } else { t.floor() };
+        t.to_string().parse::<u128>().unwrap()
+    };
+    let (call, perp) = (v.marks()[&CALL], v.marks()[&PERP]);
+    outs.push(step(
+        &mut v,
+        sec(1),
+        order(
+            TAKER,
+            5,
+            CALL,
+            Side::Buy,
+            ticks(call, false),
+            10_000,
+            Tif::Gtc,
+        ),
+    ));
+    outs.push(step(
+        &mut v,
+        sec(1),
+        order(TAKER, 6, PERP, Side::Sell, ticks(perp, true), 500, Tif::Gtc),
+    ));
+    let views = step(&mut v, sec(1), VenueInput::Step(VenueStep::Collateral));
+    let view = view_of(&views, MM);
+    outs.push(views);
+    outs.push(step(
+        &mut v,
+        sec(1),
+        VenueInput::Step(VenueStep::Liquidation),
+    ));
+    v.exchange().ledger().check_zero_sum().unwrap();
+    (outs, view)
+}
+
+#[test]
+fn a_hedged_book_is_liquidated_under_the_scenario_rule_and_replays() {
+    let (live, view) = hedged_liquidation();
+    let view = view.unwrap();
+    assert!(view.collateral < view.mm, "{view:?}");
+    assert!(view.equity > 0, "{view:?}");
+    let n = live.len();
+    assert_eq!(
+        records(&live[n - 2]),
+        vec![LiquidationRecord::Due(vec![MM])]
+    );
+    let rule = live[n - 1].iter().find_map(|o| match o {
+        VenueOutput::Liquidation(LiquidationRecord::Plan { rule, .. }) => Some(rule.clone()),
+        _ => None,
+    });
+    assert_eq!(rule.as_deref(), Some("xynthex-scenario-pm/1"));
+    // The plan buys back every short perp first, then sells part of the
+    // calls (cash for the perps' realised loss); both fill in full against
+    // TAKER's quotes. The account keeps 5302 calls and stays in
+    // liquidation: `Open`.
+    let plan = plan_of(&live[n - 1], MM).expect("a plan");
+    let legs: Vec<_> = plan.iter().map(|o| (o.instrument, o.side, o.qty)).collect();
+    assert_eq!(
+        legs,
+        vec![
+            (PERP, Side::Buy, Lots(500)),
+            (CALL, Side::Sell, Lots(4_698)),
+        ]
+    );
+    assert_eq!(
+        trades(&live[n - 1]),
+        vec![
+            (PERP, Ticks(13_000), Lots(500)),
+            (CALL, Ticks(3_000), Lots(4_698))
+        ]
+    );
+    assert_eq!(outcome_of(&live[n - 1], MM), Some(Outcome::Open));
+    let (replay, _) = hedged_liquidation();
+    assert_eq!(format!("{live:?}"), format!("{replay:?}"));
+}
+
+/// A trigger of `account` on `instrument` (XM8-15a).
+fn trigger(
+    account: AccountId,
+    cl: u64,
+    instrument: InstrumentId,
+    side: Side,
+    source: TriggerSource,
+    op: TriggerOp,
+    level: u128,
+) -> PlaceTrigger {
+    PlaceTrigger {
+        owner: Owner::Agent(AgentId(account.get())),
+        account,
+        cl_ord_id: ClOrdId(cl),
+        instrument,
+        side,
+        qty: Lots(1),
+        source,
+        op,
+        level: Ticks(level),
+        child: TriggerChild::Limit {
+            price: Ticks(10_100),
+            tif: Tif::Ioc,
+        },
+        reduce_only: false,
+        oco: None,
+    }
+}
+
+/// The trigger outputs of `out`.
+fn trigger_events(out: &[VenueOutput]) -> Vec<TriggerEvent> {
+    out.iter()
+        .filter_map(|o| match o {
+            VenueOutput::Trigger(e) => Some(*e),
+            _ => None,
+        })
+        .collect()
+}
+
+/// XM8-15a: a run that places no trigger keeps a pristine table, which
+/// encodes to no bytes, and outputs no trigger event; the golden of
+/// [`a_whole_run_settles_and_is_deterministic`] pins its outputs.
+#[test]
+fn a_run_without_triggers_keeps_a_pristine_table() {
+    let (r, views) = shock(&Shock::new(Some(liq(Target::Flat))));
+    assert!(r.v.triggers().is_pristine());
+    assert!(r.v.triggers().to_bytes().unwrap().is_empty());
+    assert!(trigger_events(&views).is_empty());
+    assert!(
+        r.log
+            .iter()
+            .all(|(_, _, _, out)| trigger_events(out).is_empty())
+    );
+}
+
+/// XM8-15a: a trade fires a `Last` trigger inside the same input, after
+/// the input's own outputs; the child trades in that input, with the next
+/// execution indices.
+#[test]
+fn a_trade_fires_a_trigger_within_its_input() {
+    // A calm book: no shock, no resting order of the taker.
+    let mut s = Shock::new(None);
+    s.fundamental = dec!(100);
+    s.ask = 0;
+    s.bid = 0;
+    let (mut r, _) = shock(&s);
+    let placed = r.step(
+        sec(3),
+        VenueInput::Trigger(TriggerCommand::Place(trigger(
+            TAKER,
+            900,
+            PERP,
+            Side::Buy,
+            TriggerSource::Last,
+            TriggerOp::AtOrAbove,
+            9_000,
+        ))),
+    );
+    assert!(matches!(
+        trigger_events(&placed)[..],
+        [TriggerEvent::Accepted { .. }]
+    ));
+    // The MM rests two asks; the TAKER lifts one, and its trade fires the
+    // trigger, whose child lifts the other.
+    r.step(
+        sec(3),
+        order(MM, 900, PERP, Side::Sell, 10_050, 2, Tif::Gtc),
+    );
+    let out = r.step(
+        sec(3),
+        order(TAKER, 901, PERP, Side::Buy, 10_050, 1, Tif::Ioc),
+    );
+    assert_eq!(trades(&out).len(), 2, "{out:?}");
+    let fired = out
+        .iter()
+        .position(|o| matches!(o, VenueOutput::Trigger(TriggerEvent::Fired { .. })))
+        .unwrap();
+    let first_trade = out
+        .iter()
+        .position(|o| matches!(o, VenueOutput::Core(CoreOutput::Trade(_))))
+        .unwrap();
+    assert!(first_trade < fired);
+    assert!(r.v.triggers().is_empty() && !r.v.triggers().is_pristine());
+    let execs: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Fill(f)) => Some(f.exec),
+            _ => None,
+        })
+        .collect();
+    let mut unique = execs.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), execs.len(), "{execs:?}");
+}
+
+/// XM8-15a: an account due for liquidation at 2.8 loses its triggers, in
+/// the step that makes it due; another account keeps its own.
+#[test]
+fn liquidation_cancels_the_accounts_triggers() {
+    let mut s = Shock::new(Some(liq(Target::Flat)));
+    let far = |a, cl| {
+        trigger(
+            a,
+            cl,
+            PERP,
+            Side::Buy,
+            TriggerSource::Mark,
+            TriggerOp::AtOrAbove,
+            1_000_000,
+        )
+    };
+    s.triggers = vec![far(MM, 800), far(TAKER, 801)];
+    let (r, views) = shock(&s);
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+    let events = trigger_events(&views);
+    assert!(
+        matches!(
+            events[..],
+            [TriggerEvent::Cancelled {
+                account: MM,
+                reason: TriggerCancelReason::Liquidation,
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+    let open: Vec<_> = r.v.triggers().open().map(|(_, p)| p.account).collect();
+    assert_eq!(open, vec![TAKER]);
+}
+
+/// A calm book at 2 s: no shock, no resting order of the taker.
+fn calm() -> Run {
+    calm_with(Vec::new())
+}
+
+fn calm_with(external: Vec<AccountId>) -> Run {
+    let mut s = Shock::new(None);
+    s.fundamental = dec!(100);
+    s.ask = 0;
+    s.bid = 0;
+    s.external = external;
+    shock(&s).0
+}
+
+fn place(r: &mut Run, t: SimTime, p: PlaceTrigger) -> Vec<TriggerEvent> {
+    trigger_events(&r.step(t, VenueInput::Trigger(TriggerCommand::Place(p))))
+}
+
+fn ms(t: SimTime, n: u64) -> SimTime {
+    t.checked_add(SimDuration::from_millis(n).unwrap()).unwrap()
+}
+
+/// A `Mark` at or above trigger of `account` on `instrument` that any
+/// mark crosses.
+fn any_mark(account: AccountId, cl: u64, instrument: InstrumentId) -> PlaceTrigger {
+    trigger(
+        account,
+        cl,
+        instrument,
+        Side::Buy,
+        TriggerSource::Mark,
+        TriggerOp::AtOrAbove,
+        1,
+    )
+}
+
+fn fired_ids(events: &[TriggerEvent]) -> Vec<u64> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            TriggerEvent::Fired { id, .. } => Some(id.0),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Review blocker: a level whose price does not fit is refused at
+/// placement, and nothing panics after it.
+#[test]
+fn a_level_that_does_not_fit_is_rejected() {
+    let mut r = calm();
+    let mut p = any_mark(TAKER, 900, PERP);
+    p.level = Ticks(1 << 100);
+    let events = place(&mut r, sec(3), p);
+    assert!(
+        matches!(
+            events[..],
+            [TriggerEvent::Rejected {
+                reason: TriggerReject::Invalid,
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+    let mut q = any_mark(TAKER, 901, PERP);
+    q.child = TriggerChild::Limit {
+        price: Ticks(1 << 100),
+        tif: Tif::Ioc,
+    };
+    assert!(matches!(
+        place(&mut r, sec(3), q)[..],
+        [TriggerEvent::Rejected {
+            reason: TriggerReject::Invalid,
+            ..
+        }]
+    ));
+    let out = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    assert!(trigger_events(&out).is_empty());
+    assert!(r.v.triggers().is_empty());
+}
+
+/// Review finding 2: an option off its mark interval is not marked by a
+/// marks step, so its `Mark` trigger is not evaluated there; the next
+/// option mark fires it.
+#[test]
+fn a_mark_trigger_sees_only_the_marks_of_its_input() {
+    let mut r = calm();
+    let mut p = any_mark(TAKER, 900, CALL);
+    p.op = TriggerOp::AtOrBelow;
+    p.level = Ticks(1_000_000);
+    place(&mut r, sec(2), p);
+    let off = r.step(ms(sec(2), 500), VenueInput::Step(VenueStep::Marks));
+    assert!(
+        !off.iter()
+            .any(|o| matches!(o, VenueOutput::Mark(m) if m.instrument == CALL)),
+        "the call is marked off its interval: {off:?}"
+    );
+    assert!(trigger_events(&off).is_empty(), "{off:?}");
+    assert_eq!(r.v.triggers().open().count(), 1);
+    let on = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    assert!(
+        on.iter()
+            .any(|o| matches!(o, VenueOutput::Mark(m) if m.instrument == CALL))
+    );
+    assert_eq!(fired_ids(&trigger_events(&on)).len(), 1, "{on:?}");
+}
+
+/// Review finding 2: an `Index` trigger is evaluated at an index step,
+/// not at a marks step.
+#[test]
+fn an_index_trigger_fires_at_an_index_step() {
+    let mut r = calm();
+    let mut p = any_mark(TAKER, 900, PERP);
+    p.source = TriggerSource::Index;
+    place(&mut r, sec(3), p);
+    let marks = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    assert!(trigger_events(&marks).is_empty());
+    let index = r.step(sec(3), VenueInput::Step(VenueStep::Index));
+    assert_eq!(fired_ids(&trigger_events(&index)), vec![1]);
+}
+
+/// Review finding 10: cap 1 fires one and defers the rest; the next
+/// input fires the deferred first, and OCO cancels its sibling.
+#[test]
+fn the_cap_defers_and_oco_cancels_across_inputs() {
+    let mut r = calm();
+    r.v.set_trigger_cascade_cap(1);
+    place(&mut r, sec(3), any_mark(TAKER, 900, PERP));
+    let mut a = any_mark(TAKER, 901, PERP);
+    let mut b = any_mark(TAKER, 902, PERP);
+    a.oco = Some(5);
+    b.oco = Some(5);
+    place(&mut r, sec(3), a);
+    place(&mut r, sec(3), b);
+    let first = trigger_events(&r.step(sec(3), VenueInput::Step(VenueStep::Marks)));
+    assert_eq!(fired_ids(&first), vec![1]);
+    let deferred: Vec<u64> = first
+        .iter()
+        .filter_map(|e| match e {
+            TriggerEvent::Deferred { id } => Some(id.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deferred, vec![2, 3]);
+    let next = trigger_events(&r.step(sec(4), VenueInput::Fundamental(dec!(100))));
+    assert_eq!(fired_ids(&next), vec![2]);
+    assert!(next.iter().any(|e| matches!(
+        e,
+        TriggerEvent::Cancelled {
+            id,
+            reason: TriggerCancelReason::Oco,
+            ..
+        } if id.0 == 3
+    )));
+    assert!(r.v.triggers().is_empty());
+}
+
+/// Review finding 4: a child the gate refuses ends its trigger: `Fired`,
+/// then the core's `Rejected`.
+#[test]
+fn a_refused_child_ends_its_trigger() {
+    let mut r = calm();
+    let mut p = any_mark(TAKER, 900, PERP);
+    // The max order size, more than the account's collateral carries: a
+    // larger one is refused at placement (8.3.5).
+    p.qty = Lots(1_000_000);
+    place(&mut r, sec(3), p);
+    let out = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    let fired = out
+        .iter()
+        .position(|o| matches!(o, VenueOutput::Trigger(TriggerEvent::Fired { .. })))
+        .unwrap();
+    assert!(
+        matches!(&out[fired + 1], VenueOutput::Core(CoreOutput::Rejected { cl_ord_id, .. }) if cl_ord_id.0 == 900),
+        "{out:?}"
+    );
+    assert!(r.v.triggers().is_empty());
+}
+
+/// Review finding 4: a halt does not consume stops: the trigger is not
+/// evaluated and fires once the instrument is active again.
+#[test]
+fn a_halt_keeps_the_trigger_resting() {
+    let mut r = calm();
+    place(&mut r, sec(3), any_mark(TAKER, 900, PERP));
+    assert!(r.v.set_status(PERP, InstrumentStatus::Halted));
+    let halted = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    assert!(trigger_events(&halted).is_empty(), "{halted:?}");
+    assert_eq!(r.v.triggers().open().count(), 1);
+    assert!(r.v.set_status(PERP, InstrumentStatus::Active));
+    let active = r.step(sec(4), VenueInput::Step(VenueStep::Marks));
+    assert_eq!(fired_ids(&trigger_events(&active)), vec![1]);
+}
+
+/// Review finding 10: reduce-only is checked at fire time against the
+/// position: the taker is long, so a reduce-only buy is cancelled.
+#[test]
+fn a_reduce_only_trigger_that_would_add_is_cancelled() {
+    let mut r = calm();
+    let mut p = any_mark(TAKER, 900, PERP);
+    p.reduce_only = true;
+    place(&mut r, sec(3), p);
+    let out = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    assert!(matches!(
+        trigger_events(&out)[..],
+        [TriggerEvent::Cancelled {
+            reason: TriggerCancelReason::ReduceOnly,
+            ..
+        }]
+    ));
+    assert!(!out.iter().any(|o| matches!(o, VenueOutput::Core(_))));
+}
+
+/// Review finding 3: a client id the owner used is refused, for an order
+/// before or a trigger that fired; an order cannot take an open
+/// trigger's id, which its child then uses.
+#[test]
+fn a_used_client_id_is_refused_and_reserved() {
+    let mut r = calm();
+    let dup = |e: &[TriggerEvent]| {
+        matches!(
+            e,
+            [TriggerEvent::Rejected {
+                reason: TriggerReject::DuplicateClOrdId,
+                ..
+            }]
+        )
+    };
+    // An order's id.
+    r.step(
+        sec(3),
+        order(TAKER, 970, PERP, Side::Buy, 9_000, 1, Tif::Ioc),
+    );
+    assert!(dup(&place(&mut r, sec(3), any_mark(TAKER, 970, PERP))));
+    // A fired trigger's id.
+    place(&mut r, sec(3), any_mark(TAKER, 971, PERP));
+    r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    assert!(dup(&place(&mut r, sec(3), any_mark(TAKER, 971, PERP))));
+    // An open trigger's id: the order is refused, the child keeps it.
+    place(&mut r, sec(4), any_mark(TAKER, 972, PERP));
+    let refused = r.step(
+        sec(4),
+        order(TAKER, 972, PERP, Side::Buy, 9_000, 1, Tif::Ioc),
+    );
+    assert!(matches!(
+        refused[..],
+        [VenueOutput::Core(CoreOutput::Rejected {
+            reason: RejectReason::DuplicateClOrdId,
+            ..
+        })]
+    ));
+    let out = r.step(sec(4), VenueInput::Step(VenueStep::Marks));
+    // Refused placements take no id: 971 was 1, 972 is 2.
+    assert_eq!(fired_ids(&trigger_events(&out)), vec![2]);
+    assert!(
+        !out.iter().any(|o| matches!(
+            o,
+            VenueOutput::Core(CoreOutput::Rejected {
+                reason: RejectReason::DuplicateClOrdId,
+                ..
+            })
+        )),
+        "{out:?}"
+    );
+}
+
+/// Review finding 5: a session's trigger fires while its session is
+/// open; after the session closed, it is cancelled with no child.
+#[test]
+fn a_session_trigger_needs_its_session_open() {
+    let mut r = calm_with(vec![TAKER]);
+    let opened = r.step(
+        sec(3),
+        VenueInput::SessionOpen(SessionOpen {
+            account: TAKER,
+            cancel_on_disconnect: false,
+        }),
+    );
+    let Some(VenueOutput::SessionOpened { session, .. }) = opened.first() else {
+        panic!("{opened:?}");
+    };
+    let session = *session;
+    let mut p = any_mark(TAKER, 900, PERP);
+    p.owner = Owner::Session(session);
+    assert!(matches!(
+        place(&mut r, sec(3), p)[..],
+        [TriggerEvent::Accepted { .. }]
+    ));
+    let open = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    assert_eq!(fired_ids(&trigger_events(&open)), vec![1]);
+    let mut q = any_mark(TAKER, 901, PERP);
+    q.owner = Owner::Session(session);
+    place(&mut r, sec(4), q);
+    let close = r.step(
+        sec(4),
+        VenueInput::SessionClose(SessionClose {
+            session,
+            reason: CloseReason::Logout,
+        }),
+    );
+    // Closed without cancel on disconnect: the trigger is still cancelled
+    // at the close, since it could never send its child.
+    assert!(matches!(
+        trigger_events(&close)[..],
+        [TriggerEvent::Cancelled {
+            reason: TriggerCancelReason::SessionClosed,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        close.last(),
+        Some(VenueOutput::SessionClosed { cancelled: 0, .. })
+    ));
+    assert_eq!(r.v.triggers().open().count(), 0);
+    let later = r.step(sec(4), VenueInput::Step(VenueStep::Marks));
+    assert!(trigger_events(&later).is_empty());
+    assert!(!later.iter().any(|o| matches!(o, VenueOutput::Core(_))));
+}
+
+/// Review findings 2 and 8 under `declared`: at its expiry an
+/// instrument's triggers are cancelled with its resting orders; after it
+/// its frozen mark fires nothing.
+#[test]
+fn expiry_cancels_its_triggers_under_declared() {
+    let mut r = calm();
+    let mut p = any_mark(TAKER, 900, FUT);
+    p.level = Ticks(1_000_000);
+    place(&mut r, sec(2), p);
+    let mut expiry = Vec::new();
+    for s in 3..=EXPIRY_S {
+        let t = sec(s);
+        r.step(t, VenueInput::Fundamental(dec!(100)));
+        for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+            r.step(t, VenueInput::Step(st));
+        }
+        if s == EXPIRY_S {
+            expiry = r.step(t, VenueInput::Step(VenueStep::Expiry));
+        }
+    }
+    let cancelled = trigger_events(&expiry);
+    assert!(
+        matches!(
+            cancelled[..],
+            [TriggerEvent::Cancelled {
+                reason: TriggerCancelReason::Expired,
+                ..
+            }]
+        ),
+        "{expiry:?}"
+    );
+    let at = expiry
+        .iter()
+        .position(|o| matches!(o, VenueOutput::Trigger(_)))
+        .unwrap();
+    assert!(matches!(expiry.last(), Some(VenueOutput::Expiry(_))) && at < expiry.len() - 1);
+    // Under `declared` the expired future keeps its last mark; a trigger
+    // that mark would cross is not evaluated.
+    assert!(r.v.marks().contains_key(&FUT));
+    // A trigger on the expired future is refused at placement: nothing
+    // would evaluate or cancel it.
+    let mut q = any_mark(TAKER, 901, FUT);
+    q.op = TriggerOp::AtOrBelow;
+    q.level = Ticks(1_000_000);
+    assert!(matches!(
+        place(&mut r, sec(EXPIRY_S + 1), q)[..],
+        [TriggerEvent::Rejected {
+            reason: TriggerReject::Invalid,
+            ..
+        }]
+    ));
+    let after = r.step(sec(EXPIRY_S + 1), VenueInput::Step(VenueStep::Marks));
+    assert!(trigger_events(&after).is_empty(), "{after:?}");
+    assert!(r.v.triggers().is_empty());
+    // The expiry-cancelled trigger's id stays used; the refused
+    // placement took none, so 901 is free.
+    let reuse = place(&mut r, sec(EXPIRY_S + 1), any_mark(TAKER, 900, PERP));
+    assert_eq!(rejected_with(&reuse), Some(TriggerReject::DuplicateClOrdId));
+    let free = place(&mut r, sec(EXPIRY_S + 1), any_mark(TAKER, 901, PERP));
+    assert!(
+        matches!(free[..], [TriggerEvent::Accepted { .. }]),
+        "{free:?}"
+    );
+}
+
+fn rejected_with(events: &[TriggerEvent]) -> Option<TriggerReject> {
+    match events {
+        [TriggerEvent::Rejected { reason, .. }] => Some(*reason),
+        _ => None,
+    }
+}
+
+/// Client ids are per owner: an owner cancelling its own id after the
+/// trigger is gone gets `UnknownTrigger`, even when another owner of the
+/// account has an open trigger with that id; an owner that never used it
+/// gets `NotOwner`.
+#[test]
+fn a_cancel_of_a_gone_own_trigger_is_unknown_not_not_owner() {
+    let mut r = calm();
+    let by = |agent: u32, cl: u64| {
+        let mut p = any_mark(TAKER, cl, PERP);
+        p.owner = Owner::Agent(AgentId(agent));
+        p.level = Ticks(1_000_000_000);
+        p
+    };
+    let cancel = |r: &mut Run, agent: u32, cl: u64| {
+        trigger_events(&r.step(
+            sec(3),
+            VenueInput::Trigger(TriggerCommand::Cancel(CancelTrigger {
+                owner: Owner::Agent(AgentId(agent)),
+                account: TAKER,
+                cl_ord_id: ClOrdId(cl),
+            })),
+        ))
+    };
+    place(&mut r, sec(3), by(70, 980));
+    place(&mut r, sec(3), by(71, 980));
+    assert!(matches!(
+        cancel(&mut r, 71, 980)[..],
+        [TriggerEvent::Cancelled {
+            reason: TriggerCancelReason::Requested,
+            ..
+        }]
+    ));
+    assert_eq!(
+        rejected_with(&cancel(&mut r, 71, 980)),
+        Some(TriggerReject::UnknownTrigger)
+    );
+    assert_eq!(
+        rejected_with(&cancel(&mut r, 72, 980)),
+        Some(TriggerReject::NotOwner)
+    );
+    assert_eq!(r.v.triggers().open().count(), 1);
+}
+
+fn id_used(r: &Run, account: AccountId, cl: u64) -> bool {
+    r.v.exchange()
+        .exchange()
+        .table()
+        .cl_ord_id_used(Owner::Agent(AgentId(account.get())), ClOrdId(cl))
+}
+
+fn order_dup(r: &mut Run, t: SimTime, account: AccountId, cl: u64) -> bool {
+    let out = r.step(t, order(account, cl, PERP, Side::Buy, 9_000, 1, Tif::Ioc));
+    matches!(
+        out[..],
+        [VenueOutput::Core(CoreOutput::Rejected {
+            reason: RejectReason::DuplicateClOrdId,
+            ..
+        })]
+    )
+}
+
+fn trigger_dup(r: &mut Run, t: SimTime, account: AccountId, cl: u64) -> bool {
+    rejected_with(&place(r, t, any_mark(account, cl, PERP)))
+        == Some(TriggerReject::DuplicateClOrdId)
+}
+
+/// However a trigger ends (a refused child, a requested cancel, an OCO
+/// cancel, a reduce-only cancel, a fire) its client id stays used: an
+/// order and a trigger with it are refused. A refused placement takes no
+/// id.
+#[test]
+fn a_client_id_stays_used_however_its_trigger_ended() {
+    let mut r = calm();
+    let check = |r: &mut Run, case: &str, happened: bool, t: SimTime, cl: u64| {
+        assert!(happened, "{case}");
+        assert!(id_used(r, TAKER, cl), "{case}");
+        assert!(order_dup(r, t, TAKER, cl), "{case}");
+        assert!(trigger_dup(r, t, TAKER, cl), "{case}");
+    };
+    // A child the gate refuses.
+    let mut p = any_mark(TAKER, 980, PERP);
+    // The max order size, more than the account's collateral carries: a
+    // larger one is refused at placement (8.3.5).
+    p.qty = Lots(1_000_000);
+    place(&mut r, sec(3), p);
+    let out = r.step(sec(3), VenueInput::Step(VenueStep::Marks));
+    let refused = out.iter().any(|o| {
+        matches!(o, VenueOutput::Core(CoreOutput::Rejected { cl_ord_id, .. }) if cl_ord_id.0 == 980)
+    });
+    check(&mut r, "refused child", refused, sec(3), 980);
+    // A requested cancel.
+    place(&mut r, sec(4), any_mark(TAKER, 981, PERP));
+    let c = r.step(
+        sec(4),
+        VenueInput::Trigger(TriggerCommand::Cancel(CancelTrigger {
+            owner: Owner::Agent(AgentId(TAKER.get())),
+            account: TAKER,
+            cl_ord_id: ClOrdId(981),
+        })),
+    );
+    let cancelled = matches!(trigger_events(&c)[..], [TriggerEvent::Cancelled { .. }]);
+    check(&mut r, "requested cancel", cancelled, sec(4), 981);
+    // OCO: the sibling is cancelled.
+    let mut a = any_mark(TAKER, 982, PERP);
+    a.oco = Some(5);
+    let mut b = any_mark(TAKER, 983, PERP);
+    b.oco = Some(5);
+    place(&mut r, sec(5), a);
+    place(&mut r, sec(5), b);
+    let o = r.step(sec(5), VenueInput::Step(VenueStep::Marks));
+    let oco = trigger_events(&o).iter().any(|e| {
+        matches!(
+            e,
+            TriggerEvent::Cancelled {
+                reason: TriggerCancelReason::Oco,
+                ..
+            }
+        )
+    });
+    check(&mut r, "oco sibling", oco, sec(5), 983);
+    // Reduce only that would add.
+    let mut ro = any_mark(TAKER, 984, PERP);
+    ro.reduce_only = true;
+    ro.qty = Lots(1_000_000);
+    place(&mut r, sec(6), ro);
+    let x = r.step(sec(6), VenueInput::Step(VenueStep::Marks));
+    let reduce = trigger_events(&x).iter().any(|e| {
+        matches!(
+            e,
+            TriggerEvent::Cancelled {
+                reason: TriggerCancelReason::ReduceOnly,
+                ..
+            }
+        )
+    });
+    check(&mut r, "reduce only", reduce, sec(6), 984);
+    // A fired child that trades.
+    place(&mut r, sec(7), any_mark(TAKER, 985, PERP));
+    let f = r.step(sec(7), VenueInput::Step(VenueStep::Marks));
+    let fired = !fired_ids(&trigger_events(&f)).is_empty();
+    check(&mut r, "fired child", fired, sec(7), 985);
+    // A refused placement takes no id.
+    let mut z = any_mark(TAKER, 986, PERP);
+    z.qty = Lots(0);
+    assert!(rejected_with(&place(&mut r, sec(8), z)).is_some());
+    assert!(!id_used(&r, TAKER, 986));
+}
+
+/// A liquidation cancel and an expiry cancel keep the id used.
+#[test]
+fn a_client_id_stays_used_after_liquidation_and_expiry() {
+    let mut s = Shock::new(Some(liq(Target::Flat)));
+    s.triggers = vec![trigger(
+        MM,
+        800,
+        PERP,
+        Side::Buy,
+        TriggerSource::Mark,
+        TriggerOp::AtOrAbove,
+        1_000_000,
+    )];
+    let (r, views) = shock(&s);
+    assert!(trigger_events(&views).iter().any(|e| matches!(
+        e,
+        TriggerEvent::Cancelled {
+            reason: TriggerCancelReason::Liquidation,
+            ..
+        }
+    )));
+    assert!(id_used(&r, MM, 800));
+    // Expiry: `expiry_cancels_its_triggers_under_declared` checks 900.
+}
+
+/// XM8-15b: a close with cancel on disconnect cancels the session's
+/// resting orders, then its open triggers (reason `SessionClosed`, id
+/// order), then `SessionClosed`, whose count is the orders only; another
+/// owner's trigger on the account stays.
+#[test]
+fn a_close_with_cancel_on_disconnect_cancels_the_sessions_triggers() {
+    let mut r = calm_with(vec![TAKER]);
+    let opened = r.step(
+        sec(3),
+        VenueInput::SessionOpen(SessionOpen {
+            account: TAKER,
+            cancel_on_disconnect: true,
+        }),
+    );
+    let Some(VenueOutput::SessionOpened { session, .. }) = opened.first() else {
+        panic!("{opened:?}");
+    };
+    let session = *session;
+    let far = |cl: u64, owner: Owner| {
+        let mut p = any_mark(TAKER, cl, PERP);
+        p.owner = owner;
+        p.level = Ticks(1_000_000_000);
+        p
+    };
+    place(&mut r, sec(3), far(900, Owner::Session(session)));
+    place(&mut r, sec(3), far(901, Owner::Agent(AgentId(70))));
+    place(&mut r, sec(3), far(902, Owner::Session(session)));
+    let mut resting = order(TAKER, 903, PERP, Side::Buy, 1, 1, Tif::Gtc);
+    if let VenueInput::Order(CoreInput::Order(OrderCommand::New(o))) = &mut resting {
+        o.owner = Owner::Session(session);
+    }
+    r.step(sec(3), resting);
+    let out = r.step(
+        sec(3),
+        VenueInput::SessionClose(SessionClose {
+            session,
+            reason: CloseReason::Logout,
+        }),
+    );
+    let cancelled: Vec<u64> = trigger_events(&out)
+        .iter()
+        .filter_map(|e| match e {
+            TriggerEvent::Cancelled {
+                id,
+                reason: TriggerCancelReason::SessionClosed,
+                ..
+            } => Some(id.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![1, 3], "{out:?}");
+    let first_trigger = out
+        .iter()
+        .position(|o| matches!(o, VenueOutput::Trigger(_)))
+        .unwrap();
+    assert!(
+        out[..first_trigger]
+            .iter()
+            .any(|o| matches!(o, VenueOutput::Core(CoreOutput::Done { .. }))),
+        "the orders first: {out:?}"
+    );
+    assert!(matches!(
+        out.last(),
+        Some(VenueOutput::SessionClosed { cancelled: 1, .. })
+    ));
+    assert_eq!(r.v.triggers().open().count(), 1);
+}
+
+/// A perpetual with `min_qty` 5 and `max_qty` 10, listed with the others,
+/// on which `TAKER` holds a long of 2 lots below `min_qty`: 7 bought from
+/// `MM`, 5 sold back.
+const DUST: InstrumentId = InstrumentId(5);
+
+fn dust_run() -> Run {
+    let mut s = spec(DUST, InstrumentKind::Perpetual, Decimal::ONE)
+        .spec()
+        .clone();
+    (s.min_qty, s.max_qty) = (Lots(5), Lots(10));
+    let mut listed = specs();
+    listed.push(s.validate(CashQuantum::MICRO).unwrap());
+    let grants = [
+        (MM, 1_000_000_000_000, 1_000_000),
+        (TAKER, 1_000_000_000_000, 1_000_000),
+    ];
+    let (v, setter) = venue_listed(&grants, 1_000_000_000_000_000, MarginRule::M2, &listed);
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = listed.into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    r.step(
+        sec(2),
+        order(MM, 700, DUST, Side::Sell, 10_000, 7, Tif::Gtc),
+    );
+    r.step(
+        sec(2),
+        order(TAKER, 700, DUST, Side::Buy, 10_000, 7, Tif::Ioc),
+    );
+    r.step(sec(2), order(MM, 701, DUST, Side::Buy, 10_000, 5, Tif::Gtc));
+    r.step(
+        sec(2),
+        order(TAKER, 701, DUST, Side::Sell, 10_000, 5, Tif::Ioc),
+    );
+    assert_eq!(
+        r.v.exchange().ledger().position(TAKER, DUST).q,
+        2,
+        "the dust long"
+    );
+    r
+}
+
+fn admitted(out: &[VenueOutput], cl: u64) -> Option<bool> {
+    out.iter().find_map(|o| match o {
+        VenueOutput::Core(CoreOutput::Accepted { cl_ord_id, .. }) if cl_ord_id.0 == cl => {
+            Some(true)
+        }
+        VenueOutput::Core(CoreOutput::Rejected {
+            cl_ord_id,
+            reason: RejectReason::QuantityOutOfRange,
+            ..
+        }) if cl_ord_id.0 == cl => Some(false),
+        _ => None,
+    })
+}
+
+/// `order` from `account`, market.
+fn market(account: AccountId, cl: u64, id: InstrumentId, side: Side, qty: u64) -> VenueInput {
+    VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        owner: Owner::Agent(AgentId(account.get())),
+        account,
+        cl_ord_id: ClOrdId(cl),
+        instrument: id,
+        side,
+        qty: Lots(qty),
+        kind: OrderKind::Market,
+    })))
+}
+
+/// CORE 8.3.5, the dust close: an order below `min_qty` is admitted only
+/// when it is immediate (market, IOC or FOK), reduces the account's
+/// position and is at most its size. A resting one, one on the adding
+/// side, one past the position and anything over `max_qty` are refused.
+#[test]
+fn an_order_below_min_qty_is_admitted_only_as_an_immediate_reducing_close() {
+    let mut r = dust_run();
+    let out = r.step(
+        sec(4),
+        order(TAKER, 710, DUST, Side::Sell, 9_000, 2, Tif::Gtc),
+    );
+    assert_eq!(admitted(&out, 710), Some(false), "a resting close: {out:?}");
+    let out = r.step(
+        sec(4),
+        order(TAKER, 711, DUST, Side::Buy, 9_000, 2, Tif::Ioc),
+    );
+    assert_eq!(admitted(&out, 711), Some(false), "the adding side: {out:?}");
+    let out = r.step(
+        sec(4),
+        order(TAKER, 712, DUST, Side::Buy, 9_000, 11, Tif::Ioc),
+    );
+    assert_eq!(admitted(&out, 712), Some(false), "over max_qty: {out:?}");
+    let out = r.step(
+        sec(4),
+        order(TAKER, 713, DUST, Side::Sell, 9_000, 3, Tif::Ioc),
+    );
+    assert_eq!(
+        admitted(&out, 713),
+        Some(false),
+        "past the position: {out:?}"
+    );
+    r.step(sec(4), order(MM, 714, DUST, Side::Buy, 9_000, 5, Tif::Gtc));
+    let out = r.step(
+        sec(4),
+        order(TAKER, 715, DUST, Side::Sell, 9_000, 2, Tif::Fok),
+    );
+    assert_eq!(admitted(&out, 715), Some(true), "the dust close: {out:?}");
+    assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 0, "closed");
+}
+
+/// Stacked immediate dust closes can neither flip nor open a position:
+/// each is checked against the position the one before it left.
+#[test]
+fn stacked_immediate_dust_closes_cannot_flip_or_open() {
+    let mut r = dust_run();
+    r.step(sec(4), order(MM, 730, DUST, Side::Buy, 9_000, 10, Tif::Gtc));
+    let close = |r: &mut Run, cl: u64, qty: u64| {
+        let out = r.step(
+            sec(4),
+            order(TAKER, cl, DUST, Side::Sell, 9_000, qty, Tif::Ioc),
+        );
+        admitted(&out, cl)
+    };
+    assert_eq!(close(&mut r, 731, 1), Some(true), "a partial close");
+    assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 1);
+    assert_eq!(close(&mut r, 732, 2), Some(false), "it would flip");
+    assert_eq!(close(&mut r, 733, 1), Some(true), "the rest");
+    assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 0);
+    assert_eq!(close(&mut r, 734, 1), Some(false), "it would open");
+    assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 0);
+}
+
+/// Close all on a position below `min_qty`: a market order for the whole
+/// position is admitted and flattens it.
+#[test]
+fn close_all_closes_a_dust_position_at_market() {
+    let mut r = dust_run();
+    r.step(sec(4), order(MM, 740, DUST, Side::Buy, 9_000, 5, Tif::Gtc));
+    let out = r.step(sec(4), market(TAKER, 741, DUST, Side::Sell, 2));
+    assert_eq!(admitted(&out, 741), Some(true), "{out:?}");
+    assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 0);
+}
+
+/// A liquidation order (IOC) for a position below `min_qty` is admitted,
+/// so a dust position stays closable by the liquidation pass.
+#[test]
+fn a_liquidation_order_closes_a_dust_position() {
+    let mut r = dust_run();
+    r.step(sec(4), order(MM, 750, DUST, Side::Buy, 9_000, 5, Tif::Gtc));
+    let out = r.step(
+        sec(4),
+        VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            owner: Owner::Liquidation,
+            account: TAKER,
+            cl_ord_id: ClOrdId(751),
+            instrument: DUST,
+            side: Side::Sell,
+            qty: Lots(2),
+            kind: OrderKind::Limit {
+                price: Ticks(9_000),
+                tif: Tif::Ioc,
+            },
+        }))),
+    );
+    assert_eq!(admitted(&out, 751), Some(true), "{out:?}");
+    assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 0);
+}
+
+/// CORE 8.3.5: a trigger's quantity is checked against the static size
+/// limits at placement, with the reason an order takes. A trigger rests,
+/// so none below `min_qty` is placed, not even for the whole position.
+#[test]
+fn a_trigger_outside_the_size_limits_is_refused_at_placement() {
+    let mut r = dust_run();
+    let refused = |e: &[TriggerEvent]| {
+        matches!(
+            e,
+            [TriggerEvent::Rejected {
+                reason: TriggerReject::QuantityOutOfRange,
+                ..
+            }]
+        )
+    };
+    let stop = |cl: u64, qty: u64, reduce_only: bool| {
+        let mut p = trigger(
+            TAKER,
+            cl,
+            DUST,
+            Side::Sell,
+            TriggerSource::Mark,
+            TriggerOp::AtOrBelow,
+            1,
+        );
+        (p.qty, p.reduce_only) = (Lots(qty), reduce_only);
+        p
+    };
+    let e = place(&mut r, sec(4), stop(720, 11, true));
+    assert!(refused(&e), "over max_qty: {e:?}");
+    let e = place(&mut r, sec(4), stop(721, 1, true));
+    assert!(refused(&e), "a partial reduce-only below min_qty: {e:?}");
+    let e = place(&mut r, sec(4), stop(722, 2, false));
+    assert!(refused(&e), "the whole size, not reduce-only: {e:?}");
+    let e = place(&mut r, sec(4), stop(723, 2, true));
+    assert!(refused(&e), "no dust close for a trigger: {e:?}");
+    let e = place(&mut r, sec(4), stop(724, 10, false));
+    assert!(
+        matches!(e[..], [TriggerEvent::Accepted { .. }]),
+        "within the limits: {e:?}"
+    );
+    // Refused placements take no id: the same ids are free again.
+    let e = place(&mut r, sec(4), stop(720, 5, false));
+    assert!(matches!(e[..], [TriggerEvent::Accepted { .. }]), "{e:?}");
+}
+
+// XM9 M2: the core checkpoint (`docs/design/checkpoint.md` 3).
+
+/// A checkpoint is taken only at an instant boundary: between the 2.8
+/// that found an account due and its 2.9 it is refused, after 2.9 it is
+/// written.
+#[test]
+fn a_checkpoint_between_2_8_and_2_9_is_refused() {
+    let (mut v, mut setter, seq, views) = shocked_perp(Some(liq(Target::Flat)));
+    assert_eq!(records(&views), vec![LiquidationRecord::Due(vec![MM])]);
+    assert_eq!(
+        v.checkpoint(SegmentMeta::default()).err(),
+        Some(CheckpointError::MidInstant("accounts due at 2.9"))
+    );
+    setter.set(sec(2)).unwrap();
+    let out = v.apply(Seq(seq), sec(2), &VenueInput::Step(VenueStep::Liquidation));
+    assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+    assert!(v.checkpoint(SegmentMeta::default()).is_ok());
+}
+
+/// The id of the order `out` accepted.
+fn accepted(out: &[VenueOutput]) -> xynthex_types::OrderId {
+    out.iter()
+        .find_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Accepted { order, .. }) => Some(*order),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no order accepted: {out:?}"))
+}
+
+fn replace(account: AccountId, order: xynthex_types::OrderId, price: u128, qty: u64) -> VenueInput {
+    VenueInput::Order(CoreInput::Order(OrderCommand::Replace(ReplaceOrder {
+        owner: Owner::Agent(AgentId(account.get())),
+        order,
+        price: Ticks(price),
+        qty: Lots(qty),
+    })))
+}
+
+/// Queues at two prices on a linear book (PERP) and an option leaf
+/// (CALL): three orders at the best bid, the first sized down in place
+/// (it keeps its place, orderbook-rs #203), the second sized up (it goes
+/// to the back), and one order a tick lower; one ask. Returns the run and
+/// the expected bid queue of each book, front to back.
+fn queued() -> (Run, Vec<(InstrumentId, Vec<xynthex_types::OrderId>)>) {
+    let (v, setter) = venue_with(&[MM, TAKER, SHORT2], 0);
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    let mut expected = Vec::new();
+    let mut cl = 0_u64;
+    for (id, best, lower, ask) in [(PERP, 9_990, 9_980, 10_010), (CALL, 40, 30, 60)] {
+        let mut next = |r: &mut Run, a: AccountId, side: Side, px: u128, qty: u64| {
+            cl += 1;
+            accepted(&r.step(sec(1), order(a, cl, id, side, px, qty, Tif::Gtc)))
+        };
+        let a = next(&mut r, MM, Side::Buy, best, 3);
+        let b = next(&mut r, TAKER, Side::Buy, best, 2);
+        let c = next(&mut r, MM, Side::Buy, best, 4);
+        let d = next(&mut r, TAKER, Side::Buy, lower, 1);
+        next(&mut r, MM, Side::Sell, ask, 2);
+        r.step(sec(1), replace(MM, a, best, 1));
+        r.step(sec(1), replace(TAKER, b, best, 3));
+        expected.push((id, vec![a, c, b, d]));
+    }
+    (r, expected)
+}
+
+/// The bid queue of `id`, front to back.
+fn bids(v: &Venue, id: InstrumentId) -> Vec<xynthex_types::OrderId> {
+    let slot = v.exchange().exchange().router().slot(id).unwrap();
+    slot.book
+        .queue()
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.side == Side::Buy)
+        .map(|o| o.id)
+        .collect()
+}
+
+fn header() -> SegmentMeta {
+    SegmentMeta {
+        world: WorldId([0x58; 16]),
+        segment: 1,
+        t_end: sec(1),
+        parent: Some([1; 32]),
+        input_hash: [2; 32],
+        output_hash: [3; 32],
+        fingerprint: [4; 32],
+    }
+}
+
+/// Restored books equal the originals in priority order on both backends
+/// (the differential book test of `core-sequencer.md` 9 item 8, extended):
+/// the same queues, the same state digest, and the same outputs for the
+/// same sweep on each book.
+#[test]
+fn restored_books_keep_their_priority_on_both_backends() {
+    let (mut r, expected) = queued();
+    for (id, queue) in &expected {
+        assert_eq!(&bids(&r.v, *id), queue, "the original queue of {id}");
+    }
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    assert_eq!(read.header.applied, Seq(r.seq));
+    let (fresh, mut setter) = venue_with(&[MM, TAKER, SHORT2], 0);
+    let mut restored = fresh.restore(&read).unwrap();
+    setter.set(sec(1)).unwrap();
+    for (id, queue) in &expected {
+        assert_eq!(&bids(&restored, *id), queue, "the restored queue of {id}");
+    }
+    assert_eq!(
+        state_digest(&restored).unwrap(),
+        state_digest(&r.v).unwrap()
+    );
+    // The same sweep on each: the fills follow the queue on both.
+    let mut seq = r.seq;
+    for (id, px) in [(PERP, 9_000), (CALL, 1)] {
+        seq += 1;
+        let sweep = order(SHORT2, 100 + seq, id, Side::Sell, px, 20, Tif::Ioc);
+        r.setter.set(sec(2)).unwrap();
+        setter.set(sec(2)).unwrap();
+        let a = r.v.apply(Seq(seq), sec(2), &sweep);
+        let b = restored.apply(Seq(seq), sec(2), &sweep);
+        assert!(!a.iter().any(VenueOutput::is_fatal), "{a:?}");
+        assert_eq!(a, b, "the sweep of {id}");
+        let makers: Vec<_> = trades_of(&a).into_iter().map(|t| t.maker).collect();
+        let queue = &expected.iter().find(|(e, _)| *e == id).unwrap().1;
+        assert_eq!(&makers, queue, "fills in priority order on {id}");
+    }
+    assert_eq!(
+        state_digest(&restored).unwrap(),
+        state_digest(&r.v).unwrap()
+    );
+}
+
+fn trades_of(out: &[VenueOutput]) -> Vec<xynthex_core::outputs::Trade> {
+    out.iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Trade(t)) => Some(*t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Checks `file` against the fixture at `path` (under `tests/fixtures`):
+/// on a difference the new bytes go to the test target directory and the
+/// test fails. Used by the writer tests only: the decode tests read the
+/// fixtures as they are.
+fn check_writer(name: &str, file: &[u8]) {
+    let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    if std::fs::read(&path).ok().as_deref() != Some(file) {
+        let new = format!("{}/{name}", env!("CARGO_TARGET_TMPDIR"));
+        std::fs::write(&new, file).unwrap();
+        panic!("{name} differs from this build's writer: the new bytes are in {new}");
+    }
+}
+
+/// Reads a fixture.
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// The meta of a read checkpoint, to write it again.
+fn meta_of(c: &Checkpoint) -> SegmentMeta {
+    SegmentMeta {
+        world: c.header.world,
+        segment: c.header.segment,
+        t_end: c.header.t_end,
+        parent: c.header.parent,
+        input_hash: c.header.input_hash,
+        output_hash: c.header.output_hash,
+        fingerprint: c.header.fingerprint,
+    }
+}
+
+/// The golden checkpoint of schema 1 (`tests/fixtures/checkpoint-v1.xc`,
+/// the state of [`queued`]) decodes and restores, and the restored venue
+/// writes the same file: the books keep their priority. A shipped
+/// schema's fixture is never rewritten, only added to; this test reads it
+/// as it is.
+#[test]
+fn the_golden_checkpoint_of_schema_1_decodes_and_restores() {
+    let golden = fixture("checkpoint-v1.xc");
+    let (read, hash) = Checkpoint::from_file(&golden).unwrap();
+    assert_eq!(hash, *blake3::hash(&golden[..golden.len() - 42]).as_bytes());
+    assert_eq!(read.header.schema, 1);
+    assert_eq!(read.header.world, WorldId([0x58; 16]));
+    let (fresh, _) = venue_with(&[MM, TAKER, SHORT2], 0);
+    let restored = fresh.restore(&read).unwrap();
+    let (again, _) = restored
+        .checkpoint(meta_of(&read))
+        .unwrap()
+        .to_file()
+        .unwrap();
+    assert!(again == golden, "the restored venue writes the same file");
+    let (_, expected) = queued();
+    for (id, queue) in &expected {
+        assert_eq!(&bids(&restored, *id), queue);
+    }
+}
+
+/// This build's writer gives the bytes of `checkpoint-v1.xc` for the
+/// state of [`queued`], on every platform (both CI jobs run it). A
+/// deliberate change of that state (a rule, a fee) re-records the
+/// fixture; a change of the encoding needs a new schema.
+#[test]
+fn the_writer_gives_the_schema_1_fixture_bytes() {
+    let (r, _) = queued();
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    check_writer("checkpoint-v1.xc", &file);
+}
+
+/// Asks keep their priority too: two asks at the best level, the first
+/// sized down in place, and one a tick higher, on both backends; after a
+/// restore a buy sweep fills them in that order.
+#[test]
+fn restored_asks_keep_their_priority_on_both_backends() {
+    let (v, setter) = venue_with(&[MM, TAKER, SHORT2], 0);
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    let mut expected = Vec::new();
+    let mut cl = 500_u64;
+    for (id, best, higher) in [(PERP, 10_010, 10_020), (CALL, 60, 70)] {
+        let mut next = |r: &mut Run, a: AccountId, px: u128, qty: u64| {
+            cl += 1;
+            accepted(&r.step(sec(1), order(a, cl, id, Side::Sell, px, qty, Tif::Gtc)))
+        };
+        let a = next(&mut r, MM, best, 3);
+        let b = next(&mut r, TAKER, best, 2);
+        let c = next(&mut r, MM, higher, 1);
+        r.step(sec(1), replace(MM, a, best, 1));
+        expected.push((id, vec![a, b, c]));
+    }
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    let (fresh, mut setter) = venue_with(&[MM, TAKER, SHORT2], 0);
+    setter.set(sec(1)).unwrap();
+    let mut restored = fresh.restore(&read).unwrap();
+    let mut seq = r.seq;
+    for (id, px) in [(PERP, 20_000), (CALL, 500)] {
+        seq += 1;
+        let sweep = order(SHORT2, 900 + seq, id, Side::Buy, px, 20, Tif::Ioc);
+        r.setter.set(sec(2)).unwrap();
+        setter.set(sec(2)).unwrap();
+        let a = r.v.apply(Seq(seq), sec(2), &sweep);
+        let b = restored.apply(Seq(seq), sec(2), &sweep);
+        assert!(!a.iter().any(VenueOutput::is_fatal), "{a:?}");
+        assert_eq!(a, b, "the sweep of {id}");
+        let makers: Vec<_> = trades_of(&a).into_iter().map(|t| t.maker).collect();
+        let queue = &expected.iter().find(|(e, _)| *e == id).unwrap().1;
+        assert_eq!(&makers, queue, "fills in priority order on {id}");
+    }
+}
+
+/// Replays `log` over `fresh()`, cut before every instant: the venue
+/// writes its checkpoint file, a fresh venue is restored from the bytes
+/// and takes over. The outputs must be the log's, and the end state the
+/// writer's. Returns the number of cuts.
+fn split_at_every_instant(
+    fresh: impl Fn() -> (Venue, BookClockSetter),
+    log: &[(Seq, SimTime, VenueInput, Vec<VenueOutput>)],
+    end: &Venue,
+) -> usize {
+    let (mut v, mut setter) = fresh();
+    let mut last: Option<SimTime> = None;
+    let mut cuts = 0;
+    for (seq, t, input, expected) in log {
+        if let Some(t_end) = last
+            && *t > t_end
+        {
+            let meta = SegmentMeta {
+                t_end,
+                ..SegmentMeta::default()
+            };
+            let written = v.checkpoint(meta).unwrap();
+            let (file, _) = written.to_file().unwrap();
+            let (read, _) = Checkpoint::from_file(&file).unwrap();
+            let (f, mut f_setter) = fresh();
+            f_setter.set(t_end).unwrap();
+            let restored = f.restore(&read).unwrap();
+            assert_eq!(
+                state_digest(&restored).unwrap(),
+                written.state_digest().unwrap()
+            );
+            (v, setter) = (restored, f_setter);
+            cuts += 1;
+        }
+        last = Some(*t);
+        setter.set(*t).unwrap();
+        let out = v.apply(*seq, *t, input);
+        assert_eq!(&out, expected, "input {seq:?}");
+    }
+    assert_eq!(state_digest(&v).unwrap(), state_digest(end).unwrap());
+    cuts
+}
+
+/// The accounts and configuration of [`rich`].
+fn rich_fresh() -> (Venue, BookClockSetter) {
+    let (v, setter) = venue_custom(
+        &[
+            (L, 1_000 * USDC, 1_000),
+            (C1, RICH, 0),
+            (L2, 1_000 * USDC, 0),
+        ],
+        400 * USDC,
+    );
+    let v = v
+        .with_liquidation(liq(Target::Maintenance))
+        .with_adl_max_shift(dec!(0.5))
+        .with_external_accounts([(C1, 2)])
+        .unwrap();
+    (v, setter)
+}
+
+/// A run that reaches every encoder the venue writes but the grid's: a
+/// liquidation that ends with an earmark, an account still in
+/// liquidation, sessions (one open with a resting order and trigger, one
+/// closed with cancel on disconnect), agent triggers resting, client ids
+/// out of order, and resting orders on a linear book and an option leaf.
+fn rich() -> Run {
+    let (v, setter) = rich_fresh();
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    r.step(
+        sec(1),
+        order(L, 100, PERP, Side::Sell, 10_000, 10, Tif::Gtc),
+    );
+    r.step(
+        sec(1),
+        order(C1, 100, PERP, Side::Buy, 10_000, 10, Tif::Ioc),
+    );
+    // Client ids out of order: 105 before 103 and 104.
+    r.step(sec(1), order(C1, 105, CALL, Side::Buy, 30, 1, Tif::Gtc));
+    r.step(sec(1), order(C1, 103, PERP, Side::Buy, 5_000, 1, Tif::Gtc));
+    // Two sessions of C1: the first keeps an order and a trigger.
+    let mut sessions = Vec::new();
+    for cancel_on_disconnect in [false, true] {
+        let opened = r.step(
+            sec(1),
+            VenueInput::SessionOpen(SessionOpen {
+                account: C1,
+                cancel_on_disconnect,
+            }),
+        );
+        let Some(VenueOutput::SessionOpened { session, .. }) = opened.first() else {
+            panic!("{opened:?}");
+        };
+        sessions.push(*session);
+    }
+    for (n, session) in sessions.iter().enumerate() {
+        let n = n as u64;
+        let mut resting = order(
+            C1,
+            7 + n,
+            PERP,
+            Side::Buy,
+            4_000 + u128::from(n),
+            1,
+            Tif::Gtc,
+        );
+        if let VenueInput::Order(CoreInput::Order(OrderCommand::New(o))) = &mut resting {
+            o.owner = Owner::Session(*session);
+        }
+        r.step(sec(1), resting);
+        let mut far = any_mark(C1, 9 + n, PERP);
+        far.owner = Owner::Session(*session);
+        far.level = Ticks(1_000_000_000);
+        place(&mut r, sec(1), far);
+    }
+    let mut far = any_mark(L2, 300, PERP);
+    far.level = Ticks(1_000_000_000);
+    place(&mut r, sec(1), far);
+    r.step(
+        sec(1),
+        VenueInput::SessionClose(SessionClose {
+            session: sessions[1],
+            reason: CloseReason::Logout,
+        }),
+    );
+    r.step(sec(2), VenueInput::Fundamental(dec!(300)));
+    r.step(sec(2), VenueInput::Step(VenueStep::Index));
+    r.step(sec(2), VenueInput::Step(VenueStep::Marks));
+    let out = r.liquidate(2);
+    assert!(adl_of(&out).is_some());
+    assert_eq!(r.v.earmarks().get(&L), Some(&(400 * USDC)));
+    r.step(sec(3), VenueInput::Step(VenueStep::Fixings));
+    r
+}
+
+/// Sessions, triggers, a liquidation with an earmark and out of order
+/// client ids cross a cut at every instant unchanged (the split anywhere
+/// of the session and trigger tables, which no R-FULL run reaches).
+#[test]
+fn a_checkpoint_at_every_instant_of_a_rich_run_changes_nothing() {
+    let r = rich();
+    assert!(r.v.triggers().open().count() >= 2);
+    let cuts = split_at_every_instant(rich_fresh, &r.log, &r.v);
+    assert_eq!(cuts, 3);
+}
+
+/// The same with the queues of [`queued`] and their replaces.
+#[test]
+fn a_checkpoint_at_every_instant_of_the_queues_changes_nothing() {
+    let (r, _) = queued();
+    let fresh = || venue_with(&[MM, TAKER, SHORT2], 0);
+    assert_eq!(split_at_every_instant(fresh, &r.log, &r.v), 1);
+}
+
+/// The golden checkpoint of [`rich`] (`tests/fixtures/checkpoint-v1-rich.xc`):
+/// sessions, triggers, earmarks, an account in liquidation, out of order
+/// client ids. It decodes, restores and writes itself again; read as it is.
+#[test]
+fn the_rich_golden_checkpoint_of_schema_1_decodes_and_restores() {
+    let golden = fixture("checkpoint-v1-rich.xc");
+    let (read, _) = Checkpoint::from_file(&golden).unwrap();
+    let (fresh, mut setter) = rich_fresh();
+    setter.set(read.header.t_end).unwrap();
+    let restored = fresh.restore(&read).unwrap();
+    let (again, _) = restored
+        .checkpoint(meta_of(&read))
+        .unwrap()
+        .to_file()
+        .unwrap();
+    assert!(again == golden, "the restored venue writes the same file");
+    assert!(!restored.earmarks().is_empty());
+    assert!(restored.triggers().open().count() >= 2);
+}
+
+/// This build's writer gives the rich fixture's bytes (both CI jobs).
+#[test]
+fn the_writer_gives_the_rich_fixture_bytes() {
+    let r = rich();
+    let meta = SegmentMeta {
+        t_end: sec(3),
+        ..header()
+    };
+    let (file, _) = r.v.checkpoint(meta).unwrap().to_file().unwrap();
+    check_writer("checkpoint-v1-rich.xc", &file);
+}
+
+/// Hostile but hash valid files are refused, not restored: a book frame
+/// repeated, `applied` other than the header's, a section with a byte
+/// more. (Client ids that are not compacted: the decoder's unit test.)
+#[test]
+fn a_hash_valid_inconsistent_checkpoint_is_refused() {
+    use xynthex_core::checkpoint::{CheckpointHeader, KIND_BOOK, KIND_ORDERS};
+    type Edit = dyn Fn(&mut Vec<(u16, Vec<u8>)>, &mut CheckpointHeader);
+    let (r, _) = queued();
+    let ck = r.v.checkpoint(header()).unwrap();
+    let restore = |edit: &Edit| {
+        let mut sections = ck.sections().to_vec();
+        let mut h = ck.header;
+        edit(&mut sections, &mut h);
+        let (file, _) = Checkpoint::from_sections(h, sections).to_file().unwrap();
+        let (read, _) = Checkpoint::from_file(&file).unwrap();
+        let (fresh, _) = venue_with(&[MM, TAKER, SHORT2], 0);
+        fresh.restore(&read).err()
+    };
+    assert_eq!(restore(&|_, _| {}), None, "unchanged, it restores");
+    let repeated = restore(&|s, _| {
+        let i = s.iter().position(|(k, _)| *k == KIND_BOOK).unwrap();
+        let book = s[i].clone();
+        s.insert(i, book);
+    });
+    assert!(repeated.is_some());
+    assert!(restore(&|_, h| h.applied = Seq(h.applied.0 + 1)).is_some());
+    let longer = restore(&|s, _| {
+        let i = s.iter().position(|(k, _)| *k == KIND_ORDERS).unwrap();
+        s[i].1.push(0);
+    });
+    assert!(longer.is_some());
+}
+
+/// A restore needs a venue fresh from its configuration.
+#[test]
+fn a_restore_over_a_used_venue_is_refused() {
+    let (r, _) = queued();
+    let ck = r.v.checkpoint(header()).unwrap();
+    let (used, _) = queued();
+    assert!(matches!(
+        used.v.restore(&ck),
+        Err(xynthex_core::checkpoint::RestoreError::NotFresh(_))
+    ));
+}
+
+/// `xynthex-m2/2` survives `Venue::checkpoint` and `Venue::restore`:
+/// after restore on a fresh venue built with `MarginRule::M2V2`, resting
+/// opposite sides still do not net IM, and fast aggregates stay exact.
+#[test]
+fn m2_v2_checkpoint_restore_preserves_rule() {
+    use xynthex_core::outputs::AdmissionReject;
+
+    let mut restored_outputs = Vec::new();
+    let mut restored_digests = Vec::new();
+    for aggregates in [true, false] {
+        let fresh = || {
+            let (mut v, setter) = venue_rule(&[(TAKER, 101 * USDC, 0)], 0, MarginRule::M2V2);
+            v.set_fast_scenario_figures(aggregates);
+            (v, setter)
+        };
+        let (mut v, mut setter) = fresh();
+        let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+        setter.set(sec(0)).unwrap();
+        let listed = v.apply(
+            Seq(1),
+            sec(0),
+            &VenueInput::Step(VenueStep::Listing(collars)),
+        );
+        assert!(!listed.iter().any(VenueOutput::is_fatal), "{listed:?}");
+        setter.set(sec(1)).unwrap();
+        assert!(
+            !v.apply(Seq(2), sec(1), &VenueInput::Fundamental(dec!(100)))
+                .is_empty()
+        );
+        for (idx, sub) in [VenueStep::Index, VenueStep::Marks].into_iter().enumerate() {
+            let _ = v.apply(Seq(3 + idx as u64), sec(1), &VenueInput::Step(sub));
+        }
+        // Buy 10 at mark (IM = 100 USDC, max_fee = 0.5 USDC <= 101 USDC).
+        let out_buy = v.apply(
+            Seq(5),
+            sec(1),
+            &order(TAKER, 1, PERP, Side::Buy, 10_000, 10, Tif::Gtc),
+        );
+        assert!(
+            matches!(
+                out_buy.as_slice(),
+                [VenueOutput::Core(CoreOutput::Accepted { .. }), ..]
+            ),
+            "{out_buy:?}"
+        );
+
+        let ck = v.checkpoint(header()).unwrap();
+        let (bytes, _) = ck.to_file().unwrap();
+        let (read, _) = Checkpoint::from_file(&bytes).unwrap();
+
+        let (r_fresh, mut r_setter) = fresh();
+        r_setter.set(sec(1)).unwrap();
+        let mut restored = r_fresh.restore(&read).unwrap();
+        assert_eq!(state_digest(&restored).unwrap(), ck.state_digest().unwrap());
+
+        // Resting Buy 10 + new Sell 11 at 12_000 (non-crossing) must be
+        // rejected under xynthex-m2/2 (IM(-11) = 110 USDC > 101 USDC).
+        r_setter.set(sec(2)).unwrap();
+        let out_sell = restored.apply(
+            Seq(6),
+            sec(2),
+            &order(TAKER, 2, PERP, Side::Sell, 12_000, 11, Tif::Gtc),
+        );
+        assert!(
+            matches!(
+                out_sell.as_slice(),
+                [VenueOutput::Core(CoreOutput::Rejected {
+                    reason: RejectReason::Admission(AdmissionReject::InsufficientCollateral),
+                    ..
+                })]
+            ),
+            "{out_sell:?}"
+        );
+        // Submitting Sell 10 passive above Buy 10 (IM = 100 USDC <= 100.5 USDC) passes.
+        let out_sell10 = restored.apply(
+            Seq(7),
+            sec(2),
+            &order(TAKER, 3, PERP, Side::Sell, 10_100, 10, Tif::Gtc),
+        );
+        assert!(
+            matches!(
+                out_sell10.as_slice(),
+                [VenueOutput::Core(CoreOutput::Accepted { .. }), ..]
+            ),
+            "{out_sell10:?}"
+        );
+        assert_sums(&mut restored, TAKER);
+        restored_outputs.push((out_sell, out_sell10));
+        restored_digests.push(state_digest(&restored).unwrap());
+    }
+    assert_eq!(restored_outputs[0], restored_outputs[1]);
+    assert_eq!(restored_digests[0], restored_digests[1]);
+}
+
+/// XM9-M4 (continuous market design 9.3): an account adjustment moves
+/// signed USDC and XYZ between `EXTERNAL` and the account, posted and
+/// recorded; one for an unknown account, or a withdrawal past a balance, is
+/// refused with nothing posted, and the run goes on.
+#[test]
+fn an_account_adjustment_posts_against_external() {
+    use xynthex_core::ledger::Cause;
+    use xynthex_core::venue::AccountAdjust;
+    let (mut v, mut setter) = venue();
+    setter.set(sec(1)).unwrap();
+    let cash = |v: &Venue, asset| {
+        v.exchange()
+            .ledger()
+            .balance(LedgerAccount::Participant(TAKER), asset)
+            .unwrap()
+    };
+    let (usdc0, xyz0) = (cash(&v, Asset::Quote), cash(&v, Asset::Base));
+    let deposit = AccountAdjust {
+        account: TAKER,
+        cash: 5_000_000,
+        base: -1_000,
+    };
+    let out = v.apply(Seq(1), sec(1), &VenueInput::AccountAdjust(deposit));
+    assert_eq!(out.last(), Some(&VenueOutput::AccountAdjusted(deposit)));
+    let posted: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Posting(e)) => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(posted.len(), 2);
+    assert!(posted.iter().all(|e| e.cause == Cause::Adjust));
+    assert_eq!(cash(&v, Asset::Quote), usdc0 + 5_000_000);
+    assert_eq!(cash(&v, Asset::Base), xyz0 - 1_000);
+    v.exchange().ledger().check_zero_sum().unwrap();
+    // Refused: past the XYZ balance, and an unknown account.
+    for refused in [
+        AccountAdjust {
+            account: TAKER,
+            cash: 0,
+            base: -(xyz0 + 1),
+        },
+        AccountAdjust {
+            account: AccountId(99),
+            cash: 1,
+            base: 0,
+        },
+    ] {
+        let out = v.apply(Seq(2), sec(1), &VenueInput::AccountAdjust(refused));
+        assert_eq!(out, vec![VenueOutput::AccountAdjustRejected(refused)]);
+    }
+    assert_eq!(cash(&v, Asset::Base), xyz0 - 1_000);
+}
+
+/// XM9-M4 + XM9-M2: `VenueInput::AccountAdjust` (applied and refused) survives
+/// `Venue::checkpoint` and `Venue::restore`, preserving ledger balances,
+/// zero-sum invariants, and `state_digest`.
+#[test]
+fn account_adjustment_survives_checkpoint_and_restore() {
+    use xynthex_core::venue::AccountAdjust;
+
+    let (mut v, mut setter) = venue();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    setter.set(sec(0)).unwrap();
+    let listed = v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    assert!(!listed.iter().any(VenueOutput::is_fatal), "{listed:?}");
+    setter.set(sec(1)).unwrap();
+    let cash = |v: &Venue, asset| {
+        v.exchange()
+            .ledger()
+            .balance(LedgerAccount::Participant(TAKER), asset)
+            .unwrap()
+    };
+    let (usdc0, xyz0) = (cash(&v, Asset::Quote), cash(&v, Asset::Base));
+    let deposit = AccountAdjust {
+        account: TAKER,
+        cash: 25_000_000,
+        base: -2_000,
+    };
+    let out1 = v.apply(Seq(2), sec(1), &VenueInput::AccountAdjust(deposit));
+    assert_eq!(out1.last(), Some(&VenueOutput::AccountAdjusted(deposit)));
+
+    let ck = v.checkpoint(header()).unwrap();
+    let (bytes, _) = ck.to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&bytes).unwrap();
+
+    let (fresh, mut f_setter) = venue();
+    f_setter.set(sec(1)).unwrap();
+    let mut restored = fresh.restore(&read).unwrap();
+    assert_eq!(state_digest(&restored).unwrap(), ck.state_digest().unwrap());
+    assert_eq!(cash(&restored, Asset::Quote), usdc0 + 25_000_000);
+    assert_eq!(cash(&restored, Asset::Base), xyz0 - 2_000);
+
+    // Refused adjustment must leave restored balances and zero-sum intact.
+    f_setter.set(sec(2)).unwrap();
+    let overdraw = AccountAdjust {
+        account: TAKER,
+        cash: -(usdc0 + 25_000_001),
+        base: 0,
+    };
+    let out_refused = restored.apply(Seq(3), sec(2), &VenueInput::AccountAdjust(overdraw));
+    assert_eq!(
+        out_refused,
+        vec![VenueOutput::AccountAdjustRejected(overdraw)]
+    );
+
+    // Further valid withdrawal on the restored venue matches original.
+    let withdraw = AccountAdjust {
+        account: TAKER,
+        cash: -5_000_000,
+        base: 500,
+    };
+    setter.set(sec(2)).unwrap();
+    let orig_refused = v.apply(Seq(3), sec(2), &VenueInput::AccountAdjust(overdraw));
+    assert_eq!(orig_refused, out_refused);
+    let orig_w = v.apply(Seq(4), sec(2), &VenueInput::AccountAdjust(withdraw));
+    let rest_w = restored.apply(Seq(4), sec(2), &VenueInput::AccountAdjust(withdraw));
+    assert_eq!(orig_w, rest_w);
+    assert_eq!(state_digest(&v).unwrap(), state_digest(&restored).unwrap());
+    restored.exchange().ledger().check_zero_sum().unwrap();
+}
+
+#[test]
+fn account_open_creates_funds_opens_session_and_survives_checkpoint() {
+    use xynthex_core::sessions::SessionOpen;
+    use xynthex_core::venue::{AccountAdjust, AccountOpen};
+
+    let (mut v, mut setter) = venue();
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    setter.set(sec(0)).unwrap();
+    let listed = v.apply(
+        Seq(1),
+        sec(0),
+        &VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    assert!(!listed.iter().any(VenueOutput::is_fatal), "{listed:?}");
+    setter.set(sec(1)).unwrap();
+
+    let new_acc = AccountId(42_001);
+    let open = AccountOpen {
+        account: new_acc,
+        max_sessions: 4,
+        cash: 100_000_000,
+        base: 500,
+    };
+    let out = v.apply(Seq(2), sec(1), &VenueInput::AccountOpen(open));
+    assert_eq!(out.last(), Some(&VenueOutput::AccountOpened(open)));
+    assert_eq!(
+        v.exchange()
+            .ledger()
+            .balance(LedgerAccount::Participant(new_acc), Asset::Quote)
+            .unwrap(),
+        100_000_000
+    );
+    assert_eq!(
+        v.exchange()
+            .ledger()
+            .balance(LedgerAccount::Participant(new_acc), Asset::Base)
+            .unwrap(),
+        500
+    );
+    v.exchange().ledger().check_zero_sum().unwrap();
+
+    // Duplicate open, zero max_sessions, and negative funding are rejected.
+    for bad in [
+        open,
+        AccountOpen {
+            account: AccountId(42_002),
+            max_sessions: 0,
+            cash: 0,
+            base: 0,
+        },
+        AccountOpen {
+            account: AccountId(42_003),
+            max_sessions: 2,
+            cash: -1,
+            base: 0,
+        },
+    ] {
+        let rej = v.apply(Seq(3), sec(1), &VenueInput::AccountOpen(bad));
+        assert_eq!(rej, vec![VenueOutput::AccountOpenRejected(bad)]);
+    }
+
+    // Dynamically opened account can open an external session immediately.
+    let opened = v.apply(
+        Seq(4),
+        sec(1),
+        &VenueInput::SessionOpen(SessionOpen {
+            account: new_acc,
+            cancel_on_disconnect: true,
+        }),
+    );
+    assert!(matches!(
+        opened.as_slice(),
+        [VenueOutput::SessionOpened { account, .. }] if *account == new_acc
+    ));
+
+    // Checkpoint and restore over a fresh venue preserves the dynamic account.
+    let ck = v.checkpoint(header()).unwrap();
+    let (bytes, _) = ck.to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&bytes).unwrap();
+    let (fresh, mut f_setter) = venue();
+    f_setter.set(sec(1)).unwrap();
+    let mut restored = fresh.restore(&read).unwrap();
+    assert_eq!(state_digest(&v).unwrap(), state_digest(&restored).unwrap());
+    assert_eq!(
+        restored
+            .exchange()
+            .ledger()
+            .balance(LedgerAccount::Participant(new_acc), Asset::Quote)
+            .unwrap(),
+        100_000_000
+    );
+
+    // Subsequent deposit on restored venue matches original identically.
+    setter.set(sec(2)).unwrap();
+    f_setter.set(sec(2)).unwrap();
+    let dep = AccountAdjust {
+        account: new_acc,
+        cash: 25_000_000,
+        base: 0,
+    };
+    let o1 = v.apply(Seq(5), sec(2), &VenueInput::AccountAdjust(dep));
+    let o2 = restored.apply(Seq(5), sec(2), &VenueInput::AccountAdjust(dep));
+    assert_eq!(o1, o2);
+    assert_eq!(state_digest(&v).unwrap(), state_digest(&restored).unwrap());
+    restored.exchange().ledger().check_zero_sum().unwrap();
+}

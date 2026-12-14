@@ -1,0 +1,62 @@
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  border: 1px solid currentColor;
+}
+.live {
+  color: var(--live);
+}
+.syncing {
+  color: var(--syncing);
+}
+.disconnected {
+  color: var(--down);
+}
+.error {
+  color: var(--down);
+}
+.idle {
+  color: var(--muted);
+}
+/* A tight header keeps the long words ("Disconnected") out at every width,
+   beside the stale dot: only "Live" shows as a word, from 1440 px. */
+@media (width < 1440px) {
+  .compact {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .compact .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@media (width >= 1440px) {
+  .compact:not(.live) {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .compact:not(.live) .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

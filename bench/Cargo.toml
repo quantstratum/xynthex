@@ -1,0 +1,32 @@
+[package]
+name = "xynthex-bench"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "BENCH-1 harness for Xynthex (core-sequencer.md section 14, B1 to B3)"
+
+# Standalone: the Xynthex core workspace does not exist yet.
+[workspace]
+
+[dependencies]
+blake3 = "1.8"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+crc32c = "0.6"
+hdrhistogram = { version = "7.5", default-features = false }
+option-chain-orderbook = "0.15"
+orderbook-rs = "0.15"
+pricelevel = "0.10"
+expiration_date = "0.6"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

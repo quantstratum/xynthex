@@ -1,0 +1,4 @@
+[project]
+name = "x"
+[tool.uv]
+index-url = "https://example.org/simple"

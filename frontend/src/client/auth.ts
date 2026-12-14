@@ -1,0 +1,187 @@
+/** Public endpoints and login capabilities advertised by `xynthex-auth`. */
+export interface AuthPublicConfig {
+  readonly googleEnabled: boolean;
+  readonly guestEnabled: boolean;
+  readonly apiOrigin: string;
+  readonly fixEndpoint: string;
+  readonly sbeOeEndpoint: string;
+  readonly sbeMdEndpoint: string;
+}
+
+export type AccountRole = 'retail' | 'market_maker' | 'admin';
+
+/** Signed-in user profile returned by `GET /auth/me`. */
+export interface AuthUser {
+  readonly id: string;
+  readonly accountId: number;
+  readonly senderCompId: string;
+  readonly kind: 'google' | 'guest';
+  readonly email: string | null;
+  readonly displayName: string | null;
+  readonly role: AccountRole;
+  readonly cancelOnDisconnect: boolean;
+  readonly isAdmin: boolean;
+  readonly expiresAt: number | null;
+}
+
+/** Stored API key metadata returned by `GET /auth/api-keys`. */
+export interface ApiKeyInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly prefix: string;
+  readonly role: AccountRole;
+  readonly expires_at: number;
+  readonly created_at: number;
+}
+
+/** Newly minted API key response (plaintext `token` is returned once). */
+export interface CreatedApiKey {
+  readonly key: ApiKeyInfo;
+  readonly token: string;
+  readonly senderCompId: string;
+}
+
+/** Admin-managed liquidity bot population. */
+export interface AdminBotConfig {
+  readonly makers: number;
+  readonly takers: number;
+  readonly updated_at: number;
+}
+
+async function readJson<T>(res: Response): Promise<T> {
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${String(res.status)}`);
+  }
+  return data;
+}
+
+/** Reads public auth capabilities, or `null` when `xynthex-auth` is not deployed. */
+export async function fetchAuthConfig(): Promise<AuthPublicConfig | null> {
+  try {
+    const res = await fetch('/auth/config', { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    return (await res.json()) as AuthPublicConfig;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the current cookie-authenticated user, or `null` when signed out. */
+export async function fetchMe(): Promise<AuthUser | null> {
+  try {
+    const res = await fetch('/auth/me', { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    return (await res.json()) as AuthUser;
+  } catch {
+    return null;
+  }
+}
+
+/** Creates an ephemeral 24-hour guest account and sets the session cookie. */
+export async function startGuestAccount(): Promise<AuthUser> {
+  const res = await fetch('/auth/guest', {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  return readJson<AuthUser>(res);
+}
+
+/** Ends the web session; deletes temporary guest accounts immediately. */
+export async function logoutAuth(): Promise<void> {
+  try {
+    await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  } catch {
+    // Best-effort cleanup on logout.
+  }
+}
+
+/** Mints a short-lived Ed25519 gateway bearer token for the signed-in user. */
+export async function mintGatewayToken(): Promise<{
+  readonly token: string;
+  readonly accountId: number;
+  readonly senderCompId: string;
+  readonly expiresAt: number;
+}> {
+  const res = await fetch('/auth/gateway-token', {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  return readJson(res);
+}
+
+/** Lists active API keys for the signed-in user. */
+export async function listApiKeys(): Promise<readonly ApiKeyInfo[]> {
+  const res = await fetch('/auth/api-keys', { credentials: 'same-origin' });
+  const data = await readJson<{ keys: ApiKeyInfo[] }>(res);
+  return data.keys;
+}
+
+/** Creates a new unified API key valid across REST, WS, FIX, and SBE. */
+export async function createApiKey(
+  label: string,
+  role: 'retail' | 'market_maker',
+): Promise<CreatedApiKey> {
+  const res = await fetch('/auth/api-keys', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label, role }),
+  });
+  return readJson<CreatedApiKey>(res);
+}
+
+/** Revokes an API key by ID (`jti`) across all gateway protocols. */
+export async function revokeApiKey(id: string): Promise<void> {
+  const res = await fetch(`/auth/api-keys/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  await readJson<{ revoked: boolean }>(res);
+}
+
+/** Updates trading role or cancel-on-disconnect preference. */
+export async function updateAccountPrefs(prefs: {
+  readonly role?: 'retail' | 'market_maker';
+  readonly cancel_on_disconnect?: boolean;
+}): Promise<AuthUser> {
+  const res = await fetch('/auth/account', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(prefs),
+  });
+  return readJson<AuthUser>(res);
+}
+
+/** Deposits additional USDC (micro-USDC quanta) and/or XYZ lots into the live market. */
+export async function depositFunds(cash: number, base: number): Promise<void> {
+  const res = await fetch('/auth/deposit', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cash, base }),
+  });
+  await readJson<{ accepted: boolean }>(res);
+}
+
+/** Reads admin liquidity bot configuration (admins only). */
+export async function fetchAdminConfig(): Promise<AdminBotConfig> {
+  const res = await fetch('/auth/admin/config', { credentials: 'same-origin' });
+  return readJson<AdminBotConfig>(res);
+}
+
+/** Updates admin liquidity bot configuration (admins only). */
+export async function saveAdminConfig(
+  makers: number,
+  takers: number,
+  applyNow: boolean,
+): Promise<AdminBotConfig> {
+  const res = await fetch('/auth/admin/config', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ makers, takers, apply_now: applyNow }),
+  });
+  return readJson<AdminBotConfig>(res);
+}

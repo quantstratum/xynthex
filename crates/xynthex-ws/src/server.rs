@@ -1,0 +1,3095 @@
+//! The WS and REST server (`docs/design/gateway.md` 13.8; XM4-14) on its
+//! own tokio runtime: the gateway crate stays runtime free.
+//!
+//! - **Accept loop** with a connection cap: a connection over
+//!   `max_connections` is closed at accept, before any read (13).
+//! - **Authentication deadline:** no hello within `auth_timeout`, closed.
+//! - **One hub subscription per connection,** through the hub's request
+//!   inbox, answered between two notices with the released view (I19); the
+//!   hub pushes into the connection's bounded [`Outbound`] queue and never
+//!   waits: a full queue drops the subscriber and the connection is
+//!   closed (8.3); the client resyncs by subscribing again.
+//! - **REST** reads one mirror per feed, updated a whole release at a time
+//!   under a lock, so every answer is the released view at a boundary.
+//!
+//! Nothing read from a client reaches ingress, a record or a hash: a
+//! subscription and a query are edge state (D6), and no core input is
+//! pushed from here.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, oneshot};
+use xynthex_gateway::candles::{CANDLES_PER_PAGE, CandlePage, CandleQuery, CandleStore, Cut};
+use xynthex_gateway::feeds::{MdMessage, SubscribeRefused, ViewState};
+use xynthex_gateway::hub::{HubRequest, RequestRefused, RequestSender, Subscription};
+use xynthex_gateway::outbound::{ConnectionKind, Outbound, OutboundState};
+use xynthex_gateway::s1::{self, S1};
+use xynthex_types::InstrumentId;
+
+use xynthex_core::sessions::CloseReason;
+use xynthex_driver::scheduler::Speed;
+use xynthex_gateway::auth::{AccountProof, Credentials};
+use xynthex_gateway::feeds::HeldCollateral;
+use xynthex_gateway::registry::{LogonOutcome, LogonRefused, Registry};
+use xynthex_gateway::reports::{AccountSnapshot, Record, SnapshotRefused};
+
+use crate::config::{Role, WsConfig, feed_of};
+use crate::order_conn::{OrderAction, OrderConn};
+use crate::session::{Action, PUMP_FRAMES, RunInfo, Session, SessionConfig};
+use crate::status::{Phase, RunView, unix_now};
+use crate::view::{Mirror, RestView, side_name, status_name, t};
+use crate::wire::Client;
+use crate::wire::{Digits, Digits128, Published, Server as Frame};
+use crate::wire_orders::OrderClient;
+
+/// What the hub gives the edge: requests through its inbox.
+pub trait HubPort: Send + Sync + 'static {
+    /// Queue a request; refused at once when the queue is full.
+    ///
+    /// # Errors
+    ///
+    /// When the request queue is full or the hub is gone.
+    fn request(&self, r: HubRequest) -> Result<(), RequestRefused>;
+}
+
+impl<O: Send + 'static> HubPort for RequestSender<O> {
+    fn request(&self, r: HubRequest) -> Result<(), RequestRefused> {
+        self.try_send(r)
+    }
+}
+
+/// The operator's run control (XM4-16, gateway.md 13.2): `serve`
+/// implements it and forwards to its control loop; the edge never holds
+/// the operator handle.
+pub trait RunControl: Send + Sync + 'static {
+    /// Queue a speed change to `k` (validated by [`Speed::new`]).
+    ///
+    /// # Errors
+    ///
+    /// [`RunControlRefused`] when it cannot be queued.
+    fn speed(&self, k: Speed) -> Result<(), RunControlRefused>;
+
+    /// Queue the operator's stop.
+    ///
+    /// # Errors
+    ///
+    /// [`RunControlRefused`] when it cannot be queued.
+    fn stop(&self) -> Result<(), RunControlRefused>;
+
+    /// Queue a dynamic external account opening (ADR 0019).
+    ///
+    /// # Errors
+    ///
+    /// [`RunControlRefused`] when it cannot be queued.
+    fn open_account(
+        &self,
+        _open: xynthex_core::venue::AccountOpen,
+    ) -> Result<(), RunControlRefused> {
+        Err(RunControlRefused::RunEnded)
+    }
+
+    /// Queue a mid-run account balance adjustment / deposit (ADR 0019).
+    ///
+    /// # Errors
+    ///
+    /// [`RunControlRefused`] when it cannot be queued.
+    fn adjust_account(
+        &self,
+        _adjust: xynthex_core::venue::AccountAdjust,
+    ) -> Result<(), RunControlRefused> {
+        Err(RunControlRefused::RunEnded)
+    }
+}
+
+/// Why a run control was not queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunControlRefused {
+    /// The run is sealed (HTTP 409).
+    RunEnded,
+    /// The control cannot be queued now (HTTP 503).
+    IngressFull,
+    /// The run holds in `starting` for a past run's verification (the
+    /// backlog cap): there is no run to control yet (HTTP 503).
+    WaitingForVerification,
+}
+
+/// A running server.
+pub struct WsServer {
+    addr: SocketAddr,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// Why the server's thread ended on its own, if it did.
+    ended: Arc<std::sync::Mutex<Option<String>>>,
+    /// A stop was asked for: an end after it is not "on its own".
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Records why the server's thread ended when it ends without a stop: a
+/// panic, or the serve loop returning (XM4-16's dead listener rule).
+struct EndGuard {
+    ended: Arc<std::sync::Mutex<Option<String>>>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for EndGuard {
+    fn drop(&mut self) {
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let why = if std::thread::panicking() {
+            "the server thread panicked"
+        } else {
+            "the serve loop ended"
+        };
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(why.to_owned());
+    }
+}
+
+impl std::fmt::Debug for WsServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsServer")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why the server did not start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// The runtime or the listener failed.
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    /// A history store needs the run's clock: its start is where the
+    /// store's part of an answer ends (XM9-M1b).
+    #[error("history: the run's clock is not known")]
+    HistoryWithoutClock,
+}
+
+/// Order entry for the WS edge (XM4-15): the gateway's registry, where
+/// sessions open, and the per-account secrets the tokens are checked
+/// against (gateway.md 5.2, 7.2).
+#[derive(Debug, Clone)]
+pub struct OrderPort {
+    /// The session registry.
+    pub registry: Arc<Registry>,
+    /// The per-account secrets: an account token is its account's secret.
+    pub credentials: Arc<Credentials>,
+}
+
+struct Shared {
+    cfg: WsConfig,
+    run: RunInfo,
+    hub: Arc<dyn HubPort>,
+    orders: Option<OrderPort>,
+    control: Option<Arc<dyn RunControl>>,
+    rest: BTreeMap<u32, Arc<RwLock<Option<RestView>>>>,
+    sealed: RwLock<bool>,
+    /// The run's view at the last status poll (XM8-BE1): what `runStatus`,
+    /// `/api/v1/run` and `/api/v1/status` show.
+    status: tokio::sync::watch::Sender<RunView>,
+    /// The hub's last status answer, for the REST views.
+    hub_status: RwLock<Option<xynthex_gateway::hub::HubStatus>>,
+}
+
+impl Shared {
+    fn new(
+        cfg: WsConfig,
+        run: RunInfo,
+        hub: Arc<dyn HubPort>,
+        orders: Option<OrderPort>,
+        control: Option<Arc<dyn RunControl>>,
+        rest: BTreeMap<u32, Arc<RwLock<Option<RestView>>>>,
+    ) -> Self {
+        let view = RunView::of(None, run.clock.as_ref(), false, unix_now());
+        Self {
+            cfg,
+            run,
+            hub,
+            orders,
+            control,
+            rest,
+            sealed: RwLock::new(false),
+            status: tokio::sync::watch::channel(view).0,
+            hub_status: RwLock::new(None),
+        }
+    }
+
+    /// The reason a connection or subscribe is refused once the run is
+    /// over (gateway.md 13.8.2): `RunEnded:sealing` while the run's files
+    /// are written, `RunEnded` after; `None` while the run takes inputs.
+    fn run_over(&self) -> Option<&'static str> {
+        let phase = self.run.clock.as_ref().map(|c| c.state.phase());
+        if let Some(reason) = phase.and_then(Phase::refusal) {
+            return Some(reason);
+        }
+        // A hub gone without a seal (a panicked hub) is not the run's end:
+        // only a seal seen at the edge or in the hub's last status is.
+        let sealed = *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
+            || self
+                .hub_status
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some_and(|h| h.sealed.is_some());
+        sealed.then_some(match phase {
+            Some(_) => crate::status::RUN_ENDED_SEALING,
+            None => crate::status::RUN_ENDED,
+        })
+    }
+
+    /// The run's view now: the last hub status with the phase and the
+    /// wall clock read now.
+    fn view_now(&self) -> RunView {
+        let hub = *self
+            .hub_status
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let sealed = *self.sealed.read().unwrap_or_else(PoisonError::into_inner);
+        RunView::of(hub.as_ref(), self.run.clock.as_ref(), sealed, unix_now())
+    }
+
+    /// A refused or unanswered hub request: the run's end if it is over
+    /// (from `Sealing` on, or once a seal is seen), else `IngressFull:hub`.
+    /// A hub gone mid run (it panicked) stays `IngressFull:hub`.
+    fn hub_refusal(&self) -> String {
+        self.run_over()
+            .map_or_else(|| hub_unavailable().text(), str::to_owned)
+    }
+}
+
+impl WsServer {
+    /// Starts the server on its own thread and runtime.
+    ///
+    /// # Errors
+    ///
+    /// When the runtime cannot be built or the address cannot be bound.
+    pub fn start(cfg: WsConfig, run: RunInfo, hub: Arc<dyn HubPort>) -> Result<Self, StartError> {
+        Self::start_with_orders(cfg, run, hub, None)
+    }
+
+    /// As [`Self::start`], with order entry and account views (XM4-15).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_with_orders(
+        cfg: WsConfig,
+        run: RunInfo,
+        hub: Arc<dyn HubPort>,
+        orders: Option<OrderPort>,
+    ) -> Result<Self, StartError> {
+        Self::start_with_control(cfg, run, hub, orders, None)
+    }
+
+    /// As [`Self::start_with_orders`], with the operator's run control for
+    /// `POST /api/v1/run/speed` and `/stop` (XM4-16); without it both
+    /// answer 404.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_with_control(
+        cfg: WsConfig,
+        run: RunInfo,
+        hub: Arc<dyn HubPort>,
+        orders: Option<OrderPort>,
+        control: Option<Arc<dyn RunControl>>,
+    ) -> Result<Self, StartError> {
+        if cfg.history.is_some() && run.clock.is_none() {
+            return Err(StartError::HistoryWithoutClock);
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_io()
+            .enable_time()
+            .thread_name("xynthex-ws")
+            .build()?;
+        let listener = rt.block_on(TcpListener::bind(cfg.listen))?;
+        let addr = listener.local_addr()?;
+        let rest = cfg
+            .feeds
+            .iter()
+            .map(|f| (*f, Arc::new(RwLock::new(None))))
+            .collect();
+        let shared = Arc::new(Shared::new(cfg, run, hub, orders, control, rest));
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let ended = Arc::new(std::sync::Mutex::new(None));
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard = EndGuard {
+            ended: Arc::clone(&ended),
+            stopping: Arc::clone(&stopping),
+        };
+        let thread = std::thread::Builder::new()
+            .name("xynthex-ws".to_owned())
+            .spawn(move || {
+                let _guard = guard;
+                rt.block_on(async move {
+                    for (feed, slot) in &shared.rest {
+                        tokio::spawn(rest_mirror(Arc::clone(&shared), *feed, Arc::clone(slot)));
+                    }
+                    tokio::spawn(status_poll(Arc::clone(&shared)));
+                    let app = Router::new()
+                        .route("/ws", get(ws_upgrade))
+                        .route("/api/v1/instruments", get(rest_instruments))
+                        .route("/api/v1/instruments/{id}", get(rest_instrument))
+                        .route("/api/v1/book/{id}", get(rest_book))
+                        .route("/api/v1/trades/{id}", get(rest_trades))
+                        .route("/api/v1/candles/{key}", get(rest_candles))
+                        .route("/api/v1/reference", get(rest_reference))
+                        .route("/api/v1/marks", get(rest_marks))
+                        .route("/api/v1/index", get(rest_index))
+                        .route("/api/v1/funding/{id}", get(rest_funding))
+                        .route("/api/v1/triggers", get(rest_triggers))
+                        .route("/api/v1/equity", get(rest_equity))
+                        .route("/api/v1/run", get(rest_run))
+                        .route("/api/v1/status", get(rest_status))
+                        .route("/api/v1/run/speed", axum::routing::post(rest_speed))
+                        .route("/api/v1/run/stop", axum::routing::post(rest_stop))
+                        .route(
+                            "/api/v1/admin/account/open",
+                            axum::routing::post(rest_admin_account_open),
+                        )
+                        .route(
+                            "/api/v1/admin/account/adjust",
+                            axum::routing::post(rest_admin_account_adjust),
+                        )
+                        .route(
+                            "/api/v1/admin/revoke",
+                            axum::routing::post(rest_admin_revoke),
+                        )
+                        .layer(axum::middleware::from_fn_with_state(
+                            Arc::clone(&shared),
+                            cors_middleware,
+                        ))
+                        .with_state(Arc::clone(&shared));
+                    let capped = Capped::new(
+                        listener,
+                        shared.cfg.max_connections,
+                        shared.cfg.write_timeout,
+                    );
+                    serve(capped, app, shared.cfg.auth_timeout, stop_rx).await;
+                });
+            })?;
+        Ok(Self {
+            addr,
+            stop: Some(stop_tx),
+            thread: Some(thread),
+            ended,
+            stopping,
+        })
+    }
+
+    /// True once the server's thread has ended (on its own, or after
+    /// [`Self::stop`]): `serve` stops the run when an edge ends before the
+    /// seal (XM4-16).
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    /// Why the server ended on its own (a panic, or the serve loop
+    /// returning), `None` while it runs or after a stop.
+    #[must_use]
+    pub fn ended(&self) -> Option<String> {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The bound address.
+    #[must_use]
+    pub const fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Stops the server and waits for its thread.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for WsServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+// ----- the capped accept loop -----
+
+struct Capped {
+    inner: TcpListener,
+    live: Arc<AtomicUsize>,
+    max: usize,
+    write_timeout: Duration,
+}
+
+impl Capped {
+    fn new(inner: TcpListener, max: usize, write_timeout: Duration) -> Self {
+        Self {
+            inner,
+            live: Arc::new(AtomicUsize::new(0)),
+            max,
+            write_timeout,
+        }
+    }
+}
+
+/// A connection that counts itself out when dropped, and whose writes
+/// fail once one stays blocked for `write_timeout`: a REST or WS client
+/// that stops reading frees its slot (the WS frame
+/// writes have their own deadline too).
+struct Counted<IO = TcpStream> {
+    io: IO,
+    live: Arc<AtomicUsize>,
+    write_timeout: Duration,
+    blocked: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<IO> Counted<IO> {
+    /// `Ready(Err)` once a write blocked for the deadline, else `Pending`.
+    fn deadline(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Error> {
+        let d = self.write_timeout;
+        let sleep = self
+            .blocked
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(d)));
+        match sleep.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "write deadline",
+            )),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<IO> Drop for Counted<IO> {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl<IO: AsyncRead + Unpin> AsyncRead for Counted<IO> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_read(cx, buf)
+    }
+}
+
+impl<IO: AsyncWrite + Unpin> AsyncWrite for Counted<IO> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let me = self.get_mut();
+        match Pin::new(&mut me.io).poll_write(cx, buf) {
+            Poll::Pending => me.deadline(cx).map(Err),
+            done => {
+                me.blocked = None;
+                done
+            }
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let me = self.get_mut();
+        match Pin::new(&mut me.io).poll_flush(cx) {
+            Poll::Pending => me.deadline(cx).map(Err),
+            done => {
+                me.blocked = None;
+                done
+            }
+        }
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}
+
+impl Capped {
+    async fn accept(&mut self) -> (Counted, SocketAddr) {
+        loop {
+            let Ok((io, addr)) = self.inner.accept().await else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            };
+            if self.live.fetch_add(1, Ordering::SeqCst) >= self.max {
+                // Over the cap: closed before any read.
+                self.live.fetch_sub(1, Ordering::SeqCst);
+                drop(io);
+                continue;
+            }
+            return (
+                Counted {
+                    io,
+                    live: Arc::clone(&self.live),
+                    write_timeout: self.write_timeout,
+                    blocked: None,
+                },
+                addr,
+            );
+        }
+    }
+}
+
+/// When the connection was accepted: the hello deadline counts from it.
+#[derive(Debug, Clone, Copy)]
+struct Accepted(tokio::time::Instant);
+
+/// The HTTP loop: each accepted connection is served by hyper with a
+/// header read deadline of `auth_timeout`. The deadline runs
+/// from accept to the request's headers, and again from each response to
+/// the next request's headers, so a silent socket and an idle keep-alive
+/// connection both close and free their slot.
+async fn serve(mut capped: Capped, app: Router, deadline: Duration, stop: oneshot::Receiver<()>) {
+    let mut conns = tokio::task::JoinSet::new();
+    tokio::pin!(stop);
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            (io, _) = capped.accept() => {
+                let accepted = Accepted(tokio::time::Instant::now());
+                let svc = hyper_util::service::TowerToHyperService::new(
+                    app.clone().layer(axum::Extension(accepted)),
+                );
+                conns.spawn(async move {
+                    let conn = hyper::server::conn::http1::Builder::new()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(deadline)
+                        .keep_alive(true)
+                        .serve_connection(hyper_util::rt::TokioIo::new(io), svc)
+                        .with_upgrades();
+                    let _ = conn.await;
+                });
+            }
+            Some(_) = conns.join_next(), if !conns.is_empty() => {}
+        }
+    }
+    conns.abort_all();
+}
+
+// ----- hub requests -----
+
+/// Ask the hub, then wait for its answer off the runtime's threads.
+async fn ask<T: Send + 'static>(rx: Receiver<T>, deadline: Duration) -> Option<T> {
+    tokio::task::spawn_blocking(move || rx.recv_timeout(deadline).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn subscribe(
+    shared: &Shared,
+    feed: u32,
+    queue: Outbound<Arc<MdMessage>>,
+) -> Result<ViewState, String> {
+    let (tx, rx) = sync_channel(1);
+    shared
+        .hub
+        .request(HubRequest::Subscribe {
+            feed,
+            queue: queue.clone(),
+            reply: tx,
+        })
+        .map_err(|_| shared.hub_refusal())?;
+    match ask(rx, shared.cfg.hub_answer_timeout).await {
+        // One shared snapshot per release (09e). The mirror applies the
+        // releases after it, so it owns its copy; the copy is made only if
+        // the hub still shares the snapshot.
+        Some(Ok(view)) => Ok(Arc::unwrap_or_clone(view)),
+        Some(Err(r)) => Err(subscribe_refusal(r).text()),
+        None => {
+            // No answer in time: the hub may still register the queue, so
+            // end it anyway.
+            unsubscribe(shared, Some(feed), &queue);
+            Err(shared.hub_refusal())
+        }
+    }
+}
+
+/// The hub's request queue is full, or it did not answer in time: on WS
+/// `IngressFull:hub` then close, on REST HTTP 503 with the same reason
+/// (there is no HTTP status after the upgrade).
+#[must_use]
+pub fn hub_unavailable() -> s1::Reason {
+    s1::Reason {
+        name: S1::IngressFull,
+        suffix: Some("hub".to_owned()),
+    }
+}
+
+/// A hub refusal of a subscribe as an S1 reason in the `name:suffix` form
+/// (gateway.md 13.8.2), the same for every edge's market data: a full feed
+/// is `SessionLimit:subscribers`, told apart from the account's session
+/// limit; an unknown feed is `Unsupported:feed` (the feed is the server's
+/// own, so the client cannot fix it).
+#[must_use]
+pub fn subscribe_refusal(r: SubscribeRefused) -> s1::Reason {
+    let (name, suffix) = match r {
+        SubscribeRefused::Full => (S1::SessionLimit, "subscribers"),
+        SubscribeRefused::UnknownFeed => (S1::Unsupported, "feed"),
+    };
+    s1::Reason {
+        name,
+        suffix: Some(suffix.to_owned()),
+    }
+}
+
+/// Ends a subscription: the hub stops pushing and forgets the queue, which
+/// is closed. Best effort: a hub that is gone has nothing to forget.
+fn unsubscribe(shared: &Shared, feed: Option<u32>, queue: &Outbound<Arc<MdMessage>>) {
+    if let Some(feed) = feed {
+        let _ = shared
+            .hub
+            .request(HubRequest::Unsubscribe(Subscription::Feed {
+                feed,
+                queue: queue.clone(),
+            }));
+    }
+    queue.close();
+}
+
+// ----- the run's status (XM8-BE1) -----
+
+/// Reads the hub's status every `status_poll` and publishes the run's
+/// view to the connections and REST: at once when `k`, `sealed` or the
+/// phase changes, else every `status_period` (WsConfig). A request the hub cannot
+/// take now keeps the last view.
+async fn status_poll(shared: Arc<Shared>) {
+    let mut sent = tokio::time::Instant::now();
+    loop {
+        let (tx, rx) = sync_channel(1);
+        if shared.hub.request(HubRequest::Status { reply: tx }).is_ok()
+            && let Some(h) = ask(rx, shared.cfg.hub_answer_timeout).await
+        {
+            *shared
+                .hub_status
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = Some(h);
+        }
+        let view = shared.view_now();
+        let changed = view.changed_from(&shared.status.borrow());
+        if changed || sent.elapsed() >= shared.cfg.status_period {
+            shared.status.send_replace(view);
+            sent = tokio::time::Instant::now();
+        }
+        tokio::time::sleep(shared.cfg.status_poll).await;
+    }
+}
+
+/// The run's times and status fields of `/api/v1/run` and
+/// `/api/v1/status`: digit strings, absent when unknown.
+fn view_json(v: &RunView) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("phase".into(), json!(v.phase.name()));
+    m.insert("sealed".into(), json!(v.sealed));
+    if let Some(k) = &v.k {
+        m.insert("k".into(), json!(k));
+    }
+    for (name, value) in [
+        ("t", v.t),
+        ("startT", v.start_t),
+        ("endT", v.end_t),
+        ("startWall", v.start_wall),
+        ("endWall", v.end_wall),
+    ] {
+        if let Some(value) = value {
+            m.insert(name.into(), json!(Digits(value)));
+        }
+    }
+    if let Some(p) = &v.previous {
+        let mut prev = serde_json::Map::new();
+        prev.insert("runId".into(), json!(p.run_id));
+        prev.insert("verification".into(), json!(p.verification.name()));
+        if let Some(h) = &p.output_hash {
+            prev.insert("outputHash".into(), json!(h));
+        }
+        if let Some(r) = &p.reason {
+            prev.insert("reason".into(), json!(r));
+        }
+        m.insert("previous".into(), Value::Object(prev));
+    }
+    if let Some(n) = v.verify_mismatch {
+        m.insert("verifyMismatch".into(), json!(n));
+    }
+    if let Some(n) = v.verify_unverifiable {
+        m.insert("verifyUnverifiable".into(), json!(n));
+    }
+    if let Some(w) = v.waiting_for {
+        m.insert("waitingFor".into(), json!(w));
+    }
+    if let Some(id) = &v.waiting_on {
+        m.insert("waitingOn".into(), json!(id));
+    }
+    m
+}
+
+/// `GET /api/v1/status`, with no token (XM8-BE1): the phase, the run id
+/// and its times, for a login screen. It names no account and reads no
+/// feed.
+async fn rest_status(State(s): State<Arc<Shared>>) -> Response {
+    let mut m = view_json(&s.view_now());
+    m.insert("runId".into(), json!(s.run.run_id));
+    if let Some(h) = &s.cfg.history {
+        m.insert("history".into(), history_status(h.sender.status()));
+    }
+    axum::Json(Value::Object(m)).into_response()
+}
+
+/// The history writer's state for `/api/v1/status` (XM9-M1b): `ok`,
+/// `warning` (time went back `restartWarn` runs in a row) or `failed`.
+fn history_status(st: &xynthex_history::Status) -> Value {
+    use std::sync::atomic::Ordering::Relaxed;
+    json!({
+        "state": st.state(),
+        "written": Digits(st.written.load(Relaxed)),
+        "dropped": Digits(st.dropped.load(Relaxed)),
+        "skipped": Digits(st.skipped.load(Relaxed)),
+        "restartStreak": Digits(st.restart_streak.load(Relaxed)),
+        "failed": st.failure(),
+    })
+}
+
+// ----- WS -----
+
+async fn ws_upgrade(
+    State(shared): State<Arc<Shared>>,
+    axum::Extension(Accepted(accepted)): axum::Extension<Accepted>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let max = shared.cfg.ws_max_message;
+    ws.max_message_size(max)
+        .max_frame_size(max)
+        .on_upgrade(move |socket| connection(shared, socket, accepted))
+}
+
+/// Writes one frame within the write deadline; `false` when
+/// it failed or timed out: the caller closes and frees the slot.
+async fn write<S>(tx: &mut S, text: String, deadline: Duration) -> bool
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    matches!(
+        tokio::time::timeout(deadline, tx.send(Message::Text(text.into()))).await,
+        Ok(Ok(()))
+    )
+}
+
+/// How a connection's loop ended, for the order session's close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The client closed cleanly (a close frame): a pending order session
+    /// drains its in-flight commands first (S6).
+    Clean,
+    /// The socket dropped, a write failed or the server closed it: at once.
+    Abrupt,
+    /// The client stopped answering pings (13.8.4).
+    HeartbeatTimeout,
+    /// A queue of the connection was dropped as slow: market data, the
+    /// session's reports, the account records or views (8.3).
+    SlowConsumer,
+}
+
+/// Nothing heard for more than `intervals` heartbeats (13.8.4); never
+/// with the check off.
+fn lapsed(silent: Duration, hb: Duration, intervals: Option<u32>) -> bool {
+    intervals.is_some_and(|n| silent > hb * n)
+}
+
+/// Hub wakes served in a row before the connection's select gives the
+/// tick and the snapshot or recovery steps a turn.
+const FAIR_WAKES: usize = 64;
+
+/// The connection's fairness bound: hub wakes in a row, and whether the
+/// wake branch may run this turn.
+#[derive(Debug, Default)]
+struct Fairness {
+    in_row: usize,
+}
+
+impl Fairness {
+    /// The wake branch may run: fewer than `FAIR_WAKES` in a row.
+    const fn wake_allowed(&self) -> bool {
+        self.in_row < FAIR_WAKES
+    }
+
+    /// A hub wake was served.
+    const fn on_wake(&mut self) {
+        self.in_row += 1;
+    }
+
+    /// Any other branch ran: the count starts again.
+    const fn on_other(&mut self) {
+        self.in_row = 0;
+    }
+}
+
+/// An edge-side wait, polled inside the connection's select so frames are
+/// read and pings sent meanwhile.
+#[allow(clippy::large_enum_variant)] // one per connection, short lived
+enum Waited {
+    /// The open's answer (`None`: no answer within `open_wait`).
+    Opened {
+        id: u32,
+        outcome: Option<LogonOutcome>,
+    },
+    /// The account snapshot's answer and its queues.
+    Snapshot {
+        id: u32,
+        proof: AccountProof,
+        answer: Option<Result<AccountSnapshot, SnapshotRefused>>,
+        records: Outbound<Arc<Record>>,
+        views: Outbound<Arc<HeldCollateral>>,
+    },
+    /// Nothing to wait for: these frames now.
+    Now(Vec<String>),
+}
+
+type Wait = std::pin::Pin<Box<dyn std::future::Future<Output = Waited> + Send>>;
+
+async fn connection(shared: Arc<Shared>, socket: WebSocket, accepted: tokio::time::Instant) {
+    let (tx, rx) = socket.split();
+    connection_io(shared, tx, rx, accepted).await;
+}
+
+/// Serves one connection accepted at `accepted` over any sink and stream of
+/// WS messages: what the server does with a socket, for tests with no
+/// socket (a paced clock, a client the test gates). Not part of the edge's
+/// API.
+#[doc(hidden)]
+pub async fn serve_socketless<S, R>(
+    cfg: WsConfig,
+    run: RunInfo,
+    hub: Arc<dyn HubPort>,
+    tx: S,
+    rx: R,
+    accepted: tokio::time::Instant,
+) where
+    S: futures_util::Sink<Message> + Unpin,
+    R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
+{
+    let shared = Arc::new(Shared::new(cfg, run, hub, None, None, BTreeMap::new()));
+    connection_io(shared, tx, rx, accepted).await;
+}
+
+async fn connection_io<S, R>(
+    shared: Arc<Shared>,
+    mut tx: S,
+    mut rx: R,
+    accepted: tokio::time::Instant,
+) where
+    S: futures_util::Sink<Message> + Unpin,
+    R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
+{
+    let cfg = &shared.cfg;
+    let mut session = Session::new(
+        SessionConfig {
+            heartbeat_ms: cfg.heartbeat_ms,
+            snapshot_part_levels: cfg.snapshot_part_levels,
+            trades_kept: cfg.trades_kept,
+            run: shared.run.clone(),
+        },
+        Arc::new(cfg.tokens.clone()),
+    );
+    // The hello, within the deadline counted from accept.
+    let first = tokio::time::timeout_at(accepted + cfg.auth_timeout, rx.next()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = first else {
+        let _ = tx.close().await;
+        return;
+    };
+    let wake = Arc::new(Notify::new());
+    let notify = {
+        let wake = Arc::clone(&wake);
+        move || wake.notify_one()
+    };
+    let queue = Outbound::new(
+        ConnectionKind::Subscriber,
+        cfg.outbound_capacity,
+        notify.clone(),
+    );
+    let actions = session.on_client(text.as_str());
+    // The token's account proves itself once, for its one order session
+    // and its account view (gateway.md 5.2, 13.8.4).
+    let auth = match (
+        &shared.orders,
+        session.account(),
+        serde_json::from_str::<Client>(&text),
+    ) {
+        (Some(o), Some(account), Ok(Client::Hello { token, .. })) => shared
+            .cfg
+            .tokens
+            .signed_verifier()
+            .and_then(|v| {
+                v.authenticate_for_account(account, &token, xynthex_gateway::auth::now_unix_secs())
+            })
+            .or_else(|| o.credentials.authenticate(account, token.as_bytes())),
+        _ => None,
+    };
+    let mut orders = OrderConn::new(auth);
+    let mut subscribed: Option<u32> = None;
+    let mut waiting: Option<Wait> = None;
+    let end = run_connection(
+        &shared,
+        &mut session,
+        &mut orders,
+        &queue,
+        &wake,
+        notify,
+        actions,
+        &mut tx,
+        rx,
+        &mut subscribed,
+        &mut waiting,
+    )
+    .await;
+    // An edge wait still pending when the connection ended: an open is
+    // finished and its session closed with the end's reason, so a slow
+    // consumer during a pending open closes as `SlowConsumer`, not as the
+    // guard's `Disconnect`.
+    if let Some(w) = waiting.take() {
+        finish_after_end(&shared, end, w.await);
+    }
+    unsubscribe(&shared, subscribed, &queue);
+    let (records, views) = orders.account_queues();
+    if let (Some(account), Some(q)) = (orders.account(), records) {
+        let _ = shared
+            .hub
+            .request(HubRequest::Unsubscribe(Subscription::AccountRecords {
+                account,
+                queue: q.clone(),
+            }));
+    }
+    if let (Some(account), Some(q)) = (orders.account(), views) {
+        let _ = shared
+            .hub
+            .request(HubRequest::Unsubscribe(Subscription::AccountViews {
+                account,
+                queue: q.clone(),
+            }));
+    }
+    let now = tokio::time::Instant::now();
+    match end {
+        End::Clean => {
+            // Wait for the session's commands to dispatch, at most
+            // `close_drain`, then `Disconnect`.
+            orders.end(true, now, cfg.close_drain);
+            while orders.close_deadline().is_some()
+                && !orders.try_take_close(tokio::time::Instant::now())
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        End::HeartbeatTimeout => {
+            if let Some(s) = orders.session() {
+                let _ = s.try_close(CloseReason::HeartbeatTimeout);
+            }
+        }
+        End::SlowConsumer => {
+            if let Some(s) = orders.session() {
+                let _ = s.try_close(CloseReason::SlowConsumer);
+            }
+        }
+        End::Abrupt => orders.end(false, now, cfg.close_drain),
+    }
+    let _ = tx.close().await;
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the one connection loop
+async fn run_connection<S, R>(
+    shared: &Arc<Shared>,
+    session: &mut Session,
+    orders: &mut OrderConn,
+    queue: &Outbound<Arc<MdMessage>>,
+    wake: &Arc<Notify>,
+    notify: impl Fn() + Clone + Send + Sync + 'static,
+    mut actions: Vec<Action>,
+    tx: &mut S,
+    mut rx: R,
+    subscribed: &mut Option<u32>,
+    waiting: &mut Option<Wait>,
+) -> End
+where
+    S: futures_util::Sink<Message> + Unpin,
+    R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
+{
+    let cfg = &shared.cfg;
+    let hb = Duration::from_millis(u64::from(cfg.heartbeat_ms.max(1)));
+    let mut tick = tokio::time::interval(hb);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await;
+    let mut heard = tokio::time::Instant::now();
+    let mut out: Vec<String> = Vec::new();
+    let mut fair = Fairness::default();
+    // `runStatus` (13.4, 13.8.2): the current view once the session is
+    // ready, then every change the poll publishes.
+    let mut status = shared.status.subscribe();
+    status.mark_changed();
+    loop {
+        // Perform what the session asked for.
+        for a in std::mem::take(&mut actions) {
+            match a {
+                Action::Send(frame) => out.push(frame.to_json()),
+                Action::SubscribeHub { feed } => {
+                    // What the session sent before (the welcome) goes first.
+                    for f in out.drain(..) {
+                        if !write(tx, f, cfg.write_timeout).await {
+                            return End::Abrupt;
+                        }
+                    }
+                    match subscribe(shared, feed, queue.clone()).await {
+                        Ok(snapshot) => {
+                            *subscribed = Some(feed);
+                            actions.extend(session.on_snapshot(snapshot));
+                        }
+                        Err(reason) => {
+                            // A run that is sealing or sealed: the session
+                            // still learns the run's status (phase, k, t,
+                            // the walls) before the refusal, as a page
+                            // reloaded during the seal needs it.
+                            if shared.run_over().is_some()
+                                && let Some(status) = shared.view_now().frame()
+                            {
+                                let _ = write(tx, status.to_json(), cfg.write_timeout).await;
+                            }
+                            let frame = Frame::Error {
+                                reason,
+                                id: None,
+                                instrument: None,
+                            };
+                            let _ = write(tx, frame.to_json(), cfg.write_timeout).await;
+                            return End::Abrupt;
+                        }
+                    }
+                }
+                Action::Close => {
+                    for f in out.drain(..) {
+                        let _ = write(tx, f, cfg.write_timeout).await;
+                    }
+                    return End::Abrupt;
+                }
+            }
+        }
+        for f in out.drain(..) {
+            if !write(tx, f, cfg.write_timeout).await {
+                return End::Abrupt;
+            }
+        }
+        if !actions.is_empty() {
+            continue;
+        }
+        // A client close waits for the session's commands to dispatch.
+        let _ = orders.try_take_close(tokio::time::Instant::now());
+        let busy = session.busy();
+        let replaying = orders.replaying();
+        let poll = orders.close_deadline().is_some() || replaying;
+        // Biased: client frames (pongs included), hub wakes and ticks go
+        // before a snapshot step or a recovery step, so a long snapshot or
+        // recovery never starves the heartbeat.
+        tokio::select! {
+            biased;
+            incoming = rx.next() => {
+                heard = tokio::time::Instant::now();
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let text = text.as_str();
+                        let market = serde_json::from_str::<Client>(text).is_ok();
+                        match serde_json::from_str::<OrderClient>(text) {
+                            Ok(req) if !market && session.ready() => {
+                                match orders.on_client(req, tokio::time::Instant::now(), cfg.close_drain) {
+                                    OrderAction::Send(frames) => out = frames,
+                                    // One edge-side wait at a time: a second open
+                                    // or account subscribe meanwhile is refused.
+                                    OrderAction::Open { id, .. } if waiting.is_some() => {
+                                        out = vec![wait_refused(id, "SessionLimit")];
+                                    }
+                                    OrderAction::Snapshot { id, .. } if waiting.is_some() => {
+                                        out = vec![wait_refused(id, "Unsupported")];
+                                    }
+                                    OrderAction::Open { id, cod } => {
+                                        *waiting = Some(open_session(shared, orders, id, cod, notify.clone()));
+                                    }
+                                    OrderAction::Snapshot { id, proof } => {
+                                        *waiting = Some(account_snapshot(shared, id, proof, notify.clone()));
+                                    }
+                                }
+                            }
+                            _ => actions = session.on_client(text),
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) => return End::Clean,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
+                    _ => return End::Abrupt,
+                }
+            },
+            // While a snapshot is written (or messages are still held from
+            // it) the hub's messages stay in the bounded queue: releases keep
+            // their order (I17) and a slow snapshot meets the slow consumer
+            // rule (8.3), as on SBE.
+            () = wake.notified(), if !busy && fair.wake_allowed() => {
+                fair.on_wake();
+                if queue.state() == OutboundState::Dropped {
+                    // The hub dropped a slow subscriber (8.3): close; the
+                    // client resyncs by subscribing again.
+                    return End::SlowConsumer;
+                }
+                for m in queue.drain() {
+                    actions.extend(session.on_hub(m));
+                }
+                let (frames, close) = orders.drain(session.mirror().map(Mirror::state));
+                out = frames;
+                if close {
+                    for f in out.drain(..) {
+                        let _ = write(tx, f, cfg.write_timeout).await;
+                    }
+                    return End::SlowConsumer;
+                }
+            }
+            Ok(()) = status.changed(), if session.ready() => {
+                fair.on_other();
+                if let Some(frame) = status.borrow_and_update().frame() {
+                    // Not a message for the heartbeat (13.8.2): it carries
+                    // no release point, which a quiet subscription learns
+                    // from the heartbeat only.
+                    out.push(frame.to_json());
+                }
+            }
+            done = async { waiting.as_mut().expect("a wait").await }, if waiting.is_some() => {
+                *waiting = None;
+                out = finish_wait(shared, orders, done);
+            }
+            _ = tick.tick() => {
+                fair.on_other();
+                if orders.session().is_some() && lapsed(heard.elapsed(), hb, cfg.heartbeat_timeout) {
+                    return End::HeartbeatTimeout;
+                }
+                actions = session.on_tick();
+                if orders.session().is_some()
+                    && tokio::time::timeout(cfg.write_timeout, tx.send(Message::Ping(Vec::new().into())))
+                        .await
+                        .map_or(true, |r| r.is_err())
+                {
+                    return End::Abrupt;
+                }
+            }
+            () = std::future::ready(()), if busy => {
+                fair.on_other();
+                // A snapshot is written as it is rendered, a bounded step
+                // at a time; hub messages wait in the bounded queue (W1).
+                actions = session.pump(PUMP_FRAMES);
+            }
+            () = std::future::ready(()), if replaying && !busy => {
+                fair.on_other();
+                out = orders.replay_step(session.mirror().map(Mirror::state));
+                if out.is_empty() {
+                    // The live queue is above half: wait a little.
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+            () = tokio::time::sleep(Duration::from_millis(5)), if poll => {
+                fair.on_other();
+            }
+            // After FAIR_WAKES hub wakes in a row the wake branch sits out
+            // one turn, so a tick or a step runs; with
+            // nothing else ready this branch ends the turn at once.
+            () = std::future::ready(()), if !fair.wake_allowed() => {
+                fair.on_other();
+            }
+        }
+    }
+}
+
+/// Pushes the logon; the wait for its answer (at most `open_wait`) is a
+/// future the connection polls in its select.
+fn open_session(
+    shared: &Arc<Shared>,
+    orders: &mut OrderConn,
+    id: u32,
+    cod: Option<bool>,
+    notify: impl Fn() + Send + Sync + 'static,
+) -> Wait {
+    let (Some(port), Some(auth)) = (&shared.orders, orders.take_auth()) else {
+        let frames = orders.refused(id, LogonRefused::SessionLimit);
+        return Box::pin(async move { Waited::Now(frames) });
+    };
+    let pending = match port.registry.logon_with(auth, cod, notify) {
+        Ok(p) => p,
+        Err(r) => {
+            let frames = orders.refused(id, r);
+            return Box::pin(async move { Waited::Now(frames) });
+        }
+    };
+    let wait = shared.cfg.open_wait;
+    Box::pin(async move {
+        let outcome = tokio::task::spawn_blocking(move || pending.wait_timeout(wait).ok())
+            .await
+            .ok()
+            .flatten();
+        Waited::Opened { id, outcome }
+    })
+}
+
+/// Registers the account view and asks for its snapshot in one hub step;
+/// the wait for the answer is a future polled in the select.
+fn account_snapshot(
+    shared: &Arc<Shared>,
+    id: u32,
+    proof: AccountProof,
+    notify: impl Fn() + Clone + Send + Sync + 'static,
+) -> Wait {
+    let cap = shared.cfg.outbound_capacity;
+    let records = Outbound::new(ConnectionKind::Subscriber, cap, notify.clone());
+    let views = Outbound::new(ConnectionKind::Subscriber, cap, notify);
+    let (tx, rx) = sync_channel(1);
+    let pushed = shared.hub.request(HubRequest::AccountSnapshot {
+        proof,
+        queue: records.clone(),
+        views: Some(views.clone()),
+        reply: tx,
+    });
+    let deadline = shared.cfg.hub_answer_timeout;
+    Box::pin(async move {
+        let answer = match pushed {
+            Ok(()) => ask(rx, deadline).await,
+            Err(_) => None,
+        };
+        Waited::Snapshot {
+            id,
+            proof,
+            answer,
+            records,
+            views,
+        }
+    })
+}
+
+fn wait_refused(id: u32, reason: &str) -> String {
+    Frame::Error {
+        reason: reason.to_owned(),
+        id: Some(id),
+        instrument: None,
+    }
+    .to_json()
+}
+
+/// The `SessionClose` reason of a connection's end (13.8.4: a WS close
+/// frame or a lost socket is `Disconnect`).
+const fn close_reason(end: End) -> CloseReason {
+    match end {
+        End::Clean | End::Abrupt => CloseReason::Disconnect,
+        End::HeartbeatTimeout => CloseReason::HeartbeatTimeout,
+        End::SlowConsumer => CloseReason::SlowConsumer,
+    }
+}
+
+/// An edge wait that finished after its connection ended: an opened
+/// session is closed with the end's reason; an account view's queues are
+/// unsubscribed.
+fn finish_after_end(shared: &Arc<Shared>, end: End, done: Waited) {
+    match done {
+        Waited::Opened {
+            outcome: Some(LogonOutcome::Opened(s)),
+            ..
+        } => {
+            let _ = s.try_close(close_reason(end));
+        }
+        Waited::Snapshot {
+            proof,
+            records,
+            views,
+            ..
+        } => {
+            let account = proof.account();
+            let _ = shared
+                .hub
+                .request(HubRequest::Unsubscribe(Subscription::AccountRecords {
+                    account,
+                    queue: records,
+                }));
+            let _ = shared
+                .hub
+                .request(HubRequest::Unsubscribe(Subscription::AccountViews {
+                    account,
+                    queue: views,
+                }));
+        }
+        _ => {}
+    }
+}
+
+/// The end of an edge-side wait: its frames.
+fn finish_wait(shared: &Arc<Shared>, orders: &mut OrderConn, done: Waited) -> Vec<String> {
+    match done {
+        Waited::Now(frames) => frames,
+        Waited::Opened { id, outcome } => {
+            let unanswered = if outcome.is_none() {
+                shared.hub_refusal()
+            } else {
+                String::new()
+            };
+            orders.opened(
+                id,
+                outcome,
+                shared.run.cash_decimals,
+                shared.run.xyz_quantum.clone(),
+                unanswered,
+            )
+        }
+        Waited::Snapshot {
+            id,
+            proof,
+            answer,
+            records,
+            views,
+        } => {
+            let unanswered = if answer.is_none() {
+                shared.hub_refusal()
+            } else {
+                String::new()
+            };
+            match orders.snapshot(id, answer, records.clone(), views.clone(), unanswered) {
+                Ok(frames) => frames,
+                Err(frames) => {
+                    let account = proof.account();
+                    let _ =
+                        shared
+                            .hub
+                            .request(HubRequest::Unsubscribe(Subscription::AccountRecords {
+                                account,
+                                queue: records,
+                            }));
+                    let _ =
+                        shared
+                            .hub
+                            .request(HubRequest::Unsubscribe(Subscription::AccountViews {
+                                account,
+                                queue: views,
+                            }));
+                    frames
+                }
+            }
+        }
+    }
+}
+
+// ----- REST -----
+
+/// Consecutive failed subscriptions after which REST gives up on a feed
+/// and answers 503 for good.
+const REST_RETRIES: u32 = 10;
+
+/// One view per feed for REST, applied a release at a time. A dropped or
+/// closed queue resubscribes from a fresh snapshot; meanwhile, and after
+/// `REST_RETRIES` failures in a row, REST answers 503. After
+/// the seal the last view stays, for queries after the run.
+async fn rest_mirror(shared: Arc<Shared>, feed: u32, slot: Arc<RwLock<Option<RestView>>>) {
+    let mut failures = 0u32;
+    // The candle history outlives a resubscribe: the snapshot carries no
+    // trades (XM8-24).
+    let mut candles = CandleStore::new(shared.cfg.candle_history_s);
+    let mut applied_t = 0;
+    // The last release the previous view applied, after a resubscribe.
+    let mut lost_from: Option<u64> = None;
+    loop {
+        let wake = Arc::new(Notify::new());
+        let queue = {
+            let wake = Arc::clone(&wake);
+            // Large: the REST view should not be dropped as a slow consumer.
+            Outbound::new(ConnectionKind::Subscriber, 1 << 20, move || {
+                wake.notify_one();
+            })
+        };
+        let snapshot = match subscribe(&shared, feed, queue.clone()).await {
+            Ok(s) => s,
+            Err(_) => {
+                failures += 1;
+                if failures >= REST_RETRIES {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100 << failures.min(4))).await;
+                continue;
+            }
+        };
+        failures = 0;
+        let mut view = RestView::with_candles(
+            snapshot,
+            shared.cfg.trades_kept,
+            std::mem::take(&mut candles),
+        )
+        .with_applied_t(applied_t);
+        // The history feed's view writes the store (XM9-M1b).
+        if let Some(h) = shared.cfg.history.as_ref().filter(|h| h.feed == feed) {
+            view = view.with_history(crate::view::HistoryOut {
+                sender: h.sender.clone(),
+                run_id: shared.run.run_id.clone(),
+                run_start: run_start(&shared),
+                wait: false,
+            });
+            // What the outage lost, as a gap, and the listings again.
+            if let Some(from) = lost_from.take() {
+                view.resync(from);
+            }
+        }
+        *slot.write().unwrap_or_else(PoisonError::into_inner) = Some(view);
+        let mut sealed = false;
+        loop {
+            wake.notified().await;
+            let messages = queue.drain();
+            if !messages.is_empty() {
+                let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
+                for m in messages {
+                    if matches!(*m, MdMessage::Sealed { .. }) {
+                        sealed = true;
+                        // Every release of the run reached the history
+                        // writer (XM9-M1b).
+                        if let Some(h) = shared.cfg.history.as_ref().filter(|h| h.feed == feed) {
+                            h.sender.mark_sealed();
+                        }
+                        *shared
+                            .sealed
+                            .write()
+                            .unwrap_or_else(PoisonError::into_inner) = true;
+                        continue;
+                    }
+                    if let Some(view) = guard.as_mut() {
+                        view.push(m);
+                    }
+                }
+            }
+            if sealed {
+                unsubscribe(&shared, Some(feed), &queue);
+                return;
+            }
+            if queue.state() != OutboundState::Open {
+                break;
+            }
+        }
+        // Dropped or closed: unavailable until the next snapshot. The
+        // trades of the dropped messages are missing from the history.
+        if let Some(view) = slot.write().unwrap_or_else(PoisonError::into_inner).take() {
+            applied_t = view.applied_t();
+            lost_from = Some(view.mirror().state().release_t.map_or(0, |x| x.0));
+            candles = view.into_candles();
+            candles.mark_gap();
+        }
+        unsubscribe(&shared, Some(feed), &queue);
+    }
+}
+
+/// An error answer, boxed in a `Result` (it is large).
+type Rejection = Box<Response>;
+
+fn error(code: StatusCode, reason: &str) -> Response {
+    (code, axum::Json(json!({ "reason": reason }))).into_response()
+}
+
+fn role(shared: &Shared, headers: &HeaderMap) -> Result<Role, Rejection> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    token
+        .and_then(|t| shared.cfg.tokens.role(t))
+        .ok_or_else(|| Box::new(error(StatusCode::UNAUTHORIZED, "NotAuthorized")))
+}
+
+/// Runs `f` on the token's feed mirror at a release boundary.
+fn with_view(
+    shared: &Shared,
+    headers: &HeaderMap,
+    f: impl FnOnce(&Mirror) -> Result<Value, Rejection>,
+) -> Response {
+    let role = match role(shared, headers) {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let Some(slot) = shared.rest.get(&feed_of(role)) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:feed");
+    };
+    let guard = slot.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(mirror) = guard.as_ref().map(RestView::mirror) else {
+        // No view of the feed now: the hub's queue was full, it did not
+        // answer, or the view is being resubscribed.
+        return error(StatusCode::SERVICE_UNAVAILABLE, &shared.hub_refusal());
+    };
+    let (feed_seq, release_t) = mirror.release();
+    match f(mirror) {
+        Ok(mut v) => {
+            if let Value::Object(map) = &mut v {
+                map.insert("feedSeq".to_owned(), json!(feed_seq));
+                map.insert("releaseT".to_owned(), json!(release_t));
+            }
+            axum::Json(v).into_response()
+        }
+        Err(e) => *e,
+    }
+}
+
+fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
+    let id = InstrumentId(id);
+    if m.state().instruments.contains_key(&id) {
+        Ok(id)
+    } else {
+        Err(Box::new(error(StatusCode::NOT_FOUND, "UnknownInstrument")))
+    }
+}
+
+async fn rest_instruments(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let all = q.get("status").is_some_and(|v| v == "all");
+    let Some(h) = store(&s).filter(|_| all) else {
+        if all && s.cfg.history.is_some() {
+            // The store did not open (XM9-M1b section 6).
+            return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
+        }
+        return with_view(&s, &headers, |m| Ok(instruments_json(m, &q)));
+    };
+    // `status=all` (XM9-M1b): the stored instruments of earlier runs too,
+    // those the run does not list, read outside the view's lock on the
+    // blocking pool.
+    let role = match role(&s, &headers) {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let Some(slot) = s.rest.get(&feed_of(role)) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:feed");
+    };
+    let held = {
+        let guard = slot.read().unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().map(|view| {
+            let m = view.mirror();
+            let listed: std::collections::BTreeSet<String> = m
+                .state()
+                .instruments
+                .values()
+                .map(|v| v.spec.spec().symbol.clone())
+                .collect();
+            let (feed_seq, release_t) = m.release();
+            (
+                instruments_json(m, &q),
+                listed,
+                view.applied_t(),
+                feed_seq,
+                release_t,
+            )
+        })
+    };
+    let Some((mut answer, listed, applied_t, feed_seq, release_t)) = held else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal());
+    };
+    let reader = Arc::clone(&h.reader);
+    let Ok(Ok(rows)) = tokio::task::spawn_blocking(move || reader.instruments()).await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
+    };
+    let start = run_start(&s);
+    // A listing or a status change of this run that this feed has not
+    // released is not shown (the history feed may be the faster).
+    let past: Vec<Value> = rows
+        .iter()
+        .filter(|r| !listed.contains(&r.listing.symbol))
+        .filter(|r| r.listing.t < start || r.listing.t <= applied_t)
+        .map(|r| {
+            let mut v = past_json(r);
+            if r.status_t >= start
+                && r.status_t > applied_t
+                && let Value::Object(o) = &mut v
+            {
+                o.insert("status".into(), Value::Null);
+                o.insert("statusT".into(), Value::Null);
+            }
+            v
+        })
+        .collect();
+    if let Value::Object(o) = &mut answer {
+        o.insert("past".into(), Value::Array(past));
+        o.insert("feedSeq".into(), json!(feed_seq));
+        o.insert("releaseT".into(), json!(release_t));
+    }
+    axum::Json(answer).into_response()
+}
+
+/// The run's instruments (`status=active` only the active ones).
+fn instruments_json(m: &Mirror, q: &BTreeMap<String, String>) -> Value {
+    let active = q.get("status").is_some_and(|v| v == "active");
+    let list: Vec<Frame> = m
+        .definitions()
+        .into_iter()
+        .filter(|d| {
+            !active || matches!(d, Frame::InstrumentDefinition { status, .. } if status == "Active")
+        })
+        .collect();
+    json!({ "defSeq": Digits(m.state().def_seq), "instruments": list })
+}
+
+/// The history store, when it opened (XM9-M1b): its routes answer 503
+/// otherwise.
+fn store(s: &Shared) -> Option<&crate::config::HistoryConfig> {
+    s.cfg.history.as_ref().filter(|h| h.sender.opened())
+}
+
+/// A stored instrument of an earlier run.
+fn past_json(r: &xynthex_history::InstrumentRow) -> Value {
+    let l = &r.listing;
+    json!({
+        "symbol": l.symbol,
+        "kind": l.kind,
+        "underlying": l.underlying,
+        "quote": l.quote,
+        "settlement": l.settlement,
+        "expiry": Digits(l.expiry),
+        "strike": l.strike.map_or_else(|| "0".to_owned(), |d| d.to_string()),
+        "putCall": l.put_call,
+        "tick": l.tick,
+        "lot": l.lot,
+        "contractSize": l.contract_size,
+        "status": r.status,
+        "statusT": Digits(r.status_t),
+        "lastInstrument": l.id,
+    })
+}
+
+/// `GET /api/v1/index` (XM9-M1b): the index's candles from the history
+/// store, `tf`, `from`, `to` and `limit` as for candles; 503 without a
+/// store.
+async fn rest_index(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let role = match role(&s, &headers) {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let Some(mut query) = candle_query(&q) else {
+        return error(StatusCode::BAD_REQUEST, "Unsupported");
+    };
+    let Some(h) = store(&s) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
+    };
+    // Up to the latest event this feed released, whole buckets: a slower
+    // feed learns no later value.
+    let applied = s.rest.get(&feed_of(role)).and_then(|slot| {
+        slot.read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(RestView::applied_t)
+    });
+    let Some(applied_t) = applied else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal());
+    };
+    let tf = query.tf_s.saturating_mul(xynthex_history::NS);
+    let seg = q.get("segment").cloned();
+    if seg.is_none() {
+        query.to = query.to.min(applied_t - applied_t % tf);
+    }
+    let reader = Arc::clone(&h.reader);
+    let got = tokio::task::spawn_blocking(move || {
+        // An earlier segment: released in earlier runs, no cut.
+        let reader = match &seg {
+            None => reader,
+            Some(g) => match earlier_segment(&reader, g)? {
+                Some(r) => Arc::new(r),
+                None => return Ok(None),
+            },
+        };
+        let (bars, older) = reader.index(query.tf_s, query.from, query.to, query.limit)?;
+        let gaps = match (bars.first(), bars.last()) {
+            (Some(a), Some(b)) => reader.gaps(
+                a.t,
+                b.t.saturating_add(query.tf_s.saturating_mul(xynthex_history::NS)),
+            )?,
+            _ => Vec::new(),
+        };
+        Ok::<_, xynthex_history::HistoryError>(Some((bars, older, gaps)))
+    })
+    .await;
+    let (bars, older, gaps) = match got {
+        Ok(Ok(Some(v))) => v,
+        Ok(Ok(None)) => return error(StatusCode::BAD_REQUEST, "Unsupported"),
+        _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history"),
+    };
+    let bars: Vec<Value> = bars
+        .iter()
+        .map(|b| {
+            json!({
+                "t": Digits(b.t),
+                "open": b.open.to_string(),
+                "high": b.high.to_string(),
+                "low": b.low.to_string(),
+                "close": b.close.to_string(),
+            })
+        })
+        .collect();
+    axum::Json(json!({
+        "tf": q.get("tf").map_or("1s", String::as_str),
+        "bars": bars,
+        "older": older,
+        "gaps": gaps_json(&gaps),
+    }))
+    .into_response()
+}
+
+async fn rest_instrument(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+) -> Response {
+    with_view(&s, &headers, |m| {
+        let id = instrument_or_404(m, id)?;
+        Ok(json!({ "instrument": m.definition(id) }))
+    })
+}
+
+async fn rest_book(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+) -> Response {
+    with_view(&s, &headers, |m| {
+        let id = instrument_or_404(m, id)?;
+        // One part: REST answers the whole book at once.
+        let parts = m.book(id, usize::MAX).unwrap_or_default();
+        Ok(json!({ "book": parts.into_iter().next() }))
+    })
+}
+
+async fn rest_trades(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let kept = s.cfg.trades_kept;
+    with_view(&s, &headers, |m| {
+        let id = instrument_or_404(m, id)?;
+        let limit = match q.get("limit").map(|v| v.parse::<usize>()) {
+            None => kept,
+            Some(Ok(n)) if n <= kept => n,
+            Some(_) => return Err(Box::new(error(StatusCode::BAD_REQUEST, "Unsupported"))),
+        };
+        let trades: Vec<Value> = m.state().instruments[&id]
+            .trades
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|tr| {
+                json!({
+                    "tradeId": Digits(tr.id.0),
+                    "price": Digits128(tr.price.0),
+                    "qty": Digits(tr.qty.0),
+                    "takerSide": side_name(tr.taker_side),
+                })
+            })
+            .collect();
+        Ok(json!({ "instrument": id.0, "trades": trades }))
+    })
+}
+
+/// A candle query's parameters (XM8-24): `tf` one of `1s`, `5s`, `15s`,
+/// `1m`, `5m`, `15m`, and with the history store (XM9-M1b) `1h`, `4h`,
+/// `1d` (default `1s`); `from` and `to` simulated ns (default the whole
+/// series); `limit` 1 to 2,000 (default 2,000).
+fn candle_query(q: &BTreeMap<String, String>) -> Option<CandleQuery> {
+    let tf_s = match q.get("tf").map(String::as_str) {
+        None | Some("1s") => 1,
+        Some("5s") => 5,
+        Some("15s") => 15,
+        Some("1m") => 60,
+        Some("5m") => 300,
+        Some("15m") => 900,
+        Some("1h") => 3_600,
+        Some("4h") => 14_400,
+        Some("1d") => 86_400,
+        Some(_) => return None,
+    };
+    let num = |k: &str, default: u64| match q.get(k) {
+        None => Some(default),
+        Some(v) => v.parse::<u64>().ok(),
+    };
+    let query = CandleQuery {
+        tf_s,
+        from: num("from", 0)?,
+        to: num("to", u64::MAX)?,
+        limit: usize::try_from(num("limit", CANDLES_PER_PAGE as u64)?).ok()?,
+    };
+    query.check().ok().map(|()| query)
+}
+
+/// `GET /api/v1/candles/{symbol|id}` (XM8-24,
+/// `docs/design/candle-history.md`): the token's feed's candle history of
+/// the instrument, by its symbol or its id, at the REST view's last
+/// release, which outlives the seal. 400 `Unsupported` for a query out of
+/// bounds, 404 `UnknownInstrument`.
+async fn rest_candles(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let role = match role(&s, &headers) {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let Some(query) = candle_query(&q) else {
+        return error(StatusCode::BAD_REQUEST, "Unsupported");
+    };
+    if let Some(seg) = q.get("segment") {
+        return segment_candles(&s, key, query, seg).await;
+    }
+    let Some(slot) = s.rest.get(&feed_of(role)) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:feed");
+    };
+    let held = (|| {
+        let guard = slot.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(view) = guard.as_ref() else {
+            return Err(Box::new(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &s.hub_refusal(),
+            )));
+        };
+        let instruments = &view.mirror().state().instruments;
+        let found = key
+            .parse::<u32>()
+            .ok()
+            .map(InstrumentId)
+            .filter(|id| instruments.contains_key(id))
+            .or_else(|| {
+                instruments
+                    .iter()
+                    .find(|(_, v)| v.spec.spec().symbol == key)
+                    .map(|(id, _)| *id)
+            });
+        let (feed_seq, release_t) = view.mirror().release();
+        let Some(instrument) = found else {
+            // A symbol the run does not list (XM9-M1b): the store's bars
+            // alone, up to the latest event this feed released.
+            if s.cfg.history.is_some() && key.parse::<u32>().is_err() {
+                let mut extra = serde_json::Map::new();
+                extra.insert("instrument".into(), Value::Null);
+                extra.insert("symbol".into(), json!(key));
+                extra.insert("runId".into(), json!(s.run.run_id));
+                extra.insert("feedSeq".into(), json!(feed_seq));
+                extra.insert("releaseT".into(), json!(release_t));
+                let page = CandlePage {
+                    bars: Vec::new(),
+                    older: false,
+                    cut: Cut::default(),
+                };
+                return Ok((None, key.clone(), page, extra, view.applied_t(), 0));
+            }
+            return Err(Box::new(error(StatusCode::NOT_FOUND, "UnknownInstrument")));
+        };
+        let symbol = instruments
+            .get(&instrument)
+            .map(|v| v.spec.spec().symbol.clone())
+            .unwrap_or_default();
+        let page = view
+            .candles()
+            .query(instrument, &query)
+            .unwrap_or(CandlePage {
+                bars: Vec::new(),
+                older: false,
+                cut: Cut::default(),
+            });
+        let (feed_seq, release_t) = view.mirror().release();
+        let mut extra = serde_json::Map::new();
+        extra.insert("feedSeq".into(), json!(feed_seq));
+        extra.insert("releaseT".into(), json!(release_t));
+        // The view's own `instSeq` of the instrument: a client whose snapshot
+        // is ahead of it asks again (the view has not applied that release).
+        let view_seq = instruments.get(&instrument).map_or(0, |v| v.inst_seq);
+        extra.insert("viewSeq".into(), json!(Digits(view_seq)));
+        extra.insert("complete".into(), json!(view.candles().complete()));
+        extra.insert("dropped".into(), json!(Digits(view.candles().dropped())));
+        extra.insert("runId".into(), json!(s.run.run_id));
+        // The first bucket the view answers: later than the run's when its
+        // window trimmed the oldest seconds; the store answers before it.
+        let view_from = view.candles().answered_from(instrument, query.tf_s);
+        Ok((
+            Some(instrument),
+            symbol,
+            page,
+            extra,
+            run_start(&s),
+            view_from,
+        ))
+    })();
+    let (instrument, symbol, page, mut extra, start, view_from) = match held {
+        Ok(v) => v,
+        Err(e) => return *e,
+    };
+    // Before the run's first second, the bars come from the history store
+    // (XM9-M1b, `docs/design/history-store.md` section 6).
+    let (page, gaps) = match (&s.cfg.history, store(&s)) {
+        (None, _) => (page, Vec::new()),
+        (Some(_), None) => return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history"),
+        (Some(_), Some(h)) => {
+            let reader = Arc::clone(&h.reader);
+            let q = query;
+            let store_only = instrument.is_none();
+            let got = tokio::task::spawn_blocking(move || {
+                let (page, gaps) = with_history(&reader, &symbol, &q, start, view_from, page)?;
+                // A symbol neither the run nor the store knows.
+                let known = !store_only || !page.bars.is_empty() || reader.knows(&symbol)?;
+                Ok::<_, xynthex_history::HistoryError>((page, gaps, known))
+            })
+            .await;
+            match got {
+                Ok(Ok((_, _, false))) => {
+                    return error(StatusCode::NOT_FOUND, "UnknownInstrument");
+                }
+                Ok(Ok((page, gaps, true))) => (page, gaps),
+                _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history"),
+            }
+        }
+    };
+    if instrument.is_some() {
+        extra.insert("runStart".into(), json!(Digits(run_start(&s))));
+    }
+    extra.insert("gaps".into(), gaps_json(&gaps));
+    let mut answer = candles_json(instrument.unwrap_or(InstrumentId(0)), query.tf_s, &page);
+    if let Value::Object(m) = &mut answer {
+        m.extend(extra);
+    }
+    axum::Json(answer).into_response()
+}
+
+/// `?segment=<n>`: the rows of an earlier segment of the history store
+/// as written, an abandoned timeline's included
+/// (`docs/design/history-store.md` section 3.4). Only a segment before
+/// the current one: every row of it was released in an earlier run.
+fn earlier_segment(
+    reader: &xynthex_history::Reader,
+    seg: &str,
+) -> Result<Option<xynthex_history::Reader>, xynthex_history::HistoryError> {
+    let Ok(g) = seg.parse::<u64>() else {
+        return Ok(None);
+    };
+    Ok((g < reader.segment()?).then(|| reader.seeing(xynthex_history::Sel::Segment(g))))
+}
+
+/// `GET /api/v1/candles/{symbol}?segment=<n>`: a symbol's bars in an
+/// earlier segment; 400 `Unsupported` for a segment that is not earlier.
+async fn segment_candles(s: &Shared, key: String, query: CandleQuery, seg: &str) -> Response {
+    let Some(h) = store(s) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
+    };
+    let reader = Arc::clone(&h.reader);
+    let seg = seg.to_owned();
+    let sym = key.clone();
+    let got = tokio::task::spawn_blocking(move || {
+        let Some(r) = earlier_segment(&reader, &seg)? else {
+            return Ok(None);
+        };
+        let c = r.candles(&sym, query.tf_s, query.from, query.to, query.limit)?;
+        if c.bars.is_empty() && !r.knows(&sym)? {
+            return Ok(Some(None));
+        }
+        let gaps = match (c.bars.first(), c.bars.last()) {
+            (Some(a), Some(b)) => {
+                r.gaps(a.t, b.t.saturating_add(query.tf_s.saturating_mul(NS_PER_S)))?
+            }
+            _ => Vec::new(),
+        };
+        Ok::<_, xynthex_history::HistoryError>(Some(Some((c, gaps, seg))))
+    })
+    .await;
+    let (c, gaps, seg) = match got {
+        Ok(Ok(Some(Some(v)))) => v,
+        // A symbol the segment does not hold.
+        Ok(Ok(Some(None))) => return error(StatusCode::NOT_FOUND, "UnknownInstrument"),
+        Ok(Ok(None)) => return error(StatusCode::BAD_REQUEST, "Unsupported"),
+        _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history"),
+    };
+    let page = CandlePage {
+        bars: c.bars.iter().map(bar_of).collect(),
+        older: c.older,
+        cut: Cut::default(),
+    };
+    let mut answer = candles_json(InstrumentId(0), query.tf_s, &page);
+    if let Value::Object(m) = &mut answer {
+        m.insert("instrument".into(), Value::Null);
+        m.insert("symbol".into(), json!(key));
+        m.insert("segment".into(), json!(seg));
+        m.insert("gaps".into(), gaps_json(&gaps));
+    }
+    axum::Json(answer).into_response()
+}
+
+/// Simulated ns in a second.
+const NS_PER_S: u64 = xynthex_history::NS;
+
+/// The run's first instant, simulated ns: before it the history store
+/// answers, from it the REST view (0 when the clock is not known).
+fn run_start(s: &Shared) -> u64 {
+    s.run.clock.as_ref().map_or(0, |c| c.start_t.0)
+}
+
+/// Gaps as JSON.
+fn gaps_json(gaps: &[xynthex_history::Gap]) -> Value {
+    Value::Array(
+        gaps.iter()
+            .map(|g| {
+                json!({
+                    "from": Digits(g.from),
+                    "to": Digits(g.to),
+                    "reason": g.reason,
+                    "releases": Digits(g.releases),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// A stored bar as a REST bar.
+fn bar_of(b: &xynthex_history::Bar) -> xynthex_gateway::candles::Bar {
+    xynthex_gateway::candles::Bar {
+        t: b.t,
+        open: u128::from(b.open),
+        high: u128::from(b.high),
+        low: u128::from(b.low),
+        close: u128::from(b.close),
+        volume: b.volume,
+        pq: b.pq,
+        trades: u32::try_from(b.trades).unwrap_or(u32::MAX),
+    }
+}
+
+/// The view's page completed with the stored bars before `start`: the
+/// bucket that holds `start` takes the stored trades of its first part,
+/// and older buckets come whole from the store. When the view's window
+/// trimmed the run's first seconds (`view_from`, its first whole bucket,
+/// after `start`), the store answers every bucket before `view_from`,
+/// the run's own included: they are older than any bar the view holds,
+/// so every feed has released them.
+fn with_history(
+    reader: &xynthex_history::Reader,
+    symbol: &str,
+    q: &xynthex_gateway::candles::CandleQuery,
+    start: u64,
+    view_from: u64,
+    mut page: CandlePage,
+) -> Result<(CandlePage, Vec<xynthex_history::Gap>), xynthex_history::HistoryError> {
+    let tf = q.tf_s.saturating_mul(xynthex_history::NS);
+    let trimmed = view_from > start;
+    let straddle = if trimmed {
+        view_from
+    } else {
+        start - start % tf.max(1)
+    };
+    // The view's own bars start at `start`: its bucket is partial when
+    // `start` is not aligned.
+    if !trimmed
+        && start > straddle
+        && straddle >= q.from
+        && straddle < q.to
+        && let Some(stored) = reader.partial(symbol, q.tf_s, straddle, start)?
+    {
+        {
+            let early = bar_of(&stored);
+            let room = page.bars.len() < q.limit && !page.older;
+            match page.bars.first_mut() {
+                Some(first) if first.t == straddle => *first = merge_bars(early, *first),
+                _ if room => page.bars.insert(0, early),
+                _ => {}
+            }
+        }
+    }
+    // Older buckets, when the view's page did not fill and does not go on.
+    let mut gaps = Vec::new();
+    if !page.older && page.bars.len() < q.limit {
+        let to =
+            q.to.min(straddle)
+                .min(page.bars.first().map_or(u64::MAX, |b| b.t));
+        if q.from < to {
+            let left = q.limit - page.bars.len();
+            let got = reader.candles(symbol, q.tf_s, q.from, to, left)?;
+            page.older = got.older;
+            let mut bars: Vec<_> = got.bars.iter().map(bar_of).collect();
+            bars.append(&mut page.bars);
+            page.bars = bars;
+        }
+    }
+    if let (Some(a), Some(b)) = (page.bars.first(), page.bars.last()) {
+        gaps = reader.gaps(a.t, b.t.saturating_add(tf))?;
+    }
+    Ok((page, gaps))
+}
+
+/// `a` then `b`, the same bucket.
+const fn merge_bars(
+    a: xynthex_gateway::candles::Bar,
+    b: xynthex_gateway::candles::Bar,
+) -> xynthex_gateway::candles::Bar {
+    xynthex_gateway::candles::Bar {
+        t: a.t,
+        open: a.open,
+        high: if a.high > b.high { a.high } else { b.high },
+        low: if a.low < b.low { a.low } else { b.low },
+        close: b.close,
+        volume: a.volume.saturating_add(b.volume),
+        pq: a.pq.saturating_add(b.pq),
+        trades: a.trades.saturating_add(b.trades),
+    }
+}
+
+/// A candle page as JSON: figures as decimal strings.
+fn candles_json(instrument: InstrumentId, tf_s: u64, page: &CandlePage) -> Value {
+    let tf = match tf_s {
+        1 => "1s",
+        5 => "5s",
+        15 => "15s",
+        60 => "1m",
+        300 => "5m",
+        900 => "15m",
+        3_600 => "1h",
+        14_400 => "4h",
+        _ => "1d",
+    };
+    let bars: Vec<Value> = page
+        .bars
+        .iter()
+        .map(|b| {
+            json!({
+                "t": Digits(b.t),
+                "open": Digits128(b.open),
+                "high": Digits128(b.high),
+                "low": Digits128(b.low),
+                "close": Digits128(b.close),
+                "volume": Digits(b.volume),
+                "pq": Digits128(b.pq),
+                "trades": b.trades,
+            })
+        })
+        .collect();
+    let c = page.cut;
+    json!({
+        "instrument": instrument.0,
+        "tf": tf,
+        "bars": bars,
+        "older": page.older,
+        "instSeq": Digits(c.inst_seq),
+        "tradeId": Digits(c.trade_id),
+        "sinceT": Digits(c.since_t),
+        "totalVolume": Digits(c.total_volume),
+        "totalPq": Digits128(c.total_pq),
+    })
+}
+
+async fn rest_reference(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    with_view(&s, &headers, |m| {
+        let settlements: Vec<Value> = m
+            .state()
+            .settlements
+            .iter()
+            .map(|(e, p)| json!({ "expiry": t(*e), "price": Published::from(*p) }))
+            .collect();
+        Ok(json!({ "reference": m.reference(), "settlements": settlements }))
+    })
+}
+
+async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    with_view(&s, &headers, |m| {
+        let marks: Vec<Value> = m
+            .state()
+            .instruments
+            .iter()
+            .filter_map(|(id, i)| {
+                i.mark.map(|mk| {
+                    json!({
+                        "instrument": id.0,
+                        "instSeq": Digits(i.inst_seq),
+                        "value": Published::from(mk.value),
+                        "openInterest": i.open_interest.map(Digits),
+                        "status": status_name(i.status),
+                    })
+                })
+            })
+            .collect();
+        Ok(json!({ "marks": marks }))
+    })
+}
+
+async fn rest_funding(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+) -> Response {
+    with_view(&s, &headers, |m| {
+        let id = instrument_or_404(m, id)?;
+        let f = m.state().instruments[&id].funding.clone();
+        Ok(json!({
+            "instrument": id.0,
+            "funding": f.map(|f| json!({
+                "t": t(f.t),
+                "rate": Published::from(f.rate),
+                "premium": Published::from(f.premium),
+                "interest": Published::from(f.interest),
+                "mark": Published::from(f.mark),
+            })),
+        }))
+    })
+}
+
+async fn rest_run(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    let run = s.run.clone();
+    let view = s.view_now();
+    with_view(&s, &headers, |_| {
+        let mut m = view_json(&view);
+        m.insert("runId".into(), json!(run.run_id));
+        m.insert("cashDecimals".into(), json!(run.cash_decimals));
+        m.insert("xyzQuantum".into(), json!(run.xyz_quantum));
+        if let Some(e) = &run.economics {
+            m.insert("economics".into(), json!(e));
+        }
+        m.insert("lagNs".into(), json!(Digits(view.lag_ns)));
+        m.insert("lateCount".into(), json!(Digits(view.late_count)));
+        Ok(Value::Object(m))
+    })
+}
+
+/// The operator token's run control, or the refusal (13.2): 401 without
+/// a valid token, 403 for an account token, 404 with no control.
+fn operator_control(s: &Shared, headers: &HeaderMap) -> Result<Arc<dyn RunControl>, Rejection> {
+    match role(s, headers)? {
+        Role::Operator { .. } => {}
+        Role::Account { .. } => {
+            return Err(Box::new(error(
+                StatusCode::FORBIDDEN,
+                S1::NotAuthorized.name(),
+            )));
+        }
+    }
+    s.control
+        .clone()
+        .ok_or_else(|| Box::new(error(StatusCode::NOT_FOUND, S1::Unsupported.name())))
+}
+
+fn control_answer(s: &Shared, r: Result<(), RunControlRefused>) -> Response {
+    match r {
+        // Queued for ingress, not applied: the speed change is taped and
+        // applied when dispatched; the stop shows as `sealed`.
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            axum::Json(json!({ "accepted": true })),
+        )
+            .into_response(),
+        Err(RunControlRefused::RunEnded) => error(StatusCode::CONFLICT, S1::RunEnded.name()),
+        Err(RunControlRefused::IngressFull) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, S1::IngressFull.name())
+        }
+        Err(RunControlRefused::WaitingForVerification) => {
+            let reason = s.view_now().waiting_on.map_or_else(
+                || "waiting for verification".to_owned(),
+                |id| format!("waiting for verification of run {id}"),
+            );
+            error(StatusCode::SERVICE_UNAVAILABLE, &reason)
+        }
+    }
+}
+
+/// `POST /api/v1/run/speed {"k":"2.5"}`: `k` a published decimal string
+/// that [`Speed::new`] accepts, else 400 `Unsupported`, never queued.
+async fn rest_speed(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let control = match operator_control(&s, &headers) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    let k = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("k").and_then(Value::as_str).map(str::to_owned))
+        .and_then(|k| k.parse::<xynthex_types::Decimal>().ok())
+        .and_then(|k| Speed::new(k).ok());
+    let Some(k) = k else {
+        return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
+    };
+    control_answer(&s, control.speed(k))
+}
+
+/// `GET /api/v1/triggers` with an account token (XM8-15b): the open
+/// triggers of the account's sessions as the hub holds them, by trigger
+/// id, in the rows of the account snapshot. 403 `NotExternal` for the
+/// operator token or an account with no store; 503 when the hub does
+/// not answer.
+async fn rest_triggers(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    let account = match role(&s, &headers) {
+        Ok(Role::Account { account, .. }) => account,
+        Ok(Role::Operator { .. }) => {
+            return error(StatusCode::FORBIDDEN, S1::NotExternal.name());
+        }
+        Err(e) => return *e,
+    };
+    let (tx, rx) = sync_channel(1);
+    if s.hub
+        .request(HubRequest::Triggers { account, reply: tx })
+        .is_err()
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal());
+    }
+    match ask(rx, s.cfg.hub_answer_timeout).await {
+        Some(Some(triggers)) => {
+            let rows: Vec<_> = triggers
+                .iter()
+                .map(|t| crate::render::trigger_row(t.id, t.owner_session, &t.trigger))
+                .collect();
+            axum::Json(json!({ "triggers": rows })).into_response()
+        }
+        Some(None) => error(StatusCode::FORBIDDEN, S1::NotExternal.name()),
+        None => error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal()),
+    }
+}
+
+/// `GET /api/v1/equity` (XM8-16): the token's account's equity curve
+/// since the run started, oldest first, one point per simulated second.
+async fn rest_equity(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    let account = match role(&s, &headers) {
+        Ok(Role::Account { account, .. }) => account,
+        Ok(Role::Operator { .. }) => {
+            return error(StatusCode::FORBIDDEN, S1::NotExternal.name());
+        }
+        Err(e) => return *e,
+    };
+    let (tx, rx) = sync_channel(1);
+    if s.hub
+        .request(HubRequest::Equity { account, reply: tx })
+        .is_err()
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal());
+    }
+    match ask(rx, s.cfg.hub_answer_timeout).await {
+        Some(Some(points)) => {
+            let rows: Vec<_> = points
+                .iter()
+                .map(|p| crate::wire_orders::EquityPoint {
+                    t: Digits(p.t.0),
+                    equity: crate::wire_orders::Signed(p.equity),
+                })
+                .collect();
+            axum::Json(json!({ "equity": rows })).into_response()
+        }
+        Some(None) => error(StatusCode::FORBIDDEN, S1::NotExternal.name()),
+        None => error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal()),
+    }
+}
+
+/// `POST /api/v1/run/stop`: the operator's stop.
+async fn rest_stop(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    match operator_control(&s, &headers) {
+        Ok(c) => control_answer(&s, c.stop()),
+        Err(e) => *e,
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AdminAccountOpenBody {
+    account_id: u32,
+    cash: i128,
+    base: i128,
+    #[serde(default)]
+    max_sessions: Option<u32>,
+    #[serde(default)]
+    cancel_on_disconnect: Option<bool>,
+    #[serde(default)]
+    feed: Option<u32>,
+}
+
+/// `POST /api/v1/admin/account/open`: operator-authenticated dynamic account
+/// creation (ADR 0019).
+async fn rest_admin_account_open(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let control = match operator_control(&s, &headers) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    let Ok(req) = serde_json::from_slice::<AdminAccountOpenBody>(&body) else {
+        return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
+    };
+    let account = xynthex_types::AccountId(req.account_id);
+    let max_sessions = req.max_sessions.unwrap_or(2).max(1);
+    let open = xynthex_core::venue::AccountOpen {
+        account,
+        max_sessions,
+        cash: req.cash,
+        base: req.base,
+    };
+    if let Some(orders) = &s.orders {
+        let ext = xynthex_gateway::registry::ExternalAccount {
+            account,
+            cash: xynthex_types::CashQ(req.cash),
+            base: xynthex_types::BaseQ(req.base),
+            inbound_latency_ns: 0,
+            max_sessions,
+            cancel_on_disconnect: req.cancel_on_disconnect.unwrap_or(true),
+            feed: xynthex_types::FeedId(
+                req.feed
+                    .unwrap_or_else(|| s.cfg.feeds.first().copied().unwrap_or(0)),
+            ),
+        };
+        orders.registry.register_account(ext);
+    }
+    control_answer(&s, control.open_account(open))
+}
+
+#[derive(serde::Deserialize)]
+struct AdminAccountAdjustBody {
+    account_id: u32,
+    cash: i128,
+    base: i128,
+}
+
+/// `POST /api/v1/admin/account/adjust`: operator-authenticated mid-run balance
+/// adjustment / deposit (ADR 0019).
+async fn rest_admin_account_adjust(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let control = match operator_control(&s, &headers) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    let Ok(req) = serde_json::from_slice::<AdminAccountAdjustBody>(&body) else {
+        return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
+    };
+    let adjust = xynthex_core::venue::AccountAdjust {
+        account: xynthex_types::AccountId(req.account_id),
+        cash: req.cash,
+        base: req.base,
+    };
+    control_answer(&s, control.adjust_account(adjust))
+}
+
+#[derive(serde::Deserialize)]
+struct AdminRevokeBody {
+    #[serde(default)]
+    jti: Option<String>,
+    #[serde(default)]
+    account_id: Option<u32>,
+}
+
+/// `POST /api/v1/admin/revoke`: operator-authenticated immediate revocation of
+/// a signed token `jti` or an account's prior tokens across all edges.
+async fn rest_admin_revoke(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    match role(&s, &headers) {
+        Ok(Role::Operator { .. }) => {}
+        Ok(Role::Account { .. }) => {
+            return error(StatusCode::FORBIDDEN, S1::NotAuthorized.name());
+        }
+        Err(e) => return *e,
+    }
+    let Ok(req) = serde_json::from_slice::<AdminRevokeBody>(&body) else {
+        return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
+    };
+    if let Some(verifier) = s.cfg.tokens.signed_verifier() {
+        if let Some(jti) = req.jti {
+            verifier.revoke_jti(jti);
+        }
+        if let Some(account_id) = req.account_id {
+            verifier.revoke_account(xynthex_types::AccountId(account_id));
+        }
+    }
+    (StatusCode::OK, axum::Json(json!({ "revoked": true }))).into_response()
+}
+
+/// Optional CORS middleware when `WsConfig::cors_origin` is set (ADR 0019).
+async fn cors_middleware(
+    State(s): State<Arc<Shared>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(origin) = s.cfg.cors_origin.as_deref() else {
+        return next.run(req).await;
+    };
+    let mut resp = if req.method() == axum::http::Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    if let Ok(val) = axum::http::HeaderValue::from_str(origin) {
+        let h = resp.headers_mut();
+        h.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+        h.insert(
+            axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
+            axum::http::HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        h.insert(
+            axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,
+            axum::http::HeaderValue::from_static("Authorization, Content-Type"),
+        );
+    }
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sink that never accepts: a client that stopped reading.
+    struct Stuck;
+
+    impl futures_util::Sink<Message> for Stuck {
+        type Error = ();
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Pending
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), ()> {
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Pending
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn a_write_that_does_not_complete_fails_at_the_deadline() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let done = rt.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                write(&mut Stuck, "x".to_owned(), Duration::from_millis(50)),
+            )
+            .await
+        });
+        assert_eq!(done, Ok(false), "W3: the write gives up, the caller closes");
+    }
+
+    #[test]
+    fn a_connection_that_is_not_read_fails_its_write_at_the_deadline() {
+        use tokio::io::AsyncWriteExt;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let failed = rt.block_on(async {
+            // A peer that never reads: the pipe fills after 8 bytes.
+            let (io, _peer) = tokio::io::duplex(8);
+            let mut c = Counted {
+                io,
+                live: Arc::new(AtomicUsize::new(1)),
+                write_timeout: Duration::from_millis(50),
+                blocked: None,
+            };
+            tokio::time::timeout(Duration::from_secs(5), c.write_all(&[0u8; 64])).await
+        });
+        let err = failed
+            .expect("ends before the outer timeout")
+            .expect_err("the write fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    /// The close reason of each end, as a pending open
+    /// takes it when its wait finishes after the end.
+    #[test]
+    fn each_end_has_its_close_reason() {
+        assert_eq!(close_reason(End::SlowConsumer), CloseReason::SlowConsumer);
+        assert_eq!(
+            close_reason(End::HeartbeatTimeout),
+            CloseReason::HeartbeatTimeout
+        );
+        assert_eq!(close_reason(End::Abrupt), CloseReason::Disconnect);
+        assert_eq!(close_reason(End::Clean), CloseReason::Disconnect);
+    }
+
+    #[test]
+    fn the_heartbeat_lapses_after_its_intervals_and_never_when_off() {
+        let hb = Duration::from_millis(100);
+        assert!(!lapsed(Duration::from_millis(300), hb, Some(3)));
+        assert!(lapsed(Duration::from_millis(301), hb, Some(3)));
+        assert!(!lapsed(Duration::from_secs(3_600), hb, None));
+    }
+
+    /// Without a clock: while the connection waits for the hub's
+    /// account snapshot (held by the test until it sees the answer below),
+    /// a market subscribe sent meanwhile is read and answered.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one scenario
+    fn a_frame_is_answered_while_an_edge_wait_is_pending() {
+        struct Holding {
+            reply: std::sync::Mutex<
+                Option<std::sync::mpsc::SyncSender<Result<AccountSnapshot, SnapshotRefused>>>,
+            >,
+        }
+        impl HubPort for Holding {
+            fn request(&self, r: HubRequest) -> Result<(), RequestRefused> {
+                if let HubRequest::AccountSnapshot { reply, .. } = r {
+                    *self.reply.lock().expect("lock") = Some(reply);
+                }
+                Ok(())
+            }
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let tokens = crate::config::Tokens::new([(
+                "acct".to_owned(),
+                crate::config::Role::Account {
+                    account: xynthex_types::AccountId(9),
+                    feed: 1,
+                },
+            )])
+            .expect("tokens");
+            let hub = Arc::new(Holding {
+                reply: std::sync::Mutex::new(None),
+            });
+            let run = RunInfo {
+                run_id: "r".to_owned(),
+                cash_decimals: 6,
+                xyz_quantum: Published::new("0.001").expect("decimal"),
+                clock: None,
+                economics: None,
+            };
+            let shared = Arc::new(Shared::new(
+                WsConfig {
+                    tokens: tokens.clone(),
+                    hub_answer_timeout: Duration::from_secs(3_600),
+                    ..WsConfig::default()
+                },
+                run.clone(),
+                Arc::clone(&hub) as Arc<dyn HubPort>,
+                None,
+                None,
+                BTreeMap::new(),
+            ));
+            let mut session = Session::new(
+                SessionConfig {
+                    heartbeat_ms: 1_000,
+                    snapshot_part_levels: 16,
+                    trades_kept: 10,
+                    run,
+                },
+                Arc::new(tokens),
+            );
+            let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"acct"}"#);
+            let _ = session.on_snapshot(ViewState::default());
+            let auth = Credentials::new([(xynthex_types::AccountId(9), b"acct".to_vec())])
+                .expect("credentials")
+                .authenticate(xynthex_types::AccountId(9), b"acct");
+            let mut orders = OrderConn::new(auth);
+            let wake = Arc::new(Notify::new());
+            let notify = {
+                let wake = Arc::clone(&wake);
+                move || wake.notify_one()
+            };
+            let queue = Outbound::new(ConnectionKind::Subscriber, 64, notify.clone());
+            let (to_server, from_client) =
+                tokio::sync::mpsc::unbounded_channel::<Result<Message, axum::Error>>();
+            let rx = Box::pin(futures_util::stream::unfold(
+                from_client,
+                |mut r| async move { r.recv().await.map(|m| (m, r)) },
+            ));
+            struct Out(tokio::sync::mpsc::UnboundedSender<Message>);
+            impl futures_util::Sink<Message> for Out {
+                type Error = ();
+                fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                    Poll::Ready(Ok(()))
+                }
+                fn start_send(self: Pin<&mut Self>, m: Message) -> Result<(), ()> {
+                    self.0.send(m).map_err(|_| ())
+                }
+                fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                    Poll::Ready(Ok(()))
+                }
+                fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                    Poll::Ready(Ok(()))
+                }
+            }
+            let (out, mut sent) = tokio::sync::mpsc::unbounded_channel::<Message>();
+            let conn = tokio::spawn(async move {
+                let mut tx = Out(out);
+                let mut subscribed = Some(1);
+                let _ = run_connection(
+                    &shared,
+                    &mut session,
+                    &mut orders,
+                    &queue,
+                    &wake,
+                    notify,
+                    Vec::new(),
+                    &mut tx,
+                    rx,
+                    &mut subscribed,
+                    &mut None,
+                )
+                .await;
+            });
+            let text = |t: &str| Ok(Message::Text(t.to_owned().into()));
+            to_server
+                .send(text(r#"{"type":"subscribe","id":2,"scope":"account"}"#))
+                .expect("send");
+            // Until the hub holds the snapshot request.
+            while hub.reply.lock().expect("lock").is_none() {
+                tokio::task::yield_now().await;
+            }
+            to_server
+                .send(text(r#"{"type":"subscribe","id":3,"scope":"reference"}"#))
+                .expect("send");
+            // Answered while the snapshot wait is still pending (the timeout
+            // only turns a hang into a failure; passing never waits on it).
+            let answered = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let Some(Message::Text(t)) = sent.recv().await else {
+                        return false;
+                    };
+                    if t.contains(r#""type":"subscribed","id":3"#) {
+                        return true;
+                    }
+                }
+            })
+            .await
+            .unwrap_or(false);
+            assert!(answered, "a frame is read during the edge wait");
+            assert!(hub.reply.lock().expect("lock").is_some(), "still waiting");
+            // Release the wait: the account subscribe is answered too.
+            let reply = hub.reply.lock().expect("lock").take().expect("reply");
+            let _ = reply.send(Err(SnapshotRefused::NoStore));
+            loop {
+                let Some(Message::Text(t)) = sent.recv().await else {
+                    panic!("the connection ended")
+                };
+                if t.contains(r#""id":2"#) {
+                    break;
+                }
+            }
+            conn.abort();
+        });
+    }
+
+    /// The bound itself, deterministically. After
+    /// `FAIR_WAKES` wakes in a row the wake branch is not allowed until
+    /// another branch (a tick, a snapshot or recovery step) has run.
+    #[test]
+    fn the_wake_branch_sits_out_a_turn_after_fair_wakes_in_a_row() {
+        let mut f = Fairness::default();
+        for _ in 0..FAIR_WAKES {
+            assert!(f.wake_allowed());
+            f.on_wake();
+        }
+        assert!(!f.wake_allowed(), "a tick or a step gets the turn");
+        f.on_other();
+        assert!(f.wake_allowed());
+    }
+
+    /// XM8-BE1 (review D3, D5): the reason of a refused or unanswered hub
+    /// request. While the run takes inputs it is `IngressFull:hub`, a hub
+    /// gone mid run included; from `sealing` on, or once a seal is seen at
+    /// the edge or in the hub's last status, the run's end. The account
+    /// view subscribe and the order session open take the same reason.
+    #[test]
+    fn the_run_over_reason_needs_the_run_to_be_over() {
+        struct Gone;
+        impl HubPort for Gone {
+            fn request(&self, _: HubRequest) -> Result<(), RequestRefused> {
+                Err(RequestRefused::HubGone)
+            }
+        }
+        let shared = |clock: Option<crate::status::RunClock>| {
+            Shared::new(
+                WsConfig::default(),
+                RunInfo {
+                    run_id: "r".to_owned(),
+                    cash_decimals: 6,
+                    xyz_quantum: Published::new("0.001").expect("decimal"),
+                    clock,
+                    economics: None,
+                },
+                Arc::new(Gone),
+                None,
+                None,
+                BTreeMap::new(),
+            )
+        };
+        let full = hub_unavailable().text();
+        let state = Arc::new(crate::status::RunState::new());
+        let s = shared(Some(crate::status::RunClock {
+            start_t: xynthex_types::SimTime(0),
+            end_t: xynthex_types::SimTime(10),
+            k: Published::new("1").expect("decimal"),
+            state: Arc::clone(&state),
+        }));
+        assert_eq!(s.hub_refusal(), full, "starting");
+        state.set_live(1);
+        assert_eq!(s.hub_refusal(), full, "a hub gone mid run");
+        // A seal in the hub's last status, before `serve` sets the phase.
+        *s.hub_status.write().expect("lock") = Some(xynthex_gateway::hub::HubStatus {
+            seq: 1,
+            sealed: Some(xynthex_driver::scheduler::RunResults {
+                end: xynthex_driver::scheduler::RunEnd::Completed { last_seq: 1 },
+                last_seq: 1,
+                final_t: None,
+            }),
+            driver: None,
+            t: None,
+        });
+        assert_eq!(s.hub_refusal(), "RunEnded:sealing");
+        state.set_sealing(2);
+        assert_eq!(s.hub_refusal(), "RunEnded:sealing");
+        state.set_ended();
+        assert_eq!(s.hub_refusal(), "RunEnded");
+        // No clock: a seal seen at the edge is the end.
+        let s = shared(None);
+        assert_eq!(s.hub_refusal(), full);
+        *s.sealed.write().expect("lock") = true;
+        assert_eq!(s.hub_refusal(), "RunEnded");
+        // The account view and the order open carry the reason given.
+        let mut orders = OrderConn::new(None);
+        let frames = orders
+            .snapshot(
+                1,
+                None,
+                Outbound::new(ConnectionKind::Subscriber, 4, || {}),
+                Outbound::new(ConnectionKind::Subscriber, 4, || {}),
+                "RunEnded".to_owned(),
+            )
+            .expect_err("refused");
+        assert!(frames[0].contains("\"reason\":\"RunEnded\""), "{frames:?}");
+        let frames = orders.opened(
+            2,
+            None,
+            6,
+            Published::new("0.001").expect("decimal"),
+            "RunEnded:sealing".to_owned(),
+        );
+        assert!(frames[0].contains("RunEnded:sealing"), "{frames:?}");
+    }
+
+    /// At the connection: fed a continuous stream of hub
+    /// wakes, it still sends its heartbeat and writes a pending snapshot
+    /// step (the branch kind of a recovery step). A wake drains the whole
+    /// queue, so the race also lets other branches run; the bound above is
+    /// what holds when wakes never pause.
+    #[test]
+    fn a_stream_of_hub_wakes_does_not_starve_the_tick_or_a_step() {
+        struct NoHub;
+        impl HubPort for NoHub {
+            fn request(&self, _: HubRequest) -> Result<(), RequestRefused> {
+                Err(RequestRefused::Full)
+            }
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("rt");
+        let got = rt.block_on(async {
+            let tokens = crate::config::Tokens::new([(
+                "op".to_owned(),
+                crate::config::Role::Operator { feed: 1 },
+            )])
+            .expect("tokens");
+            let cfg = WsConfig {
+                tokens: tokens.clone(),
+                heartbeat_ms: 10,
+                ..WsConfig::default()
+            };
+            let run = RunInfo {
+                run_id: "r".to_owned(),
+                cash_decimals: 6,
+                xyz_quantum: Published::new("0.001").expect("decimal"),
+                clock: None,
+                economics: None,
+            };
+            let shared = Arc::new(Shared::new(
+                cfg,
+                run.clone(),
+                Arc::new(NoHub),
+                None,
+                None,
+                BTreeMap::new(),
+            ));
+            let mut session = Session::new(
+                SessionConfig {
+                    heartbeat_ms: 10,
+                    snapshot_part_levels: 16,
+                    trades_kept: 10,
+                    run,
+                },
+                Arc::new(tokens),
+            );
+            let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"op"}"#);
+            let _ = session.on_snapshot(ViewState::default());
+            // A pending snapshot step: the reference subscription's.
+            let actions = session.on_client(r#"{"type":"subscribe","id":1,"scope":"reference"}"#);
+            assert!(session.busy());
+            let wake = Arc::new(Notify::new());
+            let notify = {
+                let wake = Arc::clone(&wake);
+                move || wake.notify_one()
+            };
+            let queue = Outbound::new(ConnectionKind::Subscriber, 1 << 12, notify.clone());
+            // The feeder: one release end at a time, the next as soon as the
+            // last is drained, so a wake is always pending.
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let feeder = {
+                let queue = queue.clone();
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut seq = 0;
+                    while !stop.load(Ordering::SeqCst) {
+                        if queue.is_empty() {
+                            seq += 1;
+                            let _ = queue.try_push(Arc::new(MdMessage::ReleaseEnd {
+                                feed_seq: seq,
+                                release_t: xynthex_types::SimTime(seq),
+                            }));
+                        }
+                        std::hint::spin_loop();
+                    }
+                })
+            };
+            struct Out(tokio::sync::mpsc::UnboundedSender<Message>);
+            impl futures_util::Sink<Message> for Out {
+                type Error = ();
+                fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                    Poll::Ready(Ok(()))
+                }
+                fn start_send(self: Pin<&mut Self>, m: Message) -> Result<(), ()> {
+                    self.0.send(m).map_err(|_| ())
+                }
+                fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                    Poll::Ready(Ok(()))
+                }
+                fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                    Poll::Ready(Ok(()))
+                }
+            }
+            let (out, mut sent) = tokio::sync::mpsc::unbounded_channel::<Message>();
+            let mut tx = Out(out);
+            let mut orders = OrderConn::new(None);
+            let mut subscribed = Some(1);
+            let conn = tokio::spawn(async move {
+                let _ = run_connection(
+                    &shared,
+                    &mut session,
+                    &mut orders,
+                    &queue,
+                    &wake,
+                    notify,
+                    actions,
+                    &mut tx,
+                    futures_util::stream::pending(),
+                    &mut subscribed,
+                    &mut None,
+                )
+                .await;
+            });
+            let mut seen = (false, false);
+            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                while let Some(Message::Text(t)) = sent.recv().await {
+                    seen.0 |= t.contains("refSnapshot");
+                    seen.1 |= t.contains("heartbeat");
+                    if seen.0 && seen.1 {
+                        break;
+                    }
+                }
+            })
+            .await;
+            stop.store(true, Ordering::SeqCst);
+            conn.abort();
+            let _ = feeder.join();
+            seen
+        });
+        assert_eq!(
+            got,
+            (true, true),
+            "(snapshot step, heartbeat) under a stream of wakes"
+        );
+    }
+
+    #[test]
+    fn an_end_without_a_stop_is_recorded_and_a_stop_is_not() {
+        let ended = Arc::new(std::sync::Mutex::new(None));
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard = EndGuard {
+            ended: Arc::clone(&ended),
+            stopping: Arc::clone(&stopping),
+        };
+        let t = std::thread::spawn(move || {
+            let _guard = guard;
+            panic!("a dead listener");
+        });
+        assert!(t.join().is_err());
+        assert_eq!(
+            ended.lock().expect("lock").as_deref(),
+            Some("the server thread panicked")
+        );
+        let ended = Arc::new(std::sync::Mutex::new(None));
+        stopping.store(true, Ordering::SeqCst);
+        drop(EndGuard {
+            ended: Arc::clone(&ended),
+            stopping,
+        });
+        assert_eq!(*ended.lock().expect("lock"), None, "after a stop");
+    }
+
+    #[test]
+    fn hub_unavailable_is_ingress_full_hub() {
+        assert_eq!(hub_unavailable().text(), "IngressFull:hub");
+    }
+
+    #[test]
+    fn subscribe_refusals_carry_their_suffix() {
+        assert_eq!(
+            subscribe_refusal(SubscribeRefused::Full).text(),
+            "SessionLimit:subscribers"
+        );
+        assert_eq!(
+            subscribe_refusal(SubscribeRefused::UnknownFeed).text(),
+            "Unsupported:feed"
+        );
+    }
+}

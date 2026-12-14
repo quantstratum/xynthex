@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1.7
+# xynthex serve: the `xynthex` binary and the entrypoint that writes a fresh
+# run directory and the serve configuration on each start (docs/deploy.md).
+# Every dependency is public, so the build needs no credential.
+# The context is a clean git clone of one commit (scripts/docker-images.sh):
+# xynthex-scenarios/build.rs reads the core fingerprint (core trees, commit,
+# dirty flag) from git. Base images pinned by digest; the rust tag matches
+# rust-toolchain.toml (scripts/node-pin-check.sh).
+FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+# The toolchain of rust-toolchain.toml is the image's own; this keeps rustup
+# from fetching the components the file lists (rustfmt, clippy).
+ENV RUSTUP_TOOLCHAIN=1.99.1
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,id=xynthex-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=xynthex-serve-target,target=/src/target,sharing=locked \
+    cargo build --release --locked -p xynthex-cli --bin xynthex \
+    && install -m 0755 target/release/xynthex /usr/local/bin/xynthex
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="xynthex serve" \
+      org.opencontainers.image.revision="${REVISION}"
+RUN useradd --system --uid 10001 --user-group --home-dir /data --shell /usr/sbin/nologin xynthex \
+    && mkdir -p /data/runs \
+    && chown xynthex:xynthex /data /data/runs
+COPY --from=builder /usr/local/bin/xynthex /usr/local/bin/xynthex
+COPY Docker/serve-entrypoint.sh /usr/local/bin/serve-entrypoint.sh
+USER xynthex
+# WS and REST (one listener), FIX, SBE order entry, SBE market data.
+EXPOSE 8080 9878 9879 9880
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+# The first SIGTERM is the operator's stop: the run is closed within the
+# stop grace (XYNTHEX_STOP_GRACE_MS), or, held for a verification, ends at
+# once; a second one aborts it unclosed.
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/serve-entrypoint.sh"]

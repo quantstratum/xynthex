@@ -1,0 +1,297 @@
+/* The Run States page of the design. */
+
+.overlay {
+  position: fixed;
+  inset: 48px 0 0 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 200px;
+  background: color-mix(in srgb, var(--bg-canvas) 72%, transparent);
+}
+/* The starting card sits over the dimmed body without a scrim (the design). */
+.clear {
+  padding-top: 210px;
+  background: color-mix(in srgb, var(--bg-canvas) 55%, transparent);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 28px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 50%);
+}
+.sealing {
+  width: 560px;
+  border-color: var(--status-sealing);
+}
+.starting {
+  width: 520px;
+  border-color: var(--status-starting);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.headText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+}
+.headSub {
+  font-size: 11px;
+  line-height: 14px;
+}
+.sealingText {
+  color: var(--status-sealing);
+}
+.startingText {
+  color: var(--status-starting);
+}
+.sealIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background: var(--status-sealing-subtle);
+  color: var(--status-sealing);
+}
+.spinner {
+  display: flex;
+  color: var(--status-starting);
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+.body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.elapsed {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-primary);
+}
+.sealBar {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+/* Indeterminate: a band sweeps the bar; still with reduced motion. */
+.sealSweep {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--status-sealing);
+  animation: seal-sweep 1.6s ease-in-out infinite;
+}
+@keyframes seal-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sealSweep {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+
+.tiles {
+  display: flex;
+  gap: 8px;
+}
+.tile {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+.ghost {
+  background: none;
+  color: var(--text-secondary);
+}
+.ghost[aria-pressed='true'] {
+  color: var(--accent-text);
+}
+
+.checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.checklist li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 14px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
+.checklist li[data-step='done'] .mark {
+  background: var(--status-live-subtle);
+  color: var(--status-live);
+}
+.checklist li[data-step='now'] .mark {
+  background: var(--status-starting-subtle);
+  color: var(--status-starting);
+}
+.stepLabel {
+  flex: 1 1 0;
+  color: var(--text-primary);
+}
+.checklist li[data-step='todo'] .stepLabel {
+  color: var(--text-muted);
+}
+.stepDetail {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.startBar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.startBar::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--fill);
+  background: var(--status-starting);
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--status-sealing);
+  background: var(--status-sealing-subtle);
+}
+.bannerIcon {
+  display: flex;
+  color: var(--status-sealing);
+}
+.bannerText {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.stale {
+  border: 1px solid var(--status-sealing);
+  background: var(--bg-elevated);
+  color: var(--status-sealing);
+  font-family: var(--font-num);
+}
+/* In a panel header (the book's, 300 px even at 1440) the words do not
+   fit beside the controls at any width: a hollow square, a shape apart
+   from the stream badge's filled dot. */
+.staleCompact {
+  flex: none;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border: 2px solid var(--status-sealing);
+  border-radius: 1px;
+  background: transparent;
+}
+.staleCompact .staleText {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The dialog itself takes focus on mount (tabindex -1) only so that focus
+   starts inside it: no ring on the container; its controls keep theirs. */
+.card[role='dialog']:focus,
+.card[role='dialog']:focus-visible {
+  outline: none;
+}
+/* Under 560 px the cards keep 16 px from each edge, with their border and
+   radius in view. */
+@media (width < 560px) {
+  .sealing,
+  .starting {
+    width: auto;
+    max-width: calc(100vw - 32px);
+    margin: 0 16px;
+  }
+}

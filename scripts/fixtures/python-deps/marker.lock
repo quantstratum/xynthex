@@ -1,0 +1,2 @@
+foo==1.0 ; python_version >= "3" --index-url https://example.org/simple \
+    --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

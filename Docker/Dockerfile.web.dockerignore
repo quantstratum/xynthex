@@ -1,0 +1,8 @@
+# The web image needs only the frontend sources and the nginx files.
+*
+!frontend
+!Docker/nginx.conf.template
+!Docker/nginx-security-headers.conf
+frontend/node_modules
+frontend/dist
+frontend/.e2e

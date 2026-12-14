@@ -1,0 +1,49 @@
+
+[package]
+name = "xynthex-core"
+description = "Router, books, order table, admission, reference prices, lifecycle, funding, ledger and Black-76."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-core"
+readme = "../../README.md"
+keywords = ["exchange", "orderbook", "options", "simulation", "trading"]
+categories = ["simulation", "finance"]
+publish = true
+# XM7-05: left out of the package, it runs in the git workspace only.
+# tests/dependency_floor_workspace.rs reads the workspace Cargo.lock.
+exclude = ["tests/dependency_floor_workspace.rs"]
+
+[dependencies]
+chrono.workspace = true
+expiration_date.workspace = true
+liquidation-rs.workspace = true
+option-chain-orderbook.workspace = true
+orderbook-rs.workspace = true
+pricelevel.workspace = true
+risk-rs.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+margin-rs = "0.3"
+blake3.workspace = true
+xynthex-kernels.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+proptest = { version = "1.6", default-features = false, features = ["std"] }
+rust_decimal_macros = "1.40"
+
+# One account's collateral view among many accounts' positions (XM8-18).
+[[bench]]
+name = "collateral_view"
+harness = false

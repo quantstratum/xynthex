@@ -1,0 +1,1106 @@
+# Xynthex CI: `make ci` on both reference targets (CORE 9 item 3, X-M2
+# plan slice XM2-01): on Linux split into `make ci-check` and three test
+# shards whose union is `make ci` (XM6-17d2), on macOS whole. See
+# docs/ci.md.
+
+stages:
+  - check
+  - release-check
+
+variables:
+  CARGO_TERM_COLOR: always
+
+# One pipeline per push: branch pipelines only. The jobs' catch-all rules
+# would otherwise also join merge request pipelines, and every MR push
+# would queue check:macos-aarch64 twice on the single M4 runner.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
+
+# x86_64 Linux. The `local` runners are shell executors with a Docker
+# daemon, so the checks run in the Rust image of the pinned toolchain.
+# check:linux-x86_64 runs `make ci` without its tests, which the three
+# test-shard jobs run in parallel (XM6-17d2; DES-BENCH 10.4: the tests
+# alone took 86 of the 92 minutes of one job).
+check:linux-x86_64:
+  stage: check
+  timeout: 1h
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    # The container writes as root into the checkout. The runner's own clean
+    # would fail on those files, so the job hands them back and cleans
+    # itself, keeping the cargo registry.
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        rust:1.99.1 sh -ec '
+          rustup component add rustfmt clippy
+          # The checkout belongs to the runner user; the gate self tests
+          # list it with git.
+          git config --global --add safe.directory /work
+          rustc --version --verbose
+          make ci-check
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+# The three test shards (XM6-17d2): one template, `make test-shard-$SHARD`,
+# five build jobs each so three side by side leave the runner room.
+.test-shard:linux-x86_64:
+  stage: check
+  timeout: 2h
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    # The container writes as root into the checkout. The runner's own clean
+    # would fail on those files, so the job hands them back and cleans
+    # itself, keeping the cargo registry.
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        -e SHARD \
+        -e CARGO_BUILD_JOBS=5 \
+        rust:1.99.1 sh -ec '
+          # The checkout belongs to the runner user; the gate self tests
+          # list it with git.
+          git config --global --add safe.directory /work
+          rustc --version --verbose
+          make test-shard-$SHARD
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+test-shard-1:linux-x86_64:
+  extends: .test-shard:linux-x86_64
+  variables:
+    SHARD: "1"
+
+test-shard-2:linux-x86_64:
+  extends: .test-shard:linux-x86_64
+  variables:
+    SHARD: "2"
+
+test-shard-3:linux-x86_64:
+  extends: .test-shard:linux-x86_64
+  variables:
+    SHARD: "3"
+
+# The frontend (ADR 0015 decision 8, XM4-17): `scripts/frontend-ci.sh`
+# (what `make frontend-ci` runs; the image has no make) in the
+# pinned Node image, on Linux only (no macOS runner, no cross-architecture
+# claim), skipped by the nightly B4 schedule like every other job. The npm
+# cache is keyed on the lockfile.
+frontend:linux-x86_64:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .npm-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e npm_config_cache=/work/.npm-ci \
+        node:26.13.0-bookworm-slim sh -ec '
+          node --version
+          sh scripts/frontend-ci.sh
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - .npm-ci/
+
+# The light jobs below use the runner's own clean. A job of the same slot
+# that ran its container as root and was cancelled leaves files the runner
+# cannot remove, and `get_sources` then fails (`Permission denied`); so the
+# tree is handed back before the sources are fetched.
+.own-tree:linux-x86_64:
+  hooks:
+    pre_get_sources_script:
+      - |
+        if [ -d "$CI_PROJECT_DIR" ]; then
+          docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f chown -R "$(id -u):$(id -g)" /work
+        fi
+
+# The private references gate (XM7-04): the tracked tree, binaries and
+# file names included, against the generic patterns of the script and the
+# deny list of the private names, which is not in the repository: the
+# project's file variable XYNTHEX_PRIVATE_DENY (docs/ci.md). A pipeline
+# without that variable fails this job.
+private-refs:linux-x86_64:
+  extends: .own-tree:linux-x86_64
+  stage: release-check
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  script:
+    - test -f "${XYNTHEX_PRIVATE_DENY:-}" || { echo "XYNTHEX_PRIVATE_DENY is not set" >&2; exit 1; }
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work:ro -w /work \
+        -v "$XYNTHEX_PRIVATE_DENY":/deny:ro -e XYNTHEX_PRIVATE_DENY=/deny \
+        -e XYNTHEX_PRIVATE_DENY_MIN=19 \
+        rust:1.99.1 sh -ec '
+          git config --global --add safe.directory /work
+          scripts/private-refs-gate.sh
+        '
+
+# The frontend end to end test (XM4-20, X-M4 gate item 7): the Rust job
+# builds `xynthex-e2e-serve` on bookworm, the Debian of the Node image, so
+# the binary's glibc matches, and passes it on as an artifact; the Node job
+# runs `npm run e2e` against it (the frontend's own clients over the real
+# WS edge on loopback, on a scripted wall the test steps). Its run time is
+# printed at the end of the job.
+e2e-bin:linux-x86_64:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        rust:1.99.1-bookworm sh -ec '
+          git config --global --add safe.directory /work
+          cargo build --release --locked -p xynthex-cli --features e2e --bin xynthex-e2e-serve
+          mkdir -p e2e-bin
+          cp target/release/xynthex-e2e-serve e2e-bin/
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - e2e-bin/
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+frontend-e2e:linux-x86_64:
+  stage: check
+  needs:
+    - job: e2e-bin:linux-x86_64
+      artifacts: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    # The artifact is downloaded before this: keep it.
+    - git clean -ffdx -e .npm-ci/ -e e2e-bin/
+  script:
+    - |
+      start=$(date +%s)
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e npm_config_cache=/work/.npm-ci \
+        -e XYNTHEX_E2E_BIN=/work/e2e-bin/xynthex-e2e-serve \
+        node:26.13.0-bookworm-slim sh -ec '
+          node --version
+          sh scripts/node-pin-check.sh
+          cd frontend
+          npm ci
+          npm run e2e
+        '
+      echo "frontend e2e wall seconds: $(( $(date +%s) - start ))"
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - .npm-ci/
+
+# aarch64 macOS, on the M4 shell runner with rustup; rust-toolchain.toml
+# selects the pinned toolchain. Required, like the Linux job: the X-M2 exit
+# gate needs identical results on both targets (docs/ci.md).
+check:macos-aarch64:
+  stage: check
+  timeout: 3h
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - macos-arm64
+  interruptible: true
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+  script:
+    - rustup show active-toolchain
+    - rustc --version --verbose
+    - make ci
+    # The Python wheel and its parity episode on the second reference
+    # target (XM6-09a), the PettingZoo and Gymnasium tests and, with
+    # PY_FULL=1, the SB3 VecEnv test (XM6-09b).
+    - make python-check PYTHON=/opt/homebrew/bin/python3.12 PY_FULL=1
+
+# The Python wheel and its parity episode (XM6-09a): the binding built
+# with feature `python`, linted, then `make python-check`, which also runs
+# the PettingZoo and Gymnasium tests (XM6-09b), without torch. Trixie, for
+# Python 3.12 or later (bookworm has 3.11); the script checks the floor.
+python:linux-x86_64:
+  stage: check
+  timeout: 1h
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        -e CARGO_BUILD_JOBS=5 \
+        rust:1.99.1-trixie sh -ec '
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends python3 python3-venv
+          rustup component add clippy
+          git config --global --add safe.directory /work
+          rustc --version --verbose
+          python3 --version
+          cargo clippy --locked -p xynthex-rl-py --features python --all-targets -- -D warnings
+          make python-check
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  artifacts:
+    paths:
+      - target/python-check/wheels/
+    expire_in: 1 week
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+# The PyPI wheels of `xynthex-rl-py` (XM7-06, X-M7 plan 2.2), built,
+# gated and tested by `scripts/wheel-release.sh` on both targets: the
+# notices up to date, maturin from the lock, path prefixes remapped, the
+# exact file name, LICENSE and the notices in `.dist-info/licenses/`, the
+# private references gate on the unpacked wheel, `SHA256SUMS`, and a fresh
+# venv install with the parity episode. The wheels and their sums are the
+# artifacts; nothing is uploaded. Linux runs in the manylinux_2_28 image
+# pinned by digest, with the toolchain of rust-toolchain.toml from a
+# pinned, checksummed rustup-init.
+wheel:linux-x86_64:
+  stage: release-check
+  needs: []
+  timeout: 1h
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_CLEAN_FLAGS: none
+    MANYLINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64@sha256:138aa47510791068def4919c447e639cbcf5b40ccd70950015782bfda3f0503f"
+    RUSTUP_INIT_URL: "https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init"
+    RUSTUP_INIT_SHA256: "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c"
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+    # Review H1: rustup-init used to run with the shared CARGO_HOME and left
+    # its proxies in .cargo-ci/bin, which cargo prefers to PATH for the
+    # subcommands of the other Linux jobs. No other job installs anything
+    # there (no `cargo install` in CI), so the exact rustup names go.
+    - rm -f .cargo-ci/bin/cargo .cargo-ci/bin/cargo-clippy .cargo-ci/bin/cargo-fmt .cargo-ci/bin/cargo-miri .cargo-ci/bin/clippy-driver .cargo-ci/bin/rls .cargo-ci/bin/rust-analyzer .cargo-ci/bin/rust-gdb .cargo-ci/bin/rust-gdbgui .cargo-ci/bin/rust-lldb .cargo-ci/bin/rustc .cargo-ci/bin/rustdoc .cargo-ci/bin/rustfmt .cargo-ci/bin/rustup .cargo-ci/env .cargo-ci/env.fish .cargo-ci/env.nu .cargo-ci/env.ps1 .cargo-ci/env.bat
+    - rmdir .cargo-ci/bin 2>/dev/null || true
+  script:
+    - test -f "${XYNTHEX_PRIVATE_DENY:-}" || { echo "XYNTHEX_PRIVATE_DENY is not set" >&2; exit 1; }
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -v "$XYNTHEX_PRIVATE_DENY":/deny:ro -e XYNTHEX_PRIVATE_DENY=/deny \
+        -e XYNTHEX_PRIVATE_DENY_MIN=19 \
+        -e CI_PROJECT_DIR=/work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e RUSTUP_HOME=/opt/rustup \
+        -e CARGO_TERM_COLOR \
+        -e CARGO_BUILD_JOBS=5 \
+        -e RUSTUP_INIT_URL -e RUSTUP_INIT_SHA256 \
+        "$MANYLINUX_IMAGE" sh -ec '
+          curl -sSfL -o /tmp/rustup-init "$RUSTUP_INIT_URL"
+          echo "$RUSTUP_INIT_SHA256  /tmp/rustup-init" | sha256sum -c -
+          chmod +x /tmp/rustup-init
+          # The rustup proxies go outside the shared CARGO_HOME (review H1).
+          CARGO_HOME=/opt/cargo /tmp/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain none
+          export PATH="/opt/cargo/bin:$PATH"
+          git config --global --add safe.directory /work
+          rustc --version --verbose
+          PYTHON=/opt/python/cp312-cp312/bin/python sh scripts/wheel-release.sh linux
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f chown -R "$(id -u):$(id -g)" /work || true
+  artifacts:
+    paths:
+      - target/wheel-release/dist/
+      - target/wheel-release/SHA256SUMS
+    expire_in: 1 week
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+wheel:macos-aarch64:
+  stage: release-check
+  needs: []
+  timeout: 1h
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - macos-arm64
+  interruptible: true
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+  script:
+    - test -f "${XYNTHEX_PRIVATE_DENY:-}" || { echo "XYNTHEX_PRIVATE_DENY is not set" >&2; exit 1; }
+    - rustc --version --verbose
+    - XYNTHEX_PRIVATE_DENY_MIN=19 PYTHON=/opt/homebrew/bin/python3.12 sh scripts/wheel-release.sh macos
+  artifacts:
+    paths:
+      - target/wheel-release/dist/
+      - target/wheel-release/SHA256SUMS
+    expire_in: 1 week
+
+# The tag pipeline keeps the wheel bytes that go to PyPI for ever (plan
+# 2.2; review H3): the same jobs, on tags `v*` only, with `expire_in:
+# never`. Each job writes its own one line SHA256SUMS and the same line in
+# SHA256SUMS.<target>, so the two artifacts do not overwrite each other in
+# `release-check:sums`, which joins them (XM7-07).
+wheel:linux-x86_64:tag:
+  extends: wheel:linux-x86_64
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  artifacts:
+    paths:
+      - target/wheel-release/dist/
+      - target/wheel-release/SHA256SUMS
+      - target/wheel-release/SHA256SUMS.*
+    expire_in: never
+
+wheel:macos-aarch64:tag:
+  extends: wheel:macos-aarch64
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  artifacts:
+    paths:
+      - target/wheel-release/dist/
+      - target/wheel-release/SHA256SUMS
+      - target/wheel-release/SHA256SUMS.*
+    expire_in: never
+
+# The release checks (XM7-07, X-M7 plan row XM7-07): with
+# `private-refs:linux-x86_64` (XM7-04) and the `wheel:*` jobs (XM7-06),
+# also in this stage, every branch pipeline and every tag `v*` checks what
+# 0.1.0 publishes. The stage only checks: nothing in it publishes, tags,
+# uploads or pushes. Its jobs start at once (`needs: []`).
+
+# The 17 crates (plan 2.1's 16 and xynthex-history, XM9-M1b) packaged,
+# `cargo publish --dry-run` and built
+# and tested from their `.crate` (XM7-05, `scripts/package-check.sh`, which
+# also runs the private references gate on the unpacked crates).
+release-check:package:linux-x86_64:
+  stage: release-check
+  needs: []
+  timeout: 3h
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    # A cancelled job leaves its container running (the runner kills only
+    # the docker client): the one of this slot goes first.
+    - docker rm -f "xynthex-package-check-$CI_RUNNER_ID-$CI_CONCURRENT_ID" > /dev/null 2>&1 || true
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+    # cargo package reads the checkout's git status through gitoxide, whose
+    # pack table has 32 slots. This checkout persists, and every fetch adds
+    # a pack, until cargo fails ("The slotmap turned out to be too small").
+    # One pack per run keeps it far below that. A fresh clone
+    # (GIT_STRATEGY: clone) would too, but it fetches the whole history on
+    # every run and depends on the runner's clone path; the repack is local,
+    # quick on one pack, and leaves the .cargo-ci cache in place.
+    - git repack -a -d -q
+    # The unpacked crates and their builds take over 30 GB: on the disk
+    # (/tmp may be a small tmpfs) and outside the work tree, where cargo
+    # would take the unpacked crates for members of the workspace
+    # (scripts/package-check.sh). Beside the checkout, one per slot,
+    # emptied as root before and after the run.
+    - mkdir -p "$CI_PROJECT_DIR.package-check"
+    - docker run --rm -v "$CI_PROJECT_DIR.package-check":/t alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f find /t -mindepth 1 -delete
+  script:
+    - test -f "${XYNTHEX_PRIVATE_DENY:-}" || { echo "XYNTHEX_PRIVATE_DENY is not set" >&2; exit 1; }
+    - test -f scripts/package-check.sh || { echo "scripts/package-check.sh (XM7-05) is missing" >&2; exit 1; }
+    - |
+      docker run --rm --name "xynthex-package-check-$CI_RUNNER_ID-$CI_CONCURRENT_ID" \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -v "$CI_PROJECT_DIR.package-check":/package-check-tmp \
+        -e PACKAGE_CHECK_TMPDIR=/package-check-tmp \
+        -v "$XYNTHEX_PRIVATE_DENY":/deny:ro -e XYNTHEX_PRIVATE_DENY=/deny \
+        -e XYNTHEX_PRIVATE_DENY_MIN=19 \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        -e CARGO_BUILD_JOBS=5 \
+        rust:1.99.1 sh -ec '
+          git config --global --add safe.directory /work
+          rustc --version --verbose
+          sh scripts/package-check.sh
+        '
+  after_script:
+    - docker rm -f "xynthex-package-check-$CI_RUNNER_ID-$CI_CONCURRENT_ID" > /dev/null 2>&1 || true
+    - docker run --rm -v "$CI_PROJECT_DIR.package-check":/t alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f find /t -mindepth 1 -delete || true
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f chown -R "$(id -u):$(id -g)" /work || true
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+# The metadata checks (`scripts/release-metadata-check.py`): versions
+# equal, licenses, the 17 `publish = true` crates, external requirements
+# MAJOR.MINOR and the placeholder grep of plan row XM7-07; on tags `v*`
+# (`--tag`) the tag is `v` and the workspace version and the grep finds
+# nothing, the CHANGELOG heading included.
+release-check:metadata:linux-x86_64:
+  extends: .own-tree:linux-x86_64
+  stage: release-check
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  script:
+    - |
+      case "${CI_COMMIT_TAG:-}" in v*) set -- --tag "$CI_COMMIT_TAG" ;; *) set -- ;; esac
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work:ro -w /work \
+        rust:1.99.1 sh -ec '
+          git config --global --add safe.directory /work
+          python3 -I scripts/release-metadata-check.py "$@"
+        ' sh "$@"
+
+# Tags `v*` only: the two wheels of the tag pipeline with one joined
+# SHA256SUMS (plan 2.2), each line checked against the bytes and the two
+# expected file names. Its artifact, kept with `expire_in: never`, is the
+# release set: the two wheels it checked and the joined file, and nothing
+# else; the upload of plan section 5 step 4 takes it from this job.
+release-check:sums:
+  extends: .own-tree:linux-x86_64
+  stage: release-check
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  needs:
+    - job: wheel:linux-x86_64:tag
+      artifacts: true
+    - job: wheel:macos-aarch64:tag
+      artifacts: true
+  tags:
+    - local
+  script:
+    - |
+      docker run --rm --user "$(id -u):$(id -g)" \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -ec '
+          out=target/wheel-release
+          version=$(sed -n "s/^version = \"\(.*\)\"$/\1/p" Cargo.toml | head -n 1)
+          [ -n "$version" ]
+          cat "$out/SHA256SUMS.linux" "$out/SHA256SUMS.macos" > "$out/SHA256SUMS.joined"
+          [ "$(wc -l < "$out/SHA256SUMS.joined")" -eq 2 ]
+          for plat in manylinux_2_28_x86_64 macosx_11_0_arm64; do
+            grep -Eq "^[0-9a-f]{64}  xynthex_rl_py-$version-cp312-abi3-$plat\.whl$" "$out/SHA256SUMS.joined"
+          done
+          [ "$(ls -A "$out/dist" | wc -l)" -eq 2 ]
+          (cd "$out/dist" && sha256sum -c ../SHA256SUMS.joined)
+          mv "$out/SHA256SUMS.joined" "$out/SHA256SUMS"
+          cat "$out/SHA256SUMS"
+        '
+  artifacts:
+    paths:
+      - target/wheel-release/dist/
+      - target/wheel-release/SHA256SUMS
+    expire_in: never
+
+# The X-M3 gate scenario R-M3, the X-M4/RL/bench release gates, and the
+# XM9-M2 1,200 s and five-library-scenario split-anywhere checkpoint tests
+# (`make gate`, XM3-20b, XM9-M2): runs in release on every pipeline so any
+# cross-target hash drift fails the job.
+gate:linux-x86_64:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        rust:1.99.1 sh -ec '
+          git config --global --add safe.directory /work
+          make gate
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+gate:macos-aarch64:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  tags:
+    - macos-arm64
+  interruptible: true
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+  script:
+    - make gate
+
+# BENCH-1 and B5 on x86_64 Linux (XM3-02, bench-1 section 7). Manual only:
+# it runs when started by hand on a quiet runner, never on a push, and a
+# failure does not block the pipeline. The system record (CPU, cores, RAM,
+# kernel, governor, load and running containers before and after) is taken
+# on the host; the runs are pinned to one core with taskset. The raw output
+# is the job artifact, copied into bench/results/ by the MR that reports it.
+bench:linux-x86_64:
+  stage: check
+  tags:
+    - local
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: manual
+  allow_failure: true
+  timeout: 2h
+  variables:
+    GIT_CLEAN_FLAGS: none
+    BENCH_CORE: "2"
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      out="$CI_PROJECT_DIR/bench-x86_64-linux.txt"
+      record() {
+        echo "== $1 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "loadavg: $(cat /proc/loadavg)"
+        echo "containers running: $(docker ps -q | wc -l)"
+      }
+      {
+        echo "commit: $CI_COMMIT_SHA"
+        echo "runner: $CI_RUNNER_DESCRIPTION ($CI_RUNNER_ID)"
+        uname -a
+        lscpu
+        free -g
+        echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unavailable)"
+        echo "pinned core: $BENCH_CORE"
+        record before
+      } > "$out"
+      start=$(date +%s)
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e BENCH_CORE \
+        rust:1.99.1 sh -ec '
+          rustup component add rustfmt clippy >/dev/null
+          git config --global --add safe.directory /work
+          rustc --version --verbose
+          make -C bench pre-push
+          taskset -c "$BENCH_CORE" make -C bench bench
+          taskset -c "$BENCH_CORE" cargo run --release --locked -p xynthex-scenarios --example b5 -- 5
+        ' >> "$out" 2>&1
+      { echo "wall seconds: $(( $(date +%s) - start ))"; record after; } >> "$out"
+      tail -40 "$out"
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - bench-x86_64-linux.txt
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+# B4 on aarch64 macOS (XM3-19, CORE 14), on the M4 shell runner. Manual
+# only, like bench:linux-x86_64: started by hand when the runner has no
+# other job. The runner takes one job at a time, so this job (about 4.5 h)
+# blocks check:macos-aarch64 of every pipeline while it runs.
+# bench/b4-reference.sh records the host load and the busiest processes
+# at every block boundary and once a minute. The raw output is the job
+# artifact, copied into bench/results/ by the MR that reports it.
+bench:b4-macos-aarch64:
+  stage: check
+  tags:
+    - macos-arm64
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: manual
+  allow_failure: true
+  timeout: 10h
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+  script:
+    - 'echo "runner: $CI_RUNNER_DESCRIPTION ($CI_RUNNER_ID)"'
+    - sh bench/b4-reference.sh > b4-aarch64-macos.txt 2>&1 || true
+    - tail -60 b4-aarch64-macos.txt
+    - grep -q '^DONE' b4-aarch64-macos.txt
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - b4-aarch64-macos.txt
+
+# The M4 BENCH-1 slowdown of bench-1 section 10.5 (XM3-19): B1 with the
+# harness and lock file of 2026-11-01 (a1cd8e0) and with the current ones,
+# back to back in one job, plus the scheduling context the runner gives
+# its jobs. Manual only; it reads the runner's settings, never changes them.
+bench:m4-diagnose:
+  stage: check
+  tags:
+    - macos-arm64
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: manual
+  allow_failure: true
+  timeout: 3h
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+    GIT_DEPTH: "0"
+  script:
+    - sh bench/m4-diagnose.sh > m4-diagnose.txt 2>&1 || true
+    - cat m4-diagnose.txt
+    - ONLY=replicas sh bench/b4-reference.sh > b4-replicas-aarch64-macos.txt 2>&1 || true
+    - grep -E '^==|N median|input_hash' b4-replicas-aarch64-macos.txt
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - m4-diagnose.txt
+      - b4-replicas-aarch64-macos.txt
+
+# Nightly B4 (XM3-21, CORE 14, ADR 0018) on the M4. Only in a scheduled
+# pipeline with NIGHTLY_B4=1, where no other job runs; never on a push.
+# The full B4 takes about 2 h, and the runner takes one job at a time,
+# so the check:macos-aarch64 job of any pipeline started meanwhile waits
+# for it: schedule it at night (docs/ci.md). It fails on a drop of more
+# than 20 % against the ADR 0018 value of the M4 on a quiet host; on a
+# busy host (exit 3) it is a warning, not a failure.
+nightly:b4-macos-aarch64:
+  stage: check
+  tags:
+    - macos-arm64
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+  timeout: 6h
+  allow_failure:
+    exit_codes:
+      - 3
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+    B4_BASELINE: "2.882"
+    B4_BAND: "0.20"
+    B4_IDLE_LOAD: "4"
+    B4_OUT: b4-nightly-aarch64-macos.txt
+  script:
+    - 'echo "runner: $CI_RUNNER_DESCRIPTION ($CI_RUNNER_ID)"'
+    - sh bench/b4-nightly.sh
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - b4-nightly-aarch64-macos.txt
+
+# X-M4 gate item 1 (c) (XM4-20): the full R-M4 listing, paced on a scripted
+# wall against AFAP, on the M4. Only in a scheduled pipeline with
+# NIGHTLY_RM4_FULL=1, never on a push; allowed to fail until the margin
+# work makes the full listing affordable (team lead, 2026-11-13).
+nightly:rm4-full-macos-aarch64:
+  stage: check
+  tags:
+    - macos-arm64
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+  timeout: 6h
+  allow_failure: true
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+  script:
+    - make gate-rm4-full
+
+# XM9-M4: the continuous market soak (`make soak-continuous`): the
+# `continuous` preset AFAP for 6 simulated hours across 08:00, its inputs
+# replayed, the acceptance figures in the artifact. Only in a scheduled
+# pipeline with NIGHTLY_CONTINUOUS_SOAK=1, where no other job runs; never on
+# a push. See docs/ci.md for its length and the schedule.
+nightly:continuous-soak-linux-x86_64:
+  stage: check
+  tags:
+    - local
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+  # Six simulated hours from 05:00 UTC at the light load, across the 08:00
+  # settlement, roll and funding; measured wall time in docs/ci.md.
+  timeout: 3h
+  variables:
+    GIT_CLEAN_FLAGS: none
+    SOAK_HOURS: "6"
+    SOAK_START_HOUR: "5"
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        -e SOAK_HOURS \
+        -e SOAK_START_HOUR \
+        -e SOAK_OUT=/work/continuous-soak.txt \
+        rust:1.99.1 sh -ec '
+          git config --global --add safe.directory /work
+          make soak-continuous
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - continuous-soak.txt
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+# X-M5 plan section 6 item 5 (XM5-17, registry.md section 6): the gate
+# entries reproduced from a clean, full depth checkout, on both reference
+# targets, by `scripts/registry-reproduce.sh`. It fails on an empty or
+# partial registry and when a negative run of registry.md 10.2 is not
+# refused. Required since XM5-18 added the gate entries (docs/ci.md).
+registry:reproduce:linux-x86_64:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  timeout: 3h
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_DEPTH: "0"
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        rust:1.99.1 sh -ec '
+          git config --global --add safe.directory "*"
+          sh scripts/registry-reproduce.sh
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+    - git worktree prune || true
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+
+# The benchmark end to end (XM6-17d): make bench-e2e, minutes, Linux only.
+bench:e2e:linux-x86_64:
+  stage: check
+  # After the check and the test shards: side by side with the tests the
+  # check job ran into its timeout (XM6-27).
+  needs:
+    - { job: "check:linux-x86_64", optional: true }
+    - { job: "test-shard-1:linux-x86_64", optional: true }
+    - { job: "test-shard-2:linux-x86_64", optional: true }
+    - { job: "test-shard-3:linux-x86_64", optional: true }
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        compare_to: refs/heads/main
+        paths:
+          - crates/xynthex-bench/**/*
+          - crates/xynthex-registry/**/*
+          - crates/xynthex-agents/**/*
+          - crates/xynthex-scenarios/**/*
+          - crates/xynthex-cli/**/*
+  timeout: 2h
+  tags:
+    - local
+  interruptible: true
+  variables:
+    GIT_DEPTH: "0"
+    GIT_CLEAN_FLAGS: none
+  before_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work
+    - git clean -ffdx -e .cargo-ci/
+  script:
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR":/work -w /work \
+        -e CARGO_HOME=/work/.cargo-ci \
+        -e CARGO_TERM_COLOR \
+        rust:1.99.1 sh -ec '
+          git config --global --add safe.directory "*"
+          make bench-e2e
+        '
+  after_script:
+    - docker run --rm -v "$CI_PROJECT_DIR":/work alpine:3.22 chown -R "$(id -u):$(id -g)" /work || true
+  cache:
+    key: xynthex-cargo-registry
+    paths:
+      - .cargo-ci/registry/
+
+registry:reproduce:macos-aarch64:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_B4 == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_RM4_FULL == "1"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $NIGHTLY_CONTINUOUS_SOAK == "1"
+      when: never
+    - when: on_success
+  timeout: 3h
+  tags:
+    - macos-arm64
+  interruptible: true
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-ci"
+    GIT_DEPTH: "0"
+  script:
+    - sh scripts/registry-reproduce.sh
+  after_script:
+    - git worktree prune || true
+
+# XM8-01: the images of the Swarm stack (Docker/, docs/deploy.md), built for
+# linux/amd64 from a shallow clone of this commit and pushed to this
+# project's registry as `<version>-<short commit>`; the job log prints the
+# digests to pin in Docker/docker-compose.yml. Manual, on tags and on the
+# default branch; the shell runner's Docker daemon, a throwaway client
+# config for the registry login.
+docker-images:linux-x86_64:
+  stage: release-check
+  needs: []
+  timeout: 1h
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_COMMIT_TAG
+      when: manual
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  allow_failure: true
+  resource_group: registry-publish
+  tags:
+    - local
+  variables:
+    DOCKER_CONFIG: "/tmp/docker-config-${CI_JOB_ID}"
+  before_script:
+    - mkdir -p "$DOCKER_CONFIG"
+    - printf %s "${CI_REGISTRY_PASSWORD}" | docker login -u "${CI_REGISTRY_USER}" --password-stdin "${CI_REGISTRY}"
+  after_script:
+    - rm -rf "$DOCKER_CONFIG"
+  script:
+    - XYNTHEX_IMAGE_REPO="$CI_REGISTRY_IMAGE" sh scripts/docker-images.sh --push "$CI_COMMIT_SHA"

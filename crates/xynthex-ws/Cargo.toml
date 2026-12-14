@@ -1,0 +1,47 @@
+[package]
+name = "xynthex-ws"
+description = "The WS and REST edge of the gateway: market data and queries (edge crate)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-ws"
+readme = "../../README.md"
+keywords = ["websocket", "rest", "exchange", "simulation", "market-data"]
+categories = ["simulation", "finance"]
+publish = true
+# XM7-05: left out of the package, they run in the git workspace only.
+# tests/vectors.rs, tests/order_vectors.rs and tests/preview_vectors.rs
+# (XM8-14) read the golden vectors of the frontend.
+exclude = [
+    "tests/vectors.rs",
+    "tests/order_vectors.rs",
+    "tests/preview_vectors.rs",
+    "tests/trigger_vectors.rs",
+]
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+xynthex-gateway.workspace = true
+xynthex-history.workspace = true
+xynthex-types.workspace = true
+
+[dev-dependencies]
+orderbook-rs.workspace = true
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

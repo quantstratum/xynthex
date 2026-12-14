@@ -1,0 +1,28 @@
+[package]
+name = "xynthex-metrics"
+description = "The standard metrics of a run: the adapter from the output tape to market-maker-rs evaluation, parity sampling, and the results file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-metrics"
+readme = "../../README.md"
+keywords = ["metrics", "market-making", "simulation", "trading", "evaluation"]
+categories = ["simulation", "finance"]
+publish = true
+
+[dependencies]
+blake3.workspace = true
+market-maker-rs.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+xynthex-agents.workspace = true
+xynthex-core.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,61 @@
+// Trigger reports in plain words (XM8-15b): the reasons of a rejected
+// placement and of a cancel, and a trigger named by what it does.
+import type { TriggerShape } from '../store/account';
+import type { MarketStore } from '../store/market';
+import { showPrice } from '../units';
+import { triggerOp } from './StopTab';
+
+const REJECTED: Record<string, string> = {
+  unknownAccount: 'the account is not known to the venue',
+  unknownInstrument: 'the instrument is not listed',
+  invalid: 'the trigger is not valid (level, quantity, price or time in force)',
+  duplicateClOrdId: 'its client id was already used',
+  unknownTrigger: 'no such trigger is open',
+  notOwner: 'it belongs to another order session',
+  session: 'no order session is open',
+  quantityOutOfRange: "the quantity is outside the instrument's min and max order size",
+};
+
+const CANCELLED: Record<string, string> = {
+  requested: 'cancelled on request',
+  liquidation: 'cancelled by the liquidation',
+  reduceOnly: 'cancelled: reduce only, and no position is left to reduce',
+  oco: 'cancelled: the other leg of its pair fired',
+  expired: 'cancelled: the instrument expired',
+  sessionClosed: 'cancelled when its order session closed',
+};
+
+/** Why a trigger placement or cancel was refused, in plain words. */
+export function rejectText(reason: string): string {
+  return REJECTED[reason] ?? `refused (${reason})`;
+}
+
+/** Why the venue cancelled a trigger, in plain words. */
+export function cancelText(reason: string): string {
+  return CANCELLED[reason] ?? `cancelled (${reason})`;
+}
+
+const name = (v: string | { readonly unknown: string }): string =>
+  typeof v === 'string' ? v : `unknown ${v.unknown}`;
+
+/** A trigger by instrument, side and level: "XYZ-PERP sell, mark ≤ 900.0". */
+export function triggerName(market: MarketStore, r: TriggerShape): string {
+  const i = market.instrument(r.instrument);
+  const op = r.op === 'atOrAbove' ? '≥' : r.op === 'atOrBelow' ? '≤' : name(r.op);
+  const level = i === undefined ? r.level.toString() : showPrice(r.level, i.tick);
+  return `${i?.symbol ?? String(r.instrument)} ${name(r.side)}, ${name(r.source)} ${op} ${level}`;
+}
+
+/** A trigger's Cancel name: "Cancel sell stop XYZ-PERP at 1,030.00". */
+export function cancelName(market: MarketStore, r: TriggerShape): string {
+  const i = market.instrument(r.instrument);
+  const side = name(r.side);
+  const kind =
+    typeof r.side === 'string' && typeof r.op === 'string'
+      ? r.op === triggerOp('stop', r.side)
+        ? 'stop'
+        : 'take profit'
+      : 'trigger';
+  const level = i === undefined ? r.level.toString() : showPrice(r.level, i.tick);
+  return `Cancel ${side} ${kind} ${i?.symbol ?? String(r.instrument)} at ${level}`;
+}

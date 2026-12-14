@@ -1,0 +1,3 @@
+--extra-index-url https://example.org/simple
+foo==1.0 \
+    --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

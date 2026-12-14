@@ -1,0 +1,773 @@
+// The application shell of the design (XM8-02): the top bar with the
+// instrument header, the run state pill and the two connections, and the
+// navigation rail with the theme switcher.
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import type { ConnectionState } from '../client/connection';
+import type { PublicStatus } from '../client/status';
+import type { MarketClient } from '../client/market';
+import type { OrdersClient } from '../client/orders';
+import type { Instrument } from '../store/market';
+import type { RunPhase } from '../store/run';
+import {
+  formatExact,
+  ratioOf,
+  formatPublished,
+  type Ticks,
+  showPrice,
+  showPublished,
+  showQuantity,
+  formatExpiryShort,
+  formatPercentGeometry,
+  formatTimeLeft,
+  showSigned,
+  exactMul,
+  exact,
+  exactInt,
+  priceDecimals,
+  settlementText,
+} from '../units';
+import type { InstrumentId } from '../wire/messages';
+import { chainRows, optionExpiries } from './chainRows';
+import { Clock } from './Clock';
+import { atmIv, useMinute } from './OptionsChain';
+import { useStoreKey } from './hooks';
+import { loopTab, usePopover } from './popover';
+import { Icon } from './Icon';
+import { Logo } from './Logo';
+import { Navigator } from './Navigator';
+import { RunStatePill } from './RunPill';
+import { applyTheme, isTheme, themeStorage, THEMES, useThemeName, type Theme } from './theme';
+import type { Screen } from './selection';
+export { RunStatePill, shortRunId } from './RunPill';
+import styles from './App.module.css';
+import ui from './ui.module.css';
+
+const STREAM_TEXT: Record<ConnectionState, { mark: string; text: string }> = {
+  open: { mark: '●', text: 'live' },
+  connecting: { mark: '◐', text: 'connecting' },
+  disconnected: { mark: '✕', text: 'down' },
+};
+
+/** A stream's state as both headers show it: the wide indicator and the compact count. */
+export type StreamDisplay = 'open' | 'connecting' | 'reconnecting' | 'sealing' | 'disconnected';
+
+/**
+ * The display state of one stream: a lost stream with a reconnect scheduled
+ * is reconnecting, or waiting for the run's seal when that is why; with none
+ * it is down.
+ */
+export function streamDisplay(
+  state: ConnectionState,
+  retryAt: number | null,
+  sealWait: boolean,
+): StreamDisplay {
+  if (state !== 'disconnected' || retryAt === null) return state;
+  return sealWait ? 'sealing' : 'reconnecting';
+}
+
+const DISPLAY_TEXT: Record<StreamDisplay, { mark: string; text: string }> = {
+  ...STREAM_TEXT,
+  reconnecting: { mark: '◐', text: 'reconnecting' },
+  sealing: { mark: '◐', text: 'waiting for the run' },
+};
+
+/** The colour of a display state: live, amber while it comes back, red when down. */
+const DISPLAY_COLOUR: Record<StreamDisplay, 'open' | 'connecting' | 'disconnected'> = {
+  open: 'open',
+  connecting: 'connecting',
+  reconnecting: 'connecting',
+  sealing: 'connecting',
+  disconnected: 'disconnected',
+};
+
+/**
+ * One WS connection's state, from the client's state machine: in words and a
+ * shape, not colour alone. A lost stream with a reconnect scheduled reads
+ * amber with its countdown ("market 3s"); red "down" is for a lost stream
+ * with none. Only the state is announced, not each second of the countdown.
+ */
+export function StreamIndicator({
+  label,
+  state,
+  retryAt = null,
+  now = Date.now,
+  sealWait = false,
+}: {
+  label: string;
+  state: ConnectionState;
+  /**
+   * Waiting for the run's seal to end: it reconnects when the status says
+   * the next run starts, so no countdown (the timer is only a cap).
+   */
+  sealWait?: boolean;
+  /** When the scheduled reconnect fires (client clock, ms), or `null`. */
+  retryAt?: number | null;
+  now?: () => number;
+}) {
+  const shown = streamDisplay(state, retryAt, sealWait);
+  const retrying = shown === 'reconnecting' || shown === 'sealing';
+  const [, setN] = useState(0);
+  useEffect(() => {
+    if (!retrying) return;
+    const h = setInterval(() => {
+      setN((n) => n + 1);
+    }, 1_000);
+    return () => {
+      clearInterval(h);
+    };
+  }, [retrying]);
+  const s = DISPLAY_TEXT[shown];
+  const left = retryAt !== null && retrying ? Math.max(0, Math.ceil((retryAt - now()) / 1_000)) : 0;
+  return (
+    <span
+      className={styles.stream}
+      data-state={retrying ? 'reconnecting' : state}
+      title={`${label} connection: ${s.text}`}
+    >
+      <span className={ui.srOnly} role="status">
+        {label} {s.text}
+      </span>
+      <span aria-hidden="true">{s.mark}</span>
+      <span className={`${ui.num} ${styles.streamWords}`} aria-hidden="true">
+        {label}{' '}
+        {shown === 'sealing' ? DISPLAY_TEXT.sealing.text : retrying ? `${String(left)}s` : s.text}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The compact header's stream status (at 1280 px and under): the signal
+ * icon and "2/2" open, each stream's state in the title, from the same
+ * display states as the wide indicators. Live when every stream is open,
+ * red when any is down with no reconnect, amber otherwise. Screen readers
+ * keep each stream's own status, so this one is hidden from them.
+ */
+export function StreamSummary({ streams }: { streams: readonly [string, StreamDisplay][] }) {
+  const open = streams.filter(([, d]) => d === 'open').length;
+  const colours = streams.map(([, d]) => DISPLAY_COLOUR[d]);
+  const colour = colours.every((c) => c === 'open')
+    ? 'open'
+    : colours.includes('disconnected')
+      ? 'disconnected'
+      : 'connecting';
+  return (
+    <span
+      className={styles.streamSummary}
+      data-state={colour}
+      title={streams.map(([label, d]) => `${label} ${DISPLAY_TEXT[d].text}`).join(', ')}
+      aria-hidden="true"
+    >
+      <Icon name="signal" size={14} />
+      <span>{`${String(open)}/${String(streams.length)}`}</span>
+    </span>
+  );
+}
+
+function Stat({
+  label,
+  title,
+  note = false,
+  children,
+}: {
+  label: string;
+  title?: string;
+  /** The label carries a note (dotted underline and the title): "since connect" values. */
+  note?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <span className={styles.stat} title={title}>
+      <span className={`${ui.caption} ${ui.muted} ${note ? styles.noted : ''}`}>
+        {label}
+        {note && <span className={styles.srOnly}> (since this client connected)</span>}
+      </span>
+      <span className={ui.num}>{children}</span>
+    </span>
+  );
+}
+
+const kindBadge = (i: Instrument): string =>
+  typeof i.kind === 'string'
+    ? { Spot: 'SPOT', Future: 'FUT', Perpetual: 'PERP', Option: 'OPT' }[i.kind]
+    : 'UNKNOWN';
+
+/** The instrument header: last, mark, index, change and volume since connecting, funding. */
+/** The Options Chain header: the chain, its expiries, and the shown expiry's forward, ATM IV and time left. */
+function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint | null }) {
+  const store = market.store;
+  const version = useStoreKey(store, 'instruments');
+  useStoreKey(store, 'reference');
+  // The same minute as the chain, so both ATM IV readings agree.
+  const now = useMinute(store);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is the store's change signal
+  const list = useMemo(() => store.instrumentList(), [store, version]);
+  const expiries = useMemo(() => optionExpiries(list), [list]);
+  const rows = expiry === null ? [] : chainRows(list, expiry);
+  const index = store.indexValue();
+  const forward = expiry === null ? null : (store.forward(expiry)?.value ?? null);
+  const iv = expiry === null ? null : atmIv(store, rows, forward, now);
+  const under = list.find((i) => i.kind === 'Option')?.underlying ?? 'XYZ';
+  const label = expiry === null ? '' : ` ${formatExpiryShort(expiry)}`;
+  const settleWindow =
+    expiry === null
+      ? undefined
+      : list.find((i) => i.kind === 'Option' && i.expiry === expiry)?.settlementWindow;
+  return (
+    <span className={styles.ticker}>
+      <span className={styles.chainTitle}>
+        <strong>{under} Options</strong>
+        <span className={ui.badge}>
+          {String(expiries.length)} expir{expiries.length === 1 ? 'y' : 'ies'}
+        </span>
+      </span>
+      <Stat
+        label="Index"
+        {...(index === null ? {} : { title: `Index ${formatPublished(index.value)}` })}
+      >
+        {index === null ? '—' : showPublished(index.value, 2)}
+      </Stat>
+      <Stat
+        label={`Forward${label}`}
+        {...(forward === null ? {} : { title: `optionForward ${formatPublished(forward)}` })}
+      >
+        {forward === null ? '—' : showPublished(forward, 2)}
+      </Stat>
+      <Stat label={`ATM IV${label}`} title="Derived: Black-76 on the ATM marks and the forward">
+        {formatPercentGeometry(iv, 1)}
+      </Stat>
+      <Stat label="Time to expiry">
+        {expiry === null || now === null ? '—' : formatTimeLeft(expiry, now)}
+      </Stat>
+      <Stat
+        label="Settlement"
+        title="In cash at the index TWAP of the fixings in the settlement window before expiry (ECON 7)"
+      >
+        {settleWindow === undefined ? '—' : settlementText(settleWindow)}
+      </Stat>
+    </span>
+  );
+}
+
+/** The Portfolio header: the title and the account and session in a chip. */
+function PortfolioHeader({ orders }: { orders: OrdersClient }) {
+  useSyncExternalStore(
+    (l) => orders.subscribe(l),
+    () => orders.version(),
+  );
+  const account = orders.accountId();
+  const session = orders.account.currentSession();
+  const chip = `Account ${account === null ? '—' : String(account)} · Session ${
+    session === null ? '—' : String(session)
+  }`;
+  return (
+    <span className={styles.screenHead}>
+      <strong className={styles.screenTitle}>Portfolio</strong>
+      <span className={`${ui.badge} ${styles.accountChip}`} title={chip}>
+        <span className={styles.chipWord}>Account </span>
+        {account === null ? '—' : String(account)} ·{' '}
+        <span className={styles.chipWord}>Session </span>
+        {session === null ? '—' : String(session)}
+      </span>
+    </span>
+  );
+}
+
+function InstrumentHeader({ market, id }: { market: MarketClient; id: InstrumentId }) {
+  const store = market.store;
+  useStoreKey(store, `trades:${id}`);
+  useStoreKey(store, `mark:${id}`);
+  useStoreKey(store, `funding:${id}`);
+  useStoreKey(store, 'reference');
+  const i = store.instrument(id);
+  if (i === undefined) return null;
+  const trades = store.trades(id);
+  const last = trades[0];
+  const prev = trades[1];
+  const dir =
+    last && prev
+      ? last.price > prev.price
+        ? 'up'
+        : last.price < prev.price
+          ? 'down'
+          : 'flat'
+      : 'flat';
+  // The change since the run's oldest bar held (the run's start once the
+  // history is loaded, at most two hours back), not the bars shown; never
+  // an earlier run's bar (XM9-M1b).
+  const totals = store.candleSeries(id)?.totals() ?? null;
+  const open = totals?.first;
+  const change = totals === null ? null : totals.last - totals.first;
+  const pct =
+    change !== null && open !== undefined && open > 0n ? ratioOf(change, open, 100n, 2) : null;
+  const mark = store.mark(id);
+  const index = store.indexValue();
+  const funding = store.funding(id);
+  const tone = (v: bigint) => (v > 0n ? ui.buy : v < 0n ? ui.sell : '');
+  return (
+    <span className={styles.quote}>
+      <span
+        role="group"
+        className={`${styles.last} ${dir === 'down' ? ui.sell : dir === 'up' ? ui.buy : ''}`}
+        aria-label="last price"
+      >
+        <span className={styles.arrow} aria-hidden="true">
+          {dir === 'down' ? '▼' : dir === 'up' ? '▲' : '•'}
+        </span>
+        <span className={ui.num}>{last ? showPrice(last.price, i.tick) : '—'}</span>
+      </span>
+      <span className={styles.ticker}>
+        <Stat label="Mark" {...(mark === null ? {} : { title: `Mark ${formatPublished(mark)}` })}>
+          {mark === null ? '—' : showPublished(mark, priceDecimals(i.tick))}
+        </Stat>
+        {/* Funding next to Mark: the narrow header drops the later stats first, whole. */}
+        {i.kind === 'Perpetual' && (
+          <Stat
+            label="Funding"
+            {...(funding === null
+              ? {}
+              : { title: `The last published funding rate: ${formatPublished(funding.rate)}` })}
+          >
+            {funding === null
+              ? '—'
+              : `${showSigned(exactMul(exact(funding.rate), exactInt(100n)), 4)}%`}
+          </Stat>
+        )}
+        <Stat
+          label="Index"
+          {...(index === null ? {} : { title: `Index ${formatPublished(index.value)}` })}
+        >
+          {index === null ? '—' : showPublished(index.value, priceDecimals(i.tick))}
+        </Stat>
+        <Stat
+          label="Run change"
+          note
+          title="Since this client connected: the run's earlier trades are not on the wire"
+        >
+          {change === null ? (
+            '—'
+          ) : (
+            <span className={tone(change)}>
+              {change > 0n ? '+' : ''}
+              {showPrice(change as Ticks, i.tick)}{' '}
+              {pct === null ? '' : `${change > 0n ? '+' : ''}${formatExact(pct)}%`}
+            </span>
+          )}
+        </Stat>
+        <Stat
+          label="Run volume"
+          note
+          title="Since this client connected: the run's earlier trades are not on the wire"
+        >
+          {totals === null ? '—' : showQuantity(totals.volume, i.lot)}
+        </Stat>
+      </span>
+    </span>
+  );
+}
+
+/** The status shown beside the symbol when it is not trading, else `null`. */
+export function statusLabel(i: Pick<Instrument, 'status'>): string | null {
+  if (i.status === 'Active') return null;
+  return typeof i.status === 'string' ? i.status : `unknown ${i.status.unknown}`;
+}
+
+/** The instrument selector: the full navigator in a popover. */
+function InstrumentSelector({
+  market,
+  selected,
+  onSelect,
+  openerRef,
+}: {
+  market: MarketClient;
+  selected: InstrumentId | null;
+  onSelect: (id: InstrumentId) => void;
+  /** Set to a function that opens the picker, for a caller elsewhere in the app. */
+  openerRef?: RefObject<(() => void) | null> | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (openerRef === undefined) return;
+    openerRef.current = () => {
+      setOpen(true);
+    };
+    return () => {
+      openerRef.current = null;
+    };
+  }, [openerRef]);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => {
+    setOpen(false);
+  }, []);
+  usePopover(open, close, button, panel);
+  useStoreKey(market.store, selected === null ? 'none' : `instrument:${selected}`);
+  const i = selected === null ? undefined : market.store.instrument(selected);
+  return (
+    <div className={styles.selectorWrap}>
+      {/* Print hides the picker: the page still names its instrument. */}
+      {i !== undefined && (
+        <span className={styles.printName} aria-hidden="true">
+          {i.symbol}
+        </span>
+      )}
+      <button
+        type="button"
+        ref={button}
+        className={styles.selector}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title={i?.symbol}
+        onClick={() => {
+          setOpen((o) => !o);
+        }}
+      >
+        {/* The name is the visible text and what the button does (WCAG 2.5.3, label in name). */}
+        <span className={ui.title}>{i?.symbol ?? 'Instruments'}</span>{' '}
+        {i !== undefined && <span className={ui.badge}>{kindBadge(i)}</span>}
+        {/* Not trading: the status as the picker lists it (Halted, Settling, Expired). */}
+        {i !== undefined && statusLabel(i) !== null && (
+          <span className={`${ui.badge} ${styles.statusBadge}`}>{statusLabel(i)}</span>
+        )}
+        <span className={ui.srOnly}>, choose instrument</span>
+        <Icon name="chevron-down" />
+      </button>
+      {open && (
+        <div className={styles.popover} ref={panel} role="dialog" aria-label="instruments">
+          <Navigator
+            store={market.store}
+            selected={selected}
+            onSelect={(id) => {
+              setOpen(false);
+              onSelect(id);
+              // As Escape does: the focus goes back to the trigger, not to body.
+              button.current?.focus();
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TopBar({
+  market,
+  orders,
+  selected,
+  onSelect,
+  phase,
+  onLogout,
+  screen = 'trade',
+  chainExpiry = null,
+  openPickerRef,
+  publicStatus = null,
+  onOpenAccount,
+}: {
+  market: MarketClient;
+  orders: OrdersClient;
+  selected: InstrumentId | null;
+  onSelect: (id: InstrumentId) => void;
+  phase: RunPhase;
+  onLogout?: () => void;
+  /** Open the account & API keys modal (when signed in via `xynthex-auth`). */
+  onOpenAccount?: () => void;
+  /** Which screen's header: the instrument (trade), the option chain, or the portfolio. */
+  screen?: Screen;
+  /** The chain's shown expiry (its header's forward, ATM IV and time to expiry). */
+  chainExpiry?: bigint | null;
+  /** Receives the instrument picker's opener. */
+  openPickerRef?: RefObject<(() => void) | null> | undefined;
+  /** The public run status, read while the stream is down or the run ended. */
+  publicStatus?: PublicStatus | null;
+}) {
+  const store = market.store;
+  useStoreKey(store, 'connection');
+  useStoreKey(store, 'run');
+  const ordersState = useSyncExternalStore(
+    (l) => orders.subscribe(l),
+    () => orders.connectionState(),
+  );
+  const account = orders.accountId();
+  return (
+    <header className={styles.bar}>
+      <span className={styles.brand}>
+        <Logo size={22} />
+        <strong className={styles.wordmark}>XYNTHEX</strong>
+      </span>
+      <span className={styles.divider} />
+      {screen === 'trade' && (
+        <>
+          <InstrumentSelector
+            market={market}
+            selected={selected}
+            onSelect={onSelect}
+            openerRef={openPickerRef}
+          />
+          {selected !== null && <InstrumentHeader market={market} id={selected} />}
+        </>
+      )}
+      {screen === 'chain' && <ChainHeader market={market} expiry={chainExpiry} />}
+      {screen === 'portfolio' && <PortfolioHeader orders={orders} />}
+      <span className={ui.spacer} />
+      <span className={styles.clock}>
+        <Clock store={store} fallback={publicStatus} />
+      </span>
+      <RunStatePill
+        phase={phase}
+        runId={market.welcomeMessage()?.runId ?? null}
+        endWall={store.runStatus()?.endWall}
+      />
+      <span className={styles.streams}>
+        <StreamIndicator
+          label="market"
+          state={store.connectionState()}
+          retryAt={market.nextRetryAt()}
+          sealWait={market.sealWait()}
+          now={() => market.now()}
+        />
+        <StreamIndicator
+          label="orders"
+          state={ordersState}
+          retryAt={orders.nextRetryAt()}
+          sealWait={orders.sealWait()}
+          now={() => orders.now()}
+        />
+        <StreamSummary
+          streams={[
+            [
+              'market',
+              streamDisplay(store.connectionState(), market.nextRetryAt(), market.sealWait()),
+            ],
+            ['orders', streamDisplay(ordersState, orders.nextRetryAt(), orders.sealWait())],
+          ]}
+        />
+      </span>
+      <AccountMenu
+        orders={orders}
+        account={account}
+        {...(onLogout ? { onLogout } : {})}
+        {...(onOpenAccount ? { onOpenAccount } : {})}
+      />
+    </header>
+  );
+}
+
+const COD_LABEL: Record<string, string> = {
+  on: 'on',
+  off: 'off',
+  accountDefault: 'account default',
+};
+
+/** The account chip's menu: the session, and the way out (log out or change the token). */
+function AccountMenu({
+  orders,
+  account,
+  onLogout,
+  onOpenAccount,
+}: {
+  orders: OrdersClient;
+  account: number | null;
+  onLogout?: () => void;
+  onOpenAccount?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => {
+    setOpen(false);
+  }, []);
+  usePopover(open, close, button, panel);
+  useSyncExternalStore(
+    (l) => orders.account.subscribe('session', l),
+    () => orders.account.version('session'),
+  );
+  const state = orders.account.sessionState();
+  const cod = orders.account.sessionCod();
+  const codText =
+    cod === null ? null : typeof cod === 'string' ? COD_LABEL[cod] : `unknown ${cod.unknown}`;
+  return (
+    <div className={styles.selectorWrap}>
+      <button
+        type="button"
+        ref={button}
+        className={styles.account}
+        // The name stays when a narrow header shows the icon only.
+        aria-label={account === null ? 'Operator' : `Acct ${account}`}
+        title={account === null ? 'Operator' : `Acct ${account}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((o) => !o);
+        }}
+      >
+        <Icon name="user" />
+        <span className={styles.accountName}>
+          {account === null ? 'Operator' : `Acct ${account}`}
+        </span>
+        <Icon name="chevron-down" />
+      </button>
+      {open && (
+        <div className={styles.accountMenu} ref={panel} role="menu" aria-label="account">
+          <span className={styles.menuHead}>
+            <span className={ui.heading}>
+              {account === null ? 'Operator token' : `Account ${account}`}
+            </span>
+            <span className={`${ui.caption} ${ui.muted}`}>
+              Order session {state}
+              {orders.account.currentSession() !== null && ` · ${orders.account.currentSession()}`}
+              {codText !== null && ` · cancel on disconnect ${codText}`}
+            </span>
+          </span>
+          {state === 'open' && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                orders.closeSession();
+                setOpen(false);
+              }}
+            >
+              Close order session
+            </button>
+          )}
+          {onOpenAccount !== undefined && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpenAccount();
+              }}
+            >
+              Manage account &amp; API keys
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={onLogout === undefined}
+            onClick={() => {
+              setOpen(false);
+              onLogout?.();
+            }}
+          >
+            Log out or change token
+          </button>
+          <span className={`${ui.caption} ${ui.muted} ${styles.menuNote}`}>
+            Logging out closes both connections and forgets the token in this tab.
+            {cod === 'on' &&
+              ' With cancel on disconnect on, the venue cancels your resting orders.'}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export type View = Screen;
+
+/** The navigation rail: trading, the options chain, the portfolio, and preferences (the theme). */
+export function NavRail({ view, onView }: { view: View; onView: (v: View) => void }) {
+  const [prefs, setPrefs] = useState(false);
+  const prefsButton = useRef<HTMLButtonElement>(null);
+  const prefsPanel = useRef<HTMLDivElement>(null);
+  const closePrefs = useCallback(() => {
+    setPrefs(false);
+  }, []);
+  usePopover(prefs, closePrefs, prefsButton, prefsPanel);
+  // The root's theme, so a change from another tab shows here too.
+  const shown = useThemeName();
+  const theme: Theme = isTheme(shown) ? shown : 'dark';
+  const item = (v: View, icon: 'candles' | 'layout' | 'user', label: string, screen = label) => (
+    <button
+      type="button"
+      className={styles.navItem}
+      // The rail's short label first (it is what is seen), then the screen it opens.
+      aria-label={screen === label ? undefined : `${label}: ${screen}`}
+      title={screen === label ? undefined : screen}
+      aria-current={view === v ? 'page' : undefined}
+      onClick={() => {
+        onView(v);
+      }}
+    >
+      <Icon name={icon} />
+      <span className={styles.navLabel}>{label}</span>
+    </button>
+  );
+  return (
+    <nav className={styles.rail} aria-label="views">
+      {item('trade', 'candles', 'Trade')}
+      {item('chain', 'layout', 'Chain')}
+      {item('portfolio', 'user', 'Acct', 'Portfolio')}
+      <span className={ui.spacer} />
+      <div className={styles.prefsWrap}>
+        <button
+          type="button"
+          ref={prefsButton}
+          className={styles.navItem}
+          aria-expanded={prefs}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setPrefs((p) => !p);
+          }}
+        >
+          <Icon name="sliders" />
+          <span className={styles.navLabel}>Prefs</span>
+        </button>
+        {prefs && (
+          // A dialog, as the button's aria-haspopup says, and kept like TP/SL's:
+          // the focus moves in when it opens, Tab loops inside it, and Escape
+          // closes it and gives the focus back to Prefs (usePopover).
+          <div
+            className={styles.prefs}
+            ref={prefsPanel}
+            role="dialog"
+            aria-label="preferences"
+            onKeyDown={(e) => {
+              loopTab(e, prefsPanel.current);
+            }}
+          >
+            <fieldset className={styles.prefsSet}>
+              <legend className={`${ui.overline} ${ui.muted}`}>Theme</legend>
+              {THEMES.map((t) => (
+                <label key={t.id} className={ui.checkbox}>
+                  <input
+                    type="radio"
+                    name="theme"
+                    checked={theme === t.id}
+                    onChange={() => {
+                      applyTheme(t.id, document.documentElement, themeStorage());
+                    }}
+                  />
+                  {t.label}
+                </label>
+              ))}
+            </fieldset>
+            {/* Escape closes it too; this says so to a keyboard user who
+                doesn't know it. */}
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+              onClick={() => {
+                setPrefs(false);
+                prefsButton.current?.focus();
+              }}
+            >
+              Done
+            </button>
+          </div>
+        )}
+      </div>
+    </nav>
+  );
+}

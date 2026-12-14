@@ -1,0 +1,69 @@
+[package]
+name = "xynthex-scenarios"
+description = "Golden scenarios, the reference scenarios and the gate harness (library only; the `xynthex` binary is in xynthex-cli)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-scenarios"
+readme = "../../README.md"
+keywords = ["scenarios", "exchange", "simulation", "trading", "options"]
+categories = ["simulation", "finance"]
+publish = true
+# XM7-05: left out of the package, they run in the git workspace only.
+# tests/exit_gate.rs reads the workspace Cargo.lock and the ADRs,
+# tests/diag_tape.rs the sources of xynthex-tape and
+# tests/workspace_build.rs the git work tree.
+exclude = ["tests/exit_gate.rs", "tests/diag_tape.rs", "tests/workspace_build.rs"]
+
+[dependencies]
+orderbook-rs.workspace = true
+rust_decimal.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+xynthex-agents.workspace = true
+xynthex-core.workspace = true
+xynthex-driver.workspace = true
+xynthex-gateway.workspace = true
+xynthex-history.workspace = true
+xynthex-kernels.workspace = true
+xynthex-metrics.workspace = true
+xynthex-tape.workspace = true
+xynthex-types.workspace = true
+xynthex-ws.workspace = true
+xynthex-fix.workspace = true
+# The SBE order entry edge `serve` starts (XM4-13b).
+xynthex-sbe.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+xynthex-core.workspace = true
+# The external test clients (gate items 2 and 9): libraries for the
+# scripted runs; their binaries, in their own packages, are built by
+# `make gate` and named by XYNTHEX_FIX_CLIENT_BIN and XYNTHEX_SBE_CLIENT_BIN.
+xynthex-fix-client.workspace = true
+xynthex-sbe-client.workspace = true
+axum.workspace = true
+bytes = "1.12"
+thiserror.workspace = true
+async-trait = "0.1"
+ironfix-engine = { version = "0.5", features = ["fixp"] }
+ironfix-fixp = "0.5"
+ironsbe-core = "0.8"
+ironsbe-transport = "0.8"
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
+rust_decimal_macros = "1.40"
+futures-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio-tungstenite.workspace = true
+ironfix-core = "0.5"
+ironfix-dictionary = "0.5"
+ironfix-tagvalue = "0.5"

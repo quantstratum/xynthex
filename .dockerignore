@@ -1,0 +1,15 @@
+# The context of Docker/Dockerfile.serve (the web image has its own,
+# Docker/Dockerfile.web.dockerignore). .git stays: the serve build reads
+# the core fingerprint from git; scripts/docker-images.sh builds from a
+# shallow clone, so it is small.
+target
+target-*
+.cargo-ci
+.npm-ci
+.registry-reproduce
+registry
+rules
+**/node_modules
+frontend
+**/__pycache__
+crates/xynthex-rl-py/python/**/*.so

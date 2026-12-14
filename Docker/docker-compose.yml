@@ -1,0 +1,126 @@
+# Portable Docker Compose definition for the Xynthex simulator and frontend.
+# See docs/deploy.md for environment variables, ports, and secrets.
+#
+# Infrastructure-specific overrides (private registry credentials, TLS proxy
+# routing labels, host placement constraints, and runtime secrets) belong in
+# a separate deployment override outside the repository.
+
+services:
+  serve:
+    image: ${XYNTHEX_IMAGE_REPO:-ghcr.io/quantstratum/xynthex}/serve:${XYNTHEX_IMAGE_TAG:-latest}
+    environment:
+      XYNTHEX_PRESET: ${XYNTHEX_PRESET:-seconds}
+      XYNTHEX_LENGTH: ${XYNTHEX_LENGTH:-1200}
+      XYNTHEX_SPEED: ${XYNTHEX_SPEED:-1}
+      XYNTHEX_SEED: ${XYNTHEX_SEED:-}
+      XYNTHEX_KEEP_RUNS: ${XYNTHEX_KEEP_RUNS:-20}
+      XYNTHEX_KEEP_ABORTED: ${XYNTHEX_KEEP_ABORTED:-5}
+      XYNTHEX_ACCOUNT_CASH: ${XYNTHEX_ACCOUNT_CASH:-10000000000000}
+      XYNTHEX_ACCOUNT_BASE: ${XYNTHEX_ACCOUNT_BASE:-100000}
+      # The run's own stop grace; stop_grace_period below must exceed it
+      # plus the close, seconds (docs/deploy.md).
+      XYNTHEX_STOP_GRACE_MS: ${XYNTHEX_STOP_GRACE_MS:-60000}
+      # Closed runs waiting for their verification before the next run
+      # holds in `starting`; failed runs in a row before the entrypoint exits.
+      XYNTHEX_MAX_PENDING: ${XYNTHEX_MAX_PENDING:-2}
+      XYNTHEX_MAX_FAILURES: ${XYNTHEX_MAX_FAILURES:-5}
+      # The history store on the runs volume (XM9-M1b); 0 turns it off.
+      XYNTHEX_HISTORY: ${XYNTHEX_HISTORY:-1}
+      XYNTHEX_SIGNED_AUTH_PUBKEY_FILE: ${XYNTHEX_SIGNED_AUTH_PUBKEY_FILE:-/data/auth/ed25519.pub}
+      XYNTHEX_CORS_ORIGIN: ${XYNTHEX_CORS_ORIGIN:-}
+    secrets:
+      - source: xynthex_operator_token
+        target: xynthex_operator_token
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+      - source: xynthex_account_tokens
+        target: xynthex_account_tokens
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+    volumes:
+      - runs:/data/runs
+      - auth_data:/data/auth:ro
+    ports:
+      - "${XYNTHEX_FIX_PORT:-9878}:9878"
+      - "${XYNTHEX_SBE_OE_PORT:-9879}:9879"
+      - "${XYNTHEX_SBE_MD_PORT:-9880}:9880"
+      - "${XYNTHEX_API_PORT:-8444}:8080"
+    stop_grace_period: 3m
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 4096M
+        reservations:
+          memory: 512M
+          cpus: "2"
+      update_config: { order: stop-first }
+      restart_policy: { condition: any, delay: 10s, max_attempts: 5, window: 10m }
+    networks: [xynthex]
+
+  auth:
+    image: ${XYNTHEX_IMAGE_REPO:-ghcr.io/quantstratum/xynthex}/auth:${XYNTHEX_IMAGE_TAG:-latest}
+    environment:
+      XYNTHEX_AUTH_LISTEN: "0.0.0.0:8081"
+      XYNTHEX_AUTH_DB: /data/auth/auth.db
+      XYNTHEX_AUTH_PRIVATE_KEY_FILE: /data/auth/ed25519.key
+      XYNTHEX_AUTH_PUBLIC_KEY_FILE: /data/auth/ed25519.pub
+      XYNTHEX_PUBLIC_URL: ${XYNTHEX_PUBLIC_URL:-http://localhost:8080}
+      XYNTHEX_SERVE_URL: http://serve:8080
+      XYNTHEX_OPERATOR_TOKEN_FILE: /run/secrets/xynthex_operator_token
+      XYNTHEX_GUEST_ENABLED: ${XYNTHEX_GUEST_ENABLED:-1}
+      XYNTHEX_ADMIN_EMAILS: ${XYNTHEX_ADMIN_EMAILS:-}
+      XYNTHEX_API_ORIGIN: ${XYNTHEX_API_ORIGIN:-}
+      XYNTHEX_FIX_ENDPOINT: ${XYNTHEX_FIX_ENDPOINT:-}
+      XYNTHEX_SBE_OE_ENDPOINT: ${XYNTHEX_SBE_OE_ENDPOINT:-}
+      XYNTHEX_SBE_MD_ENDPOINT: ${XYNTHEX_SBE_MD_ENDPOINT:-}
+    secrets:
+      - source: xynthex_operator_token
+        target: xynthex_operator_token
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+    volumes:
+      - auth_data:/data/auth
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 256M
+      update_config: { order: stop-first }
+      restart_policy: { condition: any }
+    networks: [xynthex]
+
+  web:
+    image: ${XYNTHEX_IMAGE_REPO:-ghcr.io/quantstratum/xynthex}/web:${XYNTHEX_IMAGE_TAG:-latest}
+    environment:
+      XYNTHEX_GATEWAY: ${XYNTHEX_GATEWAY:-serve:8080}
+      XYNTHEX_AUTH: ${XYNTHEX_AUTH:-auth:8081}
+    ports:
+      - "${XYNTHEX_WEB_PORT:-8080}:8080"
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 128M
+      update_config: { order: start-first, parallelism: 1 }
+      restart_policy: { condition: any }
+    networks: [xynthex]
+
+volumes:
+  runs:
+  auth_data:
+
+secrets:
+  xynthex_operator_token:
+    external: true
+    name: ${XYNTHEX_OPERATOR_TOKEN_SECRET:-xynthex_operator_token_v1}
+  xynthex_account_tokens:
+    external: true
+    name: ${XYNTHEX_ACCOUNT_TOKENS_SECRET:-xynthex_account_tokens_v1}
+
+networks:
+  xynthex:
+    name: ${XYNTHEX_NETWORK:-xynthex}

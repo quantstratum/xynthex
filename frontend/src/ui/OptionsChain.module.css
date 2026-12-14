@@ -1,0 +1,789 @@
+/* The Options Chain screen: main column and a 360 px contract column. */
+.screen {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 4px;
+  min-height: 0;
+  overflow: hidden;
+}
+.mainColumn,
+.contractColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.chain {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+}
+.expiries {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  /* 44 px on one line, as before; on a narrow panel the strike window
+     wraps under the expiries rather than past the panel's edge. */
+  align-content: center;
+  row-gap: 4px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.caption {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+.expiry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font: 500 12px/16px var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.expiry:hover {
+  background: var(--bg-hover);
+}
+.expiry[aria-pressed='true'] {
+  border-color: var(--accent-default);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+.days {
+  color: var(--text-muted);
+  font: 400 11px/14px var(--font-num);
+}
+.expiry[aria-pressed='true'] .days {
+  color: inherit;
+}
+.select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.select select {
+  appearance: none;
+  width: 110px;
+  height: 28px;
+  padding: 0 28px 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font: 500 12px/16px var(--font-ui);
+}
+.select > :last-child {
+  position: absolute;
+  right: 8px;
+  pointer-events: none;
+}
+.toggles {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 34px;
+  padding: 0 12px;
+  flex-wrap: wrap;
+}
+.sideLabel {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.calls,
+.puts {
+  color: var(--text-secondary);
+  font: 600 10px/12px var(--font-ui);
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+.derivedBadge {
+  border: 1px dashed var(--status-sealing);
+  background: transparent;
+  color: var(--status-sealing);
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.6px;
+}
+.tableWrap {
+  /* The containing block of the cells' screen-reader text: without it that
+     text sits at the page's edge and widens the page on a narrow window. */
+  position: relative;
+  overflow-x: auto;
+}
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 12px/16px var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.table th {
+  height: 26px;
+  padding: 0 8px;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font: 600 10px/12px var(--font-ui);
+  letter-spacing: 0.8px;
+  text-align: right;
+  text-transform: uppercase;
+}
+.table td {
+  height: 28px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  text-align: right;
+  white-space: nowrap;
+}
+.table td[data-itm='true'] {
+  background: var(--option-itm);
+}
+.table th.strikeHead,
+.table td.strike {
+  width: 108px;
+  background: var(--bg-inset);
+  text-align: center;
+}
+.table td.strike {
+  font-weight: 600;
+}
+.greek {
+  color: var(--text-secondary) !important;
+}
+.iv {
+  color: var(--chart-vwap) !important;
+}
+.bid button {
+  color: var(--buy-text);
+}
+.ask button {
+  color: var(--sell-text);
+}
+.dash {
+  color: var(--text-muted);
+}
+.none {
+  color: var(--text-muted) !important;
+  text-align: center !important;
+}
+.priceButton {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.priceButton:hover {
+  text-decoration: underline;
+}
+.priceButton:focus-visible {
+  outline: 2px solid var(--accent-default);
+  outline-offset: 2px;
+}
+.table td.selectedCell {
+  outline: 1.5px solid var(--accent-default);
+  outline-offset: -1.5px;
+  background: var(--accent-subtle);
+}
+.table tr[data-selected='true'] .mark button {
+  font-weight: 600;
+}
+.atmPill {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--option-atm);
+  border-radius: 10px;
+  background: var(--status-sealing-subtle);
+  color: var(--option-atm);
+  font-weight: 600;
+}
+.atmLabel {
+  font: 600 10px/12px var(--font-ui);
+  letter-spacing: 0.8px;
+}
+.table .forwardRow td {
+  height: 14px;
+  padding: 0;
+  border-bottom: 0;
+  background: linear-gradient(var(--option-atm), var(--option-atm)) center / 100% 1px no-repeat;
+  text-align: center;
+}
+.forwardTag {
+  /* A filled amber chip on the forward line. */
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--option-atm);
+  color: var(--text-on-side);
+  font: 400 11px/14px var(--font-num);
+}
+.legendRow,
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  padding: 10px 12px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+.swatch[data-kind='itm'] {
+  background: var(--option-itm);
+  border: 1px solid var(--accent-default);
+}
+.swatch[data-kind='atm'] {
+  border: 1px solid var(--option-atm);
+  border-radius: 5px;
+}
+.swatch[data-kind='selected'] {
+  border: 1.5px solid var(--accent-default);
+}
+.swatch[data-kind='mark'] {
+  height: 2px;
+  background: var(--chart-vwap);
+}
+.swatch[data-kind='calls'] {
+  border: 1.5px solid var(--buy-default);
+  border-radius: 50%;
+}
+.swatch[data-kind='puts'] {
+  border: 1.5px solid var(--sell-default);
+}
+.lower {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 4px;
+  /* The smile and the term structure take the column's height left under
+     the chain: they grow to its bottom on a tall screen and shrink on a
+     short one (the term rows scroll under the chart), down to the
+     smile's floor, under which the column scrolls rather than cutting
+     them. */
+  flex: 1 1 0;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 240px;
+}
+.smile,
+.term {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* The term chart keeps its height; only the rows under it scroll. */
+.term > :not(.termRows) {
+  flex: none;
+}
+.termRows {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.panelTabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.panelTab {
+  height: 40px;
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-secondary);
+  font: 500 12px/16px var(--font-ui);
+}
+.panelTab[aria-selected='true'] {
+  border-bottom-color: var(--accent-default);
+  color: var(--text-primary);
+}
+.panelTab:disabled {
+  color: var(--text-muted);
+}
+.expiryChip {
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font: 400 11px/14px var(--font-num);
+}
+.smileBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+}
+.smileChart {
+  min-width: 0;
+  padding: 0 8px 8px;
+}
+.smileStats {
+  /* The containing block of the note's sr-only dt: positioned against the
+     page, it would extend it below the fold. */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 12px;
+  border-left: 1px solid var(--border-subtle);
+}
+.smileStats dt,
+.tileLabel {
+  display: block;
+  color: var(--text-muted);
+  font: 500 11px/14px var(--font-ui);
+}
+.smileStats dd {
+  margin: 2px 0 0;
+}
+.statValue {
+  font: 600 16px/20px var(--font-num);
+}
+/* Two classes: the smile's note is a dd, and keeps the p's place. */
+.note,
+.smileStats dd.note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 15px;
+}
+.panelTitle {
+  margin: 0;
+  padding: 12px;
+  font: 600 13px/16px var(--font-ui);
+}
+.termTable {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 12px/16px var(--font-num);
+}
+.termTable th {
+  padding: 4px 12px;
+  color: var(--text-muted);
+  font: 600 10px/12px var(--font-ui);
+  letter-spacing: 0.8px;
+  text-align: right;
+  text-transform: uppercase;
+}
+.termTable td {
+  height: 24px;
+  padding: 0 12px;
+  text-align: right;
+}
+.termTable th:first-child,
+.termTable td:first-child {
+  text-align: left;
+}
+.termTable tr[data-selected='true'] td {
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+.contract {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+.contractHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.contractSymbol {
+  font: 600 14px/18px var(--font-num);
+}
+.callBadge {
+  background: var(--buy-subtle);
+  color: var(--buy-text);
+}
+.putBadge {
+  background: var(--sell-subtle);
+  color: var(--sell-text);
+}
+.iconButton {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+.quote {
+  display: flex;
+  gap: 20px;
+  align-items: flex-end;
+}
+.bigMark {
+  font: 600 22px/28px var(--font-num);
+}
+.quoteValue {
+  font: 400 13px/18px var(--font-num);
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+.terms {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+.terms > div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.terms dt {
+  color: var(--text-muted);
+}
+.terms dd {
+  margin: 0;
+}
+.miniBook {
+  flex: 0 0 auto;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.chartHost {
+  position: relative;
+}
+/* The smile fills its panel's height (the chart host is positioned and
+   the plot fills it), down to 120 px. */
+.smileBody {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.smileChart {
+  display: flex;
+  flex-direction: column;
+}
+.smileChart > .chartHost {
+  flex: 1 1 auto;
+  /* Side by side: low enough that the plot and its x axis fit the lower
+     panels' floor (stacked, under 1024 px, it keeps 180 px). */
+  min-height: 120px;
+}
+/* On a short screen the chart and its stats shrink with the panel: the
+   stats scroll rather than run past its bottom. */
+.smileChart {
+  min-height: 0;
+}
+.smileStats {
+  min-height: 0;
+  overflow-y: auto;
+}
+.tooltip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated, var(--bg-panel));
+  font: 400 11px/15px var(--font-num);
+  pointer-events: none;
+}
+.swatch[data-kind='band'] {
+  background: var(--accent-subtle);
+}
+.swatch[data-kind='open'] {
+  height: 0;
+  border-top: 1.5px dashed var(--text-muted);
+  border-radius: 0;
+}
+.swatch[data-kind='compare'] {
+  height: 0;
+  border-top: 1.5px dotted var(--text-secondary);
+  border-radius: 0;
+}
+/* The mini book sizes to its three levels a side, not to the panel. */
+.miniBook [aria-label='depth ladder'][data-show] > div:not([data-x]) {
+  flex: 0 0 auto;
+}
+/* Dense enough that the ticket's preview and Send fit a 900 px window. */
+.contract {
+  gap: 6px;
+  padding: 8px 12px;
+}
+.contract .tiles {
+  gap: 4px;
+}
+.contract .tile {
+  padding: 4px 8px;
+}
+.miniBook table thead {
+  display: none;
+}
+.miniBook td {
+  height: 18px;
+}
+
+.tabGroup {
+  display: flex;
+  align-items: stretch;
+}
+
+/* The 1440 x 900 fit: all 23 columns, the smile axis and the last term row in view. */
+.screen {
+  grid-template-columns: minmax(0, 1fr) 320px;
+}
+.table th,
+.table td {
+  padding: 0 4px;
+}
+.table td {
+  height: 24px;
+}
+.table th.strikeHead,
+.table td.strike {
+  width: 92px;
+}
+.toggles {
+  flex-wrap: nowrap;
+  gap: 10px;
+  white-space: nowrap;
+}
+.toggles label {
+  font-size: 12px;
+}
+.legendRow,
+.legend {
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+.lower {
+  grid-template-columns: minmax(0, 1fr) 320px;
+}
+.smileBody {
+  grid-template-columns: minmax(0, 1fr) 176px;
+}
+.smileStats {
+  gap: 6px;
+  padding: 8px 12px;
+}
+.statValue {
+  font-size: 14px;
+  line-height: 18px;
+}
+.termTable td {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+/* Price and size, as the frame's mini book: the running total is the main book's. */
+.miniBook td:nth-child(3),
+.miniBook th:nth-child(3) {
+  display: none;
+}
+.toggles {
+  gap: 8px;
+  font-size: 11px;
+}
+.toggles label {
+  gap: 4px;
+  font-size: 11px;
+}
+.toggles .derivedBadge {
+  letter-spacing: 0.2px;
+}
+
+/* Under 1440 px the Calls / Columns / Puts row wraps instead of running
+   past the panel's edge (it was cut off at "Puts"). */
+@media (width < 1440px) {
+  .toggles {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding-block: 4px;
+  }
+  /* The smile's legend and its tab row wrap whole items onto more lines
+     instead of drawing over each other or cutting a badge. */
+  .legendRow,
+  .legend {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .panelTabs {
+    flex-wrap: wrap;
+    row-gap: 0;
+    height: auto;
+    min-height: 40px;
+  }
+  .panelTab,
+  .expiryChip,
+  .panelTabs > * {
+    white-space: nowrap;
+  }
+  /* The click hint wraps rather than being cut at the panel's edge. */
+  .legendRow > .caption {
+    white-space: normal;
+  }
+  .tabGroup {
+    flex-wrap: wrap;
+  }
+}
+/* Narrow: the smile over the term structure, and the chart over its
+   stats, not side by side in a sliver. */
+@media (width < 1024px) {
+  .lower,
+  .smileBody {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Stacked, the two panels keep their own heights and the page scrolls. */
+  .lower {
+    flex: 0 0 auto;
+    grid-template-rows: none;
+  }
+  .termRows {
+    flex: none;
+    overflow-y: visible;
+  }
+  /* Stacked, nothing limits the smile's height: its plot keeps 180 px (the
+     120 px floor is for the side-by-side panels on a short screen). */
+  .smileChart > .chartHost {
+    min-height: 180px;
+  }
+}
+
+/* The chain beside an option on the Trade screen. */
+.compact {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* Only the rows scroll: the expiry strip and the strike window stay above
+   them, and the column header sticks at the scroller's top. */
+.compactRows {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* The rows update in place: the browser never moves the scroll for them. */
+  overflow-anchor: none;
+}
+.compactRows thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-panel);
+}
+.compactRows thead th.strikeHead {
+  background: var(--bg-inset);
+}
+.windowPick {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-left: auto;
+}
+/* In a column narrower than the select (the Trade screen's compact chain
+   at 500 px), the select shrinks with it rather than spill out. */
+.windowPick > .select,
+.windowPick select {
+  max-width: 100%;
+  min-width: 0;
+}
+/* Under 1024 px (no full layout is promised): the contract column goes
+   under the chain instead of taking 360 px beside it. */
+@media (width < 1024px) {
+  .screen {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+    overflow: auto;
+  }
+  .contractColumn {
+    overflow: visible;
+  }
+}
+
+/* The compact chain's header, tight so the rows keep their height: the
+   expiries one line each (date, then days), the strike window beside
+   them where it fits, a lower column header. */
+.compact .expiries {
+  min-height: 32px;
+  padding: 3px 8px;
+  gap: 4px;
+  row-gap: 3px;
+}
+.compact .expiry {
+  flex-direction: row;
+  gap: 4px;
+  padding: 2px 6px;
+  line-height: 16px;
+}
+.compact .select select {
+  height: 24px;
+}
+.compact .table th {
+  height: 20px;
+}
+
+/* The strike stays readable while either side scrolls under it: it sticks
+   to the scroll box's left edge (the puts scrolled in) and its right edge
+   (the calls). */
+.table [data-sticky='both'] {
+  position: sticky;
+  left: 0;
+  right: 0;
+  z-index: 1;
+}
+.table th[data-sticky='both'] {
+  z-index: 2;
+}
+
+/* Wrapped, the column checkboxes stand in rows 24 px apart at least, so
+   each 14 px box keeps a 24 px target's spacing (WCAG 2.5.8). */
+@media (width < 1440px) {
+  .toggles label {
+    min-height: 24px;
+  }
+}

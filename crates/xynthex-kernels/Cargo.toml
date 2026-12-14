@@ -1,0 +1,32 @@
+[package]
+name = "xynthex-kernels"
+description = "Float kernels on libm: the exchange Black-76 and the fundamental GBM and jump kernel."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/xynthex-kernels"
+readme = "../../README.md"
+keywords = ["black76", "options", "pricing", "simulation", "gbm"]
+categories = ["mathematics", "simulation", "finance"]
+publish = true
+
+[dependencies]
+# Pinned by Cargo.lock; the exact version enters the manifest and the core
+# fingerprint (CORE 8.5, 10.2).
+libm.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The test oracle of ECON 6.8, never a dependency of the kernels themselves.
+expiration_date = { workspace = true }
+positive = "0.8"
+proptest = { version = "1.6", default-features = false, features = ["std"] }
+optionstratlib = { version = "0.24", default-features = false, features = ["pricing"] }
+
+[lints]
+workspace = true

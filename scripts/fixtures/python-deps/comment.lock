@@ -1,0 +1,3 @@
+foo==1.0 \
+    # comment
+    --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

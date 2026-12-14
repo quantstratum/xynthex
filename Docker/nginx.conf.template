@@ -1,0 +1,98 @@
+# The frontend and the gateway on one origin. The gateway's name is
+# resolved per request, so nginx starts while serve is still starting
+# (or between two runs).
+#
+# The security headers are in one file (nginx-security-headers.conf),
+# included in every location that has its own add_header: nginx inherits
+# add_header only into a location with none.
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    server_tokens off;
+
+    resolver ${NGINX_RESOLVER} valid=10s ipv6=off;
+    set $gateway ${XYNTHEX_GATEWAY};
+    set $auth_service ${XYNTHEX_AUTH};
+
+    include /etc/nginx/snippets/security-headers.conf;
+
+    # Text answers compressed (about a third of the bytes for the scripts).
+    # text/html is always in; /ws is proxied as an upgrade and not touched.
+    gzip on;
+    gzip_comp_level 6;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    location /ws {
+        proxy_pass http://$gateway;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+
+    # The gateway down or not answering (between runs, a deploy): a short
+    # JSON body with the same status, not nginx's HTML page. The gateway's
+    # own error answers pass through unchanged (no proxy_intercept_errors).
+    location /api/ {
+        proxy_pass http://$gateway;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # Account answers are never kept by the browser or a proxy.
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+        error_page 502 @api_502;
+        error_page 503 @api_503;
+        error_page 504 @api_504;
+    }
+
+    location @api_502 {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+        return 502 '{"error":"gateway unavailable"}';
+    }
+
+    location @api_503 {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+        return 503 '{"error":"gateway unavailable"}';
+    }
+
+    location @api_504 {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+        return 504 '{"error":"gateway unavailable"}';
+    }
+
+    location /auth/ {
+        proxy_pass http://$auth_service;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+        error_page 502 @api_502;
+        error_page 503 @api_503;
+        error_page 504 @api_504;
+    }
+
+    location /assets/ {
+        # One Cache-Control header: `expires` would add a second one.
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    location / {
+        try_files $uri /index.html;
+        add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+}
