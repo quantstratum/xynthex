@@ -1,7 +1,8 @@
 //! The market profile of the `serve` presets (XM8-26): the option marks
 //! of [`MarketProfile::LIQUID`] are free of static arbitrage on every chain
 //! the preset lists, in a run and over the forwards a run can reach, and a
-//! run with the profile (fundamental block version 12) replays and
+//! run with the profile (fundamental block version 12, or 14 with the
+//! funding on the epoch grid of the `serve` presets) replays and
 //! re-simulates to its hashes.
 
 use std::collections::BTreeMap;
@@ -221,6 +222,79 @@ fn a_profiled_run_replays_and_resimulates() {
     assert_eq!(
         m.fundamental.version,
         xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET
+    );
+    assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
+    let r = resim(&m, &fingerprint_input()).unwrap();
+    let results = m.results.unwrap();
+    assert_eq!(r.input_hash, results.input_hash);
+    assert_eq!(r.output_hash, results.output_hash);
+}
+
+/// The funding instants a run publishes.
+#[derive(Default)]
+struct Fundings {
+    at: Vec<SimTime>,
+}
+
+impl HubSink<Out> for Fundings {
+    fn dispatched(&mut self, _: Trace, _: u64) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn sealed(&mut self, _: &RunResults) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn committed(&mut self, _: u64, t: SimTime, outputs: &[Out]) -> Result<(), HubGone> {
+        for Out(o) in outputs {
+            if let VenueOutput::Funding(_) = o {
+                self.at.push(t);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// QA item 58: the `serve` presets fund on the epoch grid of `H` (ECON
+/// 15.3) rather than `H` after their start, so a run that its carried
+/// start puts across 16:00 UTC funds there, where one counted from its
+/// start would not. The run writes fundamental block version 14, replays
+/// and re-simulates to its hashes: its record rebuilds the grid.
+#[test]
+fn a_run_on_the_funding_grid_funds_inside_it_and_replays() {
+    const NS: u64 = 1_000_000_000;
+    const H: u64 = 8 * 3_600 * NS;
+    let mut cfg = RFullConfig::seconds(11, 3)
+        .with_market(MarketProfile::LIQUID)
+        .with_funding_on_grid();
+    cfg.options_mms = 1;
+    cfg.noise_traders = 2;
+    cfg.arbitrageur = false;
+    cfg.strikes.count = 2;
+    // A carried start 2 s before 16:00 UTC, the next grid instant after the
+    // preset's 09:00.
+    cfg.start = SimTime((cfg.start.0 / H + 1) * H - 2 * NS);
+    cfg.validate().unwrap();
+    let at = cfg.first_funding(cfg.start).expect("an instant");
+    assert_eq!(at.0 % H, 0, "on the grid");
+    assert!(at < cfg.end(), "inside the run");
+    let counted = RFullConfig {
+        funding_on_grid: false,
+        ..cfg.clone()
+    };
+    assert!(counted.first_funding(cfg.start).expect("an instant") > cfg.end());
+    let mut hub = Fundings::default();
+    let live = run_with_hub(
+        &cfg,
+        &mut Afap,
+        true,
+        xynthex_scenarios::rfull::HostOptions::CHECKED,
+        &mut hub,
+    );
+    assert_eq!(hub.at, vec![at], "one funding, at 16:00");
+    let dir = support::RunDir::new("market-profile-funding-grid");
+    let m = write_rfull_run(&dir, &cfg, &live, fingerprint_input()).unwrap();
+    assert_eq!(
+        m.fundamental.version,
+        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID
     );
     assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
     let r = resim(&m, &fingerprint_input()).unwrap();

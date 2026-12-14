@@ -2218,6 +2218,16 @@ cost of carry that rule 3 uses for dated futures.
 - Each funding event records `Pbar`, the number of valid samples, `i`,
   `rate`, `mark_P` and the per-account amounts, and is part of the tape.
 
+**As implemented (QA item 58).** The epoch grid above is what a
+continuous run (XM9-M4) and the `serve` presets `seconds` and `short`
+(`RFullConfig::funding_on_grid`) use, premium samples included: each
+`serve` run continues the simulated clock of the one before, so the next
+funding instant stays put from run to run and the run that reaches it
+funds. B4, R-M3, the library and every run recorded before keep their
+first funding `H` after `t_0` (and premium samples from `t_0`), so
+their records replay as they ran; the fundamental block version says
+which (`docs/design/core-sequencer.md`, R-FULL groups).
+
 ## 16. Futures PnL mode for v1
 
 v1 declares continuous mark to market in equity, with cash realised on

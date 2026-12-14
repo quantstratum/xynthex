@@ -1782,8 +1782,16 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         .ok_or(bad("scenario.preset"))?
         .to_owned();
     let mut scenario = match preset.as_str() {
-        "seconds" => RFullConfig::seconds(seed, length()?).with_market(MarketProfile::LIQUID),
-        "short" => RFullConfig::short(seed, length()?).with_market(MarketProfile::LIQUID),
+        // QA item 58: each run continues the simulated clock of the one
+        // before (soft continuity), so funding follows the epoch grid of
+        // `H` (ECON 15.3) rather than the start, or no run would ever
+        // reach it.
+        "seconds" => RFullConfig::seconds(seed, length()?)
+            .with_market(MarketProfile::LIQUID)
+            .with_funding_on_grid(),
+        "short" => RFullConfig::short(seed, length()?)
+            .with_market(MarketProfile::LIQUID)
+            .with_funding_on_grid(),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.
@@ -2849,6 +2857,91 @@ mod tests {
         let terms = run_funding(&c).expect("terms");
         assert_eq!(terms.first.0 % H, 0, "on the grid");
         assert_eq!(terms.first.0 - c.start.0, 20_640_000_000_000, "16:00");
+    }
+
+    /// QA item 58: each run of the `seconds` preset continues the
+    /// simulated clock of the one before (soft continuity), but its funding
+    /// was armed `H` after its own start, so no run ever funded and the
+    /// countdown restarted at every run. The preset funds on the epoch grid
+    /// of `H` (ECON 15.3) and records it (fundamental block version 14):
+    /// over consecutive 20 minute runs continued from their carries, the
+    /// next funding instant stays put, the countdown goes down from run to
+    /// run, and the run that reaches 16:00 UTC holds the funding instant.
+    #[test]
+    fn the_seconds_preset_funds_on_the_grid_across_continued_runs() {
+        const H: u64 = 8 * 3_600 * 1_000_000_000;
+        let runs =
+            std::env::temp_dir().join(format!("xynthex-funding-grid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runs);
+        std::fs::create_dir_all(&runs).expect("runs dir");
+        let text = format!(
+            r#"{{
+                "scenario": {{ "preset": "seconds", "seed": 7, "length": 1200 }},
+                "run_dir": "{}",
+                "runs_dir": "{}",
+                "continue": true,
+                "speed": "1",
+                "gateway": {{}}
+            }}"#,
+            runs.join("run").display(),
+            runs.display()
+        );
+        let fresh = parse_config(&text).expect("valid config");
+        assert!(
+            fresh.scenario.funding_on_grid,
+            "the preset funds on the grid"
+        );
+        assert_eq!(
+            crate::run_files::rfull_manifest(
+                &fresh.scenario,
+                crate::run_files::fingerprint_input()
+            )
+            .expect("manifest")
+            .fundamental
+            .version,
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID,
+            "recorded, so a replay rebuilds the grid"
+        );
+        // The first run, at the preset's 09:00 UTC: the next grid instant
+        // is 16:00, not 17:00.
+        let first = run_funding(&fresh.scenario).expect("terms").first;
+        assert_eq!(first.0 % H, 0, "on the grid");
+        assert_eq!(first.0 - fresh.scenario.start.0, 7 * 3_600 * 1_000_000_000);
+        let identity = scenario_identity("seconds", &fresh.scenario);
+        let mut end = fresh.scenario.end();
+        let mut left = first.0 - fresh.scenario.start.0;
+        let mut funded = None;
+        for run in 1..=30 {
+            Carry {
+                t: end,
+                index: Decimal::ONE_THOUSAND,
+                fundamental: Decimal::ONE_THOUSAND,
+                preset: "seconds".to_owned(),
+                identity: identity.clone(),
+            }
+            .write(&runs.join(CARRY_FILE))
+            .expect("carry");
+            let mut cfg = parse_config(&text).expect("valid config");
+            let (continued, warnings) = continue_from_carry(&mut cfg);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert!(matches!(continued, Continued::Carried(..)), "{continued:?}");
+            let s = &cfg.scenario;
+            let terms = run_funding(s).expect("terms");
+            if terms.first <= s.end() {
+                funded = Some((run, terms.first));
+                break;
+            }
+            // The same instant as the run before, closer: the countdown
+            // goes on rather than starting over at 8 h.
+            assert_eq!(terms.first, first, "run {run}");
+            let now = terms.first.0 - s.start.0;
+            assert!(now < left, "run {run}: {now} after {left}");
+            left = now;
+            end = s.end();
+        }
+        let (run, at) = funded.expect("a run reaches the funding instant");
+        assert_eq!(at, first, "the 16:00 instant, run {run}");
+        let _ = std::fs::remove_dir_all(&runs);
     }
 
     /// Once the run has ended (the driver thread sets

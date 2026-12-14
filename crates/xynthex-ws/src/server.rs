@@ -2453,11 +2453,11 @@ async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respons
     path = "/api/v1/funding/{id}",
     tag = "Reference data",
     operation_id = "getFunding",
-    summary = "The last funding record of a perpetual",
-    description = "`funding` is `null` for an instrument that is not a perpetual, and before the first funding.",
+    summary = "The last funding record and the predicted funding of a perpetual",
+    description = "`funding` is the last published funding record: `null` for an instrument that is not a perpetual, and before the first funding. `predicted` is the rate the next funding event would publish if the premium of the view at `releaseT` held until then, with the next funding instant `nextFundingT`, as the WS `mark` of a perpetual carries it (`predictedFunding`): an estimate, never a record; `null` for an instrument that is not a perpetual, or from a server that runs without the run's funding terms (outside `serve`). In the public venue (the `seconds` and `short` presets) funding instants are on a fixed grid of the simulated clock, 00:00, 08:00 and 16:00 UTC for the default 8 h interval, and the clock runs on from run to run, so the countdown goes on across runs and the run that reaches an instant funds.",
     params(shapes::InstrumentPath),
     responses(
-        (status = 200, description = "The last funding record.", body = shapes::FundingAnswer),
+        (status = 200, description = "The last funding record and the prediction.", body = shapes::FundingAnswer),
         (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2472,9 +2472,22 @@ async fn rest_funding(
 ) -> Response {
     with_view(&s, &headers, |m| {
         let id = instrument_or_404(m, id)?;
-        let f = m.state().instruments[&id].funding.clone();
+        let st = m.state();
+        let view = &st.instruments[&id];
+        let f = view.funding.clone();
+        // The prediction the WS `mark` carries (13.8.2; QA item 58), at the
+        // release the answer is current to.
+        let (_, release_t) = m.release();
+        let predicted = s.run.funding.as_ref().and_then(|terms| {
+            terms.predict(
+                view,
+                st.index.map(|i| i.value),
+                xynthex_types::SimTime(release_t.0),
+            )
+        });
         Ok(json!({
             "instrument": id.0,
+            "predicted": predicted,
             "funding": f.map(|f| json!({
                 "t": t(f.t),
                 "rate": Published::from(f.rate),
