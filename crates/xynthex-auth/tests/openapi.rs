@@ -316,3 +316,29 @@ async fn every_documented_route_is_routed_and_answers_as_documented() {
         conforms(&doc, path, "get", status, &answer);
     }
 }
+
+/// Every `$ref` of the document names a schema it holds.
+#[test]
+fn every_reference_resolves() {
+    fn walk(v: &serde_json::Value, doc: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(r) = m.get("$ref").and_then(serde_json::Value::as_str) {
+                    let name = r.strip_prefix("#/components/schemas/").unwrap_or(r);
+                    if doc["components"]["schemas"].get(name).is_none() {
+                        out.push(r.to_owned());
+                    }
+                }
+                for x in m.values() {
+                    walk(x, doc, out);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, doc, out)),
+            _ => {}
+        }
+    }
+    let doc = doc();
+    let mut dangling = Vec::new();
+    walk(&doc, &doc, &mut dangling);
+    assert!(dangling.is_empty(), "dangling references: {dangling:?}");
+}

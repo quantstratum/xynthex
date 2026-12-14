@@ -66,7 +66,8 @@ colon. A path id that is not a `u32` is a plain text 400, an unknown path an emp
         crate::server::rest_equity,
         crate::server::rest_openapi,
     ),
-    components(schemas(shapes::ErrorBody)),
+    // The parameters' named schemas are not collected from `IntoParams`.
+    components(schemas(shapes::ErrorBody, InstrumentsFilter, Timeframe)),
     tags(
         (name = "Run", description = "The run's phase, clock, speed and constants."),
         (name = "Instruments", description = "Instrument definitions of your feed."),

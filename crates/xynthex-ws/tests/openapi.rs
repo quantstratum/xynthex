@@ -107,3 +107,29 @@ fn the_document_is_openapi_3_1_with_the_crate_version() {
         "bearer"
     );
 }
+
+/// Every `$ref` of the document names a schema it holds.
+#[test]
+fn every_reference_resolves() {
+    fn walk(v: &serde_json::Value, doc: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(r) = m.get("$ref").and_then(serde_json::Value::as_str) {
+                    let name = r.strip_prefix("#/components/schemas/").unwrap_or(r);
+                    if doc["components"]["schemas"].get(name).is_none() {
+                        out.push(r.to_owned());
+                    }
+                }
+                for x in m.values() {
+                    walk(x, doc, out);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, doc, out)),
+            _ => {}
+        }
+    }
+    let doc = serde_json::to_value(xynthex_ws::openapi::document()).expect("json");
+    let mut dangling = Vec::new();
+    walk(&doc, &doc, &mut dangling);
+    assert!(dangling.is_empty(), "dangling references: {dangling:?}");
+}

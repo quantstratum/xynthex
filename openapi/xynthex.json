@@ -1978,6 +1978,14 @@
           }
         }
       },
+      "InstrumentsFilter": {
+        "type": "string",
+        "description": "`active`: only instruments whose status is `Active`. `all`: every instrument of the run, plus `past`, the instruments of earlier runs this run does not list (from the history store). Omitted or any other value: every instrument of the run.",
+        "enum": [
+          "active",
+          "all"
+        ]
+      },
       "Level": {
         "type": "object",
         "description": "One book level, aggregated by price.",
