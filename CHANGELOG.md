@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-14
+
+### Fixed
+
+- Frontend: ticket confirmations are compact and never cover the price or quantity fields; the far limit percentage comes from one value; the crossed stop preview shows the warning and the amount in full; Enter on a confirm moves focus to the safe button.
+- Frontend: the options chain forward label shows only "F <price>" in the strike column (index in the tooltip) and covers no cell; folded indicator chips sit in their own strip under the chart; the legend toggle chevron turns.
+- Frontend: the Add funds form accepts digits only, validates inline (the service's limit of 10^15 quanta per amount), keeps Deposit disabled while invalid, shows the lot equivalence for XYZ and reports results on a fixed line that moves nothing.
+- Auth: the POST /auth/deposit description states the real limit (10^15 per amount, not 10^18).
+
 ## [1.0.7] - 2026-12-14
 
 ### Fixed
