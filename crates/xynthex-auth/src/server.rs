@@ -609,6 +609,7 @@ async fn create_api_key(
         user_id: user.id.clone(),
         label: label.to_owned(),
         prefix,
+        suffix: token_suffix(&token),
         role: requested_role,
         expires_at: exp,
         revoked_at: None,
@@ -813,6 +814,14 @@ fn user_view(user: &UserRecord) -> serde_json::Value {
     })
 }
 
+/// The last four characters of a token: the end of its signature, distinct
+/// per key, where the start (the encoded claims) is the same for every key
+/// of an account. Only these are kept, never the token.
+fn token_suffix(token: &str) -> String {
+    let skip = token.chars().count().saturating_sub(4);
+    token.chars().skip(skip).collect()
+}
+
 fn json_err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
@@ -952,6 +961,25 @@ mod tests {
             .expect("valid api key");
         assert_eq!(api_claims.role, AccountRole::MarketMaker);
         assert_eq!(api_claims.kind, TokenKind::ApiKey);
+
+        // The list tells keys apart by their created time and the token's
+        // last four characters, and never returns the token itself.
+        let listed = client
+            .get(format!("{base}/auth/api-keys"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .expect("list")
+            .text()
+            .await
+            .expect("body");
+        assert!(!listed.contains(api_tok), "the list leaks the token");
+        let listed: serde_json::Value = serde_json::from_str(&listed).expect("json");
+        let key = &listed["keys"][0];
+        assert_eq!(key["label"], "bot-1");
+        assert_eq!(key["suffix"], api_tok[api_tok.len() - 4..]);
+        assert!(key["created_at"].as_u64().expect("created") > 0);
+        assert_eq!(key, &key_resp["key"]);
 
         // Logout deletes guest account immediately.
         let lo = client
