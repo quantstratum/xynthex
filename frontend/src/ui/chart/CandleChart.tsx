@@ -315,22 +315,27 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
   // A narrow chart, or a short price pane, has the legend on one line (QA
   // 60): the OHLC and the change, with a toggle for the rest (shown on
   // hover too). At 768 x 757 five lines covered a third of the pane.
-  const wrapRef = useRef<HTMLDivElement>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   // The oscillator panes that fit at 60 px each under a 240 px price pane;
   // the others fold into chips the user can expand (QA 69: on an option,
-  // over the chain, RSI and MACD were squashed to 25 px each).
-  const box = useBoxSize(wrapRef);
+  // over the chain, RSI and MACD were squashed to 25 px each). The chips
+  // stand in a strip under the chart that the canvas gives its height to
+  // (QA r14: over the price pane they covered the volume bars). The box
+  // measured holds the canvas and the strip, so its height does not
+  // change when the strip comes or goes.
+  const stageRef = useRef<HTMLDivElement>(null);
+  const stage = useBoxSize(stageRef);
   const [unfolded, setUnfolded] = useState<Oscillator | null>(null);
-  const fold = useMemo(
+  const { fold, canvas } = useMemo(
     () =>
-      foldPanes(
-        box.height,
+      foldWithStrip(
+        stage.height,
         OSCILLATORS.filter((o) => on.has(o)),
         unfolded,
       ),
-    [box.height, on, unfolded],
+    [stage.height, on, unfolded],
   );
+  const box = { width: stage.width, height: canvas };
   // The overlays the canvas draws: the folded oscillators are not among them.
   const paned = useMemo(
     () => new Set([...on].filter((o) => !(fold.folded as readonly string[]).includes(o))),
@@ -626,157 +631,157 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
           <Icon name="expand" />
         </button>
       </div>
-      <div className={styles.body}>
-        <div className={styles.printBox}>
-          <div className={styles.canvasWrap} ref={wrapRef}>
-            <div
-              role="group"
-              ref={readoutRef}
-              className={styles.readout}
-              aria-label="chart readout"
-              data-chart-figures=""
-              data-tight={tight}
-              data-collapsed={collapsed}
-            >
-              {instrument !== undefined && (
-                <span className={styles.legendHead}>
-                  <span className={ui.label}>
-                    {instrument.symbol} · {timeframeLabel(tf)}
-                  </span>
-                  {shown === undefined ? (
-                    <span className={ui.muted}>No trades since connecting.</span>
-                  ) : (
-                    <span className={ui.num}>
-                      <span className={styles.wide}>
-                        <span className={ui.muted}>O</span>{' '}
-                        <span data-figure="">{showPrice(shown.open, instrument.tick)}</span>{' '}
-                        <span className={ui.muted}>H</span>{' '}
-                        <span data-figure="">{showPrice(shown.high, instrument.tick)}</span>{' '}
-                        <span className={ui.muted}>L</span>{' '}
-                        <span data-figure="">{showPrice(shown.low, instrument.tick)}</span>{' '}
-                      </span>
-                      <span className={ui.muted}>C</span>{' '}
-                      <span className={shown.close >= shown.open ? ui.buy : ui.sell} data-figure="">
-                        {showPrice(shown.close, instrument.tick)}
-                      </span>{' '}
-                      <span
-                        className={
-                          shown.close >= (bars[at - 1]?.close ?? shown.open) ? ui.buy : ui.sell
-                        }
-                        data-figure=""
-                        data-testid="chart-change"
-                      >
-                        {changeText(
-                          shown.close,
-                          bars[at - 1]?.close ?? shown.open,
-                          instrument.tick,
-                        )}
-                      </span>{' '}
-                      <span className={styles.wide}>
-                        <span className={ui.muted}>Vol</span>{' '}
-                        <span data-figure="">
-                          {showQuantity(shown.volume, underlyingStep(instrument))}
+      <div className={styles.stage} ref={stageRef}>
+        <div className={styles.body}>
+          <div className={styles.printBox}>
+            <div className={styles.canvasWrap}>
+              <div
+                role="group"
+                ref={readoutRef}
+                className={styles.readout}
+                aria-label="chart readout"
+                data-chart-figures=""
+                data-tight={tight}
+                data-collapsed={collapsed}
+              >
+                {instrument !== undefined && (
+                  <span className={styles.legendHead}>
+                    <span className={ui.label}>
+                      {instrument.symbol} · {timeframeLabel(tf)}
+                    </span>
+                    {shown === undefined ? (
+                      <span className={ui.muted}>No trades since connecting.</span>
+                    ) : (
+                      <span className={ui.num}>
+                        <span className={styles.wide}>
+                          <span className={ui.muted}>O</span>{' '}
+                          <span data-figure="">{showPrice(shown.open, instrument.tick)}</span>{' '}
+                          <span className={ui.muted}>H</span>{' '}
+                          <span data-figure="">{showPrice(shown.high, instrument.tick)}</span>{' '}
+                          <span className={ui.muted}>L</span>{' '}
+                          <span data-figure="">{showPrice(shown.low, instrument.tick)}</span>{' '}
+                        </span>
+                        <span className={ui.muted}>C</span>{' '}
+                        <span
+                          className={shown.close >= shown.open ? ui.buy : ui.sell}
+                          data-figure=""
+                        >
+                          {showPrice(shown.close, instrument.tick)}
+                        </span>{' '}
+                        <span
+                          className={
+                            shown.close >= (bars[at - 1]?.close ?? shown.open) ? ui.buy : ui.sell
+                          }
+                          data-figure=""
+                          data-testid="chart-change"
+                        >
+                          {changeText(
+                            shown.close,
+                            bars[at - 1]?.close ?? shown.open,
+                            instrument.tick,
+                          )}
+                        </span>{' '}
+                        <span className={styles.wide}>
+                          <span className={ui.muted}>Vol</span>{' '}
+                          <span data-figure="">
+                            {showQuantity(shown.volume, underlyingStep(instrument))}
+                          </span>
                         </span>
                       </span>
-                    </span>
-                  )}
-                  {tight && (
-                    <button
-                      type="button"
-                      className={styles.legendToggle}
-                      aria-expanded={legendOpen}
-                      aria-label={legendOpen ? 'show less of the legend' : 'show the whole legend'}
-                      title={
-                        legendOpen
-                          ? 'Show less: the OHLC line only'
-                          : 'Show the whole legend: indicators and position'
-                      }
-                      onClick={() => {
-                        setLegendOpen((o) => !o);
-                      }}
-                    >
-                      <Icon name="chevron-down" size={12} />
-                    </button>
-                  )}
-                </span>
-              )}
-              {lines !== null && at >= 0 && (
-                <span
-                  className={`${ui.num} ${styles.studies}`}
-                  title="Indicators: chart geometry, not published values"
-                >
-                  {on.has('vwap') && (
-                    <span style={{ color: 'var(--chart-vwap)' }}>
-                      VWAP <span data-figure="">{studyText(lines.vwap[at], d, 1, at)}</span>
-                    </span>
-                  )}
-                  {on.has('ema20') && (
-                    <span style={{ color: 'var(--chart-ema-fast)' }}>
-                      EMA 20 <span data-figure="">{studyText(lines.ema20[at], d, 20, at)}</span>
-                    </span>
-                  )}
-                  {on.has('ema50') && (
-                    <span style={{ color: 'var(--chart-ema-slow)' }}>
-                      EMA 50 <span data-figure="">{studyText(lines.ema50[at], d, 50, at)}</span>
-                    </span>
-                  )}
-                  {on.has('bb') && (
-                    <span className={ui.muted}>
-                      BB{' '}
-                      <span data-figure="">
-                        {lines.bb.upper[at] === undefined || lines.bb.upper[at] === null
-                          ? studyText(null, d, 20, at)
-                          : `${groupThousands(formatGeometry(lines.bb.upper[at], d))} / ${groupThousands(formatGeometry(lines.bb.lower[at], d))}`}
+                    )}
+                    {tight && (
+                      <button
+                        type="button"
+                        className={styles.legendToggle}
+                        aria-expanded={legendOpen}
+                        aria-label={
+                          legendOpen ? 'show less of the legend' : 'show the whole legend'
+                        }
+                        title={
+                          legendOpen
+                            ? 'Show less: the OHLC line only'
+                            : 'Show the whole legend: indicators and position'
+                        }
+                        onClick={() => {
+                          setLegendOpen((o) => !o);
+                        }}
+                      >
+                        <Icon name="chevron-down" size={12} />
+                      </button>
+                    )}
+                  </span>
+                )}
+                {lines !== null && at >= 0 && (
+                  <span
+                    className={`${ui.num} ${styles.studies}`}
+                    title="Indicators: chart geometry, not published values"
+                  >
+                    {on.has('vwap') && (
+                      <span style={{ color: 'var(--chart-vwap)' }}>
+                        VWAP <span data-figure="">{studyText(lines.vwap[at], d, 1, at)}</span>
                       </span>
-                    </span>
-                  )}
-                </span>
-              )}
-              {instrument !== undefined && (
-                <PositionLegend orders={orders} store={store} instrument={instrument} />
+                    )}
+                    {on.has('ema20') && (
+                      <span style={{ color: 'var(--chart-ema-fast)' }}>
+                        EMA 20 <span data-figure="">{studyText(lines.ema20[at], d, 20, at)}</span>
+                      </span>
+                    )}
+                    {on.has('ema50') && (
+                      <span style={{ color: 'var(--chart-ema-slow)' }}>
+                        EMA 50 <span data-figure="">{studyText(lines.ema50[at], d, 50, at)}</span>
+                      </span>
+                    )}
+                    {on.has('bb') && (
+                      <span className={ui.muted}>
+                        BB{' '}
+                        <span data-figure="">
+                          {lines.bb.upper[at] === undefined || lines.bb.upper[at] === null
+                            ? studyText(null, d, 20, at)
+                            : `${groupThousands(formatGeometry(lines.bb.upper[at], d))} / ${groupThousands(formatGeometry(lines.bb.lower[at], d))}`}
+                        </span>
+                      </span>
+                    )}
+                  </span>
+                )}
+                {instrument !== undefined && (
+                  <PositionLegend orders={orders} store={store} instrument={instrument} />
+                )}
+              </div>
+              {!drawable ||
+              instrument === undefined ||
+              g === null ||
+              lines === null ||
+              scale === null ? (
+                <p className={ui.empty}>The chart needs a canvas.</p>
+              ) : (
+                <Canvas
+                  instrument={instrument}
+                  scale={scale}
+                  g={g}
+                  lines={lines}
+                  on={paned}
+                  kind={kind}
+                  tf={tf}
+                  shape={shape}
+                  orders={orders}
+                  store={store}
+                  onHover={setHover}
+                  at={at}
+                  legend={readoutRef}
+                />
               )}
             </div>
-            {!drawable ||
-            instrument === undefined ||
-            g === null ||
-            lines === null ||
-            scale === null ? (
-              <p className={ui.empty}>The chart needs a canvas.</p>
-            ) : (
-              <Canvas
-                instrument={instrument}
-                scale={scale}
-                g={g}
-                lines={lines}
-                on={paned}
-                kind={kind}
-                tf={tf}
-                shape={shape}
-                orders={orders}
-                store={store}
-                onHover={setHover}
-                at={at}
-                legend={readoutRef}
-              />
-            )}
-            {(fold.folded.length > 0 || fold.forced) && (
-              <FoldedPanes
-                fold={fold}
-                // Over the price pane's bottom left, clear of the attribution
-                // under the last pane.
-                top={
-                  (paneHeights(box.height, fold.paned.length)[0] ?? 0) -
-                  FOLDED_CHIP_PX -
-                  (fold.paned.length === 0 ? 20 : 4)
-                }
-                onExpand={setUnfolded}
-                onFold={() => {
-                  setUnfolded(null);
-                }}
-              />
-            )}
           </div>
         </div>
+        {hasChips(fold) && (
+          <FoldedPanes
+            fold={fold}
+            onExpand={setUnfolded}
+            onFold={() => {
+              setUnfolded(null);
+            }}
+          />
+        )}
       </div>
     </section>
   );
@@ -1972,32 +1977,49 @@ export function foldPanes(
   };
 }
 
-/** A folded pane's chip height (px). */
-const FOLDED_CHIP_PX = 20;
+/** Whether a fold has chips to show: a folded pane, or one shown past the room. */
+function hasChips(fold: PaneFold): boolean {
+  return fold.folded.length > 0 || fold.forced !== null;
+}
+
+/** The height of the strip of folded pane chips under the chart (px). */
+export const FOLDED_STRIP_PX = 26;
+
+/**
+ * The panes of a chart box `total` px tall that holds the canvas and, when
+ * a pane is folded, the strip of chips under it (QA r14): the canvas gives
+ * the strip its height, and the panes are folded again in what is left.
+ * A shorter canvas folds at least as much, so the strip never goes away
+ * because it came. `canvas` is the canvas's height.
+ */
+export function foldWithStrip(
+  total: number,
+  wanted: readonly Oscillator[],
+  unfolded: Oscillator | null,
+): { fold: PaneFold; canvas: number } {
+  const all = foldPanes(total, wanted, unfolded);
+  if (!hasChips(all)) return { fold: all, canvas: total };
+  const canvas = Math.max(1, total - FOLDED_STRIP_PX);
+  return { fold: foldPanes(canvas, wanted, unfolded), canvas };
+}
 
 /**
  * The folded indicator panes (QA 69): a chip each, which shows its pane
  * (the price pane gives way if it must); a pane shown past the room has a
- * chip that folds it again.
+ * chip that folds it again. In a strip of their own under the chart, over
+ * no candle or volume bar (QA r14).
  */
 function FoldedPanes({
   fold,
-  top,
   onExpand,
   onFold,
 }: {
   fold: PaneFold;
-  top: number;
   onExpand: (o: Oscillator) => void;
   onFold: () => void;
 }) {
   return (
-    <div
-      className={styles.foldedPanes}
-      role="group"
-      aria-label="folded indicator panes"
-      style={{ top: `${String(Math.max(0, top))}px` }}
-    >
+    <div className={styles.foldedPanes} role="group" aria-label="folded indicator panes">
       {fold.folded.map((o) => (
         <button
           key={o}

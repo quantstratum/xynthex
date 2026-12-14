@@ -208,7 +208,10 @@
   display: inline-flex;
   gap: 4px;
   align-items: center;
-  padding: 2px 8px;
+  /* 16 px tall, no taller than the strikes' text: the gap over and under
+     it keeps room for the forward label on the line (QA 71). */
+  padding: 0 8px;
+  line-height: 14px;
   border: 1px solid var(--option-atm);
   border-radius: 10px;
   background: var(--status-sealing-subtle);
@@ -231,21 +234,26 @@
   z-index: 2;
 }
 .forwardTag {
-  /* A filled amber chip centred on the forward line, clear of the prices'
-     glyphs above and below it; the pointer goes through to them. */
+  /* A filled amber chip centred on the forward line (QA 71): "F" and the
+     forward only, 8 px tall in the 9 px between the strikes' text over and
+     under the line, inside the strike column, so it covers no cell's text
+     (the index is in the cell's tooltip); the pointer goes through. */
   position: absolute;
   bottom: 0;
   left: 50%;
   z-index: 1;
-  padding: 0 6px;
-  border-radius: 6px;
+  box-sizing: border-box;
+  max-width: calc(100% - 4px);
+  height: 8px;
+  overflow: hidden;
+  padding: 0 4px;
+  border-radius: 3px;
   background: var(--option-atm);
   color: var(--text-on-side);
-  font: 400 11px/11px var(--font-num);
+  font: 600 9px/8px var(--font-num);
   white-space: nowrap;
-  /* A ring of the panel's colour parts it from the ATM pill it meets. */
-  box-shadow: 0 0 0 1px var(--bg-panel);
-  transform: translate(-50%, 50%);
+  /* Centred on the 1 px line, half a pixel under the cell's edge. */
+  transform: translate(-50%, calc(50% + 0.5px));
   pointer-events: none;
 }
 .legendRow,

@@ -395,7 +395,20 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
   return (
     <tr data-atm={p.atm} data-selected={selected} data-forward-below={fwd !== null}>
       <SideCells {...cells} i={row.call} side="call" strike={row.strike} />
-      <td className={styles.strike} data-sticky="both">
+      <td
+        className={styles.strike}
+        data-sticky="both"
+        // The forward label shows "F" and the forward only (QA 71): the whole
+        // text is this cell's tooltip.
+        title={
+          fwd === null
+            ? undefined
+            : forwardLabel(fwd, row.strike, {
+                index: forwardIndex ?? null,
+                next: nextStrike ?? null,
+              }).title
+        }
+      >
         {p.atm ? (
           <span className={styles.atmPill}>
             {showPublished(row.strike, decimalsOf(row.strike))}
@@ -1777,11 +1790,38 @@ export interface ForwardLine {
 }
 
 /**
+ * What the forward line's label says: on the line only "F" and the
+ * forward (QA 71: with the index it was 152 px wide and covered the calls'
+ * asks); the index and the strikes around the line are in the strike
+ * cell's tooltip and the label's accessible name.
+ */
+export function forwardLabel(
+  forward: PublishedDecimal,
+  strike: PublishedDecimal,
+  line: ForwardLine,
+): { text: string; aria: string; title: string } {
+  const f = showPublished(forward, 2);
+  const index = line.index === null ? null : showPublished(line.index, 2);
+  const k = showPublished(strike, decimalsOf(strike));
+  const where =
+    line.next === null
+      ? `above strike ${k}`
+      : `between strikes ${k} and ${showPublished(line.next, decimalsOf(line.next))}`;
+  return {
+    text: `F ${f}`,
+    aria: `forward ${f}${index === null ? '' : `, index ${index}`}, ${where}`,
+    title: `Forward ${f}${index === null ? '' : ` · index ${index}`}: the line ${where}`,
+  };
+}
+
+/**
  * The forward line's label: a chip centred on the bottom edge of the strike
  * cell of the row above the forward (QA 68). It is an overlay: it takes no
  * height, so no row moves when the forward crosses a strike (it was a table
  * row of its own, and every row under it moved 17 px with the ticks), and
- * it lets the pointer through to the prices under it.
+ * it lets the pointer through to the prices under it. It stays inside the
+ * strike column and in the gap between the strikes' text over and under
+ * the line, so it covers no cell's text (QA 71).
  */
 function ForwardTag({
   forward,
@@ -1792,24 +1832,10 @@ function ForwardTag({
   strike: PublishedDecimal;
   line: ForwardLine;
 }) {
-  const f = showPublished(forward, 2);
-  const index = line.index === null ? null : showPublished(line.index, 2);
-  const k = showPublished(strike, decimalsOf(strike));
-  const where =
-    line.next === null
-      ? `above strike ${k}`
-      : `between strikes ${k} and ${showPublished(line.next, decimalsOf(line.next))}`;
+  const l = forwardLabel(forward, strike, line);
   return (
-    <span
-      className={styles.forwardTag}
-      role="note"
-      aria-label={`forward ${f}${index === null ? '' : `, index ${index}`}, ${where}`}
-      data-testid="forward-line"
-    >
-      <span aria-hidden="true">
-        F {f}
-        {index === null ? '' : ` · index ${index}`}
-      </span>
+    <span className={styles.forwardTag} role="note" aria-label={l.aria} data-testid="forward-line">
+      <span aria-hidden="true">{l.text}</span>
     </span>
   );
 }

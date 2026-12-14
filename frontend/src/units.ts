@@ -388,6 +388,24 @@ export function formatAmount(amount: Quanta, quantum: PublishedDecimal): string 
   return formatScaled({ mantissa: amount * q.mantissa, scale: q.scale });
 }
 
+/** A field of ASCII digits as a whole count (a deposit amount), or `null` for anything else. */
+export function wholeCount(text: string): bigint | null {
+  return /^[0-9]+$/.test(text) ? BigInt(text) : null;
+}
+
+/** `whole` cash units (whole USDC) in quanta of `10^-decimals`. */
+export function quantaOfWholeCash(whole: bigint, decimals: number): Quanta {
+  if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 28) {
+    throw new UnitsError(`cash decimals out of range: ${decimals}`);
+  }
+  return (whole * pow10(decimals)) as Quanta;
+}
+
+/** The whole cash units in `amount` quanta of `10^-decimals`, rounded toward zero. */
+export function wholeCashOf(amount: Quanta, decimals: number): bigint {
+  return amount / quantaOfWholeCash(1n, decimals);
+}
+
 // ----- exact decimal arithmetic for derived values (XM8-02) -----
 //
 // Notional, average price and PnL are derived in the client. They are

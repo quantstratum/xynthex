@@ -138,9 +138,10 @@ describe('63: a stop already across says so first and prices its child near the 
     expect(warning.getAttribute('role')).toBe('alert');
     expect(warning.className).toContain(ui.sell);
     expect(warning.textContent.trim()).toBe(`${acrossShort('last')}.`);
-    // Fills near the last trade, not at the level it has passed.
+    // Fills near the last trade, not at the level it has passed; the
+    // order itself is in the fields and the title only (QA 67b).
     expect(preview.textContent).toMatch(
-      /^\s*Already across: fires on the next trade\. buy Market order at last ≥ 900\.00 · ≈ 1,008\.00 USDC$/,
+      /^\s*Already across: fires on next trade\.≈ 1,008\.00 USDC$/,
     );
     expect(preview.textContent).not.toContain('900.00 USDC');
     // The title has all of it, the warning first.
@@ -185,6 +186,7 @@ describe('64: a limit far from the market warns and asks before it goes', () => 
       farPriceNote(i, BigInt(price) as Ticks, side, market);
     expect(far(150000, 'buy')).toEqual({
       text: 'Limit 48.7% through the market: fills like a market order',
+      short: 'Limit 48.7% through the market',
       detail: '1,500.00 against the mark 1,009.00',
       through: true,
     });

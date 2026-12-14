@@ -41,6 +41,15 @@
   padding: 3px 6px;
   color: var(--text-secondary);
 }
+/* The chart and, when a pane is folded, the strip of its chips under it:
+   the box measured for the panes (its height does not change with the
+   strip's). */
+.stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
 .body {
   display: flex;
   flex: 1 1 auto;
@@ -144,7 +153,8 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
-.legendToggle[aria-expanded='true'] svg {
+/* The icon is a masked span (Icon.tsx), not an svg. */
+.legendToggle[aria-expanded='true'] > span {
   transform: rotate(180deg);
 }
 .studies {
@@ -351,14 +361,19 @@
   pointer-events: none;
 }
 
-/* The indicator panes folded for want of room (QA 69): chips at the price
-   pane's bottom left, each expands its pane. */
+/* The indicator panes folded for want of room (QA 69): chips in a strip
+   under the chart, which the canvas gives its height to (QA r14: over the
+   price pane they covered the volume bars); each expands its pane. */
 .foldedPanes {
-  position: absolute;
-  z-index: 3;
-  left: 8px;
   display: flex;
+  flex: none;
+  align-items: center;
   gap: 4px;
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 8px;
+  border-top: 1px solid var(--border-subtle);
+  overflow: hidden;
 }
 .foldedChip {
   display: inline-flex;
@@ -442,7 +457,8 @@
   transform: rotate(-90deg);
 }
 @media print {
-  .realtime {
+  .realtime,
+  .foldedPanes {
     display: none;
   }
 }

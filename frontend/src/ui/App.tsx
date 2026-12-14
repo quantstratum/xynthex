@@ -362,6 +362,7 @@ export function App({
           user={authUser}
           authConfig={authConfig}
           orders={orders}
+          xyzQuantum={market.welcomeMessage()?.xyzQuantum ?? null}
           onUserChange={(u) => {
             onAuthUserChange?.(u);
           }}

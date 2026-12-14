@@ -234,17 +234,51 @@ table td.sideCell {
 /* A ticket's confirm (a far limit, a trigger already across) over the
    rows above its submit, out of the flow (QA 64): the ticket keeps its
    height, so no control moves under the pointer, and the submit stays
-   in view where it was. Opaque, over what it covers. */
+   in view where it was. Opaque, over what it covers. Compact (QA 66):
+   one line and the buttons in a row under it, 58 px in all, so it covers
+   the preview and options rows (Notional, GTC) and never the price, the
+   quantity or the shortcuts under them, at any width. */
 .confirm.confirmOver {
   position: absolute;
   right: 0;
   bottom: calc(100% + 6px);
   left: 0;
   z-index: 2;
+  box-sizing: border-box;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 4px;
+  height: 58px;
   margin: 0;
+  padding: 6px 8px;
   background:
     linear-gradient(var(--status-sealing-subtle), var(--status-sealing-subtle)), var(--bg-panel);
   box-shadow: 0 0 0 1px var(--border-default);
+}
+.confirm.confirmOver > :first-child {
+  flex: none;
+}
+/* The Stop tab's: one row of 30 px over its options row only, between
+   its preview line and Place, so the line that says why it asks (and
+   the amount) stays in view over it. */
+.confirm.confirmOver.confirmRow {
+  bottom: calc(100% + 4px);
+  flex-direction: row;
+  align-items: center;
+  height: 30px;
+  padding: 2px 2px 2px 6px;
+}
+.confirm.confirmOver.confirmRow > :first-child {
+  flex: 1 1 auto;
+}
+/* Tighter buttons, so "Already across." stays whole in the narrowest
+   ticket (276 px at 1920 wide) beside them. */
+.confirm.confirmOver.confirmRow .confirmActions {
+  gap: 4px;
+}
+.confirm.confirmOver.confirmRow button {
+  padding: 0 6px;
 }
 .runRealized {
   margin: 0;
@@ -381,6 +415,19 @@ table td.sideCell {
 .previewLine {
   flex: none;
   height: 14px;
+}
+/* Across the level: the warning, then the amount, which never shrinks. */
+.previewAcross {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.previewAcross > strong {
+  min-width: 0;
+}
+.previewAmount {
+  flex: none;
 }
 /* The preview on one line: the notional (or premium) and the IM · Fee
    badge, which opens the estimate rows under it. */
