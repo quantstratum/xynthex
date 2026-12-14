@@ -27,7 +27,7 @@ members = [
 exclude = ["bench"]
 
 [workspace.package]
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -87,6 +87,11 @@ serde_json = "1.0"
 rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+# The OpenAPI 3.1 documents of the REST edge and of xynthex-auth (issue #4),
+# generated from the handlers and the wire types. The two preserve features
+# keep paths and fields in the order of the code, so the committed documents
+# read like the hand written reference.
+utoipa = { version = "5.5", default-features = false, features = ["macros", "preserve_order", "preserve_path_order"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -3695,7 +3695,10 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
       });
       fireEvent.click(screen.getByRole('tab', { name: /^Order history/ }));
       const cell = screen.getByLabelText('order history').querySelector('tbody tr td');
-      expect(cell?.getAttribute('title')).toBe('Submitted 09:30:15 UTC (this browser’s clock)');
+      // The full sim date and time first (QA 51), then the browser's submit time.
+      expect(cell?.getAttribute('title')).toBe(
+        '1970-01-01 00:00:00.000 UTC; submitted 09:30:15 UTC (this browser’s clock)',
+      );
     } finally {
       vi.useRealTimers();
     }

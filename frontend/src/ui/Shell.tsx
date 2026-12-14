@@ -28,12 +28,15 @@ import {
   formatExpiryShort,
   formatPercentGeometry,
   formatTimeLeft,
+  formatCountdown,
+  formatSimTime,
   showSigned,
   exactMul,
   exact,
   exactInt,
   priceDecimals,
   settlementText,
+  type PublishedDecimal,
 } from '../units';
 import type { InstrumentId } from '../wire/messages';
 import { chainRows, optionExpiries } from './chainRows';
@@ -59,7 +62,20 @@ const STREAM_TEXT: Record<ConnectionState, { mark: string; text: string }> = {
 };
 
 /** A stream's state as both headers show it: the wide indicator and the compact count. */
-export type StreamDisplay = 'open' | 'connecting' | 'reconnecting' | 'sealing' | 'disconnected';
+export type StreamDisplay =
+  | 'open'
+  | 'connecting'
+  | 'reconnecting'
+  | 'sealing'
+  | 'disconnected'
+  /** Market: connected, but the run is not live (starting, sealing): no market yet. */
+  | 'waiting'
+  /** Orders: connected, no order session open. */
+  | 'idle'
+  /** Orders: the session is opening. */
+  | 'opening'
+  /** Orders: the open was refused busy (IngressFull) and is retried by itself. */
+  | 'busy';
 
 /**
  * The display state of one stream: a lost stream with a reconnect scheduled
@@ -75,19 +91,50 @@ export function streamDisplay(
   return sealWait ? 'sealing' : 'reconnecting';
 }
 
+/** The market stream as the header shows it: live only while the run is (QA r8 b). */
+export function marketDisplay(stream: StreamDisplay, phase: RunPhase): StreamDisplay {
+  return stream === 'open' && phase !== 'live' ? 'waiting' : stream;
+}
+
+/**
+ * The orders stream as the header shows it (QA 52): "live" only with an
+ * order session open, amber while a busy open is retried, neutral when
+ * connected with none. The operator token has no session: its stream state.
+ */
+export function ordersDisplay(
+  stream: StreamDisplay,
+  account: number | null,
+  session: string,
+  busyRetrying: boolean,
+): StreamDisplay {
+  if (account === null) return stream;
+  if (busyRetrying && stream !== 'disconnected') return 'busy';
+  if (stream !== 'open') return stream;
+  if (session === 'open') return 'open';
+  return session === 'opening' ? 'opening' : 'idle';
+}
+
 const DISPLAY_TEXT: Record<StreamDisplay, { mark: string; text: string }> = {
   ...STREAM_TEXT,
   reconnecting: { mark: '◐', text: 'reconnecting' },
   sealing: { mark: '◐', text: 'waiting for the run' },
+  waiting: { mark: '○', text: 'waiting' },
+  idle: { mark: '○', text: 'no session' },
+  opening: { mark: '◐', text: 'opening' },
+  busy: { mark: '◐', text: 'busy, retrying' },
 };
 
 /** The colour of a display state: live, amber while it comes back, red when down. */
-const DISPLAY_COLOUR: Record<StreamDisplay, 'open' | 'connecting' | 'disconnected'> = {
+const DISPLAY_COLOUR: Record<StreamDisplay, 'open' | 'connecting' | 'disconnected' | 'waiting'> = {
   open: 'open',
   connecting: 'connecting',
   reconnecting: 'connecting',
   sealing: 'connecting',
   disconnected: 'disconnected',
+  waiting: 'waiting',
+  idle: 'waiting',
+  opening: 'connecting',
+  busy: 'connecting',
 };
 
 /**
@@ -102,6 +149,7 @@ export function StreamIndicator({
   retryAt = null,
   now = Date.now,
   sealWait = false,
+  display,
 }: {
   label: string;
   state: ConnectionState;
@@ -113,8 +161,10 @@ export function StreamIndicator({
   /** When the scheduled reconnect fires (client clock, ms), or `null`. */
   retryAt?: number | null;
   now?: () => number;
+  /** The display state when more than the socket decides it (the run phase, the order session). */
+  display?: StreamDisplay;
 }) {
-  const shown = streamDisplay(state, retryAt, sealWait);
+  const shown = display ?? streamDisplay(state, retryAt, sealWait);
   const retrying = shown === 'reconnecting' || shown === 'sealing';
   const [, setN] = useState(0);
   useEffect(() => {
@@ -131,7 +181,13 @@ export function StreamIndicator({
   return (
     <span
       className={styles.stream}
-      data-state={retrying ? 'reconnecting' : state}
+      data-state={
+        retrying
+          ? 'reconnecting'
+          : DISPLAY_COLOUR[shown] === 'waiting' || shown === 'busy' || shown === 'opening'
+            ? DISPLAY_COLOUR[shown]
+            : state
+      }
       title={`${label} connection: ${s.text}`}
     >
       <span className={ui.srOnly} role="status">
@@ -160,7 +216,9 @@ export function StreamSummary({ streams }: { streams: readonly [string, StreamDi
     ? 'open'
     : colours.includes('disconnected')
       ? 'disconnected'
-      : 'connecting';
+      : colours.includes('connecting')
+        ? 'connecting'
+        : 'waiting';
   return (
     <span
       className={styles.streamSummary}
@@ -314,13 +372,30 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
   const mark = store.mark(id);
   const index = store.indexValue();
   const funding = store.funding(id);
+  const predicted = store.predictedFunding(id);
   const tone = (v: bigint) => (v > 0n ? ui.buy : v < 0n ? ui.sell : '');
   // A stat's title is its accessible name: the text on screen, at the
   // tick's decimals, never the published value's full digits (996.548502).
   const markText = mark === null ? null : showPublished(mark, priceDecimals(i.tick));
   const indexText = index === null ? null : showPublished(index.value, priceDecimals(i.tick));
+  const pctText = (rate: PublishedDecimal) =>
+    `${showSigned(exactMul(exact(rate), exactInt(100n)), 4)}%`;
+  // The predicted rate of the next funding with its countdown (13.8.2),
+  // as venues show it; else the last published rate; a dash only before
+  // the first mark of a server that sends neither.
+  const now = store.simulatedTime() ?? predicted?.releaseT ?? null;
+  const countdown =
+    predicted === null || now === null ? null : formatCountdown(predicted.nextFundingT, now);
   const fundingText =
-    funding === null ? null : `${showSigned(exactMul(exact(funding.rate), exactInt(100n)), 4)}%`;
+    predicted !== null ? pctText(predicted.rate) : funding === null ? null : pctText(funding.rate);
+  const fundingTitle =
+    predicted !== null
+      ? `Funding ${fundingText ?? ''}: predicted for the next funding at ${formatSimTime(
+          predicted.nextFundingT,
+        )}, in ${countdown ?? ''}, from the current premium${
+          funding === null ? '' : `; last published ${pctText(funding.rate)}`
+        }`
+      : `Funding ${fundingText ?? ''}: the last published rate`;
   return (
     <span className={styles.quote}>
       <span
@@ -339,13 +414,9 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
         </Stat>
         {/* Funding next to Mark: the narrow header drops the later stats first, whole. */}
         {i.kind === 'Perpetual' && (
-          <Stat
-            label="Funding"
-            {...(fundingText === null
-              ? {}
-              : { title: `Funding ${fundingText}: the last published rate` })}
-          >
+          <Stat label="Funding" {...(fundingText === null ? {} : { title: fundingTitle })}>
             {fundingText ?? '—'}
+            {countdown !== null && <span className={ui.muted}> · {countdown}</span>}
           </Stat>
         )}
         <Stat label="Index" {...(indexText === null ? {} : { title: `Index ${indexText}` })}>
@@ -499,7 +570,21 @@ export function TopBar({
     (l) => orders.subscribe(l),
     () => orders.connectionState(),
   );
+  useSyncExternalStore(
+    (l) => orders.account.subscribe('session', l),
+    () => orders.account.version('session'),
+  );
   const account = orders.accountId();
+  const marketShown = marketDisplay(
+    streamDisplay(store.connectionState(), market.nextRetryAt(), market.sealWait()),
+    phase,
+  );
+  const ordersShown = ordersDisplay(
+    streamDisplay(ordersState, orders.nextRetryAt(), orders.sealWait()),
+    account,
+    orders.account.sessionState(),
+    orders.busyRetrying(),
+  );
   return (
     <header className={styles.bar}>
       <span className={styles.brand}>
@@ -536,6 +621,7 @@ export function TopBar({
           retryAt={market.nextRetryAt()}
           sealWait={market.sealWait()}
           now={() => market.now()}
+          display={marketShown}
         />
         <StreamIndicator
           label="orders"
@@ -543,14 +629,12 @@ export function TopBar({
           retryAt={orders.nextRetryAt()}
           sealWait={orders.sealWait()}
           now={() => orders.now()}
+          display={ordersShown}
         />
         <StreamSummary
           streams={[
-            [
-              'market',
-              streamDisplay(store.connectionState(), market.nextRetryAt(), market.sealWait()),
-            ],
-            ['orders', streamDisplay(ordersState, orders.nextRetryAt(), orders.sealWait())],
+            ['market', marketShown],
+            ['orders', ordersShown],
           ]}
         />
       </span>

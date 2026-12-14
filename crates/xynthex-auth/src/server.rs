@@ -27,6 +27,7 @@ use crate::db::{
     AdminBotConfig, ApiKeyRecord, AuthDb, GOOGLE_SESSION_TTL_SECS, GUEST_TTL_SECS,
     MAX_DEPOSIT_AMOUNT, UserKind, UserRecord, random_hex_token,
 };
+use crate::openapi::shapes;
 
 /// Cookie name carrying the `HttpOnly` opaque web session token.
 pub const SESSION_COOKIE: &str = "xynthex_session";
@@ -64,7 +65,8 @@ impl std::fmt::Debug for GoogleOAuthConfig {
 }
 
 /// Public protocol endpoints advertised to the web frontend via `GET /auth/config`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(description = "Where the trading APIs are. Field names are `snake_case` here.")]
 pub struct PublicEndpoints {
     /// Dedicated REST/WS TLS origin (e.g. `https://xynthex.quantstratum.com:8444`),
     /// or empty string for same-origin.
@@ -264,6 +266,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/auth/health", get(health))
         .route("/auth/config", get(public_config))
+        .route("/auth/openapi.json", get(openapi_json))
         .route("/auth/google/login", get(google_login))
         .route("/auth/google/callback", get(google_callback))
         .route("/auth/guest", post(create_guest))
@@ -282,10 +285,32 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+#[utoipa::path(
+    get,
+    path = "/auth/health",
+    tag = "Meta",
+    operation_id = "authHealth",
+    summary = "Liveness",
+    description = "Answers while the service runs.",
+    responses(
+        (status = 200, description = "The service runs.", body = shapes::Health),
+    ),
+)]
 async fn health() -> impl IntoResponse {
     Json(json!({ "status": "ok" }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/auth/config",
+    tag = "Meta",
+    operation_id = "authConfig",
+    summary = "What the web app offers and where the trading APIs are",
+    description = "Public: whether Google and guest sign in are enabled, and the public REST, WebSocket, FIX and SBE endpoints.",
+    responses(
+        (status = 200, description = "The configuration.", body = shapes::PublicConfig),
+    ),
+)]
 async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "googleEnabled": state.cfg.google.is_some(),
@@ -297,6 +322,19 @@ async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/auth/google/login",
+    tag = "Sign in",
+    operation_id = "googleLogin",
+    summary = "Start the Google sign in",
+    description = "Redirects the browser to Google (OpenID Connect, authorization code with PKCE). Open it in the browser, not from a script.",
+    responses(
+        (status = 307, description = "Redirect to Google's consent screen.", headers(("Location" = String, description = "The Google authorization URL."))),
+        (status = 404, description = "Google sign in is not configured.", body = shapes::AuthError, example = json!({"error": "google login not configured"})),
+        (status = 500, description = "The sign in state could not be stored.", body = shapes::AuthError, example = json!({"error": "failed to store oauth state"})),
+    ),
+)]
 async fn google_login(State(state): State<AppState>) -> Response {
     let Some(google) = &state.cfg.google else {
         return json_err(StatusCode::NOT_FOUND, "google login not configured");
@@ -325,10 +363,15 @@ async fn google_login(State(state): State<AppState>) -> Response {
     Redirect::temporary(&url).into_response()
 }
 
-#[derive(Deserialize)]
+/// What Google sends back.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 struct GoogleCallbackQuery {
+    /// The authorization code.
     code: Option<String>,
+    /// The sign in state the login sent.
     state: Option<String>,
+    /// Set when the user cancelled or Google refused.
     error: Option<String>,
 }
 
@@ -347,6 +390,23 @@ struct GoogleUserInfo {
     name: Option<String>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/auth/google/callback",
+    tag = "Sign in",
+    operation_id = "googleCallback",
+    summary = "Finish the Google sign in",
+    description = "Google redirects the browser here. On success the session cookie is set and the browser goes to `/`; when the user cancels, to `/?auth_error=cancelled`.",
+    params(GoogleCallbackQuery),
+    responses(
+        (status = 307, description = "Signed in (to `/`, with the session cookie) or cancelled (to `/?auth_error=cancelled`).", headers(("Location" = String, description = "`/` or `/?auth_error=cancelled`."), ("Set-Cookie" = String, description = "The session cookie, when signed in."))),
+        (status = 400, description = "No `code` or `state`, or an invalid or expired `state`.", body = shapes::AuthError, example = json!({"error": "invalid or expired oauth state"})),
+        (status = 403, description = "The Google account's email is not verified.", body = shapes::AuthError, example = json!({"error": "google email not verified"})),
+        (status = 404, description = "Google sign in is not configured.", body = shapes::AuthError, example = json!({"error": "google login not configured"})),
+        (status = 500, description = "The account or the session could not be stored.", body = shapes::AuthError, example = json!({"error": "user creation failed"})),
+        (status = 502, description = "Google could not be reached or refused the code.", body = shapes::AuthError, example = json!({"error": "google token exchange failed"})),
+    ),
+)]
 async fn google_callback(
     State(state): State<AppState>,
     Query(q): Query<GoogleCallbackQuery>,
@@ -430,6 +490,19 @@ async fn google_callback(
     resp
 }
 
+#[utoipa::path(
+    post,
+    path = "/auth/guest",
+    tag = "Sign in",
+    operation_id = "createGuest",
+    summary = "Sign in as a temporary guest",
+    description = "Creates a guest account with its own trading account and signs it in. The account is deleted on sign out or after 24 hours without activity.",
+    responses(
+        (status = 201, description = "The guest account, signed in.", body = shapes::UserView, headers(("Set-Cookie" = String, description = "The session cookie `xynthex_session` (HttpOnly, SameSite=Lax, Secure over HTTPS)."))),
+        (status = 403, description = "Guest accounts are disabled.", body = shapes::AuthError, example = json!({"error": "guest accounts disabled"})),
+        (status = 500, description = "The account or the session could not be stored.", body = shapes::AuthError, example = json!({"error": "guest creation failed"})),
+    ),
+)]
 async fn create_guest(State(state): State<AppState>) -> Response {
     if !state.cfg.guest_enabled {
         return json_err(StatusCode::FORBIDDEN, "guest accounts disabled");
@@ -450,6 +523,18 @@ async fn create_guest(State(state): State<AppState>) -> Response {
     resp
 }
 
+#[utoipa::path(
+    post,
+    path = "/auth/logout",
+    tag = "Sign in",
+    operation_id = "logout",
+    summary = "Sign out",
+    description = "Ends the session and clears the cookie. A guest account is deleted and its tokens revoked. Answers 200 with or without a session.",
+    responses(
+        (status = 200, description = "Signed out.", body = shapes::LoggedOut, headers(("Set-Cookie" = String, description = "Clears `xynthex_session`."))),
+    ),
+    security((), ("session" = [])),
+)]
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let now = now_unix_secs();
     if let Some(raw) = extract_session_cookie(&headers)
@@ -467,6 +552,20 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     resp
 }
 
+#[utoipa::path(
+    get,
+    path = "/auth/me",
+    tag = "Account",
+    operation_id = "me",
+    summary = "The signed in account",
+    description = "The user and trading account of the session.",
+    responses(
+        (status = 200, description = "The account.", body = shapes::UserView),
+        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "session error"})),
+    ),
+    security(("session" = [])),
+)]
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers) {
         Ok(u) => u,
@@ -475,6 +574,21 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     Json(user_view(&user)).into_response()
 }
 
+#[utoipa::path(
+    post,
+    path = "/auth/gateway-token",
+    tag = "Account",
+    operation_id = "gatewayToken",
+    summary = "Mint the web app's short lived token",
+    description = "An Ed25519 signed bearer token valid for 15 minutes, for the web app's REST and WebSocket calls. Scripts and bots use an API key instead.",
+    responses(
+        (status = 200, description = "The token.", body = shapes::GatewayToken),
+        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
+        (status = 500, description = "The token could not be signed.", body = shapes::AuthError, example = json!({"error": "token signing failed"})),
+    ),
+    security(("session" = [])),
+)]
 async fn gateway_token(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers) {
         Ok(u) => u,
@@ -507,14 +621,37 @@ async fn gateway_token(State(state): State<AppState>, headers: HeaderMap) -> Res
     .into_response()
 }
 
-#[derive(Deserialize)]
+/// The preferences to change; a field left out is kept.
+#[derive(Deserialize, utoipa::ToSchema)]
 struct UpdateAccountBody {
+    /// The trading role.
     #[serde(default)]
+    #[schema(value_type = Option<crate::openapi::Role>, nullable = false)]
     role: Option<AccountRole>,
+    /// Cancel the account's orders when its session disconnects.
     #[serde(default)]
+    #[schema(nullable = false)]
     cancel_on_disconnect: Option<bool>,
 }
 
+#[utoipa::path(
+    patch,
+    path = "/auth/account",
+    tag = "Account",
+    operation_id = "updateAccount",
+    summary = "Change the account's preferences",
+    description = "Sets the trading role and the cancel on disconnect preference; a field left out is kept.",
+    request_body = UpdateAccountBody,
+    responses(
+        (status = 200, description = "The updated account.", body = shapes::UserView),
+        (status = 400, description = "The body is not JSON: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "update failed"})),
+    ),
+    security(("session" = [])),
+)]
 async fn update_account(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -538,6 +675,20 @@ async fn update_account(
     Json(user_view(&updated)).into_response()
 }
 
+#[utoipa::path(
+    get,
+    path = "/auth/api-keys",
+    tag = "API keys",
+    operation_id = "listApiKeys",
+    summary = "The user's API keys",
+    description = "Every key of the user, revoked and expired ones included. Never returns a token.",
+    responses(
+        (status = 200, description = "The keys.", body = shapes::ApiKeyList),
+        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "failed to list api keys"})),
+    ),
+    security(("session" = [])),
+)]
 async fn list_api_keys(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let user = match require_user(&state, &headers) {
         Ok(u) => u,
@@ -549,15 +700,41 @@ async fn list_api_keys(State(state): State<AppState>, headers: HeaderMap) -> Res
     Json(json!({ "keys": keys })).into_response()
 }
 
-#[derive(Deserialize)]
+/// A new API key.
+#[derive(Deserialize, utoipa::ToSchema)]
 struct CreateApiKeyBody {
+    /// A label, 1 to 64 characters after trimming.
+    #[schema(example = "bot-1")]
     label: String,
+    /// The key's role; default the account's. `admin` mints a `retail` key.
     #[serde(default)]
+    #[schema(value_type = Option<crate::openapi::Role>, nullable = false)]
     role: Option<AccountRole>,
+    /// Lifetime in days, clamped to 1 hour to 365 days; default 90.
     #[serde(default)]
+    #[schema(nullable = false)]
     ttl_days: Option<u64>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/auth/api-keys",
+    tag = "API keys",
+    operation_id = "createApiKey",
+    summary = "Create an API key",
+    description = "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs. The token is in this answer only; store it. A guest's key never outlives the guest account.",
+    request_body = CreateApiKeyBody,
+    responses(
+        (status = 201, description = "The new key and its token.", body = shapes::CreatedApiKey),
+        (status = 400, description = "The label is empty or longer than 64 characters (JSON), or the body is not JSON (plain text).", content((shapes::AuthError = "application/json", example = json!({"error": "label must be 1..=64 chars"})), (String = "text/plain"))),
+        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
+        (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 500, description = "The key could not be signed or stored.", body = shapes::AuthError, example = json!({"error": "failed to store api key"})),
+    ),
+    security(("session" = [])),
+)]
 async fn create_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -637,6 +814,22 @@ async fn create_api_key(
         .into_response()
 }
 
+#[utoipa::path(
+    delete,
+    path = "/auth/api-keys/{id}",
+    tag = "API keys",
+    operation_id = "revokeApiKey",
+    summary = "Revoke an API key",
+    description = "Revokes one of the user's keys at once on every trading API.",
+    params(("id" = String, Path, description = "The key's id (`key.id`).")),
+    responses(
+        (status = 200, description = "Revoked.", body = shapes::Revoked),
+        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 404, description = "The user has no such key.", body = shapes::AuthError, example = json!({"error": "api key not found"})),
+        (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "revoke failed"})),
+    ),
+    security(("session" = [])),
+)]
 async fn revoke_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -664,14 +857,36 @@ async fn revoke_api_key(
     Json(json!({ "revoked": true })).into_response()
 }
 
-#[derive(Deserialize)]
+/// A deposit; an amount left out is 0.
+#[derive(Deserialize, utoipa::ToSchema)]
 struct DepositBody {
+    /// Cash, quanta (10^-6 USDC on the public venue).
     #[serde(default)]
     cash: i64,
+    /// Base (XYZ), quanta.
     #[serde(default)]
     base: i64,
 }
 
+#[utoipa::path(
+    post,
+    path = "/auth/deposit",
+    tag = "Account",
+    operation_id = "deposit",
+    summary = "Deposit test funds",
+    description = "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^18.",
+    request_body = DepositBody,
+    responses(
+        (status = 200, description = "The venue took the deposit.", body = shapes::DepositAccepted),
+        (status = 400, description = "An amount is negative or above the limit, or both are zero (JSON); or the body is not JSON (plain text).", content((shapes::AuthError = "application/json", example = json!({"error": "deposit must be positive"})), (String = "text/plain"))),
+        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
+        (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 502, description = "The venue could not be reached or refused the deposit.", body = shapes::AuthError, example = json!({"error": "serve unreachable"})),
+    ),
+    security(("session" = [])),
+)]
 async fn deposit(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -776,6 +991,29 @@ async fn internal_admin_config(State(state): State<AppState>, headers: HeaderMap
     }
     let cfg: AdminBotConfig = state.db.get_admin_config().unwrap_or_default();
     Json(cfg).into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/auth/openapi.json",
+    tag = "Meta",
+    operation_id = "authOpenApi",
+    summary = "This OpenAPI document",
+    description = "The OpenAPI 3.1 description of these endpoints, generated from the code.",
+    responses(
+        (status = 200, description = "The document.", body = Object),
+    ),
+)]
+async fn openapi_json() -> Response {
+    // Generated once: the document is a constant of the build.
+    static DOC: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match DOC.get_or_init(|| crate::openapi::document_json().ok()) {
+        Some(text) => ([(header::CONTENT_TYPE, "application/json")], text.clone()).into_response(),
+        None => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "openapi document unavailable",
+        ),
+    }
 }
 
 fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserRecord, Box<Response>> {

@@ -1,0 +1,135 @@
+//! Issue #4: the committed OpenAPI document of the REST edge,
+//! `openapi/xynthex.json` at the workspace root, is what the code
+//! generates, and it documents every public route of the edge's router and
+//! no operator route.
+//!
+//! To regenerate the document after changing an answer or an annotation:
+//!
+//! ```text
+//! XYNTHEX_OPENAPI_WRITE=1 cargo test -p xynthex-ws --test openapi
+//! ```
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+/// The routes of the router that the document leaves out on purpose: the
+/// WebSocket upgrade (documented with the WebSocket API) and the
+/// operator's run control and account administration.
+const NOT_DOCUMENTED: [&str; 6] = [
+    "/ws",
+    "/api/v1/run/speed",
+    "/api/v1/run/stop",
+    "/api/v1/admin/account/open",
+    "/api/v1/admin/account/adjust",
+    "/api/v1/admin/revoke",
+];
+
+fn committed() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../openapi/xynthex.json")
+}
+
+#[test]
+fn the_committed_document_is_the_generated_one() {
+    let generated = xynthex_ws::openapi::document_json().expect("the document serializes");
+    let path = committed();
+    if std::env::var_os("XYNTHEX_OPENAPI_WRITE").is_some() {
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("openapi/");
+        std::fs::write(&path, &generated).expect("write the document");
+        return;
+    }
+    let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        on_disk == generated,
+        "{} is not what the code generates; regenerate it with\n\n    \
+         XYNTHEX_OPENAPI_WRITE=1 cargo test -p xynthex-ws --test openapi\n\n\
+         and commit the result",
+        path.display()
+    );
+}
+
+/// The `.route("...")` paths of the server's router, read from its source.
+fn routed() -> BTreeSet<String> {
+    let src =
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/server.rs"))
+            .expect("server.rs");
+    let mut out = BTreeSet::new();
+    let mut rest = src.as_str();
+    while let Some(at) = rest.find(".route(") {
+        rest = &rest[at + ".route(".len()..];
+        let open = rest.find('"').expect("a path literal");
+        let tail = &rest[open + 1..];
+        let close = tail.find('"').expect("a closed literal");
+        out.insert(tail[..close].to_owned());
+        rest = &tail[close..];
+    }
+    out
+}
+
+#[test]
+fn every_public_route_is_documented_and_no_other() {
+    let doc = serde_json::to_value(xynthex_ws::openapi::document()).expect("json");
+    let documented: BTreeSet<String> = doc["paths"]
+        .as_object()
+        .expect("paths")
+        .keys()
+        .cloned()
+        .collect();
+    let routed = routed();
+    assert!(routed.len() > 10, "the scan read the router: {routed:?}");
+    let public: BTreeSet<String> = routed
+        .iter()
+        .filter(|p| !NOT_DOCUMENTED.contains(&p.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(documented, public, "documented paths against the router's");
+    for p in NOT_DOCUMENTED {
+        assert!(
+            routed.contains(p),
+            "{p} is still routed (update NOT_DOCUMENTED)"
+        );
+    }
+    // Only GET, and every path but the public two needs the bearer token.
+    for (path, item) in doc["paths"].as_object().expect("paths") {
+        let methods: Vec<&String> = item.as_object().expect("item").keys().collect();
+        assert_eq!(methods, ["get"], "{path}");
+        let open = ["/api/v1/status", "/api/v1/openapi.json"].contains(&path.as_str());
+        assert_eq!(item["get"].get("security").is_none(), open, "{path}");
+    }
+}
+
+#[test]
+fn the_document_is_openapi_3_1_with_the_crate_version() {
+    let doc = serde_json::to_value(xynthex_ws::openapi::document()).expect("json");
+    assert_eq!(doc["openapi"], "3.1.0");
+    assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearer"]["scheme"],
+        "bearer"
+    );
+}
+
+/// Every `$ref` of the document names a schema it holds.
+#[test]
+fn every_reference_resolves() {
+    fn walk(v: &serde_json::Value, doc: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(r) = m.get("$ref").and_then(serde_json::Value::as_str) {
+                    let name = r.strip_prefix("#/components/schemas/").unwrap_or(r);
+                    if doc["components"]["schemas"].get(name).is_none() {
+                        out.push(r.to_owned());
+                    }
+                }
+                for x in m.values() {
+                    walk(x, doc, out);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, doc, out)),
+            _ => {}
+        }
+    }
+    let doc = serde_json::to_value(xynthex_ws::openapi::document()).expect("json");
+    let mut dangling = Vec::new();
+    walk(&doc, &doc, &mut dangling);
+    assert!(dangling.is_empty(), "dangling references: {dangling:?}");
+}

@@ -52,6 +52,7 @@ use xynthex_gateway::registry::{LogonOutcome, LogonRefused, Registry};
 use xynthex_gateway::reports::{AccountSnapshot, Record, SnapshotRefused};
 
 use crate::config::{Role, WsConfig, feed_of};
+use crate::openapi::shapes;
 use crate::order_conn::{OrderAction, OrderConn};
 use crate::session::{Action, PUMP_FRAMES, RunInfo, Session, SessionConfig};
 use crate::status::{Phase, RunView, unix_now};
@@ -371,6 +372,7 @@ impl WsServer {
                         .route("/api/v1/equity", get(rest_equity))
                         .route("/api/v1/run", get(rest_run))
                         .route("/api/v1/status", get(rest_status))
+                        .route("/api/v1/openapi.json", get(rest_openapi))
                         .route("/api/v1/run/speed", axum::routing::post(rest_speed))
                         .route("/api/v1/run/stop", axum::routing::post(rest_stop))
                         .route(
@@ -770,6 +772,17 @@ fn view_json(v: &RunView) -> serde_json::Map<String, Value> {
 /// `GET /api/v1/status`, with no token (XM8-BE1): the phase, the run id
 /// and its times, for a login screen. It names no account and reads no
 /// feed.
+#[utoipa::path(
+    get,
+    path = "/api/v1/status",
+    tag = "Run",
+    operation_id = "getStatus",
+    summary = "The run's phase, id and times",
+    description = "Public: no token, no account, no feed. For a login screen, a health check, or to wait for the next run after `RunEnded`. Fields whose value is unknown are left out; wall fields are server clock readings for display.",
+    responses(
+        (status = 200, description = "The run's status; always answered.", body = shapes::StatusAnswer),
+    ),
+)]
 async fn rest_status(State(s): State<Arc<Shared>>) -> Response {
     let mut m = view_json(&s.view_now());
     m.insert("runId".into(), json!(s.run.run_id));
@@ -777,6 +790,30 @@ async fn rest_status(State(s): State<Arc<Shared>>) -> Response {
         m.insert("history".into(), history_status(h.sender.status()));
     }
     axum::Json(Value::Object(m)).into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/openapi.json",
+    tag = "Meta",
+    operation_id = "getOpenApi",
+    summary = "This OpenAPI document",
+    description = "The OpenAPI 3.1 description of this API, generated from the code. No token.",
+    responses(
+        (status = 200, description = "The document.", body = Object),
+    ),
+)]
+async fn rest_openapi() -> Response {
+    // Generated once: the document is a constant of the build.
+    static DOC: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match DOC.get_or_init(|| crate::openapi::document_json().ok()) {
+        Some(text) => (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            text.clone(),
+        )
+            .into_response(),
+        None => error(StatusCode::INTERNAL_SERVER_ERROR, "Unsupported"),
+    }
 }
 
 /// The history writer's state for `/api/v1/status` (XM9-M1b): `ok`,
@@ -1605,6 +1642,21 @@ fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/instruments",
+    tag = "Instruments",
+    operation_id = "listInstruments",
+    summary = "Every instrument definition of your feed",
+    description = "In id order. Expired instruments stay listed with status `Expired` for the rest of the run.",
+    params(shapes::InstrumentsQuery),
+    responses(
+        (status = 200, description = "The definitions.", body = shapes::InstrumentsAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 503, description = "`Unsupported:history`: `status=all` and the history store is unavailable. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_instruments(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -1725,6 +1777,22 @@ fn past_json(r: &xynthex_history::InstrumentRow) -> Value {
 /// `GET /api/v1/index` (XM9-M1b): the index's candles from the history
 /// store, `tf`, `from`, `to` and `limit` as for candles; 503 without a
 /// store.
+#[utoipa::path(
+    get,
+    path = "/api/v1/index",
+    tag = "Candles",
+    operation_id = "getIndexCandles",
+    summary = "Candles of the XYZ index",
+    description = "From the history store, up to the latest index value your feed has released (whole buckets only).",
+    params(shapes::CandlesQuery),
+    responses(
+        (status = 200, description = "The index candles.", body = shapes::IndexAnswer),
+        (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 503, description = "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported:history"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_index(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -1803,6 +1871,23 @@ async fn rest_index(
     .into_response()
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/instruments/{id}",
+    tag = "Instruments",
+    operation_id = "getInstrument",
+    summary = "One instrument definition",
+    description = "The definition of one instrument of your feed.",
+    params(shapes::InstrumentPath),
+    responses(
+        (status = 200, description = "The definition.", body = shapes::InstrumentAnswer),
+        (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
+        (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_instrument(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -1814,6 +1899,23 @@ async fn rest_instrument(
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/book/{id}",
+    tag = "Market data",
+    operation_id = "getBook",
+    summary = "A full depth order book snapshot",
+    description = "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. To keep a live book, subscribe on the WebSocket instead.",
+    params(shapes::InstrumentPath),
+    responses(
+        (status = 200, description = "The book.", body = shapes::BookAnswer),
+        (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
+        (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_book(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -1827,6 +1929,23 @@ async fn rest_book(
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/trades/{id}",
+    tag = "Market data",
+    operation_id = "listTrades",
+    summary = "The most recent trades of an instrument",
+    description = "Newest first, from the trades your feed's view keeps (the last 1,000 per instrument by default). REST trades carry no time and no `instSeq`; deduplicate by `tradeId` against the WebSocket stream.",
+    params(shapes::InstrumentPath, shapes::TradesQuery),
+    responses(
+        (status = 200, description = "The trades.", body = shapes::TradesAnswer),
+        (status = 400, description = "`limit` is not an integer from 0 to the trades kept (`Unsupported`), or the id is not a `u32` (plain text).", content((shapes::ErrorBody = "application/json", example = json!({"reason": "Unsupported"})), (String = "text/plain"))),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
+        (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_trades(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -1894,6 +2013,23 @@ fn candle_query(q: &BTreeMap<String, String>) -> Option<CandleQuery> {
 /// the instrument, by its symbol or its id, at the REST view's last
 /// release, which outlives the seal. 400 `Unsupported` for a query out of
 /// bounds, 404 `UnknownInstrument`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/candles/{key}",
+    tag = "Candles",
+    operation_id = "getCandles",
+    summary = "OHLCV candles of an instrument",
+    description = "Built from the released trades of your feed: one second bars of the current run, completed with the persistent history store for earlier runs. Page back with `to` set to the first bar's `t` while `older` is `true`. To join the live stream, apply only WebSocket trades whose `instSeq` is above the answer's `instSeq`.",
+    params(shapes::CandlesPath, shapes::CandlesQuery),
+    responses(
+        (status = 200, description = "The candles.", body = shapes::CandlesAnswer),
+        (status = 400, description = "A parameter out of bounds or not a number, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 404, description = "An id not in your feed, or a symbol neither the run nor the history store knows: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
+        (status = 503, description = "`Unsupported:history`: the history store could not be read. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_candles(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -2250,6 +2386,20 @@ fn candles_json(instrument: InstrumentId, tf_s: u64, page: &CandlePage) -> Value
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/reference",
+    tag = "Reference data",
+    operation_id = "getReference",
+    summary = "Index, forwards, open fixings and settlements",
+    description = "The index, the forward of each live option expiry, the fixings of open settlement windows, and the settlement price of every settled expiry.",
+    responses(
+        (status = 200, description = "The reference snapshot.", body = shapes::ReferenceAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_reference(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     with_view(&s, &headers, |m| {
         let settlements: Vec<Value> = m
@@ -2262,6 +2412,20 @@ async fn rest_reference(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Res
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/marks",
+    tag = "Reference data",
+    operation_id = "listMarks",
+    summary = "The last mark of every instrument",
+    description = "The last mark and open interest of every instrument that has a mark, in id order.",
+    responses(
+        (status = 200, description = "The marks.", body = shapes::MarksAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     with_view(&s, &headers, |m| {
         let marks: Vec<Value> = m
@@ -2284,6 +2448,23 @@ async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respons
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/funding/{id}",
+    tag = "Reference data",
+    operation_id = "getFunding",
+    summary = "The last funding record of a perpetual",
+    description = "`funding` is `null` for an instrument that is not a perpetual, and before the first funding.",
+    params(shapes::InstrumentPath),
+    responses(
+        (status = 200, description = "The last funding record.", body = shapes::FundingAnswer),
+        (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
+        (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_funding(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -2305,6 +2486,20 @@ async fn rest_funding(
     })
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/run",
+    tag = "Run",
+    operation_id = "getRun",
+    summary = "The run's constants, speed and status",
+    description = "Every field of `/api/v1/status` but `history`, plus the run constants a trading client needs: the cash scale, the XYZ quantum, the fee schedules and the margin parameters. Any valid token.",
+    responses(
+        (status = 200, description = "The run.", body = shapes::RunAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_run(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     let run = s.run.clone();
     let view = s.view_now();
@@ -2389,6 +2584,21 @@ async fn rest_speed(
 /// id, in the rows of the account snapshot. 403 `NotExternal` for the
 /// operator token or an account with no store; 503 when the hub does
 /// not answer.
+#[utoipa::path(
+    get,
+    path = "/api/v1/triggers",
+    tag = "Account",
+    operation_id = "listTriggers",
+    summary = "The account's open trigger orders",
+    description = "The open stop and take profit orders of the token's account's sessions, as the venue holds them now, in trigger id order. There is no account parameter.",
+    responses(
+        (status = 200, description = "The open triggers.", body = shapes::TriggersAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`.", body = shapes::ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_triggers(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     let account = match role(&s, &headers) {
         Ok(Role::Account { account, .. }) => account,
@@ -2419,6 +2629,21 @@ async fn rest_triggers(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Resp
 
 /// `GET /api/v1/equity` (XM8-16): the token's account's equity curve
 /// since the run started, oldest first, one point per simulated second.
+#[utoipa::path(
+    get,
+    path = "/api/v1/equity",
+    tag = "Account",
+    operation_id = "getEquity",
+    summary = "The account's equity curve",
+    description = "The token's account's equity since the run started, oldest first, one point per simulated second (the last collateral view of that second).",
+    responses(
+        (status = 200, description = "The equity curve.", body = shapes::EquityAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`.", body = shapes::ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
 async fn rest_equity(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     let account = match role(&s, &headers) {
         Ok(Role::Account { account, .. }) => account,
@@ -2742,6 +2967,7 @@ mod tests {
                 xyz_quantum: Published::new("0.001").expect("decimal"),
                 clock: None,
                 economics: None,
+                funding: None,
             };
             let shared = Arc::new(Shared::new(
                 WsConfig {
@@ -2943,6 +3169,7 @@ mod tests {
                 xyz_quantum: Published::new("0.001").expect("decimal"),
                 clock: None,
                 economics: None,
+                funding: None,
             };
             let shared = Arc::new(Shared::new(
                 WsConfig {
@@ -3116,6 +3343,7 @@ mod tests {
                     xyz_quantum: Published::new("0.001").expect("decimal"),
                     clock,
                     economics: None,
+                    funding: None,
                 },
                 Arc::new(Gone),
                 None,
@@ -3212,6 +3440,7 @@ mod tests {
                 xyz_quantum: Published::new("0.001").expect("decimal"),
                 clock: None,
                 economics: None,
+                funding: None,
             };
             let shared = Arc::new(Shared::new(
                 cfg,

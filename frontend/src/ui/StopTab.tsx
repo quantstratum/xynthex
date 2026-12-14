@@ -34,6 +34,8 @@ import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
 import { sideBadge } from './sideBadge';
 import { sizeProblem } from './sizeLimits';
+import { AdvancedOptions } from './AdvancedOptions';
+import styles from './Trading.module.css';
 import ui from './ui.module.css';
 
 /** What the Stop tab places. `tpsl` is a take profit and stop loss pair on the position. */
@@ -152,7 +154,18 @@ export function restingText(orders: OrdersClient, clOrdId: bigint, session: numb
 }
 
 /** The ticket's preview line: the level against the source now, and the child's notional. */
-function Preview({ market, i, t }: { market: MarketStore; i: Instrument; t: TriggerTicket }) {
+function Preview({
+  market,
+  i,
+  t,
+  short = false,
+}: {
+  market: MarketStore;
+  i: Instrument;
+  t: TriggerTicket;
+  /** The short layout's one line ("Market order at mark ≥ 990.00 · ≈ 9,900 USDC"), the rest in its title. */
+  short?: boolean;
+}) {
   useStoreKey(market, `trades:${i.id}`);
   useStoreKey(market, `mark:${i.id}`);
   useStoreKey(market, 'reference');
@@ -160,13 +173,34 @@ function Preview({ market, i, t }: { market: MarketStore; i: Instrument; t: Trig
   const now = sourceValue(market, i, t.source);
   const at = t.ordType === 'limit' ? t.price : t.level;
   const cash = notional(at, t.qty, i);
+  const crossed = now !== null && triggerCrossed(t.op, t.level, i, now);
+  if (short) {
+    const op = t.op === 'atOrAbove' ? '≥' : '≤';
+    const what = `${t.ordType === 'limit' ? 'Limit' : 'Market'} order at ${t.source} ${op} ${showPrice(t.level, i.tick)}`;
+    return (
+      <p
+        role="group"
+        className={`${ui.caption} ${styles.oneLine}`}
+        aria-label="trigger preview"
+        title={`${what}${now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about ${showMoneyExact(cash)} USDC${t.ordType === 'market' ? ' at the level' : ''}.`}
+      >
+        {sideBadge(t.side)} {what} · ≈ {showMoneyExact(cash)} USDC
+        {crossed && (
+          <strong className={ui.noticeError} role="alert">
+            {' '}
+            <Icon name="warning" size={12} /> {acrossText(t.source)}.
+          </strong>
+        )}
+      </p>
+    );
+  }
   return (
     <p role="group" className={ui.caption} aria-label="trigger preview">
       {sideBadge(t.side)} {t.ordType === 'limit' ? 'limit' : 'market'} when {t.source}{' '}
       {t.op === 'atOrAbove' ? '≥' : '≤'} {showPrice(t.level, i.tick)}
-      {now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about{' '}
+      {now === null ? ' (no value yet)' : ` (now ${showValue(now, i, t.level)})`}; child about{' '}
       {showMoneyExact(cash)} USDC{t.ordType === 'market' ? ' at the level' : ''}.
-      {now !== null && triggerCrossed(t.op, t.level, i, now) && (
+      {crossed && (
         <strong className={ui.noticeError} role="alert">
           {' '}
           <Icon name="warning" size={12} /> {acrossText(t.source)}.
@@ -227,14 +261,28 @@ function KitSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
   );
 }
 
+/** The Stop form as the short layout's ticket tab (QA 37): what the ticket gives it. */
+export interface StopEmbed {
+  /** The ticket's side toggle, in place of the form's Side select. */
+  readonly side: OrderSide;
+  /** The ticket's Cancel on disconnect box (none on the chain's ticket), under More. */
+  readonly cod: ReactNode;
+  readonly codOn: boolean;
+  /** Under the submit: the ticket's Available and IM line. */
+  readonly foot?: ReactNode;
+}
+
 export function StopTab({
   orders,
   instrument: i,
   market,
+  embedded,
 }: {
   orders: OrdersClient;
   instrument: Instrument;
   market?: MarketStore | undefined;
+  /** The ticket's Stop tab (the short layout): always open, the ticket's side, tighter. */
+  embedded?: StopEmbed | undefined;
 }) {
   useOrdersVersion(orders);
   useAccountKey(orders, 'session');
@@ -243,7 +291,9 @@ export function StopTab({
   const id = useId();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<StopKind>('stopMarket');
-  const [side, setSide] = useState<OrderSide>('sell');
+  const [ownSide, setSide] = useState<OrderSide>('sell');
+  const side = embedded?.side ?? ownSide;
+  const short = embedded !== undefined;
   const [picked, setSource] = useState<TriggerSource>('last');
   const [level, setLevel] = useState('');
   const [price, setPrice] = useState('');
@@ -306,28 +356,90 @@ export function StopTab({
     if (kind === 'tpsl' || pending || !live) return;
     if (across) {
       setConfirm([
-        `${ticket.source} ${showValue(now, i)} now, level ${showPrice(ticket.level, i.tick)}`,
+        `${ticket.source} ${showValue(now, i, ticket.level)} now, level ${showPrice(ticket.level, i.tick)}`,
       ]);
     } else send();
   };
   const label = KINDS.find((k) => k.value === kind)?.label.toLowerCase() ?? '';
+  const op =
+    triggerOp(kind === 'takeProfit' ? 'takeProfit' : 'stop', side) === 'atOrAbove' ? '≥' : '≤';
+  const levelField = (
+    <Field
+      label={short ? `Trigger (${source})` : 'Trigger price'}
+      hint={short ? `${op} ${source}` : `tick ${formatPublished(i.tick)}`}
+      id={`${id}l`}
+    >
+      <span className={ui.inputBox}>
+        <input
+          ref={levelRef}
+          id={`${id}l`}
+          aria-label="trigger price"
+          {...bad('Trigger price')}
+          inputMode="decimal"
+          value={level}
+          onChange={(e) => {
+            setLevel(e.target.value);
+            setProblem(null);
+            setConfirm(null);
+          }}
+        />
+      </span>
+    </Field>
+  );
+  const qtyField = (
+    <Field
+      label={i.kind === 'Option' ? 'Contracts' : 'Quantity'}
+      hint={`lot ${formatPublished(i.lot)}`}
+      id={`${id}q`}
+    >
+      <span className={ui.inputBox}>
+        <input
+          id={`${id}q`}
+          aria-label="trigger quantity"
+          {...bad('Quantity')}
+          inputMode="decimal"
+          value={qty}
+          onChange={(e) => {
+            setQty(e.target.value);
+            setProblem(null);
+            setConfirm(null);
+          }}
+        />
+      </span>
+    </Field>
+  );
+  const reduceBox = (inRow: boolean) => (
+    <label className={`${ui.checkbox} ${inRow ? ui.fieldCheck : ''}`}>
+      <input
+        type="checkbox"
+        aria-label="reduce only"
+        checked={reduceOnly}
+        onChange={(e) => {
+          setReduceOnly(e.target.checked);
+        }}
+      />
+      Reduce only
+    </label>
+  );
   return (
     <form aria-label="stop orders" onSubmit={onSubmit}>
-      <div className={ui.row}>
-        <span className={ui.secondary}>Stop / trigger orders</span>
-        <button
-          type="button"
-          className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open);
-          }}
-        >
-          {open ? 'Hide' : 'Stop'}
-        </button>
-      </div>
-      {open && (
-        <div className={ui.field}>
+      {!short && (
+        <div className={ui.row}>
+          <span className={ui.secondary}>Stop / trigger orders</span>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            aria-expanded={open}
+            onClick={() => {
+              setOpen(!open);
+            }}
+          >
+            {open ? 'Hide' : 'Stop'}
+          </button>
+        </div>
+      )}
+      {(open || short) && (
+        <div className={`${ui.field} ${short ? styles.stopShort : ''}`}>
           <div className={ui.fieldRow}>
             <Field label="Type" id={`${id}k`}>
               <KitSelect
@@ -378,52 +490,35 @@ export function StopTab({
             )
           ) : (
             <>
-              <div className={ui.fieldRow}>
-                <Field label="Side" id={`${id}d`}>
-                  <KitSelect
-                    id={`${id}d`}
-                    aria-label="trigger side"
-                    value={side}
-                    onChange={(e) => {
-                      setSide(e.target.value as OrderSide);
-                      setProblem(null);
-                      setConfirm(null);
-                    }}
-                  >
-                    <option value="buy">Buy</option>
-                    <option value="sell">Sell</option>
-                  </KitSelect>
-                </Field>
-                {/* On the select's line, its label on one line (not "Reduce / only"). */}
-                <label className={`${ui.checkbox} ${ui.fieldCheck}`}>
-                  <input
-                    type="checkbox"
-                    aria-label="reduce only"
-                    checked={reduceOnly}
-                    onChange={(e) => {
-                      setReduceOnly(e.target.checked);
-                    }}
-                  />
-                  Reduce only
-                </label>
-              </div>
-              <Field label="Trigger price" hint={`tick ${formatPublished(i.tick)}`} id={`${id}l`}>
-                <span className={ui.inputBox}>
-                  <input
-                    ref={levelRef}
-                    id={`${id}l`}
-                    aria-label="trigger price"
-                    {...bad('Trigger price')}
-                    inputMode="decimal"
-                    value={level}
-                    onChange={(e) => {
-                      setLevel(e.target.value);
-                      setProblem(null);
-                      setConfirm(null);
-                    }}
-                  />
-                </span>
-              </Field>
+              {!short && (
+                <div className={ui.fieldRow}>
+                  <Field label="Side" id={`${id}d`}>
+                    <KitSelect
+                      id={`${id}d`}
+                      aria-label="trigger side"
+                      value={side}
+                      onChange={(e) => {
+                        setSide(e.target.value as OrderSide);
+                        setProblem(null);
+                        setConfirm(null);
+                      }}
+                    >
+                      <option value="buy">Buy</option>
+                      <option value="sell">Sell</option>
+                    </KitSelect>
+                  </Field>
+                  {/* On the select's line, its label on one line (not "Reduce / only"). */}
+                  {reduceBox(true)}
+                </div>
+              )}
+              {short ? (
+                <div className={ui.fieldRow}>
+                  {levelField}
+                  {qtyField}
+                </div>
+              ) : (
+                levelField
+              )}
               {kind === 'stopLimit' && (
                 <div className={ui.fieldRow}>
                   <Field label="Limit price" id={`${id}p`}>
@@ -458,33 +553,35 @@ export function StopTab({
                   </Field>
                 </div>
               )}
-              <Field
-                label={i.kind === 'Option' ? 'Contracts' : 'Quantity'}
-                hint={`lot ${formatPublished(i.lot)}`}
-                id={`${id}q`}
-              >
-                <span className={ui.inputBox}>
-                  <input
-                    id={`${id}q`}
-                    aria-label="trigger quantity"
-                    {...bad('Quantity')}
-                    inputMode="decimal"
-                    value={qty}
-                    onChange={(e) => {
-                      setQty(e.target.value);
-                      setProblem(null);
-                      setConfirm(null);
-                    }}
-                  />
-                </span>
-              </Field>
+              {!short && qtyField}
+              {short && (
+                // One line, kept when the ticket is not complete yet, so the submit never moves.
+                <>
+                  {market !== undefined && typeof ticket !== 'string' ? (
+                    <Preview market={market} i={i} t={ticket} short />
+                  ) : (
+                    <p className={`${ui.caption} ${ui.muted} ${styles.oneLine}`}>
+                      {typeof ticket === 'string' && (level.trim() !== '' || qty.trim() !== '')
+                        ? ticket
+                        : `Enter a trigger and a ${i.kind === 'Option' ? 'contract count' : 'quantity'}`}
+                    </p>
+                  )}
+                  <AdvancedOptions
+                    summary={`${kind === 'stopLimit' ? tif.toUpperCase() : 'GTC'}${reduceOnly ? ' · Reduce only' : ''} · COD ${embedded.codOn ? 'on' : 'off'}`}
+                  >
+                    {reduceBox(false)}
+                    {embedded.cod}
+                  </AdvancedOptions>
+                </>
+              )}
               {/* The submit before its preview and answers: a line that comes
                   while typing is added under it, so the button never moves,
-                  and it stays at the panel's bottom when the panel scrolls. */}
-              <div className={ui.stickySubmit}>
+                  and it stays at the panel's bottom when the panel scrolls.
+                  The main submit's pattern and height (40 px), in the side's colour. */}
+              <div className={`${ui.stickySubmit} ${short ? styles.submitShort : ''}`}>
                 <button
                   type="submit"
-                  className={`${ui.button} ${ui.small}`}
+                  className={`${ui.button} ${ui.large} ${ui.block} ${side === 'buy' ? ui.buyButton : ui.sellButton}`}
                   ref={placeRef}
                   // Not disabled while the answer is pending: the focus stays on it.
                   aria-disabled={!live || pending}
@@ -493,8 +590,9 @@ export function StopTab({
                   Place {label}
                 </button>
               </div>
-              <div className={ui.submitNotes}>
-                {market !== undefined && typeof ticket !== 'string' && (
+              {short && embedded.foot}
+              <div className={`${ui.submitNotes} ${short ? styles.notesShort : ''}`}>
+                {!short && market !== undefined && typeof ticket !== 'string' && (
                   <Preview market={market} i={i} t={ticket} />
                 )}
                 {shut !== null && (

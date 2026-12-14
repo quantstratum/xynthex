@@ -8,6 +8,24 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-14
+
+### Fixed
+
+- Frontend: a run change no longer sends guest and Google users back to the login. The gateway token is renewed before it expires (and on tab focus, reconnect, or a NotAuthorized at hello), and "Try again" renews it instead of asking for a pasted token.
+- Frontend: after a run change a notice says that positions and open orders do not carry over, with what the account held; the landing says prices carry on and accounts start each run fresh.
+- Frontend: an order session refused with `IngressFull` (every client reconnects at run start) is retried with backoff; the header shows the real order session state, "market waiting" while the run is not live, and no 1970 clock.
+- Frontend: while the next run waits for a verification, the starting card says which run and for how long.
+- Server and frontend: the perpetual header showed a dash for its funding rate for the whole of a live run, which is shorter than the 8 h funding interval and so never publishes a funding record. A perpetual's WS `mark` now carries its predicted funding (`predictedFunding`: rate, premium, interest, next funding instant), and the header shows that rate with the time to the next funding. SBE and FIX are unchanged.
+- Frontend: on windows 800 px tall or less the order ticket keeps its full height and the book shows the levels that fit; Stop is a ticket tab; advanced options fold under More; Size and Total are the book's column heads.
+- Frontend: the account tabs show a fade and a "+N" control when some are hidden; the login card is centred with room above it; the Stop form's Place is a full size submit.
+- Frontend: the TP/SL popover no longer moves its fields, caps Quantity at the position and shows the mark at the price's decimals.
+- Frontend: the position label sits in the chart legend and order tags stack; "Scroll to real time" after panning, and the price pill always shows the latest price; the unused drawing tools are gone; Fills and Order history share one time format; the smile metrics fit.
+
+### Added
+
+- OpenAPI 3.1 descriptions generated from the code with utoipa: `GET /api/v1/openapi.json` and `GET /auth/openapi.json`, committed under `openapi/` and checked by tests.
+
 ## [1.0.2] - 2026-12-14
 
 ### Fixed

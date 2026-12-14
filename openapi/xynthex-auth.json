@@ -1,0 +1,1381 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Xynthex account API",
+    "description": "The account endpoints of the Xynthex web app: sign in with Google or as a temporary guest, read the signed in account, mint the short lived token of the web app, manage personal API keys and deposit test funds.\n\n**Session.** Signing in sets the `HttpOnly` cookie `xynthex_session`; the endpoints marked with the `session` scheme read it. They are meant for the web app. A trading client uses an API key (`POST /auth/api-keys`) as the bearer token of the REST, WebSocket, FIX and SBE APIs.\n\n**Errors.** An error answer is `{\"error\": \"...\"}` with a human readable message (not the `reason` names of the trading APIs). A request body that is not the documented JSON is refused before any check, with a plain text 400, 415 or 422.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "1.0.3"
+  },
+  "servers": [
+    {
+      "url": "https://xynthex.quantstratum.com",
+      "description": "The public venue"
+    }
+  ],
+  "paths": {
+    "/auth/health": {
+      "get": {
+        "tags": [
+          "Meta"
+        ],
+        "summary": "Liveness",
+        "description": "Answers while the service runs.",
+        "operationId": "authHealth",
+        "responses": {
+          "200": {
+            "description": "The service runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/config": {
+      "get": {
+        "tags": [
+          "Meta"
+        ],
+        "summary": "What the web app offers and where the trading APIs are",
+        "description": "Public: whether Google and guest sign in are enabled, and the public REST, WebSocket, FIX and SBE endpoints.",
+        "operationId": "authConfig",
+        "responses": {
+          "200": {
+            "description": "The configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/google/login": {
+      "get": {
+        "tags": [
+          "Sign in"
+        ],
+        "summary": "Start the Google sign in",
+        "description": "Redirects the browser to Google (OpenID Connect, authorization code with PKCE). Open it in the browser, not from a script.",
+        "operationId": "googleLogin",
+        "responses": {
+          "307": {
+            "description": "Redirect to Google's consent screen.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The Google authorization URL."
+              }
+            }
+          },
+          "404": {
+            "description": "Google sign in is not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "google login not configured"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The sign in state could not be stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "failed to store oauth state"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/google/callback": {
+      "get": {
+        "tags": [
+          "Sign in"
+        ],
+        "summary": "Finish the Google sign in",
+        "description": "Google redirects the browser here. On success the session cookie is set and the browser goes to `/`; when the user cancels, to `/?auth_error=cancelled`.",
+        "operationId": "googleCallback",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The authorization code.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The sign in state the login sent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Set when the user cancelled or Google refused.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "307": {
+            "description": "Signed in (to `/`, with the session cookie) or cancelled (to `/?auth_error=cancelled`).",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`/` or `/?auth_error=cancelled`."
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session cookie, when signed in."
+              }
+            }
+          },
+          "400": {
+            "description": "No `code` or `state`, or an invalid or expired `state`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid or expired oauth state"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Google account's email is not verified.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "google email not verified"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Google sign in is not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "google login not configured"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The account or the session could not be stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "user creation failed"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Google could not be reached or refused the code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "google token exchange failed"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/guest": {
+      "post": {
+        "tags": [
+          "Sign in"
+        ],
+        "summary": "Sign in as a temporary guest",
+        "description": "Creates a guest account with its own trading account and signs it in. The account is deleted on sign out or after 24 hours without activity.",
+        "operationId": "createGuest",
+        "responses": {
+          "201": {
+            "description": "The guest account, signed in.",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session cookie `xynthex_session` (HttpOnly, SameSite=Lax, Secure over HTTPS)."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guest accounts are disabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "guest accounts disabled"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The account or the session could not be stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "guest creation failed"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "tags": [
+          "Sign in"
+        ],
+        "summary": "Sign out",
+        "description": "Ends the session and clears the cookie. A guest account is deleted and its tokens revoked. Answers 200 with or without a session.",
+        "operationId": "logout",
+        "responses": {
+          "200": {
+            "description": "Signed out.",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Clears `xynthex_session`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoggedOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "The signed in account",
+        "description": "The user and trading account of the session.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "description": "The account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session cookie, or the session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "not signed in"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The account store failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "session error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/account": {
+      "patch": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Change the account's preferences",
+        "description": "Sets the trading role and the cancel on disconnect preference; a field left out is kept.",
+        "operationId": "updateAccount",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAccountBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session cookie, or the session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "not signed in"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "No `Content-Type: application/json`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON but not of the documented shape: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The account store failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "update failed"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/gateway-token": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Mint the web app's short lived token",
+        "description": "An Ed25519 signed bearer token valid for 15 minutes, for the web app's REST and WebSocket calls. Scripts and bots use an API key instead.",
+        "operationId": "gatewayToken",
+        "responses": {
+          "200": {
+            "description": "The token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session cookie, or the session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "not signed in"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests for the account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "rate limited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The token could not be signed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "token signing failed"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/api-keys": {
+      "get": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "The user's API keys",
+        "description": "Every key of the user, revoked and expired ones included. Never returns a token.",
+        "operationId": "listApiKeys",
+        "responses": {
+          "200": {
+            "description": "The keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session cookie, or the session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "not signed in"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The account store failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "failed to list api keys"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "Create an API key",
+        "description": "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs. The token is in this answer only; store it. A guest's key never outlives the guest account.",
+        "operationId": "createApiKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new key and its token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedApiKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The label is empty or longer than 64 characters (JSON), or the body is not JSON (plain text).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "label must be 1..=64 chars"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session cookie, or the session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "not signed in"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "No `Content-Type: application/json`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON but not of the documented shape: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests for the account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "rate limited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The key could not be signed or stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "failed to store api key"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/api-keys/{id}": {
+      "delete": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "Revoke an API key",
+        "description": "Revokes one of the user's keys at once on every trading API.",
+        "operationId": "revokeApiKey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The key's id (`key.id`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revoked"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session cookie, or the session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "not signed in"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The user has no such key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "api key not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The account store failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "revoke failed"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/deposit": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Deposit test funds",
+        "description": "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^18.",
+        "operationId": "deposit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DepositBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The venue took the deposit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An amount is negative or above the limit, or both are zero (JSON); or the body is not JSON (plain text).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "deposit must be positive"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session cookie, or the session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "not signed in"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "No `Content-Type: application/json`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body is JSON but not of the documented shape: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests for the account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "rate limited"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The venue could not be reached or refused the deposit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "serve unreachable"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/openapi.json": {
+      "get": {
+        "tags": [
+          "Meta"
+        ],
+        "summary": "This OpenAPI document",
+        "description": "The OpenAPI 3.1 description of these endpoints, generated from the code.",
+        "operationId": "authOpenApi",
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccountRole": {
+        "type": "string",
+        "description": "The trading role: `retail`, `market_maker`, or `admin` (an operator; never the role of an API key).",
+        "enum": [
+          "retail",
+          "market_maker",
+          "admin"
+        ]
+      },
+      "ApiKeyList": {
+        "type": "object",
+        "description": "`GET /auth/api-keys`.",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyRecord"
+            },
+            "description": "The user's keys, revoked and expired ones included; never a token."
+          }
+        }
+      },
+      "ApiKeyRecord": {
+        "type": "object",
+        "description": "A stored API key; never its token. Field names are `snake_case`.",
+        "required": [
+          "id",
+          "user_id",
+          "label",
+          "prefix",
+          "suffix",
+          "role",
+          "expires_at",
+          "revoked_at",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Key identifier (matches Ed25519 token `jti`)."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Owning user UUID."
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable label."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Short non-secret prefix for display."
+          },
+          "suffix": {
+            "type": "string",
+            "description": "The token's last four characters, so the owner can tell keys apart:\nthe prefix is the start of the encoded claims, the same for every key\nof an account. Empty for a key minted before it was recorded. The\nfull token is never stored."
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole",
+            "description": "Role encoded in the token."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Expiration UNIX timestamp in seconds.",
+            "minimum": 0
+          },
+          "revoked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Revocation UNIX timestamp in seconds, if revoked.",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Creation UNIX timestamp in seconds.",
+            "minimum": 0
+          }
+        }
+      },
+      "AuthError": {
+        "type": "object",
+        "description": "An error answer.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "A human readable message.",
+            "example": "not signed in"
+          }
+        }
+      },
+      "CreateApiKeyBody": {
+        "type": "object",
+        "description": "A new API key.",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "A label, 1 to 64 characters after trimming.",
+            "example": "bot-1"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole",
+            "description": "The key's role; default the account's. `admin` mints a `retail` key."
+          },
+          "ttl_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lifetime in days, clamped to 1 hour to 365 days; default 90.",
+            "minimum": 0
+          }
+        }
+      },
+      "CreatedApiKey": {
+        "type": "object",
+        "description": "`POST /auth/api-keys`: the new key and its token, shown once.",
+        "required": [
+          "key",
+          "token",
+          "senderCompId",
+          "endpoints"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKeyRecord",
+            "description": "The stored key."
+          },
+          "token": {
+            "type": "string",
+            "description": "The API key itself: the bearer token of the REST, WebSocket, FIX and SBE\nAPIs. Shown only in this answer."
+          },
+          "senderCompId": {
+            "type": "string",
+            "description": "The FIX `SenderCompID` of the account."
+          },
+          "endpoints": {
+            "$ref": "#/components/schemas/PublicEndpoints",
+            "description": "Where the trading APIs are."
+          }
+        }
+      },
+      "DepositAccepted": {
+        "type": "object",
+        "description": "`POST /auth/deposit`.",
+        "required": [
+          "accepted",
+          "accountId",
+          "cash",
+          "base"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "description": "Always `true`: the venue took the adjustment."
+          },
+          "accountId": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The trading account id.",
+            "minimum": 0
+          },
+          "cash": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cash deposited, quanta."
+          },
+          "base": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Base deposited, quanta."
+          }
+        }
+      },
+      "DepositBody": {
+        "type": "object",
+        "description": "A deposit; an amount left out is 0.",
+        "properties": {
+          "cash": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cash, quanta (10^-6 USDC on the public venue)."
+          },
+          "base": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Base (XYZ), quanta."
+          }
+        }
+      },
+      "GatewayToken": {
+        "type": "object",
+        "description": "`POST /auth/gateway-token`: a short lived token for the web app.",
+        "required": [
+          "token",
+          "accountId",
+          "senderCompId",
+          "expiresAt"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The Ed25519 signed bearer token (15 minutes)."
+          },
+          "accountId": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The trading account id.",
+            "minimum": 0
+          },
+          "senderCompId": {
+            "type": "string",
+            "description": "The FIX `SenderCompID` of the account."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The token's expiry, Unix seconds.",
+            "minimum": 0
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "description": "`GET /auth/health`.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Always `ok`.",
+            "example": "ok"
+          }
+        }
+      },
+      "LoggedOut": {
+        "type": "object",
+        "description": "`POST /auth/logout`.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Always `true`."
+          }
+        }
+      },
+      "PublicConfig": {
+        "type": "object",
+        "description": "`GET /auth/config`: what the web app offers and where the trading APIs are.",
+        "required": [
+          "googleEnabled",
+          "guestEnabled",
+          "apiOrigin",
+          "fixEndpoint",
+          "sbeOeEndpoint",
+          "sbeMdEndpoint"
+        ],
+        "properties": {
+          "googleEnabled": {
+            "type": "boolean",
+            "description": "Google sign in is configured."
+          },
+          "guestEnabled": {
+            "type": "boolean",
+            "description": "Temporary guest accounts are enabled."
+          },
+          "apiOrigin": {
+            "type": "string",
+            "description": "The REST and WebSocket origin, or empty for this origin."
+          },
+          "fixEndpoint": {
+            "type": "string",
+            "description": "The FIX 4.4 TLS endpoint, `host:port`."
+          },
+          "sbeOeEndpoint": {
+            "type": "string",
+            "description": "The SBE order entry TLS endpoint, `host:port`."
+          },
+          "sbeMdEndpoint": {
+            "type": "string",
+            "description": "The SBE market data TLS endpoint, `host:port`."
+          }
+        }
+      },
+      "PublicEndpoints": {
+        "type": "object",
+        "description": "Where the trading APIs are. Field names are `snake_case` here.",
+        "required": [
+          "api_origin",
+          "fix_endpoint",
+          "sbe_oe_endpoint",
+          "sbe_md_endpoint"
+        ],
+        "properties": {
+          "api_origin": {
+            "type": "string",
+            "description": "Dedicated REST/WS TLS origin (e.g. `https://xynthex.quantstratum.com:8444`),\nor empty string for same-origin."
+          },
+          "fix_endpoint": {
+            "type": "string",
+            "description": "Public FIX 4.4 TLS endpoint (`host:port`)."
+          },
+          "sbe_oe_endpoint": {
+            "type": "string",
+            "description": "Public SBE Order Entry TLS endpoint (`host:port`)."
+          },
+          "sbe_md_endpoint": {
+            "type": "string",
+            "description": "Public SBE Market Data TLS endpoint (`host:port`)."
+          }
+        }
+      },
+      "Revoked": {
+        "type": "object",
+        "description": "`DELETE /auth/api-keys/{id}`.",
+        "required": [
+          "revoked"
+        ],
+        "properties": {
+          "revoked": {
+            "type": "boolean",
+            "description": "Always `true`."
+          }
+        }
+      },
+      "UpdateAccountBody": {
+        "type": "object",
+        "description": "The preferences to change; a field left out is kept.",
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/AccountRole",
+            "description": "The trading role."
+          },
+          "cancel_on_disconnect": {
+            "type": "boolean",
+            "description": "Cancel the account's orders when its session disconnects."
+          }
+        }
+      },
+      "UserKind": {
+        "type": "string",
+        "description": "Kind of user account.",
+        "enum": [
+          "google",
+          "guest"
+        ]
+      },
+      "UserView": {
+        "type": "object",
+        "description": "The signed in account.",
+        "required": [
+          "id",
+          "accountId",
+          "senderCompId",
+          "kind",
+          "email",
+          "displayName",
+          "role",
+          "cancelOnDisconnect",
+          "isAdmin",
+          "expiresAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The user's internal id."
+          },
+          "accountId": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The trading account id, never reused.",
+            "minimum": 0
+          },
+          "senderCompId": {
+            "type": "string",
+            "description": "The FIX `SenderCompID` of the account, `ACC` and the account id.",
+            "example": "ACC100000"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UserKind",
+            "description": "Google or guest."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The verified email of a Google user."
+          },
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The display name."
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole",
+            "description": "The trading role."
+          },
+          "cancelOnDisconnect": {
+            "type": "boolean",
+            "description": "Cancel the account's orders when its session disconnects."
+          },
+          "isAdmin": {
+            "type": "boolean",
+            "description": "The user may change the bot configuration."
+          },
+          "expiresAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A guest's expiry, Unix seconds; `null` for a Google user.",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "xynthex_session",
+        "description": "The opaque web session the sign in sets (HttpOnly, SameSite=Lax)."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Sign in",
+      "description": "Google OIDC, guest accounts and sign out."
+    },
+    {
+      "name": "Account",
+      "description": "The signed in account."
+    },
+    {
+      "name": "API keys",
+      "description": "Personal Ed25519 API keys for the trading APIs."
+    },
+    {
+      "name": "Meta",
+      "description": "Health and this document."
+    }
+  ]
+}

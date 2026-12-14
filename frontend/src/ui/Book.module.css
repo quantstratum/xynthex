@@ -131,6 +131,30 @@
   border-radius: var(--radius-sm);
   background: var(--bg-inset);
 }
+/* The short layout's bar switch: the Size and Total heads as buttons, the
+   pressed one in the accent and underlined (QA 37). */
+.headToggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.headToggle[aria-pressed='true'] {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.headToggle[aria-pressed='true'] > .unit {
+  color: inherit;
+}
+.headToggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
 .barsScale {
   margin-left: auto;
   overflow: hidden;

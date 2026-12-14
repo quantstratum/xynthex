@@ -601,6 +601,7 @@ impl Mirror {
                 event_t: t(mark.t),
                 value: mark.value.into(),
                 open_interest: i.open_interest.map(Digits),
+                predicted_funding: None,
             });
         }
         if let Some(funding) = &i.funding {
@@ -813,6 +814,7 @@ pub fn frame(m: &MdMessage, feed_seq: Digits, release_t: Digits) -> Server {
             event_t: t(*event_t),
             value: mark.value.into(),
             open_interest: open_interest.map(Digits),
+            predicted_funding: None,
         },
         MdMessage::Funding {
             inst_seq,

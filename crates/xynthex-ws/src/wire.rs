@@ -135,10 +135,12 @@ impl<'de> Deserialize<'de> for Published {
 
 /// One book level: `side` is `"bid"` or `"ask"`; an unknown name is kept
 /// (13.8.1) so a decoder of this type does not fail on it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(description = "One book level, aggregated by price.")]
 pub struct Level {
     /// `bid` or `ask`.
+    #[schema(value_type = crate::openapi::BookSide)]
     pub side: String,
     /// Ticks.
     pub price: Digits128,
@@ -147,7 +149,7 @@ pub struct Level {
 }
 
 /// The index in a reference snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IndexPoint {
     /// The input's time.
@@ -159,7 +161,7 @@ pub struct IndexPoint {
 }
 
 /// A forward in a reference snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ForwardPoint {
     /// The option expiry.
@@ -170,8 +172,26 @@ pub struct ForwardPoint {
     pub value: Published,
 }
 
-/// A fixing in a reference snapshot.
+/// The edge's predicted funding of a perpetual (13.8.2), carried by its
+/// `mark` on WS only: the rate the next funding event would publish if the
+/// premium of the view at this release held to it (ECON 15.2), and the
+/// instant of that event. An estimate, never a record: the record is the
+/// `fundingRate` of the funding event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PredictedFunding {
+    /// The predicted rate, 10 decimals as a funding record's.
+    pub rate: Published,
+    /// The premium sample of the view (ECON 15.1), 10 decimals.
+    pub premium: Published,
+    /// The interest component `i`.
+    pub interest: Published,
+    /// The next funding instant (simulated).
+    pub next_funding_t: Digits,
+}
+
+/// A fixing in a reference snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FixingPoint {
     /// The expiry.
@@ -301,6 +321,10 @@ pub enum Server {
         /// Open interest in lots at this release (XM8-14); absent for spot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         open_interest: Option<Digits>,
+        /// A perpetual's predicted funding (13.8.2), WS only; absent for
+        /// every other kind, or before the view has an index.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        predicted_funding: Option<PredictedFunding>,
     },
     FundingRate {
         feed_seq: Digits,
@@ -403,7 +427,7 @@ pub enum Server {
 }
 
 /// The run before this one, in `runStatus` and `/api/v1/status`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 // Lenient, as `Server`: a field added later must not fail a whole
 // `runStatus` in an older client.
 #[serde(rename_all = "camelCase")]
@@ -411,12 +435,15 @@ pub struct PreviousRun {
     /// Its run id.
     pub run_id: String,
     /// `verifying`, `verified`, `mismatch` or `unverifiable`.
+    #[schema(value_type = crate::openapi::Verification)]
     pub verification: String,
     /// Its output hash (hex), once verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub output_hash: Option<String>,
     /// Why it could not be verified, when `unverifiable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub reason: Option<String>,
 }
 

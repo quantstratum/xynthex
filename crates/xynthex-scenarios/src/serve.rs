@@ -762,6 +762,18 @@ pub fn run_economics(scenario: &RFullConfig) -> xynthex_ws::economics::Economics
     )
 }
 
+/// The run's funding terms as the WS edge publishes them (QA item 10):
+/// the parameters and first funding instant of the run's venue, so a
+/// perpetual's `mark` carries the rate its next funding would publish
+/// and when. `None` if the first instant is past the clock.
+#[must_use]
+pub fn run_funding(scenario: &RFullConfig) -> Option<xynthex_ws::FundingTerms> {
+    Some(xynthex_ws::FundingTerms {
+        params: crate::rfull::funding_params(scenario),
+        first: scenario.first_funding(scenario.start)?,
+    })
+}
+
 /// What the hub prices each position's margin with (XM8-16): the R-FULL
 /// M2 rates and `c_q` under the M2 rule; `None` under the scenario rule,
 /// which margins the account as one portfolio with no per-position split.
@@ -2345,6 +2357,7 @@ fn start_ws(
                 state: run_state,
             }),
             economics: Some(run_economics(&cfg.scenario)),
+            funding: run_funding(&cfg.scenario),
         },
         Arc::new(requests),
         Some(orders),
@@ -2816,6 +2829,27 @@ const fn hex_nibble(b: u8) -> Option<u8> {
 mod tests {
     use super::*;
     use xynthex_ws::{RunControl, RunControlRefused};
+
+    /// QA item 10: the WS edge announces the funding instants the
+    /// scheduler arms: `H` after the start of a run that is not
+    /// continuous (the `seconds` preset of the live site, whose 20 minutes
+    /// never reach it), on the 00, 08 and 16 UTC grid for a continuous run,
+    /// with the run's venue parameters.
+    #[test]
+    fn the_edge_funding_terms_are_the_venues() {
+        const H: u64 = 8 * 3_600 * 1_000_000_000;
+        let s = RFullConfig::seconds(7, 1_200);
+        let terms = run_funding(&s).expect("terms");
+        assert_eq!(terms.first.0, s.start.0 + H);
+        assert!(terms.first > s.end(), "no funding event in a live run");
+        assert_eq!(terms.params, crate::rfull::funding_params(&s));
+        // A carried start at 10:16 UTC: the next grid instant is 16:00.
+        let mut c = RFullConfig::continuous(7, Some(1));
+        c.start = SimTime(c.start.0 / 86_400_000_000_000 * 86_400_000_000_000 + 36_960_000_000_000);
+        let terms = run_funding(&c).expect("terms");
+        assert_eq!(terms.first.0 % H, 0, "on the grid");
+        assert_eq!(terms.first.0 - c.start.0, 20_640_000_000_000, "16:00");
+    }
 
     /// Once the run has ended (the driver thread sets
     /// `sealed` as its run returns), a REST stop or speed change is refused

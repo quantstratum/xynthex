@@ -374,6 +374,7 @@ fn scenario(heartbeat_ms: u32) {
             xyz_quantum: Published::new("0.001").expect("decimal"),
             clock: None,
             economics: None,
+            funding: None,
         },
         Arc::new(req_tx),
         Some(OrderPort {
@@ -714,6 +715,7 @@ fn a_dropped_queue_closes_the_session_as_a_slow_consumer() {
             xyz_quantum: Published::new("0.001").expect("decimal"),
             clock: None,
             economics: None,
+            funding: None,
         },
         Arc::new(req_tx),
         Some(OrderPort {

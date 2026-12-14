@@ -43,7 +43,7 @@ pub enum DbError {
 }
 
 /// Kind of user account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UserKind {
     /// Authenticated via Google OIDC.
@@ -103,7 +103,8 @@ pub struct UserRecord {
 }
 
 /// Stored API key metadata (never contains the signed plaintext token).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(description = "A stored API key; never its token. Field names are `snake_case`.")]
 pub struct ApiKeyRecord {
     /// Key identifier (matches Ed25519 token `jti`).
     pub id: String,
@@ -118,12 +119,15 @@ pub struct ApiKeyRecord {
     /// of an account. Empty for a key minted before it was recorded. The
     /// full token is never stored.
     #[serde(default)]
+    #[schema(required = true)]
     pub suffix: String,
     /// Role encoded in the token.
+    #[schema(value_type = crate::openapi::Role)]
     pub role: AccountRole,
     /// Expiration UNIX timestamp in seconds.
     pub expires_at: u64,
     /// Revocation UNIX timestamp in seconds, if revoked.
+    #[schema(required = true)]
     pub revoked_at: Option<u64>,
     /// Creation UNIX timestamp in seconds.
     pub created_at: u64,

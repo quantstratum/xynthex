@@ -2991,6 +2991,34 @@ both on one connection for other clients, and states the risk.
 - `unsubscribe` likewise;
 - `heartbeat`, `runStatus` and `runEnded` as 13.4.
 
+**Predicted funding (QA item 10).** A funding record exists only at a
+funding instant, every `H` (8 h by default, ECON 15.3), so a run shorter
+than `H`, as every live run of the `seconds` preset, never publishes one
+and a perpetual had no rate to show. Under `serve` the edge knows the
+run's funding terms (the venue's `FundingParams` and its first funding
+instant, `RFullConfig::first_funding`, the one the scheduler arms), and
+every `mark` of a perpetual, live or after a book snapshot, carries an
+optional object:
+
+`"predictedFunding":{"rate":"0.0000456621","premium":"0","interest":"..","nextFundingT":".."}`
+
+`rate` is what the next funding event would publish if the premium held
+until then: one premium sample (ECON 15.1) of the released view at the
+mark's release (the impact bid and ask of `funding.impact_qty` against
+the view's book, over its last index) put through the venue's rate
+(ECON 15.2, `xynthex_core::funding::rate_of`, the function the funding
+event uses), 10 decimals; `premium` is that sample at 10 decimals, 0 when
+a side lacks the impact depth or no index is out yet (no valid sample,
+so the rate is the interest's); `interest` is `i`; `nextFundingT` is the
+next funding instant after the release. It is an estimate, never a
+record: the `fundingRate` message still comes from the funding event. It
+reads only the released view, so every connection at one release gets
+the same value, and it moves no counter and reaches no record or hash.
+It is WS only: the SBE `Mark` (13.5) and FIX are unchanged, and an
+older client ignores the field (13.8.1). The frontend's perpetual header
+shows the predicted rate with the time to `nextFundingT`, the last
+published rate in its title once a funding event happened.
+
 **`runStatus` (XM8-BE1).** The edge reads the hub's status (the driver's
 last status notice, section 3.3, and the time of the last committed
 input) every `status_poll` (250 ms) and sends every connection past its

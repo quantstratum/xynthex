@@ -23,6 +23,7 @@ export function Reference({ store, id }: { store: MarketStore; id: InstrumentId 
   const instrument = id === null ? undefined : store.instrument(id);
   const mark = id === null ? null : store.mark(id);
   const funding = id === null ? null : store.funding(id);
+  const predicted = id === null ? null : store.predictedFunding(id);
   const forward =
     instrument !== undefined && instrument.kind === 'Option' && refState === 'live'
       ? store.forward(instrument.expiry)
@@ -70,6 +71,15 @@ export function Reference({ store, id }: { store: MarketStore; id: InstrumentId 
                 <td>{instOff ?? (funding === null ? dash : formatPublished(funding.rate))}</td>
                 <td>{instOff !== null || funding === null ? '' : formatSimTime(funding.eventT)}</td>
               </tr>
+              {predicted !== null && instOff === null && (
+                <tr>
+                  <th>Predicted rate</th>
+                  <td title="The rate the next funding would publish at the current premium (gateway.md 13.8.2)">
+                    {formatPublished(predicted.rate)}
+                  </td>
+                  <td>next {formatSimTime(predicted.nextFundingT)}</td>
+                </tr>
+              )}
               {funding !== null && instOff === null && (
                 <>
                   <tr>

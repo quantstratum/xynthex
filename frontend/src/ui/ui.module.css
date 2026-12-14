@@ -613,3 +613,8 @@ td:has(> .badge) {
     inset 1px 0 0 var(--border-subtle),
     inset 0 -1px 0 var(--border-subtle);
 }
+
+/* A field's problem under it, as it is typed (TP/SL quantity, QA 47). */
+.fieldError {
+  color: var(--status-error);
+}

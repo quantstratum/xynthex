@@ -462,6 +462,41 @@
       }
     },
     {
+      "name": "mark_with_predicted_funding",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 43,
+        "instSeq": "3",
+        "eventT": "8",
+        "value": "1500.200000",
+        "openInterest": "7",
+        "predictedFunding": {
+          "rate": "0.0000456621",
+          "premium": "0",
+          "interest": "0.0000456621004566210045662100",
+          "nextFundingT": "28800000000000"
+        }
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 43,
+        "instSeq": "3",
+        "eventT": "8",
+        "value": "1500.200000",
+        "openInterest": "7",
+        "predictedFunding": {
+          "rate": "0.0000456621",
+          "premium": "0",
+          "interest": "0.0000456621004566210045662100",
+          "nextFundingT": "28800000000000"
+        }
+      }
+    },
+    {
       "name": "funding_rate",
       "frame": {
         "feedSeq": "10",
@@ -807,6 +842,24 @@
     }
   ],
   "invalid": [
+    {
+      "name": "predicted_funding_float",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 43,
+        "instSeq": "3",
+        "eventT": "8",
+        "value": "1500.200000",
+        "predictedFunding": {
+          "rate": "4.5e-5",
+          "premium": "0",
+          "interest": "0",
+          "nextFundingT": "28800000000000"
+        }
+      }
+    },
     {
       "name": "welcome_without_cash_decimals",
       "frame": {

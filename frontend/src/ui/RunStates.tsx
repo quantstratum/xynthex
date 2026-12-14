@@ -492,12 +492,31 @@ function Tile({ label, title, children }: { label: string; title?: string; child
 
 type Step = 'done' | 'now' | 'todo';
 
+/** "45 s", "3 min 05 s": a wait so far. */
+export function elapsedText(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${String(s)} s`;
+  return `${String(Math.floor(s / 60))} min ${s % 60 < 10 ? '0' : ''}${String(s % 60)} s`;
+}
+
 /**
  * The Starting card's time line. No planned start time is on the wire: the
  * gateway sets `startWall` only when the run starts taking inputs, so
  * before that the card waits, and after it shows the time since.
  */
-export function startCountdown(status: PublicStatus | null, nowMs: number): string {
+export function startCountdown(
+  status: PublicStatus | null,
+  nowMs: number,
+  /** Since when this client has seen the run wait for a verification (ms), if it does. */
+  waitingSince: number | null = null,
+): string {
+  if (status?.waitingFor === 'verification' && status.startWall === undefined) {
+    // The status gives no ETA, so none is made up: the time waited so far.
+    const run =
+      status.waitingOn === undefined ? 'a past run' : `run ${shortRunId(status.waitingOn)}`;
+    const waited = waitingSince === null ? '' : ` · ${elapsedText(nowMs - waitingSince)}`;
+    return `Waiting for ${run} to finish verifying${waited}`;
+  }
   if (status?.startWall === undefined) return 'Waiting for the run to start';
   const c = wallCountdown(status.startWall, nowMs);
   return c.ahead ? 'Starting now' : `Started ${c.text} ago`;
@@ -526,6 +545,11 @@ export function StartingOverlay({
       clearInterval(t);
     };
   }, []);
+  // When this client first saw the run wait for a verification, by the run it waits on.
+  const waitKey =
+    status?.waitingFor === 'verification' ? `verification ${status.waitingOn ?? ''}` : null;
+  const [since, setSince] = useState<{ key: string; at: number } | null>(null);
+  if (waitKey !== null && since?.key !== waitKey) setSince({ key: waitKey, at: nowMs });
   const store = market.store;
   useStoreKey(store, 'connection');
   useStoreKey(store, 'instruments');
@@ -593,7 +617,7 @@ export function StartingOverlay({
           </span>
         </div>
         <p className={`${ui.num} ${styles.headSub}`} role="timer" aria-label="start countdown">
-          {startCountdown(status, nowMs)}
+          {startCountdown(status, nowMs, since !== null && since.key === waitKey ? since.at : null)}
         </p>
         {status?.waitingFor === 'verification' && (
           <p className={`${ui.caption} ${ui.secondary}`}>{waitingText(status.waitingOn)}</p>
@@ -643,6 +667,52 @@ const codOnReopen = (cod: Cod): string =>
     : cod === 'off'
       ? '; it reopens with Cancel on disconnect off, as you chose last.'
       : "; it reopens with the account's Cancel on disconnect default, as you chose last.";
+
+/** "You had 1 open position and 1 order.": what the account held when the run ended, or nothing. */
+export function heldText(held: { positions: number; orders: number } | null): string {
+  if (held === null || (held.positions === 0 && held.orders === 0)) return '';
+  const n = (count: number, word: string) => `${String(count)} ${word}${count === 1 ? '' : 's'}`;
+  if (held.positions > 0 && held.orders > 0) {
+    return `You had ${n(held.positions, 'open position')} and ${n(held.orders, 'order')}.`;
+  }
+  return held.positions > 0
+    ? `You had ${n(held.positions, 'open position')}.`
+    : `You had ${n(held.orders, 'open order')}.`;
+}
+
+/**
+ * The run changed while signed in (QA 46): positions, open orders and
+ * realised PnL do not carry over, which the trading screen otherwise shows
+ * only as rows that vanish. Says so once, until dismissed, with what the
+ * client knew the account held; no settlement price is shown, since the
+ * client has none.
+ */
+export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
+  useOrdersVersion(orders);
+  const change = orders.runChange();
+  if (change === null) return null;
+  const held = heldText(change.held);
+  return (
+    <div className={styles.banner} role="status" aria-label="run changed">
+      <span className={styles.bannerIcon} aria-hidden="true">
+        <Icon name="warning" />
+      </span>
+      <span className={`${styles.bannerText} ${ui.caption}`}>
+        {`Run ${shortRunId(change.from)} ended. Positions and open orders do not carry over; your account starts run ${shortRunId(change.to)} with its balances.`}
+        {held === '' ? '' : ` ${held}`}
+      </span>
+      <button
+        type="button"
+        className={`${ui.button} ${ui.small} ${ui.secondaryButton}`}
+        onClick={() => {
+          orders.dismissRunChange();
+        }}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}
 
 /** The reconnect banner (Figma Run state · Reconnecting): which stream, the next try, and what COD does. */
 export function ReconnectBanner({

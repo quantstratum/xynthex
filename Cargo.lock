@@ -1154,6 +1154,8 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -3209,6 +3211,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
+name = "utoipa"
+version = "5.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bde15df68e80b16c7d16b9616e80770ad158988daa56a27dccd1e55558b0160"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "utoipa-gen",
+]
+
+[[package]]
+name = "utoipa-gen"
+version = "5.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ba0b99ee52df3028635d93840c797102da61f8a7bb3cf751032455895b52ef8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "uuid"
 version = "1.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3516,7 +3541,7 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "xynthex-agents"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "arbitrage-rs",
  "market-maker-rs",
@@ -3533,7 +3558,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-auth"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3545,14 +3570,16 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror",
  "tokio",
+ "utoipa",
  "uuid",
  "xynthex-gateway",
  "xynthex-types",
+ "xynthex-ws",
 ]
 
 [[package]]
 name = "xynthex-bench"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "rust_decimal",
  "xynthex-agents",
@@ -3567,7 +3594,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-cli"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -3612,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "blake3",
  "chrono",
@@ -3636,7 +3663,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-driver"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "orderbook-rs",
  "proptest",
@@ -3651,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-fix"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "async-trait",
  "ironfix-core",
@@ -3672,7 +3699,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-fix-client"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "async-trait",
  "ironfix-core",
@@ -3684,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-gateway"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3702,7 +3729,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-history"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "rusqlite",
  "rust_decimal",
@@ -3711,7 +3738,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-kernels"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "expiration_date",
  "libm",
@@ -3724,7 +3751,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-metrics"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "blake3",
  "market-maker-rs",
@@ -3738,7 +3765,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-registry"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "blake3",
  "rust_decimal",
@@ -3756,7 +3783,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-rl"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "blake3",
  "libm",
@@ -3780,7 +3807,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-rl-py"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "market-maker-rs",
  "pyo3",
@@ -3798,7 +3825,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-sbe"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "async-trait",
  "ironfix-engine",
@@ -3817,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-sbe-client"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "async-trait",
  "ironfix-engine",
@@ -3831,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-scenarios"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -3872,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-tape"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "blake3",
  "crc32c",
@@ -3885,7 +3912,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-types"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "proptest",
  "rust_decimal",
@@ -3895,7 +3922,7 @@ dependencies = [
 
 [[package]]
 name = "xynthex-ws"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "axum",
  "futures-util",
@@ -3907,6 +3934,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "utoipa",
  "uuid",
  "xynthex-core",
  "xynthex-driver",

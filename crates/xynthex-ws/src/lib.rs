@@ -13,6 +13,8 @@
 pub mod account;
 pub mod config;
 pub mod economics;
+pub mod funding;
+pub mod openapi;
 pub mod order_conn;
 pub mod orders;
 pub mod reasons;
@@ -25,6 +27,7 @@ pub mod wire;
 pub mod wire_orders;
 
 pub use config::{Role, Tokens, WsConfig};
+pub use funding::FundingTerms;
 pub use server::{HubPort, OrderPort, RunControl, RunControlRefused, StartError, WsServer};
 pub use session::{Action, RunInfo, Session, SessionConfig};
 pub use status::{Phase, RunClock, RunState, RunView};
