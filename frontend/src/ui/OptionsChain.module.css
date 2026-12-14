@@ -208,10 +208,11 @@
   display: inline-flex;
   gap: 4px;
   align-items: center;
-  /* 16 px tall, no taller than the strikes' text: the gap over and under
-     it keeps room for the forward label on the line (QA 71). */
+  /* 14 px tall, inside the strikes' 16 px of text: the gap over and under
+     it keeps room for the forward label on the line (QA 71), 2 to 3 px
+     clear of it (QA 74: at 16 px its border met the label). */
   padding: 0 8px;
-  line-height: 14px;
+  line-height: 12px;
   border: 1px solid var(--option-atm);
   border-radius: 10px;
   background: var(--status-sealing-subtle);
@@ -221,6 +222,14 @@
 .atmLabel {
   font: 600 10px/12px var(--font-ui);
   letter-spacing: 0.8px;
+}
+/* Beside the forward line the pill stands 1 px off it (a transform: no
+   row moves, 68), so it keeps 2 to 3 px from the line's label (QA 74). */
+.table td[data-forward-edge='top'] .atmPill {
+  transform: translateY(1px);
+}
+.table td[data-forward-edge='bottom'] .atmPill {
+  transform: translateY(-1px);
 }
 /* The forward line (QA 68): drawn on the bottom edge of the row above the
    forward, as a shadow inside its cells, and its chip floats over that
@@ -237,7 +246,10 @@
   /* A filled amber chip centred on the forward line (QA 71): "F" and the
      forward only, 8 px tall in the 9 px between the strikes' text over and
      under the line, inside the strike column, so it covers no cell's text
-     (the index is in the cell's tooltip); the pointer goes through. */
+     (the index is in its tooltip). It takes the pointer (QA 74: its
+     tooltip never showed while the pointer went through to the strike
+     cell under the line); it covers only strike cells, which have no
+     control. */
   position: absolute;
   bottom: 0;
   left: 50%;
@@ -254,7 +266,7 @@
   white-space: nowrap;
   /* Centred on the 1 px line, half a pixel under the cell's edge. */
   transform: translate(-50%, calc(50% + 0.5px));
-  pointer-events: none;
+  cursor: default;
 }
 .legendRow,
 .legend {

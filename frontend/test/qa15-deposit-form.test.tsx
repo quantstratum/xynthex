@@ -5,6 +5,8 @@
 // fields now keep digits only, say their problem under them against the
 // rule of xynthex-auth's POST /auth/deposit, keep Deposit disabled while
 // there is one, and the result is said on a fixed line beside the button.
+// (QA 73 replaced "digits only": a field keeps its text exactly and refuses
+// what is not a whole number; see qa16-input-integrity.test.tsx.)
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -22,7 +24,6 @@ import { AccountModal } from '../src/ui/AccountModal';
 import {
   checkDeposit,
   depositText,
-  digitsOnly,
   LOTS_EMPTY_TEXT,
   LOTS_LIMIT_TEXT,
   lotsNote,
@@ -33,6 +34,7 @@ import {
   USDC_EMPTY_TEXT,
   USDC_LIMIT_TEXT,
   USDC_NOTE,
+  WHOLE_ONLY_TEXT,
   ZERO_TEXT,
 } from '../src/ui/deposit';
 import styles from '../src/ui/AccountModal.module.css';
@@ -113,17 +115,11 @@ describe('72: the rule of POST /auth/deposit, in the client', () => {
     expect(() => quantaOfWholeCash(1n, -1)).toThrow(UnitsError);
   });
 
-  it('a field keeps digits only: a sign, a point, letters and leading zeros are dropped', () => {
-    expect(digitsOnly('-500')).toBe('500');
-    expect(digitsOnly('1.5')).toBe('15');
-    expect(digitsOnly(' 1,000 USDC ')).toBe('1000');
-    expect(digitsOnly('1e5')).toBe('15');
-    expect(digitsOnly('007')).toBe('7');
-    expect(digitsOnly('000')).toBe('0');
-    expect(digitsOnly('')).toBe('');
-    expect(digitsOnly('-')).toBe('');
-    // Only ASCII digits: full width ones are not read as an amount.
-    expect(digitsOnly('１２')).toBe('');
+  it('a field with a sign, a point, a letter or a separator is not a whole number (QA 73)', () => {
+    for (const text of ['-500', '1.5', ' 1,000 USDC ', '1e5', '-', '１２'])
+      expect(checkDeposit(text, '0').usdc).toBe(WHOLE_ONLY_TEXT);
+    // Leading zeros are the same number.
+    expect(checkDeposit('007', '0').send?.usdc).toBe(7n);
   });
 
   it('steps in whole amounts, never below 0, exact past the safe integers', () => {
@@ -195,25 +191,22 @@ describe('72: Add funds in the modal', () => {
       />,
     );
 
-  it('"-", "." and letters are never taken; a paste keeps its digits', () => {
+  it('"-", "." and letters are kept as typed and refused, never dropped (QA 73)', () => {
     fakeAuth();
     modal();
-    const { usdc, lots } = fields();
-    // A typed non digit is refused before it lands (the caret stays).
-    expect(fireEvent.keyDown(usdc, { key: '-' })).toBe(false);
-    expect(fireEvent.keyDown(lots, { key: '.' })).toBe(false);
-    expect(fireEvent.keyDown(lots, { key: 'e' })).toBe(false);
-    expect(fireEvent.keyDown(lots, { key: '5' })).toBe(true);
-    expect(fireEvent.keyDown(lots, { key: 'Backspace' })).toBe(true);
-    expect(fireEvent.keyDown(lots, { key: 'v', metaKey: true })).toBe(true);
-    // What reaches the field anyway (a paste, a drop) keeps its digits.
+    const { usdc, lots, deposit } = fields();
+    // No key is filtered: the field takes what is typed.
+    expect(fireEvent.keyDown(usdc, { key: '-' })).toBe(true);
+    expect(fireEvent.keyDown(lots, { key: '.' })).toBe(true);
     fireEvent.change(usdc, { target: { value: '-500' } });
-    expect(usdc.value).toBe('500');
+    expect(usdc.value).toBe('-500');
+    expect(noteOf(usdc)?.textContent).toBe(WHOLE_ONLY_TEXT);
     fireEvent.change(lots, { target: { value: '1.5' } });
-    expect(lots.value).toBe('15');
+    expect(lots.value).toBe('1.5');
+    expect(noteOf(lots)?.textContent).toBe(WHOLE_ONLY_TEXT);
+    expect(deposit.disabled).toBe(true);
     expect(usdc.getAttribute('inputmode')).toBe('numeric');
     expect(lots.getAttribute('inputmode')).toBe('numeric');
-    expect(noteOf(lots)?.textContent).toBe('1 lot = 0.001 XYZ · 15 lots = 0.015 XYZ');
   });
 
   it('a problem shows under its field, Deposit stays disabled, nothing is sent', () => {

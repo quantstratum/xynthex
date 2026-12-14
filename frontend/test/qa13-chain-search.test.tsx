@@ -181,12 +181,14 @@ describe('68: the forward line is an overlay, no row moves when the forward cros
     });
   }
 
-  it('the line and its chip take no height and let the pointer through', () => {
+  it('the line and its chip take no height; the chip takes the pointer for its title (QA 74)', () => {
     const s = css('OptionsChain.module.css');
     expect(s).not.toMatch(/forwardRow/);
     const tag = /\.forwardTag \{([^}]*)\}/.exec(s)?.[1] ?? '';
     expect(tag).toMatch(/position: absolute;/);
-    expect(tag).toMatch(/pointer-events: none;/);
+    // It covers strike cells only (no control), so it takes the pointer and
+    // shows its own tooltip (QA 74: the pointer went through to a cell without one).
+    expect(tag).not.toMatch(/pointer-events: none;/);
     expect(tag).toMatch(/transform: translate\(-50%, calc\(50% \+ 0\.5px\)\);/);
     // The line is an inset shadow on the row's cells: no border, no height.
     expect(s).toMatch(
