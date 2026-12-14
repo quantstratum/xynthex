@@ -195,23 +195,34 @@ function Preview({
     const op = t.op === 'atOrAbove' ? '≥' : '≤';
     const what = `${t.ordType === 'limit' ? 'Limit' : 'Market'} order at ${t.source} ${op} ${showPrice(t.level, i.tick)}`;
     const across = crossed ? `${acrossText(t.source)}. ` : '';
-    // Across the level, the warning comes first, in the sell colour: on
-    // one line the rest is what the ellipsis cuts, and all of it is in
-    // the title (QA 63).
+    const title = `${across}${what}${now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about ${showMoneyExact(cash)} USDC${where}.`;
+    // Across the level, the warning comes first, in the sell colour, and
+    // the amount after it: the order (side, level) is in the fields above,
+    // so it is in the title only, and both fit the narrowest ticket (312
+    // px; QA 67b). Should a long amount still not fit, the warning's end
+    // is what the ellipsis cuts, never the amount.
+    if (crossed) {
+      return (
+        <p
+          role="group"
+          className={`${ui.caption} ${styles.previewLine} ${styles.previewAcross}`}
+          aria-label="trigger preview"
+          title={title}
+        >
+          <strong className={`${ui.sell} ${styles.oneLine}`} role="alert">
+            <Icon name="warning" size={12} /> {acrossShort(t.source)}.
+          </strong>
+          <span className={styles.previewAmount}>≈ {showMoneyExact(cash)} USDC</span>
+        </p>
+      );
+    }
     return (
       <p
         role="group"
         className={`${ui.caption} ${styles.oneLine} ${styles.previewLine}`}
         aria-label="trigger preview"
-        title={`${across}${what}${now === null ? ' (no value yet)' : ` (now ${showValue(now, i)})`}; child about ${showMoneyExact(cash)} USDC${where}.`}
+        title={title}
       >
-        {crossed && (
-          <>
-            <strong className={ui.sell} role="alert">
-              <Icon name="warning" size={12} /> {acrossShort(t.source)}.
-            </strong>{' '}
-          </>
-        )}
         {sideBadge(t.side)} {what} · ≈ {showMoneyExact(cash)} USDC
       </p>
     );
@@ -325,6 +336,9 @@ export function StopTab({
   const [problem, setProblem] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string[] | null>(null);
+  // Each ask, counted: Place or Enter again while it is open asks anew,
+  // and the confirm takes the focus again (as the order ticket's, QA 67c).
+  const [asks, setAsks] = useState(0);
   const placeRef = useRef<HTMLButtonElement>(null);
   const levelRef = useRef<HTMLInputElement>(null);
   const sources = sourcesOf(i);
@@ -380,6 +394,7 @@ export function StopTab({
       setConfirm([
         `${ticket.source} ${showValue(now, i, ticket.level)} now, level ${showPrice(ticket.level, i.tick)}`,
       ]);
+      setAsks((n) => n + 1);
     } else send();
   };
   const label = KINDS.find((k) => k.value === kind)?.label.toLowerCase() ?? '';
@@ -630,8 +645,13 @@ export function StopTab({
                     of the ticket moves when it comes or goes (QA 64). */}
                 {short && confirm !== null && (
                   <ConfirmBar
-                    className={styles.confirmOver}
-                    text={acrossText(source)}
+                    key={asks}
+                    over
+                    // One row over the options only: the preview line above
+                    // it says what is across and the amount (QA 66, 67b).
+                    row
+                    text={`${acrossText(source)}.`}
+                    short="Already across."
                     detail={confirm}
                     // "Keep" said nothing here: the safe answer goes back to the level.
                     cancel="Edit trigger"
@@ -661,6 +681,7 @@ export function StopTab({
                 )}
                 {!short && confirm !== null && (
                   <ConfirmBar
+                    key={asks}
                     text={acrossText(source)}
                     detail={confirm}
                     // "Keep" said nothing here: the safe answer goes back to the level.

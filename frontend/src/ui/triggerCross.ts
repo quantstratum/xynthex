@@ -76,14 +76,12 @@ export function fillNear(
 }
 
 /**
- * `acrossText` for the Stop tab's one line, short enough to show whole in
- * the narrowest ticket (312 px at 768 and 1024 wide; QA 63): the full
- * sentence is in the line's title.
+ * `acrossText` for the Stop tab's one line, short enough to show whole
+ * with the child's amount after it in the narrowest ticket (312 px at 768
+ * and 1024 wide; QA 63, 67b): the full sentence is in the line's title.
  */
 export function acrossShort(source: TriggerSource): string {
-  return source === 'last'
-    ? 'Already across: fires on the next trade'
-    : `Already across: fires at the next ${source} update`;
+  return `Already across: fires on next ${source === 'last' ? 'trade' : source}`;
 }
 
 /** When a trigger already across fires, in words: last waits for a trade. */

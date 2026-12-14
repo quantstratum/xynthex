@@ -7,6 +7,7 @@ import ui from './ui.module.css';
 /** The in-app confirm of a risky action: the safe answer (Keep) has the focus. */
 export function ConfirmBar({
   text,
+  short,
   detail,
   action,
   label = action,
@@ -15,9 +16,15 @@ export function ConfirmBar({
   onCancel,
   onCancelClick = onCancel,
   openerRef,
-  className = '',
+  over = false,
+  row = false,
 }: {
   text: string;
+  /**
+   * The one line shown over a ticket's rows (`over`), short enough for the
+   * narrowest ticket (312 px): `text` and `detail` are then in its title.
+   */
+  short?: string | undefined;
   detail: readonly string[];
   action: string;
   /** The dialog's name, when the action's label is too short to say what it does. */
@@ -35,8 +42,19 @@ export function ConfirmBar({
    * focused element is no guide there.
    */
   openerRef?: RefObject<HTMLElement | null> | undefined;
-  /** Where it is drawn: over the rows above a ticket's submit (`confirmOver`), so nothing moves. */
-  className?: string | undefined;
+  /**
+   * Drawn over the rows above a ticket's submit (`confirmOver`), so nothing
+   * moves, and compact (QA 66): one line and the buttons under it, the
+   * detail in its title, so it covers the preview and options rows only,
+   * never the price or the quantity.
+   */
+  over?: boolean;
+  /**
+   * With `over`: the line and the buttons side by side, in the one row
+   * above the submit (the Stop tab's options), so the preview line above
+   * it, which says why it asks, stays in view.
+   */
+  row?: boolean;
 }) {
   // The safe answer has the focus: Enter on an opened confirm keeps, never acts.
   const keep = useRef<HTMLButtonElement>(null);
@@ -60,7 +78,7 @@ export function ConfirmBar({
   }, [openerRef]);
   return (
     <div
-      className={`${ui.notice} ${styles.confirm} ${className}`}
+      className={`${ui.notice} ${styles.confirm} ${over ? styles.confirmOver : ''} ${over && row ? styles.confirmRow : ''}`}
       role="alertdialog"
       aria-label={label}
       onKeyDown={(e) => {
@@ -70,14 +88,26 @@ export function ConfirmBar({
         onCancel();
       }}
     >
-      <span>
-        <strong>{text}</strong>
-        {detail.map((d) => (
-          <span key={d} className={`${ui.caption} ${ui.secondary} ${styles.confirmLine}`}>
-            {d}
+      {over ? (
+        // The whole text and the detail are in the line's title (the
+        // buttons keep their own), and read by a screen reader.
+        <span className={styles.oneLine} title={[text, ...detail].join('\n')}>
+          <strong>{short ?? text}</strong>
+          <span className={ui.srOnly}>
+            {' '}
+            {[...(short === undefined ? [] : [text]), ...detail].join(' ')}
           </span>
-        ))}
-      </span>
+        </span>
+      ) : (
+        <span>
+          <strong>{text}</strong>
+          {detail.map((d) => (
+            <span key={d} className={`${ui.caption} ${ui.secondary} ${styles.confirmLine}`}>
+              {d}
+            </span>
+          ))}
+        </span>
+      )}
       <span className={styles.confirmActions}>
         <button
           ref={keep}

@@ -3972,7 +3972,8 @@ describe('a limit far from the mark asks before Send', () => {
     fireEvent.click(screen.getByRole('button', { name: SEND }));
     // Nothing sent yet: the confirm asks first.
     expect(os.sent.length).toBe(before);
-    expect(screen.getByText('2,500.00 against the mark 1,000.46')).toBeTruthy();
+    // The detail is in the compact confirm's title (QA 66).
+    expect(screen.getByTitle(/market order\.\s2,500\.00 against the mark 1,000\.46$/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
     expect(os.sent.at(-1)).toMatchObject({ type: 'newOrder', price: '25000' });
     // A price near the mark sends at once.
