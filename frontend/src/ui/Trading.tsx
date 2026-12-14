@@ -90,7 +90,7 @@ import { optionPreview, optionShortName, type OptionPreview } from '../store/opt
 import { exactGeometry } from './chart/geometry';
 import type { InstrumentId, Unknown } from '../wire/messages';
 import type { Cod, OpenOrder, OrderSide, OrdType, PositionView, Tif } from '../wire/orders';
-import { useCompact, usePrinting, useShort, useStoreKey } from './hooks';
+import { useCompact, usePrinting, useStoreKey } from './hooks';
 import { AdvancedOptions } from './AdvancedOptions';
 import { contractHint } from './contract';
 import { HISTORY_NOT_LOADED, missingTitle, runRealized } from './RunStates';
@@ -285,13 +285,12 @@ export function TicketPanel({
   useAccount(orders.account, 'positions');
   useOrders(orders);
   const compact = useCompact();
-  // The short layout (QA 37): the ticket keeps its own height under the
-  // book, so it is laid out tighter, and Stop is a tab beside Limit and
-  // Market (the Stop form in place of the order's fields, on this side).
-  const short = useShort();
-  const [stopTab, setStopTab] = useState(false);
-  const onStop = short && stopTab;
-  // The fee and margin estimates, opened from the short preview's badge.
+  // One ticket at every width and height (QA 37, 57): it keeps its own
+  // height under the book, so it is laid out tight, and Stop is a tab
+  // beside Limit and Market (the Stop form in place of the order's fields,
+  // on this side).
+  const [onStop, setStopTab] = useState(false);
+  // The fee and margin estimates, opened from the preview's badge.
   const [estimates, setEstimates] = useState(false);
   const [side, setSide] = useState<OrderSide>('buy');
   const [ordType, setOrdType] = useState<OrdType>('limit');
@@ -595,10 +594,10 @@ export function TicketPanel({
         ? COD_TEXT[sessionCod]
         : `unknown ${sessionCod.unknown}`;
   const codOn = open ? sessionCod === 'on' : cod === 'on';
-  // `hide`: hidden in the compact layout (the short one shows it under More).
-  const codBox = (hide: boolean) => (
+  // Under More (the chain's ticket keeps it by its Open button, too).
+  const codBox = (
     <label
-      className={`${ui.checkbox} ${hide && !trim ? styles.compactHide : ''}`}
+      className={ui.checkbox}
       title={
         open
           ? "The open session's choice: it changes only with a new session"
@@ -616,11 +615,11 @@ export function TicketPanel({
       Cancel on disconnect ({open ? sessionCodText : COD_TEXT[cod]})
     </label>
   );
-  const tifRow = (hide: boolean) => (
-    <div className={`${ui.row} ${hide ? styles.compactHide : ''}`}>
-      {/* Under More (short layout) on the COD box's line: its short name, the full one in its title. */}
-      <span className={`${ui.caption} ${ui.secondary}`} title={short ? 'Time in force' : undefined}>
-        {short ? 'TIF' : 'Time in force'}
+  const tifRow = (
+    <div className={ui.row}>
+      {/* Under More on the COD box's line: its short name, the full one in its title. */}
+      <span className={`${ui.caption} ${ui.secondary}`} title="Time in force">
+        TIF
       </span>
       <select
         className={ui.select}
@@ -638,11 +637,13 @@ export function TicketPanel({
       </select>
     </div>
   );
-  // Available and the IM share, on one line: in the compact layout over
-  // the submit, in the short one under it (and under the Stop tab's).
+  // Available and the IM share, on one line under the submit (and under
+  // the Stop tab's). A spot sell spends the base asset, not USDC.
   const availRow = (
-    <div className={`${ui.row} ${styles.compactOnly}`}>
-      <span className={`${ui.caption} ${ui.secondary}`}>Available {available ?? '—'}</span>
+    <div className={ui.row}>
+      <span className={`${ui.caption} ${ui.secondary}`}>
+        Available {balance !== null ? balance.text : (available ?? '—')}
+      </span>
       <span className={`${ui.caption} ${ui.secondary}`}>
         IM {imShare === null ? '—' : `${formatExact(imShare)}%`}
       </span>
@@ -656,7 +657,7 @@ export function TicketPanel({
       <form
         ref={formRef}
         tabIndex={-1}
-        className={`${styles.ticket} ${short ? styles.ticketShort : ''}`}
+        className={`${styles.ticket} ${styles.ticketShort}`}
         aria-label="order ticket"
         onSubmit={submit}
       >
@@ -709,30 +710,20 @@ export function TicketPanel({
                 {t === 'limit' ? 'Limit' : 'Market'}
               </button>
             ))}
-            {short && (
-              <button
-                type="button"
-                className={ui.segmentTab}
-                aria-pressed={onStop}
-                title="Stop and trigger orders: the venue holds them until the level is crossed"
-                onClick={() => {
-                  setStopTab(true);
-                }}
-              >
-                Stop
-              </button>
-            )}
+            <button
+              type="button"
+              className={ui.segmentTab}
+              aria-pressed={onStop}
+              title="Stop and trigger orders: the venue holds them until the level is crossed"
+              onClick={() => {
+                setStopTab(true);
+              }}
+            >
+              Stop
+            </button>
           </div>
           {!onStop && (
             <>
-              {/* The option ticket is as the chain frame draws it: no Available row, no COD box. */}
-              <div className={`${ui.row} ${styles.compactHide} ${trim ? styles.optionHide : ''}`}>
-                <span className={`${ui.caption} ${ui.secondary}`}>Available</span>
-                <span className={ui.num}>
-                  {/* A spot sell spends the base asset, not USDC. */}
-                  {balance !== null ? balance.text : available === null ? '—' : `${available} USDC`}
-                </span>
-              </div>
               <div className={styles.fieldPair}>
                 <div className={`${ui.field} ${styles.priceField}`}>
                   <span className={ui.fieldLabel}>
@@ -895,18 +886,15 @@ export function TicketPanel({
                   onQty={(v) => {
                     setQty(v);
                   }}
-                  chips={short}
+                  chips
                 />
               )}
-              {/* The short layout keeps the preview over the options: the options
-              are one line until More opens them. */}
-              {!short && tifRow(true)}
-              {!short && !trim && codBox(true)}
+              {/* The preview over the options: the options are one line until More opens them. */}
               <div
                 role="group"
-                className={`${styles.preview} ${short ? styles.previewShort : ''}`}
+                className={`${styles.preview} ${styles.previewShort}`}
                 aria-label="pre-trade preview"
-                data-estimates={short && estimates}
+                data-estimates={estimates}
               >
                 {isOption ? (
                   <OptionRows i={i} side={side} ordType={ordType} price={price} qty={qty} />
@@ -934,41 +922,37 @@ export function TicketPanel({
                   price={price}
                   qty={qty}
                 />
-                {short && (
-                  <button
-                    type="button"
-                    className={`${ui.badge} ${styles.estimateBadge}`}
-                    aria-expanded={estimates}
-                    title={
-                      estimates
-                        ? 'Hide the estimates'
-                        : 'Show the estimates: fee, initial margin, collateral after and max size'
-                    }
-                    onClick={() => {
-                      setEstimates(!estimates);
-                    }}
-                  >
-                    IM · Fee
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className={`${ui.badge} ${styles.estimateBadge}`}
+                  aria-expanded={estimates}
+                  title={
+                    estimates
+                      ? 'Hide the estimates'
+                      : 'Show the estimates: fee, initial margin, collateral after and max size'
+                  }
+                  onClick={() => {
+                    setEstimates(!estimates);
+                  }}
+                >
+                  IM · Fee
+                </button>
               </div>
-              {short && (
-                <AdvancedOptions summary={`${tif.toUpperCase()} · COD ${codOn ? 'on' : 'off'}`}>
-                  {tifRow(false)}
-                  {!trim && codBox(false)}
-                </AdvancedOptions>
-              )}
+              <AdvancedOptions summary={`${tif.toUpperCase()} · COD ${codOn ? 'on' : 'off'}`}>
+                {tifRow}
+                {!trim && codBox}
+              </AdvancedOptions>
               {/* The one live region for it (the account events line is not). */}
               {inLiquidation && (
                 <p className={`${ui.notice} ${ui.caption}`} role="status">
                   {LIQUIDATION_NOTE}
                 </p>
               )}
-              {!short && availRow}
               {/* The submit and the line that says why it cannot send yet stay
               at the panel's bottom while the ticket is in view (the panel
-              scrolls at 1440 x 757); the line keeps its height when empty,
-              so the button does not move when it goes. */}
+              scrolls when a confirm or TP/SL makes it taller than its row);
+              the line keeps its height when empty, so the button does not
+              move when it goes. */}
               <div className={`${ui.stickySubmit} ${styles.sendBar}`}>
                 {/* A busy or refused session says why over the button that answers
                 it (Open, Retry, Close connection), so both stay in view. */}
@@ -997,7 +981,7 @@ export function TicketPanel({
                 ) : !open ? (
                   <>
                     {/* The chain's ticket: the choice is taped with the session, so it stays in view here. */}
-                    {trim && codBox(true)}
+                    {trim && codBox}
                     <button
                       type="button"
                       className={`${ui.button} ${ui.block} ${ui.large}`}
@@ -1058,7 +1042,7 @@ export function TicketPanel({
                   </p>
                 )}
               </div>
-              {short && availRow}
+              {availRow}
             </>
           )}
         </fieldset>
@@ -1128,27 +1112,20 @@ export function TicketPanel({
         )}
       </form>
       {/* The Stop form is its own form after the ticket: Enter in it never sends the ticket's order.
-          In the short layout it is the ticket's Stop tab, kept (hidden) under the other tabs so
-          what was typed in it stays. */}
-      {short ? (
-        <div className={styles.stopsTab} hidden={!onStop}>
-          <StopTab
-            orders={orders}
-            instrument={i}
-            market={market}
-            embedded={{
-              side,
-              codOn,
-              cod: trim ? null : codBox(false),
-              foot: availRow,
-            }}
-          />
-        </div>
-      ) : (
-        <div className={styles.stops}>
-          <StopTab orders={orders} instrument={i} market={market} />
-        </div>
-      )}
+          It is the ticket's Stop tab, kept (hidden) under the other tabs so what was typed in it stays. */}
+      <div className={styles.stopsTab} hidden={!onStop}>
+        <StopTab
+          orders={orders}
+          instrument={i}
+          market={market}
+          embedded={{
+            side,
+            codOn,
+            cod: trim ? null : codBox,
+            foot: availRow,
+          }}
+        />
+      </div>
     </>
   );
 }
@@ -1301,7 +1278,7 @@ function QuantitySlider({
   whole: bigint | null;
   qty: string;
   onQty: (text: string) => void;
-  /** The short layout: the shares as chips, without the range. */
+  /** The shares as chips, without the range (the ticket's). */
   chips?: boolean;
 }) {
   const none = whole === null || whole <= 0n;
@@ -3543,29 +3520,32 @@ export function AccountTabs({
         };
   const closeAll = scoped('Close all');
   const cancelAll = scoped('Cancel all');
-  // Close all is on the positions tab and Cancel all on the open orders tab.
+  // Cancel all is on the open orders tab and Close all on every other one,
+  // so it is always in the tab row (QA 57: on Order history it was gone).
   const bulk =
-    tab === 'positions'
+    tab === 'orders'
       ? {
+          kind: 'cancel' as const,
+          verb: 'Cancel all',
+          label: cancelAll.label,
+          full: cancelAll.full,
+          disabled: !sessionOpen || openOrders.length === 0,
+          why: !sessionOpen
+            ? 'Open the order session first'
+            : openOrders.length === 0
+              ? 'No open order'
+              : undefined,
+        }
+      : {
+          kind: 'close' as const,
+          verb: 'Close all',
           label: closeAll.label,
           full: closeAll.full,
           disabled: !sessionOpen || entry !== null || plan.tickets.length === 0,
           why: !sessionOpen
             ? 'Open the order session first'
             : (entry ?? (plan.tickets.length === 0 ? nothingToClose(plan) : undefined)),
-        }
-      : tab === 'orders'
-        ? {
-            label: cancelAll.label,
-            full: cancelAll.full,
-            disabled: !sessionOpen || openOrders.length === 0,
-            why: !sessionOpen
-              ? 'Open the order session first'
-              : openOrders.length === 0
-                ? 'No open order'
-                : undefined,
-          }
-        : null;
+        };
   const count = (n: number) => <span className={ui.tabCount}>{n}</span>;
   const item = (t: Tab, label: string, n: number | null) => (
     <button
@@ -3644,34 +3624,38 @@ export function AccountTabs({
             />
             This instrument
           </label>
-          {bulk !== null && (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-              disabled={bulk.disabled}
-              title={bulk.why ?? (bulk.full === bulk.label ? undefined : bulk.full)}
-              onClick={(e) => {
-                bulkOpenerRef.current = e.currentTarget;
-                setNote(null);
-                setConfirm(true);
-              }}
-            >
-              {bulk.label}
-            </button>
-          )}
+          {/* Under 1280 px the verb alone shows ("Close all"); the scope ("on XYZ-PERP")
+              stays in its name and its tooltip. */}
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            disabled={bulk.disabled}
+            aria-label={bulk.label}
+            title={bulk.why === undefined ? bulk.full : `${bulk.full}: ${bulk.why}`}
+            onClick={(e) => {
+              bulkOpenerRef.current = e.currentTarget;
+              setNote(null);
+              setConfirm(true);
+            }}
+          >
+            <span>
+              {bulk.verb}
+              <span className={styles.bulkScope}>{bulk.label.slice(bulk.verb.length)}</span>
+            </span>
+          </button>
         </span>
       </div>
-      {confirm && bulk !== null && !bulk.disabled && (
+      {confirm && !bulk.disabled && (
         <ConfirmBar
           openerRef={bulkOpenerRef}
           action={bulk.full}
           text={
-            tab === 'positions'
+            bulk.kind === 'close'
               ? `Close ${String(plan.tickets.length)} position${plan.tickets.length === 1 ? '' : 's'}${on === null ? '' : ` on ${on}`} at market (IOC)?`
               : `Cancel ${String(openOrders.length)} open order${openOrders.length === 1 ? '' : 's'}${on === null ? '' : ` on ${on}`}?`
           }
           detail={
-            tab === 'positions'
+            bulk.kind === 'close'
               ? [
                   ...plan.tickets.map((t) => {
                     const i = market.instrument(t.instrument);
@@ -3686,7 +3670,7 @@ export function AccountTabs({
           }}
           onConfirm={() => {
             setConfirm(false);
-            if (tab === 'positions') {
+            if (bulk.kind === 'close') {
               const sent = orders.newOrders(plan.tickets);
               setNote(`${String(sent)} of ${String(plan.tickets.length)} close orders sent`);
             } else {

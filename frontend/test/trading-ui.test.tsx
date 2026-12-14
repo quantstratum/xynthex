@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { TicketPanel } from '../src/ui/Trading';
 import { FakeNet, FakeTimers, SEND } from './fake';
+
+/** TIF and the COD choice are under the ticket's More (QA 57): open them. */
+function moreOptions() {
+  const more = screen.queryByRole('button', { name: /^More options/ });
+  if (more !== null) fireEvent.click(more);
+}
 
 afterEach(cleanup);
 
@@ -54,7 +60,10 @@ describe('the ticket and the order session', () => {
     render(<TicketPanel orders={orders} instrument={instrument} />);
     expect(screen.queryByRole('button', { name: SEND })).toBeNull();
     expect(screen.queryByLabelText('order session')).toBeNull();
-    expect(screen.getByLabelText<HTMLInputElement>(/Cancel on disconnect/).checked).toBe(true);
+    moreOptions();
+    // The ticket's (the Stop tab's copy is under it, hidden).
+    const ticket = within(screen.getByRole('form', { name: 'order ticket' }));
+    expect(ticket.getByLabelText<HTMLInputElement>(/Cancel on disconnect/).checked).toBe(true);
     fireEvent.click(screen.getByText('Open order session'));
     expect(s.sent.at(-1)).toEqual({ type: 'openSession', id: 2, cod: 'on' });
     act(() => {

@@ -1,4 +1,4 @@
-// The ticket's advanced options in the short layout (QA 37): closed, one
+// The ticket's advanced options (QA 37, 57): closed, one
 // 24 px line that sums them up ("GTC · COD on") with More; open, the
 // options themselves and Less. Open or closed is a display preference,
 // kept in `localStorage` and shared by the order ticket and the Stop tab.
