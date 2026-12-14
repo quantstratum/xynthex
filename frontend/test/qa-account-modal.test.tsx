@@ -201,9 +201,9 @@ describe('6b: the modal reads as a panel with a clear task', () => {
       });
     });
     const cards = screen.getByRole('region', { name: 'Balance' }).textContent;
-    expect(cards).toContain('Equity1,234.56 USDC');
-    expect(cards).toContain('Available1,000.00 USDC');
-    expect(cards).toContain('XYZ balance2.500 XYZ');
+    expect(cards).toContain('EquityUSDC1,234.56');
+    expect(cards).toContain('AvailableUSDC1,000.00');
+    expect(cards).toContain('XYZ balanceXYZ2.500');
   });
 
   it('deposit fields in the kit input with their units, quick adds, and the help on what a deposit does', async () => {

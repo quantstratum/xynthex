@@ -182,16 +182,20 @@
   border-radius: var(--radius-md);
   background: var(--bg-inset);
 }
-.cardValue {
-  overflow: hidden;
-  font-size: 18px;
-  font-weight: 500;
-  line-height: 24px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* Row 1: the label, and the unit on the right. */
+.cardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
 }
-.cardUnit {
-  font-family: var(--font-ui);
+/* Row 2: the amount alone (num/lg), never cut: up to CARD_FULL_CHARS it
+   fits the card; a longer one is shown compact. */
+.cardValue {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 22px;
+  white-space: nowrap;
 }
 
 .fields {

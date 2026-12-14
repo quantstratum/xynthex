@@ -2,9 +2,10 @@
 // the landing's "Connect your client" and the Account modal's "Connect
 // with your key" are one implementation.
 
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { AuthPublicConfig } from '../client/auth';
 import { wsUrl } from '../client/transport';
+import { CopyButton, type CopyState } from './CopyButton';
 import styles from './Endpoints.module.css';
 import ui from './ui.module.css';
 
@@ -54,37 +55,30 @@ export function venueEndpoints(
   return out;
 }
 
-/** The clipboard can be written only in a secure context (HTTPS or localhost). */
-const canWriteClipboard = (): boolean =>
-  typeof navigator !== 'undefined' &&
-  typeof (navigator.clipboard as Clipboard | undefined)?.writeText === 'function';
-
-/** Copy one endpoint's full URL; "Copied" for a moment after. */
-function CopyEndpoint({ endpoint }: { endpoint: Endpoint }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => {
-      setCopied(false);
-    }, 1500);
-    return () => {
-      clearTimeout(t);
-    };
-  }, [copied]);
-  if (!canWriteClipboard()) return null;
+/**
+ * One endpoint's row: Copy puts its full URL on the clipboard ("Copied ✓"),
+ * or, where the clipboard refuses, shows the full URL (with its scheme)
+ * selected, for the copy keys.
+ */
+function EndpointRow({ endpoint: e }: { endpoint: Endpoint }) {
+  const url = useRef<HTMLElement>(null);
+  const [state, setState] = useState<CopyState>('idle');
   return (
-    <button
-      type="button"
-      className={styles.copy}
-      aria-label={`copy the ${endpoint.protocol} endpoint`}
-      onClick={() => {
-        void navigator.clipboard.writeText(endpoint.copy).then(() => {
-          setCopied(true);
-        });
-      }}
-    >
-      {copied ? 'Copied' : 'Copy'}
-    </button>
+    <li>
+      <span className={styles.endpointProtocol}>{e.protocol}</span>
+      <code ref={url} title={e.copy}>
+        {state === 'select' ? e.copy : e.url}
+      </code>
+      <span className={styles.endpointTransport}>{e.transport}</span>
+      <CopyButton
+        text={e.copy}
+        target={url}
+        what={`the ${e.protocol} endpoint`}
+        className={styles.copy}
+        ariaLabel={`copy the ${e.protocol} endpoint`}
+        onState={setState}
+      />
+    </li>
   );
 }
 
@@ -113,12 +107,7 @@ export function Endpoints({
       </span>
       <ul>
         {list.map((e) => (
-          <li key={e.protocol}>
-            <span className={styles.endpointProtocol}>{e.protocol}</span>
-            <code title={e.copy}>{e.url}</code>
-            <span className={styles.endpointTransport}>{e.transport}</span>
-            <CopyEndpoint endpoint={e} />
-          </li>
+          <EndpointRow key={e.protocol} endpoint={e} />
         ))}
       </ul>
     </section>

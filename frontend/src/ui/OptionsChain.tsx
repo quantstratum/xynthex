@@ -608,6 +608,14 @@ export function atmIv(
   ]);
 }
 
+/**
+ * A strike on the smile, skew and greeks x axes: whole, grouped by
+ * thousands as the chain's Strike column ("1,000"). The comma is what a
+ * clipped axis cut to read "1.000" (QA 39): the axis is now as tall as its
+ * labels, and the lower panels fit a 757 px screen.
+ */
+export const strikeLabel = (v: number): string => groupThousands(formatGeometry(v, 0));
+
 /** One strike of the smile: the out-of-the-money option's IVs (derived), as fractions. */
 export interface SmileRow {
   readonly strike: PublishedDecimal;
@@ -866,7 +874,7 @@ const Smile = memo(function Smile({
                   x={x}
                   height="fill"
                   markX={forward === null ? null : geometryOf(forward)}
-                  xLabel={(v) => groupThousands(formatGeometry(v, 0))}
+                  xLabel={strikeLabel}
                   yLabel={(v, step) => `${formatAxis(v, step)}%`}
                   onHover={setHover}
                   point={point}
@@ -960,7 +968,7 @@ const Smile = memo(function Smile({
               x={x}
               height={206}
               markX={forward === null ? null : geometryOf(forward)}
-              xLabel={(v) => groupThousands(formatGeometry(v, 0))}
+              xLabel={strikeLabel}
               yLabel={(v, step) => formatAxis(v, step, 1)}
               yRange={skewRange}
               series={[
@@ -979,7 +987,7 @@ const Smile = memo(function Smile({
               x={x}
               height={206}
               markX={forward === null ? null : geometryOf(forward)}
-              xLabel={(v) => groupThousands(formatGeometry(v, 0))}
+              xLabel={strikeLabel}
               yLabel={(v, step) => formatAxis(v, step, pick === 'gamma' ? 4 : 2)}
               series={[
                 {
