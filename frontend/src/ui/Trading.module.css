@@ -83,6 +83,10 @@
   font-family: var(--font-num);
   text-align: right;
 }
+/* A Modify field holding text that is wrong, as the ticket's fields are. */
+.cellInput[aria-invalid='true'] {
+  border-color: var(--status-error);
+}
 .actions {
   font-family: var(--font-ui);
 }
@@ -666,6 +670,23 @@ table td.sideCell {
   padding-top: 0;
   text-align: left;
   white-space: normal;
+}
+/* The line under an order being modified (QA 76, 77): one line high,
+   kept while the editor is open, empty or not; each sentence ends in an
+   ellipsis when the row is narrow, its whole text in its title and in
+   the field's description. */
+.editLine {
+  display: flex;
+  gap: 12px;
+  height: 16px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.editLine > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* What one unit of the quantity is, on its own line under the field: the

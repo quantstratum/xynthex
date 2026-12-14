@@ -221,10 +221,10 @@ interface RowProps {
    */
   forwardEdge?: 'top' | 'bottom' | null;
   /**
-   * The id of the line's label, whose name is the whole detail (forward,
-   * index, the strikes around it), or null while no line is drawn: the ATM
-   * strike cell is described by it (QA 74), so the detail is reachable
-   * without a pointer.
+   * The id of the node in the line's label whose text is the whole detail
+   * (forward, index, the strikes around it), or null while no line is
+   * drawn: the ATM strike cell is described by it (QA 74, 75), so the
+   * detail is reachable without a pointer.
    */
   forwardDetail?: string | null;
   now: bigint | null;
@@ -1332,7 +1332,7 @@ export function CompactChain({
   onTrade: (id: InstrumentId, side: OrderSide, price: Ticks) => void;
 }) {
   const store = market.store;
-  // The forward label's id: the ATM strike cell is described by it (QA 74).
+  // The forward label's detail id: the ATM strike cell is described by it (QA 74, 75).
   const detailId = useId();
   const version = useStoreKey(store, 'instruments');
   useStoreKey(store, 'reference');
@@ -1523,7 +1523,7 @@ export function OptionsChain({
   ticket: ReactNode;
 }) {
   const store = market.store;
-  // The forward label's id: the ATM strike cell is described by it (QA 74).
+  // The forward label's detail id: the ATM strike cell is described by it (QA 74, 75).
   const detailId = useId();
   const version = useStoreKey(store, 'instruments');
   useStoreKey(store, 'reference');
@@ -1865,7 +1865,7 @@ function ForwardTag({
   forward: PublishedDecimal;
   strike: PublishedDecimal;
   line: ForwardLine;
-  /** The label's id: the ATM strike cell is described by it. */
+  /** The id of the label's hidden detail: the ATM strike cell is described by it. */
   detailId: string | null;
 }) {
   const l = forwardLabel(forward, strike, line);
@@ -1877,11 +1877,18 @@ function ForwardTag({
       // The pointer on the label gets the whole text (QA 74: it went
       // through to the strike cell under the line, which had no tooltip).
       title={l.title}
-      // The ATM strike cell is described by it: its name, the whole detail.
-      id={detailId ?? undefined}
       data-testid="forward-line"
     >
-      <span aria-hidden="true">{l.text}</span>
+      <span className={styles.forwardText} aria-hidden="true">
+        {l.text}
+      </span>
+      {/* The node the ATM strike cell is described by: its text is the whole
+          detail, index included (QA 75: it was the label, whose text is "F"
+          and the forward only). Hidden from the reading order, where the
+          label's name says the same; a description reads it all the same. */}
+      <span className={styles.srOnly} id={detailId ?? undefined} aria-hidden="true">
+        {l.aria}
+      </span>
     </span>
   );
 }

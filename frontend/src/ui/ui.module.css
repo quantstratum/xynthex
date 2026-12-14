@@ -628,3 +628,14 @@ td:has(> .badge) {
 .fieldError {
   color: var(--status-error);
 }
+/* A field's problem line kept when empty (QA 77): one caption line high
+   whatever it says, so nothing under the field moves as it is typed; a
+   sentence too long for the field ends in an ellipsis (its title and the
+   field's description hold it whole). */
+.fieldLine {
+  display: block;
+  height: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
