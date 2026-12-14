@@ -24,8 +24,23 @@ import {
 } from '../client/auth';
 import type { OrdersClient } from '../client/orders';
 import { available } from '../store/portfolio';
-import { compactShown, formatAmount, showMoney, type Quanta } from '../units';
+import {
+  compactShown,
+  formatAmount,
+  showMoney,
+  type PublishedDecimal,
+  type Quanta,
+} from '../units';
 import { CopyButton } from './CopyButton';
+import {
+  checkDeposit,
+  depositText,
+  digitsOnly,
+  lotsNote,
+  stepAmount,
+  USDC_NOTE,
+  ZERO_TEXT,
+} from './deposit';
 import { Endpoints, venueEndpoints } from './Endpoints';
 import { Icon } from './Icon';
 import { loopTab } from './popover';
@@ -66,11 +81,6 @@ function parseWholeInt(raw: string): number | null {
     if (!Number.isSafeInteger(n)) return null;
   }
   return n;
-}
-
-/** A whole amount moved by `by`, never below 0; an unreadable field counts as 0. */
-function stepWhole(raw: string, by: number): string {
-  return String(Math.max(0, (parseWholeInt(raw) ?? 0) + by));
 }
 
 /** A profile as the owner reads it. */
@@ -115,16 +125,24 @@ export const DEPOSIT_HELP =
   'Sent to the live market as an account adjustment; Balance updates once the engine applies it.';
 
 const QUICK_USDC = [
-  ['+10k', 10_000],
-  ['+100k', 100_000],
-  ['+1M', 1_000_000],
+  ['+10k', 10_000n],
+  ['+100k', 100_000n],
+  ['+1M', 1_000_000n],
 ] as const;
+
+/** The Add funds result line: kept when empty, so the form's height never changes (QA 72). */
+interface DepositStatus {
+  readonly text: string;
+  readonly tone: 'ok' | 'error' | 'busy';
+}
 
 export interface AccountModalProps {
   readonly user: AuthUser;
   readonly authConfig: AuthPublicConfig | null;
   /** The order stream, for the Balance cards; without it they read "—". */
   readonly orders?: OrdersClient | null;
+  /** The run's XYZ quantum (one deposit lot), from the market welcome; else the order stream's. */
+  readonly xyzQuantum?: PublishedDecimal | null;
   readonly onUserChange: (u: AuthUser) => void;
   readonly onClose: () => void;
 }
@@ -134,6 +152,7 @@ export function AccountModal({
   user,
   authConfig,
   orders = null,
+  xyzQuantum = null,
   onUserChange,
   onClose,
 }: AccountModalProps) {
@@ -155,9 +174,23 @@ export function AccountModal({
     };
   }, []);
 
-  // Deposit state (USDC in whole units -> micro-USDC; XYZ in lots).
+  // Deposit state (USDC in whole units -> micro-USDC; XYZ in lots). The
+  // fields keep digits only; what they hold is checked as it is typed
+  // against the service's rule, and the result of a deposit is said on a
+  // line beside its button, never in a banner that moves the form (QA 72).
   const [usdcInput, setUsdcInput] = useState('0');
   const [xyzInput, setXyzInput] = useState('0');
+  const [depositEdited, setDepositEdited] = useState(false);
+  const [depositStatus, setDepositStatus] = useState<DepositStatus | null>(null);
+  const deposit = checkDeposit(usdcInput, xyzInput);
+  const quantum = xyzQuantum ?? orders?.xyzQuantum() ?? null;
+  const editAmount = (set: (v: string) => void) => (next: string) => {
+    set(next);
+    setDepositEdited(true);
+    setDepositStatus(null);
+  };
+  const setUsdc = editAmount(setUsdcInput);
+  const setLots = editAmount(setXyzInput);
 
   // API keys state.
   const [keys, setKeys] = useState<readonly ApiKeyInfo[] | null>(null);
@@ -182,6 +215,7 @@ export function AccountModal({
     if (next === tab) return;
     setTab(next);
     setNotice(null);
+    setDepositStatus(null);
     setConfirmRevoke(null);
   };
 
@@ -237,19 +271,22 @@ export function AccountModal({
 
   const handleDeposit = async (e: SyntheticEvent) => {
     e.preventDefault();
-    const usdc = parseWholeInt(usdcInput);
-    const xyz = parseWholeInt(xyzInput);
-    if (usdc === null || xyz === null || usdc + xyz === 0) {
-      setNotice(failure(null, 'Enter a whole USDC or XYZ amount above 0.'));
+    const send = deposit.send;
+    if (send === null || busy) {
+      // Enter in a field with nothing to send: the problem shows under it.
+      setDepositEdited(true);
       return;
     }
     setBusy(true);
-    setNotice(null);
+    setDepositStatus({ text: 'Sending the deposit…', tone: 'busy' });
     try {
-      await depositFunds(usdc * 1_000_000, xyz);
-      setNotice(info(`Deposit accepted: +${String(usdc)} USDC, +${String(xyz)} XYZ.`));
+      await depositFunds(send.cash, send.base);
+      setDepositStatus({ text: depositText(send.usdc, send.base, quantum), tone: 'ok' });
     } catch (err) {
-      setNotice(failure(err, 'Deposit failed'));
+      setDepositStatus({
+        text: `Deposit failed: ${err instanceof Error ? err.message : 'no answer'}.`,
+        tone: 'error',
+      });
     } finally {
       setBusy(false);
     }
@@ -366,13 +403,17 @@ export function AccountModal({
     </h3>
   );
 
+  // An amount field: digits only (a "-", "." or letter is never taken, a
+  // paste keeps its digits), and one line under it, kept when empty, for
+  // its problem or its note.
   const amountField = (
     label: string,
     unit: string,
     value: string,
     set: (v: string) => void,
-    step: number,
+    step: bigint,
     describedBy: string,
+    note: { readonly id: string; readonly text: string; readonly error: boolean },
   ) => (
     <div className={ui.field}>
       <span className={ui.fieldLabel}>
@@ -384,18 +425,28 @@ export function AccountModal({
           className={ui.stepper}
           aria-label={`${unit} down`}
           onClick={() => {
-            set(stepWhole(value, -step));
+            set(stepAmount(value, -step));
           }}
         >
           <Icon name="minus" />
         </button>
         <input
           aria-label={`${label} to deposit (${unit})`}
-          aria-describedby={describedBy}
+          aria-describedby={`${note.id} ${describedBy}`}
+          aria-invalid={note.error}
           inputMode="numeric"
+          pattern="[0-9]*"
+          autoComplete="off"
           value={value}
+          onKeyDown={(e) => {
+            // A typed character that is not a digit is never inserted (the
+            // caret stays put); shortcuts and editing keys pass.
+            if (e.key.length === 1 && !/[0-9]/.test(e.key) && !e.ctrlKey && !e.metaKey) {
+              e.preventDefault();
+            }
+          }}
           onChange={(e) => {
-            set(e.target.value);
+            set(digitsOnly(e.target.value));
           }}
         />
         <span className={ui.unit}>{unit}</span>
@@ -404,14 +455,33 @@ export function AccountModal({
           className={ui.stepper}
           aria-label={`${unit} up`}
           onClick={() => {
-            set(stepWhole(value, step));
+            set(stepAmount(value, step));
           }}
         >
           <Icon name="plus" />
         </button>
       </span>
+      <p
+        id={note.id}
+        className={`${ui.caption} ${styles.fieldNote}`}
+        data-tone={note.error ? 'error' : undefined}
+        title={note.text}
+      >
+        {note.text}
+      </p>
     </div>
   );
+  const usdcProblem = deposit.usdc ?? (deposit.zero && depositEdited ? ZERO_TEXT : null);
+  const usdcNote = {
+    id: `${ids}-usdc-note`,
+    text: usdcProblem ?? USDC_NOTE,
+    error: usdcProblem !== null,
+  };
+  const lotsNoteLine = {
+    id: `${ids}-lots-note`,
+    text: deposit.lots ?? lotsNote(xyzInput, quantum),
+    error: deposit.lots !== null,
+  };
 
   return (
     <div
@@ -544,9 +614,10 @@ export function AccountModal({
                       'USDC',
                       'USDC',
                       usdcInput,
-                      setUsdcInput,
-                      1000,
+                      setUsdc,
+                      1000n,
                       `${ids}-deposit-help`,
+                      usdcNote,
                     )}
                     <div className={styles.chips} role="group" aria-label="Quick add USDC">
                       {QUICK_USDC.map(([text, by]) => (
@@ -556,7 +627,7 @@ export function AccountModal({
                           className={ui.chip}
                           aria-label={`Add ${String(by)} USDC`}
                           onClick={() => {
-                            setUsdcInput(stepWhole(usdcInput, by));
+                            setUsdc(stepAmount(usdcInput, by));
                           }}
                         >
                           {text}
@@ -564,7 +635,15 @@ export function AccountModal({
                       ))}
                     </div>
                   </div>
-                  {amountField('XYZ', 'lots', xyzInput, setXyzInput, 1, `${ids}-deposit-help`)}
+                  {amountField(
+                    'XYZ',
+                    'lots',
+                    xyzInput,
+                    setLots,
+                    1n,
+                    `${ids}-deposit-help`,
+                    lotsNoteLine,
+                  )}
                 </div>
                 <p
                   id={`${ids}-deposit-help`}
@@ -573,9 +652,26 @@ export function AccountModal({
                   <Icon name="clock" size={12} />
                   {DEPOSIT_HELP}
                 </p>
-                <button type="submit" className={`${ui.button} ${ui.block}`} disabled={busy}>
-                  Deposit into live market
-                </button>
+                <div className={styles.depositBar}>
+                  {/* The deposit's last result, beside its button: one
+                      element kept when empty and of a fixed height, so no
+                      message moves the form or the modal (QA 72). */}
+                  <p
+                    role="status"
+                    className={`${styles.depositStatus} ${depositStatus === null || depositStatus.tone === 'busy' ? ui.muted : ''}`}
+                    data-tone={depositStatus?.tone}
+                    {...(depositStatus === null ? {} : { title: depositStatus.text })}
+                  >
+                    <span className={styles.depositStatusText}>{depositStatus?.text}</span>
+                  </p>
+                  <button
+                    type="submit"
+                    className={`${ui.button} ${styles.depositButton}`}
+                    disabled={busy || deposit.send === null}
+                  >
+                    Deposit into live market
+                  </button>
+                </div>
               </form>
             </>
           )}

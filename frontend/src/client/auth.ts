@@ -175,12 +175,13 @@ export async function updateAccountPrefs(prefs: {
 }
 
 /** Deposits additional USDC (micro-USDC quanta) and/or XYZ lots into the live market. */
-export async function depositFunds(cash: number, base: number): Promise<void> {
+export async function depositFunds(cash: bigint, base: bigint): Promise<void> {
   const res = await fetch('/auth/deposit', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cash, base }),
+    // Quanta as JSON integers, exact (each at most 10^15 on the service).
+    body: `{"cash":${cash.toString()},"base":${base.toString()}}`,
   });
   await readJson<{ accepted: boolean }>(res);
 }
