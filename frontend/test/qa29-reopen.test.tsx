@@ -183,7 +183,13 @@ describe('the header during the reopen (QA 30b)', () => {
     const { net, timers, orders } = closedByUser();
     const market = new MarketClient({ url: 'm', token: 't', socket: net.factory, timers });
     render(
-      <TopBar market={market} orders={orders} selected={null} onSelect={() => undefined} phase="live" />,
+      <TopBar
+        market={market}
+        orders={orders}
+        selected={null}
+        onSelect={() => undefined}
+        phase="live"
+      />,
     );
     const status = () =>
       screen.getAllByRole('status').find((e) => e.textContent.startsWith('orders'))?.textContent;
