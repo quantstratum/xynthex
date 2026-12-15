@@ -53,6 +53,10 @@
 .secondary {
   color: var(--text-secondary);
 }
+/* A model value: greeks from the smile, not from the mark (QA 83). */
+.model {
+  font-style: italic;
+}
 .buy {
   color: var(--buy-text);
 }
