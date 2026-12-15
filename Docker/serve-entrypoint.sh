@@ -192,7 +192,9 @@ while IFS= read -r line || [ -n "$line" ]; do
     external="$external$sep
     { \"account\": $account, \"cash\": \"$cash\", \"base\": \"$base\", \"inbound_latency_ns\": 0, \"max_sessions\": 2, \"cancel_on_disconnect\": true, \"feed\": 1 }"
     tokens="$tokens$sep \"$account\": \"$2\""
-    comp_ids="$comp_ids$sep \"ACC$account\": $account"
+    # One FIX CompID per session (max_sessions 2: the FIX edge refuses
+    # fewer): ACC<account> and ACC<account>-2.
+    comp_ids="$comp_ids$sep \"ACC$account\": $account, \"ACC$account-2\": $account"
     n=$((n + 1))
 done < "$acc_file"
 [ "$n" -gt 0 ] || die "account tokens: no account"
