@@ -2898,7 +2898,7 @@ describe('the Modify editor is keyboard first', () => {
 });
 
 describe('a market order shows an estimated notional', () => {
-  it('walked through the live asks for a buy; "—" when too thin or stale', () => {
+  it('walked through the live asks for a buy; what the book holds when thin (QA 81); "—" when stale', () => {
     const { market, orders, ms } = live();
     render(
       <TicketPanel
@@ -2913,7 +2913,10 @@ describe('a market order shows an estimated notional', () => {
     // 0.5 at 1,001.0 and 0.5 at 1,002.0.
     expect(value()).toBe('1,001.50 USDC');
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '2' } });
-    expect(value()).toBe('—');
+    // The asks hold 1.5: their notional, and how much of the 2 they fill.
+    expect(value()).toMatch(
+      /^1,502\.50 USDC {2}1\.50 of 2\.00\. The book's asks hold 1\.50 of 2\.00/,
+    );
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '1' } });
     act(() => {
       ms.drop();
