@@ -11,6 +11,14 @@ triggers, read one order and your fills. The design is ADR 0022
 
 ## What to know first
 
+- **Every call needs your key,** market data included: `GET
+  /api/v1/instruments`, the book, trades, candles, marks, the index and
+  the funding answer 401 `NotAuthorized` without a valid bearer, and 403
+  `MissingScope` with an API key that has only the `account` scope (a
+  key needs `trade` for `/api/v1`). The server authenticates every
+  client, so there is no anonymous market data; `GET /api/v1/status`
+  and `GET /api/v1/openapi.json` are the only open routes.
+
 - **Units.** Quantities are lots and prices are ticks, as on the
   WebSocket, written as strings of digits (`"qty": "1"`, `"price":
   "101250"`). `GET /api/v1/instruments` gives each instrument's id
@@ -118,6 +126,24 @@ curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/ord
   | jq '{outcome, reason, status, cumQty, fills: [.reports[] | select(.type == "fill")]}'
 ```
 
+IOC and FOK orders never rest, and the venue answers them by what
+trades at once (the same on the WebSocket, FIX and SBE; the rule is the
+venue's and part of every run's record, so it does not change):
+
+- **Nothing trades** (no ask at or below your buy's price, no bid at or
+  above your sell's, or for a FOK not enough to fill all of it): 422
+  `rejected`, one `orderRejected` with `reason` `BookRefused`, `text`
+  `InsufficientLiquidity` and the book's `subCode`. The order was never
+  accepted: no `orderAccepted`, no `orderDone`, nothing to cancel.
+- **Part trades** (an IOC only): 200 `accepted`: `orderAccepted`, each
+  `fill`, then `orderDone` with `cancelReason` `iocRemainder`; `status`
+  `cancelled`, `cumQty` what traded.
+- **All of it trades:** 200 `accepted`, `status` `filled`.
+
+A FOK fills whole or is rejected; it never trades in part. A market
+order is an IOC at the opposite side within the venue's collar: with an
+empty side it is 422 `NoOppositePrice`, otherwise as an IOC.
+
 Post only and reduce only (ADR 0023). `postOnly` rests the order or
 rejects it: one that would trade at once is 422 `PostOnlyWouldCross`
 and nothing trades. `reduceOnly` lets the order only reduce your
@@ -188,7 +214,10 @@ curl -s -H "$auth" -X DELETE "$BASE/api/v1/session"
 ## Errors
 
 An error without reports is `{"reason": "..."}`: 401 `NotAuthorized`
-(no or a bad key), 403 `NotExternal` (a key with no trading account),
+(no or a bad key), 403 `MissingScope` (an API key without the `trade`
+scope), 403 `NotExternal` (a key with no trading account), 400
+`Unsupported` (a body that is not the route's JSON, an unknown field
+included),
 404 `Unsupported` (REST order entry is off on this server), 409
 `SessionLimit` (your account's REST session could not open: it has a
 slot of its own beside your web, WebSocket, FIX and SBE sessions, so

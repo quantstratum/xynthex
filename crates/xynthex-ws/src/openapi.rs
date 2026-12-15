@@ -41,12 +41,18 @@ strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are
 numbers.\n\n\
 **Versioning.** Within `/api/v1` the server may add fields to an answer and names to an \
 enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n\
+**Authentication.** Every route but `GET /api/v1/status` and this document needs \
+a bearer token, market data included: the server authenticates every client, and the \
+token decides the feed you read. Without a valid one the answer is 401 \
+`NotAuthorized`; an API key without the `trade` scope (an `account` only key) is 403 \
+`MissingScope`.\n\n\
 **Consistency.** Market data answers are read from your feed's released view at a \
 release boundary and carry that release as `feedSeq` and `releaseT`, the counters of \
 the WebSocket stream.\n\n\
 **Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes \
 followed by `:` and a detail (`IngressFull:hub`); match on the part before the \
-colon. A path id that is not a number of its type (`u32`; `u64` for order and client \
+colon. A request body that is not the route's JSON (an unknown field included) is \
+400 `Unsupported`. A path id that is not a number of its type (`u32`; `u64` for order and client \
 ids) is a plain text 400, an unknown path an empty 404.\n\n\
 **Rate limits.** Every request counts against its token's account and its client \
 address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 \
@@ -137,7 +143,8 @@ impl Modify for Header {
                          session token: an Ed25519 signed token `<payload>.<signature>`, both \
                          parts base64url without padding. Sent as `Authorization: Bearer \
                          <token>`. The token decides your market data feed; an expired or \
-                         revoked token is a 401 `NotAuthorized`.",
+                         revoked token is a 401 `NotAuthorized`, an API key without the \
+                         `trade` scope a 403 `MissingScope`.",
                     ))
                     .build(),
             ),

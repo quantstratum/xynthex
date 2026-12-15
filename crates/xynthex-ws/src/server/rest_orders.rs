@@ -1000,9 +1000,7 @@ fn order_answer(
     let status = order.and_then(|f| f["status"].as_str()).map(str::to_owned);
     let answer = OrderAnswer {
         outcome: outcome.to_owned(),
-        reason: rejected
-            .and_then(|f| f["reason"].as_str())
-            .map(str::to_owned),
+        reason: rejected.and_then(answer_reason),
         order_id: order
             .and_then(|f| digits(f, "orderId"))
             .filter(|d| d.0 != 0),
@@ -1018,6 +1016,25 @@ fn order_answer(
         reports,
     };
     (code, answer)
+}
+
+/// The answer's `reason` from its reject frame: the frame's own, but for a
+/// `triggerRejected`, whose WS reasons are camelCase (a published wire,
+/// gateway.md 13.8.4), in the PascalCase every other REST reason has
+/// (`unknownTrigger` is `UnknownTrigger`, as FIX names it); the frame in
+/// `reports` keeps the WS name.
+fn answer_reason(frame: &Value) -> Option<String> {
+    let reason = frame["reason"].as_str()?;
+    if frame["type"] != "triggerRejected" {
+        return Some(reason.to_owned());
+    }
+    let mut chars = reason.chars();
+    Some(
+        chars
+            .next()
+            .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
+            .unwrap_or_default(),
+    )
 }
 
 /// What a request asks for.
@@ -1191,17 +1208,17 @@ fn body<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Rejection> {
     tag = "Orders",
     operation_id = "placeOrder",
     summary = "Place a limit or market order",
-    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
+    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
     request_body = NewOrderBody,
     responses(
         (status = 200, description = "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`. Retry with the same `clOrdId`, or read the order.", body = OrderAnswer),
         (status = 400, description = "Refused by the edge before the venue (an `edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`{\"reason\": \"Unsupported\"}`).", body = OrderAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`).", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`DuplicateClOrdId` (the `clOrdId` was used with another body), `SessionLimit` (the account's sessions are all taken), `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "DuplicateClOrdId"})),
-        (status = 422, description = "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...).", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, ...).", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "The venue's queue is full or did not answer the session's open: `IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -1236,7 +1253,7 @@ pub(super) async fn rest_place_order(
         (status = 202, description = "No answer within the wait: `outcome` `pending`. Read the orders.", body = MassCancelAnswer),
         (status = 400, description = "Refused by the edge (an `edgeReject`: `Unsupported` for a `side` that is not `buy` or `sell`), or a query key or value that is not this one (`{\"reason\": \"Unsupported\"}`).", body = MassCancelAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
         (status = 422, description = "Rejected by the venue: `massCancelRejected` with its reason (`UnknownInstrument`, ...); nothing was cancelled.", body = MassCancelAnswer),
@@ -1271,7 +1288,7 @@ pub(super) async fn rest_mass_cancel(
     responses(
         (status = 200, description = "The open orders.", body = OrdersAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
@@ -1366,7 +1383,7 @@ async fn order_view(s: &Shared, caller: &Caller, order: OrderId, reason: S1) -> 
         (status = 200, description = "The order.", body = OrderView),
         (status = 400, description = "The id is not a `u64`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not bound to a trading account: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "No such order of the account kept: `UnknownOrder`; REST order entry off: `Unsupported`.", body = ErrorBody, example = json!({"reason": "UnknownOrder"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
@@ -1400,7 +1417,7 @@ pub(super) async fn rest_get_order(
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
         (status = 400, description = "Refused by the edge (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
         (status = 422, description = "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, `PostOnlyWouldCross` for a post only order moved to a crossing price, `ReduceOnlyWouldIncrease` for a reduce only order grown past the position, ...); the order stays as it was.", body = OrderAnswer),
@@ -1450,7 +1467,7 @@ async fn cancel(s: Arc<Shared>, headers: &HeaderMap, ask: Ask) -> Response {
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
         (status = 400, description = "The id is not a `u64`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "RunEnded"})),
         (status = 422, description = "Rejected by the venue: `cancelRejected` with its reason (`UnknownOrder`; `NotOwner` for an order of another account).", body = OrderAnswer),
@@ -1480,7 +1497,7 @@ pub(super) async fn rest_cancel_order(
         (status = 200, description = "The order.", body = OrderView),
         (status = 400, description = "The id is not a `u64`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not bound to a trading account: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "No order of your REST session has this `clOrdId`: `UnknownOrderRef`; REST order entry off: `Unsupported`.", body = ErrorBody, example = json!({"reason": "UnknownOrderRef"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
@@ -1521,7 +1538,7 @@ pub(super) async fn rest_get_client_order(
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
         (status = 400, description = "`UnknownOrderRef` and the other edge refusals (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
         (status = 422, description = "Rejected by the venue: `replaceRejected` (`PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...); the order stays as it was.", body = OrderAnswer),
@@ -1553,7 +1570,7 @@ pub(super) async fn rest_replace_client_order(
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
         (status = 400, description = "`UnknownOrderRef` (`edgeReject`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "RunEnded"})),
         (status = 422, description = "Rejected by the venue: `cancelRejected`.", body = OrderAnswer),
@@ -1584,10 +1601,10 @@ pub(super) async fn rest_cancel_client_order(
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
         (status = 400, description = "Refused by the edge (`edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`).", body = OrderAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's (`NotExternal`), or cannot open an order session (`NotAuthorized`).", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's (`NotExternal`), or cannot open an order session (`NotAuthorized`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`DuplicateClOrdId`, `SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "DuplicateClOrdId"})),
-        (status = 422, description = "Rejected by the venue: `triggerRejected` with its reason (`unknownInstrument`, `invalid`, `duplicateClOrdId`, `quantityOutOfRange`, ...).", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `triggerRejected`; the answer's `reason` is PascalCase (`UnknownInstrument`, `Invalid`, `DuplicateClOrdId`, `QuantityOutOfRange`, ...) while the report keeps the WebSocket's camelCase name.", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -1615,17 +1632,17 @@ pub(super) async fn rest_place_trigger(
     tag = "Orders",
     operation_id = "cancelTrigger",
     summary = "Cancel a trigger of your REST session",
-    description = "Cancels an open trigger of your REST session by its `clOrdId`. A trigger of another session of the account is `notOwner`, one that is not open `unknownTrigger`.",
+    description = "Cancels an open trigger of your REST session by its `clOrdId`. A trigger of another session of the account is `NotOwner`, one that is not open `UnknownTrigger` (the answer's `reason`; the `triggerRejected` report keeps the WebSocket's camelCase name).",
     params(ClOrdIdPath),
     responses(
         (status = 200, description = "Cancelled: `triggerCancelled` with `reason` `requested`.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
         (status = 400, description = "`InvalidClOrdId` (`edgeReject`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "RunEnded"})),
-        (status = 422, description = "Rejected by the venue: `triggerRejected` (`unknownTrigger`, `notOwner`).", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `triggerRejected`, `reason` `UnknownTrigger` or `NotOwner`.", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -1652,7 +1669,7 @@ pub(super) async fn rest_cancel_trigger(
         (status = 200, description = "A page of fills.", body = FillsAnswer),
         (status = 400, description = "`from` or `limit` is not in range: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
     ),
@@ -1721,7 +1738,7 @@ fn session_answer(rs: Option<&RestSession>, closed: bool) -> Response {
     responses(
         (status = 200, description = "The session, `session` `null` when none is open.", body = SessionAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
     ),
@@ -1745,7 +1762,7 @@ pub(super) async fn rest_session(State(s): State<Arc<Shared>>, headers: HeaderMa
     responses(
         (status = 200, description = "The close was pushed: `closed` `true`.", body = SessionAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "No REST session is open (`SessionNotOpen`), or REST order entry is off (`Unsupported`).", body = ErrorBody, example = json!({"reason": "SessionNotOpen"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
     ),

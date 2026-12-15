@@ -89,6 +89,16 @@ impl Tokens {
     /// and falling back to Ed25519 signed token verification when configured.
     #[must_use]
     pub fn role(&self, presented: &str) -> Option<Role> {
+        self.role_or_refusal(presented).ok()
+    }
+
+    /// As [`Self::role`], telling a valid signed key without the `trade`
+    /// scope (an `account` only key, issue #25) from any other refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenRefusal`].
+    pub fn role_or_refusal(&self, presented: &str) -> Result<Role, TokenRefusal> {
         let p = presented.as_bytes();
         let mut found = None;
         for (token, role) in &self.tokens {
@@ -96,12 +106,18 @@ impl Tokens {
                 found = Some(*role);
             }
         }
-        if found.is_some() {
-            return found;
+        if let Some(role) = found {
+            return Ok(role);
         }
-        let (verifier, default_feed) = self.signed.as_ref()?;
-        let (auth, claims) = verifier.verify_token(presented, now_unix_secs()).ok()?;
-        Some(match claims.role {
+        let (verifier, default_feed) = self.signed.as_ref().ok_or(TokenRefusal::Invalid)?;
+        let (auth, claims) =
+            verifier
+                .verify_token(presented, now_unix_secs())
+                .map_err(|e| match e {
+                    xynthex_gateway::auth::TokenError::Scope => TokenRefusal::MissingScope,
+                    _ => TokenRefusal::Invalid,
+                })?;
+        Ok(match claims.role {
             AccountRole::Admin => Role::Operator {
                 feed: *default_feed,
             },
@@ -111,6 +127,15 @@ impl Tokens {
             },
         })
     }
+}
+
+/// Why a presented token has no role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenRefusal {
+    /// Not a token of this server: unknown, malformed, expired or revoked.
+    Invalid,
+    /// A valid API key without the `trade` scope (issue #25).
+    MissingScope,
 }
 
 /// A token was empty.
