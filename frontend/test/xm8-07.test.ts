@@ -92,13 +92,15 @@ describe('the gateway unavailable answer under /api/', () => {
 
 describe('no horizontal scroll from 1024 px', () => {
   const css = (f: string) => readFileSync(join(process.cwd(), 'src', 'ui', f), 'utf8');
-  it('the page column is no wider than the window, and the top bar sheds parts under 1280 and 1100 px', () => {
+  it('the page column is no wider than the window, and the top bar sheds parts under 1563, 1280 and 1100 px', () => {
     const app = css('App.module.css');
     expect(/\.app \{[^}]*grid-template-columns: minmax\(0, 1fr\);/.exec(app)).not.toBeNull();
     expect(app).toMatch(/@media \(width < 1280px\) \{\s*\.clock \{\s*display: none;/);
+    // The run id goes from the compact header down (QA 84; 1100 px before).
     expect(app).toMatch(
-      /@media \(width < 1100px\) \{\s*\.runState \.runId,\s*\.runState \.sep \{\s*display: none;/,
+      /@media \(max-width: 1563px\) \{\s*\.runState \.runId,\s*\.runState \.sep \{\s*display: none;/,
     );
+    expect(app).toMatch(/@media \(width < 1100px\) \{\s*\.accountName \{\s*display: none;/);
   });
   it('the chain toggles wrap under 1440 px', () => {
     expect(css('OptionsChain.module.css')).toMatch(
