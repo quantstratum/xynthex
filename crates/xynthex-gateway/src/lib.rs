@@ -20,6 +20,7 @@
 pub mod auth;
 pub mod candles;
 pub mod diag;
+pub mod edge_limits;
 pub mod feeds;
 pub mod hub;
 pub mod outbound;
@@ -33,6 +34,7 @@ pub use auth::{
     AccountProof, AccountRole, AuthMode, Authenticated, Credentials, EmptySecret,
     SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier, TokenError, TokenKind,
 };
+pub use edge_limits::{Bucket, ClassLimits, Limited, RateLimiter, RateLimits};
 pub use rate_limit::{AccountRateLimiter, RateLimitPolicy};
 pub use registry::{
     CloseQueued, ExternalAccount, GatewaySession, LogonOutcome, LogonRefused, PendingLogon,

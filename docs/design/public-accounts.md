@@ -248,6 +248,9 @@ Extend `parse_config` (`crates/xynthex-scenarios/src/serve.rs`) to accept an opt
 
 ## 7. Pluggable rate limiting (`Disabled` by default)
 
+The gateway part is built as ADR 0020 (edge rate limits): the limits,
+rejects and configuration live there.
+
 Both `xynthex-gateway` (serving REST, WS, FIX, SBE) and `xynthex-auth` include a shared `RateLimitPolicy` configuration:
 
 ```rust

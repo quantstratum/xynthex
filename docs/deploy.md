@@ -260,6 +260,37 @@ deployments terminate TLS in front of the web, dedicated API/WS, FIX,
 and SBE ports at a reverse proxy or ingress controller so credentials never
 cross an untrusted network in the clear.
 
+## Rate limits
+
+The entrypoint turns on the edge rate limits (ADR 0020, issue #27):
+every order entry message (WS, FIX, SBE, valid or not; cancels count)
+and every REST request (the WS upgrade included) takes a token from the
+bucket of its account and of its client address. Over a limit REST
+answers 429 `RateLimited` with `Retry-After`, WS an `edgeReject`
+`RateLimited`, FIX an `8` or `9` with `Text` `RateLimited` and SBE an
+`EdgeReject` reason 6; nothing is taped. The operator token is never
+limited.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `XYNTHEX_RATE_LIMITS` | `1` | `0` writes no limits |
+| `XYNTHEX_ORDER_RATE_PER_KEY`, `XYNTHEX_ORDER_BURST_PER_KEY` | `50`, `250` | order entry per account: a second, at once |
+| `XYNTHEX_ORDER_RATE_PER_IP`, `XYNTHEX_ORDER_BURST_PER_IP` | `100`, `500` | order entry per client address |
+| `XYNTHEX_REST_RATE_PER_KEY`, `XYNTHEX_REST_BURST_PER_KEY` | `20`, `100` | REST per account |
+| `XYNTHEX_REST_RATE_PER_IP`, `XYNTHEX_REST_BURST_PER_IP` | `50`, `250` | REST per client address |
+| `XYNTHEX_TRUSTED_PROXIES` | empty | proxies whose `X-Forwarded-For` is read: address blocks, comma separated, or `private` |
+
+A rate or burst of 0 is no limit for that bucket. The client address is
+the TCP peer when it is routable; a peer on a private network (the web
+nginx, the TLS stream proxies, the Swarm ingress) is not limited per
+address unless it is listed in `XYNTHEX_TRUSTED_PROXIES`, and then the
+client is the last `X-Forwarded-For` hop that is not a trusted proxy.
+List a block only if every proxy in it appends `X-Forwarded-For` (the
+bundled web nginx does for `/api/` and `/ws`; the TLS stream proxies
+cannot), or clients can choose the address they are counted as. FIX
+and SBE carry no header, so behind a TCP proxy they are limited per
+account only.
+
 ## Secrets
 
 Two external Swarm secrets, created by hand on the Swarm manager before the first
@@ -271,7 +302,11 @@ deploy; they are never in the repository.
   starts a comment), accounts 100 to 999. Each token is the account's
   WS and REST token and also its FIX and SBE order entry secret: the WS
   edge checks an account token against the account's secret, so they
-  are one value. The FIX SenderCompID of account `N` is `ACCN`. Each
+  are one value. The FIX SenderCompID of account `N` is `ACCN`; an
+  account authenticated with an API key (a signed token) logs on only as
+  `ACC<account>` (`ACC<account>-<n>` for its further sessions), and any
+  other SenderCompID is answered by a Logout with `Text`
+  `NotAuthorized:SenderCompID must be ACC<account>` (ADR 0020). Each
   account has one order session at a time (`max_sessions` 1), whichever
   of FIX, SBE or WS opens it.
 

@@ -14,6 +14,7 @@ pub mod account;
 pub mod config;
 pub mod economics;
 pub mod funding;
+pub mod limits;
 pub mod openapi;
 pub mod order_conn;
 pub mod orders;
