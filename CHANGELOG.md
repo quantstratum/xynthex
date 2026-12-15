@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-15
+
+### Fixed
+
+- Reopening the order session right after closing it no longer shows `SessionLimit` and a 30 s wait: the web opens the new session on a new connection, since a connection's one logon is spent by its first open (QA 29).
+
 ## [1.1.2] - 2026-12-15
 
 ### Fixed
