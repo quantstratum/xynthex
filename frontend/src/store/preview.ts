@@ -628,13 +628,29 @@ export function maxSize(
   order: Omit<PreviewOrder, 'qty'>,
   cap: bigint,
 ): bigint | NotHere {
+  return maxSizeBy(env, account, order, cap, () => order.price);
+}
+
+/**
+ * `maxSize` with a price that depends on the size (a market order walked
+ * through the book: each size at its own average), by the same bisection;
+ * a size `priceOf` gives no price for is not admitted.
+ */
+export function maxSizeBy(
+  env: PreviewEnv,
+  account: PreviewAccount,
+  order: Omit<PreviewOrder, 'qty' | 'price'>,
+  cap: bigint,
+  priceOf: (qty: bigint) => bigint | null,
+): bigint | NotHere {
   let lo = 0n;
   let hi = cap;
   while (lo < hi) {
     const mid = upperMid(lo, hi);
-    const a = admission(env, account, { ...order, qty: mid });
+    const price = priceOf(mid);
+    const a = price === null ? null : admission(env, account, { ...order, price, qty: mid });
     if (a === 'venue' || a === 'missing') return a;
-    if (a !== 'reduceOnly' && a.admitted) lo = mid;
+    if (a !== null && a !== 'reduceOnly' && a.admitted) lo = mid;
     else hi = mid - 1n;
   }
   return lo;

@@ -188,6 +188,8 @@ export interface BookWalk {
   readonly cash: Exact;
   /** The lots the levels fill: `wanted` when the book is deep enough. */
   readonly filled: bigint;
+  /** The sum of each level's price times what it fills, in ticks times lots. */
+  readonly ticks: bigint;
   /** The lots asked for. */
   readonly wanted: bigint;
 }
@@ -206,11 +208,29 @@ export function walkBook(
   if (levels === undefined || lots <= 0n) return null;
   let left = lots;
   let cash = exactInt(0n);
+  let ticks = 0n;
   for (const l of levels) {
     if (left === 0n) break;
     const take = l.qty < left ? l.qty : left;
     cash = exactAdd(cash, notional(l.price, take, i));
+    ticks += l.price * take;
     left -= take;
   }
-  return left === lots ? null : { cash, filled: lots - left, wanted: lots };
+  return left === lots ? null : { cash, filled: lots - left, wanted: lots, ticks };
+}
+
+/**
+ * The walk's average price as a whole tick, rounded against the order (up
+ * for a buy, down for a sell): the price a market order's fee and margin
+ * estimates use, as a limit order's use its limit. At most one tick worse
+ * than the exact average.
+ */
+export function walkPrice(walk: BookWalk, buy: boolean): bigint {
+  const q = walk.ticks / walk.filled;
+  return buy && q * walk.filled !== walk.ticks ? q + 1n : q;
+}
+
+/** The lots the levels of one side hold in all (0 with no book). */
+export function bookDepth(levels: readonly { readonly qty: bigint }[] | undefined): bigint {
+  return levels === undefined ? 0n : levels.reduce((a, l) => a + l.qty, 0n);
 }
