@@ -282,6 +282,7 @@ fn spot_endowment_fill_and_account_flow() {
 fn perp_funding_liquidation_and_a_reduced_order() {
     let perp = spec(PERP, InstrumentKind::Perpetual, Decimal::ONE);
     let new = NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(1)),
         account: A,
         cl_ord_id: ClOrdId(1),

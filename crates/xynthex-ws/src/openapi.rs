@@ -1,5 +1,5 @@
 //! The OpenAPI 3.1 document of the REST edge (issue #4): every public
-//! `GET /api/v1/*` path, generated from the handlers' `#[utoipa::path]`
+//! `/api/v1/*` path, the order entry of issue #24 included, generated from the handlers' `#[utoipa::path]`
 //! attributes and the wire types with utoipa, so it describes what the code
 //! answers. The operator's routes (`/api/v1/run/speed`, `/api/v1/run/stop`,
 //! `/api/v1/admin/*`) are left out on purpose.
@@ -31,9 +31,10 @@ pub const PUBLIC_ORIGIN: &str = "https://xynthex.quantstratum.com";
 /// `/api/v1/openapi.json`.
 pub const BEARER: &str = "bearer";
 
-const DESCRIPTION: &str = "Read only queries of the Xynthex exchange: the run's status, \
-reference data, books, recent trades, candles and the token's own account views. \
-Orders go over the WebSocket, FIX 4.4 or SBE; REST has no order entry.\n\n\
+const DESCRIPTION: &str = "Queries and order entry of the Xynthex exchange: the run's status, \
+reference data, books, recent trades, candles, the token's own account views, and orders \
+and trigger orders (tag Orders) through the account's REST session, answered with the \
+venue's own reports and the WebSocket's reasons.\n\n\
 **Wire units.** No value is a JSON floating point number. Integers that can exceed \
 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are \
 strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON \
@@ -45,7 +46,12 @@ release boundary and carry that release as `feedSeq` and `releaseT`, the counter
 the WebSocket stream.\n\n\
 **Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes \
 followed by `:` and a detail (`IngressFull:hub`); match on the part before the \
-colon. A path id that is not a `u32` is a plain text 400, an unknown path an empty 404.";
+colon. A path id that is not a number of its type (`u32`; `u64` for order and client \
+ids) is a plain text 400, an unknown path an empty 404.\n\n\
+**Rate limits.** Every request counts against its token's account and its client \
+address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 \
+per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in \
+seconds: wait that long before the next request.";
 
 /// The document's paths, tags and schemas, as the handlers declare them.
 #[derive(OpenApi)]
@@ -64,6 +70,20 @@ colon. A path id that is not a `u32` is a plain text 400, an unknown path an emp
         crate::server::rest_index,
         crate::server::rest_triggers,
         crate::server::rest_equity,
+        crate::server::rest_orders::rest_place_order,
+        crate::server::rest_orders::rest_list_orders,
+        crate::server::rest_orders::rest_mass_cancel,
+        crate::server::rest_orders::rest_get_order,
+        crate::server::rest_orders::rest_replace_order,
+        crate::server::rest_orders::rest_cancel_order,
+        crate::server::rest_orders::rest_get_client_order,
+        crate::server::rest_orders::rest_replace_client_order,
+        crate::server::rest_orders::rest_cancel_client_order,
+        crate::server::rest_orders::rest_place_trigger,
+        crate::server::rest_orders::rest_cancel_trigger,
+        crate::server::rest_orders::rest_fills,
+        crate::server::rest_orders::rest_session,
+        crate::server::rest_orders::rest_close_session,
         crate::server::rest_openapi,
     ),
     // The parameters' named schemas are not collected from `IntoParams`.
@@ -75,6 +95,7 @@ colon. A path id that is not a `u32` is a plain text 400, an unknown path an emp
         (name = "Market data", description = "Order books and recent trades."),
         (name = "Candles", description = "OHLCV history of instruments and of the index."),
         (name = "Account", description = "Views of the token's own trading account."),
+        (name = "Orders", description = "Order entry through the account's REST session: orders, trigger orders, their state and fills."),
         (name = "Meta", description = "This document."),
     ),
     modifiers(&Header),
@@ -103,6 +124,7 @@ impl Modify for Header {
                 .description(Some("The public venue"))
                 .build(),
         ]);
+        rate_limited(doc);
         let components = doc.components.get_or_insert_with(Default::default);
         components.add_security_scheme(
             BEARER,
@@ -120,6 +142,64 @@ impl Modify for Header {
                     .build(),
             ),
         );
+    }
+}
+
+/// Adds the 429 `RateLimited` answer to every operation: the edge's
+/// limit layer answers it before any handler (issue #27). An operation
+/// that declares a 429 of its own (the REST order routes' limit, issue
+/// #24) gets one answer naming both.
+fn rate_limited(doc: &mut utoipa::openapi::OpenApi) {
+    use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder, header::HeaderBuilder};
+    let answer = |description: &str| {
+        ResponseBuilder::new()
+            .description(description)
+            .header(
+                "Retry-After",
+                HeaderBuilder::new()
+                    .schema(
+                        ObjectBuilder::new()
+                            .schema_type(Type::Integer)
+                            .minimum(Some(1)),
+                    )
+                    .description(Some("Seconds to wait before the next request."))
+                    .build(),
+            )
+            .content(
+                "application/json",
+                ContentBuilder::new()
+                    .schema(Some(Ref::from_schema_name("ErrorBody")))
+                    .example(Some(serde_json::json!({"reason": "RateLimited"})))
+                    .build(),
+            )
+            .build()
+    };
+    let edge = answer(
+        "Over the rate limit of your token's account or of your address: `RateLimited`. \
+         Retry after `Retry-After` seconds.",
+    );
+    let both = answer(
+        "Over the rate limit of your token's account or of your address (a write also \
+         counts as order entry), or past the REST order routes' own limit: `RateLimited`. \
+         Retry after `Retry-After` seconds when the answer gives it.",
+    );
+    for item in doc.paths.paths.values_mut() {
+        for op in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.patch,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let own = op.responses.responses.contains_key("429");
+            let answer = if own { &both } else { &edge };
+            op.responses
+                .responses
+                .insert("429".to_owned(), answer.clone().into());
+        }
     }
 }
 
@@ -365,6 +445,35 @@ names!(
     "ChildTif",
     "The child's time in force; empty for a market child.",
     ["gtc", "ioc", "fok", ""]
+);
+names!(
+    /// An order request's `outcome` (REST order entry).
+    Outcome,
+    "OrderOutcome",
+    "What came of the request.",
+    ["accepted", "rejected", "pending"]
+);
+names!(
+    /// A new order's `ordType`.
+    OrdType,
+    "OrdType",
+    "The order's type.",
+    ["limit", "market"]
+);
+names!(
+    /// A limit order's `tif`.
+    Tif,
+    "Tif",
+    "Time in force: `gtc` rests, `ioc` cancels what does not fill at once, `fok` fills \
+     all at once or nothing.",
+    ["gtc", "ioc", "fok"]
+);
+names!(
+    /// An open order's `status`.
+    OpenStatus,
+    "OpenOrderStatus",
+    "An open order's status.",
+    ["new", "partiallyFilled"]
 );
 names!(
     /// The `type` of an instrument definition.

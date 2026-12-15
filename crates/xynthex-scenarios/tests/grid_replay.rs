@@ -366,6 +366,7 @@ mod relation_host {
             for (side, ticks) in [(Side::Buy, bid), (Side::Sell, ask)] {
                 self.mm_cl += 1;
                 self.mm_orders.push(OrderCommand::New(NewOrder {
+                    flags: xynthex_core::orders::OrderFlags::NONE,
                     owner: Owner::Agent(AgentId(1)),
                     account: MM,
                     cl_ord_id: ClOrdId(self.mm_cl),

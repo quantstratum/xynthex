@@ -128,16 +128,40 @@ Migrations live under `crates/xynthex-auth/migrations/` (immutable once committe
 | `GET /auth/google/callback` | Public | Completes OIDC, ensures `AccountOpen`, sets cookie, redirects to `/` |
 | `POST /auth/guest` | Public | Creates temporary guest account (`24h` idle TTL), opens in `serve`, sets cookie |
 | `POST /auth/logout` | Cookie | Ends session; for guests, deletes account and revokes keys/sessions |
-| `GET /auth/me` | Cookie | Returns user profile, `account_id`, `sender_comp_id`, `is_admin`, expiry |
+| `GET /auth/me` | Cookie or account key | Returns user profile, `account_id`, `sender_comp_id`, `is_admin`, expiry |
 | `POST /auth/gateway-token` | Cookie | Ensures account is open in current world/run; mints short-lived (e.g. 15 min) Ed25519 token |
-| `GET /auth/api-keys` | Cookie | Lists active API key metadata (`id`, `label`, `prefix`, `profile`, `created_at`) |
-| `POST /auth/api-keys` | Cookie | Creates an API key; returns plaintext token **once** + protocol endpoints |
-| `DELETE /auth/api-keys/{id}` | Cookie | Revokes key (`jti`), pushes revocation to `serve` |
-| `PATCH /auth/account` | Cookie | Updates `profile` (`retail` / `market_maker`), `cancel_on_disconnect`, preferred balances |
-| `POST /auth/deposit` | Cookie | Validates limits and forwards `AccountAdjust` request to `serve` |
+| `GET /auth/api-keys` | Cookie or account key | Lists active API key metadata (`id`, `label`, `prefix`, `suffix`, `role`, `scopes`, `created_at`, `expires_at`) |
+| `POST /auth/api-keys` | Cookie or account key | Creates an API key with `scopes` (default `["trade"]`); returns plaintext token **once** |
+| `DELETE /auth/api-keys/{id}` | Cookie or account key | Revokes key (`jti`), pushes revocation to `serve`, which closes its open sessions; a key revoking itself needs `?allow_self=true` |
+| `PATCH /auth/account` | Cookie or account key | Updates `profile` (`retail` / `market_maker`), `cancel_on_disconnect`, preferred balances |
+| `POST /auth/deposit` | Cookie or account key | Validates limits and forwards `AccountAdjust` request to `serve` |
 | `GET /auth/admin/config` | Admin | Reads current bot counts, run config, and rate-limiter settings |
 | `PUT /auth/admin/config` | Admin | Updates `admin_config` (optionally triggers `serve` stop to apply on new run) |
 | `POST /auth/admin/run/{speed,stop}` | Admin | Proxies operator run controls to `serve` using the operator secret |
+
+#### API key scopes (issue #25, ADR 0021)
+
+An API key carries `scopes`: `trade` (the trading APIs: REST, WS, FIX and
+SBE) and `account` (the routes marked "account key" above, with
+`Authorization: Bearer <api key>`). A key minted before scopes is trade
+only, and so is every gateway token. A trade only key gets 403 on every
+account route; a bearer that is not a live API key (bad signature, expired,
+revoked, its guest deleted) gets 401; keyed calls are rate limited (429).
+A key never mints a key with a scope it lacks or a later expiry than its
+own; a key revokes itself only with `?allow_self=true` (else 409); every
+change is in the audit log with `via` (`session` or `api_key:<id>`).
+
+```sh
+# With an account key: a second, trade only key; a deposit; the list; a revoke; COD off.
+curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"label":"bot-2","scopes":["trade"]}' https://<host>/auth/api-keys
+curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"cash":1000000000,"base":0}' https://<host>/auth/deposit
+curl -H "Authorization: Bearer $KEY" https://<host>/auth/api-keys
+curl -X DELETE -H "Authorization: Bearer $KEY" https://<host>/auth/api-keys/<id>
+curl -X PATCH -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"cancel_on_disconnect":false}' https://<host>/auth/account
+```
 
 ---
 
@@ -168,7 +192,7 @@ pub enum AuthMode {
 ```
 
 - **Zero outbound I/O in `serve`:** `serve` receives `auth_public_key` at startup in `GatewayConfig` (written to `/dev/shm/config.json` by `serve-entrypoint.sh`). Verification is pure CPU signature validation + `exp` check + short-locked `BTreeSet<Uuid>` / `BTreeMap<AccountId, i64>` (`revoked_before`) lookup.
-- **Immediate revocation & session kick:** Expose an operator-authenticated endpoint on `serve` (`POST /api/v1/admin/revoke`) taking `{ jti, account_id, close_sessions: bool }`. When `xynthex-auth` deletes a guest account or revokes an API key, it posts the revocation to `serve`; `serve` records `jti` (or `revoked_before[account]`) and closes active WS/FIX/SBE sessions for that `AccountId`.
+- **Immediate revocation & session kick (issue #26, ADR 0021):** `serve`'s operator-authenticated `POST /api/v1/admin/revoke` takes `{ jti, account_id, revoked_before, expires_at }`. When `xynthex-auth` revokes an API key or deletes a guest account, it posts the revocation to `serve`; `serve` records the `jti` (or the account), keeps it in `<runs_dir>/revocations.json` until `expires_at` so later runs refuse the key too, and closes every open session authenticated with it at once: WS with close code `4003` and reason `NotAuthorized:revoked`, FIX with `Logout` (58 = `NotAuthorized:revoked`), SBE order entry with FIXP `Terminate` (`NotAuthorized:revoked`), SBE market data with `MdLogonReject` `NotAuthorized`; the order sessions close `CloseReason::Operator` on the tape. Revoking one key leaves the account's other keys' sessions open; deleting a guest closes them all.
 - **Dynamic FIX `SenderCompID` validation:** Today `FixConfig::comp_ids` (`crates/xynthex-fix/src/edge.rs`) is a static `BTreeMap<String, AccountId>`. With dynamic `AccountOpen`, `CompIdLookup` and `FixApp` validate that `SenderCompID (49)` matches `ACC<account>` (or `ACC<account>-2` when the authenticated token carries `prof = market_maker`) for the `AccountId` proven by `Password (554)`, rather than requiring every future `AccountId` in a static map at startup. Static `comp_ids` remains supported in `Static` mode.
 - **Protocol mapping (one API key for all 4 protocols):**
   - **REST:** `Authorization: Bearer <token>`
@@ -247,6 +271,9 @@ Extend `parse_config` (`crates/xynthex-scenarios/src/serve.rs`) to accept an opt
 ---
 
 ## 7. Pluggable rate limiting (`Disabled` by default)
+
+The gateway part is built as ADR 0020 (edge rate limits): the limits,
+rejects and configuration live there.
 
 Both `xynthex-gateway` (serving REST, WS, FIX, SBE) and `xynthex-auth` include a shared `RateLimitPolicy` configuration:
 

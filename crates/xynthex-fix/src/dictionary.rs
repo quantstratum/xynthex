@@ -54,6 +54,11 @@ pub const TRIGGER_SOURCE: u32 = 20_019;
 /// it for a limit if touched placed over WS or SBE.
 pub const TRIGGER_DIRECTION: u32 = 20_020;
 
+/// `OcoGroup (20021)` on a trigger `D` and its `8` (issue #23): the
+/// session's OCO group, a decimal `u64` (absent or `0` for none); when one
+/// trigger of a group fires, the others are cancelled with `Text Oco`.
+pub const OCO_GROUP: u32 = 20_021;
+
 /// `MinPriceIncrement (969)`: the standard field, added to the 4.4
 /// dictionary for `y` (12.5).
 pub const MIN_PRICE_INCREMENT: u32 = 969;
@@ -191,6 +196,8 @@ pub fn xynthex_fix44() -> Result<Dictionary, ironfix_dictionary::DictionaryError
         (MAX_TRADE_VOL, "MaxTradeVol", FieldType::Qty),
         (TRIGGER_SOURCE, "TriggerSource", FieldType::Int),
         (TRIGGER_DIRECTION, "TriggerDirection", FieldType::Int),
+        // A `u64`: a string, so no client parses it into a narrower integer.
+        (OCO_GROUP, "OcoGroup", FieldType::String),
     ] {
         dict.add_field(FieldDef::new(tag, name, ty));
     }
@@ -203,7 +210,8 @@ pub fn xynthex_fix44() -> Result<Dictionary, ironfix_dictionary::DictionaryError
             (XYZ_QUANTUM, "XyzQuantum", false),
         ],
     );
-    for msg in ["8", "9"] {
+    // Issue #22: the `r` answering a mass cancel is a stored report too.
+    for msg in ["8", "9", "r"] {
         extend(
             &mut dict,
             msg,
@@ -217,6 +225,8 @@ pub fn xynthex_fix44() -> Result<Dictionary, ironfix_dictionary::DictionaryError
     // XM8-15b: the source a trigger watches, on the `D` and on its `8`.
     for msg in ["D", "8"] {
         extend(&mut dict, msg, &[(TRIGGER_SOURCE, "TriggerSource", false)]);
+        // Issue #23: a trigger's OCO group, on the `D` and on its `8`.
+        extend(&mut dict, msg, &[(OCO_GROUP, "OcoGroup", false)]);
     }
     extend(
         &mut dict,

@@ -370,6 +370,39 @@ impl AccountStore {
             latest,
         }
     }
+
+    /// The records from position `from` on for which `keep` holds, at most
+    /// `max` of them, in order (REST `GET /api/v1/fills`, one order's
+    /// reports). `through` is the last position read: the next page starts
+    /// after it; `gap` as in [`Self::replay`].
+    #[must_use]
+    pub fn select(&self, from: u64, max: usize, keep: impl Fn(&Record) -> bool) -> ReplayAnswer {
+        let inner = self.lock();
+        let latest = inner.last;
+        let oldest = inner.records.front().map(|r| r.acct_seq);
+        let gap = oldest.filter(|o| from < *o);
+        let start = gap.unwrap_or(from).max(1);
+        let skip = oldest.map_or(0, |o| {
+            usize::try_from(start.saturating_sub(o)).unwrap_or(usize::MAX)
+        });
+        let mut records = Vec::new();
+        let mut through = start.saturating_sub(1);
+        for r in inner.records.range(skip.min(inner.records.len())..) {
+            if records.len() >= max {
+                break;
+            }
+            through = r.acct_seq;
+            if keep(r) {
+                records.push(Arc::clone(r));
+            }
+        }
+        ReplayAnswer {
+            gap,
+            records,
+            through,
+            latest,
+        }
+    }
 }
 
 /// A connection task's replay cursor (S7 back pressure).
@@ -856,6 +889,29 @@ impl Reports {
                     position_side: None,
                 })
             }
+            // Issue #22: the answer to the sender's mass cancel, after the
+            // cancels it made (each routed as an order's `Done`).
+            VenueOutput::Core(
+                CoreOutput::MassCancelled(xynthex_core::outputs::MassCancelReport {
+                    command, ..
+                })
+                | CoreOutput::MassCancelRejected { command, .. },
+            ) => {
+                let account = Self::account_of_owner(dir, command.owner)?;
+                dir.store(account)?;
+                let response = matches!(
+                    request.map(|r| r.command),
+                    Some(SessionCommand::Order(OrderCommand::MassCancel(m))) if m == *command
+                );
+                Some(Routed {
+                    account,
+                    owner_session: session_of(command.owner),
+                    response,
+                    to_all: false,
+                    as_of: None,
+                    position_side: None,
+                })
+            }
             VenueOutput::Core(CoreOutput::AdlClose(a)) => {
                 dir.store(a.account)?;
                 let key = (a.account, a.instrument);
@@ -1029,22 +1085,7 @@ impl Reports {
             .get(&account)
             .copied()
             .unwrap_or((0, SimTime(0)));
-        let orders = self
-            .orders
-            .iter()
-            .filter(|(_, r)| r.account == account && r.known && !r.as_of.status.terminal())
-            .map(|(order, r)| OpenOrder {
-                order: *order,
-                instrument: r.as_of.instrument,
-                side: r.as_of.side,
-                cl_ord_id: r.as_of.cl_ord_id,
-                owner_session: r.as_of.owner_session,
-                price: r.price,
-                open: r.as_of.leaves,
-                filled: Lots(r.as_of.cum_qty),
-                status: r.as_of.status,
-            })
-            .collect();
+        let orders = self.open_orders(account);
         let positions = self
             .positions
             .range((account, InstrumentId(0))..)
@@ -1073,6 +1114,37 @@ impl Reports {
             collateral: None,
             equity: Vec::new(),
         })
+    }
+
+    /// The open orders of `account`, by `OrderId`.
+    fn open_orders(&self, account: AccountId) -> Vec<OpenOrder> {
+        self.orders
+            .iter()
+            .filter(|(_, r)| r.account == account && r.known && !r.as_of.status.terminal())
+            .map(|(order, r)| OpenOrder {
+                order: *order,
+                instrument: r.as_of.instrument,
+                side: r.as_of.side,
+                cl_ord_id: r.as_of.cl_ord_id,
+                owner_session: r.as_of.owner_session,
+                price: r.price,
+                open: r.as_of.leaves,
+                filled: Lots(r.as_of.cum_qty),
+                status: r.as_of.status,
+            })
+            .collect()
+    }
+
+    /// The open orders of `account`, by `OrderId`, as in its snapshot;
+    /// `None` with no store (REST `GET /api/v1/orders`).
+    #[must_use]
+    pub fn orders_of(
+        &self,
+        dir: &impl SessionDirectory,
+        account: AccountId,
+    ) -> Option<Vec<OpenOrder>> {
+        dir.store(account)?;
+        Some(self.open_orders(account))
     }
 
     /// The open triggers of `account`'s sessions, by id; `None` with no
@@ -1765,6 +1837,7 @@ mod tests {
         let mut new = |reports: &mut Reports, order: u64, qty: u64| {
             seq += 1;
             let command = OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(1)),
                 account,
                 cl_ord_id: ClOrdId(order),
@@ -2092,6 +2165,7 @@ mod tests {
             let mut r = Reports::new();
             resting(&dir, &mut r);
             let sell = NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(2)),
                 account: AccountId(1),
                 cl_ord_id: ClOrdId(5),
@@ -2159,6 +2233,7 @@ mod tests {
             let mut r = Reports::new();
             resting(&dir, &mut r);
             let sell = NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(2)),
                 account: AccountId(1),
                 cl_ord_id: ClOrdId(5),
@@ -2394,5 +2469,40 @@ mod tests {
                 OrderStatus::Cancelled(CancelReason::SessionClose)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod select_tests {
+    use super::*;
+
+    /// REST pages: `select` keeps the matching records up to `max` and
+    /// says how far it read, so the next page starts after `through`; a
+    /// position before the oldest kept is a gap, as in `replay`.
+    #[test]
+    fn select_pages_the_matching_records() {
+        let store = AccountStore::new(8);
+        for seq in 1..=10 {
+            store.append_for_test(seq);
+        }
+        // Positions 3 to 10 are kept (retention 8).
+        let even = |r: &Record| r.seq.is_multiple_of(2);
+        let page = store.select(1, 2, even);
+        assert_eq!(page.gap, Some(3));
+        assert_eq!(
+            page.records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            [4, 6]
+        );
+        assert_eq!((page.through, page.latest), (6, 10));
+        let next = store.select(page.through + 1, 10, even);
+        assert_eq!(next.gap, None);
+        assert_eq!(
+            next.records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            [8, 10]
+        );
+        assert_eq!(next.through, 10);
+        let past = store.select(11, 10, even);
+        assert!(past.records.is_empty());
+        assert_eq!(past.through, 10);
     }
 }

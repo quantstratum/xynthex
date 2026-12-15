@@ -575,11 +575,103 @@ impl Venue {
         let mut out = Vec::new();
         let result = self
             .step(seq, t, input, &mut out)
-            .and_then(|()| self.evaluate_triggers(seq, t, input, &mut out));
+            .and_then(|()| self.evaluate_triggers(seq, t, input, &mut out))
+            .and_then(|()| self.trim_reduce_only(seq, input, &mut out));
         if let Err(reason) = result {
             out.push(VenueOutput::Fatal(reason));
         }
         out
+    }
+
+    /// Issue #21: after each input, cancels every resting reduce-only order
+    /// its account's position no longer covers (`CancelReason::ReduceOnly`).
+    /// Per account, instrument and side, the orders are taken in
+    /// `OrderId` order and kept while their open quantities fit in the
+    /// position's size on its reducing side; the rest are cancelled whole.
+    /// Nothing is read and nothing is emitted when no reduce-only order
+    /// rests, so a run without one keeps its outputs.
+    fn trim_reduce_only(
+        &mut self,
+        seq: Seq,
+        input: &VenueInput,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        let table = self.exchange.exchange().table();
+        if table.reduce_only().is_empty() || matches!(input, VenueInput::Stop) {
+            return Ok(());
+        }
+        let mut covered: BTreeMap<(AccountId, InstrumentId, bool), u64> = BTreeMap::new();
+        let mut ids = Vec::new();
+        for id in table.reduce_only() {
+            let entry = table
+                .get(*id)
+                .ok_or_else(|| format!("reduce-only index names a dead order {id}"))?;
+            let q = self
+                .exchange
+                .ledger()
+                .position(entry.account, entry.instrument)
+                .q;
+            let used = covered
+                .entry((entry.account, entry.instrument, entry.side == Side::Buy))
+                .or_insert(0);
+            if crate::exchange::reduce_only_fits(q, entry.side, entry.leaves.0, *used) {
+                *used += entry.leaves.0;
+            } else {
+                ids.push(entry.id);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let cancels =
+            self.exchange
+                .exchange_mut()
+                .cancel_orders(seq, &ids, CancelReason::ReduceOnly);
+        if let Some(o) = cancels.iter().find(|o| o.is_fatal()) {
+            return Err(format!("a reduce-only cancel failed: {o:?}"));
+        }
+        out.extend(cancels.into_iter().map(VenueOutput::Core));
+        Ok(())
+    }
+
+    /// A mass cancel (issue #22): the sender's own live orders it reaches,
+    /// in `OrderId` order (`CancelReason::MassCancel`, then the L2 deltas),
+    /// then, with `triggers`, its own open triggers on the same filters,
+    /// in trigger id order (`TriggerCancelReason::Requested`), then one
+    /// `MassCancelled` with the counts.
+    fn mass_cancel(
+        &mut self,
+        seq: Seq,
+        m: &crate::orders::MassCancel,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        let ids = self.exchange.exchange().mass_cancel_ids(m);
+        if !ids.is_empty() {
+            let cancels =
+                self.exchange
+                    .exchange_mut()
+                    .cancel_orders(seq, &ids, CancelReason::MassCancel);
+            if let Some(o) = cancels.iter().find(|o| o.is_fatal()) {
+                return Err(format!("a mass cancel failed: {o:?}"));
+            }
+            out.extend(cancels.into_iter().map(VenueOutput::Core));
+        }
+        let triggers = if m.triggers {
+            self.triggers.cancel_where(
+                |p| m.matches(p.owner, p.account, p.instrument, p.side),
+                TriggerCancelReason::Requested,
+            )
+        } else {
+            Vec::new()
+        };
+        let report = crate::outputs::MassCancelReport {
+            command: *m,
+            orders: count(0, ids.len())?,
+            triggers: count(0, triggers.len())?,
+        };
+        out.extend(triggers.into_iter().map(VenueOutput::Trigger));
+        out.push(VenueOutput::Core(CoreOutput::MassCancelled(report)));
+        Ok(())
     }
 
     /// The trigger table (XM8-15a).
@@ -1032,6 +1124,9 @@ impl Venue {
                     out.push(VenueOutput::Core(rejected));
                     return Ok(());
                 }
+                if let CoreInput::Order(OrderCommand::MassCancel(m)) = command {
+                    return self.mass_cancel(seq, m, out);
+                }
                 let command = &self.cross_session(command);
                 let index = self.refs.index();
                 let marks = self.marks.clone();
@@ -1302,6 +1397,7 @@ impl Venue {
             OrderCommand::New(o) => o.owner,
             OrderCommand::Cancel(c) => c.owner,
             OrderCommand::Replace(r) => r.owner,
+            OrderCommand::MassCancel(m) => m.owner,
         };
         let Owner::Session(session) = owner else {
             return None;
@@ -1328,6 +1424,18 @@ impl Venue {
                 order: r.order,
                 reason: ReplaceReject::SessionNotOpen,
             }),
+            (OrderCommand::MassCancel(m), None) => Some(CoreOutput::MassCancelRejected {
+                command: *m,
+                reason: CancelReject::SessionNotOpen,
+            }),
+            // Another account than the session's: none of its orders is
+            // the sender's.
+            (OrderCommand::MassCancel(m), Some(a)) if a != m.account => {
+                Some(CoreOutput::MassCancelRejected {
+                    command: *m,
+                    reason: CancelReject::NotOwner,
+                })
+            }
             _ => None,
         }
     }
@@ -1914,6 +2022,7 @@ impl Venue {
             .checked_add(1)
             .ok_or("liquidation order ids exhausted")?;
         let order = NewOrder {
+            flags: crate::orders::OrderFlags::NONE,
             owner: Owner::Liquidation,
             account,
             cl_ord_id: ClOrdId(self.liquidation_orders),

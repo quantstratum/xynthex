@@ -62,19 +62,33 @@ impl<'de> Deserialize<'de> for SignedLots {
     }
 }
 
-/// An open order in the account view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An open order in the account view: the row of the WS `accountSnapshot`
+/// and `openOrder` messages and of REST `GET /api/v1/orders`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[allow(missing_docs)]
+#[schema(
+    description = "An open order: the row of the WebSocket `accountSnapshot` and `openOrder` messages."
+)]
 pub struct OpenOrder {
+    /// The venue's order id.
     pub order_id: Digits,
+    /// Its client id in its session.
     pub cl_ord_id: Digits,
+    /// The owner session; 0 for the venue (a liquidation order).
     pub session: u32,
+    /// The instrument id.
     pub instrument: u32,
+    /// `buy` or `sell`.
+    #[schema(value_type = crate::openapi::OrderSide)]
     pub side: String,
+    /// The limit price, ticks.
     pub price: Digits128,
+    /// Open lots.
     pub leaves: Digits,
+    /// Lots filled so far.
     pub cum_qty: Digits,
+    /// `new` or `partiallyFilled`.
+    #[schema(value_type = crate::openapi::OpenStatus)]
     pub status: String,
 }
 
@@ -346,6 +360,39 @@ pub enum OrderServer {
         reason: String,
         sub_code: u32,
     },
+    /// Issue #22: a mass cancel was applied; `orders` and
+    /// `triggersCancelled` count what it cancelled (each with its own
+    /// report before this one).
+    MassCancelReport {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        instrument: Option<u32>,
+        side: Option<String>,
+        triggers: bool,
+        orders: u32,
+        triggers_cancelled: u32,
+    },
+    /// Issue #22: a mass cancel was rejected; nothing was cancelled.
+    MassCancelRejected {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        instrument: Option<u32>,
+        side: Option<String>,
+        triggers: bool,
+        reason: String,
+    },
     CancelRejected {
         acct_seq: Digits,
         seq: Digits,
@@ -573,6 +620,9 @@ pub enum OrderClient {
         cod: String,
     },
     CloseSession {},
+    /// `postOnly` (issue #20) and `reduceOnly` (issue #21): optional,
+    /// false when absent and left out when false, so a client before them
+    /// sends the same frame.
     NewOrder {
         req_id: Digits,
         cl_ord_id: Digits,
@@ -582,6 +632,11 @@ pub enum OrderClient {
         ord_type: String,
         price: Digits128,
         tif: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        post_only: bool,
+        /// `reduceOnly` (issue #21): as `postOnly`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reduce_only: bool,
     },
     CancelOrder {
         req_id: Digits,
@@ -623,6 +678,19 @@ pub enum OrderClient {
     CancelTrigger {
         req_id: Digits,
         cl_ord_id: Digits,
+    },
+    /// Issue #22: cancels the session's own orders (and, with `triggers`,
+    /// its open triggers) on `instrument` and `side`, each `null` or
+    /// absent for all. Answered by `massCancelReport` or
+    /// `massCancelRejected` after the cancels' own reports.
+    MassCancel {
+        req_id: Digits,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instrument: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        triggers: bool,
     },
     Subscribe {
         id: u32,
@@ -695,7 +763,7 @@ pub mod names {
         "session",
     ];
     /// `cancelReason`.
-    pub const CANCEL_REASONS: [&str; 10] = [
+    pub const CANCEL_REASONS: [&str; 11] = [
         "requested",
         "iocRemainder",
         "engineAbort",
@@ -706,5 +774,6 @@ pub mod names {
         "autoDeleverage",
         "replaceRejected",
         "sessionClose",
+        "reduceOnly",
     ];
 }

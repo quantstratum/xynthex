@@ -86,6 +86,9 @@ pub struct Gate {
     /// Whether the new order being applied closes its account's whole
     /// position ([`Admission::closes_position`]).
     closing: bool,
+    /// The account's position on the instrument of the reduce-only order
+    /// being applied ([`Admission::reduce_only_position`], issue #21).
+    reduce_only_position: Option<i64>,
     /// Set by [`LedgeredExchange::admission_figures`] only: the figures of the verdict
     /// being computed. Never recorded, never read by the run.
     figures: Option<Option<AdmissionFigures>>,
@@ -158,6 +161,7 @@ impl Gate {
             rate,
             pending: None,
             closing: false,
+            reduce_only_position: None,
             figures: None,
             recent: BTreeMap::new(),
             rate_windows: BTreeMap::new(),
@@ -192,7 +196,10 @@ impl Gate {
     /// not yet taken. A checkpoint is refused then.
     #[must_use]
     pub(crate) const fn in_flight(&self) -> bool {
-        self.pending.is_some() || self.closing || self.figures.is_some()
+        self.pending.is_some()
+            || self.closing
+            || self.reduce_only_position.is_some()
+            || self.figures.is_some()
     }
 
     /// Drops an owner's rate limit window: for a closed session, which
@@ -220,6 +227,7 @@ impl Gate {
             rate: _,
             pending: _,
             closing: _,
+            reduce_only_position: _,
             figures: _,
             recent,
             rate_windows: _,
@@ -993,6 +1001,10 @@ impl Admission for Gate {
     fn closes_position(&self, _order: &NewOrder) -> bool {
         self.closing
     }
+
+    fn reduce_only_position(&self) -> Option<i64> {
+        self.reduce_only_position
+    }
 }
 
 impl LedgeredExchange<Gate> {
@@ -1229,12 +1241,33 @@ impl LedgeredExchange<Gate> {
     ) -> Vec<CoreOutput> {
         let verdict = self.verdict(input, &Published(prices));
         let closing = self.closes_position(input);
+        let position = self.reduce_only_position_of(input);
         let gate = self.exchange_mut().admission_mut();
-        (gate.pending, gate.closing) = (verdict, closing);
+        (gate.pending, gate.closing, gate.reduce_only_position) = (verdict, closing, position);
         let out = self.apply_from(seq, t, input, base, prices);
         let gate = self.exchange_mut().admission_mut();
-        (gate.pending, gate.closing) = (None, false);
+        (gate.pending, gate.closing, gate.reduce_only_position) = (None, false, None);
         out
+    }
+
+    /// The account's signed position on the instrument of `input` when it
+    /// is a reduce-only new order or a replace of a reduce-only order
+    /// (issue #21); `None` otherwise.
+    fn reduce_only_position_of(&self, input: &CoreInput) -> Option<i64> {
+        let (account, instrument) = match input {
+            CoreInput::Order(OrderCommand::New(o)) if o.flags.reduce_only => {
+                (o.account, o.instrument)
+            }
+            CoreInput::Order(OrderCommand::Replace(r)) => {
+                let e = self.exchange().table().get(r.order)?;
+                if !e.flags.reduce_only {
+                    return None;
+                }
+                (e.account, e.instrument)
+            }
+            _ => return None,
+        };
+        Some(self.ledger().position(account, instrument).q)
     }
 
     /// Whether `input` is a new order that may close a position below
@@ -1320,6 +1353,7 @@ impl LedgeredExchange<Gate> {
                     return None;
                 }
                 let order = NewOrder {
+                    flags: crate::orders::OrderFlags::NONE,
                     owner: entry.owner,
                     account: entry.account,
                     cl_ord_id: entry.cl_ord_id,
@@ -1333,7 +1367,7 @@ impl LedgeredExchange<Gate> {
                 };
                 (order, Some(entry))
             }
-            OrderCommand::Cancel(_) => return None,
+            OrderCommand::Cancel(_) | OrderCommand::MassCancel(_) => return None,
         };
         let slot = self.exchange().router().slot(order.instrument)?;
         if slot.status != InstrumentStatus::Active || order.qty == Lots(0) {

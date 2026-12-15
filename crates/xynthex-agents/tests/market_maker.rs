@@ -112,7 +112,7 @@ fn price(c: &OrderCommand) -> (Side, u128) {
             OrderKind::Market => (o.side, 0),
         },
         OrderCommand::Replace(r) => (Side::Buy, r.price.0),
-        OrderCommand::Cancel(_) => (Side::Buy, 0),
+        OrderCommand::Cancel(_) | OrderCommand::MassCancel(_) => (Side::Buy, 0),
     }
 }
 

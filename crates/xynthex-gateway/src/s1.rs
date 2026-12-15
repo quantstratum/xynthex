@@ -71,6 +71,8 @@ s1! {
     29 UnknownAccount,
     30 NotExternal,
     31 ReduceOnly,
+    32 PostOnlyWouldCross,
+    33 ReduceOnlyWouldIncrease,
 }
 
 impl S1 {
@@ -154,6 +156,8 @@ impl From<&RejectReason> for Reason {
             RejectReason::Leaf(LeafRefusal::Other) => S1::LeafRefused.into(),
             RejectReason::SessionNotOpen => S1::SessionNotOpen.into(),
             RejectReason::SessionAccountMismatch => S1::SessionAccountMismatch.into(),
+            RejectReason::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
+            RejectReason::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
         }
     }
 }
@@ -171,6 +175,8 @@ impl From<&ReplaceReject> for Reason {
             // A replace refused by the book takes its inner reason's name.
             ReplaceReject::Book(inner) => inner.into(),
             ReplaceReject::SessionNotOpen => S1::SessionNotOpen.into(),
+            ReplaceReject::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
+            ReplaceReject::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
         }
     }
 }

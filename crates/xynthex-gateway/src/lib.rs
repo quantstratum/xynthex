@@ -20,6 +20,7 @@
 pub mod auth;
 pub mod candles;
 pub mod diag;
+pub mod edge_limits;
 pub mod feeds;
 pub mod hub;
 pub mod outbound;
@@ -30,12 +31,14 @@ pub mod reports;
 pub mod s1;
 
 pub use auth::{
-    AccountProof, AccountRole, AuthMode, Authenticated, Credentials, EmptySecret,
-    SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier, TokenError, TokenKind,
+    AccountProof, AccountRole, AuthMode, Authenticated, Credentials, EmptySecret, KeyScope,
+    REVOKED_CLOSE_CODE, REVOKED_REASON, RevocationWatch, SignedTokenClaims, SignedTokenSigner,
+    SignedTokenVerifier, TokenError, TokenGrant, TokenKind,
 };
+pub use edge_limits::{Bucket, ClassLimits, Limited, RateLimiter, RateLimits};
 pub use rate_limit::{AccountRateLimiter, RateLimitPolicy};
 pub use registry::{
-    CloseQueued, ExternalAccount, GatewaySession, LogonOutcome, LogonRefused, PendingLogon,
-    Registry, RequestRef,
+    CloseQueued, ExternalAccount, GatewaySession, LogonKind, LogonOutcome, LogonRefused,
+    PendingLogon, Registry, RequestRef,
 };
 pub use s1::{Reason, S1};

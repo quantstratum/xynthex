@@ -80,6 +80,7 @@ fn order(
     qty: u64,
 ) {
     let o = NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(account.get())),
         account,
         cl_ord_id: ClOrdId(n),

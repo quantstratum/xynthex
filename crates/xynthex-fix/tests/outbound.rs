@@ -126,6 +126,85 @@ fn an_edge_reject_8_always_has_a_defined_side() {
     }
 }
 
+/// Issue #22: a mass cancel's answer is an `r` to the requester only:
+/// `MassCancelResponse (531)` repeats the request type and
+/// `TotalAffectedOrders (533)` counts orders and triggers; a refusal is
+/// `531 = 0` with the reason. Each validates against the dictionary.
+#[test]
+fn fix_r_answers_a_mass_cancel() {
+    use xynthex_core::orders::MassCancel;
+    use xynthex_core::outputs::{CancelReject, MassCancelReport};
+    use xynthex_types::AccountId;
+    let command = MassCancel {
+        owner: Owner::Session(OWNER),
+        account: AccountId(3),
+        instrument: Some(InstrumentId(2)),
+        side: Some(Side::Buy),
+        triggers: true,
+    };
+    let record = |output: CoreOutput| Record {
+        requesting_session: Some(OWNER),
+        request_ref: Some(request_ref(
+            Some("90"),
+            None,
+            command.instrument,
+            command.side,
+        )),
+        owner_session: OWNER.0,
+        ..record_of(VenueOutput::Core(output), None)
+    };
+    let done = record(CoreOutput::MassCancelled(MassCancelReport {
+        command,
+        orders: 2,
+        triggers: 1,
+    }));
+    let r = render(&done, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    assert_eq!(r.msg_type, "r");
+    assert_eq!(
+        [11, 530, 531, 533, 55, 54].map(|t| field(&r, t)),
+        [
+            Some("90"),
+            Some("1"),
+            Some("1"),
+            Some("3"),
+            Some("XYZ-PERP"),
+            Some("1")
+        ]
+    );
+    validate(&r);
+    assert!(render(&done, &view(), Some(SIBLING), CASH_DECIMALS).is_none());
+    let replayed = render(&done, &view(), None, CASH_DECIMALS).unwrap();
+    assert_eq!(field(&replayed, 533), Some("3"));
+    let refused = record(CoreOutput::MassCancelRejected {
+        command: MassCancel {
+            instrument: None,
+            ..command
+        },
+        reason: CancelReject::NotOwner,
+    });
+    let r = render(&refused, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    assert_eq!(
+        [530, 531, 532, 58].map(|t| field(&r, t)),
+        [Some("7"), Some("0"), Some("99"), Some("NotOwner")]
+    );
+    validate(&r);
+    // An edge refusal of a `q` is an `r` too, naming its type.
+    let mut e = rejected("q", &[(530, "1"), (48, "9"), (22, "8")]);
+    e.cl_ord_id = Some("91".into());
+    let r = render_edge_reject(&e, OWNER.0, 3);
+    assert_eq!(
+        [11, 530, 531, 532, 58].map(|t| field(&r, t)),
+        [
+            Some("91"),
+            Some("1"),
+            Some("0"),
+            Some("1"),
+            Some("UnknownInstrument")
+        ]
+    );
+    validate(&r);
+}
+
 /// L2: any other type is a `j` naming the real `RefMsgType (372)`.
 #[test]
 fn an_edge_reject_of_another_type_names_it() {
@@ -453,6 +532,8 @@ fn fix_8_trigger_events() {
     ] {
         assert_eq!(field(&r, tag), Some(want), "Accepted {tag}");
     }
+    // No group, no `OcoGroup (20021)`.
+    assert_eq!(field(&r, 20021), None);
     let r = at(TriggerEvent::Fired {
         id: TriggerId(3),
         account: p.account,
@@ -488,6 +569,28 @@ fn fix_8_trigger_events() {
     );
     let r = at(TriggerEvent::Deferred { id: TriggerId(3) });
     assert_eq!((field(&r, 150), field(&r, 378)), (Some("D"), Some("99")));
+    // Issue #23: a grouped trigger's reports carry `OcoGroup (20021)`.
+    let grouped = PlaceTrigger { oco: Some(9), ..p };
+    let mut r = replaced();
+    r.output = VenueOutput::Trigger(TriggerEvent::Cancelled {
+        id: TriggerId(3),
+        account: p.account,
+        reason: TriggerCancelReason::Oco,
+    });
+    r.as_of = None;
+    r.requesting_session = None;
+    r.request_ref = None;
+    r.trigger = Some(xynthex_gateway::reports::OpenTrigger {
+        id: TriggerId(3),
+        owner_session: OWNER.0,
+        trigger: grouped,
+    });
+    let out = render(&r, &view(), Some(OWNER), CASH_DECIMALS).expect("an 8");
+    validate(&out);
+    assert_eq!(
+        (field(&out, 20021), field(&out, 58)),
+        (Some("9"), Some("Oco"))
+    );
     // A refused `F` on a trigger is a `9` whatever the reason; a refused
     // `D` an `8`.
     use xynthex_core::triggers::TriggerReject;

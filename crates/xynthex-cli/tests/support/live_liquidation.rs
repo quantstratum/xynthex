@@ -134,11 +134,7 @@ fn a_live_liquidation_reaches_the_open_session_and_the_store() {
         .iter()
         .filter_map(|(_, key, input)| match input {
             VenueInput::Order(CoreInput::Order(c)) => {
-                let owner = match c {
-                    OrderCommand::New(o) => o.owner,
-                    OrderCommand::Cancel(o) => o.owner,
-                    OrderCommand::Replace(o) => o.owner,
-                };
+                let owner = c.owner();
                 (owner == Owner::Agent(xynthex_types::AgentId(LEVERED))).then_some((key.t, *c))
             }
             _ => None,

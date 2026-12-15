@@ -25,6 +25,7 @@ use xynthex_core::sessions::CloseReason;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::scheduler::PushError;
 use xynthex_gateway::auth::{AccountProof, Authenticated};
+use xynthex_gateway::edge_limits::{Class, RateLimiter};
 use xynthex_gateway::feeds::{HeldCollateral, ViewState};
 use xynthex_gateway::outbound::{Outbound, OutboundState};
 use xynthex_gateway::registry::{GatewaySession, LogonOutcome, LogonRefused};
@@ -94,6 +95,10 @@ pub struct OrderConn {
     view: Option<AccountView>,
     records: Option<Outbound<Arc<Record>>>,
     views: Option<Outbound<Arc<HeldCollateral>>>,
+    /// The order entry limits (issue #27) and the connection's client
+    /// address (`None` when it cannot be known).
+    limiter: RateLimiter,
+    client: Option<std::net::IpAddr>,
 }
 
 impl std::fmt::Debug for OrderConn {
@@ -146,7 +151,25 @@ impl OrderConn {
             view: None,
             records: None,
             views: None,
+            limiter: RateLimiter::default(),
+            client: None,
         }
+    }
+
+    /// The order entry limits of the run and this connection's client
+    /// address (issue #27): every order entry frame of the session takes a
+    /// token from the account's and the address's buckets, which the other
+    /// protocols share; over a limit it is an `edgeReject` `RateLimited`
+    /// whose text says which limit and the wait.
+    #[must_use]
+    pub fn with_rate_limit(
+        mut self,
+        limiter: RateLimiter,
+        client: Option<std::net::IpAddr>,
+    ) -> Self {
+        self.limiter = limiter;
+        self.client = client;
+        self
     }
 
     /// The open session, if any.
@@ -273,6 +296,7 @@ impl OrderConn {
             req @ (OrderClient::NewOrder { .. }
             | OrderClient::CancelOrder { .. }
             | OrderClient::ReplaceOrder { .. }
+            | OrderClient::MassCancel { .. }
             | OrderClient::PlaceTrigger { .. }
             | OrderClient::CancelTrigger { .. }) => {
                 let (Some(s), Some(account)) = (&self.session, self.account) else {
@@ -280,6 +304,17 @@ impl OrderConn {
                 };
                 if self.closing.is_some() || self.close_taken {
                     return OrderAction::Send(vec![Self::not_logged_on(&req)]);
+                }
+                if let Err(l) = self.limiter.order_entry(account, self.client) {
+                    let (template, req_id, cl, order) = orders::req_id_of(&req);
+                    return OrderAction::Send(vec![json(&OrderServer::EdgeReject {
+                        ref_template: template.to_owned(),
+                        req_ref: Digits(req_id),
+                        cl_ord_id: Digits(cl),
+                        order_id: Digits(order),
+                        reason: S1::RateLimited.name().to_owned(),
+                        text: l.text(Class::OrderEntry),
+                    })]);
                 }
                 let pushed = if matches!(
                     req,

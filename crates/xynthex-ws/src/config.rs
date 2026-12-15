@@ -6,6 +6,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use xynthex_gateway::auth::{AccountRole, SignedTokenVerifier, now_unix_secs};
+use xynthex_gateway::edge_limits::RateLimiter;
+use xynthex_gateway::rate_limit::RateLimitPolicy;
 use xynthex_types::AccountId;
 
 /// What a token may read (7.2: market data needs any valid token).
@@ -138,6 +140,41 @@ pub struct HistoryConfig {
     pub reader: std::sync::Arc<xynthex_history::Reader>,
 }
 
+/// REST order entry (issue #24; `docs/adr/0022-rest-order-entry.md`,
+/// `docs/design/gateway.md` 13.8.5): the `/api/v1/orders`, `/api/v1/fills`,
+/// `/api/v1/session` routes and the writes of `/api/v1/triggers`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestOrders {
+    /// The routes take requests; off, they answer 404 `Unsupported`. On,
+    /// the session registry keeps each account's REST slot apart from its
+    /// interactive ones, and an account opened by `admin/account/open`
+    /// gets one more session for it.
+    pub enabled: bool,
+    /// How long a request waits for the venue's answer to its command; the
+    /// answer is then 202 `pending` and a retry with the same `clOrdId`
+    /// waits again.
+    pub wait: Duration,
+    /// The REST session's cancel on disconnect: `Some(true)` (the
+    /// default) cancels its orders and triggers when it closes, `None`
+    /// takes the account's own setting.
+    pub cod: Option<bool>,
+    /// The per account limit of the REST order routes, reads included;
+    /// cancels are the `exempt_cancels` kind. Its own limiter, apart from
+    /// any limit of the other routes.
+    pub rate_limit: RateLimitPolicy,
+}
+
+impl Default for RestOrders {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            wait: Duration::from_secs(5),
+            cod: Some(true),
+            rate_limit: RateLimitPolicy::Disabled,
+        }
+    }
+}
+
 /// The server's settings (13: the gateway configuration entries).
 #[derive(Debug, Clone)]
 pub struct WsConfig {
@@ -195,6 +232,11 @@ pub struct WsConfig {
     /// Optional allowed CORS origin (e.g. `https://xynthex.quantstratum.com`)
     /// when REST/WS are hosted on a separate TLS port from the web UI.
     pub cors_origin: Option<String>,
+    /// The run's rate limiter (issue #27), shared with the other edges:
+    /// REST requests and WS order entry. Disabled by default.
+    pub rate_limiter: RateLimiter,
+    /// REST order entry (issue #24): off by default.
+    pub rest_orders: RestOrders,
 }
 
 impl Default for WsConfig {
@@ -220,6 +262,8 @@ impl Default for WsConfig {
             feeds: Vec::new(),
             tokens: Tokens::default(),
             cors_origin: None,
+            rate_limiter: RateLimiter::default(),
+            rest_orders: RestOrders::default(),
         }
     }
 }
@@ -276,6 +320,7 @@ mod tests {
                 kind: TokenKind::ApiKey,
                 exp: future,
                 jti: "j1".into(),
+                scopes: xynthex_gateway::auth::default_scopes(),
             })
             .unwrap();
         assert_eq!(
@@ -294,9 +339,24 @@ mod tests {
                 kind: TokenKind::Session,
                 exp: future,
                 jti: "j2".into(),
+                scopes: xynthex_gateway::auth::default_scopes(),
             })
             .unwrap();
         assert_eq!(tokens.role(&admin_tok), Some(Role::Operator { feed: 3 }));
+
+        // Issue #25: a key with the `account` scope only reads nothing here.
+        let account_only = signer
+            .sign(&SignedTokenClaims {
+                sub: "google:mm".into(),
+                account_id: 50_001,
+                role: AccountRole::MarketMaker,
+                kind: TokenKind::ApiKey,
+                exp: future,
+                jti: "j3".into(),
+                scopes: vec![xynthex_gateway::auth::KeyScope::Account],
+            })
+            .unwrap();
+        assert_eq!(tokens.role(&account_only), None);
         assert_eq!(format!("{tokens:?}"), "Tokens(0, signed)");
     }
 }

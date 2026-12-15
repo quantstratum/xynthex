@@ -138,6 +138,14 @@ pub enum HubRequest {
         /// Where the answer goes.
         reply: std::sync::mpsc::SyncSender<Option<Vec<crate::reports::OpenTrigger>>>,
     },
+    /// The open orders of an account's sessions (REST `GET /api/v1/orders`),
+    /// by order id, or `None` for an account with no store.
+    Orders {
+        /// The account, from its token.
+        account: AccountId,
+        /// Where the answer goes.
+        reply: std::sync::mpsc::SyncSender<Option<Vec<crate::reports::OpenOrder>>>,
+    },
     /// The equity curve of an account released so far (XM8-16); `None`
     /// for an account with no collateral views (no declared feed).
     Equity {
@@ -191,6 +199,7 @@ impl std::fmt::Debug for HubRequest {
                 write!(f, "AccountSnapshot({:?})", proof.account())
             }
             Self::Triggers { account, .. } => write!(f, "Triggers({account:?})"),
+            Self::Orders { account, .. } => write!(f, "Orders({account:?})"),
             Self::Equity { account, .. } => write!(f, "Equity({account:?})"),
             Self::Unsubscribe(Subscription::Feed { feed, .. }) => {
                 write!(f, "Unsubscribe(feed {feed})")
@@ -454,6 +463,13 @@ impl Hub {
                     .registry
                     .as_ref()
                     .and_then(|r| self.reports.triggers_of(r.as_ref(), account));
+                let _ = reply.try_send(answer);
+            }
+            HubRequest::Orders { account, reply } => {
+                let answer = self
+                    .registry
+                    .as_ref()
+                    .and_then(|r| self.reports.orders_of(r.as_ref(), account));
                 let _ = reply.try_send(answer);
             }
             HubRequest::Equity { account, reply } => {

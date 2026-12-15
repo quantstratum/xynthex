@@ -24,7 +24,7 @@
 //!   (before Negotiate), and a write deadline.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -42,7 +42,10 @@ use ironsbe_core::decoder::SbeDecoder;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc, oneshot};
 use xynthex_core::sessions::CloseReason;
-use xynthex_gateway::auth::{SignedTokenVerifier, now_unix_secs};
+use xynthex_gateway::auth::{
+    REVOKED_REASON, RevocationWatch, SignedTokenVerifier, TokenGrant, now_unix_secs,
+};
+use xynthex_gateway::edge_limits::RateLimiter;
 use xynthex_gateway::outbound::OutboundState;
 use xynthex_gateway::registry::{GatewaySession, LogonOutcome, LogonRefused, Registry};
 use xynthex_gateway::reports::{Record, ReplayCursor};
@@ -72,6 +75,12 @@ pub struct FixpEdgeConfig {
     pub close_drain: Duration,
     /// The server's keepalive interval.
     pub keepalive: Duration,
+    /// The run's rate limiter (issue #27), shared with the other edges:
+    /// every order entry message (not a `ReportReplayRequest`) takes a
+    /// token from its account's and its client address's buckets; over a
+    /// limit it is an `EdgeReject` with reason 6 `RateLimited`. Disabled
+    /// by default.
+    pub rate_limiter: RateLimiter,
 }
 
 impl Default for FixpEdgeConfig {
@@ -84,6 +93,7 @@ impl Default for FixpEdgeConfig {
             write_timeout: Duration::from_secs(5),
             close_drain: Duration::from_secs(2),
             keepalive: Duration::from_secs(1),
+            rate_limiter: RateLimiter::default(),
         }
     }
 }
@@ -118,6 +128,9 @@ struct Conn {
     session: Option<GatewaySession>,
     wake: Arc<Notify>,
     tx: Option<mpsc::Sender<ToConn>>,
+    /// The Establish's signed token, watched: its revocation wakes the
+    /// connection task, which terminates the session (issue #26).
+    revocation: Option<RevocationWatch>,
 }
 
 struct App {
@@ -129,7 +142,13 @@ struct App {
     scale: Scale,
     unscaled: Arc<AtomicU64>,
     conns: Mutex<HashMap<FixpId, Conn>>,
+    /// The client address of each established session, when known (the
+    /// accept loop learns it once the session is established).
+    peers: Peers,
 }
+
+/// Client addresses by session, for the order entry limits.
+type Peers = Arc<Mutex<HashMap<FixpId, IpAddr>>>;
 
 /// The `Credentials` (100) of a Negotiate or Establish: the account, the
 /// `cod` byte, and the secret's check.
@@ -145,15 +164,29 @@ impl App {
     }
 
     fn authenticate(&self, account: AccountId, secret: &[u8]) -> Option<Authenticated> {
+        self.authenticate_grant(account, secret)
+            .map(|(auth, _)| auth)
+    }
+
+    /// As [`Self::authenticate`], with the signed token's grant for the
+    /// session's revocation watch (issue #26).
+    fn authenticate_grant(
+        &self,
+        account: AccountId,
+        secret: &[u8],
+    ) -> Option<(Authenticated, Option<TokenGrant>)> {
         // A declared or dynamically registered external account only.
         self.registry.account(account)?;
         if let Some(verifier) = &self.signed_verifier
             && let Ok(token) = std::str::from_utf8(secret)
-            && let Some(auth) = verifier.authenticate_for_account(account, token, now_unix_secs())
+            && let Some((auth, grant)) =
+                verifier.authenticate_grant(account, token, now_unix_secs())
         {
-            return Some(auth);
+            return Some((auth, Some(grant)));
         }
-        self.credentials.authenticate(account, secret)
+        self.credentials
+            .authenticate(account, secret)
+            .map(|auth| (auth, None))
     }
 
     fn send_to(&self, id: FixpId, m: ToConn) {
@@ -191,6 +224,7 @@ impl FixpApplication for App {
                 session: None,
                 wake: Arc::new(Notify::new()),
                 tx: None,
+                revocation: None,
             },
         );
         NegotiationDecision::Accept {
@@ -217,7 +251,7 @@ impl FixpApplication for App {
         if named != account {
             return reject(EstablishmentRejectCode::Credentials, "");
         }
-        let Some(auth) = self.authenticate(account, &secret) else {
+        let Some((auth, grant)) = self.authenticate_grant(account, &secret) else {
             return reject(EstablishmentRejectCode::Credentials, "");
         };
         let Some(flag) = orders::cod(cod) else {
@@ -249,6 +283,10 @@ impl FixpApplication for App {
                 if let Some(c) = self.lock().get_mut(&request.session_id) {
                     c.cod = cod;
                     c.session = Some(s);
+                    c.revocation = self.signed_verifier.as_ref().zip(grant).map(|(v, g)| {
+                        let wake = Arc::clone(&c.wake);
+                        v.watch(g, move || wake.notify_one())
+                    });
                 }
                 EstablishmentDecision::Accept
             }
@@ -275,18 +313,23 @@ impl FixpApplication for App {
             let mut conns = self.lock();
             conns.get_mut(&id).and_then(|c| {
                 c.tx = Some(tx);
-                c.session.clone().map(|s| (s, c.cod, Arc::clone(&c.wake)))
+                let revocation = c.revocation.take();
+                c.session
+                    .clone()
+                    .map(|s| (s, c.cod, Arc::clone(&c.wake), revocation))
             })
         };
-        let Some((session, cod, wake)) = parts else {
+        let Some((session, cod, wake, revocation)) = parts else {
             let _ = connection.terminate("no session").await;
             return;
         };
         let task = ConnTask {
+            peers: Arc::clone(&self.peers),
             conn: connection,
             session,
             cod,
             wake,
+            revocation,
             rx,
             registry: Arc::clone(&self.registry),
             cfg: self.cfg.clone(),
@@ -341,10 +384,13 @@ impl FixpApplication for App {
 /// One established connection's task: reports out, requests in, the
 /// recovery and the close.
 struct ConnTask {
+    peers: Peers,
     conn: FixpConnection,
     session: GatewaySession,
     cod: u8,
     wake: Arc<Notify>,
+    /// The token's revocation watch (issue #26), if a signed token.
+    revocation: Option<RevocationWatch>,
     rx: mpsc::Receiver<ToConn>,
     registry: Arc<Registry>,
     cfg: FixpEdgeConfig,
@@ -386,6 +432,45 @@ impl ConnTask {
         if let Ok(f) = render::edge_reject(&r) {
             let _ = self.send(f).await;
         }
+    }
+
+    /// The order entry limits (issue #27): every order entry message counts,
+    /// valid or not, before it is decoded; a `ReportReplayRequest` does not.
+    /// Over a limit, the `EdgeReject` (6 `RateLimited`) to send.
+    fn over_limit(
+        &self,
+        payload: &[u8],
+        req_ref: u64,
+        account: AccountId,
+    ) -> Option<orders::EdgeRefusal> {
+        let limiter = &self.cfg.rate_limiter;
+        if !limiter.is_enabled() {
+            return None;
+        }
+        let template = if payload.len() >= ironsbe_core::header::MessageHeader::ENCODED_LENGTH {
+            ironsbe_core::header::MessageHeader::wrap(payload, 0).template_id
+        } else {
+            0
+        };
+        if template == codec::ReportReplayRequestDecoder::TEMPLATE_ID {
+            return None;
+        }
+        let client = self
+            .peers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.conn.session_id())
+            .copied();
+        limiter
+            .order_entry(account, client)
+            .err()
+            .map(|_| orders::EdgeRefusal {
+                ref_template: template,
+                req_ref,
+                cl_ord_id: 0,
+                order_id: 0,
+                reason: S1::RateLimited,
+            })
     }
 
     /// The frame of `r`; a report refused for an unknown scale is counted
@@ -457,6 +542,12 @@ impl ConnTask {
                         if closing.is_some() {
                             continue;
                         }
+                        if let Some(refused) = self.over_limit(&msg.payload, req_ref, account) {
+                            if let Ok(f) = render::edge_reject(&refused) {
+                                let _ = self.send(f).await;
+                            }
+                            continue;
+                        }
                         match orders::request(&msg.payload, req_ref, sid, account, &book) {
                             Ok(Request::Command(cmd, ctx)) => {
                                 let pushed = s.command(cmd, ctx);
@@ -486,6 +577,13 @@ impl ConnTask {
                     Some(ToConn::Closed) | None => transport_gone = true,
                 },
                 () = self.wake.notified() => {
+                    // The token was revoked (issue #26): closed
+                    // `Operator`, terminated with the reason.
+                    if self.revocation.as_ref().is_some_and(RevocationWatch::is_revoked) {
+                        let _ = s.try_close(CloseReason::Operator);
+                        let _ = self.conn.terminate(REVOKED_REASON).await;
+                        return;
+                    }
                     if s.reports().state() == OutboundState::Dropped {
                         let _ = s.try_close(CloseReason::SlowConsumer);
                         let _ = self.conn.terminate("slow consumer").await;
@@ -655,6 +753,8 @@ impl FixpEdge {
             .build()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         let max = cfg.max_connections;
+        let peers: Peers = Arc::default();
+        let limits = (cfg.rate_limiter.clone(), Arc::clone(&peers));
         let unscaled = Arc::new(AtomicU64::new(0));
         let accept_errors = Arc::new(AtomicU64::new(0));
         let app = App {
@@ -666,6 +766,7 @@ impl FixpEdge {
             scale,
             unscaled: Arc::clone(&unscaled),
             conns: Mutex::new(HashMap::new()),
+            peers: Arc::clone(&peers),
         };
         let acceptor = FixpAcceptor::new(app, config)
             .with_max_message_size(cfg.fixp_max_message)
@@ -675,7 +776,11 @@ impl FixpEdge {
             .name("xynthex-sbe-fixp".to_owned())
             .spawn({
                 let errors = Arc::clone(&accept_errors);
-                move || rt.block_on(accept_loop(listener, acceptor, max, stop_rx, errors))
+                move || {
+                    rt.block_on(accept_loop(
+                        listener, acceptor, max, stop_rx, errors, limits,
+                    ))
+                }
             })?;
         Ok(Self {
             addr,
@@ -741,6 +846,7 @@ async fn accept_loop(
     max: usize,
     stop: oneshot::Receiver<()>,
     errors: Arc<AtomicU64>,
+    (limiter, peers): (RateLimiter, Peers),
 ) {
     let live = Arc::new(AtomicUsize::new(0));
     let mut conns = tokio::task::JoinSet::new();
@@ -749,7 +855,7 @@ async fn accept_loop(
         tokio::select! {
             _ = &mut stop => break,
             accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else {
+                let Ok((stream, peer)) = accepted else {
                     errors.fetch_add(1, Ordering::Relaxed);
                     tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
@@ -763,11 +869,20 @@ async fn accept_loop(
                 let slot = Slot(Arc::clone(&live));
                 let _ = stream.set_nodelay(true);
                 let acceptor = acceptor.clone();
+                // The client address for the order entry limits: the peer,
+                // when it is a client and not a proxy.
+                let client = limiter.client_ip(peer.ip(), None);
+                let peers = Arc::clone(&peers);
                 conns.spawn(async move {
                     let _slot = slot;
                     // The engine's own handshake timeout bounds this.
                     if let Ok(c) = acceptor.accept_stream(stream).await {
+                        let id = c.session_id();
+                        if let Some(ip) = client {
+                            peers.lock().unwrap_or_else(PoisonError::into_inner).insert(id, ip);
+                        }
                         c.wait_closed().await;
+                        peers.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
                     }
                 });
             }

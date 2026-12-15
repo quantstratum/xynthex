@@ -7,7 +7,7 @@
   optional or constant presence.
 -->
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
-                   package="xynthex" id="22617" version="3" byteOrder="littleEndian">
+                   package="xynthex" id="22617" version="4" byteOrder="littleEndian">
     <types>
         <composite name="messageHeader">
             <type name="blockLength" primitiveType="uint16"/>
@@ -243,7 +243,7 @@
         <field name="cod" id="2" type="uint8" offset="4"/>
         <data name="secret" id="3" type="varStringEncoding"/>
     </sbe:message>
-    <sbe:message name="NewOrder" id="101" blockLength="39">
+    <sbe:message name="NewOrder" id="101" blockLength="40">
         <field name="clOrdId" id="1" type="uint64" offset="0"/>
         <field name="instrument" id="2" type="uint32" offset="8"/>
         <field name="side" id="3" type="uint8" offset="12"/>
@@ -251,6 +251,8 @@
         <field name="ordType" id="5" type="uint8" offset="21"/>
         <field name="price" id="6" type="Ticks128" offset="22"/>
         <field name="tif" id="7" type="uint8" offset="38"/>
+        <!-- Issues #20, #21: bit 0 post only, bit 1 reduce only; other bits refused. -->
+        <field name="execInst" id="8" type="uint8" offset="39" sinceVersion="4"/>
     </sbe:message>
     <sbe:message name="CancelOrder" id="102" blockLength="17">
         <field name="by" id="1" type="uint8" offset="0"/>
@@ -283,6 +285,12 @@
     </sbe:message>
     <sbe:message name="CancelTrigger" id="106" blockLength="8" sinceVersion="3">
         <field name="clOrdId" id="1" type="uint64" offset="0"/>
+    </sbe:message>
+    <sbe:message name="MassCancel" id="107" blockLength="7" sinceVersion="4">
+        <field name="scope" id="1" type="uint8" offset="0"/>
+        <field name="instrument" id="2" type="uint32" offset="1"/>
+        <field name="side" id="3" type="uint8" offset="5"/>
+        <field name="triggers" id="4" type="uint8" offset="6"/>
     </sbe:message>
     <sbe:message name="SessionInfo" id="110" blockLength="30">
         <field name="session" id="1" type="uint32" offset="0"/>
@@ -547,5 +555,23 @@
         <field name="session" id="5" type="uint32" offset="28"/>
         <field name="replayed" id="6" type="uint8" offset="32"/>
         <field name="triggerId" id="7" type="uint64" offset="33"/>
+    </sbe:message>
+    <sbe:message name="MassCancelReport" id="130" blockLength="63" sinceVersion="4">
+        <field name="acctSeq" id="1" type="uint64" offset="0"/>
+        <field name="seq" id="2" type="uint64" offset="8"/>
+        <field name="index" id="3" type="uint32" offset="16"/>
+        <field name="t" id="4" type="uint64" offset="20"/>
+        <field name="session" id="5" type="uint32" offset="28"/>
+        <field name="replayed" id="6" type="uint8" offset="32"/>
+        <field name="reqRef" id="7" type="uint64" offset="33"/>
+        <field name="reqSession" id="8" type="uint32" offset="41"/>
+        <field name="scope" id="9" type="uint8" offset="45"/>
+        <field name="instrument" id="10" type="uint32" offset="46"/>
+        <field name="side" id="11" type="uint8" offset="50"/>
+        <field name="triggers" id="12" type="uint8" offset="51"/>
+        <field name="outcome" id="13" type="uint8" offset="52"/>
+        <field name="orders" id="14" type="uint32" offset="53"/>
+        <field name="triggersCancelled" id="15" type="uint32" offset="57"/>
+        <field name="reason" id="16" type="uint16" offset="61"/>
     </sbe:message>
 </sbe:messageSchema>

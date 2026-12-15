@@ -263,6 +263,7 @@ fn order(
     tif: Tif,
 ) -> VenueInput {
     VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(account.get())),
         account,
         cl_ord_id: ClOrdId(cl),
@@ -2980,6 +2981,7 @@ fn admitted(out: &[VenueOutput], cl: u64) -> Option<bool> {
 /// `order` from `account`, market.
 fn market(account: AccountId, cl: u64, id: InstrumentId, side: Side, qty: u64) -> VenueInput {
     VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(account.get())),
         account,
         cl_ord_id: ClOrdId(cl),
@@ -3072,6 +3074,7 @@ fn a_liquidation_order_closes_a_dust_position() {
     let out = r.step(
         sec(4),
         VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Liquidation,
             account: TAKER,
             cl_ord_id: ClOrdId(751),
@@ -3978,4 +3981,461 @@ fn account_open_creates_funds_opens_session_and_survives_checkpoint() {
     assert_eq!(o1, o2);
     assert_eq!(state_digest(&v).unwrap(), state_digest(&restored).unwrap());
     restored.exchange().ledger().check_zero_sum().unwrap();
+}
+
+// Order flags and mass cancel (issues #20, #21, #22).
+
+/// A listed venue over MM and TAKER with marks at 1 s, ready for orders.
+fn flags_run() -> Run {
+    let (v, setter) = venue_with(&[MM, TAKER], 0);
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    r
+}
+
+/// `input` (a new order) with `flags`.
+fn with_flags(mut input: VenueInput, flags: xynthex_core::orders::OrderFlags) -> VenueInput {
+    if let VenueInput::Order(CoreInput::Order(OrderCommand::New(o))) = &mut input {
+        o.flags = flags;
+    }
+    input
+}
+
+fn rejected_for(out: &[VenueOutput], cl: u64) -> Option<RejectReason> {
+    out.iter().find_map(|o| match o {
+        VenueOutput::Core(CoreOutput::Rejected {
+            cl_ord_id, reason, ..
+        }) if cl_ord_id.0 == cl => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+fn mass_cancel(
+    owner: Owner,
+    account: AccountId,
+    instrument: Option<InstrumentId>,
+    side: Option<Side>,
+    triggers: bool,
+) -> VenueInput {
+    VenueInput::Order(CoreInput::Order(OrderCommand::MassCancel(
+        xynthex_core::orders::MassCancel {
+            owner,
+            account,
+            instrument,
+            side,
+            triggers,
+        },
+    )))
+}
+
+/// The orders `out` cancelled with `reason`, in output order.
+fn cancelled_with(
+    out: &[VenueOutput],
+    reason: xynthex_core::outputs::CancelReason,
+) -> Vec<xynthex_types::OrderId> {
+    use xynthex_core::outputs::Terminal;
+    out.iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Done {
+                order,
+                terminal: Terminal::Cancelled(r),
+            }) if *r == reason => Some(*order),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The counts of the one `MassCancelled` in `out`, last.
+fn mass_cancelled(out: &[VenueOutput]) -> (u32, u32) {
+    match out.last() {
+        Some(VenueOutput::Core(CoreOutput::MassCancelled(r))) => (r.orders, r.triggers),
+        _ => panic!("no MassCancelled last: {out:?}"),
+    }
+}
+
+/// Issue #22: a mass cancel cancels the sender's own live orders on its
+/// filters, in `OrderId` order, with `MassCancel`, then answers with the
+/// count; another owner's orders on the same book stay.
+#[test]
+fn a_mass_cancel_cancels_only_the_senders_orders_on_its_filters() {
+    use xynthex_core::outputs::CancelReason;
+    let mut r = flags_run();
+    let mm = Owner::Agent(AgentId(MM.get()));
+    let a = accepted(&r.step(sec(1), order(MM, 1, PERP, Side::Buy, 9_000, 1, Tif::Gtc)));
+    let b = accepted(&r.step(sec(1), order(MM, 2, PERP, Side::Sell, 11_000, 1, Tif::Gtc)));
+    let c = accepted(&r.step(sec(1), order(MM, 3, PERP, Side::Buy, 8_000, 1, Tif::Gtc)));
+    let theirs = accepted(&r.step(sec(1), order(TAKER, 4, PERP, Side::Buy, 9_000, 1, Tif::Gtc)));
+    // Another instrument: nothing there.
+    let out = r.step(sec(1), mass_cancel(mm, MM, Some(FUT), None, false));
+    assert_eq!(mass_cancelled(&out), (0, 0));
+    assert_eq!(out.len(), 1, "{out:?}");
+    // The buys only.
+    let out = r.step(
+        sec(1),
+        mass_cancel(mm, MM, Some(PERP), Some(Side::Buy), false),
+    );
+    assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![a, c]);
+    assert_eq!(mass_cancelled(&out), (2, 0));
+    // Everything left of the sender's.
+    let out = r.step(sec(1), mass_cancel(mm, MM, None, None, false));
+    assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![b]);
+    assert_eq!(mass_cancelled(&out), (1, 0));
+    let table = r.v.exchange().exchange().table();
+    assert!(table.get(theirs).is_some());
+    assert_eq!(table.iter().count(), 1);
+    // The sender on another account than the orders': none is its own.
+    let out = r.step(sec(1), mass_cancel(mm, TAKER, None, None, false));
+    assert_eq!(mass_cancelled(&out), (0, 0));
+    assert!(r.v.exchange().exchange().table().get(theirs).is_some());
+}
+
+/// Issue #22: a session's mass cancel takes its own orders and, with
+/// `triggers`, its open triggers; the account's orders of another owner
+/// stay. Another account is `NotOwner`, a closed session
+/// `SessionNotOpen`; neither cancels anything.
+#[test]
+fn a_session_mass_cancel_takes_its_own_orders_and_triggers() {
+    use xynthex_core::outputs::{CancelReason, CancelReject};
+    let mut r = calm_with(vec![TAKER]);
+    let opened = r.step(
+        sec(3),
+        VenueInput::SessionOpen(SessionOpen {
+            account: TAKER,
+            cancel_on_disconnect: false,
+        }),
+    );
+    let Some(VenueOutput::SessionOpened { session, .. }) = opened.first() else {
+        panic!("{opened:?}");
+    };
+    let owner = Owner::Session(*session);
+    let session = *session;
+    let mut mine = order(TAKER, 10, PERP, Side::Buy, 9_000, 1, Tif::Gtc);
+    if let VenueInput::Order(CoreInput::Order(OrderCommand::New(o))) = &mut mine {
+        o.owner = owner;
+    }
+    let own = accepted(&r.step(sec(3), mine));
+    let agents = accepted(&r.step(
+        sec(3),
+        order(TAKER, 11, PERP, Side::Buy, 9_000, 1, Tif::Gtc),
+    ));
+    let mut p = any_mark(TAKER, 900, PERP);
+    p.owner = owner;
+    assert!(matches!(
+        place(&mut r, sec(3), p)[..],
+        [TriggerEvent::Accepted { .. }]
+    ));
+    let refused = |out: &[VenueOutput], why: CancelReject| {
+        matches!(
+            out,
+            [VenueOutput::Core(CoreOutput::MassCancelRejected { reason, .. })] if *reason == why
+        )
+    };
+    let out = r.step(sec(3), mass_cancel(owner, MM, None, None, true));
+    assert!(refused(&out, CancelReject::NotOwner), "{out:?}");
+    let out = r.step(sec(3), mass_cancel(owner, TAKER, None, None, true));
+    assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![own]);
+    assert!(matches!(
+        trigger_events(&out)[..],
+        [TriggerEvent::Cancelled {
+            reason: TriggerCancelReason::Requested,
+            ..
+        }]
+    ));
+    assert_eq!(mass_cancelled(&out), (1, 1));
+    assert!(r.v.exchange().exchange().table().get(agents).is_some());
+    assert_eq!(r.v.triggers().open().count(), 0);
+    r.step(
+        sec(4),
+        VenueInput::SessionClose(SessionClose {
+            session,
+            reason: CloseReason::Logout,
+        }),
+    );
+    let out = r.step(sec(4), mass_cancel(owner, TAKER, None, None, true));
+    assert!(refused(&out, CancelReject::SessionNotOpen), "{out:?}");
+}
+
+/// Issue #20: a post-only order that would trade on entry is rejected with
+/// its own reason and nothing trades; one that does not cross rests. A
+/// post-only market order always crosses.
+#[test]
+fn a_crossing_post_only_order_is_rejected_and_a_passive_one_rests() {
+    use xynthex_core::orders::OrderFlags;
+    let mut r = flags_run();
+    r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 5, Tif::Gtc));
+    r.step(sec(1), order(MM, 2, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    for (cl, input) in [
+        (10, order(TAKER, 10, PERP, Side::Buy, 10_000, 1, Tif::Gtc)),
+        (11, order(TAKER, 11, PERP, Side::Buy, 10_500, 1, Tif::Gtc)),
+        (12, order(TAKER, 12, PERP, Side::Sell, 9_000, 1, Tif::Gtc)),
+        (13, market(TAKER, 13, PERP, Side::Buy, 1)),
+    ] {
+        let out = r.step(sec(1), with_flags(input, OrderFlags::POST_ONLY));
+        assert_eq!(
+            rejected_for(&out, cl),
+            Some(RejectReason::PostOnlyWouldCross),
+            "{out:?}"
+        );
+        assert!(trades_of(&out).is_empty(), "nothing trades: {out:?}");
+    }
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 14, PERP, Side::Buy, 9_999, 1, Tif::Gtc),
+            OrderFlags::POST_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let entry = r.v.exchange().exchange().table().get(id).copied().unwrap();
+    assert_eq!(entry.flags, OrderFlags::POST_ONLY, "it rests with its flag");
+    assert_eq!(entry.leaves, Lots(1));
+    // The same order with no flag trades at once.
+    let out = r.step(
+        sec(1),
+        order(TAKER, 15, PERP, Side::Buy, 10_000, 1, Tif::Gtc),
+    );
+    assert_eq!(trades_of(&out).len(), 1, "{out:?}");
+}
+
+/// Issue #20: a replace keeps the flag. A new price that would cross is
+/// refused and the order stays as it was (price, quantity, queue); a
+/// passive one is applied.
+#[test]
+fn a_post_only_replace_that_would_cross_is_rejected_and_the_order_stays() {
+    use xynthex_core::orders::OrderFlags;
+    use xynthex_core::outputs::ReplaceReject;
+    let mut r = flags_run();
+    r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 5, Tif::Gtc));
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 2, PERP, Side::Buy, 9_000, 2, Tif::Gtc),
+            OrderFlags::POST_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let before = r.v.exchange().exchange().table().get(id).copied().unwrap();
+    let out = r.step(sec(1), replace(TAKER, id, 10_000, 2));
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            VenueOutput::Core(CoreOutput::ReplaceRejected {
+                reason: ReplaceReject::PostOnlyWouldCross,
+                ..
+            })
+        )),
+        "{out:?}"
+    );
+    assert!(trades_of(&out).is_empty());
+    assert_eq!(
+        r.v.exchange().exchange().table().get(id).copied(),
+        Some(before),
+        "the order stays as it was"
+    );
+    let out = r.step(sec(1), replace(TAKER, id, 9_500, 3));
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, VenueOutput::Core(CoreOutput::Replaced { .. }))),
+        "{out:?}"
+    );
+    let after = r.v.exchange().exchange().table().get(id).copied().unwrap();
+    assert_eq!((after.limit, after.leaves), (Ticks(9_500), Lots(3)));
+    assert_eq!(after.flags, OrderFlags::POST_ONLY, "the flag is kept");
+}
+
+/// Issue #20: a resting post-only order makes the checkpoint schema 2,
+/// which restores the flag and writes itself again; with no flagged order
+/// the checkpoint is still schema 1.
+#[test]
+fn a_flagged_order_is_kept_by_a_schema_2_checkpoint() {
+    use xynthex_core::orders::OrderFlags;
+    let mut r = flags_run();
+    let plain = r.v.checkpoint(header()).unwrap();
+    assert_eq!(plain.header.schema, 1, "no flagged order: schema 1");
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 2, PERP, Side::Buy, 9_000, 2, Tif::Gtc),
+            OrderFlags::POST_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    assert_eq!(read.header.schema, 2);
+    let (fresh, mut setter) = venue_with(&[MM, TAKER], 0);
+    setter.set(sec(1)).unwrap();
+    let restored = fresh.restore(&read).unwrap();
+    assert_eq!(
+        restored
+            .exchange()
+            .exchange()
+            .table()
+            .get(id)
+            .map(|e| e.flags),
+        Some(OrderFlags::POST_ONLY)
+    );
+    let (again, _) = restored
+        .checkpoint(meta_of(&read))
+        .unwrap()
+        .to_file()
+        .unwrap();
+    assert!(again == file, "the restored venue writes the same file");
+    assert_eq!(
+        state_digest(&restored).unwrap(),
+        state_digest(&r.v).unwrap()
+    );
+    // A schema 1 header over a section with flags is refused.
+    let mut header1 = read.header;
+    header1.schema = 1;
+    let forged = Checkpoint::from_sections(header1, read.sections().to_vec());
+    let (fresh, _) = venue_with(&[MM, TAKER], 0);
+    assert!(fresh.restore(&forged).is_err());
+}
+
+/// Issue #21: a reduce-only order is admitted only when its side reduces
+/// the position and its quantity, with the account's other reduce-only
+/// orders on that side, fits in the position; a replace may not grow past
+/// it; a resting one the position no longer covers is cancelled
+/// `ReduceOnly`, and the position never flips.
+#[test]
+fn a_reduce_only_order_only_reduces_and_is_cancelled_when_uncovered() {
+    use xynthex_core::orders::OrderFlags;
+    use xynthex_core::outputs::{CancelReason, ReplaceReject, Terminal};
+    const RO: OrderFlags = OrderFlags::REDUCE_ONLY;
+    let mut r = flags_run();
+    let position = |r: &Run| r.v.exchange().ledger().position(TAKER, PERP).q;
+    let refused = |out: &[VenueOutput], cl: u64| {
+        rejected_for(out, cl) == Some(RejectReason::ReduceOnlyWouldIncrease)
+    };
+    // Flat: nothing to reduce.
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 1, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 1), "flat: {out:?}");
+    // Long 2.
+    r.step(sec(1), order(MM, 2, PERP, Side::Sell, 10_000, 2, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 3, PERP, Side::Buy, 10_000, 2, Tif::Ioc),
+    );
+    assert_eq!(position(&r), 2);
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 4, PERP, Side::Buy, 9_000, 1, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 4), "the adding side: {out:?}");
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 5, PERP, Side::Sell, 20_000, 5, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 5), "past the position: {out:?}");
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 6, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    let a = accepted(&out);
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 7, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    let b = accepted(&out);
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 8, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 8), "with the resting ones, past it: {out:?}");
+    // A replace may not grow past the position; shrinking is free.
+    let out = r.step(sec(1), replace(TAKER, a, 20_000, 2));
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            VenueOutput::Core(CoreOutput::ReplaceRejected {
+                reason: ReplaceReject::ReduceOnlyWouldIncrease,
+                ..
+            })
+        )),
+        "{out:?}"
+    );
+    // The position shrinks to 1 by a plain sell: the later order is
+    // cancelled, the earlier one stays.
+    r.step(sec(1), order(MM, 9, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    let out = r.step(
+        sec(1),
+        order(TAKER, 10, PERP, Side::Sell, 9_000, 1, Tif::Ioc),
+    );
+    assert_eq!(position(&r), 1);
+    let cancelled: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Done {
+                order,
+                terminal: Terminal::Cancelled(CancelReason::ReduceOnly),
+            }) => Some(*order),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![b], "{out:?}");
+    let table = r.v.exchange().exchange().table();
+    assert!(table.get(a).is_some() && table.get(b).is_none());
+    // The resting one already covers the position: another reduce-only
+    // sell is refused, even at market.
+    let out = r.step(
+        sec(1),
+        with_flags(market(TAKER, 11, PERP, Side::Sell, 1), RO),
+    );
+    assert!(refused(&out, 11), "{out:?}");
+    // A plain sell closes; the resting one is then uncovered and
+    // cancelled, and the position never goes short.
+    r.step(sec(1), market(TAKER, 12, PERP, Side::Sell, 1));
+    assert_eq!(position(&r), 0);
+    assert!(r.v.exchange().exchange().table().get(a).is_none());
+    assert!(r.v.exchange().exchange().table().reduce_only().is_empty());
+}
+
+/// Issue #21: a resting reduce-only order survives a checkpoint (schema
+/// 2) with its flag, and the restored venue keeps the index.
+#[test]
+fn a_reduce_only_order_survives_a_checkpoint() {
+    use xynthex_core::orders::OrderFlags;
+    let mut r = flags_run();
+    r.step(sec(1), order(MM, 2, PERP, Side::Sell, 10_000, 2, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 3, PERP, Side::Buy, 10_000, 2, Tif::Ioc),
+    );
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 6, PERP, Side::Sell, 20_000, 2, Tif::Gtc),
+            OrderFlags::REDUCE_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    assert_eq!(read.header.schema, 2);
+    let (fresh, mut setter) = venue_with(&[MM, TAKER], 0);
+    setter.set(sec(1)).unwrap();
+    let restored = fresh.restore(&read).unwrap();
+    let table = restored.exchange().exchange().table();
+    assert_eq!(
+        table.get(id).map(|e| e.flags),
+        Some(OrderFlags::REDUCE_ONLY)
+    );
+    assert_eq!(
+        table.reduce_only().iter().copied().collect::<Vec<_>>(),
+        vec![id]
+    );
 }

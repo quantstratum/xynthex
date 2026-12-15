@@ -2372,6 +2372,7 @@ mod tests {
         let step = |st: VenueStep| VenueInput::Step(st);
         let order = |account: AccountId, cl: u64, side: Side, tif: Tif| {
             VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Agent(AgentId(account.get())),
                 account,
                 cl_ord_id: ClOrdId(cl),

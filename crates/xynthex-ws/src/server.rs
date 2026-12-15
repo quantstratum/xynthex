@@ -46,7 +46,7 @@ use xynthex_types::InstrumentId;
 
 use xynthex_core::sessions::CloseReason;
 use xynthex_driver::scheduler::Speed;
-use xynthex_gateway::auth::{AccountProof, Credentials};
+use xynthex_gateway::auth::{AccountProof, Credentials, RevocationWatch};
 use xynthex_gateway::feeds::HeldCollateral;
 use xynthex_gateway::registry::{LogonOutcome, LogonRefused, Registry};
 use xynthex_gateway::reports::{AccountSnapshot, Record, SnapshotRefused};
@@ -60,6 +60,8 @@ use crate::view::{Mirror, RestView, side_name, status_name, t};
 use crate::wire::Client;
 use crate::wire::{Digits, Digits128, Published, Server as Frame};
 use crate::wire_orders::OrderClient;
+
+pub(crate) mod rest_orders;
 
 /// What the hub gives the edge: requests through its inbox.
 pub trait HubPort: Send + Sync + 'static {
@@ -128,6 +130,18 @@ pub trait RunControl: Send + Sync + 'static {
     /// A retired account (`admin/revoke` naming it): no later run declares
     /// it. The default keeps none.
     fn forget_account(&self, _account: xynthex_types::AccountId) {}
+
+    /// A revocation (`admin/revoke`: a key's `jti`, or a deleted guest's
+    /// account) that later runs keep until `until` (Unix seconds, when
+    /// every token it names has expired), so a revoked key cannot log on
+    /// again after the run restarts (issue #26). The default keeps none.
+    fn keep_revocation(
+        &self,
+        _jti: Option<&str>,
+        _account: Option<xynthex_types::AccountId>,
+        _until: Option<u64>,
+    ) {
+    }
 }
 
 /// Why a run control was not queued.
@@ -193,6 +207,9 @@ pub enum StartError {
     /// store's part of an answer ends (XM9-M1b).
     #[error("history: the run's clock is not known")]
     HistoryWithoutClock,
+    /// The REST order routes' rate limit has a zero parameter.
+    #[error("rest_orders.rate_limit: {0}")]
+    RestRateLimit(String),
 }
 
 /// Order entry for the WS edge (XM4-15): the gateway's registry, where
@@ -219,6 +236,13 @@ struct Shared {
     status: tokio::sync::watch::Sender<RunView>,
     /// The hub's last status answer, for the REST views.
     hub_status: RwLock<Option<xynthex_gateway::hub::HubStatus>>,
+    /// REST order entry's accounts (issue #24), each with its REST session.
+    rest_accounts:
+        std::sync::Mutex<BTreeMap<xynthex_types::AccountId, Arc<rest_orders::RestAccount>>>,
+    /// The REST order routes' own per account limiter.
+    rest_limiter: std::sync::Mutex<xynthex_gateway::rate_limit::AccountRateLimiter>,
+    /// The limiter's clock.
+    rest_clock: std::time::Instant,
 }
 
 impl Shared {
@@ -231,6 +255,10 @@ impl Shared {
         rest: BTreeMap<u32, Arc<RwLock<Option<RestView>>>>,
     ) -> Self {
         let view = RunView::of(None, run.clock.as_ref(), false, unix_now());
+        // A policy the limiter refuses is refused at start (StartError).
+        let limiter =
+            xynthex_gateway::rate_limit::AccountRateLimiter::new(cfg.rest_orders.rate_limit)
+                .unwrap_or_default();
         Self {
             cfg,
             run,
@@ -241,6 +269,9 @@ impl Shared {
             sealed: RwLock::new(false),
             status: tokio::sync::watch::channel(view).0,
             hub_status: RwLock::new(None),
+            rest_accounts: std::sync::Mutex::new(BTreeMap::new()),
+            rest_limiter: std::sync::Mutex::new(limiter),
+            rest_clock: std::time::Instant::now(),
         }
     }
 
@@ -327,6 +358,15 @@ impl WsServer {
         if cfg.history.is_some() && run.clock.is_none() {
             return Err(StartError::HistoryWithoutClock);
         }
+        xynthex_gateway::rate_limit::AccountRateLimiter::new(cfg.rest_orders.rate_limit)
+            .map_err(|e| StartError::RestRateLimit(e.to_string()))?;
+        // REST order entry keeps each account's REST slot apart from its
+        // interactive ones (ADR 0022).
+        if cfg.rest_orders.enabled
+            && let Some(o) = &orders
+        {
+            o.registry.set_rest_slot(true);
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_io()
@@ -357,6 +397,12 @@ impl WsServer {
                         tokio::spawn(rest_mirror(Arc::clone(&shared), *feed, Arc::clone(slot)));
                     }
                     tokio::spawn(status_poll(Arc::clone(&shared)));
+                    // REST order entry also takes the order entry tokens
+                    // every protocol shares (issue #27); its reads do not.
+                    let entry = axum::middleware::from_fn_with_state(
+                        crate::limits::LimitGate::of(&shared.cfg),
+                        crate::limits::order_entry_limit,
+                    );
                     let app = Router::new()
                         .route("/ws", get(ws_upgrade))
                         .route("/api/v1/instruments", get(rest_instruments))
@@ -368,7 +414,47 @@ impl WsServer {
                         .route("/api/v1/marks", get(rest_marks))
                         .route("/api/v1/index", get(rest_index))
                         .route("/api/v1/funding/{id}", get(rest_funding))
-                        .route("/api/v1/triggers", get(rest_triggers))
+                        .route(
+                            "/api/v1/triggers",
+                            get(rest_triggers).merge(
+                                axum::routing::post(rest_orders::rest_place_trigger)
+                                    .route_layer(entry.clone()),
+                            ),
+                        )
+                        .route(
+                            "/api/v1/triggers/{clOrdId}",
+                            axum::routing::delete(rest_orders::rest_cancel_trigger)
+                                .route_layer(entry.clone()),
+                        )
+                        .route(
+                            "/api/v1/orders",
+                            get(rest_orders::rest_list_orders).merge(
+                                axum::routing::post(rest_orders::rest_place_order)
+                                    .delete(rest_orders::rest_mass_cancel)
+                                    .route_layer(entry.clone()),
+                            ),
+                        )
+                        .route(
+                            "/api/v1/orders/{orderId}",
+                            get(rest_orders::rest_get_order).merge(
+                                axum::routing::put(rest_orders::rest_replace_order)
+                                    .delete(rest_orders::rest_cancel_order)
+                                    .route_layer(entry.clone()),
+                            ),
+                        )
+                        .route(
+                            "/api/v1/client-orders/{clOrdId}",
+                            get(rest_orders::rest_get_client_order).merge(
+                                axum::routing::put(rest_orders::rest_replace_client_order)
+                                    .delete(rest_orders::rest_cancel_client_order)
+                                    .route_layer(entry),
+                            ),
+                        )
+                        .route("/api/v1/fills", get(rest_orders::rest_fills))
+                        .route(
+                            "/api/v1/session",
+                            get(rest_orders::rest_session).delete(rest_orders::rest_close_session),
+                        )
                         .route("/api/v1/equity", get(rest_equity))
                         .route("/api/v1/run", get(rest_run))
                         .route("/api/v1/status", get(rest_status))
@@ -387,6 +473,13 @@ impl WsServer {
                             "/api/v1/admin/revoke",
                             axum::routing::post(rest_admin_revoke),
                         )
+                        // Every request (the WS upgrade included) through the
+                        // REST limits; CORS outside them, so a preflight is
+                        // never counted and a 429 carries its headers.
+                        .layer(axum::middleware::from_fn_with_state(
+                            crate::limits::LimitGate::of(&shared.cfg),
+                            crate::limits::rest_limit,
+                        ))
                         .layer(axum::middleware::from_fn_with_state(
                             Arc::clone(&shared),
                             cors_middleware,
@@ -592,10 +685,12 @@ async fn serve(mut capped: Capped, app: Router, deadline: Duration, stop: onesho
     loop {
         tokio::select! {
             _ = &mut stop => break,
-            (io, _) = capped.accept() => {
+            (io, peer) = capped.accept() => {
                 let accepted = Accepted(tokio::time::Instant::now());
                 let svc = hyper_util::service::TowerToHyperService::new(
-                    app.clone().layer(axum::Extension(accepted)),
+                    app.clone()
+                        .layer(axum::Extension(accepted))
+                        .layer(axum::Extension(crate::limits::Peer(peer))),
                 );
                 conns.spawn(async move {
                     let conn = hyper::server::conn::http1::Builder::new()
@@ -835,12 +930,15 @@ fn history_status(st: &xynthex_history::Status) -> Value {
 async fn ws_upgrade(
     State(shared): State<Arc<Shared>>,
     axum::Extension(Accepted(accepted)): axum::Extension<Accepted>,
+    client: Option<axum::Extension<crate::limits::ClientIp>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let max = shared.cfg.ws_max_message;
+    // The client address for the order entry limits (issue #27).
+    let client = client.map(|axum::Extension(c)| c.0).unwrap_or_default();
     ws.max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| connection(shared, socket, accepted))
+        .on_upgrade(move |socket| connection(shared, socket, accepted, client))
 }
 
 /// Writes one frame within the write deadline; `false` when
@@ -868,6 +966,9 @@ enum End {
     /// A queue of the connection was dropped as slow: market data, the
     /// session's reports, the account records or views (8.3).
     SlowConsumer,
+    /// The hello's token was revoked (issue #26): the session closes
+    /// `Operator`.
+    Revoked,
 }
 
 /// Nothing heard for more than `intervals` heartbeats (13.8.4); never
@@ -941,9 +1042,14 @@ struct Waits {
     snapshot: Option<Wait>,
 }
 
-async fn connection(shared: Arc<Shared>, socket: WebSocket, accepted: tokio::time::Instant) {
+async fn connection(
+    shared: Arc<Shared>,
+    socket: WebSocket,
+    accepted: tokio::time::Instant,
+    client: Option<std::net::IpAddr>,
+) {
     let (tx, rx) = socket.split();
-    connection_io(shared, tx, rx, accepted).await;
+    connection_io(shared, tx, rx, accepted, client).await;
 }
 
 /// Serves one connection accepted at `accepted` over any sink and stream of
@@ -963,7 +1069,7 @@ pub async fn serve_socketless<S, R>(
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
 {
     let shared = Arc::new(Shared::new(cfg, run, hub, None, None, BTreeMap::new()));
-    connection_io(shared, tx, rx, accepted).await;
+    connection_io(shared, tx, rx, accepted, None).await;
 }
 
 async fn connection_io<S, R>(
@@ -971,6 +1077,7 @@ async fn connection_io<S, R>(
     mut tx: S,
     mut rx: R,
     accepted: tokio::time::Instant,
+    client: Option<std::net::IpAddr>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
@@ -1019,7 +1126,23 @@ async fn connection_io<S, R>(
             .or_else(|| o.credentials.authenticate(account, token.as_bytes())),
         _ => None,
     };
-    let mut orders = OrderConn::new(auth);
+    let mut orders = OrderConn::new(auth).with_rate_limit(cfg.rate_limiter.clone(), client);
+    // The hello's signed token, watched while the connection lives: its
+    // revocation (the key, or the account of a deleted guest) closes the
+    // connection, its order session and its views (issue #26).
+    let revoked = Arc::new(Notify::new());
+    let watch = match (
+        shared.cfg.tokens.signed_verifier(),
+        serde_json::from_str::<Client>(&text),
+    ) {
+        (Some(v), Ok(Client::Hello { token, .. })) => v
+            .grant(&token, xynthex_gateway::auth::now_unix_secs())
+            .map(|g| {
+                let revoked = Arc::clone(&revoked);
+                v.watch(g, move || revoked.notify_one())
+            }),
+        _ => None,
+    };
     let mut subscribed: Option<u32> = None;
     let mut waits = Waits::default();
     let end = run_connection(
@@ -1034,8 +1157,10 @@ async fn connection_io<S, R>(
         rx,
         &mut subscribed,
         &mut waits,
+        (&revoked, watch.as_ref()),
     )
     .await;
+    drop(watch);
     // An edge wait still pending when the connection ended: an open is
     // finished and its session closed with the end's reason, so a slow
     // consumer during a pending open closes as `SlowConsumer`, not as the
@@ -1086,6 +1211,11 @@ async fn connection_io<S, R>(
                 let _ = s.try_close(CloseReason::SlowConsumer);
             }
         }
+        End::Revoked => {
+            if let Some(s) = orders.session() {
+                let _ = s.try_close(CloseReason::Operator);
+            }
+        }
         End::Abrupt => orders.end(false, now, cfg.close_drain),
     }
     let _ = tx.close().await;
@@ -1104,6 +1234,7 @@ async fn run_connection<S, R>(
     mut rx: R,
     subscribed: &mut Option<u32>,
     waits: &mut Waits,
+    (revoked, watch): (&Notify, Option<&RevocationWatch>),
 ) -> End
 where
     S: futures_util::Sink<Message> + Unpin,
@@ -1230,6 +1361,18 @@ where
             // it) the hub's messages stay in the bounded queue: releases keep
             // their order (I17) and a slow snapshot meets the slow consumer
             // rule (8.3), as on SBE.
+            // The token was revoked (issue #26): a close frame with the
+            // reason, then the session's close (`Operator`).
+            () = revoked.notified(), if watch.is_some() => {
+                if watch.is_some_and(RevocationWatch::is_revoked) {
+                    let frame = axum::extract::ws::CloseFrame {
+                        code: xynthex_gateway::auth::REVOKED_CLOSE_CODE,
+                        reason: xynthex_gateway::auth::REVOKED_REASON.into(),
+                    };
+                    let _ = tokio::time::timeout(cfg.write_timeout, tx.send(Message::Close(Some(frame)))).await;
+                    return End::Revoked;
+                }
+            }
             () = wake.notified(), if !busy && fair.wake_allowed() => {
                 fair.on_wake();
                 if queue.state() == OutboundState::Dropped {
@@ -1387,6 +1530,7 @@ const fn close_reason(end: End) -> CloseReason {
         End::Clean | End::Abrupt => CloseReason::Disconnect,
         End::HeartbeatTimeout => CloseReason::HeartbeatTimeout,
         End::SlowConsumer => CloseReason::SlowConsumer,
+        End::Revoked => CloseReason::Operator,
     }
 }
 
@@ -2724,7 +2868,14 @@ async fn rest_admin_account_open(
         return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
     };
     let account = xynthex_types::AccountId(req.account_id);
-    let max_sessions = req.max_sessions.unwrap_or(2).max(1);
+    // With REST order entry on, the account gets one more session: the
+    // registry keeps the last one for its REST session (ADR 0022), so the
+    // asked number stays the interactive one.
+    let max_sessions = req
+        .max_sessions
+        .unwrap_or(2)
+        .max(1)
+        .saturating_add(rest_orders::extra_slot(&s));
     let open = xynthex_core::venue::AccountOpen {
         account,
         max_sessions,
@@ -2790,10 +2941,17 @@ struct AdminRevokeBody {
     jti: Option<String>,
     #[serde(default)]
     account_id: Option<u32>,
+    /// When every token the revocation names has expired (Unix seconds):
+    /// how long later runs keep it.
+    #[serde(default)]
+    expires_at: Option<u64>,
 }
 
 /// `POST /api/v1/admin/revoke`: operator-authenticated immediate revocation of
-/// a signed token `jti` or an account's prior tokens across all edges.
+/// a signed token `jti` or an account's prior tokens across all edges. The
+/// open WS, FIX and SBE sessions of the token or the account close at once
+/// with `NotAuthorized:revoked` (issue #26: the verifier calls their
+/// watches), and later runs keep the revocation (`RunControl::keep_revocation`).
 async fn rest_admin_revoke(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -2809,6 +2967,13 @@ async fn rest_admin_revoke(
     let Ok(req) = serde_json::from_slice::<AdminRevokeBody>(&body) else {
         return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
     };
+    if let Some(control) = &s.control {
+        control.keep_revocation(
+            req.jti.as_deref(),
+            req.account_id.map(xynthex_types::AccountId),
+            req.expires_at,
+        );
+    }
     if let Some(verifier) = s.cfg.tokens.signed_verifier() {
         if let Some(jti) = req.jti {
             verifier.revoke_jti(jti);
@@ -2928,6 +3093,157 @@ mod tests {
         );
         assert_eq!(close_reason(End::Abrupt), CloseReason::Disconnect);
         assert_eq!(close_reason(End::Clean), CloseReason::Disconnect);
+        assert_eq!(close_reason(End::Revoked), CloseReason::Operator);
+    }
+
+    /// Issue #26: a WS connection whose hello's signed token is revoked
+    /// gets a close frame `4003 NotAuthorized:revoked` and ends; another
+    /// key's connection of the same account stays until the account itself
+    /// is revoked (a deleted guest).
+    #[test]
+    fn a_revoked_token_closes_its_connection_with_the_reason() {
+        use xynthex_gateway::auth::{
+            AccountRole, SignedTokenClaims, SignedTokenSigner, TokenKind, default_scopes,
+            now_unix_secs,
+        };
+        struct Answering;
+        impl HubPort for Answering {
+            fn request(&self, r: HubRequest) -> Result<(), RequestRefused> {
+                if let HubRequest::Subscribe { reply, .. } = r {
+                    let _ = reply.try_send(Ok(Arc::new(ViewState::default())));
+                }
+                Ok(())
+            }
+        }
+        struct Out(tokio::sync::mpsc::UnboundedSender<Message>);
+        impl futures_util::Sink<Message> for Out {
+            type Error = ();
+            fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn start_send(self: Pin<&mut Self>, m: Message) -> Result<(), ()> {
+                self.0.send(m).map_err(|_| ())
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let signer = SignedTokenSigner::from_bytes(&[21_u8; 32]);
+            let verifier = signer.verifier();
+            let key = |jti: &str| {
+                signer
+                    .sign(&SignedTokenClaims {
+                        sub: "u".into(),
+                        account_id: 100_000,
+                        role: AccountRole::Retail,
+                        kind: TokenKind::ApiKey,
+                        exp: now_unix_secs() + 3_600,
+                        jti: jti.into(),
+                        scopes: default_scopes(),
+                    })
+                    .expect("sign")
+            };
+            let cfg = WsConfig {
+                tokens: crate::config::Tokens::default().with_signed_verifier(verifier.clone(), 1),
+                heartbeat_timeout: None,
+                ..WsConfig::default()
+            };
+            let run = RunInfo {
+                run_id: "r".to_owned(),
+                cash_decimals: 6,
+                xyz_quantum: Published::new("0.001").expect("decimal"),
+                clock: None,
+                economics: None,
+                funding: None,
+            };
+            // One connection: its hello, then what the server sends.
+            let connect = |token: String| {
+                let (to_server, from_client) =
+                    tokio::sync::mpsc::unbounded_channel::<Result<Message, axum::Error>>();
+                let rx = Box::pin(futures_util::stream::unfold(
+                    from_client,
+                    |mut r| async move { r.recv().await.map(|m| (m, r)) },
+                ));
+                let hello = format!(r#"{{"type":"hello","protocol":1,"token":"{token}"}}"#);
+                to_server
+                    .send(Ok(Message::Text(hello.into())))
+                    .expect("hello");
+                let (out, sent) = tokio::sync::mpsc::unbounded_channel::<Message>();
+                let task = tokio::spawn(serve_socketless(
+                    cfg.clone(),
+                    run.clone(),
+                    Arc::new(Answering),
+                    Out(out),
+                    rx,
+                    tokio::time::Instant::now(),
+                ));
+                (to_server, sent, task)
+            };
+            // Until the connection is served and watching its token.
+            async fn welcomed(sent: &mut tokio::sync::mpsc::UnboundedReceiver<Message>) {
+                loop {
+                    match sent.recv().await {
+                        Some(Message::Text(t)) if t.contains("welcome") => return,
+                        Some(_) => {}
+                        None => panic!("closed before the welcome"),
+                    }
+                }
+            }
+            // The close frame, then the end of the connection.
+            async fn closed(
+                sent: &mut tokio::sync::mpsc::UnboundedReceiver<Message>,
+            ) -> (u16, String) {
+                let mut frame = None;
+                while let Some(m) = sent.recv().await {
+                    if let Message::Close(Some(f)) = m {
+                        frame = Some((f.code, f.reason.to_string()));
+                    }
+                }
+                frame.expect("a close frame")
+            }
+            let (_a_in, mut a, a_task) = connect(key("key-a"));
+            let (_b_in, mut b, b_task) = connect(key("key-b"));
+            welcomed(&mut a).await;
+            welcomed(&mut b).await;
+            assert_eq!(verifier.watching(), 2);
+
+            verifier.revoke_jti("key-a");
+            let a_end = tokio::time::timeout(Duration::from_secs(5), closed(&mut a))
+                .await
+                .expect("closed within seconds");
+            assert_eq!(
+                a_end,
+                (
+                    xynthex_gateway::auth::REVOKED_CLOSE_CODE,
+                    xynthex_gateway::auth::REVOKED_REASON.to_owned()
+                )
+            );
+            tokio::time::timeout(Duration::from_secs(5), a_task)
+                .await
+                .expect("the task ends")
+                .expect("no panic");
+            assert!(!b_task.is_finished(), "another key's connection stays");
+            assert_eq!(verifier.watching(), 1);
+
+            verifier.revoke_account(xynthex_types::AccountId(100_000));
+            let b_end = tokio::time::timeout(Duration::from_secs(5), closed(&mut b))
+                .await
+                .expect("closed within seconds");
+            assert_eq!(b_end.0, xynthex_gateway::auth::REVOKED_CLOSE_CODE);
+            tokio::time::timeout(Duration::from_secs(5), b_task)
+                .await
+                .expect("the task ends")
+                .expect("no panic");
+        });
     }
 
     #[test]
@@ -3053,6 +3369,7 @@ mod tests {
                     rx,
                     &mut subscribed,
                     &mut Waits::default(),
+                    (&Notify::new(), None),
                 )
                 .await;
             });
@@ -3240,6 +3557,7 @@ mod tests {
                     rx,
                     &mut subscribed,
                     &mut Waits::default(),
+                    (&Notify::new(), None),
                 )
                 .await;
             });
@@ -3536,6 +3854,7 @@ mod tests {
                     futures_util::stream::pending(),
                     &mut subscribed,
                     &mut Waits::default(),
+                    (&Notify::new(), None),
                 )
                 .await;
             });

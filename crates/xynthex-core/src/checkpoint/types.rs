@@ -8,7 +8,7 @@ use crate::ledger::collateral::AccountState;
 use crate::ledger::fees::{FeeBasis, FeeSchedule};
 use crate::ledger::{Position, SettlementRecord, SettlementRow};
 use crate::listing::Chain;
-use crate::orders::{OrderEntry, Owner, Side, Tif};
+use crate::orders::{OrderEntry, OrderFlags, Owner, Side, Tif};
 use crate::reference::{ForwardRule, MarkForward};
 use crate::router::InstrumentStatus;
 use crate::venue::GridState;
@@ -148,19 +148,55 @@ impl Ck for Owner {
     }
 }
 
-ck_struct!(OrderEntry {
-    id,
-    instrument,
-    owner,
-    account,
-    cl_ord_id,
-    side,
-    limit,
-    qty,
-    leaves,
-    tif,
-    t_submit
-});
+/// An order entry without its flags, as schema 1 wrote it: the flags of
+/// the orders that have any follow the order table in schema 2
+/// (`venue_checkpoint`), so a state with no flagged order keeps its
+/// schema 1 bytes.
+impl Ck for OrderEntry {
+    fn put(&self, out: &mut Vec<u8>) -> R<()> {
+        self.id.put(out)?;
+        self.instrument.put(out)?;
+        self.owner.put(out)?;
+        self.account.put(out)?;
+        self.cl_ord_id.put(out)?;
+        self.side.put(out)?;
+        self.limit.put(out)?;
+        self.qty.put(out)?;
+        self.leaves.put(out)?;
+        self.tif.put(out)?;
+        self.t_submit.put(out)
+    }
+    fn get(d: &mut Decoder<'_>) -> R<Self> {
+        Ok(Self {
+            id: Ck::get(d)?,
+            instrument: Ck::get(d)?,
+            owner: Ck::get(d)?,
+            account: Ck::get(d)?,
+            cl_ord_id: Ck::get(d)?,
+            side: Ck::get(d)?,
+            limit: Ck::get(d)?,
+            qty: Ck::get(d)?,
+            leaves: Ck::get(d)?,
+            tif: Ck::get(d)?,
+            t_submit: Ck::get(d)?,
+            flags: OrderFlags::NONE,
+        })
+    }
+}
+
+/// The flags of one order: their bits, an unknown bit or none refused
+/// (an order with no flag is not listed).
+impl Ck for OrderFlags {
+    fn put(&self, out: &mut Vec<u8>) -> R<()> {
+        self.bits().put(out)
+    }
+    fn get(d: &mut Decoder<'_>) -> R<Self> {
+        match Self::from_bits(u8::get(d)?) {
+            Some(f) if !f.is_none() => Ok(f),
+            _ => Err(invalid("order flags")),
+        }
+    }
+}
 ck_struct!(Position {
     q,
     basis,

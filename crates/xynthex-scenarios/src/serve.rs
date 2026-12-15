@@ -126,6 +126,13 @@ pub struct GatewayConfig {
     /// Optional allowed CORS origin for cross-origin browser REST requests
     /// when REST/WS are served on a separate TLS port (ADR 0019).
     pub cors_origin: Option<String>,
+    /// The edge rate limits (issue #27; ADR "edge rate limits"): order
+    /// entry on every protocol and REST, per account and per client
+    /// address. Off by default; the container's entrypoint turns them on
+    /// with [`RateLimits::defaults`](xynthex_gateway::RateLimits::defaults).
+    pub rate_limits: xynthex_gateway::RateLimits,
+    /// REST order entry (issue #24, ADR 0022): on by default in `serve`.
+    pub rest_orders: xynthex_ws::RestOrders,
 }
 
 /// How `serve` seals its run.
@@ -168,6 +175,8 @@ impl std::fmt::Debug for GatewayConfig {
             .field("signed_auth", &self.signed_auth_public_key.is_some())
             .field("signed_auth_feed", &self.signed_auth_feed)
             .field("cors_origin", &self.cors_origin)
+            .field("rate_limits", &self.rate_limits)
+            .field("rest_orders", &self.rest_orders)
             .finish()
     }
 }
@@ -202,6 +211,11 @@ impl Default for GatewayConfig {
             signed_auth_public_key: None,
             signed_auth_feed: 0,
             cors_origin: None,
+            rate_limits: xynthex_gateway::RateLimits::default(),
+            rest_orders: xynthex_ws::RestOrders {
+                enabled: true,
+                ..xynthex_ws::RestOrders::default()
+            },
         }
     }
 }
@@ -383,6 +397,153 @@ fn write_kept(path: &Path, kept: &BTreeMap<AccountId, ExternalAccount>) {
     if let Err(e) = written {
         eprintln!(
             "serve: the kept accounts were not written to {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// The file name, in the runs directory, of the revocations later runs
+/// keep ([`KeptRevocations`]).
+pub const REVOCATIONS_FILE: &str = "revocations.json";
+
+/// How long a revocation that names no expiry is kept: the longest life of
+/// an API key (365 days).
+const REVOCATION_FALLBACK_SECS: u64 = 365 * 24 * 60 * 60;
+
+/// The revocations `xynthex-auth` sent (`admin/revoke`: a key's `jti`, a
+/// deleted guest's account), kept in the runs directory so every later
+/// run's verifier refuses them from its start (issue #26): the verifier of
+/// a run lives in memory only, so without them a revoked key would log on
+/// again once the run restarts. Each is kept until every token it names
+/// has expired (`expires_at` of the request; 365 days without one) and
+/// dropped after. Written whole after each change (a temporary file, then
+/// a rename); nothing in the run reads it, so it never reaches a record.
+#[derive(Debug)]
+pub struct KeptRevocations {
+    path: PathBuf,
+    kept: Mutex<Revocations>,
+}
+
+#[derive(Debug, Default)]
+struct Revocations {
+    jtis: BTreeMap<String, u64>,
+    accounts: BTreeMap<AccountId, u64>,
+}
+
+impl KeptRevocations {
+    /// The revocations kept at `path` still in force at `now` (Unix
+    /// seconds); none when the file is missing or unreadable.
+    #[must_use]
+    pub fn open(path: &Path, now: u64) -> Self {
+        let mut kept = read_revocations(path);
+        kept.jtis.retain(|_, until| *until > now);
+        kept.accounts.retain(|_, until| *until > now);
+        Self {
+            path: path.to_owned(),
+            kept: Mutex::new(kept),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Revocations> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Revokes every kept `jti` and account on `verifier`.
+    pub fn apply(&self, verifier: &xynthex_gateway::auth::SignedTokenVerifier) {
+        let kept = self.lock();
+        for jti in kept.jtis.keys() {
+            verifier.revoke_jti(jti.clone());
+        }
+        for account in kept.accounts.keys() {
+            verifier.revoke_account(*account);
+        }
+    }
+
+    /// Keeps a revocation until `until` (or 365 days after `now`); a
+    /// later one of the same `jti` or account keeps the later bound.
+    pub fn keep(
+        &self,
+        jti: Option<&str>,
+        account: Option<AccountId>,
+        until: Option<u64>,
+        now: u64,
+    ) {
+        if jti.is_none() && account.is_none() {
+            return;
+        }
+        let until = until.unwrap_or_else(|| now.saturating_add(REVOCATION_FALLBACK_SECS));
+        let mut kept = self.lock();
+        if let Some(jti) = jti {
+            let e = kept.jtis.entry(jti.to_owned()).or_insert(until);
+            *e = (*e).max(until);
+        }
+        if let Some(account) = account {
+            let e = kept.accounts.entry(account).or_insert(until);
+            *e = (*e).max(until);
+        }
+        kept.jtis.retain(|_, u| *u > now);
+        kept.accounts.retain(|_, u| *u > now);
+        write_revocations(&self.path, &kept);
+    }
+
+    /// How many `jti`s and accounts are kept (tests).
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize) {
+        let kept = self.lock();
+        (kept.jtis.len(), kept.accounts.len())
+    }
+}
+
+fn read_revocations(path: &Path) -> Revocations {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Revocations::default();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Revocations::default();
+    };
+    if v["version"].as_u64() != Some(1) {
+        return Revocations::default();
+    }
+    let jtis = v["jtis"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((e["jti"].as_str()?.to_owned(), e["until"].as_u64()?)))
+        .collect();
+    let accounts = v["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            Some((
+                AccountId(u32::try_from(e["account"].as_u64()?).ok()?),
+                e["until"].as_u64()?,
+            ))
+        })
+        .collect();
+    Revocations { jtis, accounts }
+}
+
+fn write_revocations(path: &Path, kept: &Revocations) {
+    let jtis: Vec<serde_json::Value> = kept
+        .jtis
+        .iter()
+        .map(|(jti, until)| serde_json::json!({ "jti": jti, "until": until }))
+        .collect();
+    let accounts: Vec<serde_json::Value> = kept
+        .accounts
+        .iter()
+        .map(|(a, until)| serde_json::json!({ "account": a.0, "until": until }))
+        .collect();
+    let text =
+        serde_json::json!({ "version": 1, "jtis": jtis, "accounts": accounts }).to_string() + "\n";
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        eprintln!(
+            "serve: the revocations were not written to {}: {e}",
             path.display()
         );
     }
@@ -1187,11 +1348,13 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     // The run's phase and wall times for the WS and REST edge (XM8-BE1):
     // display only, never a record.
     let run_state = Arc::new(xynthex_ws::RunState::new());
-    let control: Arc<dyn xynthex_ws::RunControl> = Arc::new(ServeControl {
-        tx: std::sync::Mutex::new(rest_tx),
-        sealed: Arc::clone(&sealed),
-        state: Arc::clone(&run_state),
-        kept: cfg.continuity.accounts.as_deref().map(KeptAccounts::open),
+    // The revocations of earlier runs (issue #26), next to the kept
+    // accounts: this run's verifier refuses them from its start.
+    let revocations = cfg.continuity.accounts.as_deref().map(|accounts| {
+        KeptRevocations::open(
+            &accounts.with_file_name(REVOCATIONS_FILE),
+            xynthex_gateway::auth::now_unix_secs(),
+        )
     });
     let shared_verifier = match cfg.gateway.signed_auth_public_key {
         Some(key) => Some(
@@ -1200,6 +1363,20 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         ),
         None => None,
     };
+    if let (Some(v), Some(r)) = (&shared_verifier, &revocations) {
+        r.apply(v);
+    }
+    let control: Arc<dyn xynthex_ws::RunControl> = Arc::new(ServeControl {
+        tx: std::sync::Mutex::new(rest_tx),
+        sealed: Arc::clone(&sealed),
+        state: Arc::clone(&run_state),
+        kept: cfg.continuity.accounts.as_deref().map(KeptAccounts::open),
+        revocations,
+    });
+    // One limiter for every order entry edge (issue #27): an account's
+    // and an address's buckets are shared across protocols.
+    let rate_limiter = xynthex_gateway::RateLimiter::new(cfg.gateway.rate_limits.clone());
+    let guards = (shared_verifier.clone(), rate_limiter);
     let ws = match start_ws(
         cfg,
         &manifest.run.run_id,
@@ -1210,7 +1387,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
             credentials: Arc::clone(&credentials),
         },
         control,
-        shared_verifier.clone(),
+        guards.clone(),
     ) {
         Ok(ws) => ws,
         Err(e) => return Err(started.fail(AbortReason::Listener, e)),
@@ -1222,7 +1399,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         Arc::clone(&credentials),
         requests.clone(),
         (diag.clone(), reader(&wall)),
-        shared_verifier.clone(),
+        guards.clone(),
     ) {
         Ok(fix) => fix,
         Err(e) => return Err(started.fail(AbortReason::Listener, e)),
@@ -1238,7 +1415,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         Arc::clone(&credentials),
         specs.clone(),
         (diag.clone(), reader(&wall)),
-        shared_verifier.clone(),
+        guards,
     ) {
         Ok(sbe) => sbe,
         Err(e) => return Err(started.fail(AbortReason::Listener, e)),
@@ -1712,6 +1889,53 @@ impl Started {
     }
 }
 
+/// `gateway.rest_orders`: `true`, `false` or its object; `None` when it is
+/// not one of them.
+fn rest_orders_of(v: &serde_json::Value) -> Option<xynthex_ws::RestOrders> {
+    use serde_json::Value;
+    use xynthex_gateway::rate_limit::RateLimitPolicy;
+    let mut out = GatewayConfig::default().rest_orders;
+    match v {
+        Value::Bool(on) => {
+            out.enabled = *on;
+            return Some(out);
+        }
+        Value::Object(_) => {}
+        _ => return None,
+    }
+    if let Some(on) = v.get("enabled") {
+        out.enabled = on.as_bool()?;
+    }
+    if let Some(ms) = v.get("wait_ms") {
+        out.wait = Duration::from_millis(ms.as_u64().filter(|ms| *ms > 0)?);
+    }
+    if let Some(cod) = v.get("cod") {
+        out.cod = match cod.as_str()? {
+            "on" => Some(true),
+            "off" => Some(false),
+            "accountDefault" => None,
+            _ => return None,
+        };
+    }
+    if let Some(rl) = v.get("rate_limit") {
+        let max_commands = usize::try_from(rl.get("max_commands")?.as_u64()?).ok()?;
+        let window_ms = rl.get("window_ms")?.as_u64()?;
+        let exempt_cancels = match rl.get("exempt_cancels") {
+            None => true,
+            Some(b) => b.as_bool()?,
+        };
+        if max_commands == 0 || window_ms == 0 {
+            return None;
+        }
+        out.rate_limit = RateLimitPolicy::SlidingWindow {
+            max_commands,
+            window_ns: window_ms.checked_mul(1_000_000)?,
+            exempt_cancels,
+        };
+    }
+    Some(out)
+}
+
 /// A configuration file refused: the field that breaks it. Never the
 /// value, which may be a secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -1735,8 +1959,28 @@ pub struct BadConfigFile(pub &'static str);
 ///                "operator": { "token": "op-token", "feed": 1 },
 ///                "stop_grace_ms": 30000, "open_wait_ms": 10000,
 ///                "max_connections": 256,
-///                "allow_remote": false } }
+///                "allow_remote": false,
+///                "rate_limits": {
+///                  "order_entry": { "per_key": { "rate": 50, "burst": 250 },
+///                                   "per_ip": { "rate": 100, "burst": 500 } },
+///                  "rest": { "per_key": { "rate": 20, "burst": 100 },
+///                            "per_ip": { "rate": 50, "burst": 250 } },
+///                  "trusted_proxies": [ "private" ] },
+///                "rest_orders": { "enabled": true, "wait_ms": 5000,
+///                                 "cod": "on",
+///                                 "rate_limit": { "max_commands": 20,
+///                                                 "window_ms": 1000,
+///                                                 "exempt_cancels": true } } } }
 /// ```
+///
+/// `rate_limits` (issue #27) is off when absent; a missing bucket, or one
+/// with a `rate` or `burst` of 0, is no limit. `trusted_proxies` lists
+/// address blocks (`10.0.0.0/8`, `::1`) whose `X-Forwarded-For` the REST
+/// and WS edge reads; `"private"` stands for every private and local block.
+///
+/// `rest_orders` (issue #24, ADR 0022) is on by default; `false` or
+/// `{ "enabled": false }` turns it off. `cod` is `on` (the default),
+/// `off` or `accountDefault`; with no `rate_limit` the routes have none.
 ///
 /// `preset` is one of `seconds` and `short` (with `length`, seconds or
 /// minutes), `rm3_days` (with `length` in days), `rm3`, `b4` and
@@ -2031,11 +2275,17 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
                 .map_err(|_| bad("gateway.signed_auth.default_feed"))?;
         }
     }
+    if let Some(r) = g.get("rest_orders") {
+        gateway.rest_orders = rest_orders_of(r).ok_or(bad("gateway.rest_orders"))?;
+    }
     if let Some(origin) = g.get("cors_origin").and_then(Value::as_str) {
         let trimmed = origin.trim();
         if !trimmed.is_empty() {
             gateway.cors_origin = Some(trimmed.to_owned());
         }
+    }
+    if let Some(rl) = g.get("rate_limits") {
+        gateway.rate_limits = parse_rate_limits(rl)?;
     }
     if gateway.hub_capacity == 0
         || gateway.request_capacity == 0
@@ -2218,6 +2468,8 @@ struct ServeControl {
     state: Arc<xynthex_ws::RunState>,
     /// The accounts opened during runs, kept for the next runs.
     kept: Option<KeptAccounts>,
+    /// The revocations, kept for the next runs (issue #26).
+    revocations: Option<KeptRevocations>,
 }
 
 impl ServeControl {
@@ -2270,6 +2522,11 @@ impl xynthex_ws::RunControl for ServeControl {
             kept.forget(account);
         }
     }
+    fn keep_revocation(&self, jti: Option<&str>, account: Option<AccountId>, until: Option<u64>) {
+        if let Some(r) = &self.revocations {
+            r.keep(jti, account, until, xynthex_gateway::auth::now_unix_secs());
+        }
+    }
 }
 
 /// The WS and REST edge with order entry and account views (`orders`:
@@ -2282,7 +2539,10 @@ fn start_ws(
     requests: RequestSender<Out>,
     orders: xynthex_ws::OrderPort,
     control: Arc<dyn xynthex_ws::RunControl>,
-    signed_verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+    (signed_verifier, rate_limiter): (
+        Option<xynthex_gateway::auth::SignedTokenVerifier>,
+        xynthex_gateway::RateLimiter,
+    ),
 ) -> Result<Option<EdgeHandle>, ServeError> {
     use xynthex_ws::{Role, RunInfo, Tokens, WsConfig, WsServer};
     let gw = &cfg.gateway;
@@ -2353,6 +2613,8 @@ fn start_ws(
             candle_history_s: gw.candle_history_s,
             history,
             cors_origin: gw.cors_origin.clone(),
+            rate_limiter,
+            rest_orders: gw.rest_orders,
             ..WsConfig::default()
         },
         RunInfo {
@@ -2449,7 +2711,10 @@ fn start_sbe(
     credentials: Arc<Credentials>,
     specs: Specs,
     (diag, mut now): (DiagSender, Reader),
-    signed_verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+    (signed_verifier, rate_limiter): (
+        Option<xynthex_gateway::auth::SignedTokenVerifier>,
+        xynthex_gateway::RateLimiter,
+    ),
 ) -> Result<Option<EdgeHandle>, ServeError> {
     use xynthex_sbe::fixp::{FixpEdge, FixpEdgeConfig, OrderRunInfo};
     let gw = &cfg.gateway;
@@ -2463,6 +2728,7 @@ fn start_sbe(
             // The establish completes on the open's answer: the same
             // bound as the other edges' open wait, at least the default.
             auth_timeout: gw.open_wait.max(FixpEdgeConfig::default().auth_timeout),
+            rate_limiter,
             ..FixpEdgeConfig::default()
         },
         OrderRunInfo {
@@ -2695,7 +2961,10 @@ fn start_fix(
     credentials: Arc<Credentials>,
     requests: RequestSender<Out>,
     (diag, mut now): (DiagSender, Reader),
-    signed_verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+    (signed_verifier, rate_limiter): (
+        Option<xynthex_gateway::auth::SignedTokenVerifier>,
+        xynthex_gateway::RateLimiter,
+    ),
 ) -> Result<Option<EdgeHandle>, ServeError> {
     use xynthex_fix::{DEFAULT_MAX_HEARTBEAT_SECS, FixConfig, FixEdge};
     let gw = &cfg.gateway;
@@ -2721,7 +2990,8 @@ fn start_fix(
             config,
             Arc::new(requests),
         )
-        .map_err(|e| failed("edge", &e))?,
+        .map_err(|e| failed("edge", &e))?
+        .with_rate_limiter(rate_limiter),
     );
     let listener = std::net::TcpListener::bind(listen).map_err(|e| failed("io", &e))?;
     let bound = listener.local_addr().map_err(|e| failed("io", &e))?;
@@ -2810,6 +3080,64 @@ fn start_fix(
 #[must_use]
 pub fn execution_id() -> String {
     uuid::Uuid::new_v4().hyphenated().to_string()
+}
+
+/// The edge rate limits of a `serve` configuration (`gateway.rate_limits`,
+/// see [`parse_config`]).
+fn parse_rate_limits(v: &serde_json::Value) -> Result<xynthex_gateway::RateLimits, BadConfigFile> {
+    use xynthex_gateway::edge_limits::{Bucket, ClassLimits, IpNet, RateLimits, private_blocks};
+    let bad = BadConfigFile;
+    if !v.is_object() {
+        return Err(bad("gateway.rate_limits"));
+    }
+    let bucket =
+        |b: &serde_json::Value, f: &'static str| -> Result<Option<Bucket>, BadConfigFile> {
+            if b.is_null() {
+                return Ok(None);
+            }
+            let n = |k: &str| {
+                b[k].as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(bad(f))
+            };
+            Ok(Bucket::new(n("rate")?, n("burst")?))
+        };
+    let class = |c: &serde_json::Value, key: &'static str, ip: &'static str| {
+        Ok::<_, BadConfigFile>(ClassLimits {
+            per_key: bucket(&c["per_key"], key)?,
+            per_ip: bucket(&c["per_ip"], ip)?,
+        })
+    };
+    let mut trusted_proxies = Vec::new();
+    match &v["trusted_proxies"] {
+        serde_json::Value::Null => {}
+        serde_json::Value::Array(nets) => {
+            for n in nets {
+                match n.as_str().map(str::trim) {
+                    Some("private") => trusted_proxies.extend(private_blocks()),
+                    Some(s) => trusted_proxies.push(
+                        s.parse::<IpNet>()
+                            .map_err(|_| bad("gateway.rate_limits.trusted_proxies"))?,
+                    ),
+                    None => return Err(bad("gateway.rate_limits.trusted_proxies")),
+                }
+            }
+        }
+        _ => return Err(bad("gateway.rate_limits.trusted_proxies")),
+    }
+    Ok(RateLimits {
+        order_entry: class(
+            &v["order_entry"],
+            "gateway.rate_limits.order_entry.per_key",
+            "gateway.rate_limits.order_entry.per_ip",
+        )?,
+        rest: class(
+            &v["rest"],
+            "gateway.rate_limits.rest.per_key",
+            "gateway.rate_limits.rest.per_ip",
+        )?,
+        trusted_proxies,
+    })
 }
 
 fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
@@ -2966,6 +3294,7 @@ mod tests {
             sealed: Arc::clone(&sealed),
             state: Arc::clone(&state),
             kept: None,
+            revocations: None,
         };
         // Held for a verification: refused, with nothing queued.
         state.set_waiting(true);
@@ -3023,6 +3352,111 @@ mod tests {
         );
         assert_eq!(cfg.gateway.signed_auth_feed, 0);
     }
+
+    /// Issue #27: `gateway.rate_limits` is off when absent; its buckets and
+    /// trusted proxies parse (`"private"` is every private block); a 0 is
+    /// no limit; a bad value names the field.
+    #[test]
+    fn parse_config_reads_the_rate_limits() {
+        use xynthex_gateway::edge_limits::{Bucket, RateLimits, private_blocks};
+        let with = |gateway: &str| {
+            parse_config(&format!(
+                r#"{{ "scenario": {{ "preset": "continuous", "seed": 7 }},
+                      "run_dir": "target/tmp/serve-limits-cfg", "speed": "1",
+                      "gateway": {gateway} }}"#
+            ))
+        };
+        let off = with("{}").expect("valid");
+        assert!(off.gateway.rate_limits.is_disabled());
+        let on = with(
+            r#"{ "rate_limits": {
+                 "order_entry": { "per_key": { "rate": 50, "burst": 250 },
+                                  "per_ip": { "rate": 100, "burst": 500 } },
+                 "rest": { "per_key": { "rate": 20, "burst": 100 },
+                           "per_ip": { "rate": 0, "burst": 250 } },
+                 "trusted_proxies": [ "private", "203.0.113.0/24" ] } }"#,
+        )
+        .expect("valid");
+        let rl = &on.gateway.rate_limits;
+        let defaults = RateLimits::defaults();
+        assert_eq!(rl.order_entry, defaults.order_entry);
+        assert_eq!(rl.rest.per_key, Bucket::new(20, 100));
+        assert_eq!(rl.rest.per_ip, None, "a rate of 0 is no limit");
+        let mut nets = private_blocks();
+        nets.push("203.0.113.0/24".parse().expect("net"));
+        assert_eq!(rl.trusted_proxies, nets);
+        assert!(format!("{:?}", on.gateway).contains("rate_limits"));
+        for (bad, field) in [
+            (r#"{ "rate_limits": 1 }"#, "gateway.rate_limits"),
+            (
+                r#"{ "rate_limits": { "rest": { "per_ip": { "rate": 1 } } } }"#,
+                "gateway.rate_limits.rest.per_ip",
+            ),
+            (
+                r#"{ "rate_limits": { "trusted_proxies": [ "10.0.0.0/33" ] } }"#,
+                "gateway.rate_limits.trusted_proxies",
+            ),
+        ] {
+            assert_eq!(with(bad).map(|_| ()), Err(BadConfigFile(field)), "{bad}");
+        }
+    }
+
+    /// Issue #24: `gateway.rest_orders` is on by default, `false` turns it
+    /// off, and its object sets the wait, the REST session's cancel on
+    /// disconnect and the routes' rate limit; a wrong value is refused.
+    #[test]
+    fn parse_config_reads_rest_orders() {
+        use xynthex_gateway::rate_limit::RateLimitPolicy;
+        let with = |rest: &str| {
+            parse_config(&format!(
+                r#"{{ "scenario": {{ "preset": "continuous", "seed": 7 }},
+                     "run_dir": "target/tmp/serve-rest-cfg", "speed": "1",
+                     "gateway": {{ {rest} }} }}"#
+            ))
+        };
+        let default = with("").expect("valid").gateway.rest_orders;
+        assert!(default.enabled);
+        assert_eq!(default.cod, Some(true));
+        assert_eq!(default.rate_limit, RateLimitPolicy::Disabled);
+        assert!(
+            !with(r#""rest_orders": false"#)
+                .expect("valid")
+                .gateway
+                .rest_orders
+                .enabled
+        );
+        let set = with(
+            r#""rest_orders": { "wait_ms": 250, "cod": "accountDefault",
+                "rate_limit": { "max_commands": 3, "window_ms": 1000, "exempt_cancels": false } }"#,
+        )
+        .expect("valid")
+        .gateway
+        .rest_orders;
+        assert!(set.enabled);
+        assert_eq!(set.wait, Duration::from_millis(250));
+        assert_eq!(set.cod, None);
+        assert_eq!(
+            set.rate_limit,
+            RateLimitPolicy::SlidingWindow {
+                max_commands: 3,
+                window_ns: 1_000_000_000,
+                exempt_cancels: false,
+            }
+        );
+        for wrong in [
+            r#""rest_orders": 1"#,
+            r#""rest_orders": { "cod": "maybe" }"#,
+            r#""rest_orders": { "wait_ms": 0 }"#,
+            r#""rest_orders": { "rate_limit": { "max_commands": 0, "window_ms": 1 } }"#,
+        ] {
+            assert_eq!(
+                with(wrong).map(|_| ()),
+                Err(BadConfigFile("gateway.rest_orders")),
+                "{wrong}"
+            );
+        }
+    }
+
     /// QA batch 2, bug D: a guest opened during a run (`admin/account/open`)
     /// that deposits, then reconnects to the next run with the token it
     /// holds (no new open), was refused its account view `NotExternal`:
@@ -3073,6 +3507,7 @@ mod tests {
             sealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             state: Arc::new(xynthex_ws::RunState::new()),
             kept: first.continuity.accounts.as_deref().map(KeptAccounts::open),
+            revocations: None,
         };
         control.keep_account(&guest(10));
         assert_eq!(
@@ -3129,5 +3564,72 @@ mod tests {
         assert!(other.scenario.external.is_empty());
         assert!(warnings.iter().any(|w| w.contains("feed")), "{warnings:?}");
         let _ = std::fs::remove_dir_all(&runs);
+    }
+
+    /// Issue #26: a revocation `admin/revoke` queued is kept in the runs
+    /// directory and applied to the verifier of every later run until the
+    /// tokens it names have expired, so a revoked key cannot log on again
+    /// once the run restarts.
+    #[test]
+    fn revocations_are_kept_for_the_next_runs_until_they_expire() {
+        use xynthex_gateway::auth::{
+            AccountRole, SignedTokenClaims, SignedTokenSigner, TokenKind, default_scopes,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "xynthex-revocations-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join(REVOCATIONS_FILE);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let control = ServeControl {
+            tx: std::sync::Mutex::new(tx),
+            sealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            state: Arc::new(xynthex_ws::RunState::new()),
+            kept: None,
+            revocations: Some(KeptRevocations::open(&path, 1_000)),
+        };
+        let now = xynthex_gateway::auth::now_unix_secs();
+        control.keep_revocation(Some("key-1"), None, Some(now + 3_600));
+        control.keep_revocation(None, Some(AccountId(100_001)), Some(now + 60));
+        // Expired already: never kept.
+        control.keep_revocation(Some("old"), None, Some(1));
+
+        // The next run's verifier refuses the key and the guest's tokens.
+        let signer = SignedTokenSigner::from_bytes(&[3_u8; 32]);
+        let token = |jti: &str, account: u32| {
+            signer
+                .sign(&SignedTokenClaims {
+                    sub: "u".into(),
+                    account_id: account,
+                    role: AccountRole::Retail,
+                    kind: TokenKind::ApiKey,
+                    exp: now + 7_200,
+                    jti: jti.into(),
+                    scopes: default_scopes(),
+                })
+                .expect("sign")
+        };
+        let next = KeptRevocations::open(&path, now);
+        assert_eq!(next.counts(), (1, 1));
+        let verifier = signer.verifier();
+        next.apply(&verifier);
+        assert!(
+            verifier
+                .verify_token(&token("key-1", 100_000), now)
+                .is_err()
+        );
+        assert!(
+            verifier
+                .verify_token(&token("guest", 100_001), now)
+                .is_err()
+        );
+        assert!(verifier.verify_token(&token("key-2", 100_000), now).is_ok());
+        // Once every token it names has expired, a revocation is dropped.
+        assert_eq!(KeptRevocations::open(&path, now + 61).counts(), (1, 0));
+        assert_eq!(KeptRevocations::open(&path, now + 3_601).counts(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

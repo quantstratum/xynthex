@@ -35,6 +35,7 @@ use ironsbe_transport::traits::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot};
 use tokio_util::codec::Framed;
+use xynthex_gateway::auth::RevocationWatch;
 use xynthex_gateway::feeds::{MdMessage, SubscribeRefused, ViewState};
 use xynthex_gateway::hub::{HubRequest, RequestRefused, RequestSender, Subscription};
 use xynthex_gateway::outbound::{ConnectionKind, Outbound, OutboundState};
@@ -340,6 +341,8 @@ pub enum End {
     WriteTimeout,
     /// The hub dropped its queue as a slow subscriber (8.3).
     SlowConsumer,
+    /// The logon's token was revoked (issue #26).
+    Revoked,
 }
 
 /// Serves one connection accepted now, over any `Connection` of the
@@ -389,6 +392,13 @@ async fn connection<C: Connection>(
     let mut subscribed: Option<u32> = None;
     let mut waiting: Option<Wait> = None;
     let mut actions = session.on_frame(&first);
+    // The logon's signed token, watched while the connection lives: its
+    // revocation closes the connection (issue #26).
+    let revoked = Arc::new(Notify::new());
+    let watch = session.grant().cloned().and_then(|g| {
+        let revoked = Arc::clone(&revoked);
+        cfg.tokens.watch(g, move || revoked.notify_one())
+    });
     let hb = Duration::from_millis(u64::from(cfg.heartbeat_ms.max(1)));
     let mut tick = tokio::time::interval(hb);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -433,6 +443,16 @@ async fn connection<C: Connection>(
             // it) the hub's messages stay in the bounded queue, so a slow
             // snapshot still meets the slow consumer rule (8.3), and the
             // releases keep their order (I17).
+            () = revoked.notified(), if watch.is_some() => {
+                if watch.as_ref().is_some_and(RevocationWatch::is_revoked) {
+                    for a in session.on_revoked() {
+                        if let Action::Send(f) = a {
+                            let _ = write(&mut conn, &f, cfg.write_timeout).await;
+                        }
+                    }
+                    break 'conn End::Revoked;
+                }
+            }
             () = wake.notified(), if !busy => {
                 if queue.state() == OutboundState::Dropped {
                     // A slow subscriber (8.3): closed; it resyncs on reconnect.

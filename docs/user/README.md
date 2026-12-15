@@ -4,6 +4,8 @@
 - [Scenarios and manifests](scenarios.md)
 - [The registry](registry.md): `add`, `verify`, `reproduce` and the
   reproduce floor
+- [REST order entry with curl](rest-orders.md): orders, triggers and
+  fills with only an API key
 - [The RL environment from Python](rl-python.md)
 - [The benchmark](benchmark.md): a negative result, and how to read and
   recompute its record

@@ -340,6 +340,7 @@ fn rm4_sbe_client_trades_and_replays() {
             i,
             VenueInput::Order(xynthex_core::exchange::CoreInput::Order(
                 xynthex_core::orders::OrderCommand::New(xynthex_core::orders::NewOrder {
+                    flags: xynthex_core::orders::OrderFlags::NONE,
                     owner: xynthex_core::orders::Owner::Session(_),
                     ..
                 }) | xynthex_core::orders::OrderCommand::Cancel(

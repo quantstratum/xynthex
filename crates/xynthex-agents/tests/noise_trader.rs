@@ -116,6 +116,7 @@ impl Venue {
             let outputs = venue.apply(
                 SimTime(0),
                 OrderCommand::New(NewOrder {
+                    flags: xynthex_core::orders::OrderFlags::NONE,
                     owner: Owner::Agent(AgentId(MAKER)),
                     account: AccountId(MAKER),
                     cl_ord_id: ClOrdId(cl),

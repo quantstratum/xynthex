@@ -217,11 +217,29 @@ fn rm2_short_metrics_come_from_the_tape() {
         file.bytes.len(),
         hex(&file.hash)
     );
-    assert_eq!((file.bytes.len(), hex(&file.hash).as_str()), GOLDEN_RESULTS);
+    // The header records the crate version that wrote the file; the golden
+    // pins it at 0.1.0 (see `GOLDEN_RESULTS`).
+    let (pinned, rewritten) = support::frames_at_pinned_version(&file.bytes, 1);
+    assert_eq!(rewritten, 1, "the header's crate version");
+    assert_eq!(
+        results::read(&pinned).expect("read pinned").version,
+        support::PINNED_VERSION
+    );
+    let pinned_hash = *blake3::hash(&pinned).as_bytes();
+    println!(
+        "results.xr at version {}: {} bytes, blake3 {}",
+        support::PINNED_VERSION,
+        pinned.len(),
+        hex(&pinned_hash)
+    );
+    assert_eq!((pinned.len(), hex(&pinned_hash).as_str()), GOLDEN_RESULTS);
 }
 
 // Schema 2 (XM5-16b): the one move of this golden with the schema.
 // XM6-18: q_min of one package per leg moves the parity counts.
+// Pinned at crate version 0.1.0, which the header records: the test
+// compares the file with that version written in its header, so a release
+// does not move it (v1.0.0 to 1.0.16 failed here on the version alone).
 const GOLDEN_RESULTS: (usize, &str) = (
     97_757,
     "54a15dcec34992be9b8094068a16cdd46e836b14eca586187475a451664b4dda",

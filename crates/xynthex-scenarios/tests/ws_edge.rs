@@ -1055,13 +1055,19 @@ fn the_openapi_document_describes_the_real_answers() {
         .collect();
     let (first, symbol) = listed.first().cloned().expect("an instrument");
 
-    // Every documented path is routed: an unrouted path is an empty 404,
-    // a wrong method a 405. Without a token each answers its documented
-    // 401, or its public 200.
-    for path in doc["paths"].as_object().expect("paths").keys() {
+    // Every documented GET path is routed: an unrouted path is an empty
+    // 404, a wrong method a 405. Without a token each answers its
+    // documented 401, or its public 200. The order entry's writes (issue
+    // #24) are exercised by tests/rest_orders.rs.
+    for (path, item) in doc["paths"].as_object().expect("paths") {
+        if item.get("get").is_none() {
+            continue;
+        }
         let url = path
             .replace("{id}", &first.to_string())
-            .replace("{key}", &first.to_string());
+            .replace("{key}", &first.to_string())
+            .replace("{orderId}", "1")
+            .replace("{clOrdId}", "1");
         let (code, _, body) = http_raw(addr, &url, None);
         assert!(
             code != 405 && !(code == 404 && body.is_empty()),
@@ -2968,4 +2974,100 @@ fn a_perpetual_mark_carries_its_predicted_funding_before_the_first_funding() {
         assert_eq!(dec(&p["interest"]), interest, "{m}");
         assert!(rate.abs() <= terms.params.cap);
     }
+}
+
+/// Issue #27: REST over a limit is 429 `RateLimited` with `Retry-After`.
+/// An account's requests take its key's tokens; a request without a valid
+/// token only its address's, which (behind a trusted proxy) is the
+/// `X-Forwarded-For` hop the proxy appended; the operator is never
+/// limited; the WS upgrade counts as a REST request.
+#[test]
+fn rest_over_the_limit_is_429_with_retry_after() {
+    use xynthex_gateway::{Bucket, ClassLimits, RateLimiter, RateLimits};
+    let (sender, req_tx, notices) = inbox::<Out>(4, 16);
+    let hub = spawn(
+        notices,
+        Hub::without_sessions()
+            .with_feeds(&feeds(), [], TRADES_KEPT, COLLATERAL_HELD)
+            .expect("the feeds are declared"),
+    );
+    // Bursts of 2 per key and 3 per address, one more an hour: the test
+    // never earns a token back.
+    let per_hour = |burst| Bucket::every(Duration::from_secs(3_600), burst);
+    let limiter = RateLimiter::new(RateLimits {
+        rest: ClassLimits {
+            per_key: per_hour(2),
+            per_ip: per_hour(3),
+        },
+        trusted_proxies: vec!["127.0.0.0/8".parse().expect("net")],
+        ..RateLimits::default()
+    });
+    let server = WsServer::start(
+        WsConfig {
+            tokens: tokens(),
+            feeds: vec![1],
+            rate_limiter: limiter,
+            ..WsConfig::default()
+        },
+        run_info(),
+        Arc::new(req_tx),
+    )
+    .expect("server");
+    let addr = server.addr();
+    let get = |token: Option<&str>, xff: Option<&str>| -> (u16, String, String) {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(addr).expect("connect");
+        let auth = token
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let fwd = xff
+            .map(|x| format!("X-Forwarded-For: {x}\r\n"))
+            .unwrap_or_default();
+        write!(
+            s,
+            "GET /api/v1/instruments HTTP/1.1\r\nHost: x\r\n{auth}{fwd}Connection: close\r\n\r\n"
+        )
+        .expect("write");
+        let mut buf = String::new();
+        s.read_to_string(&mut buf).expect("read");
+        let code: u16 = buf[9..12].parse().expect("status");
+        let (head, body) = buf.split_once("\r\n\r\n").unwrap_or((&buf, ""));
+        let retry = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("retry-after")
+                    .then(|| v.trim().to_owned())
+            })
+            .unwrap_or_default();
+        (code, retry, body.to_owned())
+    };
+    // The operator: never limited.
+    for _ in 0..5 {
+        assert_ne!(get(Some("operator-token"), None).0, 429);
+    }
+    // The account, from a proxy that named no client: its key's two.
+    assert_ne!(get(Some("account-token"), None).0, 429);
+    assert_ne!(get(Some("account-token"), None).0, 429);
+    let (code, retry, body) = get(Some("account-token"), None);
+    assert_eq!(code, 429);
+    let secs: u64 = retry.parse().expect("Retry-After in seconds");
+    assert!((1..=3_600).contains(&secs), "{secs}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("JSON"),
+        json!({"reason": "RateLimited"})
+    );
+    // No token: the client the trusted proxy appended, its three; a
+    // spoofed first hop does not make a new client.
+    for _ in 0..3 {
+        assert_eq!(get(None, Some("198.51.100.9, 203.0.113.5")).0, 401);
+    }
+    assert_eq!(get(None, Some("192.0.2.1, 203.0.113.5")).0, 429);
+    // The WS upgrade counts too.
+    assert_eq!(get(Some("wrong"), Some("203.0.113.5")).0, 429);
+    // Another client has its own bucket.
+    assert_eq!(get(None, Some("203.0.113.6")).0, 401);
+    server.stop();
+    drop(sender);
+    let _ = hub.join();
 }

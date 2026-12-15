@@ -97,6 +97,7 @@ struct Edge<M> {
 impl<M> Edge<M> {
     fn buy(&self, cl: u64, market: bool, owner: Owner, account: AccountId) -> IngressSession {
         IngressSession::Command(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner,
             account,
             cl_ord_id: ClOrdId(cl),

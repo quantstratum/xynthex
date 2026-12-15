@@ -24,6 +24,10 @@ use xynthex_driver::scheduler::{
 };
 use xynthex_driver::session::{IngressSession, core_input};
 use xynthex_fix::{ConnectionEnd, FixConfig, FixEdge, close_reason_of};
+use xynthex_gateway::auth::{
+    AccountRole, REVOKED_REASON, SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier,
+    TokenKind, default_scopes, now_unix_secs,
+};
 use xynthex_gateway::hub::{InlineHub, VenueOutputs};
 use xynthex_gateway::{Credentials, ExternalAccount, Registry};
 use xynthex_scenarios::rm2::{Rm2Config, START, external_venue};
@@ -208,6 +212,15 @@ struct Harness {
     gate: Gate,
 }
 
+/// What a harness may add to the edge: signed tokens, rate limits, and
+/// the second account without its declared CompID (issues #27, #28).
+#[derive(Default)]
+struct Extras {
+    verifier: Option<xynthex_gateway::SignedTokenVerifier>,
+    limiter: xynthex_gateway::RateLimiter,
+    undeclared_ext2: bool,
+}
+
 /// The CompIDs of the external account: two, so two sessions can coexist.
 const CLIENT_A: &str = "CLIENTA";
 const CLIENT_B: &str = "CLIENTB";
@@ -227,6 +240,18 @@ impl Harness {
         limits: IngressLimits,
     ) -> Self {
         Self::build(max_sessions, open_wait, hold, limits, None)
+    }
+
+    /// As [`Harness::new`], with signed token logons checked by `verifier`
+    /// (ADR 0019).
+    fn signed(max_sessions: u32, verifier: SignedTokenVerifier) -> Self {
+        Self::with_extras(
+            max_sessions,
+            Extras {
+                verifier: Some(verifier),
+                ..Extras::default()
+            },
+        )
     }
 
     /// As [`Harness::new`], with `retention` records per account store.
@@ -258,6 +283,36 @@ impl Harness {
         hold: bool,
         limits: IngressLimits,
         store_limits: Option<(usize, usize)>,
+    ) -> Self {
+        Self::build_with(
+            max_sessions,
+            open_wait,
+            hold,
+            limits,
+            store_limits,
+            Extras::default(),
+        )
+    }
+
+    /// As [`Harness::new`], with the edge's `extras`.
+    fn with_extras(max_sessions: u32, extras: Extras) -> Self {
+        Self::build_with(
+            max_sessions,
+            Duration::from_secs(10),
+            false,
+            IngressLimits::default(),
+            None,
+            extras,
+        )
+    }
+
+    fn build_with(
+        max_sessions: u32,
+        open_wait: Duration,
+        hold: bool,
+        limits: IngressLimits,
+        store_limits: Option<(usize, usize)>,
+        extras: Extras,
     ) -> Self {
         let account = ExternalAccount {
             account: EXT,
@@ -296,7 +351,9 @@ impl Harness {
         let mut comp_ids = BTreeMap::new();
         comp_ids.insert(CLIENT_A.to_owned(), EXT);
         comp_ids.insert(CLIENT_B.to_owned(), EXT);
-        comp_ids.insert(CLIENT_C.to_owned(), EXT2);
+        if !extras.undeclared_ext2 {
+            comp_ids.insert(CLIENT_C.to_owned(), EXT2);
+        }
         let config = FixConfig {
             target_comp_id: "XYNTHEX".to_owned(),
             comp_ids,
@@ -323,8 +380,17 @@ impl Harness {
             subscribed: subscribed.clone(),
             statuses: statuses.clone(),
         });
-        let edge =
-            Arc::new(FixEdge::new(Arc::clone(&registry), credentials, config, views).unwrap());
+        let edge = Arc::new(
+            FixEdge::new_with_verifier(
+                Arc::clone(&registry),
+                credentials,
+                extras.verifier,
+                config,
+                views,
+            )
+            .unwrap()
+            .with_rate_limiter(extras.limiter),
+        );
         let hub_registry = Arc::clone(&registry);
         let gate = Gate::default();
         let driver_gate = gate.clone();
@@ -864,6 +930,89 @@ fn fix_close_reasons() {
     );
 }
 
+/// Issue #26: revoking an API key logs its open FIX session out at once
+/// with `NotAuthorized:revoked` and closes it `Operator`; another key's
+/// session of the account stays until the account is revoked (a deleted
+/// guest); the revoked key cannot log on again.
+#[test]
+fn fix_revoked_key_logs_its_session_out() {
+    let signer = SignedTokenSigner::from_bytes(&[5_u8; 32]);
+    let verifier = signer.verifier();
+    let key = |jti: &str| {
+        signer
+            .sign(&SignedTokenClaims {
+                sub: "u".into(),
+                account_id: EXT.0,
+                role: AccountRole::MarketMaker,
+                kind: TokenKind::ApiKey,
+                exp: now_unix_secs() + 3_600,
+                jti: jti.into(),
+                scopes: default_scopes(),
+            })
+            .unwrap()
+    };
+    let h = Harness::signed(2, verifier.clone());
+    rt().block_on(async {
+        let (mut a, a_task) = connect(&h);
+        a.send(&logon(CLIENT_A, 1, &[], &key("key-a"), true)).await;
+        assert_eq!(a.recv().await.expect("A's ack")[&35], "A");
+        let (mut b, b_task) = connect(&h);
+        b.send(&logon(CLIENT_B, 1, &[], &key("key-b"), true)).await;
+        assert_eq!(b.recv().await.expect("B's ack")[&35], "A");
+        assert_eq!(verifier.watching(), 2);
+
+        verifier.revoke_jti("key-a");
+        let out = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let m = a.recv().await.expect("a Logout");
+                if m[&35] == "5" {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("logged out within seconds");
+        assert_eq!(out[&58], REVOKED_REASON);
+        a.send(&frame("5", CLIENT_A, 2, &[])).await;
+        a.closed().await;
+        let _ = a_task.await;
+        assert!(!b_task.is_finished(), "another key's session stays");
+
+        // The revoked key is refused at the next logon.
+        let (mut again, again_task) = connect(&h);
+        again
+            .send(&logon(CLIENT_A, 1, &[], &key("key-a"), true))
+            .await;
+        let refused = again.recv().await.expect("a Logout");
+        assert_eq!(
+            (refused[&35].as_str(), refused[&58].as_str()),
+            ("5", "NotAuthorized")
+        );
+        again.closed().await;
+        assert_eq!(again_task.await.unwrap(), ConnectionEnd::Refused);
+
+        verifier.revoke_account(EXT);
+        let out = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let m = b.recv().await.expect("a Logout");
+                if m[&35] == "5" {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("logged out within seconds");
+        assert_eq!(out[&58], REVOKED_REASON);
+        b.send(&frame("5", CLIENT_B, 2, &[])).await;
+        b.closed().await;
+        let _ = b_task.await;
+    });
+    assert_eq!(
+        closes(&h.finish(2)),
+        [CloseReason::Operator, CloseReason::Operator]
+    );
+}
+
 /// A Logon after the run ended: `Logout` with `RunEnded`, nothing pushed
 /// (the registry refuses once it saw the seal).
 #[test]
@@ -1384,7 +1533,7 @@ fn fix_d_limit_market_ioc_fok() {
     );
 }
 
-/// Edge rejects (fix_d_post_only, fix_d_iceberg, fix_d_gtd, fix_d_day,
+/// Edge rejects (fix_d_iceberg, fix_d_gtd, fix_d_day,
 /// fix_d_bad_clordid, fix_d_bad_price, fix_d_bad_qty,
 /// fix_d_account_mismatch, fix_d_not_in_feed, fix_d_symbol_id_mismatch):
 /// an `8` rejected with the S1 name and no `AccountSeq`, nothing taped;
@@ -1393,14 +1542,6 @@ fn fix_d_limit_market_ioc_fok() {
 fn fix_d_edge_rejects_are_untaped() {
     let h = Harness::new(1, Duration::from_secs(10), false);
     let cases: Vec<(Vec<(u32, String)>, &str)> = vec![
-        (
-            [
-                d("10", "1", "1", "2", Some("1"), None),
-                vec![(18, "6".into())],
-            ]
-            .concat(),
-            "Unsupported",
-        ),
         (
             [
                 d("11", "1", "1", "2", Some("1"), None),
@@ -3418,6 +3559,79 @@ fn fix_trigger_fires_on_last() {
     drop(h.finish(2));
 }
 
+/// fix_trigger_oco_group (issue #23): A places a take profit (`J`, sell
+/// at or above 150) and a stop loss (`4`, sell at or below 100, child at
+/// 150) in `OcoGroup (20021)` 9 on the future. C rests an ask of 1 at 100
+/// and A buys it IOC: the trade fires the stop loss and the take profit is
+/// cancelled, reported to A as an `8` `ExecType 4` with `Text Oco`. Every
+/// report of both triggers carries the group, and each validates against
+/// the published dictionary (`Trader::next`).
+#[test]
+fn fix_trigger_oco_group() {
+    let h = Harness::new(2, Duration::from_secs(10), false);
+    let (tp, sl, fired, cancelled) = rt().block_on(async {
+        let mut a = Trader::logon(&h, CLIENT_A).await;
+        let mut c = Trader::logon(&h, CLIENT_C).await;
+        let leg = |cl: &'static str, ord_type: &'static str, level: &'static str| {
+            let mut f = vec![
+                (11, cl),
+                (48, "2"),
+                (22, "8"),
+                (54, "2"),
+                (38, "1"),
+                (40, ord_type),
+                (99, level),
+                (20021, "9"),
+            ];
+            if ord_type == "4" {
+                f.push((44, "150"));
+            }
+            f
+        };
+        a.send("D", &leg("80", "J", "150")).await;
+        let tp = a.next().await;
+        a.send("D", &leg("81", "4", "100")).await;
+        let sl = a.next().await;
+        c.send("D", &refs(&future("82", "2", "1", None))).await;
+        assert_eq!(c.next().await[&150], "0");
+        a.send("D", &refs(&future("83", "1", "1", Some("3")))).await;
+        let (mut fired, mut cancelled) = (None, None);
+        while fired.is_none() || cancelled.is_none() {
+            let m = a.next().await;
+            match (m[&150].as_str(), m.get(&37)) {
+                ("L", Some(id)) if *id == sl[&37] => fired = Some(m),
+                ("4", Some(id)) if *id == tp[&37] => cancelled = Some(m),
+                _ => {}
+            }
+        }
+        a.bye().await;
+        c.bye().await;
+        (tp, sl, fired.unwrap(), cancelled.unwrap())
+    });
+    let f = |m: &Msg, tags: &[u32]| -> Vec<String> {
+        tags.iter()
+            .map(|t| m.get(t).cloned().unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(
+        f(&tp, &[35, 150, 11, 40, 20020, 20021]),
+        ["8", "0", "80", "J", "1", "9"],
+        "{tp:?}"
+    );
+    assert_eq!(
+        f(&sl, &[35, 150, 11, 40, 20020, 20021]),
+        ["8", "0", "81", "4", "2", "9"],
+        "{sl:?}"
+    );
+    assert_eq!(f(&fired, &[11, 20021]), ["81", "9"], "{fired:?}");
+    assert_eq!(
+        f(&cancelled, &[35, 150, 39, 11, 58, 20021, 151]),
+        ["8", "4", "4", "80", "Oco", "9", "0"],
+        "{cancelled:?}"
+    );
+    drop(h.finish(2));
+}
+
 /// fix_trigger_child_refused (12.6, XM8-15b): a buy stop at the future's
 /// `max_qty` is placed (the size limits hold), but its market child finds
 /// no opposite price once the trade at 100 that fires it has emptied the
@@ -3507,4 +3721,227 @@ fn fix_trigger_size_refused() {
         "{refused:?}"
     );
     drop(h.finish(1));
+}
+
+/// The signer of the signed token tests (issues #27, #28).
+fn signer() -> xynthex_gateway::SignedTokenSigner {
+    xynthex_gateway::SignedTokenSigner::from_bytes(&[7; 32])
+}
+
+/// A signed API key token for `account`, valid for an hour.
+fn token_for(account: AccountId) -> String {
+    let exp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3_600;
+    signer()
+        .sign(&xynthex_gateway::SignedTokenClaims {
+            sub: format!("key:{}", account.0),
+            account_id: account.0,
+            role: xynthex_gateway::AccountRole::Retail,
+            kind: xynthex_gateway::TokenKind::ApiKey,
+            exp,
+            jti: format!("jti-{}", account.0),
+            scopes: xynthex_gateway::auth::default_scopes(),
+        })
+        .unwrap()
+}
+
+/// One Logon of `account` from `sender` with `password`: the first
+/// answer's `35` and `58`, then the session is logged out (or the
+/// refused connection read to its end).
+async fn try_logon(
+    h: &Harness,
+    sender: &str,
+    account: AccountId,
+    password: &str,
+) -> (String, String) {
+    let (mut c, task) = connect(h);
+    let user = account.0.to_string();
+    c.send(&logon(sender, 1, &[(553, &user)], password, true))
+        .await;
+    let out = c.recv().await.expect("an answer");
+    let answer = (out[&35].clone(), out.get(&58).cloned().unwrap_or_default());
+    if out[&35] == "A" {
+        c.send(&frame("5", sender, 2, &[])).await;
+    }
+    c.closed().await;
+    let _ = task.await;
+    answer
+}
+
+/// Issue #28 with declared CompIDs: an account that authenticates on a
+/// CompID declared for another account is logged out with
+/// `NotAuthorized` naming its own CompID; on its own it logs on.
+#[test]
+fn fix_logon_on_another_accounts_comp_id_names_the_expected_one() {
+    let h = Harness::new(1, Duration::from_secs(10), false);
+    let (other, own) = rt().block_on(async {
+        (
+            try_logon(&h, CLIENT_A, EXT2, SECRET2).await,
+            try_logon(&h, CLIENT_C, EXT2, SECRET2).await,
+        )
+    });
+    assert_eq!(
+        other,
+        (
+            "5".to_owned(),
+            "NotAuthorized:SenderCompID must be CLIENTC".to_owned()
+        )
+    );
+    assert_eq!(own.0, "A");
+    let tape = h.finish(1);
+    assert_eq!(opens(&tape), 1, "only the logon on its own CompID opened");
+}
+
+/// Issue #28 with signed tokens: an account with no declared CompID logs
+/// on only as `ACC<account>` (and `ACC<account>-<n>` up to its
+/// `max_sessions`); any other SenderCompID, another account's included,
+/// is logged out with `NotAuthorized` naming the expected value. A wrong
+/// token names nothing.
+#[test]
+fn fix_signed_logon_needs_the_tokens_comp_id() {
+    let verifier = signer().verifier();
+    let h = Harness::with_extras(
+        1,
+        Extras {
+            verifier: Some(verifier),
+            undeclared_ext2: true,
+            ..Extras::default()
+        },
+    );
+    let token = token_for(EXT2);
+    let expected = "NotAuthorized:SenderCompID must be ACC2";
+    let answers = rt().block_on(async {
+        let mut out = Vec::new();
+        for sender in ["ANYTHING", "ACC3", "ACC2-2", "ACC20", "ACC2-02", CLIENT_A] {
+            out.push((sender, try_logon(&h, sender, EXT2, &token).await));
+        }
+        out.push((
+            "bad token",
+            try_logon(&h, "ANYTHING", EXT2, &token_for(EXT)).await,
+        ));
+        out.push(("ACC2", try_logon(&h, "ACC2", EXT2, &token).await));
+        out
+    });
+    for (sender, answer) in &answers[..6] {
+        assert_eq!(answer, &("5".to_owned(), expected.to_owned()), "{sender}");
+    }
+    assert_eq!(answers[6].1, ("5".to_owned(), "NotAuthorized".to_owned()));
+    assert_eq!(answers[7].1.0, "A", "{:?}", answers[7]);
+    let tape = h.finish(1);
+    assert_eq!(opens(&tape), 1);
+}
+
+/// Issue #28: a market maker's further sessions log on as
+/// `ACC<account>-2` up to its `max_sessions`, not beyond.
+#[test]
+fn fix_signed_logon_takes_the_session_suffixes_up_to_max_sessions() {
+    let verifier = signer().verifier();
+    let h = Harness::with_extras(
+        2,
+        Extras {
+            verifier: Some(verifier),
+            ..Extras::default()
+        },
+    );
+    let token = token_for(EXT);
+    let (second, third) = rt().block_on(async {
+        (
+            try_logon(&h, "ACC3-2", EXT, &token).await,
+            try_logon(&h, "ACC3-3", EXT, &token).await,
+        )
+    });
+    assert_eq!(second.0, "A", "{second:?}");
+    assert_eq!(
+        third,
+        (
+            "5".to_owned(),
+            "NotAuthorized:SenderCompID must be ACC3 (or ACC3-2) or CLIENTA or CLIENTB".to_owned()
+        )
+    );
+    let _ = h.finish(1);
+}
+
+/// Issue #27: every `D`, `F` and `G` of a session takes an order entry
+/// token, valid or not; over the account's limit a `D` is answered `8`
+/// rejected and an `F` `9`, both `Text` `RateLimited` (reason 99), and
+/// nothing reaches the tape. A second session of the same account shares
+/// the bucket.
+#[test]
+fn fix_order_entry_over_the_limit_is_rate_limited() {
+    use xynthex_gateway::{Bucket, ClassLimits, RateLimiter, RateLimits};
+    let limiter = RateLimiter::new(RateLimits {
+        order_entry: ClassLimits {
+            per_key: Bucket::every(Duration::from_secs(3_600), 2),
+            per_ip: None,
+        },
+        ..RateLimits::default()
+    });
+    let h = Harness::with_extras(
+        2,
+        Extras {
+            limiter,
+            ..Extras::default()
+        },
+    );
+    let replies = rt().block_on(async {
+        let mut t = Trader::logon(&h, CLIENT_A).await;
+        let mut out = Vec::new();
+        // Two edge rejects (a ClOrdID of 0) take the two tokens.
+        for _ in 0..2 {
+            t.send("D", &refs(&d("0", "1", "1", "2", Some("1"), None)))
+                .await;
+            out.push(t.next().await);
+        }
+        t.send("D", &refs(&d("5", "1", "1", "2", Some("0.05"), None)))
+            .await;
+        out.push(t.next().await);
+        t.send(
+            "F",
+            &[(11, "6"), (41, "5"), (48, "0"), (22, "8"), (54, "1")],
+        )
+        .await;
+        out.push(t.next().await);
+        // The account's other session shares the empty bucket.
+        let mut u = Trader::logon(&h, CLIENT_B).await;
+        u.send("D", &refs(&d("7", "1", "1", "2", Some("0.05"), None)))
+            .await;
+        out.push(u.next().await);
+        u.bye().await;
+        t.bye().await;
+        out
+    });
+    assert_eq!(replies[0][&58], "InvalidClOrdId");
+    assert_eq!(replies[1][&58], "InvalidClOrdId");
+    for m in [&replies[2], &replies[4]] {
+        assert_eq!(
+            (
+                m[&35].as_str(),
+                m[&150].as_str(),
+                m[&103].as_str(),
+                m[&58].as_str()
+            ),
+            ("8", "8", "99", "RateLimited"),
+            "{m:?}"
+        );
+        assert!(!m.contains_key(&20002), "untaped: no AccountSeq");
+    }
+    let f = &replies[3];
+    assert_eq!(
+        (
+            f[&35].as_str(),
+            f[&434].as_str(),
+            f[&102].as_str(),
+            f[&58].as_str()
+        ),
+        ("9", "1", "99", "RateLimited"),
+        "{f:?}"
+    );
+    let tape = h.finish(2);
+    assert!(
+        news(&tape).is_empty(),
+        "nothing over the limit reached the tape"
+    );
 }

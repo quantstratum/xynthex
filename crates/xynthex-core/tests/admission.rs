@@ -200,6 +200,7 @@ impl Run {
         self.send(
             seq,
             OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Agent(AgentId(account.get())),
                 account,
                 cl_ord_id: ClOrdId(seq),
@@ -323,6 +324,7 @@ fn the_rate_limit_counts_commands_in_simulated_time() {
     let mut r = run(1_000 * USDC, 0, Some(limit));
     let order = |cl| {
         OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(1)),
             account: A,
             cl_ord_id: ClOrdId(cl),
@@ -369,6 +371,7 @@ fn a_default_account_cannot_buy_spot() {
     };
     r.seq += 1;
     let buy = OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(1)),
         account: A,
         cl_ord_id: ClOrdId(500),
@@ -395,6 +398,7 @@ fn an_admission_reject_consumes_the_cl_ord_id() {
     let mut r = run(USDC, 0, None);
     let order = |price| {
         OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(1)),
             account: A,
             cl_ord_id: ClOrdId(77),
@@ -474,6 +478,7 @@ fn the_gate_fails_closed_without_a_verdict() {
     let mut r = run(0, 0, None);
     r.seq += 1;
     let buy = OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(1)),
         account: A,
         cl_ord_id: ClOrdId(900),
@@ -786,6 +791,7 @@ fn a_session_has_the_same_rate_limit_per_owner() {
     let mut r = run(1_000 * USDC, 0, Some(limit));
     let order = |s, cl| {
         OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Session(SessionId(s)),
             account: A,
             cl_ord_id: ClOrdId(cl),
@@ -954,6 +960,7 @@ impl Driven {
                 let account = if a { A } else { B };
                 self.seq += 1;
                 OrderCommand::New(NewOrder {
+                    flags: xynthex_core::orders::OrderFlags::NONE,
                     owner: Owner::Agent(AgentId(account.get())),
                     account,
                     cl_ord_id: ClOrdId(self.seq),
@@ -1149,6 +1156,7 @@ fn the_m2_v2_opposite_sides_do_not_net_im_or_loss() {
     let mut fig_bal = Driven::with_rule(true, 100 * USDC, 0, MarginRule::M2V2);
     fig_bal.apply(&sell10_at_mark[0]);
     let sell10_cmd = CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(A.get())),
         account: A,
         cl_ord_id: ClOrdId(98),
@@ -1211,6 +1219,7 @@ fn the_m2_v2_opposite_sides_do_not_net_im_or_loss() {
     let mut fig_check = Driven::with_rule(true, 300 * USDC, 0, MarginRule::M2V2);
     fig_check.apply(&disjoint_steps[0]);
     let sell20_cmd = CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(A.get())),
         account: A,
         cl_ord_id: ClOrdId(99),

@@ -256,6 +256,7 @@ impl Venue {
 
     fn order(&self, id: InstrumentId, side: Side, price: u128, qty: u64) -> CoreInput {
         CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(A.get())),
             account: A,
             cl_ord_id: ClOrdId(self.seq + 1),

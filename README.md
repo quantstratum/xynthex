@@ -27,10 +27,10 @@ Xynthex runs a complete single-underlying derivatives and spot venue on one dete
   - Worst-case per-side initial margin rule (`xynthex-m2/2`) and deterministic liquidation + auto-deleveraging (ADL) waterfall.
 - **Four Institutional & Retail Trading Gateways**:
   - **REST & WebSocket** (`/api/v1/*`, `/ws`) for real-time L2 book snapshots/deltas, trades, candles, reference data, order entry, and account state.
-  - **FIX 4.4** (`xynthex-fix`) with dynamic `SenderCompID` validation (`ACC<account_id>`).
+  - **FIX 4.4** (`xynthex-fix`) with dynamic `SenderCompID` validation: a signed token logs on only as `ACC<account_id>` (a Logout names the expected value otherwise).
   - **SBE Order Entry / FIXP** (`xynthex-sbe`) for low-latency binary order management.
   - **SBE Market Data** (`xynthex-sbe`) for binary market-data feeds.
-  - Pluggable per-account rate limiting (`xynthex-gateway::rate_limit`, disabled by default for maximum throughput).
+  - Edge rate limits per account and per client address on order entry (every protocol) and REST, with HTTP 429, FIX and WS/SBE `RateLimited` rejects (ADR 0020; on in the Docker stack, off in a bare `serve` config).
 - **Public Accounts & Unified Ed25519 Authentication (`xynthex-auth`)**:
   - Sign in with **Google OIDC (PKCE)** or create a **temporary guest account** (automatically deleted on logout or after 24 hours of inactivity) with strictly monotonic, never-reused `AccountId`s.
   - Issue and revoke **unified Ed25519 API keys** that authenticate simultaneously across REST, WebSocket, FIX 4.4, SBE-OE, and SBE-MD.

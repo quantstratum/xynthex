@@ -166,6 +166,7 @@ impl Run {
     ) -> Vec<CoreOutput> {
         self.seq += 1;
         let order = NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(account.get())),
             account,
             cl_ord_id: ClOrdId(self.seq),

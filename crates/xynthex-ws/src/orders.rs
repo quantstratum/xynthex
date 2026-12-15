@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
+    Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerOp, TriggerSource,
@@ -118,6 +119,8 @@ pub fn command(
             ord_type,
             price,
             tif: t,
+            post_only,
+            reduce_only,
         } => {
             let refuse = |reason| EdgeRefusal {
                 ref_template: "newOrder",
@@ -149,6 +152,10 @@ pub fn command(
             let instrument = InstrumentId(*instrument);
             Ok((
                 OrderCommand::New(NewOrder {
+                    flags: OrderFlags {
+                        post_only: *post_only,
+                        reduce_only: *reduce_only,
+                    },
                     owner,
                     account,
                     cl_ord_id: ClOrdId(cl_ord_id.0),
@@ -200,6 +207,38 @@ pub fn command(
                     opaque: ws_ref(req_id.0),
                     instrument: None,
                     side: None,
+                },
+            ))
+        }
+        OrderClient::MassCancel {
+            req_id,
+            instrument,
+            side: s,
+            triggers,
+        } => {
+            let side = match s.as_deref() {
+                None => None,
+                Some(name) => Some(side(name).ok_or(EdgeRefusal {
+                    ref_template: "massCancel",
+                    req_id: req_id.0,
+                    cl_ord_id: 0,
+                    order_id: 0,
+                    reason: "Unsupported",
+                })?),
+            };
+            let instrument = instrument.map(InstrumentId);
+            Ok((
+                OrderCommand::MassCancel(MassCancel {
+                    owner,
+                    account,
+                    instrument,
+                    side,
+                    triggers: *triggers,
+                }),
+                RequestRef {
+                    opaque: ws_ref(req_id.0),
+                    instrument,
+                    side,
                 },
             ))
         }
@@ -384,6 +423,7 @@ pub const fn req_id_of(req: &OrderClient) -> (&'static str, u64, u64, u64) {
             ..
         } => ("replaceOrder", req_id.0, cl_ord_id.0, order_id.0),
         OrderClient::ReportReplayRequest { req_id, .. } => ("reportReplayRequest", req_id.0, 0, 0),
+        OrderClient::MassCancel { req_id, .. } => ("massCancel", req_id.0, 0, 0),
         OrderClient::PlaceTrigger {
             req_id, cl_ord_id, ..
         } => ("placeTrigger", req_id.0, cl_ord_id.0, 0),
@@ -411,6 +451,8 @@ mod tests {
             ord_type: ord_type.to_owned(),
             price: Digits128(price),
             tif: "gtc".to_owned(),
+            post_only: false,
+            reduce_only: false,
         }
     }
 

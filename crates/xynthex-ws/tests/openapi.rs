@@ -88,12 +88,32 @@ fn every_public_route_is_documented_and_no_other() {
             "{p} is still routed (update NOT_DOCUMENTED)"
         );
     }
-    // Only GET, and every path but the public two needs the bearer token.
+    // GET, and the writes of the order entry (issue #24) under their own
+    // paths; every operation but the public two needs the bearer token.
+    let writes = [
+        "/api/v1/orders",
+        "/api/v1/orders/{orderId}",
+        "/api/v1/client-orders/{clOrdId}",
+        "/api/v1/triggers",
+        "/api/v1/triggers/{clOrdId}",
+        "/api/v1/session",
+    ];
     for (path, item) in doc["paths"].as_object().expect("paths") {
         let methods: Vec<&String> = item.as_object().expect("item").keys().collect();
-        assert_eq!(methods, ["get"], "{path}");
+        if writes.contains(&path.as_str()) {
+            assert!(
+                methods
+                    .iter()
+                    .all(|m| ["get", "post", "put", "delete"].contains(&m.as_str())),
+                "{path}: {methods:?}"
+            );
+        } else {
+            assert_eq!(methods, ["get"], "{path}");
+        }
         let open = ["/api/v1/status", "/api/v1/openapi.json"].contains(&path.as_str());
-        assert_eq!(item["get"].get("security").is_none(), open, "{path}");
+        for (method, op) in item.as_object().expect("item") {
+            assert_eq!(op.get("security").is_none(), open, "{method} {path}");
+        }
     }
 }
 
