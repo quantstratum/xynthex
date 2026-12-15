@@ -37,6 +37,8 @@ export interface Rejection {
   readonly text: string;
   readonly clOrdId: bigint;
   readonly orderId: bigint;
+  /** The order's instrument; absent for an edge reject, which names none. */
+  readonly instrument?: InstrumentId | undefined;
   /** Simulated time of the report; `null` for an edge reject. */
   readonly t: bigint | null;
   /** Recovered after a reconnect, not new. */
@@ -1136,6 +1138,7 @@ export class AccountStore {
           text: m.text,
           clOrdId: m.clOrdId,
           orderId: m.orderId,
+          instrument: m.instrument,
           t: m.t,
           replayed: m.replayed,
         });
@@ -1148,6 +1151,7 @@ export class AccountStore {
           text: '',
           clOrdId: m.clOrdId,
           orderId: m.orderId,
+          instrument: m.instrument,
           t: m.t,
           replayed: m.replayed,
         });
@@ -1160,6 +1164,7 @@ export class AccountStore {
           text: '',
           clOrdId: m.clOrdId,
           orderId: m.orderId,
+          instrument: m.instrument,
           t: m.t,
           replayed: m.replayed,
         });

@@ -145,12 +145,11 @@ describe('19: Trade and Portfolio read the same account events', () => {
     const row = [...region.querySelectorAll('li')].find((li) => /Session/.test(li.textContent));
     expect(row?.textContent).toContain(formatSimTime(at).slice(11, 19));
     expect(row?.textContent).toContain('session 3 · acct 7 · COD off');
-    // Portfolio's list is the same rows (with the fills, which Trade keeps in its own tab).
+    // Portfolio's list is the same rows: both render this one list (QA 79).
     const portfolio = accountTimeline(orders, market);
     expect(portfolio.map((e) => [e.kind, e.t, e.detail])).toEqual([
       ['Session', at, 'session 3 · acct 7 · COD off'],
     ]);
-    expect(accountTimeline(orders, market, 50, { fills: false })).toEqual(portfolio);
   });
 
   it('a session opened before the market had a time takes the first time read after', () => {
