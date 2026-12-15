@@ -14,7 +14,12 @@
 // is within PRICE_TOL of the mark (relative to the forward) or the
 // bracket is narrower than VOL_TOL; a mark outside the no-arbitrage bounds
 // (below intrinsic or above the forward or strike) has no volatility and
-// gives `null`.
+// gives `null`. So does a mark whose time value (the mark less intrinsic)
+// is under MIN_TIME_VALUE of the forward: the engine's `book_vol` drops
+// those observations by the same rule (ECON 6.6.6 `min_time_value`), and
+// a mark of a few quanta inverts to noise (a 0.000001 mark solved to the
+// solver's first guess, 50%). Such an option takes its IV from the smile
+// at its strike instead (greeks.ts, QA 83).
 //
 // Time basis: ACT/365 on the simulated clock. The time to expiry is the
 // simulated nanoseconds from now to the expiry over 365 days of 86,400 s
@@ -28,6 +33,8 @@ export const VOL_MIN = 1e-4;
 export const VOL_MAX = 5;
 /** Price tolerance, as a fraction of the forward. */
 export const PRICE_TOL = 1e-9;
+/** Least time value of an invertible mark, as a fraction of the forward (ECON 6.6.6 default). */
+export const MIN_TIME_VALUE = 1e-5;
 /** Volatility tolerance (absolute). */
 export const VOL_TOL = 1e-7;
 const MAX_STEPS = 100;
@@ -55,6 +62,9 @@ export interface Derived {
 }
 
 const num = (v: Exact): number => Number(formatExact(v));
+
+/** An exact value as the solver's number (a strike on the smile's axis, greeks.ts). */
+export const solverNumber = num;
 
 /** The standard normal CDF: Hart's algorithm 5666 (West, 2005), error under 1e-14. */
 export function normCdf(x: number): number {
@@ -118,7 +128,7 @@ export function impliedVol(i: Inputs, price: number): number | null {
   if (!(f > 0 && k > 0 && t > 0 && price > 0)) return null;
   const intrinsic = Math.max(0, call ? f - k : k - f);
   const cap = call ? f : k;
-  if (price <= intrinsic || price >= cap) return null;
+  if (price - intrinsic < MIN_TIME_VALUE * f || price >= cap) return null;
   let lo = VOL_MIN;
   let hi = VOL_MAX;
   if (black76(f, k, t, lo, call) > price || black76(f, k, t, hi, call) < price) return null;
@@ -154,4 +164,22 @@ export function derive(
   const i: Inputs = { f: num(forward), k: num(strike), t: Number(nsToExpiry) / NS_PER_YEAR, call };
   const vol = impliedVol(i, num(price));
   return vol === null ? null : greeks(i, vol);
+}
+
+/**
+ * Greeks of an option at the volatility `vol` (a fraction a year), not
+ * solved from a price: the smile's model values (greeks.ts). `null` when
+ * expired or `vol` is not positive.
+ */
+export function deriveAtVol(
+  forward: Exact,
+  strike: Exact,
+  vol: number,
+  nsToExpiry: bigint,
+  call: boolean,
+): Derived | null {
+  if (nsToExpiry <= 0n || !(vol > 0)) return null;
+  const i: Inputs = { f: num(forward), k: num(strike), t: Number(nsToExpiry) / NS_PER_YEAR, call };
+  if (!(i.f > 0 && i.k > 0)) return null;
+  return greeks(i, vol);
 }

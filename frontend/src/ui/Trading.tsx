@@ -83,7 +83,7 @@ import {
   exactDiv,
 } from '../units';
 import { priceProblem, qtyProblem } from './fieldProblems';
-import { derivedNow } from '../store/greeks';
+import { shownNow, shownTitle } from '../store/greeks';
 import { scaledDelta } from '../store/volMath';
 import { fitTabs, onTabKeys, tabProps, useTabRoom } from './tabs';
 import {
@@ -2483,18 +2483,24 @@ const KIND_LABEL: Partial<Record<string, string>> = {
 /**
  * A position's delta in the underlying: the size for a linear instrument;
  * for an option, its Black-76 delta (derived from the mark and the
- * forward) times the size and the contract size.
+ * forward, or from the smile when the mark has no IV: QA 83) times the
+ * size and the contract size.
  */
 export function positionDelta(market: MarketStore, i: Instrument, lots: bigint): string {
   const size = exactMul(exactMul(exactInt(lots), exact(i.lot)), exact(i.contractSize));
   if (i.kind !== 'Option') return showSigned(size, 2);
-  const d = derivedNow(market, i);
+  const d = shownNow(market, i);
   return d === null ? '—' : formatSignedGeometry(scaledDelta(d.delta, exactGeometry(size)), 2);
 }
 
 function DeltaCell({ market, i, lots }: { market: MarketStore; i: Instrument; lots: bigint }) {
+  const d = i.kind === 'Option' ? shownNow(market, i) : null;
   return (
-    <td title={i.kind === 'Option' ? 'Derived: Black-76 on the mark and the forward' : undefined}>
+    <td
+      title={i.kind === 'Option' ? shownTitle(d) : undefined}
+      className={d?.model ? ui.model : undefined}
+      data-model={d?.model ? true : undefined}
+    >
       {positionDelta(market, i, lots)}
     </td>
   );

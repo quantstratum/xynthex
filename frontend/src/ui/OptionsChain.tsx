@@ -33,7 +33,7 @@ import {
 import type { MarketClient } from '../client/market';
 import type { OrdersClient } from '../client/orders';
 import type { Derived } from '../store/black76';
-import { deriveCached, derivedOf } from '../store/greeks';
+import { deriveCached, derivedOf, shownOf, shownTitle, type Shown } from '../store/greeks';
 import { formatAxis, meanIv, skewPoints, skewRange, volChange, volPoints } from '../store/volMath';
 import {
   atmIndex,
@@ -165,7 +165,7 @@ export const edgeOrder = (columns: readonly Column[]): Column[] => [
   ...columns.filter((c) => c !== 'position'),
 ];
 
-const greek = (d: Derived | null, c: Column): string => {
+const greek = (d: Shown | null, c: Column): string => {
   if (d === null) return '—';
   switch (c) {
     case 'delta':
@@ -278,7 +278,8 @@ function SideCells({
   const status = typeof i.status === 'string' ? i.status : i.status.unknown;
   const top = store.top(i.id);
   const mark = store.mark(i.id);
-  const d = derivedOf(store, i, forward, now);
+  // From the mark, or from the smile when the mark has no IV (QA 83).
+  const d = shownOf(store, i, forward, now);
   const lots = orders.account.positionLots(i.id);
   const oi = store.openInterest(i.id);
   const isSelected = selected === i.id;
@@ -294,8 +295,9 @@ function SideCells({
     ) : (
       <td
         key={c}
-        className={c === 'iv' ? styles.iv : styles.greek}
-        title="Derived: Black-76 on the mark and the forward"
+        className={`${c === 'iv' ? styles.iv : styles.greek}${d?.model ? ` ${ui.model}` : ''}`}
+        title={shownTitle(d)}
+        data-model={d?.model ? true : undefined}
       >
         {greek(d, c)}
       </td>
@@ -531,12 +533,17 @@ function ContractPanel({
   useStoreKey(store, `mark:${i.id}`);
   const top = store.top(i.id);
   const mark = store.mark(i.id);
-  const d = derivedOf(store, i, forward, now);
+  // As the chain's cells: from the smile when the mark has no IV (QA 83).
+  const d = shownOf(store, i, forward, now);
   const dp = priceDecimals(i.tick);
-  const tile = (label: string, value: string) => (
-    <div className={styles.tile} title="Derived: Black-76 on the mark and the forward">
+  const tile = (label: string, value: string, derived = true) => (
+    <div
+      className={styles.tile}
+      title={derived ? shownTitle(d) : undefined}
+      data-model={derived && d?.model ? true : undefined}
+    >
       <span className={styles.tileLabel}>{label}</span>
-      <span className={ui.num}>{value}</span>
+      <span className={`${ui.num}${derived && d?.model ? ` ${ui.model}` : ''}`}>{value}</span>
     </div>
   );
   const status = typeof i.status === 'string' ? i.status : i.status.unknown;
@@ -600,7 +607,11 @@ function ContractPanel({
         {tile('Theta / day', d === null ? '—' : formatGeometry(d.theta, 2))}
         {tile('Vega / vol', d === null ? '—' : formatGeometry(d.vega, 2))}
         {tile('IV', d === null ? '—' : formatPercentGeometry(d.iv, 1))}
-        {tile('Time', now === null ? '—' : formatTimeLeft(i.expiry, now).replace(/ \d+m$/, ''))}
+        {tile(
+          'Time',
+          now === null ? '—' : formatTimeLeft(i.expiry, now).replace(/ \d+m$/, ''),
+          false,
+        )}
       </div>
       <dl className={styles.terms}>
         <div>
@@ -829,6 +840,15 @@ const Smile = memo(function Smile({
     </button>
   );
   const greekOf = (d: Derived | null): number | null => (d === null ? null : d[pick]);
+  // The greeks by strike as the chain shows them: a leg whose mark has no
+  // IV takes the smile's (QA 83), so a deep ITM delta reads 1.00 here too.
+  const shownGreeks =
+    tab === 'greeks'
+      ? rows.map((r) => ({
+          call: shownOf(store, r.call, forward, now),
+          put: shownOf(store, r.put, forward, now),
+        }))
+      : [];
   return (
     <section className={`${ui.panel} ${styles.smile}`} aria-label="IV smile">
       {/* The visible names are tabs: the heading names the chart shown. */}
@@ -1041,13 +1061,13 @@ const Smile = memo(function Smile({
                 series={[
                   {
                     label: `calls-${pick}`,
-                    values: sr.map((r) => greekOf(r.call)),
+                    values: shownGreeks.map((g) => greekOf(g.call)),
                     stroke: 'var(--buy-default)',
                     points: true,
                   },
                   {
                     label: `puts-${pick}`,
-                    values: sr.map((r) => greekOf(r.put)),
+                    values: shownGreeks.map((g) => greekOf(g.put)),
                     stroke: 'var(--sell-default)',
                     points: true,
                   },
@@ -1663,7 +1683,7 @@ export function OptionsChain({
             ))}
             <span
               className={`${ui.badge} ${styles.derivedBadge}`}
-              title="IV and greeks are derived in the client; open interest comes from the feed"
+              title="IV and greeks are derived in the client (Black-76 on the mark; in italic, at the smile IV of the strike where the mark has none); open interest comes from the feed"
             >
               Greeks · IV: derived
             </span>
