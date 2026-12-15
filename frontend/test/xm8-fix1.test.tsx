@@ -1204,15 +1204,16 @@ describe('the header below 1024 px', () => {
     const css = readFileSync(join(process.cwd(), 'src/ui/App.module.css'), 'utf8');
     const under = (w: number) =>
       css.split(`@media (width < ${String(w)}px) {`)[1]?.split('\n}')[0] ?? '';
-    expect(under(1024)).toMatch(/\.wordmark \{\s*display: none/);
     // From 1563 px down (the compact layout; 1280 px before QA 62) the marks
     // and words give way to the "2/2" count; the status regions (srOnly, not
-    // aria-hidden) stay.
+    // aria-hidden) stay. The wordmark goes there too (QA 84; 1024 px before).
     const compact = css
       .split('@media (max-width: 1563px) {')
       .slice(1)
       .map((b) => b.split('\n}')[0] ?? '')
       .join('\n');
+    expect(compact).toMatch(/\.wordmark \{\s*display: none/);
+    expect(under(1024)).not.toMatch(/\.wordmark/);
     expect(compact).toMatch(/\.stream > \[aria-hidden='true'\] \{\s*display: none/);
     expect(under(1024)).not.toMatch(/\.stream[^{]*\{\s*display: none/);
     expect(under(640)).toMatch(
