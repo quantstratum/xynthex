@@ -119,6 +119,7 @@ pub fn command(
             price,
             tif: t,
             post_only,
+            reduce_only,
         } => {
             let refuse = |reason| EdgeRefusal {
                 ref_template: "newOrder",
@@ -152,6 +153,7 @@ pub fn command(
                 OrderCommand::New(NewOrder {
                     flags: OrderFlags {
                         post_only: *post_only,
+                        reduce_only: *reduce_only,
                     },
                     owner,
                     account,
@@ -416,6 +418,7 @@ mod tests {
             price: Digits128(price),
             tif: "gtc".to_owned(),
             post_only: false,
+            reduce_only: false,
         }
     }
 

@@ -513,13 +513,15 @@ pub fn command(
                     return Err(EdgeS1::Unsupported);
                 }
                 // `ExecInst (18)` `6` (participate do not initiate) is post
-                // only (issue #20); other values are ignored, as before.
+                // only (issue #20), `E` (do not increase) reduce only (issue
+                // #21); other values are ignored, as before.
                 let exec_inst: Vec<&str> = m
                     .get(tag::EXEC_INST)
                     .map(|v| v.split(' ').collect())
                     .unwrap_or_default();
                 let flags = OrderFlags {
                     post_only: exec_inst.contains(&"6"),
+                    reduce_only: exec_inst.contains(&"E"),
                 };
                 let tif = match m.get(tag::TIME_IN_FORCE) {
                     None | Some("1") => Tif::Gtc,

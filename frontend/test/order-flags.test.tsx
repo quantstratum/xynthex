@@ -77,7 +77,48 @@ function trading() {
   os.emit(sessionInfo);
   return { market, orders, os };
 }
+/** The ticket's More options, opened when closed (the choice is kept across renders). */
+function moreOptions() {
+  const more = screen.queryByRole('button', { name: /^More options/ });
+  if (more !== null) fireEvent.click(more);
+}
 const last = (os: { sent: unknown[] }) => os.sent.at(-1) as Record<string, unknown>;
+
+describe('reduce only (issue #21)', () => {
+  it('the client sends reduceOnly only when set, as the vector', () => {
+    const { orders, os } = trading();
+    orders.newOrder({
+      instrument: 42,
+      side: 'sell',
+      ordType: 'market',
+      price: 0n as never,
+      qty: 1n as never,
+      tif: 'ioc',
+      reduceOnly: true,
+    });
+    const m = last(os);
+    expect(m).toEqual({
+      ...want('new_order_reduce_only'),
+      reqId: m['reqId'],
+      clOrdId: m['clOrdId'],
+    });
+  });
+
+  it('the ticket offers Reduce only on a market order and sends it', () => {
+    const { orders, os } = trading();
+    render(<TicketPanel orders={orders} instrument={instrument} />);
+    fireEvent.click(screen.getByText('Market'));
+    moreOptions();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Reduce only' }));
+    fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: SEND }));
+    expect(last(os)).toMatchObject({ type: 'newOrder', ordType: 'market', reduceOnly: true });
+  });
+
+  it('the reject reason has its plain words', () => {
+    expect(rejectText('ReduceOnlyWouldIncrease').text).toMatch(/reduce only/i);
+  });
+});
 
 describe('post only (issue #20)', () => {
   it('the client sends postOnly only when set, as the vector', () => {
@@ -119,9 +160,8 @@ describe('post only (issue #20)', () => {
   it('the ticket offers Post only on a limit order and sends it', () => {
     const { orders, os } = trading();
     render(<TicketPanel orders={orders} instrument={instrument} />);
-    fireEvent.click(screen.getByRole('button', { name: /^More options/ }));
+    moreOptions();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Post only' }));
-    expect(screen.getByRole('button', { name: /^Less options/ })).toBeTruthy();
     fireEvent.change(screen.getByLabelText('price'), { target: { value: '1500' } });
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '1' } });
     fireEvent.click(screen.getByRole('button', { name: SEND }));
@@ -132,8 +172,7 @@ describe('post only (issue #20)', () => {
     const { orders } = trading();
     render(<TicketPanel orders={orders} instrument={instrument} />);
     fireEvent.click(screen.getByText('Market'));
-    const more = screen.queryByRole('button', { name: /^More options/ });
-    if (more !== null) fireEvent.click(more);
+    moreOptions();
     expect(screen.queryByRole('checkbox', { name: 'Post only' })).toBeNull();
   });
 

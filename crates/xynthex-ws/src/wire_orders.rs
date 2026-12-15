@@ -573,8 +573,9 @@ pub enum OrderClient {
         cod: String,
     },
     CloseSession {},
-    /// `postOnly` (issue #20): optional, false when absent and left out
-    /// when false, so a client before it sends the same frame.
+    /// `postOnly` (issue #20) and `reduceOnly` (issue #21): optional,
+    /// false when absent and left out when false, so a client before them
+    /// sends the same frame.
     NewOrder {
         req_id: Digits,
         cl_ord_id: Digits,
@@ -586,6 +587,9 @@ pub enum OrderClient {
         tif: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         post_only: bool,
+        /// `reduceOnly` (issue #21): as `postOnly`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reduce_only: bool,
     },
     CancelOrder {
         req_id: Digits,
@@ -699,7 +703,7 @@ pub mod names {
         "session",
     ];
     /// `cancelReason`.
-    pub const CANCEL_REASONS: [&str; 10] = [
+    pub const CANCEL_REASONS: [&str; 11] = [
         "requested",
         "iocRemainder",
         "engineAbort",
@@ -710,5 +714,6 @@ pub mod names {
         "autoDeleverage",
         "replaceRejected",
         "sessionClose",
+        "reduceOnly",
     ];
 }

@@ -52,7 +52,8 @@ export type CancelReason =
   | 'liquidation'
   | 'autoDeleverage'
   | 'replaceRejected'
-  | 'sessionClose';
+  | 'sessionClose'
+  | 'reduceOnly';
 
 /** Trigger orders (XM8-15b): the value a trigger watches. */
 export type TriggerSource = 'last' | 'mark' | 'index';
@@ -107,6 +108,7 @@ export const S1_REASONS = [
   'NotExternal',
   'ReduceOnly',
   'PostOnlyWouldCross',
+  'ReduceOnlyWouldIncrease',
 ] as const;
 export type Reason = (typeof S1_REASONS)[number];
 
@@ -128,6 +130,8 @@ export type OrderRequest =
       readonly tif: Tif;
       /** Issue #20: sent only when true (rest or be rejected, never take). */
       readonly postOnly?: true;
+      /** Issue #21: sent only when true (only reduce the position). */
+      readonly reduceOnly?: true;
     }
   | {
       readonly type: 'cancelOrder';
@@ -515,6 +519,7 @@ const CANCEL_REASONS: readonly CancelReason[] = [
   'autoDeleverage',
   'replaceRejected',
   'sessionClose',
+  'reduceOnly',
 ];
 
 const reason = (o: Obj): Reasoned => known(o, 'reason', S1_REASONS);

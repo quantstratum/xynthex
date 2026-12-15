@@ -4157,3 +4157,140 @@ fn a_flagged_order_is_kept_by_a_schema_2_checkpoint() {
     let (fresh, _) = venue_with(&[MM, TAKER], 0);
     assert!(fresh.restore(&forged).is_err());
 }
+
+/// Issue #21: a reduce-only order is admitted only when its side reduces
+/// the position and its quantity, with the account's other reduce-only
+/// orders on that side, fits in the position; a replace may not grow past
+/// it; a resting one the position no longer covers is cancelled
+/// `ReduceOnly`, and the position never flips.
+#[test]
+fn a_reduce_only_order_only_reduces_and_is_cancelled_when_uncovered() {
+    use xynthex_core::orders::OrderFlags;
+    use xynthex_core::outputs::{CancelReason, ReplaceReject, Terminal};
+    const RO: OrderFlags = OrderFlags::REDUCE_ONLY;
+    let mut r = flags_run();
+    let position = |r: &Run| r.v.exchange().ledger().position(TAKER, PERP).q;
+    let refused = |out: &[VenueOutput], cl: u64| {
+        rejected_for(out, cl) == Some(RejectReason::ReduceOnlyWouldIncrease)
+    };
+    // Flat: nothing to reduce.
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 1, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 1), "flat: {out:?}");
+    // Long 2.
+    r.step(sec(1), order(MM, 2, PERP, Side::Sell, 10_000, 2, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 3, PERP, Side::Buy, 10_000, 2, Tif::Ioc),
+    );
+    assert_eq!(position(&r), 2);
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 4, PERP, Side::Buy, 9_000, 1, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 4), "the adding side: {out:?}");
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 5, PERP, Side::Sell, 20_000, 5, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 5), "past the position: {out:?}");
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 6, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    let a = accepted(&out);
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 7, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    let b = accepted(&out);
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 8, PERP, Side::Sell, 20_000, 1, Tif::Gtc), RO),
+    );
+    assert!(refused(&out, 8), "with the resting ones, past it: {out:?}");
+    // A replace may not grow past the position; shrinking is free.
+    let out = r.step(sec(1), replace(TAKER, a, 20_000, 2));
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            VenueOutput::Core(CoreOutput::ReplaceRejected {
+                reason: ReplaceReject::ReduceOnlyWouldIncrease,
+                ..
+            })
+        )),
+        "{out:?}"
+    );
+    // The position shrinks to 1 by a plain sell: the later order is
+    // cancelled, the earlier one stays.
+    r.step(sec(1), order(MM, 9, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    let out = r.step(
+        sec(1),
+        order(TAKER, 10, PERP, Side::Sell, 9_000, 1, Tif::Ioc),
+    );
+    assert_eq!(position(&r), 1);
+    let cancelled: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Done {
+                order,
+                terminal: Terminal::Cancelled(CancelReason::ReduceOnly),
+            }) => Some(*order),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, vec![b], "{out:?}");
+    let table = r.v.exchange().exchange().table();
+    assert!(table.get(a).is_some() && table.get(b).is_none());
+    // The resting one already covers the position: another reduce-only
+    // sell is refused, even at market.
+    let out = r.step(
+        sec(1),
+        with_flags(market(TAKER, 11, PERP, Side::Sell, 1), RO),
+    );
+    assert!(refused(&out, 11), "{out:?}");
+    // A plain sell closes; the resting one is then uncovered and
+    // cancelled, and the position never goes short.
+    r.step(sec(1), market(TAKER, 12, PERP, Side::Sell, 1));
+    assert_eq!(position(&r), 0);
+    assert!(r.v.exchange().exchange().table().get(a).is_none());
+    assert!(r.v.exchange().exchange().table().reduce_only().is_empty());
+}
+
+/// Issue #21: a resting reduce-only order survives a checkpoint (schema
+/// 2) with its flag, and the restored venue keeps the index.
+#[test]
+fn a_reduce_only_order_survives_a_checkpoint() {
+    use xynthex_core::orders::OrderFlags;
+    let mut r = flags_run();
+    r.step(sec(1), order(MM, 2, PERP, Side::Sell, 10_000, 2, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 3, PERP, Side::Buy, 10_000, 2, Tif::Ioc),
+    );
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 6, PERP, Side::Sell, 20_000, 2, Tif::Gtc),
+            OrderFlags::REDUCE_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    assert_eq!(read.header.schema, 2);
+    let (fresh, mut setter) = venue_with(&[MM, TAKER], 0);
+    setter.set(sec(1)).unwrap();
+    let restored = fresh.restore(&read).unwrap();
+    let table = restored.exchange().exchange().table();
+    assert_eq!(
+        table.get(id).map(|e| e.flags),
+        Some(OrderFlags::REDUCE_ONLY)
+    );
+    assert_eq!(
+        table.reduce_only().iter().copied().collect::<Vec<_>>(),
+        vec![id]
+    );
+}

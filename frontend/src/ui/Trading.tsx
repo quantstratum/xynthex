@@ -304,6 +304,8 @@ export function TicketPanel({
   const [tif, setTif] = useState<Tif>('gtc');
   // Post only (issue #20), on a limit order: it rests or is rejected.
   const [postOnly, setPostOnly] = useState(false);
+  // Reduce only (issue #21), on a limit or market order.
+  const [reduceOnly, setReduceOnly] = useState(false);
   const [price, setPriceText] = useState('');
   // A far-price confirm asked about one price: an edit drops it.
   const [farAsk, setFarAsk] = useState<FarPrice | null>(null);
@@ -548,6 +550,7 @@ export function TicketPanel({
         // A position's Close still in the ticket (not yet the user's own again).
         close: before !== null,
         postOnly: ordType === 'limit' && postOnly,
+        reduceOnly,
       });
       if (reqId !== null) {
         holdFocus('send');
@@ -691,7 +694,23 @@ export function TicketPanel({
       Post only
     </label>
   );
-  const flagsText = ordType === 'limit' && postOnly ? ' · Post only' : '';
+  const reduceOnlyBox = (
+    <label
+      className={ui.checkbox}
+      title="Only reduce the position: rejected if it would open, add to or flip it"
+    >
+      <input
+        type="checkbox"
+        checked={reduceOnly}
+        onChange={(e) => {
+          setReduceOnly(e.target.checked);
+        }}
+      />
+      Reduce only
+    </label>
+  );
+  const flagsText =
+    (ordType === 'limit' && postOnly ? ' · Post only' : '') + (reduceOnly ? ' · Reduce only' : '');
   // Available and the IM share, on one line under the submit (and under
   // the Stop tab's). A spot sell spends the base asset, not USDC.
   const availRow = (
@@ -1044,6 +1063,7 @@ export function TicketPanel({
               >
                 {tifRow}
                 {postOnlyBox}
+                {reduceOnlyBox}
                 {!trim && codBox}
               </AdvancedOptions>
               {/* The one live region for it (the account events line is not). */}

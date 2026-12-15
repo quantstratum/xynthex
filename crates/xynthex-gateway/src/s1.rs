@@ -72,6 +72,7 @@ s1! {
     30 NotExternal,
     31 ReduceOnly,
     32 PostOnlyWouldCross,
+    33 ReduceOnlyWouldIncrease,
 }
 
 impl S1 {
@@ -156,6 +157,7 @@ impl From<&RejectReason> for Reason {
             RejectReason::SessionNotOpen => S1::SessionNotOpen.into(),
             RejectReason::SessionAccountMismatch => S1::SessionAccountMismatch.into(),
             RejectReason::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
+            RejectReason::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
         }
     }
 }
@@ -174,6 +176,7 @@ impl From<&ReplaceReject> for Reason {
             ReplaceReject::Book(inner) => inner.into(),
             ReplaceReject::SessionNotOpen => S1::SessionNotOpen.into(),
             ReplaceReject::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
+            ReplaceReject::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
         }
     }
 }

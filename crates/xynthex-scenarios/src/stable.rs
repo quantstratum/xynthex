@@ -92,6 +92,7 @@ fn reject(r: &RejectReason, out: Out<'_>) -> R {
         RejectReason::SessionNotOpen => tag(out, 11),
         RejectReason::SessionAccountMismatch => tag(out, 12),
         RejectReason::PostOnlyWouldCross => tag(out, 13),
+        RejectReason::ReduceOnlyWouldIncrease => tag(out, 14),
     }
 }
 
@@ -113,6 +114,7 @@ fn replace_reject(r: &ReplaceReject, out: Out<'_>) -> R {
         }
         ReplaceReject::SessionNotOpen => tag(out, 8),
         ReplaceReject::PostOnlyWouldCross => tag(out, 9),
+        ReplaceReject::ReduceOnlyWouldIncrease => tag(out, 10),
     }
 }
 
@@ -134,6 +136,7 @@ fn terminal(t: Terminal, out: Out<'_>) -> R {
                     CancelReason::Liquidation => 7,
                     CancelReason::AutoDeleverage => 8,
                     CancelReason::SessionClose => 9,
+                    CancelReason::ReduceOnly => 10,
                 },
             )
         }

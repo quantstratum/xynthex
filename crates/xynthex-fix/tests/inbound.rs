@@ -132,13 +132,24 @@ fn fix_d_limit_market_ioc_fok() {
 }
 
 /// Issue #20: `ExecInst (18)` `6` on a plain `D` is post only, for a
-/// limit or a market order; with no `6` the order has no flag.
+/// limit or a market order; with no `6` the order has no flag. Issue #21:
+/// `E` is reduce only, alone or with `6`.
 #[test]
 fn fix_d_exec_inst_6_is_post_only() {
     use xynthex_core::orders::OrderFlags;
     let none = OwnOrders::default();
     let n = new_of(run("D", &d(&[(18, "6")]), &none).unwrap());
     assert_eq!(n.flags, OrderFlags::POST_ONLY);
+    let n = new_of(run("D", &d(&[(18, "E")]), &none).unwrap());
+    assert_eq!(n.flags, OrderFlags::REDUCE_ONLY);
+    let n = new_of(run("D", &d(&[(18, "6 E")]), &none).unwrap());
+    assert_eq!(
+        n.flags,
+        OrderFlags {
+            post_only: true,
+            reduce_only: true
+        }
+    );
     let n = new_of(run("D", &d(&[(18, "6"), (40, "1"), (44, "")]), &none).unwrap());
     assert_eq!(
         (n.flags, n.kind),

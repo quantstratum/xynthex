@@ -1278,6 +1278,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 30 | `NotExternal` | core `SessionOpenRejected` (section 5.2) |
 | 31 | `ReduceOnly` | core `AdmissionReject::ReduceOnly`: an order that is not risk reducing from an account in `ReduceOnly` or `Default` (XM6-20) |
 | 32 | `PostOnlyWouldCross` | core `RejectReason::PostOnlyWouldCross` (a new post-only order that would trade on entry) and `ReplaceReject::PostOnlyWouldCross` (a replace of one to a price that would trade); issue #20 |
+| 33 | `ReduceOnlyWouldIncrease` | core `RejectReason::ReduceOnlyWouldIncrease` (a new reduce-only order whose side does not reduce the position, or whose quantity with the account's other reduce-only orders on that side exceeds it) and `ReplaceReject::ReduceOnlyWouldIncrease` (a replace growing one past it); issue #21. Distinct from 31, which is the account's state |
 
 **`ReduceOnly` (XM6-06, X-M6 plan D13; applied by XM6-20).** Before
 XM6-20 the gate gave `InsufficientCollateral` for a risk-increasing
@@ -1680,7 +1681,8 @@ account id, else `SessionAccountMismatch` at the edge.
 | `OrdType (40)` `2` Limit, `Price (44)` | `OrderKind::Limit` at the price in ticks, with the time in force below |
 | `OrdType (40)` `1` Market, no `Price` | `OrderKind::Market` (the core applies the instrument's collar) |
 | `TimeInForce (59)` `1` GTC (default), `3` IOC, `4` FOK | the core's `Tif` |
-| `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99`; other `ExecInst` values are ignored, as before |
+| `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99` |
+| `ExecInst (18)` `E` (do not increase) | `OrderFlags::reduce_only` (issue #21): rejected `ReduceOnlyWouldIncrease` (`103` `99`) unless it only reduces the position; a resting one is cancelled with `Text` `ReduceOnly` when the position no longer covers it. `6` and `E` may be sent together (space separated); other `ExecInst` values are ignored, as before |
 | owner, account | `Owner::Session(id)`, the session's account (section 4.1) |
 
 `Unsupported` at the edge, untaped, until the core has them:
@@ -1851,7 +1853,7 @@ allows no instrument or side on `9`, so it carries none.
 | `Fill` | `8`, `ExecType = F`, `OrdStatus` `1` or `2`, `LastPx (31)`, `LastQty (32)`, `LastLiquidityInd (851)` `1` maker / `2` taker, `SecondaryExecID (527)` the `TradeId`, `Commission (12)` the fee the ledger charged this side in USDC (a decimal at most `CashDecimals` places; negative for a maker rebate) and `CommType (13)` `3` absolute (XM8-14) |
 | `Done { Filled }` | none (the last fill says `OrdStatus = 2`); its store position is skipped |
 | `Done { Cancelled(reason) }`, response to the session's `F` | `8`, `ExecType = 4`, `OrdStatus = 4`, the request's `ClOrdID` and `OrigClOrdID` (S6 item 1) |
-| `Done { Cancelled(reason) }`, otherwise | `8`, `ExecType = 4`, `OrdStatus = 4`, `Text` the `CancelReason` variant name (`Requested` for another session's cancel, `IocRemainder`, `SelfTradePrevention`, `MassCancel`, `Liquidation`, `AutoDeleverage`, `ReplaceRejected`, `EngineAbort`, `ResidualRefused`; `SessionClose` from XM4-07a) |
+| `Done { Cancelled(reason) }`, otherwise | `8`, `ExecType = 4`, `OrdStatus = 4`, `Text` the `CancelReason` variant name (`Requested` for another session's cancel, `IocRemainder`, `SelfTradePrevention`, `MassCancel`, `Liquidation`, `AutoDeleverage`, `ReplaceRejected`, `EngineAbort`, `ResidualRefused`; `SessionClose` from XM4-07a; `ReduceOnly` from issue #21) |
 | `Replaced` | `8`, `ExecType = 5`, `OrdStatus` `0` or `1`, `Price`, `LeavesQty` the new open quantity |
 | `ReplaceRejected`, `CancelRejected` | `9`, `CxlRejResponseTo` `2` or `1` |
 | `AdlClose` | `8`, `ExecType = F`, `OrdStatus = 2`, `OrderID = NONE`, `LeavesQty = CumQty = AvgPx = 0`, no `LastPx` (the core's `AdlFill` has no price, and dividing its cash is not exact, ECON 2.2 rule 4): `AdlLots (20010)` and `LastQty` the lots, `AdlPosition (20011)` the position after, `AdlCash (20012)` the gross cash in quanta (signed integer), `AdlAtMark (20013)` `Y` or `N` (`AdlFill.at_mark`), `Side (54)` the side of the position before the close (from the record's `as_of`, S7), `OwnerSession` 0, `Text` `AutoDeleverage` |
@@ -2132,7 +2134,9 @@ them. What SBE and WS add is only their carriage:
   numbered from 0 in the order of the core enum plus `SessionClose`
   (section 5.3): `Requested`, `IocRemainder`, `EngineAbort`,
   `ResidualRefused`, `SelfTradePrevention`, `MassCancel`, `Liquidation`,
-  `AutoDeleverage`, `ReplaceRejected`, `SessionClose`. Section 13.5
+  `AutoDeleverage`, `ReplaceRejected`, `SessionClose`, then `ReduceOnly`
+  (10, issue #21: a resting reduce-only order its position no longer
+  covers). Section 13.5
   states how these and every other enumerated field decode.
 - **S2, instruments.** SBE and WS name an instrument by its
   `InstrumentId` only; the symbol is in the definitions (13.4). S2's one
@@ -2723,7 +2727,7 @@ except a `ReportReplayRequest` (none) and an edge reject (none).
 
 | Id | Template | Fields | Ingress item |
 |---|---|---|---|
-| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only; any other bit `Unsupported`). A frame of version 3 or older (block length 39) has no flag | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
+| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only, bit 1 reduce only; any other bit `Unsupported`). A frame of version 3 or older (block length 39) has no flag | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
 | 102 | **`CancelOrder`** | `by` (0 `OrderId`, 1 `ClOrdId`), `orderId`, `clOrdId` | `Command(Cancel(CancelOrder { owner: Session(s), order }))`, the order resolved by S5 |
 | 103 | **`ReplaceOrder`** | `by`, `orderId`, `clOrdId`, `price`, `qty` | `Command(Replace(ReplaceOrder { .. }))`, own orders only |
 | 104 | **`ReportReplayRequest`** | `from` (`acctSeq`) | none: served by the hub's account store (S7) |
@@ -3264,9 +3268,9 @@ Building the client showed what the list above left open:
   a session by itself, also not after a reconnect: a lost connection
   ends the session (section 5.5) and the user opens a new one.
 - Requests: `newOrder {reqId, clOrdId, instrument, side, qty, ordType,
-  price, tif, postOnly?}` (`price` in ticks, `"0"` for a market order;
-  `postOnly` a boolean, false when absent and left out when false, issue
-  #20),
+  price, tif, postOnly?, reduceOnly?}` (`price` in ticks, `"0"` for a
+  market order; `postOnly` (issue #20) and `reduceOnly` (issue #21)
+  booleans, false when absent and left out when false),
   `cancelOrder {reqId, by, orderId, clOrdId}` (`"0"` for the field `by`
   does not name), `replaceOrder {reqId, by, orderId, clOrdId, price,
   qty}`, `reportReplayRequest {reqId, from}`, `closeSession {}`. `reqId`

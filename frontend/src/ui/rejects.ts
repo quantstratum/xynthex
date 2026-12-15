@@ -43,6 +43,8 @@ export const REASON_TEXT: Readonly<Record<Reason, string>> = {
     'The account is below maintenance or in liquidation and may only reduce its risk; close or reduce positions',
   PostOnlyWouldCross:
     'A post only order would have traded at once; it was not sent to the book. Move the price away from the other side',
+  ReduceOnlyWouldIncrease:
+    'A reduce only order may only reduce your position: check the side, and that the size (with your other reduce only orders) is at most the position',
 };
 
 /** The plain text of a known reject reason, for a title; `undefined` for an unknown one. */

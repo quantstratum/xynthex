@@ -703,6 +703,11 @@ fn a_run_with_order_flags_replays_to_the_same_fingerprint() {
             // which always crosses and is refused.
             flagged(1, Side::Buy, 1, 1, OrderFlags::POST_ONLY),
             flagged(2, Side::Buy, 0, 1, OrderFlags::POST_ONLY),
+            // NOISE bought one lot of instrument 1 above (if filled): a
+            // reduce-only sell rests far away, a second one for more than
+            // the position is refused.
+            flagged(3, Side::Sell, 1_000_000_000, 1, OrderFlags::REDUCE_ONLY),
+            flagged(4, Side::Sell, 1_000_000_000, 50, OrderFlags::REDUCE_ONLY),
         ]
     };
     for input in extra() {

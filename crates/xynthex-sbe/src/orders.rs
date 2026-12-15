@@ -622,7 +622,8 @@ mod tests {
         );
     }
 
-    /// Issue #20: `execInst` bit 0 is post only (since version 4); an
+    /// Issues #20, #21: `execInst` bit 0 is post only and bit 1 reduce
+    /// only (since version 4); an
     /// unknown bit is `Unsupported`; a version 3 frame with the old block
     /// length (39) has no flag.
     #[test]
@@ -636,6 +637,8 @@ mod tests {
         assert_eq!(flags_of(&b), Ok(OrderFlags::NONE));
         b[MessageHeader::ENCODED_LENGTH + 39] = 1;
         assert_eq!(flags_of(&b), Ok(OrderFlags::POST_ONLY));
+        b[MessageHeader::ENCODED_LENGTH + 39] = 2;
+        assert_eq!(flags_of(&b), Ok(OrderFlags::REDUCE_ONLY));
         b[MessageHeader::ENCODED_LENGTH + 39] = 0x80;
         assert_eq!(flags_of(&b), Err(S1::Unsupported));
         // A version 3 client: block length 39, no `execInst`.

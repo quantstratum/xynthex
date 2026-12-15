@@ -90,6 +90,7 @@ const fn cancel_reason_name(r: CancelReason) -> &'static str {
         CancelReason::AutoDeleverage => "AutoDeleverage",
         CancelReason::ReplaceRejected => "ReplaceRejected",
         CancelReason::SessionClose => "SessionClose",
+        CancelReason::ReduceOnly => "ReduceOnly",
     }
 }
 

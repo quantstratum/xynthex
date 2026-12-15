@@ -72,36 +72,56 @@ pub struct OrderFlags {
     /// if it would take liquidity on entry (its limit reaches the best
     /// opposite price), or on a replace (the order then stays as it was).
     pub post_only: bool,
+    /// Reduce only (issue #21): the order may only reduce the account's
+    /// position on its instrument. It is rejected unless its side reduces
+    /// the position and its quantity, with the open quantity of the
+    /// account's other reduce-only orders on that side, is at most the
+    /// position's size; while it rests, it is cancelled when the position
+    /// no longer covers it (`CancelReason::ReduceOnly`).
+    pub reduce_only: bool,
 }
 
 impl OrderFlags {
     /// No flag.
-    pub const NONE: Self = Self { post_only: false };
+    pub const NONE: Self = Self {
+        post_only: false,
+        reduce_only: false,
+    };
 
     /// Post only.
-    pub const POST_ONLY: Self = Self { post_only: true };
+    pub const POST_ONLY: Self = Self {
+        post_only: true,
+        reduce_only: false,
+    };
+
+    /// Reduce only.
+    pub const REDUCE_ONLY: Self = Self {
+        post_only: false,
+        reduce_only: true,
+    };
 
     /// True when no flag is set.
     #[must_use]
     pub const fn is_none(self) -> bool {
-        !self.post_only
+        !self.post_only && !self.reduce_only
     }
 
     /// The flags as the bits of one byte, as the input tape and the
-    /// checkpoint carry them: bit 0 post only.
+    /// checkpoint carry them: bit 0 post only, bit 1 reduce only.
     #[must_use]
     pub const fn bits(self) -> u8 {
-        self.post_only as u8
+        self.post_only as u8 | (self.reduce_only as u8) << 1
     }
 
     /// The flags of `bits`, `None` when an unknown bit is set.
     #[must_use]
     pub const fn from_bits(bits: u8) -> Option<Self> {
-        if bits & !1 != 0 {
+        if bits & !0b11 != 0 {
             return None;
         }
         Some(Self {
             post_only: bits & 1 != 0,
+            reduce_only: bits & 0b10 != 0,
         })
     }
 }
@@ -332,6 +352,9 @@ pub struct OrderTable {
     live: crate::dirty::Journaled<OrderId, OrderEntry>,
     cl_ord_ids: BTreeMap<Owner, UsedIds>,
     last_order_id: u64,
+    /// The live reduce-only orders (issue #21): an index of `live`, kept
+    /// by every write and rebuilt on restore, never recorded.
+    reduce_only: BTreeSet<OrderId>,
 }
 
 impl OrderTable {
@@ -434,9 +457,10 @@ impl OrderTable {
             live: crate::dirty::Journaled::default(),
             cl_ord_ids,
             last_order_id,
+            reduce_only: BTreeSet::new(),
         };
-        for (id, entry) in live {
-            table.live.insert(id, entry);
+        for (_, entry) in live {
+            table.insert(entry);
         }
         table
     }
@@ -456,7 +480,16 @@ impl OrderTable {
 
     /// Adds a live order.
     pub(crate) fn insert(&mut self, entry: OrderEntry) {
+        if entry.flags.reduce_only {
+            self.reduce_only.insert(entry.id);
+        }
         self.live.insert(entry.id, entry);
+    }
+
+    /// The live reduce-only orders, in `OrderId` order (issue #21).
+    #[must_use]
+    pub const fn reduce_only(&self) -> &BTreeSet<OrderId> {
+        &self.reduce_only
     }
 
     /// Sets the leaves of the live order `id` (a fill); false if it is not
@@ -472,6 +505,7 @@ impl OrderTable {
 
     /// Removes a terminal order. Its `ClOrdId` stays used.
     pub(crate) fn remove(&mut self, id: OrderId) -> Option<OrderEntry> {
+        self.reduce_only.remove(&id);
         self.live.remove(&id)
     }
 
@@ -528,10 +562,9 @@ mod journal_tests {
             flags: OrderFlags::POST_ONLY,
             ..o
         };
-        assert!(
-            format!("{flagged:?}")
-                .ends_with("kind: Market, flags: OrderFlags { post_only: true } }")
-        );
+        assert!(format!("{flagged:?}").ends_with(
+            "kind: Market, flags: OrderFlags { post_only: true, reduce_only: false } }"
+        ));
     }
 
     fn entry(id: u64, account: u32) -> OrderEntry {

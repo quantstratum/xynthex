@@ -25,11 +25,11 @@ merges; other ADRs are written in parallel.
 ### 1. `OrderFlags` on `NewOrder` (issues #20, #21)
 
 `NewOrder` and the resting `OrderEntry` gain one field, `flags:
-OrderFlags { post_only }` (`crates/xynthex-core/src/orders.rs`).
+OrderFlags { post_only, reduce_only }` (`crates/xynthex-core/src/orders.rs`).
 Flags are a property of the order as submitted: a replace keeps them.
 `OrderFlags::NONE` is the old behaviour, so every existing caller passes
-`NONE` and nothing else changes. Bits: 0 post only; an unknown bit
-is refused by every decoder.
+`NONE` and nothing else changes. Bits: 0 post only, 1 reduce
+only; an unknown bit is refused by every decoder.
 
 **Tape.** A flagless order keeps input tag 10, byte for byte. A flagged
 order is the new tag 22: the tag 10 fields then the flags byte, which is
@@ -63,3 +63,45 @@ Edges: WS `newOrder.postOnly` (optional, left out when false); FIX
 `NewOrder.execInst` (bit 0) with block length 40, a version 3 frame of
 block length 39 still decodes with no flag. The frontend ticket has a
 Post only box on Limit (under More).
+
+### 3. Reduce only (issue #21)
+
+**Reject, not cap.** A reduce-only order is admitted only when its side
+reduces the account's position on the instrument and its quantity, plus
+the open quantity of the account's other live reduce-only orders on that
+side, is at most the position's size; otherwise it is rejected
+`RejectReason::ReduceOnlyWouldIncrease` (S1 33, distinct from S1 31
+`ReduceOnly`, which is the account's state). Capping would change the
+quantity the client sent and need an amended report on every edge; a
+reject keeps every report as it is and the client resends the size it
+wants. A replace may shrink a reduce-only order freely; growing it past
+the position is `ReplaceReject::ReduceOnlyWouldIncrease` and the order
+stays as it was.
+
+The position comes from the ledger: `LedgeredExchange::apply_admitted_from`
+reads it for a reduce-only `New` or a replace of a reduce-only order and
+hands it to the order flow through `Admission::reduce_only_position` (the
+gate's per-input value, like `closes_position`). Without a ledger
+(`AdmitAll`) it is unknown and a reduce-only order is refused.
+
+**Resting orders.** After every input (after the triggers), when any
+reduce-only order rests, the venue walks them per account, instrument and
+side in `OrderId` order, keeps each while the cumulative open quantity
+fits in the position on its reducing side, and cancels the rest whole
+with the new `CancelReason::ReduceOnly` (`xenc` terminal tag 10; WS
+`reduceOnly`, FIX `Text` `ReduceOnly`, SBE `cancelReason` 10). Cut
+rather than resize was rejected for the same reason as the cap. The live
+reduce-only orders are an index of the order table, rebuilt on restore
+and never recorded; with none resting the pass reads nothing and emits
+nothing, so runs without reduce-only orders keep their outputs.
+
+**Limit.** The check is at admission and after each input, not inside a
+sweep: an order that matches several resting orders of the account in
+one input (a plain order and a reduce-only one on the same side, both
+hit by one sweep) can still overshoot within that input. The pass then
+cancels what is left uncovered. Trigger children keep their own rule
+(`closable` at fire time) and are not flagged.
+
+Edges: WS `newOrder.reduceOnly`; FIX `ExecInst (18) = E` on a plain `D`
+(`6 E` for both flags); SBE `NewOrder.execInst` bit 1. The ticket has a
+Reduce only box on Limit and Market (under More).

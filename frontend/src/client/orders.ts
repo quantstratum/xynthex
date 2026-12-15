@@ -53,6 +53,8 @@ export interface Ticket {
   readonly close?: boolean;
   /** Post only (issue #20): the order rests or is rejected, it never takes. */
   readonly postOnly?: boolean;
+  /** Reduce only (issue #21): the order may only reduce the position. */
+  readonly reduceOnly?: boolean;
 }
 
 /**
@@ -693,6 +695,7 @@ export class OrdersClient {
       price: t.ordType === 'market' ? '0' : t.price.toString(),
       tif: t.tif,
       ...(t.postOnly === true ? { postOnly: true as const } : {}),
+      ...(t.reduceOnly === true ? { reduceOnly: true as const } : {}),
     });
     if (!sent) return null;
     const session = this.account.currentSession();

@@ -205,6 +205,53 @@
       }
     },
     {
+      "name": "order_rejected_reduce_only_would_increase",
+      "frame": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "ReduceOnlyWouldIncrease",
+        "subCode": 0,
+        "text": ""
+      },
+      "expect": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "ReduceOnlyWouldIncrease",
+        "subCode": 0,
+        "text": ""
+      }
+    },
+    {
       "name": "order_rejected_book",
       "frame": {
         "type": "orderRejected",
@@ -430,6 +477,47 @@
         "status": "cancelled",
         "terminal": "cancelled",
         "cancelReason": "sessionClose"
+      }
+    },
+    {
+      "name": "order_done_reduce_only",
+      "frame": {
+        "type": "orderDone",
+        "acctSeq": "12",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "cancelled",
+        "terminal": "cancelled",
+        "cancelReason": "reduceOnly"
+      },
+      "expect": {
+        "type": "orderDone",
+        "acctSeq": "12",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "5001",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "4",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "cancelled",
+        "terminal": "cancelled",
+        "cancelReason": "reduceOnly"
       }
     },
     {
@@ -1451,6 +1539,21 @@
         "price": "3001",
         "tif": "gtc",
         "postOnly": true
+      }
+    },
+    {
+      "name": "new_order_reduce_only",
+      "message": {
+        "type": "newOrder",
+        "reqId": "12",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "sell",
+        "qty": "1",
+        "ordType": "market",
+        "price": "0",
+        "tif": "ioc",
+        "reduceOnly": true
       }
     },
     {

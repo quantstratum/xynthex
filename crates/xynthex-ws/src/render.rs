@@ -64,6 +64,7 @@ pub const fn cancel_reason(r: CancelReason) -> &'static str {
         CancelReason::AutoDeleverage => "autoDeleverage",
         CancelReason::ReplaceRejected => "replaceRejected",
         CancelReason::SessionClose => "sessionClose",
+        CancelReason::ReduceOnly => "reduceOnly",
     }
 }
 

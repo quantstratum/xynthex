@@ -24,7 +24,7 @@ fn normal(frame: &OrderServer) -> Value {
         }
     }
     fn reason(map: &mut Map<String, Value>) {
-        const S1: [&str; 33] = [
+        const S1: [&str; 34] = [
             "UnknownInstrument",
             "NotActive",
             "DuplicateClOrdId",
@@ -58,6 +58,7 @@ fn normal(frame: &OrderServer) -> Value {
             "NotExternal",
             "ReduceOnly",
             "PostOnlyWouldCross",
+            "ReduceOnlyWouldIncrease",
         ];
         known(map, "reason", &S1);
     }
@@ -194,6 +195,7 @@ fn every_core_variant_has_a_wire_name_and_a_vector() {
         CancelReason::AutoDeleverage,
         CancelReason::ReplaceRejected,
         CancelReason::SessionClose,
+        CancelReason::ReduceOnly,
     ];
     let text = serde_json::to_string(&vectors()).expect("JSON");
     for o in outcomes {

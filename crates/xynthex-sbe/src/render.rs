@@ -59,6 +59,7 @@ pub const fn cancel_reason(r: CancelReason) -> u8 {
         CancelReason::AutoDeleverage => 7,
         CancelReason::ReplaceRejected => 8,
         CancelReason::SessionClose => 9,
+        CancelReason::ReduceOnly => 10,
     }
 }
 
