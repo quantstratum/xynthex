@@ -16,7 +16,13 @@ describe('site footer', () => {
     expect(XYNTHEX_VERSION).toBe(ws);
     render(<SiteFooter />);
     expect(screen.getByText(`Xynthex v${XYNTHEX_VERSION}`)).toBeTruthy();
-    expect(screen.getByRole('link').getAttribute('href')).toBe('https://quantstratum.com');
+    expect(screen.getByRole('link', { name: 'quantstratum.com ↗' }).getAttribute('href')).toBe(
+      'https://quantstratum.com',
+    );
+    const docs = screen.getByRole('link', { name: 'Documentation ↗' });
+    expect(docs.getAttribute('href')).toBe('https://xynthex-docs.quantstratum.com');
+    expect(docs.getAttribute('target')).toBe('_blank');
+    expect(docs.getAttribute('rel')).toBe('noopener noreferrer');
   });
 });
 
@@ -99,5 +105,18 @@ describe('login card (QA batch 1)', () => {
     const css = readFileSync(join(__dirname, '../src/ui/ui.module.css'), 'utf8');
     const rule = /\.button \{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(rule).toMatch(/box-sizing: border-box/);
+  });
+});
+
+describe('login page: documentation link', () => {
+  it('links the documentation site from the pitch and the footer, in a new tab', () => {
+    render(<TokenGate onToken={() => undefined} error={null} />);
+    const pitch = screen.getByRole('link', { name: 'Read the documentation ↗' });
+    expect(pitch.getAttribute('href')).toBe('https://xynthex-docs.quantstratum.com');
+    expect(pitch.getAttribute('target')).toBe('_blank');
+    expect(pitch.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(screen.getByRole('link', { name: 'Documentation ↗' }).getAttribute('href')).toBe(
+      'https://xynthex-docs.quantstratum.com',
+    );
   });
 });
