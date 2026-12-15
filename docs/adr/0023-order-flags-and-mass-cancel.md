@@ -1,7 +1,6 @@
-# ADR (number on merge): order flags, mass cancel and OCO over FIX
+# ADR 0023: order flags, mass cancel and OCO over FIX
 
-Status: accepted (issues #20, #21, #22, #23). The number is given when it
-merges; other ADRs are written in parallel.
+Status: accepted (issues #20, #21, #22, #23).
 
 ## Context
 

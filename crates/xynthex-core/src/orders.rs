@@ -65,7 +65,7 @@ pub enum OrderKind {
 /// A flag is part of the recorded input and of the live order, so a
 /// replace keeps it. An order with no flag encodes as it did before the
 /// flags existed, in the input tape and in the checkpoint
-/// (`docs/adr/order-flags-and-mass-cancel.md`).
+/// (`docs/adr/0023-order-flags-and-mass-cancel.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct OrderFlags {
     /// Post only (maker only): the order is rejected, and nothing trades,
