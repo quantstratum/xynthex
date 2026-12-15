@@ -3301,7 +3301,13 @@ Building the client showed what the list above left open:
   `error {id, reason}`, and the answer is `sessionInfo {session, account,
   cod, cashDecimals, xyzQuantum}` (template 110). The client never opens
   a session by itself, also not after a reconnect: a lost connection
-  ends the session (section 5.5) and the user opens a new one.
+  ends the session (section 5.5) and the user opens a new one. A
+  connection opens one session at most, so the web client sends the
+  user's Open on a new connection when the current one already sent its
+  `openSession` (a reopen after `closeSession`, QA 29): it drops the
+  socket, connects again and sends the open once welcomed. That open is
+  the user's click, carried over; a loss of the new socket before its
+  welcome drops it, as for Connect.
 - Requests: `newOrder {reqId, clOrdId, instrument, side, qty, ordType,
   price, tif, postOnly?, reduceOnly?}` (`price` in ticks, `"0"` for a
   market order; `postOnly` (issue #20) and `reduceOnly` (issue #21)

@@ -505,7 +505,9 @@ export function TicketPanel({
   }
   const session = orders.account.sessionState();
   const open = session === 'open';
-  const connected = orders.connectionState() === 'open';
+  // A reopen swaps the socket on purpose (QA 29): it reads as opening, not as a lost stream.
+  const reopening = orders.reopening();
+  const connected = orders.connectionState() === 'open' || reopening;
   // One order at a time from the ticket (O3): Send stays disabled from the
   // click until the response or the edge reject with its reqRef.
   const pendingReq = orders.pendingRequest('newOrder');
@@ -1133,6 +1135,7 @@ export function TicketPanel({
                         className={`${ui.button} ${ui.block} ${ui.large}`}
                         disabled={
                           session === 'opening' ||
+                          reopening ||
                           session === 'closing' ||
                           orders.account.runEnded() ||
                           orders.openRetryAt() !== null
@@ -1142,7 +1145,7 @@ export function TicketPanel({
                           if (orders.openSession(cod)) holdFocus('field');
                         }}
                       >
-                        {session === 'opening'
+                        {session === 'opening' || reopening
                           ? 'Opening the order session…'
                           : orders.hadSession()
                             ? 'Reopen order session'

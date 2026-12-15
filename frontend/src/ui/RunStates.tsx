@@ -745,13 +745,13 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
         <button
           type="button"
           className={`${ui.button} ${ui.small}`}
-          disabled={st === 'opening'}
+          disabled={st === 'opening' || orders.reopening()}
           title={`Reopen the order session to trade${codOnReopen(orders.preferredCod())}`}
           onClick={() => {
             orders.openSession(orders.preferredCod());
           }}
         >
-          {st === 'opening' ? 'Reopening…' : 'Reopen order session'}
+          {st === 'opening' || orders.reopening() ? 'Reopening…' : 'Reopen order session'}
         </button>
       )}
       {(held !== null || !reopen) && (
@@ -782,7 +782,8 @@ export function ReconnectBanner({
   useOrdersVersion(orders);
   useAccountKey(orders, 'session');
   const marketLost = store.connectionState() !== 'open' && market.fatal() === null;
-  const ordersLost = orders.connectionState() !== 'open';
+  // A reopen swaps the socket on purpose (QA 29): not a lost stream.
+  const ordersLost = orders.connectionState() !== 'open' && !orders.reopening();
   useTick(marketLost || ordersLost, 250);
   if (!marketLost && !ordersLost) {
     // Back after a reconnect: the session is not reopened by itself (ADR
@@ -808,12 +809,12 @@ export function ReconnectBanner({
         <button
           type="button"
           className={`${ui.button} ${ui.small}`}
-          disabled={st === 'opening'}
+          disabled={st === 'opening' || orders.reopening()}
           onClick={() => {
             orders.openSession(orders.preferredCod());
           }}
         >
-          {st === 'opening' ? 'Reopening…' : 'Reopen order session'}
+          {st === 'opening' || orders.reopening() ? 'Reopening…' : 'Reopen order session'}
         </button>
       </div>
     );
