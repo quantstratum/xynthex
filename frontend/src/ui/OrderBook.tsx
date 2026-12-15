@@ -37,11 +37,14 @@ import { readBookPrefs, writeBookPrefs, type BarMode } from './bookPrefs';
 import { themeStorage, useThemeName } from './theme';
 import { onTabKeys, tabProps } from './tabs';
 import styles from './Book.module.css';
-import { browserReloadEnv, importOrReload } from './staleBuild';
+import { browserReloadEnv, importOrReload, takeReloadView } from './staleBuild';
 import ui from './ui.module.css';
 
+/** The Depth tab, kept across the reload its chunk may cause (QA 30a). */
+export const DEPTH_VIEW = 'book:depth';
+
 const DepthChart = lazy(() =>
-  importOrReload(() => import('./chart/DepthChart'), browserReloadEnv()).then((m) => ({
+  importOrReload(() => import('./chart/DepthChart'), browserReloadEnv(), DEPTH_VIEW).then((m) => ({
     default: m.DepthChart,
   })),
 );
@@ -305,7 +308,9 @@ export function OrderBook({
     setBars(b);
     writeBookPrefs(themeStorage(), { bars: b });
   };
-  const [tab, setTab] = useState<'book' | 'trades' | 'depth'>('book');
+  const [tab, setTab] = useState<'book' | 'trades' | 'depth'>(() =>
+    takeReloadView(DEPTH_VIEW, browserReloadEnv()) ? 'depth' : 'book',
+  );
   const tabs =
     trades === undefined ? (['book', 'depth'] as const) : (['book', 'trades', 'depth'] as const);
   const shown = trades === undefined && tab === 'trades' ? 'book' : tab;

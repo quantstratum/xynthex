@@ -13,9 +13,16 @@ export const CHUNK_RELOAD_KEY = 'xynthex.chunkReload';
 /** How long one reload covers: a second failure within it is shown. */
 export const CHUNK_RELOAD_WINDOW_MS = 60_000;
 
+/**
+ * QA 30a: the view whose lazy chunk caused the reload (the order book's
+ * Depth tab), so the reloaded page shows it again instead of its default.
+ * Read once by {@link takeReloadView}; no other UI state is kept.
+ */
+export const CHUNK_VIEW_KEY = 'xynthex.chunkView';
+
 export interface ReloadEnv {
   /** This tab's sessionStorage; `null` when unavailable (then no reload). */
-  readonly storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+  readonly storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
   readonly reload: () => void;
   readonly now: () => number;
 }
@@ -52,15 +59,22 @@ function lastReload(env: ReloadEnv): number | null {
 
 /**
  * `load()`, or one reload of the page when it fails and none was made in
- * the last minute; otherwise its error.
+ * the last minute; otherwise its error. `view` names what asked for the
+ * chunk when that is a choice the user made (a tab): the reloaded page
+ * restores it with {@link takeReloadView}.
  */
-export function importOrReload<T>(load: () => Promise<T>, env: ReloadEnv): Promise<T> {
+export function importOrReload<T>(
+  load: () => Promise<T>,
+  env: ReloadEnv,
+  view?: string,
+): Promise<T> {
   return load().catch((e: unknown) => {
     const now = env.now();
     const last = lastReload(env);
     if (env.storage !== null && (last === null || now - last > CHUNK_RELOAD_WINDOW_MS)) {
       try {
         env.storage.setItem(CHUNK_RELOAD_KEY, String(now));
+        if (view !== undefined) env.storage.setItem(CHUNK_VIEW_KEY, view);
         env.reload();
         // The page is going away: nothing renders meanwhile.
         return new Promise<T>(() => undefined);
@@ -70,6 +84,22 @@ export function importOrReload<T>(load: () => Promise<T>, env: ReloadEnv): Promi
     }
     throw e;
   });
+}
+
+/**
+ * Whether the page was just reloaded for `view`'s chunk (QA 30a): true
+ * once, within the reload's minute; the mark is cleared when read, so a
+ * later mount shows its default again.
+ */
+export function takeReloadView(view: string, env: ReloadEnv): boolean {
+  try {
+    if (env.storage?.getItem(CHUNK_VIEW_KEY) !== view) return false;
+    env.storage.removeItem(CHUNK_VIEW_KEY);
+    const last = lastReload(env);
+    return last !== null && env.now() - last <= CHUNK_RELOAD_WINDOW_MS;
+  } catch {
+    return false;
+  }
 }
 
 interface BoundaryProps {

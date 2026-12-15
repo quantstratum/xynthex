@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-15
+
+### Fixed
+
+- After the one automatic reload a stale chunk causes, the order book opens the view that asked for it (Depth) instead of Book (QA 30).
+- During a deliberate reopen of the order session, the screen reader status says "orders opening", not "orders reconnecting" (QA 30).
+
 ## [1.1.3] - 2026-12-15
 
 ### Fixed
