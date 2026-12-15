@@ -5,6 +5,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -243,10 +244,11 @@ function Stat({
   note = false,
   width,
   valueClass,
+  dropped = false,
   children,
 }: {
   label: string;
-  title?: string;
+  title?: string | undefined;
   /** The label carries a note (dotted underline and the title): "since connect" values. */
   note?: boolean;
   /**
@@ -256,10 +258,19 @@ function Stat({
   width?: number;
   /** A class for the value: a least width that changes with the layout (the expiry's). */
   valueClass?: string | undefined;
+  /**
+   * Out of the header's line (QA 84): kept in the DOM, out of the flow and
+   * invisible, so its width is still measured; its value is in the "+n" popover.
+   */
+  dropped?: boolean;
   children: ReactNode;
 }) {
   return (
-    <span className={styles.stat} title={title}>
+    <span
+      className={dropped ? `${styles.stat} ${styles.dropped}` : styles.stat}
+      title={title}
+      data-stat={label}
+    >
       <span className={`${ui.caption} ${ui.muted} ${note ? styles.noted : ''}`}>
         {label}
         {note && <span className={styles.srOnly}> (since this client connected)</span>}
@@ -294,6 +305,175 @@ export function statWidths(dp: number) {
   } as const;
 }
 
+/** A stat of the instrument header: its `Stat` props and value, in the order it is dropped last. */
+export interface HeaderStat {
+  readonly key: string;
+  readonly label: string;
+  readonly title?: string | undefined;
+  readonly note?: boolean;
+  readonly width?: number;
+  readonly valueClass?: string | undefined;
+  readonly value: ReactNode;
+}
+
+/**
+ * How many of the stats, in priority order, fit on one line of `room` px
+ * (QA 84): whole stats with `gap` px between them; when some do not fit,
+ * the "+n" button (`more` px, after a gap) must fit too, so the last
+ * shown stats give way to it. A stat is shown whole or not at all, and so
+ * is the button: with no room even for it, it is not shown (`more` false).
+ */
+export function fitCount(
+  widths: readonly number[],
+  gap: number,
+  room: number,
+  more: number,
+): { readonly shown: number; readonly more: boolean } {
+  // Sub-pixel layout: a sum may pass the room by rounding only.
+  const slack = 0.01;
+  const ends: number[] = [];
+  let used = 0;
+  for (const [k, w] of widths.entries()) {
+    used += (k > 0 ? gap : 0) + w;
+    if (used > room + slack) break;
+    ends.push(used);
+  }
+  if (ends.length === widths.length) return { shown: ends.length, more: false };
+  let k = ends.length;
+  while (k > 0 && (ends[k - 1] ?? 0) + gap + more > room + slack) k -= 1;
+  return { shown: k, more: k > 0 || more <= room + slack };
+}
+
+/** The expiry in full (date, time and zone) or as its day, whichever keeps more stats (QA 84). */
+type ExpiryForm = 'long' | 'short';
+
+/**
+ * The instrument header's stats on one line that never wraps (QA 84): the
+ * line takes the free width up to the simulated clock, the stats that do
+ * not fit drop whole from the end of `stats` (their priority order), and
+ * a "+n" button opens them in a popover. Measured (ResizeObserver on the
+ * line, each stat and the button), so it holds at any width; each value
+ * has its fixed least width, so a tick moves nothing. A future's expiry
+ * shows its date and time when that keeps as many stats as its day alone.
+ */
+function FitTicker({ stats }: { stats: readonly HeaderStat[] }) {
+  const line = useRef<HTMLSpanElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const gapProbe = useRef<HTMLSpanElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState<{ shown: number; more: boolean; form: ExpiryForm }>({
+    shown: stats.length,
+    more: false,
+    form: 'long',
+  });
+  // The popover's left edge in the header's stats when open, under its button.
+  const [openAt, setOpenAt] = useState<number | null>(null);
+  const close = useCallback(() => {
+    setOpenAt(null);
+  }, []);
+  usePopover(openAt !== null, close, moreButton, panel);
+  const keys = stats.map((s) => s.key).join(' ');
+  useLayoutEffect(() => {
+    const el = line.current;
+    if (el === null) return;
+    const items = () => [...el.querySelectorAll<HTMLElement>(':scope > [data-stat]')];
+    const measure = () => {
+      const room = el.getBoundingClientRect().width;
+      // The gap between stats, as laid out (a probe as wide as it).
+      const gap = gapProbe.current?.getBoundingClientRect().width ?? 0;
+      const more = moreButton.current?.getBoundingClientRect().width ?? 0;
+      // Both forms of the expiry, measured in place; the form React
+      // rendered is put back before the state is set.
+      const rendered = el.dataset.expiryForm;
+      const count = (form: ExpiryForm) => {
+        el.dataset.expiryForm = form;
+        return fitCount(
+          items().map((s) => s.getBoundingClientRect().width),
+          gap,
+          room,
+          more,
+        );
+      };
+      const long = count('long');
+      const short = count('short');
+      if (rendered !== undefined) el.dataset.expiryForm = rendered;
+      const next =
+        long.shown >= short.shown
+          ? { ...long, form: 'long' as const }
+          : { ...short, form: 'short' as const };
+      setFit((f) =>
+        f.shown === next.shown && f.more === next.more && f.form === next.form ? f : next,
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    for (const s of items()) ro.observe(s);
+    if (moreButton.current !== null) ro.observe(moreButton.current);
+    return () => {
+      ro.disconnect();
+    };
+  }, [keys]);
+  const shown = Math.min(fit.shown, stats.length);
+  const hidden = stats.slice(shown);
+  // Nothing hidden: the popover has nothing to show.
+  const withMore = fit.more && hidden.length > 0;
+  const isOpen = openAt !== null && withMore;
+  const names = hidden.map((s) => s.label).join(', ');
+  const stat = (s: HeaderStat, dropped: boolean) => (
+    <Stat
+      key={s.key}
+      label={s.label}
+      title={s.title}
+      {...(s.note === undefined ? {} : { note: s.note })}
+      {...(s.width === undefined ? {} : { width: s.width })}
+      valueClass={s.valueClass}
+      dropped={dropped}
+    >
+      {s.value}
+    </Stat>
+  );
+  return (
+    <>
+      <span className={styles.ticker} ref={line} data-expiry-form={fit.form}>
+        {stats.map((s, k) => stat(s, k >= shown))}
+        <span ref={gapProbe} className={styles.gapProbe} aria-hidden="true" />
+        {/* Kept in the DOM when nothing is hidden, out of the flow, so its
+            width is known before it is needed. */}
+        <button
+          ref={moreButton}
+          type="button"
+          className={withMore ? styles.more : `${styles.more} ${styles.dropped}`}
+          aria-expanded={isOpen}
+          aria-haspopup="dialog"
+          aria-label={`${String(hidden.length)} more: ${names}`}
+          title={`Also: ${names}`}
+          onClick={(e) => {
+            const b = e.currentTarget;
+            setOpenAt((at) =>
+              at === null ? b.offsetLeft + (b.parentElement?.offsetLeft ?? 0) : null,
+            );
+          }}
+        >
+          +{String(hidden.length)}
+        </button>
+      </span>
+      {isOpen && (
+        <div
+          ref={panel}
+          className={styles.morePanel}
+          role="dialog"
+          aria-label="more instrument stats"
+          style={{ left: `${String(openAt)}px` }}
+        >
+          {hidden.map((s) => stat(s, false))}
+        </div>
+      )}
+    </>
+  );
+}
+
 const kindBadge = (i: Instrument): string =>
   typeof i.kind === 'string'
     ? { Spot: 'SPOT', Future: 'FUT', Perpetual: 'PERP', Option: 'OPT' }[i.kind]
@@ -321,7 +501,7 @@ function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint 
       ? undefined
       : list.find((i) => i.kind === 'Option' && i.expiry === expiry)?.settlementWindow;
   return (
-    <span className={styles.ticker}>
+    <span className={styles.chainTicker}>
       <span className={styles.chainTitle}>
         <strong>{under} Options</strong>
         <span className={ui.badge}>
@@ -391,7 +571,8 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
   // options chain counts it (useMinute).
   const minute = useMinute(store);
   const i = store.instrument(id);
-  if (i === undefined) return null;
+  // The header's room is kept (it takes the free width) until the definition arrives.
+  if (i === undefined) return <span className={styles.quote} />;
   const trades = store.trades(id);
   const last = trades[0];
   const prev = trades[1];
@@ -455,6 +636,115 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
           funding === null ? '' : `; last published ${pctText(funding.rate)}`
         }`
       : `Funding ${fundingText ?? ''}: the last published rate`;
+  // In priority order (QA 84): the narrow header drops the last first,
+  // whole. Funding, and a future's expiry and basis, next to Mark.
+  const stats: HeaderStat[] = [
+    {
+      key: 'mark',
+      label: 'Mark',
+      width: widths.price,
+      title: markText === null ? undefined : `Mark ${markText}`,
+      value: markText ?? '—',
+    },
+  ];
+  if (i.kind === 'Perpetual') {
+    stats.push({
+      key: 'funding',
+      label: 'Funding',
+      width: widths.funding,
+      title: fundingText === null ? undefined : fundingTitle,
+      value: (
+        <>
+          {fundingText ?? '—'}
+          {countdown !== null && <span className={ui.muted}> · {countdown}</span>}
+        </>
+      ),
+    });
+  }
+  if (future) {
+    stats.push(
+      {
+        key: 'expiry',
+        label: 'Expiry',
+        valueClass: styles.expiryValue,
+        title: `Expiry ${expiryText ?? ''}${
+          leftText === null ? '' : leftText === 'expired' ? ', expired' : `, in ${leftText}`
+        } on the simulated clock. ${settleTitle}`,
+        value: (
+          <>
+            {/* The date and time in UTC, or the day alone (08 Jan) when the
+                full form would cost a stat (FitTicker). */}
+            <span className={styles.expiryLong} data-expiry="long">
+              {expiryText}
+            </span>
+            <span className={styles.expiryShort} data-expiry="short">
+              {formatExpiryShort(i.expiry)}
+            </span>
+            {leftText !== null && <span className={ui.muted}> · {leftText}</span>}
+          </>
+        ),
+      },
+      {
+        key: 'basis',
+        label: 'Basis',
+        width: widths.basis,
+        title:
+          basisText === null
+            ? 'Basis: mark minus index, with its basis points of the index'
+            : `Basis ${basisText}: mark ${markText ?? ''} minus index ${indexText ?? ''}, with its basis points of the index`,
+        value: basisText ?? '—',
+      },
+    );
+  }
+  stats.push(
+    {
+      key: 'index',
+      label: 'Index',
+      width: widths.price,
+      title: indexText === null ? undefined : `Index ${indexText}`,
+      value: indexText ?? '—',
+    },
+    {
+      key: 'change',
+      label: 'Run change',
+      note: true,
+      width: widths.change,
+      title: "Since this client connected: the run's earlier trades are not on the wire",
+      value:
+        change === null ? (
+          '—'
+        ) : (
+          <span className={tone(change)}>
+            {change > 0n ? '+' : ''}
+            {showPrice(change as Ticks, i.tick)}{' '}
+            {pct === null ? '' : `${change > 0n ? '+' : ''}${formatExact(pct)}%`}
+          </span>
+        ),
+    },
+  );
+  const volume: HeaderStat = {
+    key: 'volume',
+    label: 'Run volume',
+    note: true,
+    width: widths.volume,
+    title: `In ${i.underlying ?? 'the underlying'}, since this client connected: the run's earlier trades are not on the wire`,
+    value: totals === null ? '—' : showQuantity(totals.volume, underlyingStep(i)),
+  };
+  // A future's settlement before the run's volume: how it settles is
+  // about the contract, the volume about this connection.
+  if (future) {
+    stats.push(
+      {
+        key: 'settlement',
+        label: 'Settlement',
+        title: settleTitle,
+        value: settleText ?? 'Cash · index TWAP',
+      },
+      volume,
+    );
+  } else {
+    stats.push(volume);
+  }
   return (
     <span className={styles.quote}>
       <span
@@ -469,95 +759,7 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
           {last ? showPrice(last.price, i.tick) : '—'}
         </span>
       </span>
-      <span className={styles.ticker}>
-        <Stat
-          label="Mark"
-          width={widths.price}
-          {...(markText === null ? {} : { title: `Mark ${markText}` })}
-        >
-          {markText ?? '—'}
-        </Stat>
-        {/* Funding next to Mark: the narrow header drops the later stats first, whole. */}
-        {i.kind === 'Perpetual' && (
-          <Stat
-            label="Funding"
-            width={widths.funding}
-            {...(fundingText === null ? {} : { title: fundingTitle })}
-          >
-            {fundingText ?? '—'}
-            {countdown !== null && <span className={ui.muted}> · {countdown}</span>}
-          </Stat>
-        )}
-        {/* A future's expiry and basis next to Mark, as the perpetual's funding. */}
-        {future && (
-          <Stat
-            label="Expiry"
-            valueClass={styles.expiryValue}
-            title={`Expiry ${expiryText ?? ''}${
-              leftText === null ? '' : leftText === 'expired' ? ', expired' : `, in ${leftText}`
-            } on the simulated clock. ${settleTitle}`}
-          >
-            {/* The date and time in UTC; under 1280 px the day alone (08 Jan),
-                so the expiry still shows beside Mark at 768 px. */}
-            <span className={styles.expiryLong} data-expiry="long">
-              {expiryText}
-            </span>
-            <span className={styles.expiryShort} data-expiry="short">
-              {formatExpiryShort(i.expiry)}
-            </span>
-            {leftText !== null && <span className={ui.muted}> · {leftText}</span>}
-          </Stat>
-        )}
-        {future && (
-          <Stat
-            label="Basis"
-            width={widths.basis}
-            title={
-              basisText === null
-                ? 'Basis: mark minus index, with its basis points of the index'
-                : `Basis ${basisText}: mark ${markText ?? ''} minus index ${indexText ?? ''}, with its basis points of the index`
-            }
-          >
-            {basisText ?? '—'}
-          </Stat>
-        )}
-        <Stat
-          label="Index"
-          width={widths.price}
-          {...(indexText === null ? {} : { title: `Index ${indexText}` })}
-        >
-          {indexText ?? '—'}
-        </Stat>
-        <Stat
-          label="Run change"
-          note
-          width={widths.change}
-          title="Since this client connected: the run's earlier trades are not on the wire"
-        >
-          {change === null ? (
-            '—'
-          ) : (
-            <span className={tone(change)}>
-              {change > 0n ? '+' : ''}
-              {showPrice(change as Ticks, i.tick)}{' '}
-              {pct === null ? '' : `${change > 0n ? '+' : ''}${formatExact(pct)}%`}
-            </span>
-          )}
-        </Stat>
-        <Stat
-          label="Run volume"
-          note
-          width={widths.volume}
-          title={`In ${i.underlying ?? 'the underlying'}, since this client connected: the run's earlier trades are not on the wire`}
-        >
-          {totals === null ? '—' : showQuantity(totals.volume, underlyingStep(i))}
-        </Stat>
-        {future && (
-          <Stat label="Settlement" title={settleTitle}>
-            {settleText ?? 'Cash · index TWAP'}
-          </Stat>
-        )}
-      </span>
+      <FitTicker stats={stats} />
     </span>
   );
 }
@@ -726,7 +928,8 @@ export function TopBar({
       )}
       {screen === 'chain' && <ChainHeader market={market} expiry={chainExpiry} />}
       {screen === 'portfolio' && <PortfolioHeader orders={orders} />}
-      <span className={ui.spacer} />
+      {/* The instrument header takes the free width itself (QA 84). */}
+      {!(screen === 'trade' && selected !== null) && <span className={ui.spacer} />}
       <span className={styles.clock}>
         <Clock store={store} fallback={publicStatus} />
       </span>

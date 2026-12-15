@@ -101,7 +101,7 @@ import { contractHint } from './contract';
 import { HISTORY_NOT_LOADED, missingTitle, runChangeReopens, runRealized } from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
-import { LiquidationPrice, specOf, TicketPreview } from './TicketPreview';
+import { LiquidationPrice, specOf, TicketPreview, type WalkLevels } from './TicketPreview';
 import { kCash, SCENARIO_RULE } from '../store/preview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import ui from './ui.module.css';
@@ -982,15 +982,27 @@ export function TicketPanel({
                     </span>
                   </div>
                 )}
-                <TicketPreview
-                  account={orders.account}
-                  market={market}
-                  i={i}
-                  side={side}
-                  ordType={ordType}
-                  price={price}
-                  qty={qty}
-                />
+                {ordType === 'market' && market !== undefined ? (
+                  <MarketTicketPreview
+                    account={orders.account}
+                    market={market}
+                    i={i}
+                    side={side}
+                    ordType={ordType}
+                    price={price}
+                    qty={qty}
+                  />
+                ) : (
+                  <TicketPreview
+                    account={orders.account}
+                    market={market}
+                    i={i}
+                    side={side}
+                    ordType={ordType}
+                    price={price}
+                    qty={qty}
+                  />
+                )}
                 <button
                   type="button"
                   className={`${ui.badge} ${styles.estimateBadge}`}
@@ -1611,11 +1623,33 @@ function useBookWalk(
   buy: boolean,
   qty: string,
 ): BookWalk | null {
+  const levels = useBookSide(market, i, buy);
+  const lots = ticketLots(qty, i);
+  return lots === null ? null : walkBook(levels, lots, i);
+}
+
+/**
+ * The live side of the book a market order walks (asks for a buy, bids
+ * for a sell), `undefined` while the stream is not open or the book is
+ * not live (it would be stale).
+ */
+function useBookSide(market: MarketStore, i: Instrument, buy: boolean): WalkLevels | undefined {
   useStoreKey(market, `book:${i.id}`);
   useStoreKey(market, 'connection');
-  const lots = ticketLots(qty, i);
   const book = market.connectionState() === 'open' ? market.book(i.id) : undefined;
-  return lots === null ? null : walkBook(buy ? book?.asks : book?.bids, lots, i);
+  return buy ? book?.asks : book?.bids;
+}
+
+/**
+ * A market ticket's fee, margin, collateral after and max size (QA 85):
+ * `TicketPreview` on the live side of the book, walked as the notional
+ * row walks it.
+ */
+function MarketTicketPreview(
+  props: Omit<Parameters<typeof TicketPreview>[0], 'levels' | 'market'> & { market: MarketStore },
+) {
+  const levels = useBookSide(props.market, props.i, props.side === 'buy');
+  return <TicketPreview {...props} levels={levels} />;
 }
 
 /**

@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-12-15
+
+### Fixed
+
+- Frontend: the instrument header keeps its figures on one line and drops whole ones by priority when they do not fit (futures: Mark, Expiry, Basis, Index, Run change, Settlement, Run volume; perpetual: Mark, Funding, Index, Run change, Run volume); the hidden ones are listed behind a "+n" button. 1.0.14 clipped them, hiding a future's expiry. Under 1563 px the run pill leaves out the run id (in its title) and the wordmark goes; under 1100 px the account chip shows its icon.
+- Frontend: a Market order's IM · FEE breakdown estimates the fee, initial margin, collateral after and max size from the book walk, as Limit does from its price.
+
 ## [1.0.14] - 2026-12-15
 
 ### Added

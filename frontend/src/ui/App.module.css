@@ -88,22 +88,93 @@
 /* The instrument's stats give way first when the bar is narrow, so the run
    state, the connections and the account chip stay whole. */
 /* The last price, then the stats: the price never shrinks, the stats
-   give way. */
+   take the free width up to the simulated clock (QA 84; the bar has no
+   spacer then). */
 .quote {
+  position: relative;
   display: flex;
-  flex: 0 1 auto;
+  flex: 1 1 0;
   align-items: flex-start;
   column-gap: 14px;
   min-width: 0;
 }
-/* Centred on the stats' first line (32 px), as when it was one of them. */
+/* Centred on the stats' line (32 px), as when it was one of them. */
 .quote > .last {
   flex: none;
   margin-top: 2px;
 }
+/* One line that never wraps (QA 84): FitTicker (Shell.tsx) measures the
+   stats and drops whole ones from the end of their priority order, with a
+   "+n" button for them; nothing is ever cut. */
 .ticker {
-  /* Stats that do not fit wrap onto a second line that is cut off: a stat
-     is shown whole or not at all, never cut mid word. */
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  --ticker-gap: 14px;
+  column-gap: var(--ticker-gap);
+  height: 34px;
+  min-width: 0;
+  overflow: hidden;
+}
+/* A dropped stat (and the "+n" button with nothing hidden): out of the
+   flow and invisible, still laid out at its own width to be measured. */
+.ticker > .dropped {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+}
+/* As wide as the gap between stats: FitTicker measures it. */
+.gapProbe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--ticker-gap);
+  height: 0;
+  visibility: hidden;
+}
+.more {
+  flex: none;
+  align-self: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.more:hover,
+.more[aria-expanded='true'] {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+/* The ring inside the button: the line clips what passes its edges. */
+.more:focus-visible {
+  outline-offset: -2px;
+}
+.morePanel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 8px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+}
+/* The Options Chain header: its stats wrap onto a second line that is cut
+   off, so a stat is shown whole or not at all. */
+.chainTicker {
   display: flex;
   flex: 0 1 auto;
   flex-wrap: wrap;
@@ -119,7 +190,7 @@
 /* An empty first item on the visible line: a stat that does not fit even
    alone wraps to the hidden line instead of being cut there (the first
    item of a line is never wrapped). Its margin cancels the gap after it. */
-.ticker::before {
+.chainTicker::before {
   content: '';
   flex: none;
   width: 0;
@@ -773,25 +844,24 @@
 
 /* A future's expiry (QA 80): its least width holds the longest text, so
    the countdown never moves the stats after it: `2027-01-08 08:00 UTC ·
-   364d 23h` (31 characters), and under 1280 px the day alone, `08 Jan ·
-   364d 23h` (17), which keeps it beside Mark at 1024 px; half a character
-   more for sub-pixel rounding, as statWidths. */
+   364d 23h` (31 characters), or the day alone, `08 Jan · 364d 23h` (17),
+   when the full form would cost a stat (QA 84: FitTicker picks the form
+   by measuring both); half a character more for sub-pixel rounding, as
+   statWidths. */
 .expiryValue {
   min-width: 31.5ch;
 }
 .expiryShort {
   display: none;
 }
-@media (width < 1280px) {
-  .expiryValue {
-    min-width: 17.5ch;
-  }
-  .expiryLong {
-    display: none;
-  }
-  .expiryShort {
-    display: inline;
-  }
+.ticker[data-expiry-form='short'] .expiryValue {
+  min-width: 17.5ch;
+}
+.ticker[data-expiry-form='short'] .expiryLong {
+  display: none;
+}
+.ticker[data-expiry-form='short'] .expiryShort {
+  display: inline;
 }
 
 /* "Since connect" labels: a dotted underline says the title carries a note. */
@@ -976,7 +1046,8 @@
   /* No floor: the last price is apart and never shrinks, and the stats
      drop whole when they do not fit (a floor here made them overflow and
      paint over the run pill and the account chip). */
-  .ticker {
+  .ticker,
+  .chainTicker {
     --ticker-gap: 12px;
   }
   /* At 1280 px the clock shows its time of day only: no k and lag line
@@ -1020,24 +1091,33 @@
     display: none;
   }
 }
-/* Under 1100 px the pill keeps the phase and the time left; the run id
-   stays in the pill's title. */
-@media (width < 1100px) {
+/* In the compact header (1563 px and under, as the streams' count) the
+   room is the instrument stats' (QA 84: at 1440 px a future keeps Mark,
+   Expiry, Basis and Index, the perpetual its five): the pill keeps the
+   phase and the time left, the run id stays in its title; the logo stays
+   without the wordmark. */
+@media (max-width: 1563px) {
   .runState .runId,
   .runState .sep {
     display: none;
   }
+  .wordmark {
+    display: none;
+  }
+}
+/* Under 1100 px the account chip is its icon and chevron (its name is the
+   button's label and title), so the stats keep Mark and the "+n" button. */
+@media (width < 1100px) {
+  .accountName {
+    display: none;
+  }
 }
 /* Under 1024 px (no full layout is promised there, but the header fits):
-   the wordmark goes (the streams are already the compact count from 1280
-   down); the instrument stats already drop whole as the ticker narrows. */
+   a narrower bar; the instrument stats drop whole as the ticker narrows. */
 @media (width < 1024px) {
   .bar {
     gap: 12px;
     padding: 0 10px;
-  }
-  .wordmark {
-    display: none;
   }
 }
 /* Under 640 px: the stats go, the last price stays; the account chip is
@@ -1048,6 +1128,7 @@
     padding: 0 8px;
   }
   .divider,
+  .chainTicker,
   .ticker,
   .selector > :nth-child(2),
   .accountName {

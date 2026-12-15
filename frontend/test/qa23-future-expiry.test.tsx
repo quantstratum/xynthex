@@ -196,8 +196,10 @@ describe('80: a dated future shows its expiry, time left, basis and settlement',
     expect(stat('Basis').getAttribute('title')).toBe(
       'Basis +1.25 · +12.5 bps: mark 1,001.25 minus index 1,000.00, with its basis points of the index',
     );
-    // In order: Mark, then the future's own stats, before Index and the run's.
-    const stats = ['Mark', 'Expiry', 'Basis', 'Index', 'Run change', 'Run volume', 'Settlement'];
+    // In order: Mark, then the future's own stats, before Index and the
+    // run's; the settlement before the run's volume (QA 84: the priority
+    // order in which the narrow header keeps them).
+    const stats = ['Mark', 'Expiry', 'Basis', 'Index', 'Run change', 'Settlement', 'Run volume'];
     const labels = [...document.querySelectorAll('header [title] > span:first-child')]
       .map((s) => s.textContent.replace(' (since this client connected)', ''))
       .filter((l) => stats.includes(l));
@@ -225,9 +227,12 @@ describe('80: a dated future shows its expiry, time left, basis and settlement',
       `${String(w.volume)}ch`,
     ]);
     // The widths hold the longest text of each value at 2 decimals.
-    // The expiry's least width is in the CSS: it changes under 1280 px.
+    // The expiry's least width is in the CSS: it changes with its form
+    // (QA 84: the day alone when the full form would cost a stat).
     expect(appCss).toMatch(/\.expiryValue \{\s*min-width: 31\.5ch;/);
-    expect(appCss).toMatch(/@media \(width < 1280px\) \{\s*\.expiryValue \{\s*min-width: 17\.5ch;/);
+    expect(appCss).toMatch(
+      /\.ticker\[data-expiry-form='short'\] \.expiryValue \{\s*min-width: 17\.5ch;/,
+    );
     expect('2027-01-08 08:00 UTC · 364d 23h'.length).toBeLessThanOrEqual(31);
     expect('08 Jan · 364d 23h'.length).toBeLessThanOrEqual(17);
     expect(value('Expiry').className).toMatch(/expiryValue/);

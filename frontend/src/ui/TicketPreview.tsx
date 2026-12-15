@@ -12,6 +12,7 @@ import {
   maxFee,
   SCENARIO_RULE,
   maxSize,
+  maxSizeBy,
   type PreviewAccount,
   type PreviewEnv,
   type PreviewSide,
@@ -19,6 +20,8 @@ import {
 } from '../store/preview';
 import {
   exact,
+  exactInt,
+  exactMul,
   parsePrice,
   parseQuantity,
   priceDecimals,
@@ -29,6 +32,7 @@ import {
   UnitsError,
   type Lots,
 } from '../units';
+import { bookDepth, walkBook, walkPrice, type BookWalk } from '../store/pnl';
 import type { InstrumentId } from '../wire/messages';
 import type { OrderSide, OrdType } from '../wire/orders';
 import ui from './ui.module.css';
@@ -100,14 +104,83 @@ function Badge({ what, label }: { what: string; label: string }) {
   );
 }
 
-function Row({ label, value, title }: { label: string; value: string; title?: string }) {
+function Row({
+  label,
+  value,
+  title,
+  est = false,
+}: {
+  label: string;
+  value: string;
+  title?: string;
+  /** A market order's estimate: "(est.)" after the label, kept on one line. */
+  est?: boolean;
+}) {
   return (
     <div className={`${ui.row} ${styles.estimate}`}>
-      <span className={ui.secondary}>{label}</span>
-      <span className={ui.num} {...(title === undefined ? {} : { title })}>
+      <span className={est ? `${ui.secondary} ${styles.estimateLabel}` : ui.secondary}>
+        {est ? `${label} (est.)` : label}
+      </span>
+      <span
+        className={est ? `${ui.num} ${styles.estimateValue}` : ui.num}
+        {...(title === undefined ? {} : { title })}
+      >
         {value}
       </span>
     </div>
+  );
+}
+
+/** The levels a market order walks: one side of the live book, best first. */
+export type WalkLevels = readonly { readonly price: bigint; readonly qty: bigint }[];
+
+/**
+ * A market order's price and size for the estimates (QA 85): the book
+ * walk's average as a whole tick against the order (`walkPrice`) and the
+ * lots the levels fill; `null` while the quantity does not parse or the
+ * side holds nothing.
+ */
+export function marketTerms(
+  levels: WalkLevels | undefined,
+  qty: string,
+  i: Instrument,
+  buy: boolean,
+): { price: bigint; qty: Lots; walk: BookWalk } | null {
+  let n: Lots;
+  try {
+    n = parseQuantity(qty, i.lot);
+  } catch (e) {
+    if (!(e instanceof UnitsError)) throw e;
+    return null;
+  }
+  const walk = walkBook(levels, n, i);
+  return walk === null ? null : { price: walkPrice(walk, buy), qty: walk.filled as Lots, walk };
+}
+
+/**
+ * A market order's max size (QA 85): the largest size the gate admits
+ * with each size at its own walked average, up to what the side holds (a
+ * market order's unfilled rest is cancelled) and the max order size.
+ */
+export function marketMaxSize(
+  env: PreviewEnv,
+  acct: PreviewAccount,
+  levels: WalkLevels | undefined,
+  i: Instrument,
+  side: OrderSide,
+): bigint | 'venue' | 'missing' | null {
+  const depth = bookDepth(levels);
+  if (depth === 0n) return null;
+  const buy = side === 'buy';
+  return maxSizeBy(
+    env,
+    acct,
+    { instrument: i.id, side },
+    depth < i.maxQty ? depth : i.maxQty,
+    (n) => {
+      const w = walkBook(levels, n, i);
+      return w === null || w.filled !== n ? null : walkPrice(w, buy);
+    },
   );
 }
 
@@ -120,6 +193,7 @@ export function TicketPreview({
   ordType,
   price,
   qty,
+  levels,
 }: {
   account: AccountStore;
   market: MarketStore | undefined;
@@ -128,6 +202,11 @@ export function TicketPreview({
   ordType: OrdType;
   price: string;
   qty: string;
+  /**
+   * A market order's side of the live book (asks for a buy, bids for a
+   * sell); `undefined` while it is stale or missing: the estimates walk it.
+   */
+  levels?: WalkLevels | undefined;
 }) {
   // Before the welcome nothing is known yet; after it, a server that
   // sends no `economics` does not publish them.
@@ -156,8 +235,11 @@ export function TicketPreview({
   const d = env.cashDecimals;
   const usdc = (q: bigint) => `${showMoneyExact(quantaExact(q, d))} USDC`;
   const exactText = (q: bigint) => `${showExact(quantaExact(q, d), d)} USDC`;
-  let p: bigint | null = null;
-  let n: Lots | null = null;
+  const atMarket = ordType === 'market';
+  const buy = side === 'buy';
+  const terms = atMarket ? marketTerms(levels, qty, i, buy) : null;
+  let p: bigint | null = terms?.price ?? null;
+  let n: Lots | null = terms?.qty ?? null;
   if (ordType === 'limit') {
     try {
       p = parsePrice(price, i.tick);
@@ -168,16 +250,41 @@ export function TicketPreview({
   }
   const spec = specOf(i);
   const acct = previewAccount(account);
-  const dash = { value: '—', title: 'A limit price and a quantity give the estimate' };
+  const empty = bookDepth(levels) === 0n;
+  const dash = {
+    value: '—',
+    title: !atMarket
+      ? 'A limit price and a quantity give the estimate'
+      : empty
+        ? `The book's ${buy ? 'asks are' : 'bids are'} empty or not live: nothing to walk`
+        : 'A quantity gives the estimate',
+  };
+  // Where a market estimate's figures come from: the walked average, and
+  // how much of the quantity the book fills when it cannot fill it all.
+  const walked =
+    terms === null
+      ? ''
+      : ` at the walked average price ${showExact(
+          exactMul(exactInt(terms.price), exact(i.tick)),
+          priceDecimals(i.tick),
+        )} (to the tick against the order)${
+          terms.walk.filled === terms.walk.wanted
+            ? ''
+            : `, for the ${showQuantity(terms.qty, i.lot)} of ${showQuantity(terms.walk.wanted as Lots, i.lot)} the book fills`
+        }`;
   const fee = p === null || n === null ? null : maxFee(env, spec, p, n);
   const verdict =
     p === null || n === null || acct === null
       ? null
       : admission(env, acct, { instrument: i.id, side, price: p, qty: n });
   const most =
-    p === null || acct === null
+    acct === null
       ? null
-      : maxSize(env, acct, { instrument: i.id, side, price: p }, i.maxQty);
+      : atMarket
+        ? marketMaxSize(env, acct, levels, i, side)
+        : p === null
+          ? null
+          : maxSize(env, acct, { instrument: i.id, side, price: p }, i.maxQty);
   const venue = verdict === 'venue' || most === 'venue';
   // A cash-funded buy its cash refuses: the figures are cash, not margin.
   const cashCase = typeof verdict === 'object' && verdict !== null && verdict.cash === true;
@@ -190,7 +297,7 @@ export function TicketPreview({
           ? dash
           : {
               value: usdc(fee),
-              title: `${exactText(fee)}, the larger of the maker and taker fee`,
+              title: `${exactText(fee)}, the larger of the maker and taker fee${walked}`,
             })}
       />
       {venue ? (
@@ -223,14 +330,19 @@ export function TicketPreview({
         <>
           <Row
             label={cashCase ? 'Cash needed' : 'Initial margin'}
+            est={atMarket}
             {...(verdict === null || verdict === 'missing'
               ? dash
               : verdict.exempt
                 ? { value: 'None', title: 'Risk reducing, or covered by cash or XYZ' }
-                : { value: usdc(verdict.required), title: exactText(verdict.required) })}
+                : {
+                    value: usdc(verdict.required),
+                    title: `${exactText(verdict.required)}${walked}`,
+                  })}
           />
           <Row
             label={cashCase ? 'Cash' : 'Collateral after'}
+            est={atMarket}
             {...(verdict === null || verdict === 'missing'
               ? dash
               : verdict.exempt
@@ -246,16 +358,21 @@ export function TicketPreview({
                       : `${usdc(verdict.available)} · short`,
                     title: cashCase
                       ? `${exactText(verdict.available)}: the account's cash, short of the order's cost and largest fee with its resting buys`
-                      : `${exactText(verdict.available)}: collateral with the order filled at its limit, less its largest fee and the cash reserved`,
+                      : `${exactText(verdict.available)}: collateral with the order filled ${atMarket ? walked.trimStart() : 'at its limit'}, less its largest fee and the cash reserved`,
                   })}
           />
           <Row
             label="Max size"
+            est={atMarket}
             {...(most === null || most === 'missing'
-              ? dash
+              ? atMarket && !empty
+                ? { value: '—', title: 'The collateral view or a mark is not here yet' }
+                : dash
               : {
                   value: showQuantity(most as Lots, i.lot),
-                  title: 'The largest size the venue would admit now at this price',
+                  title: atMarket
+                    ? `The largest size the venue would admit now, each size at its average price walking the live ${buy ? 'asks' : 'bids'}, up to what they hold (${showQuantity(bookDepth(levels) as Lots, i.lot)}): a market order's unfilled rest is cancelled`
+                    : 'The largest size the venue would admit now at this price',
                 })}
           />
         </>
