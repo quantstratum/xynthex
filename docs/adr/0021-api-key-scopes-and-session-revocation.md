@@ -50,7 +50,8 @@ the account rate limiter (429).
 Guardrails, all enforced in `xynthex-auth`:
 
 - A key never mints a key with a scope it lacks (403), and the new key's
-  expiry is capped at the parent key's (and at a guest's own expiry).
+  expiry is capped at the parent key's (and at a guest's own expiry); the
+  answer says so with `"capped": true` (QA 93).
 - A key cannot revoke itself unless the call says so
   (`?allow_self=true`, else 409): a bot rotating keys does not cut itself
   off by mistake.

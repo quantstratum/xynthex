@@ -596,8 +596,10 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         let ws_trigger = ws.until(|v| v["type"] == "triggerRejected").await;
         let t = rest(addr, "POST", "/api/v1/triggers".into(), Some(oversize(41))).await;
         assert_eq!(t.code, 422, "{t:?}");
-        assert_eq!(t.body["reason"], ws_trigger["reason"]);
-        assert_eq!(t.body["reason"], "quantityOutOfRange");
+        // The WS name in the report, PascalCase in the answer (QA 92).
+        assert_eq!(t.body["reports"][0]["reason"], ws_trigger["reason"]);
+        assert_eq!(ws_trigger["reason"], "quantityOutOfRange");
+        assert_eq!(t.body["reason"], "QuantityOutOfRange");
         conforms("/api/v1/triggers", "post", &t);
 
         // REST replaces the REST session's orders only: the WS session's
@@ -750,7 +752,7 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         assert_eq!(c.body["reports"][0]["reason"], "requested");
         let twice = rest(addr, "DELETE", "/api/v1/triggers/61".into(), None).await;
         assert_eq!(twice.code, 422, "{twice:?}");
-        assert_eq!(twice.body["reason"], "unknownTrigger");
+        assert_eq!(twice.body["reason"], "UnknownTrigger");
 
         // The REST session closes: its cancel on disconnect cancels its
         // resting order; the WS session's order stays. The next request

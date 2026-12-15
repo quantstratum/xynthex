@@ -41,7 +41,10 @@ minted before scopes existed is `trade` only. Every change is in the audit log, 
 with the key that made it.\n\n\
 **Errors.** An error answer is `{\"error\": \"...\"}` with a human readable message \
 (not the `reason` names of the trading APIs). A request body that is not the \
-documented JSON is refused before any check, with a plain text 400, 415 or 422.";
+documented JSON (an unknown field, a missing one, a wrong type, not JSON) is refused \
+before any check with 400 `{\"error\": \"invalid body: ...\"}` naming the problem, \
+and with 415 in the same shape without `Content-Type: application/json`. A field \
+whose name in the answer is camelCase is also accepted under that name.";
 
 /// The document's paths, as the handlers declare them.
 #[derive(OpenApi)]
@@ -293,6 +296,11 @@ pub(crate) mod shapes {
         sender_comp_id: String,
         /// Where the trading APIs are.
         endpoints: PublicEndpoints,
+        /// The key ends before the lifetime asked (`ttl_days`, or the
+        /// default 90 days): above 365 days, past the expiry of the API key
+        /// that minted it, or past a guest account's end. `key.expires_at`
+        /// is the expiry it has.
+        capped: bool,
     }
 
     /// `DELETE /auth/api-keys/{id}`.

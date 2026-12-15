@@ -122,7 +122,8 @@ pub trait RunControl: Send + Sync + 'static {
     }
 
     /// An account `admin/account/open` queued (ADR 0019), with its session
-    /// terms and feed: kept for the runs after this one, which declare it
+    /// terms (`max_sessions` is its interactive sessions: each run adds the
+    /// REST slot, ADR 0022) and feed: kept for the runs after this one, which declare it
     /// from their start, so a client that reconnects to the next run with
     /// the token it holds finds its account there. The default keeps none.
     fn keep_account(&self, _account: &xynthex_gateway::registry::ExternalAccount) {}
@@ -1740,10 +1741,20 @@ fn role(shared: &Shared, headers: &HeaderMap) -> Result<Role, Rejection> {
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    token
-        .and_then(|t| shared.cfg.tokens.role(t))
-        .ok_or_else(|| Box::new(error(StatusCode::UNAUTHORIZED, "NotAuthorized")))
+    match token.map(|t| shared.cfg.tokens.role_or_refusal(t)) {
+        Some(Ok(role)) => Ok(role),
+        // A valid API key without the `trade` scope (QA 92): known, but
+        // not for these routes.
+        Some(Err(crate::config::TokenRefusal::MissingScope)) => {
+            Err(Box::new(error(StatusCode::FORBIDDEN, MISSING_SCOPE)))
+        }
+        _ => Err(Box::new(error(StatusCode::UNAUTHORIZED, "NotAuthorized"))),
+    }
 }
+
+/// The reason of a valid API key without the `trade` scope on a
+/// `/api/v1` route (QA 92): 403, apart from 401 `NotAuthorized`.
+pub const MISSING_SCOPE: &str = "MissingScope";
 
 /// Runs `f` on the token's feed mirror at a release boundary.
 fn with_view(
@@ -1797,6 +1808,7 @@ fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
     responses(
         (status = 200, description = "The definitions.", body = shapes::InstrumentsAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "`Unsupported:history`: `status=all` and the history store is unavailable. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
@@ -1933,6 +1945,7 @@ fn past_json(r: &xynthex_history::InstrumentRow) -> Value {
         (status = 200, description = "The index candles.", body = shapes::IndexAnswer),
         (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported:history"})),
     ),
     security(("bearer" = [])),
@@ -2027,6 +2040,7 @@ async fn rest_index(
         (status = 200, description = "The definition.", body = shapes::InstrumentAnswer),
         (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
@@ -2055,6 +2069,7 @@ async fn rest_instrument(
         (status = 200, description = "The book.", body = shapes::BookAnswer),
         (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
@@ -2085,6 +2100,7 @@ async fn rest_book(
         (status = 200, description = "The trades.", body = shapes::TradesAnswer),
         (status = 400, description = "`limit` is not an integer from 0 to the trades kept (`Unsupported`), or the id is not a `u32` (plain text).", content((shapes::ErrorBody = "application/json", example = json!({"reason": "Unsupported"})), (String = "text/plain"))),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
@@ -2169,6 +2185,7 @@ fn candle_query(q: &BTreeMap<String, String>) -> Option<CandleQuery> {
         (status = 200, description = "The candles.", body = shapes::CandlesAnswer),
         (status = 400, description = "A parameter out of bounds or not a number, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "An id not in your feed, or a symbol neither the run nor the history store knows: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
         (status = 503, description = "`Unsupported:history`: the history store could not be read. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
@@ -2540,6 +2557,7 @@ fn candles_json(instrument: InstrumentId, tf_s: u64, page: &CandlePage) -> Value
     responses(
         (status = 200, description = "The reference snapshot.", body = shapes::ReferenceAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
@@ -2566,6 +2584,7 @@ async fn rest_reference(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Res
     responses(
         (status = 200, description = "The marks.", body = shapes::MarksAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
@@ -2604,6 +2623,7 @@ async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respons
         (status = 200, description = "The last funding record and the prediction.", body = shapes::FundingAnswer),
         (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
@@ -2653,6 +2673,7 @@ async fn rest_funding(
     responses(
         (status = 200, description = "The run.", body = shapes::RunAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
@@ -2751,7 +2772,7 @@ async fn rest_speed(
     responses(
         (status = 200, description = "The open triggers.", body = shapes::TriggersAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`.", body = shapes::ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
@@ -2796,7 +2817,7 @@ async fn rest_triggers(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Resp
     responses(
         (status = 200, description = "The equity curve.", body = shapes::EquityAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
-        (status = 403, description = "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`.", body = shapes::ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 403, description = "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
@@ -2870,12 +2891,10 @@ async fn rest_admin_account_open(
     let account = xynthex_types::AccountId(req.account_id);
     // With REST order entry on, the account gets one more session: the
     // registry keeps the last one for its REST session (ADR 0022), so the
-    // asked number stays the interactive one.
-    let max_sessions = req
-        .max_sessions
-        .unwrap_or(2)
-        .max(1)
-        .saturating_add(rest_orders::extra_slot(&s));
+    // asked number stays the interactive one, which is what the next runs
+    // keep (they add the REST slot themselves).
+    let interactive = req.max_sessions.unwrap_or(2).max(1);
+    let max_sessions = interactive.saturating_add(rest_orders::extra_slot(&s));
     let open = xynthex_core::venue::AccountOpen {
         account,
         max_sessions,
@@ -2901,7 +2920,10 @@ async fn rest_admin_account_open(
     }
     let answer = control.open_account(open);
     if answer.is_ok() {
-        control.keep_account(&ext);
+        control.keep_account(&xynthex_gateway::registry::ExternalAccount {
+            max_sessions: interactive,
+            ..ext
+        });
     }
     control_answer(&s, answer)
 }

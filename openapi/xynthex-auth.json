@@ -2,12 +2,12 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Xynthex account API",
-    "description": "The account endpoints of the Xynthex web app: sign in with Google or as a temporary guest, read the signed in account, mint the short lived token of the web app, manage personal API keys and deposit test funds.\n\n**Session.** Signing in sets the `HttpOnly` cookie `xynthex_session`; the endpoints marked with the `session` scheme read it. They are meant for the web app. A trading client uses an API key (`POST /auth/api-keys`) as the bearer token of the REST, WebSocket, FIX and SBE APIs.\n\n**API keys on the account routes.** A key has scopes: `trade` (the trading APIs) and `account` (these account routes). Sent as `Authorization: Bearer <key>`, a key with `account` reads the account, lists, creates and revokes its user's keys, deposits and changes the role and the cancel on disconnect default (the `apiKey` scheme); a key without it gets 403. A key never mints a key with a scope it lacks or a later expiry than its own, and revokes the key it calls with only with `allow_self=true`. A key minted before scopes existed is `trade` only. Every change is in the audit log, with the key that made it.\n\n**Errors.** An error answer is `{\"error\": \"...\"}` with a human readable message (not the `reason` names of the trading APIs). A request body that is not the documented JSON is refused before any check, with a plain text 400, 415 or 422.",
+    "description": "The account endpoints of the Xynthex web app: sign in with Google or as a temporary guest, read the signed in account, mint the short lived token of the web app, manage personal API keys and deposit test funds.\n\n**Session.** Signing in sets the `HttpOnly` cookie `xynthex_session`; the endpoints marked with the `session` scheme read it. They are meant for the web app. A trading client uses an API key (`POST /auth/api-keys`) as the bearer token of the REST, WebSocket, FIX and SBE APIs.\n\n**API keys on the account routes.** A key has scopes: `trade` (the trading APIs) and `account` (these account routes). Sent as `Authorization: Bearer <key>`, a key with `account` reads the account, lists, creates and revokes its user's keys, deposits and changes the role and the cancel on disconnect default (the `apiKey` scheme); a key without it gets 403. A key never mints a key with a scope it lacks or a later expiry than its own, and revokes the key it calls with only with `allow_self=true`. A key minted before scopes existed is `trade` only. Every change is in the audit log, with the key that made it.\n\n**Errors.** An error answer is `{\"error\": \"...\"}` with a human readable message (not the `reason` names of the trading APIs). A request body that is not the documented JSON (an unknown field, a missing one, a wrong type, not JSON) is refused before any check with 400 `{\"error\": \"invalid body: ...\"}` naming the problem, and with 415 in the same shape without `Content-Type: application/json`. A field whose name in the answer is camelCase is also accepted under that name.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.1.1"
+    "version": "1.1.2"
   },
   "servers": [
     {
@@ -438,11 +438,14 @@
             }
           },
           "400": {
-            "description": "The body is not JSON: a plain text answer.",
+            "description": "The body is not JSON of this shape: an unknown field, a wrong type or not JSON, named in `error`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid body: unknown field `cancelOnDisconect`, expected `role` or `cancel_on_disconnect` at line 1 column 20"
                 }
               }
             }
@@ -474,21 +477,14 @@
             }
           },
           "415": {
-            "description": "No `Content-Type: application/json`: a plain text answer.",
+            "description": "No `Content-Type: application/json`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The body is JSON but not of the documented shape: a plain text answer.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid body: Expected request with `Content-Type: application/json`"
                 }
               }
             }
@@ -686,7 +682,7 @@
           "API keys"
         ],
         "summary": "Create an API key",
-        "description": "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs (`trade` scope) and of these account routes (`account` scope). The token is in this answer only; store it. A guest's key never outlives the guest account; a key minted with an API key never has a scope or a later expiry than that key.",
+        "description": "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs (`trade` scope) and of these account routes (`account` scope). The token is in this answer only; store it. A guest's key never outlives the guest account; a key minted with an API key never has a scope or a later expiry than that key. A key shorter than asked (`ttl_days` above 365, past the minting key's expiry or the guest's end) is minted with the shorter life and `capped` `true` in the answer.",
         "operationId": "createApiKey",
         "requestBody": {
           "content": {
@@ -710,7 +706,7 @@
             }
           },
           "400": {
-            "description": "The label is empty or longer than 64 characters, or the scopes are empty (JSON); or the body is not JSON (plain text).",
+            "description": "The label is empty or longer than 64 characters, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -718,11 +714,6 @@
                 },
                 "example": {
                   "error": "label must be 1..=64 chars"
-                }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
                 }
               }
             }
@@ -754,21 +745,14 @@
             }
           },
           "415": {
-            "description": "No `Content-Type: application/json`: a plain text answer.",
+            "description": "No `Content-Type: application/json`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The body is JSON but not of the documented shape (an unknown scope included): a plain text answer.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid body: Expected request with `Content-Type: application/json`"
                 }
               }
             }
@@ -972,7 +956,7 @@
             }
           },
           "400": {
-            "description": "An amount is negative or above the limit, or both are zero (JSON); or the body is not JSON (plain text).",
+            "description": "An amount is negative or above the limit, or both are zero; or the body is not JSON of this shape (an unknown field such as `amount`, a wrong type, not JSON), named in `error`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -980,11 +964,6 @@
                 },
                 "example": {
                   "error": "deposit must be positive"
-                }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
                 }
               }
             }
@@ -1016,21 +995,14 @@
             }
           },
           "415": {
-            "description": "No `Content-Type: application/json`: a plain text answer.",
+            "description": "No `Content-Type: application/json`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The body is JSON but not of the documented shape: a plain text answer.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid body: Expected request with `Content-Type: application/json`"
                 }
               }
             }
@@ -1209,7 +1181,7 @@
       },
       "CreateApiKeyBody": {
         "type": "object",
-        "description": "A new API key.",
+        "description": "A new API key; an unknown field is refused (400).",
         "required": [
           "label"
         ],
@@ -1226,7 +1198,7 @@
           "ttl_days": {
             "type": "integer",
             "format": "int64",
-            "description": "Lifetime in days, clamped to 1 hour to 365 days; default 90. A key\nminted with an API key never outlives that key.",
+            "description": "Lifetime in days, clamped to 1 hour to 365 days; default 90. A key\nminted with an API key never outlives that key, nor a guest's its\nguest account: the answer's `capped` says when the key is shorter\nthan asked. Also accepted as `ttlDays`.",
             "minimum": 0
           },
           "scopes": {
@@ -1239,7 +1211,8 @@
               "trade"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "CreatedApiKey": {
         "type": "object",
@@ -1248,7 +1221,8 @@
           "key",
           "token",
           "senderCompId",
-          "endpoints"
+          "endpoints",
+          "capped"
         ],
         "properties": {
           "key": {
@@ -1266,6 +1240,10 @@
           "endpoints": {
             "$ref": "#/components/schemas/PublicEndpoints",
             "description": "Where the trading APIs are."
+          },
+          "capped": {
+            "type": "boolean",
+            "description": "The key ends before the lifetime asked (`ttl_days`, or the\ndefault 90 days): above 365 days, past the expiry of the API key\nthat minted it, or past a guest account's end. `key.expires_at`\nis the expiry it has."
           }
         }
       },
@@ -1303,7 +1281,7 @@
       },
       "DepositBody": {
         "type": "object",
-        "description": "A deposit; an amount left out is 0.",
+        "description": "A deposit; an amount left out is 0, an unknown field is refused (400).",
         "properties": {
           "cash": {
             "type": "integer",
@@ -1315,7 +1293,8 @@
             "format": "int64",
             "description": "Base (XYZ), quanta."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "GatewayToken": {
         "type": "object",
@@ -1465,7 +1444,7 @@
       },
       "UpdateAccountBody": {
         "type": "object",
-        "description": "The preferences to change; a field left out is kept.",
+        "description": "The preferences to change; a field left out is kept, an unknown one is\nrefused (400).",
         "properties": {
           "role": {
             "$ref": "#/components/schemas/AccountRole",
@@ -1473,9 +1452,10 @@
           },
           "cancel_on_disconnect": {
             "type": "boolean",
-            "description": "Cancel the account's orders when its session disconnects."
+            "description": "Cancel the account's orders when its session disconnects. Also\naccepted as `cancelOnDisconnect`, its name in the answer."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "UserKind": {
         "type": "string",

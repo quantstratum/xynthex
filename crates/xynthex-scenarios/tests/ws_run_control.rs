@@ -209,3 +209,48 @@ fn a_revocation_is_applied_and_kept_for_the_next_runs() {
     );
     s.stop();
 }
+
+/// QA 92: a valid API key with only the `account` scope is 403
+/// `MissingScope` on `/api/v1` (order entry and market data alike), apart
+/// from 401 `NotAuthorized` for a bearer that is no key; a `trade` key
+/// passes authentication (here REST order entry is off: 404).
+#[test]
+fn an_account_only_key_is_403_missing_scope() {
+    use xynthex_gateway::auth::{
+        AccountRole, KeyScope, SignedTokenClaims, SignedTokenSigner, TokenKind, now_unix_secs,
+    };
+    let signer = SignedTokenSigner::from_bytes(&[29_u8; 32]);
+    let key = |jti: &str, scopes: Vec<KeyScope>| {
+        signer
+            .sign(&SignedTokenClaims {
+                sub: "u".into(),
+                account_id: 100_000,
+                role: AccountRole::Retail,
+                kind: TokenKind::ApiKey,
+                exp: now_unix_secs() + 3_600,
+                jti: jti.into(),
+                scopes,
+            })
+            .expect("sign")
+    };
+    let account_only = key("a", vec![KeyScope::Account]);
+    let trade = key("t", vec![KeyScope::Trade, KeyScope::Account]);
+    let s = server_with(None, Some(signer.verifier()));
+    let addr = s.addr();
+    let order =
+        r#"{"clOrdId":"1","instrument":0,"side":"buy","qty":"1","ordType":"limit","price":"1"}"#;
+    let (code, v) = post(addr, "/api/v1/orders", Some(&account_only), order);
+    assert_eq!((code, v["reason"].as_str()), (403, Some("MissingScope")));
+    let (code, v) = post(
+        addr,
+        "/api/v1/run/speed",
+        Some(&account_only),
+        r#"{"k":"2"}"#,
+    );
+    assert_eq!((code, v["reason"].as_str()), (403, Some("MissingScope")));
+    let (code, v) = post(addr, "/api/v1/orders", Some("not-a-key"), order);
+    assert_eq!((code, v["reason"].as_str()), (401, Some("NotAuthorized")));
+    let (code, v) = post(addr, "/api/v1/orders", Some(&trade), order);
+    assert_eq!((code, v["reason"].as_str()), (404, Some("Unsupported")));
+    s.stop();
+}

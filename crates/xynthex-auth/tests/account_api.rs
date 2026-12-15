@@ -266,6 +266,8 @@ async fn an_account_key_manages_its_account_and_a_trade_key_gets_403_everywhere(
     conforms(&doc, "/auth/api-keys", "post", status, &child);
     assert_eq!(child["key"]["scopes"], json!(["account"]));
     assert_eq!(child["key"]["expires_at"].as_u64(), Some(manager_exp));
+    // The cap is said (QA 93).
+    assert_eq!(child["capped"], true, "{child}");
     let child_token = child["token"].as_str().expect("token").to_owned();
     let child_id = child["key"]["id"].as_str().expect("id").to_owned();
     // The account only child cannot mint a trade key: more scope.
@@ -297,7 +299,71 @@ async fn an_account_key_manages_its_account_and_a_trade_key_gets_403_everywhere(
         Some(json!({ "label": "odd", "scopes": ["admin"] })),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // QA 91, 92: a body with an unknown field, a missing one or one that
+    // is not JSON is 400 with the JSON error naming it; a field whose
+    // answer name is camelCase is accepted under it too.
+    for (path, body, named) in [
+        (
+            "/auth/account",
+            json!({ "cancelOnDisconect": true }),
+            "cancelOnDisconect",
+        ),
+        ("/auth/deposit", json!({ "amount": 1000 }), "amount"),
+        (
+            "/auth/api-keys",
+            json!({ "label": "x", "ttl_secs": 60 }),
+            "ttl_secs",
+        ),
+        ("/auth/api-keys", json!({}), "label"),
+    ] {
+        let method = if path == "/auth/account" {
+            Method::PATCH
+        } else {
+            Method::POST
+        };
+        let name = method.as_str().to_lowercase();
+        let (status, refused) = call(&base, method, path, &key, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+        let error = refused["error"].as_str().unwrap_or_default();
+        assert!(error.contains(named), "{path}: {refused}");
+        conforms(&doc, path, &name, status, &refused);
+    }
+    let raw = reqwest::Client::new()
+        .post(format!("{base}/auth/deposit"))
+        .bearer_auth(match &key {
+            Auth::Key(k) => *k,
+            Auth::Cookie(_) => unreachable!("an account key"),
+        })
+        .body("cash=5")
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(raw.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let refused: Value = raw.json().await.expect("a JSON error");
+    assert!(refused["error"].as_str().is_some(), "{refused}");
+    let (status, updated) = call(
+        &base,
+        Method::PATCH,
+        "/auth/account",
+        &key,
+        Some(json!({ "cancelOnDisconnect": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["cancelOnDisconnect"], true);
+    let (status, short) = call(
+        &base,
+        Method::POST,
+        "/auth/api-keys",
+        &key,
+        // An hour, the shortest: inside the guest's day and the key's.
+        Some(json!({ "label": "short", "ttlDays": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{short}");
+    assert_eq!(short["capped"], false, "{short}");
 
     // The list shows every key with its scopes.
     let (status, listed) = call(&base, Method::GET, "/auth/api-keys", &key, None).await;
@@ -314,7 +380,7 @@ async fn an_account_key_manages_its_account_and_a_trade_key_gets_403_everywhere(
             )
         })
         .collect();
-    assert_eq!(scopes.len(), 3, "{scopes:?}");
+    assert_eq!(scopes.len(), 4, "{scopes:?}");
     assert!(scopes.contains(&("bot".to_owned(), json!(["trade"]))));
 
     // Revoke the trade key with the account key: `serve` hears its jti and

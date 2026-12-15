@@ -13,11 +13,15 @@
 //!   the same account's class 3 close.
 //! - **The in-flight count** of a session is released from the hub's
 //!   `Dispatched` notice for each of its commands.
-//! - **The REST slot (ADR "REST order entry").** A session opened with
+//! - **The REST slot (ADR 0022).** A session opened with
 //!   [`LogonKind::Rest`] is counted apart from the interactive ones (WS,
-//!   FIX, SBE): at most one per account. With [`Registry::set_rest_slot`]
-//!   on, an account with `max_sessions >= 2` keeps its last slot for it, so
-//!   interactive logons get `max_sessions - 1`; with one slot, or with the
+//!   FIX, SBE), on its own counter: at most one per account. With
+//!   [`Registry::set_rest_slot`] on, `serve` declares every external
+//!   account to the core with its interactive sessions plus one, so an
+//!   account with `max_sessions >= 2` gives its interactive logons
+//!   `max_sessions - 1` ([`Registry::interactive_sessions`]) and its REST
+//!   session the last one: neither kind ever takes the other's slot. With
+//!   one slot (an account declared without the REST one), or with the
 //!   setting off, the two kinds share the account's `max_sessions`. The
 //!   core still counts every session against `max_sessions`.
 //! - **Dead pending open (I12).** If the logon that pushed an open is gone
@@ -629,10 +633,11 @@ impl Registry {
         self.logon_kind(auth, cancel_on_disconnect, wake, LogonKind::Interactive)
     }
 
-    /// Keeps the REST slot apart (ADR "REST order entry"): from now on an
-    /// account with `max_sessions >= 2` gives its interactive logons
-    /// `max_sessions - 1` slots and keeps the last one for its REST
-    /// session. Off by default: every slot is for any kind.
+    /// Keeps the REST slot apart (ADR 0022): from now on an account with
+    /// `max_sessions >= 2` gives its interactive logons `max_sessions - 1`
+    /// slots and keeps the last one for its REST session. Off by default:
+    /// every slot is for any kind. `serve` sets it before any edge starts,
+    /// with every external account declared with its REST slot.
     pub fn set_rest_slot(&self, on: bool) {
         self.rest_slot
             .store(on, std::sync::atomic::Ordering::SeqCst);
@@ -650,22 +655,40 @@ impl Registry {
         self.lock().rest_counts.get(&account).copied().unwrap_or(0)
     }
 
-    /// Whether `kind` may take one more slot of an account with `limit`
-    /// slots, `total` of them taken, `rest` of those by REST.
-    fn admits(&self, kind: LogonKind, limit: u32, total: u32, rest: u32) -> bool {
-        if total >= limit {
-            return false;
+    /// The interactive sessions (WS, FIX, SBE) of an account with `limit`
+    /// slots: all of them, less the REST one when it is kept apart.
+    fn interactive_cap(&self, limit: u32) -> u32 {
+        if self.rest_slot() && limit >= 2 {
+            limit - 1
+        } else {
+            limit
         }
+    }
+
+    /// The interactive sessions (WS, FIX, SBE) `account` may have open at
+    /// once: its `max_sessions`, less the REST slot when it is kept apart;
+    /// 1 for an undeclared account. The FIX edge numbers its CompIDs by it.
+    #[must_use]
+    pub fn interactive_sessions(&self, account: AccountId) -> u32 {
+        self.interactive_cap(self.account(account).map_or(1, |a| a.max_sessions))
+    }
+
+    /// Whether `kind` may take one more slot of an account with `limit`
+    /// slots, `total` of them taken, `rest` of those by REST. With the REST
+    /// slot apart each kind has its own counter: the interactive sessions
+    /// against `limit - 1`, the REST one against 1, so a full set of
+    /// interactive sessions never refuses REST and REST never refuses an
+    /// interactive logon.
+    fn admits(&self, kind: LogonKind, limit: u32, total: u32, rest: u32) -> bool {
+        let interactive = total.saturating_sub(rest);
+        let apart = self.rest_slot() && limit >= 2;
         match kind {
-            LogonKind::Rest => rest == 0,
-            LogonKind::Interactive => {
-                let cap = if self.rest_slot() && limit >= 2 {
-                    limit - 1
-                } else {
-                    limit
-                };
-                total.saturating_sub(rest) < cap
-            }
+            LogonKind::Rest if apart => rest == 0,
+            LogonKind::Interactive if apart => interactive < self.interactive_cap(limit),
+            // One shared slot (or the setting off): any kind while one is
+            // free, one REST session at most.
+            LogonKind::Rest => rest == 0 && total < limit,
+            LogonKind::Interactive => total < limit,
         }
     }
 
@@ -1013,6 +1036,49 @@ mod rest_slot_tests {
         assert_eq!(registry.rest_sessions_of(AccountId(3)), 1);
         assert_eq!(registry.sessions_of(AccountId(3)), 3);
         assert_eq!(registry.rest_sessions_of(AccountId(2)), 0);
+    }
+
+    /// QA 90: the interactive sessions leave the REST slot out once it is
+    /// kept apart; the FIX edge numbers its CompIDs by them.
+    #[test]
+    fn the_interactive_sessions_leave_the_rest_slot_out() {
+        let (_ingress, registry) = Registry::with_ingress(
+            IngressLimits::default(),
+            SimTime(0),
+            (),
+            [account(1, 1), account(3, 3)],
+        );
+        assert_eq!(registry.interactive_sessions(AccountId(3)), 3);
+        registry.set_rest_slot(true);
+        assert_eq!(registry.interactive_sessions(AccountId(3)), 2);
+        assert_eq!(registry.interactive_sessions(AccountId(1)), 1);
+        assert_eq!(registry.interactive_sessions(AccountId(9)), 1);
+    }
+
+    /// QA 90: with the slot apart, a full set of interactive sessions does
+    /// not refuse REST, and the REST session does not refuse an
+    /// interactive logon, whichever comes first.
+    #[test]
+    fn with_the_slot_apart_the_kinds_never_refuse_each_other() {
+        for first in [LogonKind::Interactive, LogonKind::Rest] {
+            let (_ingress, registry) =
+                Registry::with_ingress(IngressLimits::default(), SimTime(0), (), [account(2, 3)]);
+            registry.set_rest_slot(true);
+            let credentials =
+                Credentials::new([(AccountId(2), b"secret".to_vec())]).expect("credentials");
+            let mut kept = Vec::new();
+            let mut go = |kind| logon(&registry, &credentials, 2, kind, &mut kept);
+            let second = if first == LogonKind::Rest {
+                LogonKind::Interactive
+            } else {
+                LogonKind::Rest
+            };
+            assert_eq!(go(first), Ok(()));
+            assert_eq!(go(second), Ok(()));
+            assert_eq!(go(LogonKind::Interactive), Ok(()));
+            assert_eq!(go(LogonKind::Interactive), Err(LogonRefused::SessionLimit));
+            assert_eq!(go(LogonKind::Rest), Err(LogonRefused::SessionLimit));
+        }
     }
 
     #[test]

@@ -148,8 +148,20 @@ only, and so is every gateway token. A trade only key gets 403 on every
 account route; a bearer that is not a live API key (bad signature, expired,
 revoked, its guest deleted) gets 401; keyed calls are rate limited (429).
 A key never mints a key with a scope it lacks or a later expiry than its
-own; a key revokes itself only with `?allow_self=true` (else 409); every
+own: a `ttl_days` past it (or past 365 days, or a guest's end) mints the
+shorter key and says so with `"capped": true` in the 201 answer (QA 93);
+a key revokes itself only with `?allow_self=true` (else 409); every
 change is in the audit log with `via` (`session` or `api_key:<id>`).
+
+Request bodies are strict (QA 91, 92): an unknown field is refused with
+400 `{"error": "invalid body: unknown field ..."}` naming it, as are a
+wrong type and a body that is not JSON (415, same shape, without
+`Content-Type: application/json`); every `/auth` error is
+`{"error": ...}`, never plain text. A field whose answer name is
+camelCase is also accepted under that name (`cancelOnDisconnect`,
+`ttlDays`, `applyNow`). An account only key on a trading route of
+`serve` (`/api/v1`) is 403 `{"reason": "MissingScope"}`, apart from 401
+`NotAuthorized` for a bearer that is not a live key.
 
 ```sh
 # With an account key: a second, trade only key; a deposit; the list; a revoke; COD off.

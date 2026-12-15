@@ -23,7 +23,8 @@ Three facts of the core decide the design:
   in the core (`OpenReject::SessionLimit`), and the registry counts
   open, closing and pending sessions per account (I18). The auth service
   opens retail accounts with 1 session and market makers with 2; the
-  static accounts of `Docker/serve-entrypoint.sh` had 1.
+  static accounts of `Docker/serve-entrypoint.sh` had 1 (2 since
+  1.1.0).
 - **A session's open, close and cancel on disconnect are taped inputs.**
   Changing what a session is, or how `SessionOpen` encodes, changes
   tapes, checkpoints and goldens.
@@ -41,20 +42,43 @@ Three facts of the core decide the design:
    orphans the next request could not replace (`NotOwner`). Borrowing
    an open WS session was rejected: its lifetime is the browser's, and
    its `clOrdId` space and reports are another client's.
-2. **A REST slot beside the interactive ones.** With REST order entry
-   on, the registry keeps one of an account's `max_sessions` for REST:
-   an account with 2 or more gives interactive logons (WS, FIX, SBE)
-   `max_sessions` minus 1 and the REST session the last one; with 1,
-   the kinds share the one slot (whichever opens first). An account has
-   at most one REST session. To keep the auth service's numbers as the
-   interactive ones, `admin/account/open` adds 1 to the `max_sessions`
-   it is given when REST order entry is on (retail: 1 interactive and
-   REST; market maker: 2 and REST), and the static accounts of the
-   Docker entrypoint are declared with 2. So a REST call and an open web
-   or WS session of the account coexist: neither takes the other's
-   slot. This is gateway state only: the core still sees
-   `max_sessions` and plain session opens; no input or encoding
-   changes.
+2. **A REST slot beside the interactive ones, counted apart.** Outside
+   the core an account's `max_sessions` is its interactive sessions (WS,
+   FIX, SBE): in the `serve` configuration, in the kept accounts
+   (`accounts.json`), in what `xynthex-auth` asks of
+   `admin/account/open` (retail 1, market maker 2) and in the Docker
+   entrypoint's static accounts (2). With REST order entry on and a WS
+   or REST listener, the run declares every external account to the
+   core with one more session, the REST one, in one place
+   (`serve::with_rest_slots`, at the run's start, for the configured and
+   the kept accounts alike) and in `admin/account/open` for an account
+   opened during the run. The registry counts the two kinds on their own
+   counters (`Registry::set_rest_slot`, set by `serve` before any edge
+   starts): interactive logons against `max_sessions` minus 1
+   (`Registry::interactive_sessions`, also the FIX edge's CompID count),
+   the REST session against 1. So a REST call and an open web, WS, FIX
+   or SBE session of the account coexist whichever comes first, a FIX
+   client using all its interactive sessions does not starve REST, and
+   REST never takes an interactive slot. An account declared to the
+   core without the REST slot (one slot, outside `serve`) shares it
+   between the kinds. The core still counts every session against its
+   `max_sessions`: no input or encoding changes; a run's manifest
+   declares the raised number, so replay sees what the live run saw.
+   A repeated `admin/account/open` of a kept account (the auth service
+   repeats it at each token) updates the kept interactive sessions for
+   the next runs and keeps the balance.
+
+   *Amended by QA 90 (2026-12-15).* As first accepted, the +1 was
+   applied only by `admin/account/open` to the accounts it opened, and
+   the registry kept the last of `max_sessions` for REST. Accounts that
+   reached a run another way kept a single slot shared by both kinds: an
+   account kept in `accounts.json` before REST order entry (every Google
+   account and older guests, whose repeated open is a no op for an
+   account already declared), or a configuration account declared with
+   1. On those, an open web session made every REST request
+   `SessionLimit` and an open REST session refused the web. Applying the
+   slot where the run declares its accounts, and keeping what is stored
+   as the interactive number, fixes every path at once.
 3. **Cancel on disconnect.** The REST session has no connection; its
    "disconnect" is its close: `DELETE /api/v1/session`, an operator
    close, or the edge stopping. Its cancel on disconnect is the config's
@@ -91,7 +115,8 @@ Three facts of the core decide the design:
 7. **Configuration.** `gateway.rest_orders` in the `serve` config:
    `enabled` (on in `serve`, off in `WsConfig::default()`),
    `wait_ms`, `cod` and `rate_limit`. Off, the routes answer 404
-   `Unsupported` and the registry keeps no REST slot.
+   `Unsupported`, no account gets the REST slot and the registry keeps
+   none.
 
 ## Consequences
 

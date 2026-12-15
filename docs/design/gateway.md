@@ -938,7 +938,7 @@ and replay builds the core with them (CORE 10.2 as amended):
 | `external: true` | the core accepts a `SessionOpen` only for such an account |
 | endowment | per currency at `t_0`, posted like any account's (ECON 10.5); no deposit or withdrawal during the run (plan 1.2) |
 | `inbound_latency_ns: u64` | fixed, `>= 0`; added to `t_adm` for the session's class 3 items |
-| `max_sessions: u32` | default 1; how many sessions of this account may be open at once |
+| `max_sessions: u32` | default 1; how many sessions of this account may be open at once. In the manifest of a `serve` run with REST order entry it counts the REST slot: the configuration's number (the interactive sessions) plus 1 (13.8.5) |
 | `feed: FeedId` | the declared external feed whose released view gives this account's sessions their instrument definitions and status (section 12.5; XM4-02) |
 | `cancel_on_disconnect: bool` | default `true`; the value the edge puts in `SessionOpen` unless the client's logon asks otherwise (FIX: `CancelOnDisconnect (20001)`, section 12.3; SBE and WS: section 13) |
 
@@ -955,8 +955,8 @@ ingress queue does (section 3.5).
 
 The gateway configuration, read by `serve` and never recorded:
 
-- per account: a list of FIX CompIDs, at least `max_sessions` long
-  (section 12.3); an order entry secret, used by FIX `Password (554)`
+- per account: a list of FIX CompIDs, at least as long as its
+  interactive sessions (the configured `max_sessions`; section 12.3); an order entry secret, used by FIX `Password (554)`
   and by the FIXP credentials (section 13.6); and a WS and REST bearer
   token; stored as given in the configuration file, compared in constant
   time, never logged;
@@ -1576,8 +1576,8 @@ feed views (I19).
 
 | Rule | FIX 4.4 |
 |---|---|
-| identity | each account has a list of CompIDs in the gateway configuration (section 7.2), at least `max_sessions` long: the engine refuses a second concurrent Logon on one CompID pair, so concurrent sessions of one account use distinct CompIDs. `TargetCompID (56)` is `XYNTHEX`. `SessionLookup` maps the pair to the account |
-| authentication | `Username (553)` is the account id in decimal and `Password (554)` the account's order entry secret (section 7.2), checked in `from_admin` in constant time, or its signed token (ADR 0019). Failure: `Err` with `NotAuthorized`, nothing pushed. Then the `SenderCompID` must be the authenticated account's: a declared CompID of that account, or (signed tokens only) `ACC<account>` or `ACC<account>-<n>` with `n` from 2 to its `max_sessions`; otherwise `Err` with `NotAuthorized:SenderCompID must be <expected>`, nothing pushed (issue #28, ADR 0020) |
+| identity | each account has a list of CompIDs in the gateway configuration (section 7.2), at least as long as its interactive sessions (`max_sessions`, less the REST slot of 13.8.5): the engine refuses a second concurrent Logon on one CompID pair, so concurrent sessions of one account use distinct CompIDs. `TargetCompID (56)` is `XYNTHEX`. `SessionLookup` maps the pair to the account |
+| authentication | `Username (553)` is the account id in decimal and `Password (554)` the account's order entry secret (section 7.2), checked in `from_admin` in constant time, or its signed token (ADR 0019). Failure: `Err` with `NotAuthorized`, nothing pushed. Then the `SenderCompID` must be the authenticated account's: a declared CompID of that account, or (signed tokens only) `ACC<account>` or `ACC<account>-<n>` with `n` from 2 to its interactive sessions (13.8.5); otherwise `Err` with `NotAuthorized:SenderCompID must be <expected>`, nothing pushed (issue #28, ADR 0020) |
 | cash scale | the Logon response carries the run's cash decimals in `CashDecimals (20017)` (an amount in quanta is a count of `10^-CashDecimals` USDC, ECON 2.1) and the XYZ base quantum in `XyzQuantum (20018)` (the spot lot, a published decimal), once per session, written by `to_admin` on the Logon ack (the engine's hook for outbound admin messages), since `AdlCash (20012)` and the other quanta tags need them (13.4, as SBE `SessionInfo` and the WS `welcome` carry them) |
 | `SessionOpen` | after authentication and the registry's session count (section 5.2 step 2), still inside `from_admin`: push `SessionOpen` and await its pairing (section 5.2 step 6). IronFix 0.5.1 awaits `from_admin` before the Logon ack (`acceptor.rs:1488`, ack at 1914), so the ack goes out only after `SessionOpened`. On `SessionOpenRejected` or a refusal: `Err` with the S1 name |
 | open wait | `open_wait` (default 10 wall seconds) is the only bound on `from_admin`: the engine's `logon_timeout` covers only the wait for the Logon frame. On expiry `Err(RunEnded)` if the run has ended, else `Err(SessionLimit)`; a later `SessionOpened` takes the dead pending open path (section 5.2 step 8) |
@@ -3519,12 +3519,15 @@ REST session (a logon of kind `Rest`, `Registry::logon_kind`) with the
 token's proof; the edge keeps it for the run and sends every order
 request of the account through it, so its orders, `clOrdId`s and
 triggers stay manageable over REST. With REST order entry on
-(`gateway.rest_orders.enabled`, on in `serve`), the registry keeps one
-slot of `max_sessions` for it: an account with 2 or more gives
-interactive logons (WS, FIX, SBE) `max_sessions` minus 1, the REST
-session the last one; with 1 the kinds share it; an account has at most
-one REST session. `admin/account/open` adds 1 to the `max_sessions` it
-is given when REST order entry is on. Cancel on disconnect is
+(`gateway.rest_orders.enabled`, on in `serve`) and a WS or REST
+listener, every external account has a REST slot beside its
+interactive sessions (ADR 0022 as amended by QA 90): a configured,
+kept or `admin/account/open` account's `max_sessions` is its
+interactive sessions (WS, FIX, SBE), and the run declares it to the
+core with one more (`serve::with_rest_slots` at the run's start,
+`admin/account/open` during it). The registry counts the kinds apart:
+interactive logons against `max_sessions` minus 1, at most one REST
+session; an account declared to the core with 1 shares it. Cancel on disconnect is
 `gateway.rest_orders.cod` (`on` by default) and applies at the REST
 session's close: `DELETE /api/v1/session` (after the requests in flight
 drain), an operator close, or the edge's end. The next order request

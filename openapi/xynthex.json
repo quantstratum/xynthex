@@ -2,12 +2,12 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Xynthex REST API",
-    "description": "Queries and order entry of the Xynthex exchange: the run's status, reference data, books, recent trades, candles, the token's own account views, and orders and trigger orders (tag Orders) through the account's REST session, answered with the venue's own reports and the WebSocket's reasons.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A path id that is not a number of its type (`u32`; `u64` for order and client ids) is a plain text 400, an unknown path an empty 404.\n\n**Rate limits.** Every request counts against its token's account and its client address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in seconds: wait that long before the next request.",
+    "description": "Queries and order entry of the Xynthex exchange: the run's status, reference data, books, recent trades, candles, the token's own account views, and orders and trigger orders (tag Orders) through the account's REST session, answered with the venue's own reports and the WebSocket's reasons.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Authentication.** Every route but `GET /api/v1/status` and this document needs a bearer token, market data included: the server authenticates every client, and the token decides the feed you read. Without a valid one the answer is 401 `NotAuthorized`; an API key without the `trade` scope (an `account` only key) is 403 `MissingScope`.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A request body that is not the route's JSON (an unknown field included) is 400 `Unsupported`. A path id that is not a number of its type (`u32`; `u64` for order and client ids) is a plain text 400, an unknown path an empty 404.\n\n**Rate limits.** Every request counts against its token's account and its client address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in seconds: wait that long before the next request.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.1.1"
+    "version": "1.1.2"
   },
   "servers": [
     {
@@ -88,6 +88,19 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
                 }
               }
             }
@@ -174,6 +187,19 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
                 }
               }
             }
@@ -276,6 +302,19 @@
               }
             }
           },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No instrument with this id in your feed: `UnknownInstrument`.",
             "content": {
@@ -364,6 +403,19 @@
               }
             }
           },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
             "headers": {
@@ -435,6 +487,19 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
                 }
               }
             }
@@ -533,6 +598,19 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
                 }
               }
             }
@@ -644,6 +722,19 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
                 }
               }
             }
@@ -774,6 +865,19 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
                 }
               }
             }
@@ -945,6 +1049,19 @@
               }
             }
           },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
+                }
+              }
+            }
+          },
           "404": {
             "description": "An id not in your feed, or a symbol neither the run nor the history store knows: `UnknownInstrument`.",
             "content": {
@@ -1102,6 +1219,19 @@
               }
             }
           },
+          "403": {
+            "description": "The key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "MissingScope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
             "headers": {
@@ -1178,7 +1308,7 @@
             }
           },
           "403": {
-            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`.",
+            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1294,7 +1424,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's (`NotExternal`), or cannot open an order session (`NotAuthorized`).",
+            "description": "The token is not an account's (`NotExternal`), or cannot open an order session (`NotAuthorized`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1333,7 +1463,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `triggerRejected` with its reason (`unknownInstrument`, `invalid`, `duplicateClOrdId`, `quantityOutOfRange`, ...).",
+            "description": "Rejected by the venue: `triggerRejected`; the answer's `reason` is PascalCase (`UnknownInstrument`, `Invalid`, `DuplicateClOrdId`, `QuantityOutOfRange`, ...) while the report keeps the WebSocket's camelCase name.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1418,7 +1548,7 @@
             }
           },
           "403": {
-            "description": "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`.",
+            "description": "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1506,7 +1636,7 @@
             }
           },
           "403": {
-            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`.",
+            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1578,7 +1708,7 @@
           "Orders"
         ],
         "summary": "Place a limit or market order",
-        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
         "operationId": "placeOrder",
         "requestBody": {
           "content": {
@@ -1635,7 +1765,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`).",
+            "description": "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1674,7 +1804,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...).",
+            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, ...).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1808,7 +1938,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade.",
+            "description": "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1955,7 +2085,7 @@
             }
           },
           "403": {
-            "description": "The token is not bound to a trading account: `NotExternal`.",
+            "description": "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2097,7 +2227,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's: `NotExternal`.",
+            "description": "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2252,7 +2382,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's: `NotExternal`.",
+            "description": "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2399,7 +2529,7 @@
             }
           },
           "403": {
-            "description": "The token is not bound to a trading account: `NotExternal`.",
+            "description": "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2541,7 +2671,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's: `NotExternal`.",
+            "description": "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2696,7 +2826,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's: `NotExternal`.",
+            "description": "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2793,7 +2923,7 @@
           "Orders"
         ],
         "summary": "Cancel a trigger of your REST session",
-        "description": "Cancels an open trigger of your REST session by its `clOrdId`. A trigger of another session of the account is `notOwner`, one that is not open `unknownTrigger`.",
+        "description": "Cancels an open trigger of your REST session by its `clOrdId`. A trigger of another session of the account is `NotOwner`, one that is not open `UnknownTrigger` (the answer's `reason`; the `triggerRejected` report keeps the WebSocket's camelCase name).",
         "operationId": "cancelTrigger",
         "parameters": [
           {
@@ -2853,7 +2983,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's: `NotExternal`.",
+            "description": "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2892,7 +3022,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `triggerRejected` (`unknownTrigger`, `notOwner`).",
+            "description": "Rejected by the venue: `triggerRejected`, `reason` `UnknownTrigger` or `NotOwner`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3014,7 +3144,7 @@
             }
           },
           "403": {
-            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`.",
+            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3075,7 +3205,7 @@
           "Orders"
         ],
         "summary": "Your account's REST session",
-        "description": "The order session your REST requests go through: one per account, opened by the first order request and kept for the run. It does not take the slot of your web, WebSocket, FIX or SBE session: the server keeps one session of the account for it (`max_sessions` counts it). Orders belong to their session: REST changes its own orders only. Its cancel on disconnect (`cod`, `on` by default) cancels its orders and triggers when it closes.",
+        "description": "The order session your REST requests go through: one per account, opened by the first order request and kept for the run. It has a slot of its own beside your web, WebSocket, FIX and SBE sessions: it never takes theirs and they never take its, whichever opens first. Orders belong to their session: REST changes its own orders only. Its cancel on disconnect (`cod`, `on` by default) cancels its orders and triggers when it closes.",
         "operationId": "getOrderSession",
         "responses": {
           "200": {
@@ -3102,7 +3232,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's: `NotExternal`.",
+            "description": "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3188,7 +3318,7 @@
             }
           },
           "403": {
-            "description": "The token is not an account's: `NotExternal`.",
+            "description": "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5562,7 +5692,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "Ed25519 signed token",
-        "description": "An API key from Account > API Keys in the web app, or the web app's session token: an Ed25519 signed token `<payload>.<signature>`, both parts base64url without padding. Sent as `Authorization: Bearer <token>`. The token decides your market data feed; an expired or revoked token is a 401 `NotAuthorized`."
+        "description": "An API key from Account > API Keys in the web app, or the web app's session token: an Ed25519 signed token `<payload>.<signature>`, both parts base64url without padding. Sent as `Authorization: Bearer <token>`. The token decides your market data feed; an expired or revoked token is a 401 `NotAuthorized`, an API key without the `trade` scope a 403 `MissingScope`."
       }
     }
   },
