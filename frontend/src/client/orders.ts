@@ -242,6 +242,14 @@ export class OrdersClient {
    * never reopens a session by itself (ADR 0015, gateway.md 13.8.4).
    */
   private openOnWelcome: Cod | null = null;
+  /**
+   * This socket sent its `openSession` (QA 29). The hello is the
+   * connection's one authentication and a logon consumes it, so a second
+   * `openSession` on the same socket, even after `closeSession`, is
+   * `SessionLimit` at the edge (gateway.md 13.8.4): a reopen needs a new
+   * socket. A new socket clears it.
+   */
+  private logonSpent = false;
   /** The cancel on disconnect choice of the user's last open. */
   private lastCod: Cod = 'on';
   /** An order session was opened in this tab: a later one is a reopen. */
@@ -336,6 +344,8 @@ export class OrdersClient {
         if (s === 'disconnected') this.openOnWelcome = null;
         this.state = s;
         if (s !== 'open') {
+          // The next socket says hello again: its logon is unused.
+          this.logonSpent = false;
           // A lost connection ends the order session (the server pushes its
           // close); a new one is opened only by the user again. Pending
           // requests are not confirmed, and never resent.
@@ -523,12 +533,29 @@ export class OrdersClient {
       st === 'open' ||
       st === 'opening' ||
       this.openRequest !== null ||
+      this.openOnWelcome !== null ||
       this.openRetryAt() !== null
     ) {
       return false;
     }
+    if (this.logonSpent) {
+      // A reopen after a close (QA 29): this socket's one logon is spent
+      // and the edge would answer `SessionLimit`. The open goes on a new
+      // socket once it is welcomed. It is this click's open, not one a
+      // reconnect makes by itself (ADR 0015); a loss before the welcome
+      // drops it, as for Connect.
+      this.lastCod = cod;
+      this.refusal = null;
+      this.closedByUser = false;
+      this.connection.reset();
+      // After the reset: the old socket's loss clears any open intent.
+      this.openOnWelcome = cod;
+      this.changed();
+      return true;
+    }
     const id = this.nextId++;
     if (!this.send({ type: 'openSession', id, cod })) return false;
+    this.logonSpent = true;
     this.lastCod = cod;
     this.runChanged = false;
     this.refusal = null;
@@ -583,6 +610,15 @@ export class OrdersClient {
     this.autoRetry = false;
     if (this.state === 'open' && this.welcome !== null) this.openSession(this.lastCod);
     else this.openOnWelcome = this.lastCod;
+  }
+
+  /**
+   * An open waits for the welcome of the new socket it asked for: a reopen
+   * after a close (QA 29), or an automatic retry. The socket is down on
+   * purpose, so the UI says "Opening", not "Reconnecting".
+   */
+  reopening(): boolean {
+    return this.openOnWelcome !== null && this.welcome !== null;
   }
 
   /** An automatic retry of the open is pending (the header says "busy, retrying"). */
