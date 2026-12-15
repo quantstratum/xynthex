@@ -273,6 +273,7 @@ impl OrderConn {
             req @ (OrderClient::NewOrder { .. }
             | OrderClient::CancelOrder { .. }
             | OrderClient::ReplaceOrder { .. }
+            | OrderClient::MassCancel { .. }
             | OrderClient::PlaceTrigger { .. }
             | OrderClient::CancelTrigger { .. }) => {
                 let (Some(s), Some(account)) = (&self.session, self.account) else {

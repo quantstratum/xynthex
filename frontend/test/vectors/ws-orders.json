@@ -695,6 +695,74 @@
       }
     },
     {
+      "name": "mass_cancel_report",
+      "frame": {
+        "type": "massCancelReport",
+        "acctSeq": "17",
+        "seq": "121",
+        "index": 3,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "13",
+        "reqSession": 3,
+        "instrument": 42,
+        "side": null,
+        "triggers": false,
+        "orders": 2,
+        "triggersCancelled": 0
+      },
+      "expect": {
+        "type": "massCancelReport",
+        "acctSeq": "17",
+        "seq": "121",
+        "index": 3,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "13",
+        "reqSession": 3,
+        "instrument": 42,
+        "side": null,
+        "triggers": false,
+        "orders": 2,
+        "triggersCancelled": 0
+      }
+    },
+    {
+      "name": "mass_cancel_rejected",
+      "frame": {
+        "type": "massCancelRejected",
+        "acctSeq": "18",
+        "seq": "122",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "14",
+        "reqSession": 3,
+        "instrument": null,
+        "side": "sell",
+        "triggers": true,
+        "reason": "SessionNotOpen"
+      },
+      "expect": {
+        "type": "massCancelRejected",
+        "acctSeq": "18",
+        "seq": "122",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "14",
+        "reqSession": 3,
+        "instrument": null,
+        "side": "sell",
+        "triggers": true,
+        "reason": "SessionNotOpen"
+      }
+    },
+    {
       "name": "edge_reject",
       "frame": {
         "type": "edgeReject",
@@ -1592,6 +1660,23 @@
         "clOrdId": "0",
         "price": "2999",
         "qty": "8"
+      }
+    },
+    {
+      "name": "mass_cancel",
+      "message": {
+        "type": "massCancel",
+        "reqId": "13"
+      }
+    },
+    {
+      "name": "mass_cancel_filtered",
+      "message": {
+        "type": "massCancel",
+        "reqId": "14",
+        "instrument": 42,
+        "side": "sell",
+        "triggers": true
       }
     }
   ]

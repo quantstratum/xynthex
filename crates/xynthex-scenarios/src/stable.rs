@@ -322,7 +322,43 @@ fn core(o: &CoreOutput, out: Out<'_>) -> R {
             a.cash.encode(out)?;
             tag(out, a.at_mark.into())
         }
+        // Issue #22: the command as on the input tape (tag 23 there), then
+        // the counts or the reason.
+        CoreOutput::MassCancelled(r) => {
+            tag(out, 12)?;
+            mass_cancel(&r.command, out)?;
+            r.orders.encode(out)?;
+            r.triggers.encode(out)
+        }
+        CoreOutput::MassCancelRejected { command, reason } => {
+            tag(out, 13)?;
+            mass_cancel(command, out)?;
+            tag(
+                out,
+                match reason {
+                    CancelReject::UnknownOrder => 0,
+                    CancelReject::NotOwner => 1,
+                    CancelReject::SessionNotOpen => 2,
+                },
+            )
+        }
     }
+}
+
+fn mass_cancel(m: &xynthex_core::orders::MassCancel, out: Out<'_>) -> R {
+    use xynthex_core::orders::Side;
+    encode_owner(m.owner, out)?;
+    m.account.encode(out)?;
+    m.instrument.encode(out)?;
+    tag(
+        out,
+        match m.side {
+            None => 0,
+            Some(Side::Buy) => 1,
+            Some(Side::Sell) => 2,
+        },
+    )?;
+    m.triggers.encode(out)
 }
 
 fn index(e: &IndexEvent, out: Out<'_>) -> R {

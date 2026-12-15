@@ -4099,8 +4099,7 @@ export function AccountTabs({
               const sent = orders.newOrders(plan.tickets);
               setNote(`${String(sent)} of ${String(plan.tickets.length)} close orders sent`);
             } else {
-              let sent = 0;
-              for (const o of openOrders) if (orders.cancel(o.orderId) !== null) sent += 1;
+              const sent = orders.cancelAll(openOrders, filter);
               setBulkIds(new Set(openOrders.map((o) => o.orderId)));
               setNote(`${String(sent)} of ${String(openOrders.length)} cancels sent`);
             }

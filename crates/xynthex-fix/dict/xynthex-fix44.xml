@@ -4090,6 +4090,9 @@
     <field name='Text' required='N'/>
     <field name='EncodedTextLen' required='N'/>
     <field name='EncodedText' required='N'/>
+    <field name='AccountSeq' required='N'/>
+    <field name='OwnerSession' required='Y'/>
+    <field name='AccountReportReqID' required='N'/>
   </message>
   <message name='NewOrderCross' msgtype='s' msgcat='app'>
     <field name='CrossID' required='Y'/>

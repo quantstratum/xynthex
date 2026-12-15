@@ -209,6 +209,59 @@ pub enum OrderCommand {
     Cancel(CancelOrder),
     /// A replace.
     Replace(ReplaceOrder),
+    /// A mass cancel (issue #22, CORE 5.2).
+    MassCancel(MassCancel),
+}
+
+impl OrderCommand {
+    /// The sender.
+    #[must_use]
+    pub const fn owner(&self) -> Owner {
+        match self {
+            Self::New(o) => o.owner,
+            Self::Cancel(c) => c.owner,
+            Self::Replace(r) => r.owner,
+            Self::MassCancel(m) => m.owner,
+        }
+    }
+}
+
+/// A mass cancel (issue #22, CORE 5.2): cancels the live orders the sender
+/// owns on its account, in `OrderId` order, filtered by instrument and by
+/// side, and, with `triggers`, its open triggers under the same filters,
+/// in trigger id order. Own orders only, as a cancel by `ClOrdId`: another
+/// owner's order is never touched, also one of another session of the same
+/// account. One input; its answer is one `MassCancelled` with the counts,
+/// after the cancels it made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MassCancel {
+    /// Sender: only its own orders and triggers are cancelled.
+    pub owner: Owner,
+    /// The sender's account (a session's must be the session's).
+    pub account: AccountId,
+    /// Only this instrument's; every instrument when `None`.
+    pub instrument: Option<InstrumentId>,
+    /// Only this side's; both when `None`.
+    pub side: Option<Side>,
+    /// Also the sender's open triggers.
+    pub triggers: bool,
+}
+
+impl MassCancel {
+    /// Whether the mass cancel reaches `entry`.
+    #[must_use]
+    pub fn matches(
+        &self,
+        owner: Owner,
+        account: AccountId,
+        instrument: InstrumentId,
+        side: Side,
+    ) -> bool {
+        owner == self.owner
+            && account == self.account
+            && self.instrument.is_none_or(|i| i == instrument)
+            && self.side.is_none_or(|s| s == side)
+    }
 }
 
 /// A live order.

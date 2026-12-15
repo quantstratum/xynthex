@@ -165,7 +165,9 @@ impl CoreMachine<In> for Core {
                     px: 0,
                 },
             ],
-            OrderCommand::Cancel(_) | OrderCommand::Replace(_) => vec![Out::Reject { agent }],
+            OrderCommand::Cancel(_) | OrderCommand::Replace(_) | OrderCommand::MassCancel(_) => {
+                vec![Out::Reject { agent }]
+            }
         }
     }
 }
@@ -211,6 +213,7 @@ pub fn body(input: &In) -> Vec<u8> {
                     put(&mut v, r.price.0.to_le_bytes());
                     put(&mut v, r.qty.0.to_le_bytes());
                 }
+                OrderCommand::MassCancel(_) => unreachable!("no mass cancel in this harness"),
             }
         }
     }

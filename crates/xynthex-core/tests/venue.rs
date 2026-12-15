@@ -4020,6 +4020,151 @@ fn rejected_for(out: &[VenueOutput], cl: u64) -> Option<RejectReason> {
     })
 }
 
+fn mass_cancel(
+    owner: Owner,
+    account: AccountId,
+    instrument: Option<InstrumentId>,
+    side: Option<Side>,
+    triggers: bool,
+) -> VenueInput {
+    VenueInput::Order(CoreInput::Order(OrderCommand::MassCancel(
+        xynthex_core::orders::MassCancel {
+            owner,
+            account,
+            instrument,
+            side,
+            triggers,
+        },
+    )))
+}
+
+/// The orders `out` cancelled with `reason`, in output order.
+fn cancelled_with(
+    out: &[VenueOutput],
+    reason: xynthex_core::outputs::CancelReason,
+) -> Vec<xynthex_types::OrderId> {
+    use xynthex_core::outputs::Terminal;
+    out.iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Done {
+                order,
+                terminal: Terminal::Cancelled(r),
+            }) if *r == reason => Some(*order),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The counts of the one `MassCancelled` in `out`, last.
+fn mass_cancelled(out: &[VenueOutput]) -> (u32, u32) {
+    match out.last() {
+        Some(VenueOutput::Core(CoreOutput::MassCancelled(r))) => (r.orders, r.triggers),
+        _ => panic!("no MassCancelled last: {out:?}"),
+    }
+}
+
+/// Issue #22: a mass cancel cancels the sender's own live orders on its
+/// filters, in `OrderId` order, with `MassCancel`, then answers with the
+/// count; another owner's orders on the same book stay.
+#[test]
+fn a_mass_cancel_cancels_only_the_senders_orders_on_its_filters() {
+    use xynthex_core::outputs::CancelReason;
+    let mut r = flags_run();
+    let mm = Owner::Agent(AgentId(MM.get()));
+    let a = accepted(&r.step(sec(1), order(MM, 1, PERP, Side::Buy, 9_000, 1, Tif::Gtc)));
+    let b = accepted(&r.step(sec(1), order(MM, 2, PERP, Side::Sell, 11_000, 1, Tif::Gtc)));
+    let c = accepted(&r.step(sec(1), order(MM, 3, PERP, Side::Buy, 8_000, 1, Tif::Gtc)));
+    let theirs = accepted(&r.step(sec(1), order(TAKER, 4, PERP, Side::Buy, 9_000, 1, Tif::Gtc)));
+    // Another instrument: nothing there.
+    let out = r.step(sec(1), mass_cancel(mm, MM, Some(FUT), None, false));
+    assert_eq!(mass_cancelled(&out), (0, 0));
+    assert_eq!(out.len(), 1, "{out:?}");
+    // The buys only.
+    let out = r.step(
+        sec(1),
+        mass_cancel(mm, MM, Some(PERP), Some(Side::Buy), false),
+    );
+    assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![a, c]);
+    assert_eq!(mass_cancelled(&out), (2, 0));
+    // Everything left of the sender's.
+    let out = r.step(sec(1), mass_cancel(mm, MM, None, None, false));
+    assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![b]);
+    assert_eq!(mass_cancelled(&out), (1, 0));
+    let table = r.v.exchange().exchange().table();
+    assert!(table.get(theirs).is_some());
+    assert_eq!(table.iter().count(), 1);
+    // The sender on another account than the orders': none is its own.
+    let out = r.step(sec(1), mass_cancel(mm, TAKER, None, None, false));
+    assert_eq!(mass_cancelled(&out), (0, 0));
+    assert!(r.v.exchange().exchange().table().get(theirs).is_some());
+}
+
+/// Issue #22: a session's mass cancel takes its own orders and, with
+/// `triggers`, its open triggers; the account's orders of another owner
+/// stay. Another account is `NotOwner`, a closed session
+/// `SessionNotOpen`; neither cancels anything.
+#[test]
+fn a_session_mass_cancel_takes_its_own_orders_and_triggers() {
+    use xynthex_core::outputs::{CancelReason, CancelReject};
+    let mut r = calm_with(vec![TAKER]);
+    let opened = r.step(
+        sec(3),
+        VenueInput::SessionOpen(SessionOpen {
+            account: TAKER,
+            cancel_on_disconnect: false,
+        }),
+    );
+    let Some(VenueOutput::SessionOpened { session, .. }) = opened.first() else {
+        panic!("{opened:?}");
+    };
+    let owner = Owner::Session(*session);
+    let session = *session;
+    let mut mine = order(TAKER, 10, PERP, Side::Buy, 9_000, 1, Tif::Gtc);
+    if let VenueInput::Order(CoreInput::Order(OrderCommand::New(o))) = &mut mine {
+        o.owner = owner;
+    }
+    let own = accepted(&r.step(sec(3), mine));
+    let agents = accepted(&r.step(
+        sec(3),
+        order(TAKER, 11, PERP, Side::Buy, 9_000, 1, Tif::Gtc),
+    ));
+    let mut p = any_mark(TAKER, 900, PERP);
+    p.owner = owner;
+    assert!(matches!(
+        place(&mut r, sec(3), p)[..],
+        [TriggerEvent::Accepted { .. }]
+    ));
+    let refused = |out: &[VenueOutput], why: CancelReject| {
+        matches!(
+            out,
+            [VenueOutput::Core(CoreOutput::MassCancelRejected { reason, .. })] if *reason == why
+        )
+    };
+    let out = r.step(sec(3), mass_cancel(owner, MM, None, None, true));
+    assert!(refused(&out, CancelReject::NotOwner), "{out:?}");
+    let out = r.step(sec(3), mass_cancel(owner, TAKER, None, None, true));
+    assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![own]);
+    assert!(matches!(
+        trigger_events(&out)[..],
+        [TriggerEvent::Cancelled {
+            reason: TriggerCancelReason::Requested,
+            ..
+        }]
+    ));
+    assert_eq!(mass_cancelled(&out), (1, 1));
+    assert!(r.v.exchange().exchange().table().get(agents).is_some());
+    assert_eq!(r.v.triggers().open().count(), 0);
+    r.step(
+        sec(4),
+        VenueInput::SessionClose(SessionClose {
+            session,
+            reason: CloseReason::Logout,
+        }),
+    );
+    let out = r.step(sec(4), mass_cancel(owner, TAKER, None, None, true));
+    assert!(refused(&out, CancelReject::SessionNotOpen), "{out:?}");
+}
+
 /// Issue #20: a post-only order that would trade on entry is rejected with
 /// its own reason and nothing trades; one that does not cross rests. A
 /// post-only market order always crosses.

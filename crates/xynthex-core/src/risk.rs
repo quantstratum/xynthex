@@ -1367,7 +1367,7 @@ impl LedgeredExchange<Gate> {
                 };
                 (order, Some(entry))
             }
-            OrderCommand::Cancel(_) => return None,
+            OrderCommand::Cancel(_) | OrderCommand::MassCancel(_) => return None,
         };
         let slot = self.exchange().router().slot(order.instrument)?;
         if slot.status != InstrumentStatus::Active || order.qty == Lots(0) {

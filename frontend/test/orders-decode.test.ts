@@ -50,6 +50,8 @@ describe('order entry vectors decode to their expected values', () => {
       'orderReplaced',
       'replaceRejected',
       'cancelRejected',
+      'massCancelReport',
+      'massCancelRejected',
       'edgeReject',
       'replayGap',
       'replayComplete',

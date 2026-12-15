@@ -223,6 +223,8 @@ pub fn record_instrument(record: &Record) -> Option<InstrumentId> {
         CoreOutput::Accepted { .. } | CoreOutput::Done { .. } | CoreOutput::Replaced { .. } => {
             record.as_of.as_ref().map(|a| a.instrument)
         }
+        CoreOutput::MassCancelled(r) => r.command.instrument,
+        CoreOutput::MassCancelRejected { command, .. } => command.instrument,
         _ => None,
     }
 }
@@ -473,7 +475,68 @@ pub fn render(
             req_cl,
             req_orig,
         )),
+        // Issue #22: the `r` answers the requester only; every other
+        // session saw the cancels themselves.
+        CoreOutput::MassCancelled(r) if response => Some(mass_cancel_report(
+            record,
+            &r.command,
+            req_cl,
+            Ok(r.orders.saturating_add(r.triggers)),
+            view,
+        )),
+        CoreOutput::MassCancelRejected { command, reason } if response => Some(mass_cancel_report(
+            record,
+            command,
+            req_cl,
+            Err(Reason::from(*reason)),
+            view,
+        )),
         _ => None,
+    }
+}
+
+/// The `OrderMassCancelReport (r)` of a mass cancel (issue #22):
+/// `MassCancelResponse (531)` repeats the request type and
+/// `TotalAffectedOrders (533)` counts the orders and triggers cancelled,
+/// or `531 = 0` with the reason in `Text (58)`.
+fn mass_cancel_report(
+    record: &Record,
+    m: &xynthex_core::orders::MassCancel,
+    req_cl: Option<String>,
+    outcome: Result<u32, Reason>,
+    view: &impl Catalog,
+) -> Report {
+    let request_type = if m.instrument.is_some() { "1" } else { "7" };
+    let mut f = vec![
+        (11, req_cl.unwrap_or_else(|| "NONE".into())),
+        (37, "NONE".into()),
+        (530, request_type.into()),
+    ];
+    match &outcome {
+        Ok(n) => {
+            f.push((531, request_type.into()));
+            f.push((533, n.to_string()));
+        }
+        Err(_) => {
+            f.push((531, "0".into()));
+            f.push((532, "99".into()));
+        }
+    }
+    if let Some(id) = m.instrument {
+        instrument_fields(&mut f, id, view);
+    }
+    if let Some(s) = m.side {
+        f.push((54, side_code(s).into()));
+    }
+    f.push((60, transact_time(record.t)));
+    if let Err(reason) = outcome {
+        f.push((58, reason.text()));
+    }
+    f.push((ACCOUNT_SEQ, record.acct_seq.to_string()));
+    f.push((OWNER_SESSION, record.owner_session.to_string()));
+    Report {
+        msg_type: "r",
+        fields: f,
     }
 }
 
@@ -847,6 +910,35 @@ pub fn render_edge_reject(r: &Rejected, owner_session: u32, ref_seq_num: u64) ->
                 (20006, owner_session.to_string()),
             ],
         },
+        // Issue #22: a refused `q` gets an `r` with `531 = 0`;
+        // `MassCancelRejectReason (532)` `1` for an unknown instrument,
+        // `0` for a request type other than 1 or 7, else `99`.
+        "q" => {
+            let request_type = r
+                .echo
+                .iter()
+                .find(|(t, _)| *t == 530)
+                .map_or_else(|| "7".to_owned(), |(_, v)| v.clone());
+            let why = match s1 {
+                S1::UnknownInstrument => "1",
+                S1::Unsupported => "0",
+                _ => "99",
+            };
+            let mut fields = vec![
+                (11, r.cl_ord_id.clone().unwrap_or_else(none)),
+                (37, none()),
+                (530, request_type),
+                (531, "0".into()),
+                (532, why.into()),
+            ];
+            fields.extend(r.echo.iter().filter(|(t, _)| *t != 530).cloned());
+            fields.push((58, name.into()));
+            fields.push((OWNER_SESSION, owner_session.to_string()));
+            Report {
+                msg_type: "r",
+                fields,
+            }
+        }
         other => business_reject(ref_seq_num, other, EdgeS1::Unsupported),
     }
 }

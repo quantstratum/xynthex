@@ -634,6 +634,46 @@ impl Venue {
         Ok(())
     }
 
+    /// A mass cancel (issue #22): the sender's own live orders it reaches,
+    /// in `OrderId` order (`CancelReason::MassCancel`, then the L2 deltas),
+    /// then, with `triggers`, its own open triggers on the same filters,
+    /// in trigger id order (`TriggerCancelReason::Requested`), then one
+    /// `MassCancelled` with the counts.
+    fn mass_cancel(
+        &mut self,
+        seq: Seq,
+        m: &crate::orders::MassCancel,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        let ids = self.exchange.exchange().mass_cancel_ids(m);
+        if !ids.is_empty() {
+            let cancels =
+                self.exchange
+                    .exchange_mut()
+                    .cancel_orders(seq, &ids, CancelReason::MassCancel);
+            if let Some(o) = cancels.iter().find(|o| o.is_fatal()) {
+                return Err(format!("a mass cancel failed: {o:?}"));
+            }
+            out.extend(cancels.into_iter().map(VenueOutput::Core));
+        }
+        let triggers = if m.triggers {
+            self.triggers.cancel_where(
+                |p| m.matches(p.owner, p.account, p.instrument, p.side),
+                TriggerCancelReason::Requested,
+            )
+        } else {
+            Vec::new()
+        };
+        let report = crate::outputs::MassCancelReport {
+            command: *m,
+            orders: count(0, ids.len())?,
+            triggers: count(0, triggers.len())?,
+        };
+        out.extend(triggers.into_iter().map(VenueOutput::Trigger));
+        out.push(VenueOutput::Core(CoreOutput::MassCancelled(report)));
+        Ok(())
+    }
+
     /// The trigger table (XM8-15a).
     #[must_use]
     pub const fn triggers(&self) -> &Triggers {
@@ -1084,6 +1124,9 @@ impl Venue {
                     out.push(VenueOutput::Core(rejected));
                     return Ok(());
                 }
+                if let CoreInput::Order(OrderCommand::MassCancel(m)) = command {
+                    return self.mass_cancel(seq, m, out);
+                }
                 let command = &self.cross_session(command);
                 let index = self.refs.index();
                 let marks = self.marks.clone();
@@ -1354,6 +1397,7 @@ impl Venue {
             OrderCommand::New(o) => o.owner,
             OrderCommand::Cancel(c) => c.owner,
             OrderCommand::Replace(r) => r.owner,
+            OrderCommand::MassCancel(m) => m.owner,
         };
         let Owner::Session(session) = owner else {
             return None;
@@ -1380,6 +1424,18 @@ impl Venue {
                 order: r.order,
                 reason: ReplaceReject::SessionNotOpen,
             }),
+            (OrderCommand::MassCancel(m), None) => Some(CoreOutput::MassCancelRejected {
+                command: *m,
+                reason: CancelReject::SessionNotOpen,
+            }),
+            // Another account than the session's: none of its orders is
+            // the sender's.
+            (OrderCommand::MassCancel(m), Some(a)) if a != m.account => {
+                Some(CoreOutput::MassCancelRejected {
+                    command: *m,
+                    reason: CancelReject::NotOwner,
+                })
+            }
             _ => None,
         }
     }

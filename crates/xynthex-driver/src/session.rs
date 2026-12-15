@@ -129,6 +129,11 @@ fn stamp(
             r.owner = owner;
             OrderCommand::Replace(r)
         }
+        OrderCommand::MassCancel(mut m) => {
+            m.owner = owner;
+            m.account = account;
+            OrderCommand::MassCancel(m)
+        }
     }
 }
 

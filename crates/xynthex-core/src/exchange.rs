@@ -53,11 +53,12 @@
 //! then refused) is passed to [`Admission::released`] once.
 
 use crate::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderEntry, OrderKind, OrderTable, ReplaceOrder, Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderEntry, OrderKind, OrderTable,
+    ReplaceOrder, Side, Tif,
 };
 use crate::outputs::{
     AdmissionReject, CancelReason, CancelReject, CoreOutput, FatalReason, Fill, LevelDelta,
-    Liquidity, RejectReason, ReplaceReject, Terminal, Trade,
+    Liquidity, MassCancelReport, RejectReason, ReplaceReject, Terminal, Trade,
 };
 use crate::router::{Book, BookOrder, InstrumentStatus, Router, Submitted, user_id};
 use orderbook_rs::{STPMode, TradeResult};
@@ -406,8 +407,33 @@ impl<A: Admission> Exchange<A> {
             CoreInput::Order(OrderCommand::Replace(replace)) => {
                 self.replace(&mut out, t, replace);
             }
+            // The orders only: the venue cancels the triggers too
+            // (`Venue::apply`), this is the exchange alone.
+            CoreInput::Order(OrderCommand::MassCancel(m)) => {
+                let ids = self.mass_cancel_ids(m);
+                out.list
+                    .extend(self.cancel_orders(seq, &ids, CancelReason::MassCancel));
+                if !out.list.iter().any(CoreOutput::is_fatal) {
+                    out.push(CoreOutput::MassCancelled(MassCancelReport {
+                        command: *m,
+                        orders: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+                        triggers: 0,
+                    }));
+                }
+            }
         }
         out.list
+    }
+
+    /// The live orders a mass cancel reaches, in `OrderId` order (issue
+    /// #22): the sender's own on its account, under its filters.
+    #[must_use]
+    pub fn mass_cancel_ids(&self, m: &MassCancel) -> Vec<OrderId> {
+        self.table
+            .iter()
+            .filter(|e| m.matches(e.owner, e.account, e.instrument, e.side))
+            .map(|e| e.id)
+            .collect()
     }
 
     /// Cancels every live order of `instrument`, in `OrderId` order, one

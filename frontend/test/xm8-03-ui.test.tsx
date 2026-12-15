@@ -475,16 +475,17 @@ describe('the Portfolio bulk actions and export', () => {
     expect(sent[0]).toMatchObject({ side: 'sell', qty: '200', ordType: 'market', tif: 'ioc' });
   });
 
-  it('Cancel all asks, then cancels each open order by its id', () => {
+  it("Cancel all asks, then sends one mass cancel for the session's own orders (issue #22)", () => {
     const c = account();
     render(<Portfolio market={c.market} orders={c.orders} phase="live" onClose={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel all 1' }));
     const bar = screen.getByRole('alertdialog', { name: 'Cancel all' });
     expect(document.activeElement?.textContent).toBe('Keep');
     fireEvent.click(within(bar).getByRole('button', { name: 'Cancel all' }));
-    expect(sentOf(c.os, 'cancelOrder')).toEqual([
-      expect.objectContaining({ by: 'orderId', orderId: '77' }),
+    expect(sentOf(c.os, 'massCancel')).toEqual([
+      { type: 'massCancel', reqId: expect.any(String) as string },
     ]);
+    expect(sentOf(c.os, 'cancelOrder')).toEqual([]);
   });
 
   it('the CSV has a header and one exact row per fill (prices at the tick)', () => {

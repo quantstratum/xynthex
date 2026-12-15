@@ -688,10 +688,11 @@ fn flagged(
     })))
 }
 
-/// Issues #20 to #22: a recorded run with flagged orders replays to its
-/// sealed hashes, and two recordings of it have the same input and output
-/// hashes (the fingerprint of the run). A flagged order is tag 22 on the
-/// input tape; the run without them keeps its tape.
+/// Issues #20 to #22: a recorded run with flagged orders and a mass cancel
+/// replays to its sealed hashes, and two recordings of it have the same
+/// input and output hashes (the fingerprint of the run). A flagged order
+/// is tag 22 on the input tape, a mass cancel 23; the run without them
+/// keeps its tape.
 #[test]
 fn a_run_with_order_flags_replays_to_the_same_fingerprint() {
     use xynthex_core::orders::OrderFlags;
@@ -708,11 +709,30 @@ fn a_run_with_order_flags_replays_to_the_same_fingerprint() {
             // the position is refused.
             flagged(3, Side::Sell, 1_000_000_000, 1, OrderFlags::REDUCE_ONLY),
             flagged(4, Side::Sell, 1_000_000_000, 50, OrderFlags::REDUCE_ONLY),
+            // Issue #22: NOISE's own sells on instrument 1 go, its triggers
+            // with them; the report closes the input.
+            VenueInput::Order(CoreInput::Order(OrderCommand::MassCancel(
+                xynthex_core::orders::MassCancel {
+                    owner: Owner::Agent(AgentId(NOISE.0)),
+                    account: NOISE,
+                    instrument: Some(InstrumentId(1)),
+                    side: Some(Side::Sell),
+                    triggers: true,
+                },
+            ))),
         ]
     };
     for input in extra() {
         let bytes = input_bytes(&input).unwrap();
-        assert_eq!(bytes[0], 22, "a flagged order is tag 22");
+        let mass = matches!(
+            input,
+            VenueInput::Order(CoreInput::Order(OrderCommand::MassCancel(_)))
+        );
+        assert_eq!(
+            bytes[0],
+            if mass { 23 } else { 22 },
+            "a flagged order is tag 22, a mass cancel 23"
+        );
         assert_eq!(input_from_bytes(&bytes).unwrap(), input);
     }
     let live = with_inputs(&cfg, extra());
@@ -722,6 +742,13 @@ fn a_run_with_order_flags_replays_to_the_same_fingerprint() {
         .iter()
         .any(|o| format!("{o:?}").contains("PostOnlyWouldCross"));
     assert!(rejected, "the crossing post-only order is refused");
+    assert!(
+        live.tape
+            .outputs
+            .iter()
+            .any(|o| format!("{o:?}").contains("MassCancelled")),
+        "the mass cancel is answered"
+    );
     let outputs = live.tape.outputs.clone();
     let mut hashes = Vec::new();
     for (name, run) in [("flags-a", live), ("flags-b", with_inputs(&cfg, extra()))] {

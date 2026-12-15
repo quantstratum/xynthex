@@ -138,6 +138,26 @@ function clients() {
 }
 
 /** An order report's common fields (`Stored` and `AsOf`). */
+/** The `massCancelReport` answering the last `massCancel` sent (issue #22). */
+const massCancelReport = (os: { sent: unknown[] }, acctSeq: number, orders: number) => ({
+  type: 'massCancelReport',
+  acctSeq: String(acctSeq),
+  seq: String(acctSeq),
+  index: 0,
+  t: String(acctSeq * 1000),
+  session: 3,
+  replayed: false,
+  reqRef:
+    (os.sent as { type: string; reqId: string }[]).filter((m) => m.type === 'massCancel').at(-1)
+      ?.reqId ?? '',
+  reqSession: 3,
+  instrument: null,
+  side: null,
+  triggers: false,
+  orders,
+  triggersCancelled: 0,
+});
+
 const report = (type: string, acctSeq: number, extra: object) => ({
   type,
   acctSeq: String(acctSeq),
@@ -3627,23 +3647,9 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
       });
     });
     expect(screen.queryByText('2 of 2 cancels sent')).toBeNull();
-    // The cancel's report answers it: the row's note clears.
+    // The mass cancel's report answers it (issue #22): the rows' notes clear.
     act(() => {
-      os.emit(
-        report('cancelRejected', 3, {
-          orderId: '41',
-          clOrdId: '41',
-          instrument: 43,
-          reqRef:
-            (os.sent as { type: string; reqId: string; orderId?: string }[]).find(
-              (m) => m.type === 'cancelOrder' && m.orderId === '41',
-            )?.reqId ?? '',
-          reqSession: 3,
-          reason: 'UnknownOrder',
-          subCode: 0,
-          text: '',
-        }),
-      );
+      os.emit(massCancelReport(os, 3, 1));
     });
     expect(rowNote('41')?.textContent).toBe('');
     // Modify says "Modify sent" while the replace is pending.
@@ -3659,23 +3665,10 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel all' }),
     );
-    // The cancel of 41 is refused: 41 stays open, and its Cancel can be sent again.
+    // The mass cancel took 40 only (issue #22): 41 stays open, and its
+    // Cancel can be sent again.
     act(() => {
-      os.emit(
-        report('cancelRejected', 3, {
-          orderId: '41',
-          clOrdId: '41',
-          instrument: 43,
-          reqRef:
-            (os.sent as { type: string; reqId: string; orderId?: string }[]).find(
-              (m) => m.type === 'cancelOrder' && m.orderId === '41',
-            )?.reqId ?? '',
-          reqSession: 3,
-          reason: 'NotActive',
-          subCode: 0,
-          text: '',
-        }),
-      );
+      os.emit(massCancelReport(os, 3, 1));
     });
     fireEvent.click(screen.getByLabelText('cancel 41'));
     expect(screen.queryByText('2 of 2 cancels sent')).toBeNull();
@@ -3683,6 +3676,39 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
     const note = within(row).getByRole('status');
     expect(note.textContent).toBe('Cancel sent ');
     expect(note.querySelector('[aria-hidden]')).toBeNull();
+  });
+
+  it("Cancel all sends one mass cancel on the filter and cancels another session's order by id (issue #22)", () => {
+    const { os } = withOrders();
+    act(() => {
+      os.emit({
+        type: 'openOrder',
+        seq: '1',
+        t: '1',
+        orderId: '50',
+        clOrdId: '50',
+        session: 2,
+        instrument: 42,
+        side: 'sell',
+        price: '2100',
+        leaves: '1',
+        cumQty: '0',
+        status: 'new',
+      });
+    });
+    fireEvent.click(screen.getByLabelText('This instrument'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel all on XYZ-PERP' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Cancel all on XYZ-PERP',
+      }),
+    );
+    const sent = os.sent as { type: string; instrument?: number; orderId?: string }[];
+    expect(sent.filter((m) => m.type === 'massCancel')).toEqual([
+      { type: 'massCancel', reqId: expect.any(String) as string, instrument: 42 },
+    ]);
+    expect(sent.filter((m) => m.type === 'cancelOrder').map((m) => m.orderId)).toEqual(['50']);
+    expect(screen.getByText('2 of 2 cancels sent')).toBeTruthy();
   });
 
   it("a row's own Cancel is announced politely", () => {

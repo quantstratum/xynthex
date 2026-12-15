@@ -140,6 +140,17 @@ pub enum CancelReject {
     SessionNotOpen,
 }
 
+/// The answer to a mass cancel (issue #22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MassCancelReport {
+    /// The command, as sent.
+    pub command: crate::orders::MassCancel,
+    /// Orders cancelled (each with its own `Done` before this).
+    pub orders: u32,
+    /// Triggers cancelled (each with its own trigger `Cancelled`).
+    pub triggers: u32,
+}
+
 /// Why an order ended cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelReason {
@@ -390,6 +401,15 @@ pub enum CoreOutput {
     /// One side of an auto-deleveraging close, addressed to its account
     /// (ADR 0014 section 5): not a book trade. Its postings follow.
     AdlClose(AdlFill),
+    /// A mass cancel was applied (issue #22), after its own cancels.
+    MassCancelled(MassCancelReport),
+    /// A mass cancel was rejected (issue #22): nothing was cancelled.
+    MassCancelRejected {
+        /// The command, as sent.
+        command: crate::orders::MassCancel,
+        /// Why.
+        reason: CancelReject,
+    },
     /// A broken invariant: the run stops.
     Fatal(FatalReason),
 }

@@ -294,11 +294,7 @@ fn fix_live_liquidation(covered: bool) -> (Vec<Msg>, Vec<Msg>) {
         .iter()
         .filter_map(|(_, key, input)| match input {
             VenueInput::Order(CoreInput::Order(c)) => {
-                let owner = match c {
-                    OrderCommand::New(o) => o.owner,
-                    OrderCommand::Cancel(o) => o.owner,
-                    OrderCommand::Replace(o) => o.owner,
-                };
+                let owner = c.owner();
                 (owner == Owner::Agent(xynthex_types::AgentId(LEVERED))).then_some((key.t, *c))
             }
             _ => None,

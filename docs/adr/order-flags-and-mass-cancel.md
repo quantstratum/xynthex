@@ -105,3 +105,46 @@ cancels what is left uncovered. Trigger children keep their own rule
 Edges: WS `newOrder.reduceOnly`; FIX `ExecInst (18) = E` on a plain `D`
 (`6 E` for both flags); SBE `NewOrder.execInst` bit 1. The ticket has a
 Reduce only box on Limit and Market (under More).
+
+### 4. Mass cancel (issue #22)
+
+`OrderCommand::MassCancel(MassCancel { owner, account, instrument, side,
+triggers })` cancels the sender's own live orders on its account, each
+filter optional (`None` is all), in `OrderId` order with the existing
+`CancelReason::MassCancel`, then the L2 deltas, as `SessionClose` does.
+With `triggers` the sender's open triggers on the same filters are
+cancelled after the orders, in trigger id order
+(`TriggerCancelReason::Requested`). One input, one answer: the last
+output is `CoreOutput::MassCancelled(MassCancelReport { command, orders,
+triggers })` with the counts, or `CoreOutput::MassCancelRejected {
+command, reason }` with `CancelReject::SessionNotOpen` (the session is
+closed) or `NotOwner` (a session naming another account than its own).
+A mass cancel that reaches nothing still answers, with zero counts.
+
+**Own orders only.** CORE 5.2 already says so; the cross-session
+exception of a cancel by `OrderId` (gateway 5.4) is not extended: a
+session's mass cancel never touches another session's orders of the same
+account. The web client's Cancel all therefore sends one mass cancel for
+its own session's orders and one cancel by `OrderId` per order of another
+session.
+
+**No gate.** A mass cancel only removes orders, so the risk gate gives it
+no verdict (like a cancel) and it is not rate limited; the venue handles
+it before the exchange's command path, like a session close, which keeps
+the admission holds of the cancelled orders released by the same
+`cancel_orders` call.
+
+**Replay.** Input tape tag 23: owner, account, `Option<InstrumentId>`,
+side (0 none, 1 buy, 2 sell), the triggers flag. Output tags 12
+(`MassCancelled`: the command as on the tape, then the two counts) and
+13 (`MassCancelRejected`: the command, then the cancel reject tag). Both
+are new tags, written only when the command is used, so recorded runs and
+goldens without it keep their bytes.
+
+Edges: FIX `q` (`MassCancelRequestType` 1 or 7, optional `Side`,
+triggers always, since FIX counts stop orders as orders) answered by `r`
+with `TotalAffectedOrders`; SBE `MassCancel` (107) and
+`MassCancelReport` (130), schema version 4; WS `massCancel` with
+`massCancelReport` or `massCancelRejected`. The expiry scope CORE 5.2
+lists is not built: no client asked for it, and the instrument filter
+covers one expiry's instrument.

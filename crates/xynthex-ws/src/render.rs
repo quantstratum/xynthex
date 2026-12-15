@@ -387,6 +387,37 @@ pub fn record(record: &Record, replayed: bool, scale: &dyn CashScale) -> Option<
                 }
             )
         }
+        VenueOutput::Core(CoreOutput::MassCancelled(r)) => OrderServer::MassCancelReport {
+            acct_seq: c.acct_seq,
+            seq: c.seq,
+            index: c.index,
+            t: c.t,
+            session: c.session,
+            replayed: c.replayed,
+            req_ref: rr,
+            req_session: rs,
+            instrument: r.command.instrument.map(|i| i.0),
+            side: r.command.side.map(|s| side(s).to_owned()),
+            triggers: r.command.triggers,
+            orders: r.orders,
+            triggers_cancelled: r.triggers,
+        },
+        VenueOutput::Core(CoreOutput::MassCancelRejected { command, reason }) => {
+            OrderServer::MassCancelRejected {
+                acct_seq: c.acct_seq,
+                seq: c.seq,
+                index: c.index,
+                t: c.t,
+                session: c.session,
+                replayed: c.replayed,
+                req_ref: rr,
+                req_session: rs,
+                instrument: command.instrument.map(|i| i.0),
+                side: command.side.map(|s| side(s).to_owned()),
+                triggers: command.triggers,
+                reason: reasons::cancel(*reason).name.to_owned(),
+            }
+        }
         VenueOutput::Core(CoreOutput::AdlClose(adl)) => OrderServer::AdlClose {
             acct_seq: c.acct_seq,
             seq: c.seq,

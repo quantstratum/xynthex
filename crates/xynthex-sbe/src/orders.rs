@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use ironsbe_core::decoder::SbeDecoder;
 use ironsbe_core::header::MessageHeader;
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
+    Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerOp, TriggerSource,
@@ -59,7 +60,8 @@ pub struct EdgeRefusal {
 /// A decoded client request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// 101 to 103: one core command, with its reference.
+    /// 101 to 103, and 107 (schema version 4, issue #22): one core
+    /// command, with its reference.
     Command(OrderCommand, RequestRef),
     /// 105 and 106 (schema version 3, XM8-15b): one trigger command, with
     /// its reference.
@@ -345,6 +347,38 @@ pub fn request(
                 context(None, None),
             ))
         }
+        // Issue #22: `MassCancel` (107) is `sinceVersion` 4. `scope` 0 all
+        // instruments, 1 `instrument` only; `side` 0 buy, 1 sell, 2 both;
+        // `triggers` 0 or 1.
+        codec::MassCancelDecoder::TEMPLATE_ID if version < 4 => Err(refuse(0, 0, S1::Unsupported)),
+        codec::MassCancelDecoder::TEMPLATE_ID => {
+            let d = codec::MassCancelDecoder::decode(payload)
+                .map_err(|_| refuse(0, 0, S1::Unsupported))?;
+            let instrument = match d.scope() {
+                0 => None,
+                1 => Some(InstrumentId(d.instrument())),
+                _ => return Err(refuse(0, 0, S1::Unsupported)),
+            };
+            let side = match d.side() {
+                2 => None,
+                v => Some(side(v).ok_or_else(|| refuse(0, 0, S1::Unsupported))?),
+            };
+            let triggers = match d.triggers() {
+                0 => false,
+                1 => true,
+                _ => return Err(refuse(0, 0, S1::Unsupported)),
+            };
+            Ok(Request::Command(
+                OrderCommand::MassCancel(MassCancel {
+                    owner,
+                    account,
+                    instrument,
+                    side,
+                    triggers,
+                }),
+                context(instrument, side),
+            ))
+        }
         codec::ReportReplayRequestDecoder::TEMPLATE_ID => {
             let d = codec::ReportReplayRequestDecoder::decode(payload)
                 .map_err(|_| refuse(0, 0, S1::Unsupported))?;
@@ -536,6 +570,69 @@ mod tests {
             trigger_request(&b),
             Ok(Request::Trigger(TriggerCommand::Cancel(c), _)) if c.cl_ord_id == ClOrdId(8)
         ));
+    }
+
+    /// Issue #22: `MassCancel` (107) becomes one mass cancel of the session;
+    /// a bad `scope`, `side` or `triggers`, or a header older than version
+    /// 4, is `Unsupported`.
+    #[test]
+    fn a_mass_cancel_becomes_one_command() {
+        let frame = |f: fn(&mut codec::MassCancelEncoder<'_>)| {
+            let mut b = vec![0u8; 64];
+            let mut e = codec::MassCancelEncoder::wrap(&mut b, 0).expect("wrap");
+            e.set_scope(1).set_instrument(2).set_side(1).set_triggers(1);
+            f(&mut e);
+            let n = e.finish();
+            b.truncate(n);
+            b
+        };
+        let Ok(Request::Command(OrderCommand::MassCancel(m), ctx)) =
+            trigger_request(&frame(|_| {}))
+        else {
+            panic!("a mass cancel")
+        };
+        assert_eq!(
+            m,
+            MassCancel {
+                owner: Owner::Session(SessionId(3)),
+                account: AccountId(7),
+                instrument: Some(InstrumentId(2)),
+                side: Some(Side::Sell),
+                triggers: true,
+            }
+        );
+        assert_eq!(ctx.opaque, b"sbe:6");
+        let Ok(Request::Command(OrderCommand::MassCancel(all), _)) = trigger_request(&frame(|e| {
+            e.set_scope(0).set_side(2).set_triggers(0);
+        })) else {
+            panic!("a mass cancel")
+        };
+        assert_eq!(
+            (all.instrument, all.side, all.triggers),
+            (None, None, false)
+        );
+        for bad in [
+            frame(|e| {
+                e.set_scope(2);
+            }),
+            frame(|e| {
+                e.set_side(3);
+            }),
+            frame(|e| {
+                e.set_triggers(2);
+            }),
+        ] {
+            assert_eq!(
+                trigger_request(&bad).expect_err("refused").reason,
+                S1::Unsupported
+            );
+        }
+        let mut old = frame(|_| {});
+        old[6..8].copy_from_slice(&3u16.to_le_bytes());
+        assert_eq!(
+            trigger_request(&old).expect_err("refused").reason,
+            S1::Unsupported
+        );
     }
 
     /// Each enumerated or bounded field out of range is an edge reject; a

@@ -173,6 +173,17 @@ export type OrderRequest =
       readonly oco: string;
     }
   | { readonly type: 'cancelTrigger'; readonly reqId: string; readonly clOrdId: string }
+  /**
+   * Issue #22: cancels this session's own orders (and with `triggers` its
+   * open triggers) on `instrument` and `side`, each absent for all.
+   */
+  | {
+      readonly type: 'massCancel';
+      readonly reqId: string;
+      readonly instrument?: number;
+      readonly side?: OrderSide;
+      readonly triggers?: true;
+    }
   | { readonly type: 'subscribe'; readonly id: number; readonly scope: 'account' };
 
 // ----- server to client -----
@@ -254,6 +265,25 @@ export type OrderMessage =
       AsOf &
       Response)
   | ({ readonly type: 'cancelRejected'; readonly reason: Reasoned } & Stored & AsOf & Response)
+  /** Issue #22: a mass cancel applied, after the cancels it made. */
+  | ({
+      readonly type: 'massCancelReport';
+      readonly instrument: InstrumentId | null;
+      readonly side: OrderSide | Unknown | null;
+      readonly triggers: boolean;
+      readonly orders: number;
+      readonly triggersCancelled: number;
+    } & Stored &
+      Response)
+  /** Issue #22: a mass cancel refused; nothing was cancelled. */
+  | ({
+      readonly type: 'massCancelRejected';
+      readonly instrument: InstrumentId | null;
+      readonly side: OrderSide | Unknown | null;
+      readonly triggers: boolean;
+      readonly reason: Reasoned;
+    } & Stored &
+      Response)
   | {
       readonly type: 'edgeReject';
       readonly refTemplate: string;
@@ -595,6 +625,19 @@ function response(o: Obj): Response {
   return { reqRef: u64(o, 'reqRef'), reqSession: u32(o, 'reqSession') };
 }
 
+/** A mass cancel's filters (issue #22): `null` for all. */
+function massFilters(o: Obj): {
+  instrument: InstrumentId | null;
+  side: OrderSide | Unknown | null;
+  triggers: boolean;
+} {
+  return {
+    instrument: field(o, 'instrument') === null ? null : u32(o, 'instrument'),
+    side: field(o, 'side') === null ? null : known(o, 'side', SIDES),
+    triggers: bool(o, 'triggers'),
+  };
+}
+
 function openOrder(o: Obj): OpenOrder {
   return {
     orderId: u64(o, 'orderId'),
@@ -726,6 +769,17 @@ export function decodeOrder(raw: Obj): OrderMessage | null {
       };
     case 'cancelRejected':
       return { type, ...stored(o), ...asOf(o), ...response(o), reason: reason(o) };
+    case 'massCancelReport':
+      return {
+        type,
+        ...stored(o),
+        ...response(o),
+        ...massFilters(o),
+        orders: u32(o, 'orders'),
+        triggersCancelled: u32(o, 'triggersCancelled'),
+      };
+    case 'massCancelRejected':
+      return { type, ...stored(o), ...response(o), ...massFilters(o), reason: reason(o) };
     case 'edgeReject':
       return {
         type,

@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
+    Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerId, TriggerOp, TriggerSource,
@@ -257,6 +258,7 @@ mod tag {
     pub const TIME_IN_FORCE: u32 = 59;
     pub const STOP_PX: u32 = 99;
     pub const MAX_FLOOR: u32 = 111;
+    pub const MASS_CANCEL_REQUEST_TYPE: u32 = 530;
     pub const TRIGGER_SOURCE: u32 = crate::dictionary::TRIGGER_SOURCE;
 }
 
@@ -468,6 +470,7 @@ pub fn command(
         "D" => "D",
         "F" => "F",
         "G" => "G",
+        "q" => "q",
         _ => "?",
     };
     let reject = |s1| Rejected {
@@ -476,7 +479,16 @@ pub fn command(
         cl_ord_id: m.get(tag::CL_ORD_ID).map(str::to_owned),
         orig_cl_ord_id: m.get(tag::ORIG_CL_ORD_ID).map(str::to_owned),
         order_id: m.get(tag::ORDER_ID).map(str::to_owned),
-        echo: echo(m),
+        echo: {
+            // A refused `q` is answered by an `r` naming its request type.
+            let mut e = echo(m);
+            if kind == "q"
+                && let Some(t) = m.get(tag::MASS_CANCEL_REQUEST_TYPE)
+            {
+                e.push((tag::MASS_CANCEL_REQUEST_TYPE, t.to_owned()));
+            }
+            e
+        },
     };
     let owner = Owner::Session(cx.session);
     let run = || -> Result<(SessionCommand, RequestRef), EdgeS1> {
@@ -638,6 +650,32 @@ pub fn command(
                         qty,
                     })),
                     request_ref(cl_text, orig_text, None, None),
+                ))
+            }
+            "q" => {
+                // Issue #22: `MassCancelRequestType (530)` `1` cancels the
+                // session's orders on the instrument the message names, `7`
+                // all of them; `Side (54)`, when present, narrows either.
+                // Open triggers are orders to FIX (`OrdType` 3, 4, J), so
+                // they go too.
+                let instrument = match m.get(tag::MASS_CANCEL_REQUEST_TYPE) {
+                    Some("1") => Some(instrument(m, view)?.id),
+                    Some("7") => None,
+                    _ => return Err(EdgeS1::Unsupported),
+                };
+                let side = match m.get(tag::SIDE) {
+                    Some(_) => Some(side(m)?),
+                    None => None,
+                };
+                Ok((
+                    SessionCommand::Order(OrderCommand::MassCancel(MassCancel {
+                        owner,
+                        account: cx.account,
+                        instrument,
+                        side,
+                        triggers: true,
+                    })),
+                    request_ref(cl_text, None, instrument, side),
                 ))
             }
             _ => Err(EdgeS1::Unsupported),

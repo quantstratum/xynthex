@@ -203,7 +203,8 @@ pub fn xynthex_fix44() -> Result<Dictionary, ironfix_dictionary::DictionaryError
             (XYZ_QUANTUM, "XyzQuantum", false),
         ],
     );
-    for msg in ["8", "9"] {
+    // Issue #22: the `r` answering a mass cancel is a stored report too.
+    for msg in ["8", "9", "r"] {
         extend(
             &mut dict,
             msg,

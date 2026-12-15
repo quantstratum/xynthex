@@ -32,7 +32,8 @@ use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
 use xynthex_core::ledger::{Asset, Cause, JournalEntry, LedgerAccount, Refs, replay_journal};
 use xynthex_core::liquidation::{FundParams, LiquidationParams, Order, Target};
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
+    Side, Tif,
 };
 use xynthex_core::reference::{IndexSource, ReferenceParams, VolSurface};
 use xynthex_core::scenario_margin::{
@@ -2169,6 +2170,7 @@ pub fn is_ingress_origin(input: &VenueInput) -> bool {
                 OrderCommand::New(o) => o.owner,
                 OrderCommand::Cancel(c) => c.owner,
                 OrderCommand::Replace(r) => r.owner,
+                OrderCommand::MassCancel(m) => m.owner,
             };
             match owner {
                 Owner::Session(_) => true,
@@ -2383,6 +2385,23 @@ impl Encode for Body<'_> {
                     r.price.encode(out)?;
                     r.qty.encode(out)
                 }
+                // Issue #22: owner, account, the instrument filter, the
+                // side filter (0 none, 1 buy, 2 sell), the triggers flag.
+                OrderCommand::MassCancel(m) => {
+                    tag(out, 23)?;
+                    encode_owner(m.owner, out)?;
+                    m.account.encode(out)?;
+                    m.instrument.encode(out)?;
+                    tag(
+                        out,
+                        match m.side {
+                            None => 0,
+                            Some(Side::Buy) => 1,
+                            Some(Side::Sell) => 2,
+                        },
+                    )?;
+                    m.triggers.encode(out)
+                }
             },
         }
     }
@@ -2425,6 +2444,18 @@ impl Decode for Decoded {
                 order: OrderId::decode(d)?,
                 price: Ticks::decode(d)?,
                 qty: Lots::decode(d)?,
+            })),
+            23 => order(OrderCommand::MassCancel(MassCancel {
+                owner: decode_owner(d)?,
+                account: AccountId::decode(d)?,
+                instrument: Option::<InstrumentId>::decode(d)?,
+                side: match u8::decode(d)? {
+                    0 => None,
+                    1 => Some(Side::Buy),
+                    2 => Some(Side::Sell),
+                    _ => return Err(XencError::Invalid { what: "side" }),
+                },
+                triggers: bool::decode(d)?,
             })),
             13 => step(VenueStep::GridListing),
             14 => step(VenueStep::GridLifecycle),

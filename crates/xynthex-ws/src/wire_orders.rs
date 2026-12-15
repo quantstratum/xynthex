@@ -346,6 +346,39 @@ pub enum OrderServer {
         reason: String,
         sub_code: u32,
     },
+    /// Issue #22: a mass cancel was applied; `orders` and
+    /// `triggersCancelled` count what it cancelled (each with its own
+    /// report before this one).
+    MassCancelReport {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        instrument: Option<u32>,
+        side: Option<String>,
+        triggers: bool,
+        orders: u32,
+        triggers_cancelled: u32,
+    },
+    /// Issue #22: a mass cancel was rejected; nothing was cancelled.
+    MassCancelRejected {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        instrument: Option<u32>,
+        side: Option<String>,
+        triggers: bool,
+        reason: String,
+    },
     CancelRejected {
         acct_seq: Digits,
         seq: Digits,
@@ -631,6 +664,19 @@ pub enum OrderClient {
     CancelTrigger {
         req_id: Digits,
         cl_ord_id: Digits,
+    },
+    /// Issue #22: cancels the session's own orders (and, with `triggers`,
+    /// its open triggers) on `instrument` and `side`, each `null` or
+    /// absent for all. Answered by `massCancelReport` or
+    /// `massCancelRejected` after the cancels' own reports.
+    MassCancel {
+        req_id: Digits,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instrument: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        triggers: bool,
     },
     Subscribe {
         id: u32,

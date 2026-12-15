@@ -423,6 +423,30 @@ impl Triggers {
             .collect()
     }
 
+    /// Cancels the open triggers `select` picks, in id order (a mass
+    /// cancel, issue #22).
+    pub fn cancel_where(
+        &mut self,
+        select: impl Fn(&PlaceTrigger) -> bool,
+        reason: TriggerCancelReason,
+    ) -> Vec<TriggerEvent> {
+        let ids: Vec<(TriggerId, AccountId)> = self
+            .open
+            .iter()
+            .filter(|(_, p)| select(p))
+            .map(|(id, p)| (*id, p.account))
+            .collect();
+        ids.into_iter()
+            .filter_map(|(id, account)| {
+                self.remove(id).map(|_| TriggerEvent::Cancelled {
+                    id,
+                    account,
+                    reason,
+                })
+            })
+            .collect()
+    }
+
     /// Cancels every open trigger on `instrument`, in id order.
     pub fn cancel_instrument(
         &mut self,

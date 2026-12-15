@@ -159,6 +159,58 @@ fn fix_d_exec_inst_6_is_post_only() {
     assert_eq!(n.flags, OrderFlags::NONE);
 }
 
+/// Issue #22: a `q` with `MassCancelRequestType (530)` `1` cancels the
+/// session's own orders and triggers on the instrument it names, `7` all
+/// of them; `Side (54)` narrows either. Another type, a missing
+/// instrument on `1` or an undefined side is refused at the edge.
+#[test]
+fn fix_q_is_one_mass_cancel() {
+    use xynthex_core::orders::MassCancel;
+    let none = OwnOrders::default();
+    let q = |extra: &[(u32, &str)]| {
+        let mut m = msg(&[(11, "90"), (530, "7"), (60, "20261112-10:00:00.000")]);
+        for (t, v) in extra {
+            m.insert(*t, (*v).to_owned());
+        }
+        m
+    };
+    let all = MassCancel {
+        owner: Owner::Session(SESSION),
+        account: ACCT,
+        instrument: None,
+        side: None,
+        triggers: true,
+    };
+    assert_eq!(run("q", &q(&[]), &none), Ok(OrderCommand::MassCancel(all)));
+    assert_eq!(
+        run(
+            "q",
+            &q(&[(530, "1"), (48, "2"), (22, "8"), (54, "2")]),
+            &none
+        ),
+        Ok(OrderCommand::MassCancel(MassCancel {
+            instrument: Some(InstrumentId(2)),
+            side: Some(Side::Sell),
+            ..all
+        }))
+    );
+    let cx = SessionCx {
+        session: SESSION,
+        account: ACCT,
+        orders: &none,
+    };
+    let (_, r) = command("q", &q(&[]), &cx, &view()).unwrap();
+    assert_eq!(ids_of(&r), (Some("90".into()), None));
+    for (extra, s1) in [
+        (vec![(530, "3")], EdgeS1::Unsupported),
+        (vec![(530, "1")], EdgeS1::UnknownInstrument),
+        (vec![(54, "5")], EdgeS1::Unsupported),
+        (vec![(1, "4")], EdgeS1::SessionAccountMismatch),
+    ] {
+        assert_eq!(run("q", &q(&extra), &none), Err(s1), "{extra:?}");
+    }
+}
+
 #[test]
 fn fix_d_unsupported_kinds() {
     let none = OwnOrders::default();

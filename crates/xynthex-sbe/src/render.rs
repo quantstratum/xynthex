@@ -340,6 +340,32 @@ pub fn record(
             e.set_reason(why.name.number());
             e.finish()
         }
+        // Issue #22: one `MassCancelReport` (130) for both outcomes;
+        // `outcome` 0 applied (with the counts), 1 rejected (with the S1
+        // `reason`).
+        VenueOutput::Core(
+            o @ (CoreOutput::MassCancelled(_) | CoreOutput::MassCancelRejected { .. }),
+        ) => {
+            let (m, outcome, orders, triggers, reason) = match o {
+                CoreOutput::MassCancelled(x) => (&x.command, 0, x.orders, x.triggers, 0),
+                CoreOutput::MassCancelRejected { command, reason } => {
+                    (command, 1, 0, 0, s1::Reason::from(*reason).name.number())
+                }
+                _ => return Ok(None),
+            };
+            let mut e = codec::MassCancelReportEncoder::wrap(&mut b, 0)?;
+            common!(e, r, replayed);
+            response!(e, r);
+            e.set_scope(u8::from(m.instrument.is_some()))
+                .set_instrument(m.instrument.map_or(0, |i| i.0))
+                .set_side(m.side.map_or(2, values::side))
+                .set_triggers(u8::from(m.triggers))
+                .set_outcome(outcome)
+                .set_orders(orders)
+                .set_triggers_cancelled(triggers)
+                .set_reason(reason);
+            e.finish()
+        }
         VenueOutput::Core(CoreOutput::AdlClose(adl)) => {
             let mut e = codec::AdlCloseEncoder::wrap(&mut b, 0)?;
             common!(e, r, replayed);
@@ -718,6 +744,62 @@ mod tests {
         let d = <codec::ReplaceRejectedDecoder as ironsbe_core::decoder::SbeDecoder>::decode(&f)
             .expect("decode");
         assert_eq!((d.reason(), d.sub_code()), (31, 0));
+    }
+
+    /// Issue #22: both outcomes of a mass cancel render as one
+    /// `MassCancelReport` (130) with the request's filters.
+    #[test]
+    fn a_mass_cancel_renders_as_one_report() {
+        use ironsbe_core::decoder::SbeDecoder;
+        use xynthex_core::orders::MassCancel;
+        use xynthex_core::outputs::{CancelReject, MassCancelReport};
+        use xynthex_types::AccountId;
+        let known = |_: InstrumentId| Some(10);
+        let command = MassCancel {
+            owner: Owner::Session(SessionId(1)),
+            account: AccountId(1),
+            instrument: Some(InstrumentId(7)),
+            side: None,
+            triggers: true,
+        };
+        let frame = |output: CoreOutput| {
+            let mut r = accepted(0);
+            r.output = VenueOutput::Core(output);
+            r.as_of = None;
+            record(&r, false, &known)
+                .expect("rendered")
+                .expect("a frame")
+        };
+        let f = frame(CoreOutput::MassCancelled(MassCancelReport {
+            command,
+            orders: 3,
+            triggers: 1,
+        }));
+        let d = codec::MassCancelReportDecoder::decode(&f).expect("decode");
+        assert_eq!(
+            (
+                d.scope(),
+                d.instrument(),
+                d.side(),
+                d.triggers(),
+                d.outcome(),
+                d.orders(),
+                d.triggers_cancelled(),
+                d.reason()
+            ),
+            (1, 7, 2, 1, 0, 3, 1, 0)
+        );
+        let f = frame(CoreOutput::MassCancelRejected {
+            command: MassCancel {
+                instrument: None,
+                side: Some(Side::Sell),
+                ..command
+            },
+            reason: CancelReject::SessionNotOpen,
+        });
+        let d = codec::MassCancelReportDecoder::decode(&f).expect("decode");
+        assert_eq!((d.scope(), d.side(), d.outcome(), d.orders()), (0, 1, 1, 0));
+        assert_eq!(d.reason(), s1::S1::SessionNotOpen.number());
     }
 
     /// XM8-15b: the trigger reports are templates 125 to 129 of schema
