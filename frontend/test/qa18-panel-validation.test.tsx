@@ -230,13 +230,19 @@ describe('77: every order form validates as the ticket does', () => {
     fireEvent.click(screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' }));
     const dialog = screen.getByRole('dialog', { name: 'TP/SL XYZ-PERP position' });
     const lines = () => [...dialog.querySelectorAll('[class*="fieldLine"]')];
-    // Three lines from the start, empty: nothing moves when one speaks.
-    expect(lines().map((l) => l.textContent)).toEqual(['', '', '']);
+    // Three field lines from the start, empty: nothing moves when one
+    // speaks; the form's line under Place asks for a level (QA 78).
+    expect(lines().map((l) => l.textContent)).toEqual([
+      '',
+      '',
+      '',
+      'Set a take profit or a stop loss',
+    ]);
     const tp = screen.getByLabelText('take profit price');
     const sl = screen.getByLabelText('stop loss price');
     const qty = screen.getByLabelText('TP/SL quantity');
     const place = screen.getByRole<HTMLButtonElement>('button', { name: 'Place TP/SL' });
-    expect(place.disabled).toBe(false);
+    expect(place.disabled).toBe(true);
     fireEvent.change(sl, { target: { value: '-5.5e3' } });
     expect(sl.getAttribute('aria-invalid')).toBe('true');
     expect(describedText(sl)).toBe('Price is not a number');
@@ -250,6 +256,7 @@ describe('77: every order form validates as the ticket does', () => {
       'Price must be a multiple of the tick 0.01',
       'Price is not a number',
       'Quantity must be a multiple of the lot 1',
+      '',
     ]);
     fireEvent.change(tp, { target: { value: '1,100' } });
     fireEvent.change(sl, { target: { value: '950' } });
@@ -259,7 +266,7 @@ describe('77: every order form validates as the ticket does', () => {
       'false',
       'false',
     ]);
-    expect(lines().map((l) => l.textContent)).toEqual(['', '', '']);
+    expect(lines().map((l) => l.textContent)).toEqual(['', '', '', '']);
     expect(place.disabled).toBe(false);
   });
 
