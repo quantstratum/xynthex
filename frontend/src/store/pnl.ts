@@ -225,7 +225,7 @@ export function walkBook(
  * estimates use, as a limit order's use its limit. At most one tick worse
  * than the exact average.
  */
-export function walkPrice(walk: BookWalk, buy: boolean): bigint {
+export function walkPrice(walk: Pick<BookWalk, 'ticks' | 'filled'>, buy: boolean): bigint {
   const q = walk.ticks / walk.filled;
   return buy && q * walk.filled !== walk.ticks ? q + 1n : q;
 }
