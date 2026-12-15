@@ -348,7 +348,12 @@ describe('81: a market option ticket estimates its premium on the book', () => {
     expect(v?.getAttribute('title')).toBe(
       "6.900 USDC. The book's asks hold 7 of 8: the estimate is for those; a market order's unfilled rest is cancelled",
     );
-    expect(row('Max loss (long)')?.textContent).toBe('—');
+    // QA 86: the max loss and break-even are for the 7 the book fills, as
+    // the fee and margin estimates are.
+    expect(row('Max loss (long)')?.textContent).toBe('6.90 USDC');
+    expect(row('Max loss (long)')?.getAttribute('title')).toMatch(
+      /, for the 7 of 8 the book fills$/,
+    );
   });
 
   it('"—" only when the side has no liquidity: a sell into no bids', () => {

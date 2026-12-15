@@ -264,8 +264,9 @@ describe('85: a market perpetual ticket fills its IM · Fee rows from the book w
   it('gives the max size with no quantity: up to what the asks hold', () => {
     ticket('Perpetual', ASKS);
     fireEvent.click(screen.getByText('Market'));
-    expect(text('Max size (est.)')).toBe('7');
-    expect(cell('Max size (est.)')?.getAttribute('title')).toMatch(/up to what they hold \(7\)/);
+    // QA 87: with the limit that binds.
+    expect(text('Max size (est.)')).toBe('7 · book depth');
+    expect(cell('Max size (est.)')?.getAttribute('title')).toMatch(/The asks hold 7;/);
     expect(text('Est. fee')).toBe('—');
   });
 
@@ -277,8 +278,8 @@ describe('85: a market perpetual ticket fills its IM · Fee rows from the book w
     const acct = previewAccount(orders.account);
     const i = market.store.instrument(PERP) as Instrument;
     const want = env && acct && marketMaxSize(env, acct, market.store.book(PERP)?.asks, i, 'buy');
-    expect(want).toBe(2n);
-    expect(text('Max size (est.)')).toBe('2');
+    expect(want).toMatchObject({ qty: 2n, bound: 'margin' });
+    expect(text('Max size (est.)')).toBe('2 · margin');
   });
 
   it('"—" only when the side is empty: a sell into no bids', () => {

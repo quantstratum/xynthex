@@ -101,7 +101,13 @@ import { contractHint } from './contract';
 import { HISTORY_NOT_LOADED, missingTitle, runChangeReopens, runRealized } from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
-import { LiquidationPrice, specOf, TicketPreview, type WalkLevels } from './TicketPreview';
+import {
+  bookFills,
+  LiquidationPrice,
+  specOf,
+  TicketPreview,
+  type WalkLevels,
+} from './TicketPreview';
 import { kCash, SCENARIO_RULE } from '../store/preview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import ui from './ui.module.css';
@@ -1790,9 +1796,10 @@ const optionMoney = (v: Exact | null | undefined) =>
   v === null || v === undefined ? '—' : `${showMoneyExact(v)} USDC`;
 
 /**
- * A market option ticket (QA 81): the premium walked through the live book
- * as the notional of a perpetual's is, and the max loss and break-even of
- * that premium when the book fills the whole quantity.
+ * A market option ticket (QA 81, 86): the premium walked through the live
+ * book as the notional of a perpetual's is, and the max loss and break-even
+ * of that premium for what the book fills: the whole quantity, or the part
+ * the fee and margin estimates are for, with the same note in their title.
  */
 function OptionMarketRows({
   market,
@@ -1806,40 +1813,57 @@ function OptionMarketRows({
   qty: string;
 }) {
   const walk = useBookWalk(market, i, side === 'buy', qty);
-  const p =
-    walk === null || walk.filled !== walk.wanted
-      ? null
-      : optionPreviewOfPremium(i, side, walk.cash, walk.wanted);
+  const p = walk === null ? null : optionPreviewOfPremium(i, side, walk.cash, walk.filled);
+  const fills = walk === null ? null : bookFills(walk, i);
   return (
     <>
       <EstimateRow label="Premium (est.)" walk={walk} i={i} buy={side === 'buy'} />
-      <OptionOutcome i={i} side={side} p={p} />
+      <OptionOutcome i={i} side={side} p={p} fills={fills} />
     </>
   );
 }
 
-/** An option order's max loss and break-even at expiry, from its preview. */
+/**
+ * An option order's max loss and break-even at expiry, from its preview;
+ * `fills` (a market order the book cannot fill whole: `for the 1 of 5 the
+ * book fills`) ends their titles.
+ */
 function OptionOutcome({
   i,
   side,
   p,
+  fills = null,
 }: {
   i: Instrument;
   side: OrderSide;
   p: OptionPreview | null;
+  fills?: string | null;
 }) {
   const dp = priceDecimals(i.tick);
+  const note = fills === null ? '' : `, ${fills}`;
   return (
     <>
       <div className={ui.row}>
         <span className={ui.secondary}>Max loss ({side === 'buy' ? 'long' : 'short'})</span>
-        <span className={ui.num}>
+        <span
+          className={ui.num}
+          title={
+            p === null
+              ? undefined
+              : p.maxLoss === null
+                ? `A short call's loss has no bound${note}`
+                : `${formatExact(p.maxLoss)} USDC${note}`
+          }
+        >
           {p === null ? '—' : p.maxLoss === null ? 'Unbounded' : optionMoney(p.maxLoss)}
         </span>
       </div>
       <div className={ui.row}>
         <span className={ui.secondary}>Break-even at expiry</span>
-        <span className={ui.num} title={p === null ? undefined : formatExact(p.breakEven)}>
+        <span
+          className={ui.num}
+          title={p === null ? undefined : `${formatExact(p.breakEven)}${note}`}
+        >
           {p === null ? '—' : showExact(p.breakEven, dp)}
         </span>
       </div>
