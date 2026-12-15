@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-15
+
+### Fixed
+
+- Frontend: on phones the login footer follows the endpoints instead of running over them, and the terminal's footer strip stays on one line ("Built by QuantStratum" is left out under 560 px).
+
 ## [1.0.12] - 2026-12-15
 
 ### Fixed
