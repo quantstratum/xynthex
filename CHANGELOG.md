@@ -8,6 +8,22 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-15
+
+### Fixed
+
+- REST order entry has its own session slot on every account, whatever release created it: a web session and a REST session no longer refuse each other with `SessionLimit` (QA 90). Outside the core `max_sessions` now counts interactive sessions (web, WS, FIX, SBE); each run adds the REST slot (ADR 0022).
+- `/auth` request bodies are strict: an unknown field, a wrong type or invalid JSON answers 400 `{"error"}` naming the field, a missing JSON content type 415; camelCase aliases `cancelOnDisconnect`, `ttlDays`, `applyNow` are accepted (QA 91, 92).
+- A valid key without the `trade` scope gets 403 `MissingScope` on `/api/v1` instead of 401; REST trigger rejects answer a PascalCase `reason` (QA 92).
+
+### Added
+
+- `POST /auth/api-keys` answers `"capped": true` when the key's lifetime was shortened (QA 93).
+
+### Documentation
+
+- IOC and FOK orders that trade nothing answer 422 `BookRefused`; market data needs a key (QA 94, 95).
+
 ## [1.1.1] - 2026-12-15
 
 ### Fixed
