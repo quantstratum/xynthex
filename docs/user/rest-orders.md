@@ -2,7 +2,8 @@
 
 Every order action of the WebSocket order entry is also a plain HTTPS
 call with your API key: place, replace and cancel limit and market
-orders, stops, stop limits and take profits, list your open orders and
+orders (post only and reduce only too), stops, stop limits and take
+profits, cancel all your orders at once, list your open orders and
 triggers, read one order and your fills. The design is ADR 0022
 (`docs/adr/0022-rest-order-entry.md`), the reference
 `docs/design/gateway.md` 13.8.5 and the OpenAPI document
@@ -117,6 +118,39 @@ curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/ord
   | jq '{outcome, reason, status, cumQty, fills: [.reports[] | select(.type == "fill")]}'
 ```
 
+Post only and reduce only (ADR 0023). `postOnly` rests the order or
+rejects it: one that would trade at once is 422 `PostOnlyWouldCross`
+and nothing trades. `reduceOnly` lets the order only reduce your
+position on the instrument: one that would increase it (with no
+position, any order) is 422 `ReduceOnlyWouldIncrease`; a resting one
+your position no longer covers is cancelled, its `orderDone` with
+`cancelReason` `reduceOnly`. Both are false when absent, and a replace
+keeps them (a replace that would break them is 422 `replaceRejected`
+with the same reasons, and the order stays as it was):
+
+```sh
+curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \
+  -d "{\"clOrdId\":\"3\",\"instrument\":$ID,\"side\":\"buy\",\"qty\":\"1\",\"ordType\":\"limit\",\"price\":\"1\",\"postOnly\":true}" \
+  | jq '{outcome, reason, status}'
+curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \
+  -d "{\"clOrdId\":\"4\",\"instrument\":$ID,\"side\":\"sell\",\"qty\":\"1\",\"ordType\":\"market\",\"reduceOnly\":true}" \
+  | jq '{outcome, reason, status}'
+```
+
+Cancel all your REST session's open orders at once (ADR 0023), or only
+those on one `instrument` and of one `side`; `triggers=true` also
+cancels its open triggers on them. Orders of your other sessions stay.
+The answer counts what it cancelled (`orders`, `triggersCancelled`)
+after each cancelled order's `orderDone` (`cancelReason` `massCancel`);
+nothing open is `orders` 0, not an error:
+
+```sh
+curl -s -H "$auth" -X DELETE "$BASE/api/v1/orders?instrument=$ID&side=buy" \
+  | jq '{outcome, orders, triggersCancelled}'
+curl -s -H "$auth" -X DELETE "$BASE/api/v1/orders?triggers=true" \
+  | jq '{outcome, orders, triggersCancelled}'
+```
+
 Your fills, every session's, oldest first, a page at a time (`from` is
 the `acctSeq` to start at, `limit` at most 1,000; the next page starts
 at `through + 1`):
@@ -158,6 +192,6 @@ An error without reports is `{"reason": "..."}`: 401 `NotAuthorized`
 404 `Unsupported` (REST order entry is off on this server), 409
 `SessionLimit` (your account's REST slot is taken: with a single slot,
 close your other session), `DuplicateClOrdId`, `RunEnded`, 429
-`RateLimited` (the server's REST order rate limit; cancels may be
-exempt) and 503 `IngressFull` (the venue is busy: retry). Match on the
+`RateLimited` (the server's REST order rate limit, where cancels may be
+exempt, or the edge rate limits of ADR 0020, with `Retry-After`) and 503 `IngressFull` (the venue is busy: retry). Match on the
 part of `reason` before a `:`.

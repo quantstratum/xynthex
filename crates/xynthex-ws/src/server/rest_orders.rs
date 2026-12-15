@@ -125,6 +125,17 @@ pub struct NewOrderBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<crate::openapi::Tif>)]
     pub tif: Option<String>,
+    /// Post only (issue #20): a limit order that would trade at once is
+    /// rejected `PostOnlyWouldCross` instead; it only ever rests. False
+    /// when absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub post_only: bool,
+    /// Reduce only (issue #21): the order may only reduce your position on
+    /// the instrument; one that would increase it is rejected
+    /// `ReduceOnlyWouldIncrease`, and a resting one the position no longer
+    /// covers is cancelled with reason `reduceOnly`. False when absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reduce_only: bool,
 }
 
 impl NewOrderBody {
@@ -139,8 +150,60 @@ impl NewOrderBody {
             ord_type: self.ord_type.clone(),
             price: self.price.unwrap_or_default(),
             tif: self.tif.clone().unwrap_or_else(|| "gtc".to_owned()),
+            post_only: self.post_only,
+            reduce_only: self.reduce_only,
         }
     }
+}
+
+/// `DELETE /api/v1/orders`: what a mass cancel cancels (issue #22), the
+/// fields of the WS `massCancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct MassCancelAsk {
+    instrument: Option<u32>,
+    side: Option<String>,
+    triggers: bool,
+}
+
+impl MassCancelAsk {
+    /// The query's fields; `None` for an unknown key or a value out of
+    /// its type.
+    fn of(q: &BTreeMap<String, String>) -> Option<Self> {
+        let mut ask = Self::default();
+        for (k, v) in q {
+            match k.as_str() {
+                "instrument" => ask.instrument = Some(v.parse().ok()?),
+                "side" => ask.side = Some(v.clone()),
+                "triggers" => ask.triggers = v.parse().ok()?,
+                _ => return None,
+            }
+        }
+        Some(ask)
+    }
+
+    /// The WS frame of the request.
+    fn client(&self, req_id: u64) -> OrderClient {
+        OrderClient::MassCancel {
+            req_id: Digits(req_id),
+            instrument: self.instrument,
+            side: self.side.clone(),
+            triggers: self.triggers,
+        }
+    }
+}
+
+/// Query of `DELETE /api/v1/orders`.
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)] // documentation of the query
+pub(crate) struct MassCancelQuery {
+    /// Only the orders on this instrument id; absent for every instrument.
+    instrument: Option<u32>,
+    /// Only the orders of this side, `buy` or `sell`; absent for both.
+    side: Option<String>,
+    /// Also cancel your REST session's open triggers (`true`); `false`, the
+    /// default, leaves them.
+    triggers: Option<bool>,
 }
 
 /// `PUT /api/v1/orders/{orderId}` and `/api/v1/client-orders/{clOrdId}`:
@@ -320,6 +383,35 @@ pub struct OrderAnswer {
     /// `orderReplaced`, `triggerAccepted`, `triggerCancelled`, the
     /// rejections, or the edge's `edgeReject`. `reqRef` is the request's
     /// number in the REST session.
+    #[schema(value_type = Vec<Object>)]
+    pub reports: Vec<Value>,
+}
+
+/// The answer to a mass cancel (`DELETE /api/v1/orders`, issue #22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MassCancelAnswer {
+    /// `accepted` (200), `rejected` (400 by the edge, 422 by the venue)
+    /// or `pending` (202: no answer within the wait; read the orders).
+    #[schema(value_type = crate::openapi::Outcome)]
+    pub outcome: String,
+    /// For `rejected`: the reason (`reason` of the `edgeReject` or the
+    /// `massCancelRejected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+    /// For `accepted`: the orders it cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub orders: Option<u32>,
+    /// For `accepted`: the triggers it cancelled (0 without `triggers`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub triggers_cancelled: Option<u32>,
+    /// The reports, in order: each cancelled order's `orderDone` (reason
+    /// `massCancel`) and trigger's `triggerCancelled`, then the
+    /// `massCancelReport` or `massCancelRejected`; or the edge's
+    /// `edgeReject`.
     #[schema(value_type = Vec<Object>)]
     pub reports: Vec<Value>,
 }
@@ -824,6 +916,49 @@ fn edge_answer(r: &EdgeRefusal) -> Response {
     (StatusCode::BAD_REQUEST, axum::Json(answer)).into_response()
 }
 
+/// An edge refusal of a mass cancel as the answer: 400 with its
+/// `edgeReject`.
+fn mass_edge_answer(r: &EdgeRefusal) -> Response {
+    let frame = serde_json::to_value(r.frame()).unwrap_or(Value::Null);
+    let answer = MassCancelAnswer {
+        outcome: "rejected".to_owned(),
+        reason: Some(r.reason.to_owned()),
+        orders: None,
+        triggers_cancelled: None,
+        reports: vec![frame],
+    };
+    (StatusCode::BAD_REQUEST, axum::Json(answer)).into_response()
+}
+
+/// The answer of a mass cancel from its reports: its `massCancelReport`
+/// (200, with the counts) or `massCancelRejected` (422).
+fn mass_cancel_answer(frames: Vec<Option<Value>>, done: bool) -> (StatusCode, MassCancelAnswer) {
+    let reports: Vec<Value> = frames.into_iter().flatten().collect();
+    let last = |t: &str| reports.iter().rev().find(|f| f["type"] == t);
+    let count = |f: &Value, key: &str| f[key].as_u64().and_then(|n| u32::try_from(n).ok());
+    let mut answer = MassCancelAnswer {
+        outcome: "pending".to_owned(),
+        reason: None,
+        orders: None,
+        triggers_cancelled: None,
+        reports: Vec::new(),
+    };
+    let code = if let Some(f) = last("massCancelReport").filter(|_| done) {
+        answer.outcome = "accepted".to_owned();
+        answer.orders = count(f, "orders");
+        answer.triggers_cancelled = count(f, "triggersCancelled");
+        StatusCode::OK
+    } else if let Some(f) = last("massCancelRejected").filter(|_| done) {
+        answer.outcome = "rejected".to_owned();
+        answer.reason = f["reason"].as_str().map(str::to_owned);
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::ACCEPTED
+    };
+    answer.reports = reports;
+    (code, answer)
+}
+
 fn digits(v: &Value, key: &str) -> Option<Digits> {
     v.get(key)
         .and_then(Value::as_str)
@@ -887,6 +1022,8 @@ enum Ask {
     Trigger(PlaceTriggerBody),
     /// A trigger's cancel by its client id.
     CancelTrigger(u64),
+    /// A mass cancel of the session's own orders (issue #22).
+    MassCancel(MassCancelAsk),
 }
 
 impl Ask {
@@ -901,6 +1038,7 @@ impl Ask {
                 req_id: Digits(req),
                 cl_ord_id: Digits(*cl),
             },
+            Self::MassCancel(m) => m.client(req),
         }
     }
 
@@ -948,6 +1086,7 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
         Err(e) => return *e,
     };
     let sid = rs.session.id();
+    let mass = matches!(ask, Ask::MassCancel(_));
     let idempotency = ask.idempotency();
     let (req, replayed) = {
         let mut st = lock(&rs.state);
@@ -972,6 +1111,7 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
                 };
                 let command = match command {
                     Ok(c) => c,
+                    Err(r) if mass => return mass_edge_answer(&r),
                     Err(r) => return edge_answer(&r),
                 };
                 st.last_req = req;
@@ -1010,6 +1150,10 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
         }
     }
     let frames = s.render(caller.feed, &records);
+    if mass {
+        let (code, answer) = mass_cancel_answer(frames, done);
+        return (code, axum::Json(answer)).into_response();
+    }
     let (code, mut answer) = order_answer(frames, response, done);
     if answer.cl_ord_id.is_none() {
         answer.cl_ord_id = idempotency.map(|(cl, _)| Digits(cl));
@@ -1037,7 +1181,7 @@ fn body<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Rejection> {
     tag = "Orders",
     operation_id = "placeOrder",
     summary = "Place a limit or market order",
-    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. A market order has no price and no time in force. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
+    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
     request_body = NewOrderBody,
     responses(
         (status = 200, description = "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
@@ -1047,7 +1191,7 @@ fn body<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Rejection> {
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`).", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`DuplicateClOrdId` (the `clOrdId` was used with another body), `SessionLimit` (the account's sessions are all taken), `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "DuplicateClOrdId"})),
-        (status = 422, description = "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, ...).", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...).", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "The venue's queue is full or did not answer the session's open: `IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -1065,6 +1209,44 @@ pub(super) async fn rest_place_order(
     match body::<NewOrderBody>(&bytes) {
         Ok(b) => submit(s, caller, Ask::New(b)).await,
         Err(e) => *e,
+    }
+}
+
+/// `DELETE /api/v1/orders`.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/orders",
+    tag = "Orders",
+    operation_id = "massCancel",
+    summary = "Cancel your REST session's orders at once",
+    description = "Cancels every open order of your REST session (issue #22), or only those on `instrument` and of `side`; with `triggers=true` also its open triggers on them. Orders of your other sessions (web, WebSocket, FIX, SBE) are not touched. Answered once the venue has applied it, with each cancelled order's `orderDone` (reason `massCancel`) and trigger's `triggerCancelled`, then the `massCancelReport` with the counts. Nothing open is not an error: `orders` 0.",
+    params(MassCancelQuery),
+    responses(
+        (status = 200, description = "Applied: `orders` and `triggersCancelled` count what it cancelled.", body = MassCancelAnswer),
+        (status = 202, description = "No answer within the wait: `outcome` `pending`. Read the orders.", body = MassCancelAnswer),
+        (status = 400, description = "Refused by the edge (an `edgeReject`: `Unsupported` for a `side` that is not `buy` or `sell`), or a query key or value that is not this one (`{\"reason\": \"Unsupported\"}`).", body = MassCancelAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
+        (status = 422, description = "Rejected by the venue: `massCancelRejected` with its reason (`UnknownInstrument`, ...); nothing was cancelled.", body = MassCancelAnswer),
+        (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
+        (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
+    ),
+    security(("bearer" = [])),
+)]
+pub(super) async fn rest_mass_cancel(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let caller = match caller(&s, &headers, true) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    match MassCancelAsk::of(&q) {
+        Some(m) => submit(s, caller, Ask::MassCancel(m)).await,
+        None => error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
     }
 }
 
@@ -1211,7 +1393,7 @@ pub(super) async fn rest_get_order(
         (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
-        (status = 422, description = "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, ...).", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, `PostOnlyWouldCross` for a post only order moved to a crossing price, `ReduceOnlyWouldIncrease` for a reduce only order grown past the position, ...); the order stays as it was.", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -1332,7 +1514,7 @@ pub(super) async fn rest_get_client_order(
         (status = 403, description = "The token is not an account's: `NotExternal`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
-        (status = 422, description = "Rejected by the venue: `replaceRejected`.", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `replaceRejected` (`PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...); the order stays as it was.", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),

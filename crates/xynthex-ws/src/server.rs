@@ -430,6 +430,7 @@ impl WsServer {
                             "/api/v1/orders",
                             get(rest_orders::rest_list_orders).merge(
                                 axum::routing::post(rest_orders::rest_place_order)
+                                    .delete(rest_orders::rest_mass_cancel)
                                     .route_layer(entry.clone()),
                             ),
                         )

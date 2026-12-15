@@ -14,6 +14,8 @@
 //! 5. The REST session's close cancels its orders (cancel on disconnect
 //!    on); the next request opens a new session.
 //! 6. The routes' rate limit, and the routes off.
+//! 7. Post only and reduce only orders and the mass cancel (issues #20,
+//!    #21, #22): their venue rejects are 422 with the WebSocket's reasons.
 //!
 //! The driver runs on a gated wall a ticker thread opens one simulated
 //! second at a time, so the run moves while a request waits. The run's
@@ -888,6 +890,167 @@ fn the_order_writes_take_the_shared_order_entry_tokens() {
     conforms("/api/v1/orders", "post", &over);
     // Reads still pass.
     assert_eq!(http(addr, "GET", "/api/v1/orders", None).code, 200);
+    server.stop();
+    venue.end();
+}
+
+/// The best ask of the spot book over REST, once there is one.
+fn best_ask(addr: SocketAddr) -> u128 {
+    for _ in 0..3_000 {
+        let book = http(addr, "GET", &format!("/api/v1/book/{}", SPOT_ID.0), None);
+        let ask = book.body["book"]["levels"].as_array().and_then(|levels| {
+            levels
+                .iter()
+                .find(|l| l["side"] == "ask")
+                .and_then(|l| l["price"].as_str())
+                .and_then(|p| p.parse().ok())
+        });
+        if let Some(ask) = ask {
+            return ask;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no ask in the spot book");
+}
+
+/// Issues #20, #21, #22 over REST: a post only order that would trade at
+/// once and a reduce only order that would increase the position are 422
+/// with the venue's reasons (a post only order that does not cross
+/// rests); a mass cancel takes the REST session's orders, by side, then
+/// its triggers, and answers the counts; a bad filter is 400.
+#[test]
+#[allow(clippy::too_many_lines)] // one live scenario
+fn post_only_reduce_only_and_mass_cancel_over_rest() {
+    let venue = Venue::start();
+    let server = venue.server(on());
+    let addr = server.addr();
+
+    // Post only: resting is fine; through the best ask it is rejected,
+    // nothing trades.
+    let mut rests = new_order(1, "limit", Some("1"), None, 1);
+    rests["postOnly"] = json!(true);
+    let a = http(addr, "POST", "/api/v1/orders", Some(&rests));
+    assert_eq!(
+        (a.code, a.body["status"].as_str()),
+        (200, Some("new")),
+        "{a:?}"
+    );
+    let through = (best_ask(addr) * 2).to_string();
+    let mut crosses = new_order(2, "limit", Some(&through), None, 1);
+    crosses["postOnly"] = json!(true);
+    let r = http(addr, "POST", "/api/v1/orders", Some(&crosses));
+    assert_eq!(
+        (
+            r.code,
+            r.body["outcome"].as_str(),
+            r.body["reason"].as_str()
+        ),
+        (422, Some("rejected"), Some("PostOnlyWouldCross")),
+        "{r:?}"
+    );
+    assert_eq!(types(&r), ["orderRejected"]);
+    conforms("/api/v1/orders", "post", &r);
+
+    // Reduce only with no position: any order would increase it.
+    let mut reduce = new_order(3, "limit", Some("1"), None, 1);
+    reduce["reduceOnly"] = json!(true);
+    let r = http(addr, "POST", "/api/v1/orders", Some(&reduce));
+    assert_eq!(
+        (r.code, r.body["reason"].as_str()),
+        (422, Some("ReduceOnlyWouldIncrease")),
+        "{r:?}"
+    );
+    assert_eq!(types(&r), ["orderRejected"]);
+    conforms("/api/v1/orders", "post", &r);
+
+    // One more resting buy and a resting trigger.
+    let a = http(
+        addr,
+        "POST",
+        "/api/v1/orders",
+        Some(&new_order(4, "limit", Some("1"), None, 1)),
+    );
+    assert_eq!(a.code, 200, "{a:?}");
+    let t = http(
+        addr,
+        "POST",
+        "/api/v1/triggers",
+        Some(&json!({
+            "clOrdId": "5", "instrument": SPOT_ID.0, "side": "buy", "qty": "1",
+            "source": "last", "op": "atOrAbove", "level": "1000000000",
+            "ordType": "limit", "price": "1"
+        })),
+    );
+    assert_eq!(t.code, 200, "{t:?}");
+
+    // A bad filter: the edge's Unsupported, or the query's.
+    let bad = http(addr, "DELETE", "/api/v1/orders?side=up", None);
+    assert_eq!(
+        (bad.code, bad.body["reason"].as_str()),
+        (400, Some("Unsupported")),
+        "{bad:?}"
+    );
+    assert_eq!(types(&bad), ["edgeReject"]);
+    conforms("/api/v1/orders", "delete", &bad);
+    let bad = http(addr, "DELETE", "/api/v1/orders?expiry=1", None);
+    assert_eq!(
+        (bad.code, bad.body["reason"].as_str()),
+        (400, Some("Unsupported")),
+        "{bad:?}"
+    );
+
+    // The sells: none. The buys: both orders, not the trigger.
+    let m = http(addr, "DELETE", "/api/v1/orders?side=sell", None);
+    assert_eq!(
+        (
+            m.code,
+            m.body["orders"].as_u64(),
+            m.body["triggersCancelled"].as_u64()
+        ),
+        (200, Some(0), Some(0)),
+        "{m:?}"
+    );
+    assert_eq!(types(&m), ["massCancelReport"]);
+    conforms("/api/v1/orders", "delete", &m);
+    let m = http(
+        addr,
+        "DELETE",
+        &format!("/api/v1/orders?instrument={}&side=buy", SPOT_ID.0),
+        None,
+    );
+    assert_eq!(
+        (
+            m.code,
+            m.body["outcome"].as_str(),
+            m.body["orders"].as_u64()
+        ),
+        (200, Some("accepted"), Some(2)),
+        "{m:?}"
+    );
+    assert_eq!(types(&m), ["orderDone", "orderDone", "massCancelReport"]);
+    assert!(
+        m.body["reports"]
+            .as_array()
+            .expect("reports")
+            .iter()
+            .filter(|f| f["type"] == "orderDone")
+            .all(|f| f["cancelReason"] == "massCancel"),
+        "{m:?}"
+    );
+    conforms("/api/v1/orders", "delete", &m);
+    // With triggers: the trigger.
+    let m = http(addr, "DELETE", "/api/v1/orders?triggers=true", None);
+    assert_eq!(
+        (
+            m.code,
+            m.body["orders"].as_u64(),
+            m.body["triggersCancelled"].as_u64()
+        ),
+        (200, Some(0), Some(1)),
+        "{m:?}"
+    );
+    let left = http(addr, "GET", "/api/v1/triggers", None);
+    assert_eq!(left.code, 200, "{left:?}");
     server.stop();
     venue.end();
 }
