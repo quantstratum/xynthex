@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-15
+
+### Fixed
+
+- Frontend: the login page's documentation link moves to the right of the "Connect your client" heading, so the pitch keeps its height and does not reach the footer on windows shorter than 757 px.
+
 ## [1.0.11] - 2026-12-15
 
 ### Added
