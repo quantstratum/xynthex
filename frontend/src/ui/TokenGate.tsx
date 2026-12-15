@@ -9,7 +9,7 @@ import { Endpoints, venueEndpoints } from './Endpoints';
 import { Logo } from './Logo';
 import { LoginBackdrop } from './LoginBackdrop';
 import { readStatus, type StatusRead } from '../client/status';
-import { SiteFooter } from './SiteFooter';
+import { DOCS_URL, SiteFooter } from './SiteFooter';
 import type { AuthPublicConfig } from '../client/auth';
 import { useDocumentVisible, usePublicStatus } from './hooks';
 import { PreviousRunNote, RunVerificationMark, verificationNote, waitingText } from './PreviousRun';
@@ -649,6 +649,9 @@ export function TokenGate({
             </div>
           ))}
         </dl>
+        <a className={styles.pitchDocs} href={DOCS_URL} target="_blank" rel="noopener noreferrer">
+          Read the documentation ↗
+        </a>
         <Endpoints list={endpoints} className={styles.endpointsWide} />
       </section>
       {card}
