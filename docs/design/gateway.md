@@ -938,7 +938,7 @@ and replay builds the core with them (CORE 10.2 as amended):
 | `external: true` | the core accepts a `SessionOpen` only for such an account |
 | endowment | per currency at `t_0`, posted like any account's (ECON 10.5); no deposit or withdrawal during the run (plan 1.2) |
 | `inbound_latency_ns: u64` | fixed, `>= 0`; added to `t_adm` for the session's class 3 items |
-| `max_sessions: u32` | default 1; how many sessions of this account may be open at once |
+| `max_sessions: u32` | default 1; how many sessions of this account may be open at once. In the manifest of a `serve` run with REST order entry it counts the REST slot: the configuration's number (the interactive sessions) plus 1 (13.8.5) |
 | `feed: FeedId` | the declared external feed whose released view gives this account's sessions their instrument definitions and status (section 12.5; XM4-02) |
 | `cancel_on_disconnect: bool` | default `true`; the value the edge puts in `SessionOpen` unless the client's logon asks otherwise (FIX: `CancelOnDisconnect (20001)`, section 12.3; SBE and WS: section 13) |
 
@@ -955,8 +955,8 @@ ingress queue does (section 3.5).
 
 The gateway configuration, read by `serve` and never recorded:
 
-- per account: a list of FIX CompIDs, at least `max_sessions` long
-  (section 12.3); an order entry secret, used by FIX `Password (554)`
+- per account: a list of FIX CompIDs, at least as long as its
+  interactive sessions (the configured `max_sessions`; section 12.3); an order entry secret, used by FIX `Password (554)`
   and by the FIXP credentials (section 13.6); and a WS and REST bearer
   token; stored as given in the configuration file, compared in constant
   time, never logged;
