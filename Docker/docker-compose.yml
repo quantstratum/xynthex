@@ -28,6 +28,21 @@ services:
       XYNTHEX_HISTORY: ${XYNTHEX_HISTORY:-1}
       XYNTHEX_SIGNED_AUTH_PUBKEY_FILE: ${XYNTHEX_SIGNED_AUTH_PUBKEY_FILE:-/data/auth/ed25519.pub}
       XYNTHEX_CORS_ORIGIN: ${XYNTHEX_CORS_ORIGIN:-}
+      # The edge rate limits (issue #27, docs/deploy.md): order entry over
+      # every protocol and REST, per account (KEY) and per client address
+      # (IP), a rate a second and a burst at once; 0 turns them off. No
+      # proxy's X-Forwarded-For is trusted unless listed (`private` for
+      # every private block).
+      XYNTHEX_RATE_LIMITS: ${XYNTHEX_RATE_LIMITS:-1}
+      XYNTHEX_ORDER_RATE_PER_KEY: ${XYNTHEX_ORDER_RATE_PER_KEY:-50}
+      XYNTHEX_ORDER_BURST_PER_KEY: ${XYNTHEX_ORDER_BURST_PER_KEY:-250}
+      XYNTHEX_ORDER_RATE_PER_IP: ${XYNTHEX_ORDER_RATE_PER_IP:-100}
+      XYNTHEX_ORDER_BURST_PER_IP: ${XYNTHEX_ORDER_BURST_PER_IP:-500}
+      XYNTHEX_REST_RATE_PER_KEY: ${XYNTHEX_REST_RATE_PER_KEY:-20}
+      XYNTHEX_REST_BURST_PER_KEY: ${XYNTHEX_REST_BURST_PER_KEY:-100}
+      XYNTHEX_REST_RATE_PER_IP: ${XYNTHEX_REST_RATE_PER_IP:-50}
+      XYNTHEX_REST_BURST_PER_IP: ${XYNTHEX_REST_BURST_PER_IP:-250}
+      XYNTHEX_TRUSTED_PROXIES: ${XYNTHEX_TRUSTED_PROXIES:-}
     secrets:
       - source: xynthex_operator_token
         target: xynthex_operator_token

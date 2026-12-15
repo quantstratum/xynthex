@@ -1,6 +1,7 @@
 //! The IronFix application of the FIX edge: the Logon checks and the open
 //! (`docs/design/gateway.md` 12.3).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ use xynthex_core::sessions::{CloseReason, OpenReject};
 use xynthex_core::triggers::TriggerCommand;
 use xynthex_driver::scheduler::PushError;
 use xynthex_gateway::auth::{Credentials, SignedTokenVerifier, now_unix_secs};
+use xynthex_gateway::edge_limits::RateLimiter;
 use xynthex_gateway::feeds::{MdMessage, SubscribeRefused, ViewState};
 use xynthex_gateway::outbound::Outbound;
 use xynthex_gateway::registry::{GatewaySession, LogonOutcome, LogonRefused, Registry};
@@ -85,6 +87,9 @@ pub(crate) struct Live {
     pub(crate) list_asks: std::sync::atomic::AtomicUsize,
     /// The last `SecurityResponseID (322)` given to a `y` of the session.
     pub(crate) responses: std::sync::atomic::AtomicU64,
+    /// The connection's client address for the order entry limits (issue
+    /// #27): `None` when it cannot be known.
+    pub(crate) client: Option<std::net::IpAddr>,
 }
 
 /// The `x` requests a session may have accepted and unanswered at once.
@@ -103,6 +108,8 @@ impl Live {
 /// session here, and only the task that owns the context reads it.
 #[derive(Debug, Default)]
 pub(crate) struct Context {
+    /// The connection's TCP peer, when the accept loop knows it.
+    pub(crate) peer: Option<std::net::IpAddr>,
     pub(crate) opened: Option<GatewaySession>,
     pub(crate) live: Option<(Arc<Live>, tokio::sync::mpsc::UnboundedReceiver<Report>)>,
 }
@@ -270,6 +277,9 @@ pub struct FixApp {
     /// `AdlClose` records not rendered for a missing position side (a hub
     /// defect), for `diag/`.
     pub(crate) adl_without_side: std::sync::atomic::AtomicU64,
+    /// The run's rate limiter (issue #27), once set: order entry (`D`,
+    /// `F`, `G`) takes a token per message.
+    pub(crate) limiter: std::sync::OnceLock<RateLimiter>,
 }
 
 impl std::fmt::Debug for FixApp {
@@ -301,6 +311,7 @@ impl FixApp {
             views,
             live: Mutex::new(BTreeMap::new()),
             adl_without_side: std::sync::atomic::AtomicU64::new(0),
+            limiter: std::sync::OnceLock::new(),
         }
     }
 
@@ -550,6 +561,26 @@ impl FixApp {
                 .send(business_reject(seq, &msg_type, EdgeS1::Unsupported));
             return;
         }
+        // The order entry limits (issue #27), before anything else is
+        // decided: every D, F and G counts, valid or not. Over a limit the
+        // message is answered as an edge reject: `8` or `9` with
+        // `Text (58)` `RateLimited` (OrdRejReason / CxlRejReason 99).
+        if let Some(limiter) = self.limiter.get()
+            && limiter
+                .order_entry(live.gateway.account(), live.client)
+                .is_err()
+        {
+            let rejected = crate::inbound::Rejected {
+                s1: EdgeS1::RateLimited,
+                msg_type: msg_type.as_str().into(),
+                cl_ord_id: message.get_field_str(11).map(str::to_owned),
+                orig_cl_ord_id: message.get_field_str(41).map(str::to_owned),
+                order_id: message.get_field_str(37).map(str::to_owned),
+                echo: crate::inbound::echo(message),
+            };
+            let _ = live.outbox.send(render_edge_reject(&rejected, owner, seq));
+            return;
+        }
         let decide = |catalog: &BTreeMap<InstrumentId, Listed>| {
             let orders = live
                 .orders
@@ -639,19 +670,63 @@ impl FixApp {
         self.config.account_of(theirs)
     }
 
+    /// True when `sender` is a CompID an account opened during the run may
+    /// log on with (issue #28): `ACC<account>`, or `ACC<account>-<n>` for
+    /// its session `n` (2 up to its `max_sessions`).
+    fn dynamic_comp_id_of(&self, sender: &str, account: AccountId) -> bool {
+        let base = format!("ACC{}", account.0);
+        let Some(rest) = sender.strip_prefix(&base) else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        let max = self.registry.account(account).map_or(1, |a| a.max_sessions);
+        rest.strip_prefix('-')
+            .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| (2..=max).contains(&n))
+    }
+
+    /// The CompIDs `account` may log on with, for a refused Logon's text:
+    /// with signed tokens `ACC<account>` (and the further sessions'
+    /// suffixes) first, then its declared ones.
+    fn expected_comp_ids(&self, account: AccountId) -> String {
+        let declared: Vec<&str> = self
+            .config
+            .comp_ids
+            .iter()
+            .filter(|(_, a)| **a == account)
+            .map(|(c, _)| c.as_str())
+            .collect();
+        if self.signed_verifier.is_none() {
+            return declared.join(" or ");
+        }
+        let base = format!("ACC{}", account.0);
+        let dynamic = match self.registry.account(account).map_or(1, |a| a.max_sessions) {
+            0 | 1 => base.clone(),
+            2 => format!("{base} (or {base}-2)"),
+            max => format!("{base} (or {base}-2 to {base}-{max})"),
+        };
+        std::iter::once(dynamic.as_str())
+            .chain(declared.into_iter().filter(|c| *c != base))
+            .collect::<Vec<_>>()
+            .join(" or ")
+    }
+
     /// The Logon checks and the open. `Ok(session)` once the core opened
     /// it; `Err(text)` with the S1 name otherwise.
     async fn logon(
         &self,
         raw: &RawMessage<'_>,
         session_id: &SessionId,
-    ) -> Result<GatewaySession, &'static str> {
+    ) -> Result<GatewaySession, Cow<'static, str>> {
         // Before any push (12.3): a reset Logon numbered 1 with a bounded
         // heartbeat interval.
         if raw.get_field_str(RESET_SEQ_NUM_FLAG) != Some("Y")
             || raw.get_field_str(MSG_SEQ_NUM) != Some("1")
         {
-            return Err(s1::UNSUPPORTED);
+            return Err(s1::UNSUPPORTED.into());
         }
         let heartbeat = raw
             .get_field_str(HEART_BT_INT)
@@ -664,39 +739,56 @@ impl FixApp {
             .max_heartbeat_secs
             .min(MAX_HEARTBEAT_INTERVAL_SECS);
         if heartbeat.is_none_or(|h| h == 0 || h > max) {
-            return Err(s1::UNSUPPORTED);
+            return Err(s1::UNSUPPORTED.into());
         }
-        // Authentication: static CompIDs enforce their declared account (with
-        // signed-token or static secret password); when signed auth is enabled,
-        // undeclared CompIDs authenticate dynamically via the Ed25519 token.
+        // Authentication (issue #28): the named account proves itself with
+        // its signed token or its configured secret, then the SenderCompID
+        // must be one of that account's: a declared CompID of the account,
+        // or, with signed tokens (accounts opened during the run), ACC and
+        // the account id (ACC<account>-<n> for session n of an account with
+        // several). Any other is refused with a Logout naming the expected
+        // value; a failed authentication names nothing.
         let named = raw
             .get_field_str(USERNAME)
             .and_then(|u| u.parse::<u32>().ok())
             .map(AccountId)
             .ok_or(s1::NOT_AUTHORIZED)?;
         let password = raw.get_field_str(PASSWORD).ok_or(s1::NOT_AUTHORIZED)?;
-        let auth = if let Some(declared) = self.account_of(session_id) {
-            if named != declared {
-                return Err(s1::NOT_AUTHORIZED);
-            }
-            self.signed_verifier
-                .as_ref()
-                .and_then(|v| v.authenticate_for_account(named, password, now_unix_secs()))
-                .or_else(|| self.credentials.authenticate(named, password.as_bytes()))
-                .ok_or(s1::NOT_AUTHORIZED)?
-        } else if let Some(verifier) = &self.signed_verifier {
-            verifier
-                .authenticate_for_account(named, password, now_unix_secs())
-                .ok_or(s1::NOT_AUTHORIZED)?
-        } else {
-            return Err(s1::NOT_AUTHORIZED);
+        let signed = self
+            .signed_verifier
+            .as_ref()
+            .and_then(|v| v.authenticate_for_account(named, password, now_unix_secs()));
+        let by_token = signed.is_some();
+        let auth = signed
+            .or_else(|| self.credentials.authenticate(named, password.as_bytes()))
+            .ok_or(s1::NOT_AUTHORIZED)?;
+        let sender = self.client_comp_id(session_id);
+        let allowed = match self.account_of(session_id) {
+            Some(declared) => declared == named,
+            None => by_token && self.dynamic_comp_id_of(sender, named),
         };
+        if !allowed {
+            return Err(format!(
+                "{}:SenderCompID must be {}",
+                s1::NOT_AUTHORIZED,
+                self.expected_comp_ids(named)
+            )
+            .into());
+        }
         let cancel_on_disconnect = match raw.get_field_str(CANCEL_ON_DISCONNECT) {
             Some("Y") => Some(true),
             Some("N") => Some(false),
-            Some(_) => return Err(s1::UNSUPPORTED),
+            Some(_) => return Err(s1::UNSUPPORTED.into()),
             None => None,
         };
+        // The client address for the order entry limits: the connection's
+        // peer, when it is a client and not a proxy (issue #27).
+        let client = CONNECTION
+            .try_with(|c| c.borrow().peer)
+            .ok()
+            .flatten()
+            .zip(self.limiter.get())
+            .and_then(|(peer, limiter)| limiter.client_ip(peer, None));
         // The registry counts the session and pushes the open.
         let wake = Arc::new(tokio::sync::Notify::new());
         let waker = Arc::clone(&wake);
@@ -724,7 +816,8 @@ impl FixApp {
                     s1::RUN_ENDED
                 } else {
                     s1::SESSION_LIMIT
-                });
+                }
+                .into());
             }
         };
         match outcome {
@@ -741,6 +834,7 @@ impl FixApp {
                     lists: Mutex::new(std::collections::VecDeque::new()),
                     list_asks: std::sync::atomic::AtomicUsize::new(0),
                     responses: std::sync::atomic::AtomicU64::new(0),
+                    client,
                 });
                 self.live
                     .lock()
@@ -756,8 +850,9 @@ impl FixApp {
                 OpenReject::UnknownAccount => s1::UNKNOWN_ACCOUNT,
                 OpenReject::NotExternal => s1::NOT_EXTERNAL,
                 OpenReject::SessionLimit => s1::SESSION_LIMIT,
-            }),
-            LogonOutcome::RunEnded => Err(s1::RUN_ENDED),
+            }
+            .into()),
+            LogonOutcome::RunEnded => Err(s1::RUN_ENDED.into()),
         }
     }
 }

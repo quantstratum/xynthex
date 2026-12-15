@@ -495,3 +495,179 @@ fn sbe_order_entry_over_fixp() {
             .any(|l| l.contains("SessionClosed") && l.contains("Disconnect"))
     );
 }
+
+/// Waits until the client has `n` messages of `t`; those messages. Each
+/// poll releases one step, at most [`MAX_STEPS`].
+async fn until_n(c: &Client, gate: &GatedWall, t: u16, n: usize) -> Vec<Vec<u8>> {
+    for _ in 0..MAX_STEPS {
+        let got: Vec<Vec<u8>> = c
+            .got
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|f| template(f) == t)
+            .cloned()
+            .collect();
+        if got.len() >= n {
+            return got;
+        }
+        gate.step();
+        tokio::time::sleep(POLL).await;
+    }
+    panic!("fewer than {n} of template {t}");
+}
+
+/// Issue #27: every order entry message of a session takes a token from
+/// its account's bucket, valid or not; over the limit it is an
+/// `EdgeReject` with reason 6 `RateLimited` and its template, and nothing
+/// reaches the tape. A `ReportReplayRequest` is not order entry: it is
+/// still served.
+#[test]
+fn sbe_order_entry_over_the_limit_is_rate_limited() {
+    use xynthex_gateway::{Bucket, ClassLimits, RateLimiter, RateLimits};
+    let mut cfg = Rm2Config::short(7);
+    cfg.duration = SimDuration::from_millis(NEVER).expect("ms");
+    cfg.external = vec![ExternalAccount {
+        account: EXT,
+        cash: CashQ(10_000_000_000_000),
+        base: BaseQ(0),
+        inbound_latency_ns: 1_000,
+        max_sessions: 1,
+        cancel_on_disconnect: true,
+        feed: FeedId(1),
+    }];
+    cfg.external_feeds = vec![ExternalFeedSpec {
+        id: 1,
+        set: FeedSet::Listed,
+        latency: LatencyModel::Fixed(SimDuration(1_000_000)),
+        conflation: Conflation::EveryDelta,
+    }];
+    let (ingress, registry) =
+        Registry::with_ingress(IngressLimits::default(), START, (), cfg.external.clone());
+    let (sender, _req_tx, notices) = inbox::<xynthex_scenarios::rm2::Out>(64, 64);
+    let hub = spawn(
+        notices,
+        Hub::new(Arc::clone(&registry))
+            .with_feeds(
+                &cfg.external_feeds,
+                [(EXT, 1)],
+                TRADES_KEPT,
+                COLLATERAL_HELD,
+            )
+            .expect("the feed is declared"),
+    );
+    // Two at once, then one an hour: the test never earns a third.
+    let limiter = RateLimiter::new(RateLimits {
+        order_entry: ClassLimits {
+            per_key: Bucket::every(Duration::from_secs(3_600), 2),
+            per_ip: None,
+        },
+        ..RateLimits::default()
+    });
+    let edge = FixpEdge::start(
+        FixpEdgeConfig {
+            auth_timeout: BOUND,
+            write_timeout: BOUND,
+            close_drain: BOUND,
+            rate_limiter: limiter,
+            ..FixpEdgeConfig::default()
+        },
+        OrderRunInfo {
+            cash_decimals: 6,
+            xyz_quantum: Decimal::new(1, 3),
+        },
+        Arc::clone(&registry),
+        Arc::new(Credentials::new([(EXT, SECRET.to_vec())]).expect("credentials")),
+        Arc::new(|_| None),
+    )
+    .expect("edge");
+    let addr = edge.addr();
+    let stop = Arc::new(AtomicBool::new(false));
+    let gate = GatedWall::default();
+    let driver = {
+        let stop = Arc::clone(&stop);
+        let wall = gate.clone();
+        let cfg = cfg.clone();
+        std::thread::spawn(move || {
+            let mut ingress = ingress;
+            let paced = Paced::new(wall, Speed::new(Decimal::from(1)).expect("k"), START)
+                .with_signal(ingress.signal());
+            let mut mode = Stoppable {
+                inner: paced,
+                stop,
+                operator: ingress.handles().operator(),
+                sent: false,
+            };
+            let mut hub = sender;
+            run_with_ingress_and_hub(&cfg, &mut mode, &mut ingress, &mut hub)
+        })
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("rt");
+    let client_cfg = FixpConfig::builder()
+        .handshake_timeout(BOUND)
+        .build()
+        .expect("config");
+    rt.block_on(async {
+        let client = Arc::new(Client::default());
+        let f = FixpInitiator::new(
+            ClientApp(Arc::clone(&client)),
+            client_cfg,
+            SessionId::from_bytes([9; 16]),
+            FlowType::Idempotent,
+        )
+        .with_credentials(creds(100, 2, SECRET))
+        .connect(addr);
+        let conn = stepped(&gate, f).await.expect("established");
+        let _ = until(&client, &gate, 110).await;
+        // Two out of range sides take the two tokens (EdgeReject 25).
+        conn.send(new_order(1, 9, 0, 1)).await.expect("send");
+        conn.send(new_order(2, 9, 0, 1)).await.expect("send");
+        // A valid order over the limit: EdgeReject 6, its template.
+        conn.send(new_order(3, 0, 0, 1)).await.expect("send");
+        let rejects = until_n(&client, &gate, 118, 3).await;
+        let reasons: Vec<(u16, u16)> = rejects
+            .iter()
+            .map(|r| {
+                let d = codec::EdgeRejectDecoder::decode(r).expect("decode");
+                (d.reason(), d.ref_template())
+            })
+            .collect();
+        assert_eq!(reasons, [(25, 101), (25, 101), (6, 101)]);
+        // A recovery is not order entry: ReplayComplete.
+        let mut b = vec![0u8; 64];
+        let mut e = codec::ReportReplayRequestEncoder::wrap(&mut b, 0).expect("wrap");
+        e.set_from(1);
+        let n = e.finish();
+        b.truncate(n);
+        conn.send(b).await.expect("send");
+        let _ = until(&client, &gate, 120).await;
+        let _ = conn.terminate("bye").await;
+        stepped(&gate, conn.wait_closed()).await;
+    });
+    let closed = (0..MAX_STEPS).any(|_| {
+        if registry.sessions_of(EXT) == 0 {
+            return true;
+        }
+        gate.step();
+        std::thread::sleep(POLL);
+        false
+    });
+    assert!(closed, "the session was closed");
+    stop.store(true, Ordering::SeqCst);
+    gate.open();
+    let run = driver.join().expect("driver");
+    let _ = hub.join().expect("hub");
+    edge.stop();
+    // The agents' orders are on the tape too: none of the session's is.
+    assert!(
+        !run.tape
+            .outputs
+            .iter()
+            .any(|l| l.contains("Accepted") && l.contains("owner: Session(")),
+        "no order of the session reached the core"
+    );
+}

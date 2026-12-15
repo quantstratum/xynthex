@@ -814,3 +814,170 @@ fn a_dropped_queue_closes_the_session_as_a_slow_consumer() {
         "{closes:?}"
     );
 }
+
+/// Issue #27: every order entry frame of a session takes a token from its
+/// account's order entry bucket; over the limit it is an `edgeReject`
+/// `RateLimited` with its `reqRef` and a text naming the limit, and it
+/// never reaches the core.
+#[test]
+fn ws_order_entry_over_the_limit_is_rate_limited() {
+    use xynthex_gateway::{Bucket, ClassLimits, RateLimiter, RateLimits};
+    let mut cfg = Rm2Config::short(7);
+    cfg.duration = SimDuration::from_millis(NEVER).expect("ms");
+    cfg.external = vec![external()];
+    cfg.external_feeds = vec![feed()];
+    let (ingress, registry) =
+        Registry::with_ingress(IngressLimits::default(), START, (), cfg.external.clone());
+    let (sender, req_tx, notices) = inbox::<xynthex_scenarios::rm2::Out>(64, 64);
+    let hub = spawn(
+        notices,
+        Hub::new(Arc::clone(&registry))
+            .with_feeds(
+                &cfg.external_feeds,
+                [(EXT, 1)],
+                TRADES_KEPT,
+                COLLATERAL_HELD,
+            )
+            .expect("the feed is declared"),
+    );
+    let tokens = Tokens::new([(
+        TOKEN.to_owned(),
+        Role::Account {
+            account: EXT,
+            feed: 1,
+        },
+    )])
+    .expect("tokens");
+    let credentials =
+        Arc::new(Credentials::new([(EXT, TOKEN.as_bytes().to_vec())]).expect("credentials"));
+    // Two at once, then one an hour: the test never earns a third.
+    let rate_limiter = RateLimiter::new(RateLimits {
+        order_entry: ClassLimits {
+            per_key: Bucket::every(Duration::from_secs(3_600), 2),
+            per_ip: None,
+        },
+        ..RateLimits::default()
+    });
+    let server = WsServer::start_with_orders(
+        WsConfig {
+            tokens,
+            feeds: vec![1],
+            heartbeat_ms: HEARTBEAT_MS,
+            heartbeat_timeout: None,
+            rate_limiter,
+            ..loaded(WsConfig::default())
+        },
+        RunInfo {
+            run_id: "ws-limits".to_owned(),
+            cash_decimals: 6,
+            xyz_quantum: Published::new("0.001").expect("decimal"),
+            clock: None,
+            economics: None,
+            funding: None,
+        },
+        Arc::new(req_tx),
+        Some(OrderPort {
+            registry: Arc::clone(&registry),
+            credentials,
+        }),
+    )
+    .expect("server");
+    let addr = server.addr();
+    let stop = Arc::new(AtomicBool::new(false));
+    let gate = GatedWall::default();
+    let driver = {
+        let stop = Arc::clone(&stop);
+        let wall = gate.clone();
+        let cfg = cfg.clone();
+        std::thread::spawn(move || {
+            let mut ingress = ingress;
+            let paced = Paced::new(wall, Speed::new(Decimal::from(1)).expect("k"), START)
+                .with_signal(ingress.signal());
+            let mut mode = Stoppable {
+                inner: paced,
+                stop,
+                operator: ingress.handles().operator(),
+                sent: false,
+            };
+            let mut hub = sender;
+            run_with_ingress_and_hub(&cfg, &mut mode, &mut ingress, &mut hub)
+        })
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("rt");
+    let rejects = rt.block_on(async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .expect("connect");
+        send(&mut ws, &gate, format!(
+            r#"{{"type":"hello","protocol":1,"token":"{TOKEN}"}}"#
+        )).await;
+        let _ = until(&mut ws, &gate, "welcome").await;
+        send(&mut ws, &gate, r#"{"type":"openSession","id":1,"cod":"off"}"#).await;
+        let _ = until(&mut ws, &gate, "sessionInfo").await;
+        // Two cancels of unknown orders take the two tokens; the new
+        // order after them is over the limit.
+        for req in 1..3 {
+            ws.send(Message::text(format!(
+                r#"{{"type":"cancelOrder","reqId":"{req}","by":"orderId","orderId":"999","clOrdId":"0"}}"#
+            )))
+            .await
+            .expect("send");
+        }
+        ws.send(Message::text(format!(
+            r#"{{"type":"newOrder","reqId":"3","clOrdId":"9","instrument":{},"side":"buy","qty":"1","ordType":"limit","price":"1","tif":"gtc"}}"#,
+            SPOT_ID.0
+        )))
+        .await
+        .expect("send");
+        let mut out = Vec::new();
+        let mut steps = 0;
+        while let Some(v) = next_stepped(&mut ws, &gate, &mut steps).await {
+            if v["type"] == "edgeReject" && v["reason"] == "RateLimited" {
+                out.push(v);
+                break;
+            }
+        }
+        ws.send(Message::text(r#"{"type":"closeSession"}"#)).await.expect("close");
+        out
+    });
+    let freed = (0..60_000).any(|_| {
+        if registry.sessions_of(EXT) == 0 {
+            return true;
+        }
+        gate.step();
+        std::thread::sleep(Duration::from_millis(1));
+        false
+    });
+    assert!(freed, "the session was closed");
+    stop.store(true, Ordering::SeqCst);
+    gate.open();
+    let run = driver.join().expect("driver");
+    let _ = hub.join();
+    server.stop();
+    let reject = rejects.first().expect("a RateLimited edgeReject");
+    assert_eq!(
+        (
+            reject["refTemplate"].as_str(),
+            reject["reqRef"].as_str(),
+            reject["clOrdId"].as_str()
+        ),
+        (Some("newOrder"), Some("3"), Some("9")),
+        "{reject}"
+    );
+    assert!(
+        reject["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("per account") && t.contains("retry after")),
+        "{reject}"
+    );
+    assert!(
+        !run.tape.outputs.iter().any(|l| l.contains("Accepted")
+            && l.contains("cl_ord_id: ClOrdId(9)")
+            && l.contains("Session(")),
+        "the order over the limit never reached the core"
+    );
+}

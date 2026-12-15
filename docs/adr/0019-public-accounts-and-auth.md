@@ -86,6 +86,9 @@ Guarantee active two-sided liquidity and price movement at all times while letti
 
 ### 9. Pluggable rate limiting (`Disabled` by default)
 
+For the gateway this section is replaced by ADR 0020 (edge rate limits):
+one limiter for every protocol, on in the public stack.
+
 Wire a configurable `RateLimitPolicy` (`Disabled` by default, or `TokenBucket` per account / per IP) into both `xynthex-auth` and `xynthex-gateway` (shared by REST, WS, FIX, and SBE):
 
 - At launch, rate limiting defaults to `Disabled` (zero-cost bypass) so users and bots can exercise full throughput.

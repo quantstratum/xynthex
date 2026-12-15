@@ -126,6 +126,11 @@ pub struct GatewayConfig {
     /// Optional allowed CORS origin for cross-origin browser REST requests
     /// when REST/WS are served on a separate TLS port (ADR 0019).
     pub cors_origin: Option<String>,
+    /// The edge rate limits (issue #27; ADR "edge rate limits"): order
+    /// entry on every protocol and REST, per account and per client
+    /// address. Off by default; the container's entrypoint turns them on
+    /// with [`RateLimits::defaults`](xynthex_gateway::RateLimits::defaults).
+    pub rate_limits: xynthex_gateway::RateLimits,
 }
 
 /// How `serve` seals its run.
@@ -168,6 +173,7 @@ impl std::fmt::Debug for GatewayConfig {
             .field("signed_auth", &self.signed_auth_public_key.is_some())
             .field("signed_auth_feed", &self.signed_auth_feed)
             .field("cors_origin", &self.cors_origin)
+            .field("rate_limits", &self.rate_limits)
             .finish()
     }
 }
@@ -202,6 +208,7 @@ impl Default for GatewayConfig {
             signed_auth_public_key: None,
             signed_auth_feed: 0,
             cors_origin: None,
+            rate_limits: xynthex_gateway::RateLimits::default(),
         }
     }
 }
@@ -1200,6 +1207,10 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         ),
         None => None,
     };
+    // One limiter for every order entry edge (issue #27): an account's
+    // and an address's buckets are shared across protocols.
+    let rate_limiter = xynthex_gateway::RateLimiter::new(cfg.gateway.rate_limits.clone());
+    let guards = (shared_verifier.clone(), rate_limiter);
     let ws = match start_ws(
         cfg,
         &manifest.run.run_id,
@@ -1210,7 +1221,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
             credentials: Arc::clone(&credentials),
         },
         control,
-        shared_verifier.clone(),
+        guards.clone(),
     ) {
         Ok(ws) => ws,
         Err(e) => return Err(started.fail(AbortReason::Listener, e)),
@@ -1222,7 +1233,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         Arc::clone(&credentials),
         requests.clone(),
         (diag.clone(), reader(&wall)),
-        shared_verifier.clone(),
+        guards.clone(),
     ) {
         Ok(fix) => fix,
         Err(e) => return Err(started.fail(AbortReason::Listener, e)),
@@ -1238,7 +1249,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         Arc::clone(&credentials),
         specs.clone(),
         (diag.clone(), reader(&wall)),
-        shared_verifier.clone(),
+        guards,
     ) {
         Ok(sbe) => sbe,
         Err(e) => return Err(started.fail(AbortReason::Listener, e)),
@@ -1735,8 +1746,19 @@ pub struct BadConfigFile(pub &'static str);
 ///                "operator": { "token": "op-token", "feed": 1 },
 ///                "stop_grace_ms": 30000, "open_wait_ms": 10000,
 ///                "max_connections": 256,
-///                "allow_remote": false } }
+///                "allow_remote": false,
+///                "rate_limits": {
+///                  "order_entry": { "per_key": { "rate": 50, "burst": 250 },
+///                                   "per_ip": { "rate": 100, "burst": 500 } },
+///                  "rest": { "per_key": { "rate": 20, "burst": 100 },
+///                            "per_ip": { "rate": 50, "burst": 250 } },
+///                  "trusted_proxies": [ "private" ] } } }
 /// ```
+///
+/// `rate_limits` (issue #27) is off when absent; a missing bucket, or one
+/// with a `rate` or `burst` of 0, is no limit. `trusted_proxies` lists
+/// address blocks (`10.0.0.0/8`, `::1`) whose `X-Forwarded-For` the REST
+/// and WS edge reads; `"private"` stands for every private and local block.
 ///
 /// `preset` is one of `seconds` and `short` (with `length`, seconds or
 /// minutes), `rm3_days` (with `length` in days), `rm3`, `b4` and
@@ -2037,6 +2059,9 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             gateway.cors_origin = Some(trimmed.to_owned());
         }
     }
+    if let Some(rl) = g.get("rate_limits") {
+        gateway.rate_limits = parse_rate_limits(rl)?;
+    }
     if gateway.hub_capacity == 0
         || gateway.request_capacity == 0
         || gateway.outbound_capacity == 0
@@ -2282,7 +2307,10 @@ fn start_ws(
     requests: RequestSender<Out>,
     orders: xynthex_ws::OrderPort,
     control: Arc<dyn xynthex_ws::RunControl>,
-    signed_verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+    (signed_verifier, rate_limiter): (
+        Option<xynthex_gateway::auth::SignedTokenVerifier>,
+        xynthex_gateway::RateLimiter,
+    ),
 ) -> Result<Option<EdgeHandle>, ServeError> {
     use xynthex_ws::{Role, RunInfo, Tokens, WsConfig, WsServer};
     let gw = &cfg.gateway;
@@ -2353,6 +2381,7 @@ fn start_ws(
             candle_history_s: gw.candle_history_s,
             history,
             cors_origin: gw.cors_origin.clone(),
+            rate_limiter,
             ..WsConfig::default()
         },
         RunInfo {
@@ -2449,7 +2478,10 @@ fn start_sbe(
     credentials: Arc<Credentials>,
     specs: Specs,
     (diag, mut now): (DiagSender, Reader),
-    signed_verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+    (signed_verifier, rate_limiter): (
+        Option<xynthex_gateway::auth::SignedTokenVerifier>,
+        xynthex_gateway::RateLimiter,
+    ),
 ) -> Result<Option<EdgeHandle>, ServeError> {
     use xynthex_sbe::fixp::{FixpEdge, FixpEdgeConfig, OrderRunInfo};
     let gw = &cfg.gateway;
@@ -2463,6 +2495,7 @@ fn start_sbe(
             // The establish completes on the open's answer: the same
             // bound as the other edges' open wait, at least the default.
             auth_timeout: gw.open_wait.max(FixpEdgeConfig::default().auth_timeout),
+            rate_limiter,
             ..FixpEdgeConfig::default()
         },
         OrderRunInfo {
@@ -2695,7 +2728,10 @@ fn start_fix(
     credentials: Arc<Credentials>,
     requests: RequestSender<Out>,
     (diag, mut now): (DiagSender, Reader),
-    signed_verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+    (signed_verifier, rate_limiter): (
+        Option<xynthex_gateway::auth::SignedTokenVerifier>,
+        xynthex_gateway::RateLimiter,
+    ),
 ) -> Result<Option<EdgeHandle>, ServeError> {
     use xynthex_fix::{DEFAULT_MAX_HEARTBEAT_SECS, FixConfig, FixEdge};
     let gw = &cfg.gateway;
@@ -2721,7 +2757,8 @@ fn start_fix(
             config,
             Arc::new(requests),
         )
-        .map_err(|e| failed("edge", &e))?,
+        .map_err(|e| failed("edge", &e))?
+        .with_rate_limiter(rate_limiter),
     );
     let listener = std::net::TcpListener::bind(listen).map_err(|e| failed("io", &e))?;
     let bound = listener.local_addr().map_err(|e| failed("io", &e))?;
@@ -2810,6 +2847,64 @@ fn start_fix(
 #[must_use]
 pub fn execution_id() -> String {
     uuid::Uuid::new_v4().hyphenated().to_string()
+}
+
+/// The edge rate limits of a `serve` configuration (`gateway.rate_limits`,
+/// see [`parse_config`]).
+fn parse_rate_limits(v: &serde_json::Value) -> Result<xynthex_gateway::RateLimits, BadConfigFile> {
+    use xynthex_gateway::edge_limits::{Bucket, ClassLimits, IpNet, RateLimits, private_blocks};
+    let bad = BadConfigFile;
+    if !v.is_object() {
+        return Err(bad("gateway.rate_limits"));
+    }
+    let bucket =
+        |b: &serde_json::Value, f: &'static str| -> Result<Option<Bucket>, BadConfigFile> {
+            if b.is_null() {
+                return Ok(None);
+            }
+            let n = |k: &str| {
+                b[k].as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(bad(f))
+            };
+            Ok(Bucket::new(n("rate")?, n("burst")?))
+        };
+    let class = |c: &serde_json::Value, key: &'static str, ip: &'static str| {
+        Ok::<_, BadConfigFile>(ClassLimits {
+            per_key: bucket(&c["per_key"], key)?,
+            per_ip: bucket(&c["per_ip"], ip)?,
+        })
+    };
+    let mut trusted_proxies = Vec::new();
+    match &v["trusted_proxies"] {
+        serde_json::Value::Null => {}
+        serde_json::Value::Array(nets) => {
+            for n in nets {
+                match n.as_str().map(str::trim) {
+                    Some("private") => trusted_proxies.extend(private_blocks()),
+                    Some(s) => trusted_proxies.push(
+                        s.parse::<IpNet>()
+                            .map_err(|_| bad("gateway.rate_limits.trusted_proxies"))?,
+                    ),
+                    None => return Err(bad("gateway.rate_limits.trusted_proxies")),
+                }
+            }
+        }
+        _ => return Err(bad("gateway.rate_limits.trusted_proxies")),
+    }
+    Ok(RateLimits {
+        order_entry: class(
+            &v["order_entry"],
+            "gateway.rate_limits.order_entry.per_key",
+            "gateway.rate_limits.order_entry.per_ip",
+        )?,
+        rest: class(
+            &v["rest"],
+            "gateway.rate_limits.rest.per_key",
+            "gateway.rate_limits.rest.per_ip",
+        )?,
+        trusted_proxies,
+    })
 }
 
 fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
@@ -3023,6 +3118,55 @@ mod tests {
         );
         assert_eq!(cfg.gateway.signed_auth_feed, 0);
     }
+
+    /// Issue #27: `gateway.rate_limits` is off when absent; its buckets and
+    /// trusted proxies parse (`"private"` is every private block); a 0 is
+    /// no limit; a bad value names the field.
+    #[test]
+    fn parse_config_reads_the_rate_limits() {
+        use xynthex_gateway::edge_limits::{Bucket, RateLimits, private_blocks};
+        let with = |gateway: &str| {
+            parse_config(&format!(
+                r#"{{ "scenario": {{ "preset": "continuous", "seed": 7 }},
+                      "run_dir": "target/tmp/serve-limits-cfg", "speed": "1",
+                      "gateway": {gateway} }}"#
+            ))
+        };
+        let off = with("{}").expect("valid");
+        assert!(off.gateway.rate_limits.is_disabled());
+        let on = with(
+            r#"{ "rate_limits": {
+                 "order_entry": { "per_key": { "rate": 50, "burst": 250 },
+                                  "per_ip": { "rate": 100, "burst": 500 } },
+                 "rest": { "per_key": { "rate": 20, "burst": 100 },
+                           "per_ip": { "rate": 0, "burst": 250 } },
+                 "trusted_proxies": [ "private", "203.0.113.0/24" ] } }"#,
+        )
+        .expect("valid");
+        let rl = &on.gateway.rate_limits;
+        let defaults = RateLimits::defaults();
+        assert_eq!(rl.order_entry, defaults.order_entry);
+        assert_eq!(rl.rest.per_key, Bucket::new(20, 100));
+        assert_eq!(rl.rest.per_ip, None, "a rate of 0 is no limit");
+        let mut nets = private_blocks();
+        nets.push("203.0.113.0/24".parse().expect("net"));
+        assert_eq!(rl.trusted_proxies, nets);
+        assert!(format!("{:?}", on.gateway).contains("rate_limits"));
+        for (bad, field) in [
+            (r#"{ "rate_limits": 1 }"#, "gateway.rate_limits"),
+            (
+                r#"{ "rate_limits": { "rest": { "per_ip": { "rate": 1 } } } }"#,
+                "gateway.rate_limits.rest.per_ip",
+            ),
+            (
+                r#"{ "rate_limits": { "trusted_proxies": [ "10.0.0.0/33" ] } }"#,
+                "gateway.rate_limits.trusted_proxies",
+            ),
+        ] {
+            assert_eq!(with(bad).map(|_| ()), Err(BadConfigFile(field)), "{bad}");
+        }
+    }
+
     /// QA batch 2, bug D: a guest opened during a run (`admin/account/open`)
     /// that deposits, then reconnects to the next run with the token it
     /// holds (no new open), was refused its account view `NotExternal`:

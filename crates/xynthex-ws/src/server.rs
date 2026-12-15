@@ -387,6 +387,13 @@ impl WsServer {
                             "/api/v1/admin/revoke",
                             axum::routing::post(rest_admin_revoke),
                         )
+                        // Every request (the WS upgrade included) through the
+                        // REST limits; CORS outside them, so a preflight is
+                        // never counted and a 429 carries its headers.
+                        .layer(axum::middleware::from_fn_with_state(
+                            crate::limits::LimitGate::of(&shared.cfg),
+                            crate::limits::rest_limit,
+                        ))
                         .layer(axum::middleware::from_fn_with_state(
                             Arc::clone(&shared),
                             cors_middleware,
@@ -592,10 +599,12 @@ async fn serve(mut capped: Capped, app: Router, deadline: Duration, stop: onesho
     loop {
         tokio::select! {
             _ = &mut stop => break,
-            (io, _) = capped.accept() => {
+            (io, peer) = capped.accept() => {
                 let accepted = Accepted(tokio::time::Instant::now());
                 let svc = hyper_util::service::TowerToHyperService::new(
-                    app.clone().layer(axum::Extension(accepted)),
+                    app.clone()
+                        .layer(axum::Extension(accepted))
+                        .layer(axum::Extension(crate::limits::Peer(peer))),
                 );
                 conns.spawn(async move {
                     let conn = hyper::server::conn::http1::Builder::new()
@@ -835,12 +844,15 @@ fn history_status(st: &xynthex_history::Status) -> Value {
 async fn ws_upgrade(
     State(shared): State<Arc<Shared>>,
     axum::Extension(Accepted(accepted)): axum::Extension<Accepted>,
+    client: Option<axum::Extension<crate::limits::ClientIp>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let max = shared.cfg.ws_max_message;
+    // The client address for the order entry limits (issue #27).
+    let client = client.map(|axum::Extension(c)| c.0).unwrap_or_default();
     ws.max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| connection(shared, socket, accepted))
+        .on_upgrade(move |socket| connection(shared, socket, accepted, client))
 }
 
 /// Writes one frame within the write deadline; `false` when
@@ -941,9 +953,14 @@ struct Waits {
     snapshot: Option<Wait>,
 }
 
-async fn connection(shared: Arc<Shared>, socket: WebSocket, accepted: tokio::time::Instant) {
+async fn connection(
+    shared: Arc<Shared>,
+    socket: WebSocket,
+    accepted: tokio::time::Instant,
+    client: Option<std::net::IpAddr>,
+) {
     let (tx, rx) = socket.split();
-    connection_io(shared, tx, rx, accepted).await;
+    connection_io(shared, tx, rx, accepted, client).await;
 }
 
 /// Serves one connection accepted at `accepted` over any sink and stream of
@@ -963,7 +980,7 @@ pub async fn serve_socketless<S, R>(
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
 {
     let shared = Arc::new(Shared::new(cfg, run, hub, None, None, BTreeMap::new()));
-    connection_io(shared, tx, rx, accepted).await;
+    connection_io(shared, tx, rx, accepted, None).await;
 }
 
 async fn connection_io<S, R>(
@@ -971,6 +988,7 @@ async fn connection_io<S, R>(
     mut tx: S,
     mut rx: R,
     accepted: tokio::time::Instant,
+    client: Option<std::net::IpAddr>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
@@ -1019,7 +1037,7 @@ async fn connection_io<S, R>(
             .or_else(|| o.credentials.authenticate(account, token.as_bytes())),
         _ => None,
     };
-    let mut orders = OrderConn::new(auth);
+    let mut orders = OrderConn::new(auth).with_rate_limit(cfg.rate_limiter.clone(), client);
     let mut subscribed: Option<u32> = None;
     let mut waits = Waits::default();
     let end = run_connection(

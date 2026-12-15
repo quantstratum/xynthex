@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use xynthex_gateway::auth::{AccountRole, SignedTokenVerifier, now_unix_secs};
+use xynthex_gateway::edge_limits::RateLimiter;
 use xynthex_types::AccountId;
 
 /// What a token may read (7.2: market data needs any valid token).
@@ -195,6 +196,9 @@ pub struct WsConfig {
     /// Optional allowed CORS origin (e.g. `https://xynthex.quantstratum.com`)
     /// when REST/WS are hosted on a separate TLS port from the web UI.
     pub cors_origin: Option<String>,
+    /// The run's rate limiter (issue #27), shared with the other edges:
+    /// REST requests and WS order entry. Disabled by default.
+    pub rate_limiter: RateLimiter,
 }
 
 impl Default for WsConfig {
@@ -220,6 +224,7 @@ impl Default for WsConfig {
             feeds: Vec::new(),
             tokens: Tokens::default(),
             cors_origin: None,
+            rate_limiter: RateLimiter::default(),
         }
     }
 }

@@ -2,6 +2,7 @@
 //! the accept loop (`docs/design/gateway.md` 12.2, 12.3, 7.2).
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -17,6 +18,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use xynthex_core::sessions::CloseReason;
 use xynthex_gateway::auth::{Credentials, SignedTokenVerifier};
+use xynthex_gateway::edge_limits::RateLimiter;
 use xynthex_gateway::registry::Registry;
 use xynthex_types::AccountId;
 
@@ -229,10 +231,23 @@ impl FixEdge {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        self.serve_connection_from(stream, None).await
+    }
+
+    /// As [`Self::serve_connection`], from the TCP peer `peer` (the
+    /// order entry limits' client address, issue #27).
+    pub async fn serve_connection_from<S>(&self, stream: S, peer: Option<IpAddr>) -> ConnectionEnd
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let registry = Arc::clone(&self.registry);
         let app = Arc::clone(&self.app);
+        let context = Context {
+            peer,
+            ..Context::default()
+        };
         CONNECTION
-            .scope(std::cell::RefCell::new(Context::default()), async move {
+            .scope(std::cell::RefCell::new(context), async move {
                 let served = registry.serve_stream(stream).await;
                 let opened = CONNECTION.with(|c| c.borrow_mut().opened.take());
                 match (served, opened) {
@@ -287,8 +302,8 @@ impl FixEdge {
     /// The listener is gone.
     pub async fn run_on<L: Listen>(self: Arc<Self>, mut listener: L) -> std::io::Result<()> {
         loop {
-            let stream = match listener.accept().await {
-                Ok(stream) => stream,
+            let (stream, peer) = match listener.accept_with_peer().await {
+                Ok(accepted) => accepted,
                 Err(e) if transient(&e) => {
                     self.accept_errors.fetch_add(1, Ordering::Relaxed);
                     tokio::time::sleep(ACCEPT_BACKOFF).await;
@@ -302,7 +317,9 @@ impl FixEdge {
             };
             let edge = Arc::clone(&self);
             tokio::spawn(async move {
-                let _end = edge.serve_connection(stream).await;
+                let _end = edge
+                    .serve_connection_from(stream, peer.map(|p| p.ip()))
+                    .await;
                 drop(permit);
             });
         }
@@ -314,6 +331,17 @@ impl FixEdge {
     #[must_use]
     pub fn adl_without_side(&self) -> u64 {
         self.app.adl_without_side.load(Ordering::Relaxed)
+    }
+
+    /// Sets the run's rate limiter (issue #27): every order entry message
+    /// (`D`, `F`, `G`) of a session takes a token from its account's and
+    /// its client address's buckets, which the other protocols share. Over
+    /// a limit the message is rejected `RateLimited` (`8` or `9`, Text
+    /// `RateLimited`). Only the first call takes effect.
+    #[must_use]
+    pub fn with_rate_limiter(self, limiter: RateLimiter) -> Self {
+        let _ = self.app.limiter.set(limiter);
+        self
     }
 
     /// Transient accept errors seen so far.
@@ -347,12 +375,25 @@ pub trait Listen: Send {
     /// The next connection.
     fn accept(&mut self)
     -> impl std::future::Future<Output = std::io::Result<Self::Stream>> + Send;
+
+    /// The next connection and its peer, if known (the order entry
+    /// limits' client address, issue #27). By default the peer is unknown.
+    fn accept_with_peer(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<(Self::Stream, Option<SocketAddr>)>> + Send
+    {
+        async move { self.accept().await.map(|s| (s, None)) }
+    }
 }
 
 impl Listen for TcpListener {
     type Stream = tokio::net::TcpStream;
     async fn accept(&mut self) -> std::io::Result<Self::Stream> {
         TcpListener::accept(self).await.map(|(s, _)| s)
+    }
+
+    async fn accept_with_peer(&mut self) -> std::io::Result<(Self::Stream, Option<SocketAddr>)> {
+        TcpListener::accept(self).await.map(|(s, p)| (s, Some(p)))
     }
 }
 

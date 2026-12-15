@@ -43,6 +43,24 @@ max_failures=${XYNTHEX_MAX_FAILURES:-5}
 # The history store (XM9-M1b): 1 writes `"history": true` (the store at
 # <runs_dir>/history.db, on the runs volume), 0 leaves it out.
 history=${XYNTHEX_HISTORY:-1}
+# The edge rate limits (issue #27, docs/adr "edge rate limits"): order
+# entry over every protocol and REST, per account (key) and per client
+# address (IP); a rate a second sustained and a burst at once. 1 turns
+# them on (the default), 0 leaves them out; a rate or burst of 0 is no
+# limit for that bucket. XYNTHEX_TRUSTED_PROXIES lists the proxies whose
+# X-Forwarded-For the REST and WS edge reads (address blocks, comma or
+# blank separated, `private` for every private and local block); empty
+# by default: no header is trusted.
+rate_limits=${XYNTHEX_RATE_LIMITS:-1}
+order_rate_key=${XYNTHEX_ORDER_RATE_PER_KEY:-50}
+order_burst_key=${XYNTHEX_ORDER_BURST_PER_KEY:-250}
+order_rate_ip=${XYNTHEX_ORDER_RATE_PER_IP:-100}
+order_burst_ip=${XYNTHEX_ORDER_BURST_PER_IP:-500}
+rest_rate_key=${XYNTHEX_REST_RATE_PER_KEY:-20}
+rest_burst_key=${XYNTHEX_REST_BURST_PER_KEY:-100}
+rest_rate_ip=${XYNTHEX_REST_RATE_PER_IP:-50}
+rest_burst_ip=${XYNTHEX_REST_BURST_PER_IP:-250}
+trusted_proxies=${XYNTHEX_TRUSTED_PROXIES:-}
 # The binary (a test points it at a stub) and one pass only (tests).
 xynthex=${XYNTHEX_BIN:-/usr/local/bin/xynthex}
 once=${XYNTHEX_ONCE:-}
@@ -83,6 +101,37 @@ is_uint "$stop_grace_ms" || die "XYNTHEX_STOP_GRACE_MS must be an integer"
 is_uint "$max_pending" && [ "$max_pending" -ge 1 ] || die "XYNTHEX_MAX_PENDING must be a positive integer"
 is_uint "$max_failures" && [ "$max_failures" -ge 1 ] || die "XYNTHEX_MAX_FAILURES must be a positive integer"
 case $history in 0 | 1) ;; *) die "XYNTHEX_HISTORY must be 0 or 1" ;; esac
+case $rate_limits in 0 | 1) ;; *) die "XYNTHEX_RATE_LIMITS must be 0 or 1" ;; esac
+# A rate or a burst: an integer of at most 9 digits (it fits a u32).
+check_count() {
+    is_uint "$2" && [ "${#2}" -le 9 ] || die "XYNTHEX_$1 must be an integer"
+}
+check_count ORDER_RATE_PER_KEY "$order_rate_key"
+check_count ORDER_BURST_PER_KEY "$order_burst_key"
+check_count ORDER_RATE_PER_IP "$order_rate_ip"
+check_count ORDER_BURST_PER_IP "$order_burst_ip"
+check_count REST_RATE_PER_KEY "$rest_rate_key"
+check_count REST_BURST_PER_KEY "$rest_burst_key"
+check_count REST_RATE_PER_IP "$rest_rate_ip"
+check_count REST_BURST_PER_IP "$rest_burst_ip"
+# The trusted proxies as a JSON array: each an address block or `private`.
+proxies_json=""
+for net in $(printf '%s\n' "$trusted_proxies" | tr ',' ' '); do
+    case $net in
+        private) ;;
+        *[!0-9A-Fa-f:./]* | */*/*) die "XYNTHEX_TRUSTED_PROXIES: not an address block: $net" ;;
+    esac
+    proxies_json="$proxies_json${proxies_json:+, }\"$net\""
+done
+rate_limits_field=""
+if [ "$rate_limits" = 1 ]; then
+    rate_limits_field="\"rate_limits\": {
+      \"order_entry\": { \"per_key\": { \"rate\": $order_rate_key, \"burst\": $order_burst_key },
+                       \"per_ip\": { \"rate\": $order_rate_ip, \"burst\": $order_burst_ip } },
+      \"rest\": { \"per_key\": { \"rate\": $rest_rate_key, \"burst\": $rest_burst_key },
+                \"per_ip\": { \"rate\": $rest_rate_ip, \"burst\": $rest_burst_ip } },
+      \"trusted_proxies\": [ $proxies_json ] },"
+fi
 [ -z "$length" ] || is_uint "$length" || die "XYNTHEX_LENGTH must be an integer"
 # The default seed is drawn from the kernel's CSPRNG, not the clock: a
 # time-derived seed is guessable from the run's public start time and id
@@ -286,6 +335,7 @@ while [ -z "$stopping" ]; do
     "allow_remote": true,
     $signed_auth_field
     $cors_field
+    $rate_limits_field
     "secrets": {$tokens },
     "tokens": {$tokens },
     "comp_ids": {$comp_ids },

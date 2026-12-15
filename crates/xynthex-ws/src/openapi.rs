@@ -45,7 +45,11 @@ release boundary and carry that release as `feedSeq` and `releaseT`, the counter
 the WebSocket stream.\n\n\
 **Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes \
 followed by `:` and a detail (`IngressFull:hub`); match on the part before the \
-colon. A path id that is not a `u32` is a plain text 400, an unknown path an empty 404.";
+colon. A path id that is not a `u32` is a plain text 400, an unknown path an empty 404.\n\n\
+**Rate limits.** Every request counts against its token's account and its client \
+address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 \
+per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in \
+seconds: wait that long before the next request.";
 
 /// The document's paths, tags and schemas, as the handlers declare them.
 #[derive(OpenApi)]
@@ -103,6 +107,7 @@ impl Modify for Header {
                 .description(Some("The public venue"))
                 .build(),
         ]);
+        rate_limited(doc);
         let components = doc.components.get_or_insert_with(Default::default);
         components.add_security_scheme(
             BEARER,
@@ -120,6 +125,52 @@ impl Modify for Header {
                     .build(),
             ),
         );
+    }
+}
+
+/// Adds the 429 `RateLimited` answer to every operation: the edge's
+/// limit layer answers it before any handler (issue #27).
+fn rate_limited(doc: &mut utoipa::openapi::OpenApi) {
+    use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder, header::HeaderBuilder};
+    let answer = ResponseBuilder::new()
+        .description(
+            "Over the rate limit of your token's account or of your address: `RateLimited`. \
+             Retry after `Retry-After` seconds.",
+        )
+        .header(
+            "Retry-After",
+            HeaderBuilder::new()
+                .schema(
+                    ObjectBuilder::new()
+                        .schema_type(Type::Integer)
+                        .minimum(Some(1)),
+                )
+                .description(Some("Seconds to wait before the next request."))
+                .build(),
+        )
+        .content(
+            "application/json",
+            ContentBuilder::new()
+                .schema(Some(Ref::from_schema_name("ErrorBody")))
+                .example(Some(serde_json::json!({"reason": "RateLimited"})))
+                .build(),
+        )
+        .build();
+    for item in doc.paths.paths.values_mut() {
+        for op in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.patch,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            op.responses
+                .responses
+                .insert("429".to_owned(), answer.clone().into());
+        }
     }
 }
 

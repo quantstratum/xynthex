@@ -13,6 +13,8 @@
 #   that fails sets the carry aside as carry.json.bad;
 # - SIGTERM: reaches the run, the entrypoint exits 0 at once, and the
 #   stopped run is no failure;
+# - the edge rate limits: on at their defaults, tuned, off, and a bad
+#   value refused at start;
 # - a missing verifier tool is refused at start.
 # Portable: a stub `ionice` stands in where there is none (macOS).
 set -eu
@@ -135,6 +137,37 @@ check_shell() {
     [ ! -e "$work/conf/config.json" ] || fail "the configuration was left in memory"
     case $conf in *'"continue"'*) fail "continue without a carry" ;; esac
     case $conf in *'"history": true,'*) ;; *) fail "the store is not on by default" ;; esac
+    # The edge rate limits are on by default, at the documented defaults,
+    # with no trusted proxy (issue #27).
+    for want in '"rate_limits": {' '"order_entry": { "per_key": { "rate": 50, "burst": 250 }' \
+        '"per_ip": { "rate": 100, "burst": 500 }' '"rest": { "per_key": { "rate": 20, "burst": 100 }' \
+        '"per_ip": { "rate": 50, "burst": 250 }' '"trusted_proxies": [  ]'; do
+        case $conf in *"$want"*) ;; *) fail "the configuration lacks $want" ;; esac
+    done
+
+    # --- Rate limits: tuned, trusted proxies listed, or off. ----------
+    rm -f "$work"/conf.*
+    entry_bg "$shell" XYNTHEX_ONCE=1 XYNTHEX_ORDER_RATE_PER_KEY=5 \
+        XYNTHEX_TRUSTED_PROXIES="private, 203.0.113.0/24"
+    wait_for 20 "$pid" || fail "a pass with tuned limits exited $?"
+    conf=$(cat "$work"/conf.*)
+    for want in '"per_key": { "rate": 5, "burst": 250 }' \
+        '"trusted_proxies": [ "private", "203.0.113.0/24" ]'; do
+        case $conf in *"$want"*) ;; *) fail "the configuration lacks $want" ;; esac
+    done
+    rm -f "$work"/conf.*
+    entry_bg "$shell" XYNTHEX_ONCE=1 XYNTHEX_RATE_LIMITS=0
+    wait_for 20 "$pid" || fail "a pass without limits exited $?"
+    case $(cat "$work"/conf.*) in *'"rate_limits"'*) fail "XYNTHEX_RATE_LIMITS=0 kept the limits" ;; esac
+    for bad in "XYNTHEX_RATE_LIMITS=on:XYNTHEX_RATE_LIMITS must be 0 or 1" \
+        "XYNTHEX_REST_BURST_PER_IP=-1:XYNTHEX_REST_BURST_PER_IP must be an integer" \
+        "XYNTHEX_TRUSTED_PROXIES=10.0.0.0/8\";x:not an address block"; do
+        entry_bg "$shell" XYNTHEX_ONCE=1 "${bad%%:*}"
+        st=0
+        wait_for 20 "$pid" || st=$?
+        [ "$st" -eq 2 ] || fail "${bad%%:*}: exit $st, not 2"
+        grep -q "${bad#*:}" "$work/err" || fail "${bad%%:*}: not said"
+    done
 
     # --- Soft continuity: a carry asks the next run to continue. -------
     rm -f "$work"/conf.*
