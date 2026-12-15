@@ -93,17 +93,25 @@ export function Endpoints({
   className,
   title = 'Connect your client',
   note = 'One account token for every protocol',
+  docs,
 }: {
   list: readonly Endpoint[];
   className?: string | undefined;
   title?: string;
   note?: string;
+  /** The documentation site, linked at the head's right (the landing). */
+  docs?: string;
 }) {
   return (
     <section className={`${styles.endpoints} ${className ?? ''}`} aria-label={title.toLowerCase()}>
       <span className={styles.endpointsHead}>
         <span className={`${ui.overline} ${ui.muted}`}>{title}</span>
         <span className={`${ui.caption} ${ui.secondary}`}>{note}</span>
+        {docs !== undefined && (
+          <a className={styles.docs} href={docs} target="_blank" rel="noopener noreferrer">
+            Read the documentation ↗
+          </a>
+        )}
       </span>
       <ul>
         {list.map((e) => (

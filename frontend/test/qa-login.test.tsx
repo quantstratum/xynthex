@@ -109,12 +109,17 @@ describe('login card (QA batch 1)', () => {
 });
 
 describe('login page: documentation link', () => {
-  it('links the documentation site from the pitch and the footer, in a new tab', () => {
+  it('links the documentation site from the endpoints head and the footer, in a new tab', () => {
     render(<TokenGate onToken={() => undefined} error={null} />);
-    const pitch = screen.getByRole('link', { name: 'Read the documentation ↗' });
-    expect(pitch.getAttribute('href')).toBe('https://xynthex-docs.quantstratum.com');
-    expect(pitch.getAttribute('target')).toBe('_blank');
-    expect(pitch.getAttribute('rel')).toBe('noopener noreferrer');
+    // The landing draws its endpoints twice (CSS shows one), each with the link.
+    const heads = screen.getAllByRole('link', { name: 'Read the documentation ↗' });
+    expect(heads).toHaveLength(2);
+    for (const a of heads) {
+      expect(a.getAttribute('href')).toBe('https://xynthex-docs.quantstratum.com');
+      expect(a.getAttribute('target')).toBe('_blank');
+      expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(a.closest('section')?.getAttribute('aria-label')).toBe('connect your client');
+    }
     expect(screen.getByRole('link', { name: 'Documentation ↗' }).getAttribute('href')).toBe(
       'https://xynthex-docs.quantstratum.com',
     );
