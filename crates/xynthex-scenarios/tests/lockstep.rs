@@ -1,6 +1,9 @@
 //! The R-M2 lockstep variant (XM5-14; `docs/design/lockstep.md` 8, 10 test 3
 //! and 11).
 
+#[path = "support/mod.rs"]
+mod support;
+
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use xynthex_driver::lockstep::Step;
@@ -284,11 +287,19 @@ fn an_ended_episode_writes_a_run_that_replays() {
 
 /// A lockstep run with neither a second agent nor a rate limit writes
 /// config schema 9 byte for byte as before XM5-14b: the hashes of its three
-/// blocks were computed on `main` at f25e4b02.
+/// blocks were computed on `main` at f25e4b02, at crate version 0.1.0.
+/// The agents block records the market maker's and the noise trader's
+/// crate version in their descriptors (CORE 10.2), so it is hashed with
+/// that version written as 0.1.0: a release moves the recorded version,
+/// never this layout (v1.0.0 to 1.0.16 failed here on the version alone).
 #[test]
 fn schema_9_blocks_are_unchanged() {
     let m = manifest(&base(1), fingerprint_input()).expect("manifest");
-    let hex = |b: &xynthex_tape::manifest::Block| blake3::hash(&b.bytes).to_hex().to_string();
+    let hex = |b: &[u8]| blake3::hash(b).to_hex().to_string();
+    let (agents, rewritten) = support::at_pinned_version(&m.agents.bytes);
+    assert_eq!(rewritten, 2, "the market maker's and the noise trader's");
+    assert_eq!(support::at_pinned_version(&m.initial_config.bytes).1, 0);
+    assert_eq!(support::at_pinned_version(&m.fundamental.bytes).1, 0);
     assert_eq!(
         (
             m.initial_config.version,
@@ -298,15 +309,15 @@ fn schema_9_blocks_are_unchanged() {
         (9, 9, 9)
     );
     assert_eq!(
-        hex(&m.initial_config),
+        hex(&m.initial_config.bytes),
         "149b71b78a1547ef6f3c24b479c364539aeadc7bc662edc120fbc8a22e01c9da"
     );
     assert_eq!(
-        hex(&m.agents),
+        hex(&agents),
         "e2b5894a952c395db7dc81563c274412ff8c7f6ca8e2b29d341d242768ee8dc8"
     );
     assert_eq!(
-        hex(&m.fundamental),
+        hex(&m.fundamental.bytes),
         "9ea4de1194939f43fe3654508aa062c7a5883f7e94fb2f54b5dcba17404eb9d3"
     );
 }
