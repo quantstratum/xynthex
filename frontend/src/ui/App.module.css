@@ -938,8 +938,10 @@
      (Ladder's fit), at any height (QA 37, 57). A shared 446 / 294 split
      left the ticket 267 px of its 376 at 1440 x 757, and it still
      scrolled at 1440 x 900 and 768 x 857. The row is capped so the book
-     keeps its four levels a side (290 px): a ticket taller than that (a
-     confirm, TP/SL) scrolls. Under 760 px the columns stack (below). */
+     keeps its four levels a side (290 px): in a ticket taller than that
+     (the IM · Fee rows open, a stop limit) the fields scroll over Send,
+     which stays at its place (QA 88; Trading.module.css). Under 760 px
+     the columns stack (below). */
   .body {
     grid-template-columns: 32px minmax(0, 896px) minmax(336px, 1fr);
     grid-template-rows: minmax(0, 1fr) fit-content(calc(100% - 290px));
@@ -963,6 +965,12 @@
   /* The margin panel moves to the Portfolio screen; the ticket keeps its available line. */
   .tradeMain > :nth-child(3) > :not(:first-child) {
     display: none;
+  }
+  /* The ticket takes the row's height, not its content's: its fields
+     scroll inside it (QA 88), so the column never scrolls a send bar over
+     the rows. */
+  .ticketColumn > :global(#order-ticket) {
+    min-height: 0;
   }
   .chartPanel {
     height: auto;
