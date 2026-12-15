@@ -1984,10 +1984,12 @@ mod tests {
         let trig = json!({"type":"triggerRejected","clOrdId":"9","reason":"duplicateClOrdId","reqRef":"3"});
         let (code, a) = order_answer(vec![frame(trig)], Some(0), true);
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+        // The answer's reason PascalCase (QA 92), the report's the WS name.
         assert_eq!(
             (a.reason.as_deref(), a.cl_ord_id),
-            (Some("duplicateClOrdId"), Some(Digits(9)))
+            (Some("DuplicateClOrdId"), Some(Digits(9)))
         );
+        assert_eq!(a.reports[0]["reason"], "duplicateClOrdId");
         let (code, a) = order_answer(vec![frame(accepted)], Some(0), false);
         assert_eq!(
             (code, a.outcome.as_str()),
