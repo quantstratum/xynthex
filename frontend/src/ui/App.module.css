@@ -466,19 +466,6 @@
   line-height: 22px;
   letter-spacing: -0.1px;
 }
-.pitchDocs {
-  align-self: start;
-  color: var(--accent-text);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.pitchDocs:hover,
-.pitchDocs:focus-visible {
-  color: var(--text-primary);
-}
 .stats {
   display: flex;
   gap: 28px;

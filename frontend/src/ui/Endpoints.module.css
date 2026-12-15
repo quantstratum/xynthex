@@ -11,6 +11,36 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  position: relative;
+}
+/* The documentation link sits at the head's right, on its two lines, so
+   it adds no height to the landing's pitch (the page must not scroll at
+   1440 x 757 and below with five endpoints). */
+.docs {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.docs:hover,
+.docs:focus-visible {
+  color: var(--text-primary);
+}
+/* A phone: the page scrolls there, so the link takes its own line. */
+@media (width < 768px) {
+  .docs {
+    position: static;
+    align-self: start;
+    margin-top: 4px;
+    transform: none;
+  }
 }
 .endpoints ul {
   display: flex;

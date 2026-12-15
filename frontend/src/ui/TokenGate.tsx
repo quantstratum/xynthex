@@ -649,13 +649,10 @@ export function TokenGate({
             </div>
           ))}
         </dl>
-        <a className={styles.pitchDocs} href={DOCS_URL} target="_blank" rel="noopener noreferrer">
-          Read the documentation ↗
-        </a>
-        <Endpoints list={endpoints} className={styles.endpointsWide} />
+        <Endpoints list={endpoints} className={styles.endpointsWide} docs={DOCS_URL} />
       </section>
       {card}
-      <Endpoints list={endpoints} className={styles.endpointsNarrow} />
+      <Endpoints list={endpoints} className={styles.endpointsNarrow} docs={DOCS_URL} />
       <SiteFooter />
     </main>
   );
