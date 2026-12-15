@@ -172,6 +172,7 @@ const fn agent(n: u32) -> Owner {
 /// A limit order of agent `owner`, trading for account `owner`.
 fn limit(owner: u32, cl: u64, side: Side, price: u128, qty: u64, tif: Tif) -> OrderCommand {
     OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: agent(owner),
         account: AccountId(owner),
         cl_ord_id: ClOrdId(cl),
@@ -712,6 +713,7 @@ proptest! {
                     limit(owner, cl, side, price, qty, tif)
                 }
                 Cmd::Market { owner, buy, qty } => OrderCommand::New(NewOrder {
+                    flags: xynthex_core::orders::OrderFlags::NONE,
                     owner: agent(owner),
                     account: AccountId(owner),
                     cl_ord_id: ClOrdId(cl),
@@ -827,6 +829,7 @@ proptest! {
                     limit(owner, cl, side, price, qty, [Tif::Gtc, Tif::Ioc, Tif::Fok][usize::from(tif)])
                 }
                 Cmd::Market { owner, buy, qty } => OrderCommand::New(NewOrder {
+                    flags: xynthex_core::orders::OrderFlags::NONE,
                     owner: agent(owner),
                     account: AccountId(owner),
                     cl_ord_id: ClOrdId(cl),

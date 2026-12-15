@@ -92,6 +92,7 @@ fn limit(
     tif: Tif,
 ) -> OrderCommand {
     OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: agent(owner),
         account: AccountId(owner),
         cl_ord_id: ClOrdId(cl),
@@ -107,6 +108,7 @@ fn limit(
 
 fn market(owner: u32, cl: u64, instrument: InstrumentId, side: Side, qty: u64) -> OrderCommand {
     OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: agent(owner),
         account: AccountId(owner),
         cl_ord_id: ClOrdId(cl),

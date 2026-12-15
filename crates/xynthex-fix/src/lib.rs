@@ -42,7 +42,8 @@ pub mod outbound;
 pub use app::{Definitions, FixApp, Listing, ViewSource, close_reason_of};
 pub use dictionary::{
     ACCOUNT_REPORT_REQ_ID, ACCOUNT_SEQ, CANCEL_ON_DISCONNECT, CASH_DECIMALS, DICTIONARY_XML,
-    OWNER_SESSION, TRIGGER_DIRECTION, TRIGGER_SOURCE, XYZ_QUANTUM, to_quickfix_xml, xynthex_fix44,
+    OCO_GROUP, OWNER_SESSION, TRIGGER_DIRECTION, TRIGGER_SOURCE, XYZ_QUANTUM, to_quickfix_xml,
+    xynthex_fix44,
 };
 pub use edge::{
     CompIdLookup, ConnectionEnd, DEFAULT_MAX_HEARTBEAT_SECS, FixConfig, FixEdge, FixError, Listen,

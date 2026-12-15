@@ -83,6 +83,8 @@ impl BookReplica {
                     | CoreOutput::Trade(_)
                     | CoreOutput::Done { .. }
                     | CoreOutput::AdlClose(_)
+                    | CoreOutput::MassCancelled(_)
+                    | CoreOutput::MassCancelRejected { .. }
                     | CoreOutput::Fatal(_) => {}
                 },
                 VenueOutput::Listed(spec, ..) => {

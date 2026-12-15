@@ -558,7 +558,7 @@ impl FixApp {
             }
             return;
         }
-        if !matches!(msg_type.as_str(), "D" | "F" | "G") {
+        if !matches!(msg_type.as_str(), "D" | "F" | "G" | "q") {
             let _ = live
                 .outbox
                 .send(business_reject(seq, &msg_type, EdgeS1::Unsupported));

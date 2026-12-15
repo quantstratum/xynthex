@@ -309,6 +309,10 @@ export function TicketPanel({
   const [side, setSide] = useState<OrderSide>('buy');
   const [ordType, setOrdType] = useState<OrdType>('limit');
   const [tif, setTif] = useState<Tif>('gtc');
+  // Post only (issue #20), on a limit order: it rests or is rejected.
+  const [postOnly, setPostOnly] = useState(false);
+  // Reduce only (issue #21), on a limit or market order.
+  const [reduceOnly, setReduceOnly] = useState(false);
   const [price, setPriceText] = useState('');
   // A far-price confirm asked about one price: an edit drops it.
   const [farAsk, setFarAsk] = useState<FarPrice | null>(null);
@@ -552,6 +556,8 @@ export function TicketPanel({
         tif,
         // A position's Close still in the ticket (not yet the user's own again).
         close: before !== null,
+        postOnly: ordType === 'limit' && postOnly,
+        reduceOnly,
       });
       if (reqId !== null) {
         holdFocus('send');
@@ -679,6 +685,39 @@ export function TicketPanel({
       </select>
     </div>
   );
+  // Post only applies to a limit order (a market order always takes).
+  const postOnlyBox = ordType === 'limit' && (
+    <label
+      className={ui.checkbox}
+      title="Rest on the book or be rejected: the order never takes liquidity"
+    >
+      <input
+        type="checkbox"
+        checked={postOnly}
+        onChange={(e) => {
+          setPostOnly(e.target.checked);
+        }}
+      />
+      Post only
+    </label>
+  );
+  const reduceOnlyBox = (
+    <label
+      className={ui.checkbox}
+      title="Only reduce the position: rejected if it would open, add to or flip it"
+    >
+      <input
+        type="checkbox"
+        checked={reduceOnly}
+        onChange={(e) => {
+          setReduceOnly(e.target.checked);
+        }}
+      />
+      Reduce only
+    </label>
+  );
+  const flagsText =
+    (ordType === 'limit' && postOnly ? ' · Post only' : '') + (reduceOnly ? ' · Reduce only' : '');
   // Available and the IM share, on one line under the submit (and under
   // the Stop tab's). A spot sell spends the base asset, not USDC.
   const availRow = (
@@ -1031,8 +1070,12 @@ export function TicketPanel({
                     IM · Fee
                   </button>
                 </div>
-                <AdvancedOptions summary={`${tif.toUpperCase()} · COD ${codOn ? 'on' : 'off'}`}>
+                <AdvancedOptions
+                  summary={`${tif.toUpperCase()}${flagsText} · COD ${codOn ? 'on' : 'off'}`}
+                >
                   {tifRow}
+                  {postOnlyBox}
+                  {reduceOnlyBox}
                   {!trim && codBox}
                 </AdvancedOptions>
                 {/* The one live region for it (the account events line is not). */}
@@ -4090,8 +4133,7 @@ export function AccountTabs({
               const sent = orders.newOrders(plan.tickets);
               setNote(`${String(sent)} of ${String(plan.tickets.length)} close orders sent`);
             } else {
-              let sent = 0;
-              for (const o of openOrders) if (orders.cancel(o.orderId) !== null) sent += 1;
+              const sent = orders.cancelAll(openOrders, filter);
               setBulkIds(new Set(openOrders.map((o) => o.orderId)));
               setNote(`${String(sent)} of ${String(openOrders.length)} cancels sent`);
             }

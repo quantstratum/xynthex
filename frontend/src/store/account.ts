@@ -1172,6 +1172,12 @@ export class AccountStore {
       case 'edgeReject':
         this.edgeRejected(m.reason, m.text, m.clOrdId, m.orderId);
         return;
+      // Issue #22: the answer to a mass cancel; its cancels came as
+      // `orderDone` before it.
+      case 'massCancelReport':
+      case 'massCancelRejected':
+        this.once(m.acctSeq);
+        return;
       case 'sessionClosed':
         // The closing connection receives the report naming its session.
         if (m.session === this.sessionId && !m.replayed) this.closed();

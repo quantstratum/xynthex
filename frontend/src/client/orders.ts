@@ -51,6 +51,10 @@ export interface Ticket {
   readonly tif: Tif;
   /** Sent by a position's Close (client side only, not on the wire). */
   readonly close?: boolean;
+  /** Post only (issue #20): the order rests or is rejected, it never takes. */
+  readonly postOnly?: boolean;
+  /** Reduce only (issue #21): the order may only reduce the position. */
+  readonly reduceOnly?: boolean;
 }
 
 /**
@@ -80,7 +84,8 @@ export type RequestKind =
   | 'openSession'
   | 'closeSession'
   | 'placeTrigger'
-  | 'cancelTrigger';
+  | 'cancelTrigger'
+  | 'massCancel';
 
 /**
  * A request's state: `pending` until answered; `unconfirmed` when its
@@ -107,6 +112,8 @@ export interface RequestEntry {
   readonly sentAt: number;
   /** A later answer kept beside `reason` (a cancel reject after its order ended). */
   readonly detail: string | null;
+  /** Issue #22: the open orders a mass cancel was sent for; each reads as cancel pending. */
+  readonly covers?: ReadonlySet<bigint>;
 }
 
 /** A rejection's S1 name with its text, `BookRefused (InsufficientLiquidity)`. */
@@ -456,13 +463,19 @@ export class OrdersClient {
     return this.timers.now();
   }
 
-  /** The pending request of `kind` (for `orderId`, when given), if any. */
+  /**
+   * The pending request of `kind` (for `orderId`, when given), if any. A
+   * pending mass cancel that covers `orderId` is its pending cancel.
+   */
   pendingRequest(kind: RequestKind, orderId?: bigint): RequestEntry | undefined {
     for (const r of this.requests.values()) {
+      if (r.state !== 'pending') continue;
+      if (r.kind === kind && (orderId === undefined || r.orderId === orderId)) return r;
       if (
-        r.kind === kind &&
-        r.state === 'pending' &&
-        (orderId === undefined || r.orderId === orderId)
+        kind === 'cancelOrder' &&
+        orderId !== undefined &&
+        r.kind === 'massCancel' &&
+        r.covers?.has(orderId) === true
       ) {
         return r;
       }
@@ -483,18 +496,9 @@ export class OrdersClient {
     return this.ended.has(orderId);
   }
 
-  /** A pending request of `kind` (for `orderId`, when given). */
+  /** A pending request of `kind` (for `orderId`, when given), as `pendingRequest`. */
   pending(kind: RequestKind, orderId?: bigint): boolean {
-    for (const r of this.requests.values()) {
-      if (
-        r.kind === kind &&
-        r.state === 'pending' &&
-        (orderId === undefined || r.orderId === orderId)
-      ) {
-        return true;
-      }
-    }
-    return false;
+    return this.pendingRequest(kind, orderId) !== undefined;
   }
 
   /** True once this tab opened an order session: after a reconnect or a new run the UI offers "Reopen". */
@@ -690,6 +694,8 @@ export class OrdersClient {
       ordType: t.ordType,
       price: t.ordType === 'market' ? '0' : t.price.toString(),
       tif: t.tif,
+      ...(t.postOnly === true ? { postOnly: true as const } : {}),
+      ...(t.reduceOnly === true ? { reduceOnly: true as const } : {}),
     });
     if (!sent) return null;
     const session = this.account.currentSession();
@@ -871,6 +877,53 @@ export class OrdersClient {
   }
 
   /** Whether a cancel of the trigger with `clOrdId` is pending. */
+  /**
+   * Issue #22: one mass cancel of this session's own orders on
+   * `instrument` (all when `null`); `covers` are the open orders it is
+   * for, each shown as cancel pending until the answer. One at a time.
+   */
+  massCancel(instrument: InstrumentId | null, covers: readonly bigint[]): string | null {
+    if (this.account.sessionState() !== 'open' || this.account.runEnded()) return null;
+    if (this.pending('massCancel')) return null;
+    const reqId = this.req();
+    const sent = this.send({
+      type: 'massCancel',
+      reqId,
+      ...(instrument === null ? {} : { instrument }),
+    });
+    if (!sent) return null;
+    this.track({
+      kind: 'massCancel',
+      reqId,
+      orderId: 0n,
+      clOrdId: 0n,
+      state: 'pending',
+      reason: null,
+      session: this.account.currentSession(),
+      sentAt: this.timers.now(),
+      detail: null,
+      covers: new Set(covers),
+    });
+    return reqId;
+  }
+
+  /**
+   * Issue #22: Cancel all of `open`. This session's own orders go in one
+   * mass cancel on `instrument` (all when `null`), another session's one
+   * cancel each by its id. Returns how many of `open` a sent request is
+   * for.
+   */
+  cancelAll(
+    open: readonly { readonly orderId: bigint; readonly session: number }[],
+    instrument: InstrumentId | null,
+  ): number {
+    const session = this.account.currentSession();
+    const own = open.filter((o) => o.session === session).map((o) => o.orderId);
+    let sent = own.length > 0 && this.massCancel(instrument, own) !== null ? own.length : 0;
+    for (const o of open) if (o.session !== session && this.cancel(o.orderId) !== null) sent += 1;
+    return sent;
+  }
+
   cancelTriggerPending(clOrdId: bigint): boolean {
     for (const r of this.requests.values()) {
       if (r.kind === 'cancelTrigger' && r.state === 'pending' && r.clOrdId === clOrdId) return true;
@@ -1197,6 +1250,14 @@ export class OrdersClient {
           this.lastPairRefusal = { instrument: pair.instrument, reason };
           this.changed();
         }
+        break;
+      }
+      case 'massCancelReport':
+        this.answer(order.reqRef, order.reqSession, 'accepted', null);
+        break;
+      case 'massCancelRejected': {
+        const reason = typeof order.reason === 'string' ? order.reason : order.reason.unknown;
+        this.answer(order.reqRef, order.reqSession, 'rejected', reason);
         break;
       }
       case 'triggerCancelled':

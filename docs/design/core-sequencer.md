@@ -564,7 +564,7 @@ section 6).
 | `New { instrument, side, price_ticks, qty_lots, tif, kind, cl_ord_id }` | `kind`: `Limit`, `PostOnly`, `Iceberg { display }`, `Market { collar_ticks }`; `tif`: `Gtc`, `Ioc`, `Fok`, `Gtd(SimTime)` |
 | `Cancel { order }` | |
 | `Replace { order, price_ticks, qty_lots }` | `qty_lots` is the new open quantity; execution in section 8.3.2 |
-| `MassCancel { scope }` | own orders only, by instrument, expiry or all |
+| `MassCancel { scope }` | own orders only, by instrument, expiry or all. As built (issue #22): `MassCancel { owner, account, instrument, side, triggers }`, each filter optional; with `triggers` the sender's open triggers on the same filters go too; answered by one `MassCancelled { orders, triggers }` after the cancels (`CancelReason::MassCancel`), or `MassCancelRejected` (`NotOwner`, `SessionNotOpen`). No expiry filter yet |
 
 `order` refers to an order by `OrderId` or by `ClOrdId`. External sessions
 use the same command set (M4).

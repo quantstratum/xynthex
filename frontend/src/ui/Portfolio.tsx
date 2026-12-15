@@ -453,8 +453,7 @@ function Bulk({
                   `${String(orders.newOrders(plan.tickets))} of ${String(n)} close orders sent`,
                 );
               } else {
-                let sent = 0;
-                for (const o of open) if (orders.cancel(o.orderId) !== null) sent += 1;
+                const sent = orders.cancelAll(open, null);
                 setNote(`${String(sent)} of ${String(n)} cancels sent`);
               }
             }}

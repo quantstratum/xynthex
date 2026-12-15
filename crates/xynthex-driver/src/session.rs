@@ -129,6 +129,11 @@ fn stamp(
             r.owner = owner;
             OrderCommand::Replace(r)
         }
+        OrderCommand::MassCancel(mut m) => {
+            m.owner = owner;
+            m.account = account;
+            OrderCommand::MassCancel(m)
+        }
     }
 }
 
@@ -170,6 +175,7 @@ mod tests {
     #[test]
     fn identity_is_stamped_from_the_producer() {
         let new = OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Session(SessionId(2)),
             account: AccountId(101),
             cl_ord_id: ClOrdId(1),

@@ -183,7 +183,7 @@ impl Run {
                         owner: Owner::Agent(AgentId(1)),
                     }));
                 }
-                OrderCommand::Cancel(_) => {}
+                OrderCommand::Cancel(_) | OrderCommand::MassCancel(_) => {}
             }
         }
     }
@@ -217,6 +217,7 @@ fn shape(c: &OrderCommand) -> String {
         },
         OrderCommand::Replace(r) => format!("replace {} {}x{}", r.order.0, r.qty.0, r.price.0),
         OrderCommand::Cancel(c) => format!("cancel {}", c.order.0),
+        OrderCommand::MassCancel(_) => "mass cancel".to_owned(),
     }
 }
 

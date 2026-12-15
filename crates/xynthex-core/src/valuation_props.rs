@@ -194,6 +194,7 @@ impl World {
                     seq,
                     t,
                     &CoreInput::Order(OrderCommand::New(NewOrder {
+                        flags: crate::orders::OrderFlags::NONE,
                         owner: Owner::Agent(AgentId(account.get())),
                         account,
                         cl_ord_id: ClOrdId(seq.0),

@@ -341,6 +341,7 @@ impl World {
                 let account = ACCOUNTS[a];
                 let cl = self.seq + 1;
                 self.send(OrderCommand::New(NewOrder {
+                    flags: crate::orders::OrderFlags::NONE,
                     owner: Owner::Agent(AgentId(account.get())),
                     account,
                     cl_ord_id: ClOrdId(cl),

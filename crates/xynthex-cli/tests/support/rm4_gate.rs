@@ -476,11 +476,7 @@ fn rm4_scripted_external_run_replays() {
         .iter()
         .filter(|(_, _, i)| match i {
             VenueInput::Order(xynthex_core::exchange::CoreInput::Order(c)) => {
-                let owner = match c {
-                    xynthex_core::orders::OrderCommand::New(o) => o.owner,
-                    xynthex_core::orders::OrderCommand::Cancel(o) => o.owner,
-                    xynthex_core::orders::OrderCommand::Replace(o) => o.owner,
-                };
+                let owner = c.owner();
                 matches!(owner, xynthex_core::orders::Owner::Session(_))
             }
             _ => false,

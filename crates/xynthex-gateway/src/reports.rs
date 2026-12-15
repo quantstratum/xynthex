@@ -889,6 +889,29 @@ impl Reports {
                     position_side: None,
                 })
             }
+            // Issue #22: the answer to the sender's mass cancel, after the
+            // cancels it made (each routed as an order's `Done`).
+            VenueOutput::Core(
+                CoreOutput::MassCancelled(xynthex_core::outputs::MassCancelReport {
+                    command, ..
+                })
+                | CoreOutput::MassCancelRejected { command, .. },
+            ) => {
+                let account = Self::account_of_owner(dir, command.owner)?;
+                dir.store(account)?;
+                let response = matches!(
+                    request.map(|r| r.command),
+                    Some(SessionCommand::Order(OrderCommand::MassCancel(m))) if m == *command
+                );
+                Some(Routed {
+                    account,
+                    owner_session: session_of(command.owner),
+                    response,
+                    to_all: false,
+                    as_of: None,
+                    position_side: None,
+                })
+            }
             VenueOutput::Core(CoreOutput::AdlClose(a)) => {
                 dir.store(a.account)?;
                 let key = (a.account, a.instrument);
@@ -1814,6 +1837,7 @@ mod tests {
         let mut new = |reports: &mut Reports, order: u64, qty: u64| {
             seq += 1;
             let command = OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(1)),
                 account,
                 cl_ord_id: ClOrdId(order),
@@ -2141,6 +2165,7 @@ mod tests {
             let mut r = Reports::new();
             resting(&dir, &mut r);
             let sell = NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(2)),
                 account: AccountId(1),
                 cl_ord_id: ClOrdId(5),
@@ -2208,6 +2233,7 @@ mod tests {
             let mut r = Reports::new();
             resting(&dir, &mut r);
             let sell = NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(2)),
                 account: AccountId(1),
                 cl_ord_id: ClOrdId(5),

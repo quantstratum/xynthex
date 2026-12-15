@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
+    Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerId, TriggerOp, TriggerSource,
@@ -257,7 +258,9 @@ mod tag {
     pub const TIME_IN_FORCE: u32 = 59;
     pub const STOP_PX: u32 = 99;
     pub const MAX_FLOOR: u32 = 111;
+    pub const MASS_CANCEL_REQUEST_TYPE: u32 = 530;
     pub const TRIGGER_SOURCE: u32 = crate::dictionary::TRIGGER_SOURCE;
+    pub const OCO_GROUP: u32 = crate::dictionary::OCO_GROUP;
 }
 
 /// A trigger's `OrderID (37)`: `T` and the venue's trigger id, apart from
@@ -293,7 +296,9 @@ fn trigger_source(m: &impl Fields) -> Result<TriggerSource, EdgeS1> {
 /// take profit the other way. A stop limit's child is a limit at `Price
 /// (44)` with `TimeInForce (59)`; a stop's or a take profit's child is a
 /// market order, with no price and a `59` of GTC at most. `ExecInst (18)`
-/// `E` (do not increase) makes it reduce only. FIX has no OCO group.
+/// `E` (do not increase) makes it reduce only. `OcoGroup (20021)` (issue
+/// #23) puts it in the session's OCO group: absent or `0` for none, else
+/// decimal digits of a `u64` (anything else is `Unsupported`).
 fn place_trigger(
     m: &impl Fields,
     cx: &SessionCx<'_>,
@@ -357,8 +362,20 @@ fn place_trigger(
         level,
         child,
         reduce_only: exec_inst.contains(&"E"),
-        oco: None,
+        oco: oco_group(m)?,
     })
+}
+
+/// `OcoGroup (20021)` of a trigger `D` (issue #23).
+fn oco_group(m: &impl Fields) -> Result<Option<u64>, EdgeS1> {
+    match m.get(tag::OCO_GROUP) {
+        None => Ok(None),
+        Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => v
+            .parse::<u64>()
+            .map(|g| (g != 0).then_some(g))
+            .map_err(|_| EdgeS1::Unsupported),
+        Some(_) => Err(EdgeS1::Unsupported),
+    }
 }
 
 /// The request reference (S7): the request's `ClOrdID` and `OrigClOrdID`,
@@ -468,6 +485,7 @@ pub fn command(
         "D" => "D",
         "F" => "F",
         "G" => "G",
+        "q" => "q",
         _ => "?",
     };
     let reject = |s1| Rejected {
@@ -476,7 +494,16 @@ pub fn command(
         cl_ord_id: m.get(tag::CL_ORD_ID).map(str::to_owned),
         orig_cl_ord_id: m.get(tag::ORIG_CL_ORD_ID).map(str::to_owned),
         order_id: m.get(tag::ORDER_ID).map(str::to_owned),
-        echo: echo(m),
+        echo: {
+            // A refused `q` is answered by an `r` naming its request type.
+            let mut e = echo(m);
+            if kind == "q"
+                && let Some(t) = m.get(tag::MASS_CANCEL_REQUEST_TYPE)
+            {
+                e.push((tag::MASS_CANCEL_REQUEST_TYPE, t.to_owned()));
+            }
+            e
+        },
     };
     let owner = Owner::Session(cx.session);
     let run = || -> Result<(SessionCommand, RequestRef), EdgeS1> {
@@ -509,12 +536,22 @@ pub fn command(
                 }
                 let listed = instrument(m, view)?;
                 let side = side(m)?;
-                if m.get(tag::EXEC_INST)
-                    .is_some_and(|v| v.split(' ').any(|x| x == "6"))
-                    || m.get(tag::MAX_FLOOR).is_some()
-                {
+                // An OCO group is a trigger's (issue #23), never a plain
+                // order's.
+                if m.get(tag::MAX_FLOOR).is_some() || m.get(tag::OCO_GROUP).is_some() {
                     return Err(EdgeS1::Unsupported);
                 }
+                // `ExecInst (18)` `6` (participate do not initiate) is post
+                // only (issue #20), `E` (do not increase) reduce only (issue
+                // #21); other values are ignored, as before.
+                let exec_inst: Vec<&str> = m
+                    .get(tag::EXEC_INST)
+                    .map(|v| v.split(' ').collect())
+                    .unwrap_or_default();
+                let flags = OrderFlags {
+                    post_only: exec_inst.contains(&"6"),
+                    reduce_only: exec_inst.contains(&"E"),
+                };
                 let tif = match m.get(tag::TIME_IN_FORCE) {
                     None | Some("1") => Tif::Gtc,
                     Some("3") => Tif::Ioc,
@@ -546,6 +583,7 @@ pub fn command(
                     .filter(|q| q.0 > 0)
                     .ok_or(EdgeS1::InvalidQuantity)?;
                 let new = NewOrder {
+                    flags,
                     owner,
                     account: cx.account,
                     cl_ord_id: cl,
@@ -629,6 +667,32 @@ pub fn command(
                         qty,
                     })),
                     request_ref(cl_text, orig_text, None, None),
+                ))
+            }
+            "q" => {
+                // Issue #22: `MassCancelRequestType (530)` `1` cancels the
+                // session's orders on the instrument the message names, `7`
+                // all of them; `Side (54)`, when present, narrows either.
+                // Open triggers are orders to FIX (`OrdType` 3, 4, J), so
+                // they go too.
+                let instrument = match m.get(tag::MASS_CANCEL_REQUEST_TYPE) {
+                    Some("1") => Some(instrument(m, view)?.id),
+                    Some("7") => None,
+                    _ => return Err(EdgeS1::Unsupported),
+                };
+                let side = match m.get(tag::SIDE) {
+                    Some(_) => Some(side(m)?),
+                    None => None,
+                };
+                Ok((
+                    SessionCommand::Order(OrderCommand::MassCancel(MassCancel {
+                        owner,
+                        account: cx.account,
+                        instrument,
+                        side,
+                        triggers: true,
+                    })),
+                    request_ref(cl_text, None, instrument, side),
                 ))
             }
             _ => Err(EdgeS1::Unsupported),

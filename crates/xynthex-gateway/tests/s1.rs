@@ -48,12 +48,14 @@ fn golden_numbers() {
     assert_eq!(S1::SessionAccountMismatch.number(), 18);
     assert_eq!(S1::NotExternal.number(), 30);
     assert_eq!(S1::ReduceOnly.number(), 31);
+    assert_eq!(S1::PostOnlyWouldCross.number(), 32);
+    assert_eq!(S1::ReduceOnlyWouldIncrease.number(), 33);
 }
 
 #[test]
 fn every_core_reason_has_its_name() {
     let name = |r: Reason| r.name;
-    let cases: [(RejectReason, S1); 15] = [
+    let cases: [(RejectReason, S1); 17] = [
         (RejectReason::UnknownInstrument, S1::UnknownInstrument),
         (RejectReason::NotActive, S1::NotActive),
         (RejectReason::DuplicateClOrdId, S1::DuplicateClOrdId),
@@ -80,6 +82,11 @@ fn every_core_reason_has_its_name() {
         (
             RejectReason::SessionAccountMismatch,
             S1::SessionAccountMismatch,
+        ),
+        (RejectReason::PostOnlyWouldCross, S1::PostOnlyWouldCross),
+        (
+            RejectReason::ReduceOnlyWouldIncrease,
+            S1::ReduceOnlyWouldIncrease,
         ),
     ];
     for (r, s) in &cases {
@@ -112,6 +119,11 @@ fn every_core_reason_has_its_name() {
             S1::NoOppositePrice,
         ),
         (ReplaceReject::SessionNotOpen, S1::SessionNotOpen),
+        (ReplaceReject::PostOnlyWouldCross, S1::PostOnlyWouldCross),
+        (
+            ReplaceReject::ReduceOnlyWouldIncrease,
+            S1::ReduceOnlyWouldIncrease,
+        ),
     ] {
         assert_eq!(name((&r).into()), s, "{r:?}");
     }

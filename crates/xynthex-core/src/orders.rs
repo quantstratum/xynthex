@@ -60,8 +60,74 @@ pub enum OrderKind {
     Market,
 }
 
+/// The execution flags of an order (issues #20, #21): none by default.
+///
+/// A flag is part of the recorded input and of the live order, so a
+/// replace keeps it. An order with no flag encodes as it did before the
+/// flags existed, in the input tape and in the checkpoint
+/// (`docs/adr/order-flags-and-mass-cancel.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct OrderFlags {
+    /// Post only (maker only): the order is rejected, and nothing trades,
+    /// if it would take liquidity on entry (its limit reaches the best
+    /// opposite price), or on a replace (the order then stays as it was).
+    pub post_only: bool,
+    /// Reduce only (issue #21): the order may only reduce the account's
+    /// position on its instrument. It is rejected unless its side reduces
+    /// the position and its quantity, with the open quantity of the
+    /// account's other reduce-only orders on that side, is at most the
+    /// position's size; while it rests, it is cancelled when the position
+    /// no longer covers it (`CancelReason::ReduceOnly`).
+    pub reduce_only: bool,
+}
+
+impl OrderFlags {
+    /// No flag.
+    pub const NONE: Self = Self {
+        post_only: false,
+        reduce_only: false,
+    };
+
+    /// Post only.
+    pub const POST_ONLY: Self = Self {
+        post_only: true,
+        reduce_only: false,
+    };
+
+    /// Reduce only.
+    pub const REDUCE_ONLY: Self = Self {
+        post_only: false,
+        reduce_only: true,
+    };
+
+    /// True when no flag is set.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        !self.post_only && !self.reduce_only
+    }
+
+    /// The flags as the bits of one byte, as the input tape and the
+    /// checkpoint carry them: bit 0 post only, bit 1 reduce only.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.post_only as u8 | (self.reduce_only as u8) << 1
+    }
+
+    /// The flags of `bits`, `None` when an unknown bit is set.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        if bits & !0b11 != 0 {
+            return None;
+        }
+        Some(Self {
+            post_only: bits & 1 != 0,
+            reduce_only: bits & 0b10 != 0,
+        })
+    }
+}
+
 /// A new order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NewOrder {
     /// Sender.
     pub owner: Owner,
@@ -77,6 +143,28 @@ pub struct NewOrder {
     pub qty: Lots,
     /// Limit or market.
     pub kind: OrderKind,
+    /// Execution flags ([`OrderFlags::NONE`] for a plain order).
+    pub flags: OrderFlags,
+}
+
+// The derived form before issue #20, with `flags` last and only when set:
+// a plain order prints as it did, so the text tapes and their goldens keep
+// their bytes.
+impl core::fmt::Debug for NewOrder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("NewOrder");
+        d.field("owner", &self.owner)
+            .field("account", &self.account)
+            .field("cl_ord_id", &self.cl_ord_id)
+            .field("instrument", &self.instrument)
+            .field("side", &self.side)
+            .field("qty", &self.qty)
+            .field("kind", &self.kind);
+        if !self.flags.is_none() {
+            d.field("flags", &self.flags);
+        }
+        d.finish()
+    }
 }
 
 /// A cancel of one live order.
@@ -121,10 +209,63 @@ pub enum OrderCommand {
     Cancel(CancelOrder),
     /// A replace.
     Replace(ReplaceOrder),
+    /// A mass cancel (issue #22, CORE 5.2).
+    MassCancel(MassCancel),
+}
+
+impl OrderCommand {
+    /// The sender.
+    #[must_use]
+    pub const fn owner(&self) -> Owner {
+        match self {
+            Self::New(o) => o.owner,
+            Self::Cancel(c) => c.owner,
+            Self::Replace(r) => r.owner,
+            Self::MassCancel(m) => m.owner,
+        }
+    }
+}
+
+/// A mass cancel (issue #22, CORE 5.2): cancels the live orders the sender
+/// owns on its account, in `OrderId` order, filtered by instrument and by
+/// side, and, with `triggers`, its open triggers under the same filters,
+/// in trigger id order. Own orders only, as a cancel by `ClOrdId`: another
+/// owner's order is never touched, also one of another session of the same
+/// account. One input; its answer is one `MassCancelled` with the counts,
+/// after the cancels it made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MassCancel {
+    /// Sender: only its own orders and triggers are cancelled.
+    pub owner: Owner,
+    /// The sender's account (a session's must be the session's).
+    pub account: AccountId,
+    /// Only this instrument's; every instrument when `None`.
+    pub instrument: Option<InstrumentId>,
+    /// Only this side's; both when `None`.
+    pub side: Option<Side>,
+    /// Also the sender's open triggers.
+    pub triggers: bool,
+}
+
+impl MassCancel {
+    /// Whether the mass cancel reaches `entry`.
+    #[must_use]
+    pub fn matches(
+        &self,
+        owner: Owner,
+        account: AccountId,
+        instrument: InstrumentId,
+        side: Side,
+    ) -> bool {
+        owner == self.owner
+            && account == self.account
+            && self.instrument.is_none_or(|i| i == instrument)
+            && self.side.is_none_or(|s| s == side)
+    }
 }
 
 /// A live order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OrderEntry {
     /// Its id.
     pub id: OrderId,
@@ -149,6 +290,31 @@ pub struct OrderEntry {
     pub tif: Tif,
     /// Submit time.
     pub t_submit: SimTime,
+    /// The order's execution flags, as submitted: a replace keeps them.
+    pub flags: OrderFlags,
+}
+
+// As for `NewOrder`: the derived form before issue #20, `flags` only when
+// set.
+impl core::fmt::Debug for OrderEntry {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("OrderEntry");
+        d.field("id", &self.id)
+            .field("instrument", &self.instrument)
+            .field("owner", &self.owner)
+            .field("account", &self.account)
+            .field("cl_ord_id", &self.cl_ord_id)
+            .field("side", &self.side)
+            .field("limit", &self.limit)
+            .field("qty", &self.qty)
+            .field("leaves", &self.leaves)
+            .field("tif", &self.tif)
+            .field("t_submit", &self.t_submit);
+        if !self.flags.is_none() {
+            d.field("flags", &self.flags);
+        }
+        d.finish()
+    }
 }
 
 /// The `ClOrdId`s one owner has used, compacted: every id in
@@ -239,6 +405,9 @@ pub struct OrderTable {
     live: crate::dirty::Journaled<OrderId, OrderEntry>,
     cl_ord_ids: BTreeMap<Owner, UsedIds>,
     last_order_id: u64,
+    /// The live reduce-only orders (issue #21): an index of `live`, kept
+    /// by every write and rebuilt on restore, never recorded.
+    reduce_only: BTreeSet<OrderId>,
 }
 
 impl OrderTable {
@@ -341,9 +510,10 @@ impl OrderTable {
             live: crate::dirty::Journaled::default(),
             cl_ord_ids,
             last_order_id,
+            reduce_only: BTreeSet::new(),
         };
-        for (id, entry) in live {
-            table.live.insert(id, entry);
+        for (_, entry) in live {
+            table.insert(entry);
         }
         table
     }
@@ -363,7 +533,16 @@ impl OrderTable {
 
     /// Adds a live order.
     pub(crate) fn insert(&mut self, entry: OrderEntry) {
+        if entry.flags.reduce_only {
+            self.reduce_only.insert(entry.id);
+        }
         self.live.insert(entry.id, entry);
+    }
+
+    /// The live reduce-only orders, in `OrderId` order (issue #21).
+    #[must_use]
+    pub const fn reduce_only(&self) -> &BTreeSet<OrderId> {
+        &self.reduce_only
     }
 
     /// Sets the leaves of the live order `id` (a fill); false if it is not
@@ -379,6 +558,7 @@ impl OrderTable {
 
     /// Removes a terminal order. Its `ClOrdId` stays used.
     pub(crate) fn remove(&mut self, id: OrderId) -> Option<OrderEntry> {
+        self.reduce_only.remove(&id);
         self.live.remove(&id)
     }
 
@@ -412,6 +592,34 @@ impl OrderTable {
 mod journal_tests {
     use super::*;
 
+    /// Issue #20: a plain order prints as before the flags, so text tapes
+    /// and their goldens keep their bytes; a flagged one shows them.
+    #[test]
+    fn a_plain_order_prints_without_flags() {
+        let o = NewOrder {
+            owner: Owner::Agent(AgentId(1)),
+            account: AccountId(1),
+            cl_ord_id: ClOrdId(1),
+            instrument: InstrumentId(1),
+            side: Side::Buy,
+            qty: Lots(1),
+            kind: OrderKind::Market,
+            flags: OrderFlags::NONE,
+        };
+        assert_eq!(
+            format!("{o:?}"),
+            "NewOrder { owner: Agent(AgentId(1)), account: AccountId(1), cl_ord_id: ClOrdId(1), \
+             instrument: InstrumentId(1), side: Buy, qty: Lots(1), kind: Market }"
+        );
+        let flagged = NewOrder {
+            flags: OrderFlags::POST_ONLY,
+            ..o
+        };
+        assert!(format!("{flagged:?}").ends_with(
+            "kind: Market, flags: OrderFlags { post_only: true, reduce_only: false } }"
+        ));
+    }
+
     fn entry(id: u64, account: u32) -> OrderEntry {
         OrderEntry {
             id: OrderId(id),
@@ -425,6 +633,7 @@ mod journal_tests {
             leaves: Lots(5),
             tif: Tif::Gtc,
             t_submit: SimTime(0),
+            flags: OrderFlags::NONE,
         }
     }
 

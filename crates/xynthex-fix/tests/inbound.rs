@@ -131,11 +131,90 @@ fn fix_d_limit_market_ioc_fok() {
     }
 }
 
+/// Issue #20: `ExecInst (18)` `6` on a plain `D` is post only, for a
+/// limit or a market order; with no `6` the order has no flag. Issue #21:
+/// `E` is reduce only, alone or with `6`.
+#[test]
+fn fix_d_exec_inst_6_is_post_only() {
+    use xynthex_core::orders::OrderFlags;
+    let none = OwnOrders::default();
+    let n = new_of(run("D", &d(&[(18, "6")]), &none).unwrap());
+    assert_eq!(n.flags, OrderFlags::POST_ONLY);
+    let n = new_of(run("D", &d(&[(18, "E")]), &none).unwrap());
+    assert_eq!(n.flags, OrderFlags::REDUCE_ONLY);
+    let n = new_of(run("D", &d(&[(18, "6 E")]), &none).unwrap());
+    assert_eq!(
+        n.flags,
+        OrderFlags {
+            post_only: true,
+            reduce_only: true
+        }
+    );
+    let n = new_of(run("D", &d(&[(18, "6"), (40, "1"), (44, "")]), &none).unwrap());
+    assert_eq!(
+        (n.flags, n.kind),
+        (OrderFlags::POST_ONLY, OrderKind::Market)
+    );
+    let n = new_of(run("D", &d(&[]), &none).unwrap());
+    assert_eq!(n.flags, OrderFlags::NONE);
+}
+
+/// Issue #22: a `q` with `MassCancelRequestType (530)` `1` cancels the
+/// session's own orders and triggers on the instrument it names, `7` all
+/// of them; `Side (54)` narrows either. Another type, a missing
+/// instrument on `1` or an undefined side is refused at the edge.
+#[test]
+fn fix_q_is_one_mass_cancel() {
+    use xynthex_core::orders::MassCancel;
+    let none = OwnOrders::default();
+    let q = |extra: &[(u32, &str)]| {
+        let mut m = msg(&[(11, "90"), (530, "7"), (60, "20261112-10:00:00.000")]);
+        for (t, v) in extra {
+            m.insert(*t, (*v).to_owned());
+        }
+        m
+    };
+    let all = MassCancel {
+        owner: Owner::Session(SESSION),
+        account: ACCT,
+        instrument: None,
+        side: None,
+        triggers: true,
+    };
+    assert_eq!(run("q", &q(&[]), &none), Ok(OrderCommand::MassCancel(all)));
+    assert_eq!(
+        run(
+            "q",
+            &q(&[(530, "1"), (48, "2"), (22, "8"), (54, "2")]),
+            &none
+        ),
+        Ok(OrderCommand::MassCancel(MassCancel {
+            instrument: Some(InstrumentId(2)),
+            side: Some(Side::Sell),
+            ..all
+        }))
+    );
+    let cx = SessionCx {
+        session: SESSION,
+        account: ACCT,
+        orders: &none,
+    };
+    let (_, r) = command("q", &q(&[]), &cx, &view()).unwrap();
+    assert_eq!(ids_of(&r), (Some("90".into()), None));
+    for (extra, s1) in [
+        (vec![(530, "3")], EdgeS1::Unsupported),
+        (vec![(530, "1")], EdgeS1::UnknownInstrument),
+        (vec![(54, "5")], EdgeS1::Unsupported),
+        (vec![(1, "4")], EdgeS1::SessionAccountMismatch),
+    ] {
+        assert_eq!(run("q", &q(&extra), &none), Err(s1), "{extra:?}");
+    }
+}
+
 #[test]
 fn fix_d_unsupported_kinds() {
     let none = OwnOrders::default();
     for extra in [
-        vec![(18, "6")],  // post only
         vec![(111, "5")], // iceberg
         vec![(59, "6")],  // GTD
         vec![(59, "0")],  // Day
@@ -339,6 +418,34 @@ fn fix_d_stop_stop_limit_and_take_profit_are_triggers() {
     assert_eq!(stop("3", "1", &[(20019, "4")]), Err(EdgeS1::Unsupported));
     assert_eq!(stop("3", "1", &[(18, "6")]), Err(EdgeS1::Unsupported));
     assert_eq!(stop("3", "1", &[(59, "3")]), Err(EdgeS1::Unsupported));
+}
+
+/// Issue #23: `OcoGroup (20021)` on a trigger `D` is its OCO group; `0`
+/// is none; a value that is not a `u64` in decimal is `Unsupported`, and
+/// so is a group on a plain order.
+#[test]
+fn fix_d_oco_group_on_a_trigger() {
+    let orders = OwnOrders::default();
+    let tp = |group: &str| {
+        run_any(
+            "D",
+            &d(&[(40, "J"), (54, "2"), (99, "150"), (44, ""), (20021, group)]),
+            &orders,
+        )
+    };
+    assert_eq!(place(tp("9").unwrap()).oco, Some(9));
+    assert_eq!(
+        place(tp("18446744073709551615").unwrap()).oco,
+        Some(u64::MAX)
+    );
+    assert_eq!(place(tp("0").unwrap()).oco, None);
+    for bad in ["-1", "x", "1.5", "18446744073709551616"] {
+        assert_eq!(tp(bad), Err(EdgeS1::Unsupported), "{bad}");
+    }
+    assert_eq!(
+        run("D", &d(&[(20021, "9")]), &orders),
+        Err(EdgeS1::Unsupported)
+    );
 }
 
 /// An `F` naming one of the session's open triggers, by `OrigClOrdID` or

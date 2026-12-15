@@ -1277,6 +1277,8 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 29 | `UnknownAccount` | core `SessionOpenRejected` (section 5.2) |
 | 30 | `NotExternal` | core `SessionOpenRejected` (section 5.2) |
 | 31 | `ReduceOnly` | core `AdmissionReject::ReduceOnly`: an order that is not risk reducing from an account in `ReduceOnly` or `Default` (XM6-20) |
+| 32 | `PostOnlyWouldCross` | core `RejectReason::PostOnlyWouldCross` (a new post-only order that would trade on entry) and `ReplaceReject::PostOnlyWouldCross` (a replace of one to a price that would trade); issue #20 |
+| 33 | `ReduceOnlyWouldIncrease` | core `RejectReason::ReduceOnlyWouldIncrease` (a new reduce-only order whose side does not reduce the position, or whose quantity with the account's other reduce-only orders on that side exceeds it) and `ReplaceReject::ReduceOnlyWouldIncrease` (a replace growing one past it); issue #21. Distinct from 31, which is the account's state |
 
 **`ReduceOnly` (XM6-06, X-M6 plan D13; applied by XM6-20).** Before
 XM6-20 the gate gave `InsufficientCollateral` for a risk-increasing
@@ -1540,9 +1542,10 @@ gate client loads.
 | Message | Extension |
 |---|---|
 | `A` Logon | `CancelOnDisconnect (20001)` optional; on the Logon response, `CashDecimals (20017)` and `XyzQuantum (20018)` required |
-| `8` ExecutionReport | `OwnerSession (20006)` required; `AccountSeq (20002)` on every stored report, optional in the dictionary because an edge reject (12.6) is not in the store and carries none; `AccountReportReqID (20003)` on a replay; `AdlLots (20010)`, `AdlPosition (20011)`, `AdlCash (20012)`, `AdlAtMark (20013)` (`Y`/`N`) on an ADL report; on a trigger's report (XM8-15b) `TriggerSource (20019)` and `TriggerDirection (20020)`, and `ExecType (150) = L` (triggered or activated by system, a value FIX added after 4.4) on its fire |
-| `D` NewOrderSingle | `TriggerSource (20019)` optional on a trigger (12.4) |
+| `8` ExecutionReport | `OwnerSession (20006)` required; `AccountSeq (20002)` on every stored report, optional in the dictionary because an edge reject (12.6) is not in the store and carries none; `AccountReportReqID (20003)` on a replay; `AdlLots (20010)`, `AdlPosition (20011)`, `AdlCash (20012)`, `AdlAtMark (20013)` (`Y`/`N`) on an ADL report; on a trigger's report (XM8-15b) `TriggerSource (20019)` and `TriggerDirection (20020)`, `OcoGroup (20021)` when grouped (issue #23), and `ExecType (150) = L` (triggered or activated by system, a value FIX added after 4.4) on its fire |
+| `D` NewOrderSingle | `TriggerSource (20019)` and `OcoGroup (20021)` (issue #23) optional on a trigger (12.4) |
 | `9` OrderCancelReject | `AccountSeq (20002)`, `OwnerSession (20006)` required; `AccountReportReqID (20003)` on a replay |
+| `r` OrderMassCancelReport | as `9` (issue #22) |
 | `y` SecurityList | `MinPriceIncrement (969)` (a FIX 5.0 tag, not in the 4.4 dictionary), `LotSize (20014)`, `MaxTradeVol (20016)` in the related symbol group |
 | `U1` AccountReportRequest (new) | `AccountReportReqID (20003)`, `FromAccountSeq (20004)`, both required |
 | `U2` AccountReportStatus (new) | `AccountReportReqID (20003)`, `AccountReportStatusType (20005)`, `AccountSeq (20002)`, `LatestAccountSeq (20007)` |
@@ -1551,16 +1554,17 @@ gate client loads.
 | Direction | MsgType | Message | Use |
 |---|---|---|---|
 | in | `D`, `F`, `G` | NewOrderSingle, OrderCancelRequest, OrderCancelReplaceRequest | orders (12.4) |
+| in | `q` | OrderMassCancelRequest | mass cancel (12.4, issue #22) |
 | in | `x` | SecurityListRequest | definitions (12.5) |
 | in | `U1` | AccountReportRequest | recovery (12.8) |
 | out | `8`, `9` | ExecutionReport, OrderCancelReject | reports (12.6) |
+| out | `r` | OrderMassCancelReport | the answer to a `q` (12.6) |
 | out | `j` | BusinessMessageReject | unsupported or unmappable message |
 | out | `y`, `f` | SecurityList, SecurityStatus | definitions and status |
 | out | `U2`, `U3` | AccountReportStatus, LiquidationReport | recovery markers, liquidation |
 | both | `A`, `0` to `5` | session messages | the engine |
 
-Not offered: `H`, `q` (the core has no `MassCancel` on `main`; added
-when it lands), `AF`, market data `V` to `Y` (vision 4.4 puts market
+Not offered: `H`, `AF`, market data `V` to `Y` (vision 4.4 puts market
 data on SBE and WS), `AB`, `AC`. Why FIX 4.4 (D2 (a), as recommended):
 IronFix embeds its dictionary, its acceptor example is 4.4, and the
 registry routes by CompIDs only, one version per listener (IronFix.md
@@ -1679,11 +1683,13 @@ account id, else `SessionAccountMismatch` at the edge.
 | `OrdType (40)` `2` Limit, `Price (44)` | `OrderKind::Limit` at the price in ticks, with the time in force below |
 | `OrdType (40)` `1` Market, no `Price` | `OrderKind::Market` (the core applies the instrument's collar) |
 | `TimeInForce (59)` `1` GTC (default), `3` IOC, `4` FOK | the core's `Tif` |
+| `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99` |
+| `ExecInst (18)` `E` (do not increase) | `OrderFlags::reduce_only` (issue #21): rejected `ReduceOnlyWouldIncrease` (`103` `99`) unless it only reduces the position; a resting one is cancelled with `Text` `ReduceOnly` when the position no longer covers it. `6` and `E` may be sent together (space separated); other `ExecInst` values are ignored, as before |
 | owner, account | `Owner::Session(id)`, the session's account (section 4.1) |
 
-`Unsupported` at the edge, untaped, until the core has them: `ExecInst
-(18) = 6` (post only), `MaxFloor (111)` (iceberg), a client collar,
-`TimeInForce` `6` GTD, `0` Day (CORE 3.2), any other `OrdType`.
+`Unsupported` at the edge, untaped, until the core has them:
+`MaxFloor (111)` (iceberg), a client collar, `TimeInForce` `6` GTD,
+`0` Day (CORE 3.2), any other `OrdType`.
 
 **Triggers (XM8-15b).** A `D` with `OrdType (40)` `3` (stop), `4` (stop
 limit) or `J` (take profit, market if touched) is a trigger
@@ -1697,9 +1703,16 @@ limit) or `J` (take profit, market if touched) is a trigger
 | `OrdType` `3` or `J` | a market child: a `Price` is `InvalidPrice`, a `59` other than `1` is `Unsupported` |
 | `TriggerSource (20019)` | `1` last trade (the default), `2` mark, `3` index; other values `Unsupported` |
 | `ExecInst (18)` `E` | reduce only; any other `ExecInst` is `Unsupported` |
+| `OcoGroup (20021)` | issue #23: the trigger's OCO group, decimal digits of a `u64` (`0` or absent for none; anything else `Unsupported`), scoped by the session as on WS and SBE. When one trigger of the group fires, the others are cancelled and reported (`ExecType 4`, `Text Oco`). A plain `D` carrying it is `Unsupported` |
 
-FIX has no OCO group and no `LIT` (limit if touched); both are WS and
-SBE only (13.8.4, 13.6.3). `TriggerDirection (20020)` is outbound only:
+OCO over FIX is a custom tag on each leg's `D`, not `NewOrderList (E)`
+with `ContingencyType (1385)` (issue #23): `1385` is a FIX 5.0 SP1 field
+with no place in the 4.4 dictionary, a list message would need list
+status reports (`N`) and list cancels that the edge does not have, and
+a leg sent as its own `D` keeps the one `ClOrdID` per trigger the rest
+of this section relies on; QuickFIX, QuickFIX/J and IronFix clients send
+a custom tag with one dictionary entry. FIX has no `LIT` (limit if
+touched); it is WS and SBE only (13.8.4, 13.6.3). `TriggerDirection (20020)` is outbound only:
 the direction of a FIX trigger is its `OrdType` and `Side`, and a `D`
 carrying `20020` is refused by the session validator (`Reject (3)`,
 tag not defined for the message type), even when it agrees. The trigger's `ClOrdID` is reserved as a `D`'s is; the edge
@@ -1747,6 +1760,25 @@ fix_f_answer_keeps_a_pending_g_name.
 defines it, not the FIX 4.4 total quantity. A `G` that changes side,
 instrument, order type or time in force is `Unsupported`. A replace is
 own-orders-only (section 5.4).
+
+`q` (issue #22) to one core `MassCancel { owner: Session(s), account,
+instrument, side, triggers: true }`: `MassCancelRequestType (530)` `1`
+(orders for a security) names the instrument as a `D` does (S2), `7`
+(all orders) takes every instrument; any other type is `Unsupported`.
+`Side (54)`, when present, narrows it to that side (`1` or `2`;
+another value is `Unsupported`). FIX counts the trigger orders (`OrdType`
+`3`, `4`, `J`) as orders, so the session's open triggers on the same
+filters are cancelled too. A mass cancel is own-orders-only (section
+5.4): another session's orders of the account stay. Each cancelled order
+gets its unsolicited `8` (`ExecType 4`, `Text MassCancel`), each
+trigger its cancel `8`, then the requester gets one `r`
+(`MassCancelResponse (531)` the request type, `TotalAffectedOrders
+(533)` the orders and triggers cancelled, the request's `ClOrdID`,
+`OrderID NONE`). A core refusal (`NotOwner`, `SessionNotOpen`) is an
+`r` with `531 = 0`, `MassCancelRejectReason (532) = 99` and the reason
+in `Text`; an edge refusal is an `r` with `531 = 0` and `532` `1` for
+`UnknownInstrument`, `0` for `Unsupported`, `99` otherwise. Fixtures:
+fix_q_is_one_mass_cancel, fix_r_answers_a_mass_cancel.
 
 ### 12.5 Instrument definitions and status (XM4-12)
 
@@ -1849,7 +1881,7 @@ allows no instrument or side on `9`, so it carries none.
 | `Fill` | `8`, `ExecType = F`, `OrdStatus` `1` or `2`, `LastPx (31)`, `LastQty (32)`, `LastLiquidityInd (851)` `1` maker / `2` taker, `SecondaryExecID (527)` the `TradeId`, `Commission (12)` the fee the ledger charged this side in USDC (a decimal at most `CashDecimals` places; negative for a maker rebate) and `CommType (13)` `3` absolute (XM8-14) |
 | `Done { Filled }` | none (the last fill says `OrdStatus = 2`); its store position is skipped |
 | `Done { Cancelled(reason) }`, response to the session's `F` | `8`, `ExecType = 4`, `OrdStatus = 4`, the request's `ClOrdID` and `OrigClOrdID` (S6 item 1) |
-| `Done { Cancelled(reason) }`, otherwise | `8`, `ExecType = 4`, `OrdStatus = 4`, `Text` the `CancelReason` variant name (`Requested` for another session's cancel, `IocRemainder`, `SelfTradePrevention`, `MassCancel`, `Liquidation`, `AutoDeleverage`, `ReplaceRejected`, `EngineAbort`, `ResidualRefused`; `SessionClose` from XM4-07a) |
+| `Done { Cancelled(reason) }`, otherwise | `8`, `ExecType = 4`, `OrdStatus = 4`, `Text` the `CancelReason` variant name (`Requested` for another session's cancel, `IocRemainder`, `SelfTradePrevention`, `MassCancel`, `Liquidation`, `AutoDeleverage`, `ReplaceRejected`, `EngineAbort`, `ResidualRefused`; `SessionClose` from XM4-07a; `ReduceOnly` from issue #21) |
 | `Replaced` | `8`, `ExecType = 5`, `OrdStatus` `0` or `1`, `Price`, `LeavesQty` the new open quantity |
 | `ReplaceRejected`, `CancelRejected` | `9`, `CxlRejResponseTo` `2` or `1` |
 | `AdlClose` | `8`, `ExecType = F`, `OrdStatus = 2`, `OrderID = NONE`, `LeavesQty = CumQty = AvgPx = 0`, no `LastPx` (the core's `AdlFill` has no price, and dividing its cash is not exact, ECON 2.2 rule 4): `AdlLots (20010)` and `LastQty` the lots, `AdlPosition (20011)` the position after, `AdlCash (20012)` the gross cash in quanta (signed integer), `AdlAtMark (20013)` `Y` or `N` (`AdlFill.at_mark`), `Side (54)` the side of the position before the close (from the record's `as_of`, S7), `OwnerSession` 0, `Text` `AutoDeleverage` |
@@ -1857,7 +1889,7 @@ allows no instrument or side on `9`, so it carries none.
 | `SessionOpened`, `SessionClosed` | none (the Logon ack and the Logout); store positions skipped |
 | `Posting`, `Trade`, `Level`, marks, funding | none: account views (XM4-15), SBE and WS market data |
 | `Fatal` | run end (12.3) |
-| trigger `Accepted` (XM8-15b) | `8`, `ExecType = 0`, `OrdStatus = 0`, `OrderID (37)` `T<id>`, the trigger's `ClOrdID`, instrument, `Side`, `OrderQty (38)`, `OrdType (40)` (`4` for a limit child; else `3` for a stop, `J` for a take profit, from the comparison and side as in 12.4), `Price` and `TimeInForce` of a limit child, `StopPx (99)`, `ExecInst (18) = E` when reduce only, `TriggerSource (20019)`, `LeavesQty` the quantity |
+| trigger `Accepted` (XM8-15b) | `8`, `ExecType = 0`, `OrdStatus = 0`, `OrderID (37)` `T<id>`, the trigger's `ClOrdID`, instrument, `Side`, `OrderQty (38)`, `OrdType (40)` (`4` for a limit child; else `3` for a stop, `J` for a take profit, from the comparison and side as in 12.4), `Price` and `TimeInForce` of a limit child, `StopPx (99)`, `ExecInst (18) = E` when reduce only, `TriggerSource (20019)`, `OcoGroup (20021)` when grouped (issue #23, whatever dialect placed it), `LeavesQty` the quantity |
 | trigger `Fired` | the same fields, `ExecType = L` (triggered), `OrdStatus = 0`, `OrderQty` and `LeavesQty` the child's quantity (a reduce-only child's clipped to the position), `CumQty = 0`, so `38 = 14 + 151`. It is the last report of `T<id>`: the child order carries the trigger's `ClOrdID`, its own `8`s follow under its `OrderID`, and an `F` names it by that `ClOrdID` from its `Accepted` on |
 | trigger `Cancelled`, response to the session's `F` | the same fields, `ExecType = 4`, `OrdStatus = 4`, `LeavesQty = 0`, the request's `ClOrdID` and `OrigClOrdID` |
 | trigger `Cancelled`, otherwise | as above with the trigger's `ClOrdID` and `Text` the reason (`Requested`, `Liquidation`, `ReduceOnly`, `Oco`, `Expired`, `SessionClosed`) |
@@ -2027,7 +2059,11 @@ expected ingress item (or none) and the expected outbound message:
 | `fix_logon_open_wait_expired` | `Logout` with `SessionLimit`; the later `SessionOpened` yields one registry `SessionClose { Disconnect }` |
 | `fix_logon_duplicate_while_live` | a second Logon on a live CompID pair: refused by the engine, **nothing pushed**, the live session unaffected (H2) |
 | `fix_d_limit`, `fix_d_market`, `fix_d_ioc`, `fix_d_fok` | one `New` each |
-| `fix_d_post_only`, `fix_d_iceberg`, `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
+| `fix_d_iceberg`, `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
+| `fix_d_exec_inst_6_is_post_only` (issue #20) | `ExecInst 6` is a post-only `New` |
+| `fix_d_oco_group_on_a_trigger`, `fix_trigger_oco_group` (issue #23) | `OcoGroup (20021)` on a trigger `D` is its group; when the stop loss fires the take profit of its group is cancelled and reported with `Text Oco`, both carrying the group |
+| `fix_q_is_one_mass_cancel` (issue #22) | a `q` of type `1` or `7` with an optional `Side` is one own-orders `MassCancel` with triggers; another type is `Unsupported` |
+| `fix_r_answers_a_mass_cancel` (issue #22) | the `r` goes to the requester only, with `531` and `533`; a refusal is `531 = 0` |
 | `fix_d_by_symbol`, `fix_d_by_security_id`, `fix_d_symbol_id_mismatch`, `fix_d_not_in_feed` | S2 |
 | `fix_d_bad_clordid`, `fix_d_bad_price`, `fix_d_bad_qty`, `fix_d_account_mismatch` | edge rejects with the S1 name, no `AccountSeq` |
 | `fix_d_price_above_2_96` | S4 wide conversion, both directions |
@@ -2129,7 +2165,9 @@ them. What SBE and WS add is only their carriage:
   numbered from 0 in the order of the core enum plus `SessionClose`
   (section 5.3): `Requested`, `IocRemainder`, `EngineAbort`,
   `ResidualRefused`, `SelfTradePrevention`, `MassCancel`, `Liquidation`,
-  `AutoDeleverage`, `ReplaceRejected`, `SessionClose`. Section 13.5
+  `AutoDeleverage`, `ReplaceRejected`, `SessionClose`, then `ReduceOnly`
+  (10, issue #21: a resting reduce-only order its position no longer
+  covers). Section 13.5
   states how these and every other enumerated field decode.
 - **S2, instruments.** SBE and WS name an instrument by its
   `InstrumentId` only; the symbol is in the definitions (13.4). S2's one
@@ -2143,8 +2181,9 @@ them. What SBE and WS add is only their carriage:
   `InvalidPrice` or `InvalidQuantity` at the edge.
 - **S5, order references.** `CancelOrder` and `ReplaceOrder` (13.6.3)
   carry `by` (`OrderId` or `ClOrdId`) and both fields; the edge
-  resolves by S5. There is no mass cancel message: `OrderCommand` has
-  none, and plan 1.2 adds no command.
+  resolves by S5. A mass cancel (issue #22) names no order: SBE
+  `MassCancel` (107) and WS `massCancel` carry the filters only, and the
+  core cancels the sender's own live orders on them (CORE 5.2).
 - **S6, routing.** Each SBE and WS report names its owner `session`
   (13.6.4), so a client sees which session an order belongs to after a
   reconnect or a cross session cancel. `session = 0` names the venue
@@ -2720,12 +2759,13 @@ except a `ReportReplayRequest` (none) and an edge reject (none).
 
 | Id | Template | Fields | Ingress item |
 |---|---|---|---|
-| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market) | `Command(New(NewOrder { owner: Session(s), account, .. }))` |
+| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only, bit 1 reduce only; any other bit `Unsupported`). A frame of version 3 or older (block length 39) has no flag | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
 | 102 | **`CancelOrder`** | `by` (0 `OrderId`, 1 `ClOrdId`), `orderId`, `clOrdId` | `Command(Cancel(CancelOrder { owner: Session(s), order }))`, the order resolved by S5 |
 | 103 | **`ReplaceOrder`** | `by`, `orderId`, `clOrdId`, `price`, `qty` | `Command(Replace(ReplaceOrder { .. }))`, own orders only |
 | 104 | **`ReportReplayRequest`** | `from` (`acctSeq`) | none: served by the hub's account store (S7) |
 | 105 | **`PlaceTrigger`** (since version 3) | `clOrdId`, `instrument`, `side`, `qty`, `source` (0 `Last`, 1 `Mark`, 2 `Index`), `op` (0 `AtOrAbove`, 1 `AtOrBelow`), `level` (`Ticks128`, not 0), `ordType` (0 `Limit`, 1 `Market`: the child), `price` (`Ticks128`; must be 0 for market, not 0 for limit), `tif` (as `NewOrder`; ignored for market), `reduceOnly` (0 or 1), `oco` (`uint64`, 0 for none) | `Trigger(Place(PlaceTrigger { owner: Session(s), account, .. }))` (core-sequencer 8.3.5) |
 | 106 | **`CancelTrigger`** (since version 3) | `clOrdId` (the trigger's) | `Trigger(Cancel(CancelTrigger { owner: Session(s), account, .. }))` |
+| 107 | **`MassCancel`** (since version 4, issue #22) | `scope` (0 every instrument, 1 `instrument` only), `instrument`, `side` (0 `Buy`, 1 `Sell`, 2 both), `triggers` (0 or 1: also the open triggers) | `Command(MassCancel(MassCancel { owner: Session(s), account, instrument, side, triggers }))`, own orders only |
 
 Owner, session and account come from the session's `IngressHandle`,
 never from the message (section 4.1). A limit with price 0 is passed
@@ -2798,6 +2838,7 @@ carries no order fields (they are 0).
 | 127 | **`TriggerFired`** (since version 3) | `TriggerEvent::Fired` | `triggerId`, `clOrdId` (the child's: the trigger's own, which the child order's reports then carry), `qty` (the child's: a reduce-only child's is clipped to the position) |
 | 128 | **`TriggerCancelled`** (since version 3) | `TriggerEvent::Cancelled` | `reqRef` and `reqSession` when it answers a 106 (0 otherwise); `triggerId`, `reason` (0 `Requested`, 1 `Liquidation`, 2 `ReduceOnly`, 3 `Oco`, 4 `Expired`, 5 `SessionClosed`) |
 | 129 | **`TriggerDeferred`** (since version 3) | `TriggerEvent::Deferred` | `triggerId`: past the cascade cap, it fires at the next input |
+| 130 | **`MassCancelReport`** (since version 4, issue #22) | `MassCancelled`, `MassCancelRejected` | response: `reqRef`, `reqSession`; the request's `scope`, `instrument`, `side`, `triggers`; `outcome` (0 applied, 1 rejected), `orders` and `triggersCancelled` (the counts, after each cancel's own report), `reason` (S1 number on a rejection, `NotOwner` or `SessionNotOpen`; 0 when applied) |
 
 A trigger report goes to the trigger's owner session (13.8.4 routes the
 same way). The SBE edge has no account snapshot, so a client learns its
@@ -3262,7 +3303,9 @@ Building the client showed what the list above left open:
   a session by itself, also not after a reconnect: a lost connection
   ends the session (section 5.5) and the user opens a new one.
 - Requests: `newOrder {reqId, clOrdId, instrument, side, qty, ordType,
-  price, tif}` (`price` in ticks, `"0"` for a market order),
+  price, tif, postOnly?, reduceOnly?}` (`price` in ticks, `"0"` for a
+  market order; `postOnly` (issue #20) and `reduceOnly` (issue #21)
+  booleans, false when absent and left out when false),
   `cancelOrder {reqId, by, orderId, clOrdId}` (`"0"` for the field `by`
   does not name), `replaceOrder {reqId, by, orderId, clOrdId, price,
   qty}`, `reportReplayRequest {reqId, from}`, `closeSession {}`. `reqId`
@@ -3393,6 +3436,19 @@ client's floor:
   record; I19 and I29 cover it.
   `LiquidationStatus` carries no figure and goes at commit; the
   collateral figures of a `Started` record go only in the held view.
+
+**Mass cancel (issue #22).** A session sends
+`{"type":"massCancel","reqId","instrument"?,"side"?,"triggers"?}`:
+`instrument` and `side` (`buy`, `sell`) narrow it, each absent for
+all, and `triggers: true` also cancels the session's open triggers. It
+cancels the session's own live orders only (CORE 5.2), each with its
+`orderDone` (`cancelReason` `massCancel`), then answers with
+`massCancelReport` (`reqRef`, `reqSession`, the filters, `orders` and
+`triggersCancelled`) or `massCancelRejected` (the filters and `reason`,
+`NotOwner` or `SessionNotOpen`). An unknown side is `edgeReject`
+`Unsupported`. The web client's Cancel all sends one `massCancel` for the
+session's own open orders (on the "This instrument" filter's instrument)
+and one `cancelOrder` by `OrderId` for each order of another session.
 
 **Trigger orders (XM8-15b).** A session sends
 `{"type":"placeTrigger","reqId","clOrdId","instrument","side","qty","source","op","level","ordType","price","tif","reduceOnly","oco"}`
@@ -3564,7 +3620,9 @@ applies:
    checked by hand (13.5), because of IronSBE's first variant fallback.
 5. No REST order entry (13.8.3): order entry needs a session, and a
    session is a connection.
-6. No mass cancel message: the core has no such command (13.1).
+6. No mass cancel message: the core had no such command (13.1).
+   Superseded by issue #22: `OrderCommand::MassCancel` (FIX `q`, SBE
+   107, WS `massCancel`).
 
 Upstream gaps found, none blocking X-M4:
 

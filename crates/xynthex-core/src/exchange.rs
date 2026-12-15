@@ -53,17 +53,18 @@
 //! then refused) is passed to [`Admission::released`] once.
 
 use crate::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderEntry, OrderKind, OrderTable, ReplaceOrder, Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderEntry, OrderKind, OrderTable,
+    ReplaceOrder, Side, Tif,
 };
 use crate::outputs::{
     AdmissionReject, CancelReason, CancelReject, CoreOutput, FatalReason, Fill, LevelDelta,
-    Liquidity, RejectReason, ReplaceReject, Terminal, Trade,
+    Liquidity, MassCancelReport, RejectReason, ReplaceReject, Terminal, Trade,
 };
 use crate::router::{Book, BookOrder, InstrumentStatus, Router, Submitted, user_id};
 use orderbook_rs::{STPMode, TradeResult};
 use pricelevel::Id;
 use std::collections::BTreeSet;
-use xynthex_types::{ExecId, InstrumentId, Lots, OrderId, Seq, SimTime, Ticks, TradeId};
+use xynthex_types::{AccountId, ExecId, InstrumentId, Lots, OrderId, Seq, SimTime, Ticks, TradeId};
 
 /// Admission checks that live outside the order flow (XM2-11: rate limits,
 /// the collateral pre-trade check). A refusal is typed, and a refused order
@@ -127,6 +128,29 @@ pub trait Admission {
     fn closes_position(&self, order: &NewOrder) -> bool {
         let _ = order;
         false
+    }
+
+    /// The account's signed position (lots) on the instrument of the
+    /// reduce-only order being admitted, a new one or a replace (issue
+    /// #21). `None` when it is not known: a reduce-only order is then
+    /// refused.
+    fn reduce_only_position(&self) -> Option<i64> {
+        None
+    }
+}
+
+/// Whether a reduce-only order of `side` and open quantity `qty` only
+/// reduces the signed position `q`, with `others` the open quantity of the
+/// account's other reduce-only orders on that side (issue #21).
+#[must_use]
+pub const fn reduce_only_fits(q: i64, side: Side, qty: u64, others: u64) -> bool {
+    let reduces = match side {
+        Side::Buy => q < 0,
+        Side::Sell => q > 0,
+    };
+    match qty.checked_add(others) {
+        Some(total) => reduces && total <= q.unsigned_abs(),
+        None => false,
     }
 }
 
@@ -254,6 +278,16 @@ fn collar_limit(book: &Book, side: Side, collar: Ticks) -> Result<Ticks, RejectR
     }
 }
 
+/// True if a `side` order at `limit` would take liquidity from `book`:
+/// its limit reaches the best opposite price (a post-only order, issue
+/// #20).
+fn would_cross(book: &Book, side: Side, limit: Ticks) -> bool {
+    match side {
+        Side::Buy => book.best_ask().is_some_and(|ask| limit >= ask),
+        Side::Sell => book.best_bid().is_some_and(|bid| limit <= bid),
+    }
+}
+
 /// The core's order flow over the router and the order table.
 pub struct Exchange<A> {
     router: Router,
@@ -373,8 +407,33 @@ impl<A: Admission> Exchange<A> {
             CoreInput::Order(OrderCommand::Replace(replace)) => {
                 self.replace(&mut out, t, replace);
             }
+            // The orders only: the venue cancels the triggers too
+            // (`Venue::apply`), this is the exchange alone.
+            CoreInput::Order(OrderCommand::MassCancel(m)) => {
+                let ids = self.mass_cancel_ids(m);
+                out.list
+                    .extend(self.cancel_orders(seq, &ids, CancelReason::MassCancel));
+                if !out.list.iter().any(CoreOutput::is_fatal) {
+                    out.push(CoreOutput::MassCancelled(MassCancelReport {
+                        command: *m,
+                        orders: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+                        triggers: 0,
+                    }));
+                }
+            }
         }
         out.list
+    }
+
+    /// The live orders a mass cancel reaches, in `OrderId` order (issue
+    /// #22): the sender's own on its account, under its filters.
+    #[must_use]
+    pub fn mass_cancel_ids(&self, m: &MassCancel) -> Vec<OrderId> {
+        self.table
+            .iter()
+            .filter(|e| m.matches(e.owner, e.account, e.instrument, e.side))
+            .map(|e| e.id)
+            .collect()
     }
 
     /// Cancels every live order of `instrument`, in `OrderId` order, one
@@ -474,6 +533,7 @@ impl<A: Admission> Exchange<A> {
             leaves: order.qty,
             tif,
             t_submit: t,
+            flags: order.flags,
         };
         let mut hold = Some(hold);
         self.execute(out, taker, &mut hold, Incoming::New(*order));
@@ -512,11 +572,44 @@ impl<A: Admission> Exchange<A> {
                 Tif::Ioc,
             ),
         };
+        // Post only: nothing may trade on entry. A market order always
+        // reaches the opposite side, so it is refused here too.
+        if order.flags.post_only && would_cross(&slot.book, order.side, limit) {
+            return Err(RejectReason::PostOnlyWouldCross);
+        }
+        if order.flags.reduce_only {
+            let others = self.reduce_only_leaves(order.account, order.instrument, order.side, None);
+            let fits = self
+                .admission
+                .reduce_only_position()
+                .is_some_and(|q| reduce_only_fits(q, order.side, order.qty.0, others));
+            if !fits {
+                return Err(RejectReason::ReduceOnlyWouldIncrease);
+            }
+        }
         let order_id = self
             .table
             .peek_order_id()
             .ok_or(RejectReason::OrderIdExhausted)?;
         Ok((order_id, limit, tif))
+    }
+
+    /// The open quantity of `account`'s live reduce-only orders on
+    /// `instrument` and `side`, but `except` (issue #21).
+    fn reduce_only_leaves(
+        &self,
+        account: AccountId,
+        instrument: InstrumentId,
+        side: Side,
+        except: Option<OrderId>,
+    ) -> u64 {
+        self.table
+            .reduce_only()
+            .iter()
+            .filter(|id| Some(**id) != except)
+            .filter_map(|id| self.table.get(*id))
+            .filter(|e| e.account == account && e.instrument == instrument && e.side == side)
+            .fold(0_u64, |sum, e| sum.saturating_add(e.leaves.0))
     }
 
     /// Commits a pending hold, once: the order is in the table as `entry`.
@@ -945,6 +1038,29 @@ impl<A: Admission> Exchange<A> {
             Some(ReplaceReject::QuantityOutOfRange)
         } else if replace.price.0 == 0 {
             Some(ReplaceReject::ZeroPrice)
+        } else if entry.flags.post_only
+            && replace.price != entry.limit
+            && would_cross(&slot.book, entry.side, replace.price)
+        {
+            // A post-only order keeps its flag: a new price that would
+            // take liquidity is refused before the book, and the order
+            // stays as it was.
+            Some(ReplaceReject::PostOnlyWouldCross)
+        } else if entry.flags.reduce_only
+            && replace.qty > entry.leaves
+            && !self.admission.reduce_only_position().is_some_and(|q| {
+                let others = self.reduce_only_leaves(
+                    entry.account,
+                    entry.instrument,
+                    entry.side,
+                    Some(entry.id),
+                );
+                reduce_only_fits(q, entry.side, replace.qty.0, others)
+            })
+        {
+            // A reduce-only order may shrink freely; a larger open
+            // quantity must still fit in the position.
+            Some(ReplaceReject::ReduceOnlyWouldIncrease)
         } else {
             None
         };
@@ -1165,6 +1281,7 @@ mod tests {
 
     fn buy(cl: u64) -> CoreInput {
         CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: crate::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(1)),
             account: AccountId(1),
             cl_ord_id: ClOrdId(cl),
@@ -1215,6 +1332,7 @@ mod tests {
 
     fn limit(cl: u64, side: Side, price: u128, qty: u64) -> CoreInput {
         CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: crate::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(u32::try_from(cl).unwrap())),
             account: AccountId(u32::try_from(cl).unwrap()),
             cl_ord_id: ClOrdId(cl),

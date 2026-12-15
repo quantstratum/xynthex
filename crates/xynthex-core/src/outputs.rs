@@ -61,6 +61,14 @@ pub enum RejectReason {
     SessionNotOpen,
     /// The order's account is not the sending session's account.
     SessionAccountMismatch,
+    /// A post-only order would take liquidity: its limit reaches the best
+    /// opposite price (issue #20). Nothing traded.
+    PostOnlyWouldCross,
+    /// A reduce-only order would not only reduce the account's position
+    /// (issue #21): the position is flat or on the order's side, or the
+    /// order's quantity with the open quantity of the account's other
+    /// reduce-only orders on its side exceeds the position's size.
+    ReduceOnlyWouldIncrease,
 }
 
 /// Why an option leaf refused an order before the engine saw it.
@@ -97,6 +105,13 @@ pub enum ReplaceReject {
     Book(RejectReason),
     /// The sending session is not open (XM4-07b).
     SessionNotOpen,
+    /// A post-only order's new price would take liquidity (issue #20); the
+    /// order stays as it was.
+    PostOnlyWouldCross,
+    /// A reduce-only order's new quantity, with the open quantity of the
+    /// account's other reduce-only orders on its side, exceeds the
+    /// position's size (issue #21); the order stays as it was.
+    ReduceOnlyWouldIncrease,
 }
 
 /// A typed admission refusal (XM2-11 fills it in).
@@ -123,6 +138,17 @@ pub enum CancelReject {
     NotOwner,
     /// The sending session is not open (XM4-07b).
     SessionNotOpen,
+}
+
+/// The answer to a mass cancel (issue #22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MassCancelReport {
+    /// The command, as sent.
+    pub command: crate::orders::MassCancel,
+    /// Orders cancelled (each with its own `Done` before this).
+    pub orders: u32,
+    /// Triggers cancelled (each with its own trigger `Cancelled`).
+    pub triggers: u32,
 }
 
 /// Why an order ended cancelled.
@@ -154,6 +180,9 @@ pub enum CancelReason {
     /// Cancelled by the close of its session with cancel on disconnect
     /// (XM4-07a; gateway.md 5.5).
     SessionClose,
+    /// A resting reduce-only order the account's position no longer
+    /// covers (issue #21): the position shrank, closed or flipped.
+    ReduceOnly,
 }
 
 /// The terminal state of an order.
@@ -372,6 +401,15 @@ pub enum CoreOutput {
     /// One side of an auto-deleveraging close, addressed to its account
     /// (ADR 0014 section 5): not a book trade. Its postings follow.
     AdlClose(AdlFill),
+    /// A mass cancel was applied (issue #22), after its own cancels.
+    MassCancelled(MassCancelReport),
+    /// A mass cancel was rejected (issue #22): nothing was cancelled.
+    MassCancelRejected {
+        /// The command, as sent.
+        command: crate::orders::MassCancel,
+        /// Why.
+        reason: CancelReject,
+    },
     /// A broken invariant: the run stops.
     Fatal(FatalReason),
 }

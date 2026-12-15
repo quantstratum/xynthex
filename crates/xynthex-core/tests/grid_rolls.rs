@@ -428,6 +428,7 @@ fn an_order_for_an_expired_instrument_is_rejected() {
         Seq(1_000_000),
         t,
         &VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(1)),
             account: MM,
             cl_ord_id: ClOrdId(9),
@@ -449,6 +450,7 @@ fn an_order_for_an_expired_instrument_is_rejected() {
 
 fn limit(account: AccountId, cl: u64, id: InstrumentId, side: Side, price: u128) -> VenueInput {
     VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(account.get())),
         account,
         cl_ord_id: ClOrdId(cl),
