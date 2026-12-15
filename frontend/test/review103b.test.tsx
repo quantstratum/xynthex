@@ -78,13 +78,20 @@ function open(s: FakeSocket, orders: OrdersClient, session = 3) {
 
 describe('P1: a request never answered on its session does not block the ticket', () => {
   it('the session closes with the connection kept: pending becomes unconfirmed, a new session can send', () => {
-    const { s, orders } = setup();
+    const { net, timers, s, orders } = setup();
     open(s, orders);
     const reqId = orders.newOrder(ticket);
     s.emit({ type: 'sessionClosed', ...stored(1), closeReason: 'operator', cancelled: 0 });
     expect(orders.request(reqId ?? '')?.state).toBe('unconfirmed');
-    open(s, orders, 4);
+    // This socket's one logon is spent (QA 29): the reopen goes on a new one.
+    orders.openSession('off');
+    timers.advance(0);
+    const fresh = net.last();
+    fresh.open();
+    fresh.emit(welcome);
+    fresh.emit(info(4));
     expect(orders.newOrder(ticket)).not.toBeNull();
+    expect(sent(fresh).at(-1)?.type).toBe('newOrder');
   });
 
   it('after the wait the ticket offers Dismiss, which frees Send and resends nothing', () => {
