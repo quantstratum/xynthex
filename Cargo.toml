@@ -27,7 +27,7 @@ members = [
 exclude = ["bench"]
 
 [workspace.package]
-version = "1.0.16"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -37,24 +37,24 @@ homepage = "https://github.com/quantstratum/xynthex"
 
 [workspace.dependencies]
 # Internal crates.
-xynthex-types = { version = "1.0", path = "crates/xynthex-types" }
-xynthex-core = { version = "1.0", path = "crates/xynthex-core" }
-xynthex-driver = { version = "1.0", path = "crates/xynthex-driver" }
-xynthex-tape = { version = "1.0", path = "crates/xynthex-tape" }
-xynthex-agents = { version = "1.0", path = "crates/xynthex-agents" }
-xynthex-kernels = { version = "1.0", path = "crates/xynthex-kernels" }
-xynthex-scenarios = { version = "1.0", path = "crates/xynthex-scenarios" }
-xynthex-registry = { version = "1.0", path = "crates/xynthex-registry" }
-xynthex-fix = { version = "1.0", path = "crates/xynthex-fix" }
+xynthex-types = { version = "1.1", path = "crates/xynthex-types" }
+xynthex-core = { version = "1.1", path = "crates/xynthex-core" }
+xynthex-driver = { version = "1.1", path = "crates/xynthex-driver" }
+xynthex-tape = { version = "1.1", path = "crates/xynthex-tape" }
+xynthex-agents = { version = "1.1", path = "crates/xynthex-agents" }
+xynthex-kernels = { version = "1.1", path = "crates/xynthex-kernels" }
+xynthex-scenarios = { version = "1.1", path = "crates/xynthex-scenarios" }
+xynthex-registry = { version = "1.1", path = "crates/xynthex-registry" }
+xynthex-fix = { version = "1.1", path = "crates/xynthex-fix" }
 xynthex-fix-client = { path = "crates/xynthex-fix-client" }
-xynthex-gateway = { version = "1.0", path = "crates/xynthex-gateway" }
-xynthex-ws = { version = "1.0", path = "crates/xynthex-ws" }
-xynthex-history = { version = "1.0", path = "crates/xynthex-history" }
-xynthex-sbe = { version = "1.0", path = "crates/xynthex-sbe" }
+xynthex-gateway = { version = "1.1", path = "crates/xynthex-gateway" }
+xynthex-ws = { version = "1.1", path = "crates/xynthex-ws" }
+xynthex-history = { version = "1.1", path = "crates/xynthex-history" }
+xynthex-sbe = { version = "1.1", path = "crates/xynthex-sbe" }
 xynthex-sbe-client = { path = "crates/xynthex-sbe-client" }
-xynthex-metrics = { version = "1.0", path = "crates/xynthex-metrics" }
-xynthex-rl = { version = "1.0", path = "crates/xynthex-rl" }
-xynthex-bench = { version = "1.0", path = "crates/xynthex-bench" }
+xynthex-metrics = { version = "1.1", path = "crates/xynthex-metrics" }
+xynthex-rl = { version = "1.1", path = "crates/xynthex-rl" }
+xynthex-bench = { version = "1.1", path = "crates/xynthex-bench" }
 # External crates (MAJOR.MINOR; exact versions are pinned by Cargo.lock).
 chrono = { version = "0.4", default-features = false }
 expiration_date = { version = "0.6", default-features = false }

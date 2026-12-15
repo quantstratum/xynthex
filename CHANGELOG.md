@@ -8,6 +8,27 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-15
+
+### Added
+
+- Orders: post only (rejected with PostOnlyWouldCross instead of taking liquidity) and reduce only (rejected with ReduceOnlyWouldIncrease; resting reduce only orders the position no longer covers are cancelled) on plain limit and market orders, over WebSocket (postOnly, reduceOnly), FIX (ExecInst 6 and E), SBE (schema version 4, NewOrder.execInst bits 0 and 1; version 3 frames still decode), REST and the web ticket (#20, #21).
+- Orders: mass cancel of the session's own orders, optionally by instrument, side and with triggers, over WebSocket (massCancel), FIX (q answered by r), SBE (templates 107 and 130) and REST (DELETE /api/v1/orders); the web Cancel all uses it (#22).
+- FIX: OCO groups for trigger orders with the custom tag OcoGroup (20021) on D and 8 (#23).
+- REST order entry with an API key: place, list, query, replace and cancel orders by order id or client order id, place and cancel triggers, list fills and close the REST session (/api/v1/orders, /api/v1/client-orders, /api/v1/triggers, /api/v1/fills, /api/v1/session). A repeated clOrdId returns the first answer. The REST session has its own slot per account and cancels its orders on close (#24).
+- Account API with an API key: API keys carry scopes (trade, account); GET /auth/me, PATCH /auth/account, list, create and revoke API keys and deposit work with a bearer key that has the account scope, never granting more scopes or a later expiry than the key that asks (#25).
+
+### Changed
+
+- FIX: a logon must use SenderCompID ACC<account> (or ACC<account>-<n>) for the account it names; any other is logged out NotAuthorized (#28).
+- Order entry is rate limited per account and per client address across WebSocket, FIX, SBE and REST writes (defaults 50 per second, burst 250, per account; 100 per second, burst 500, per address), and REST requests per account and address; over the limit REST answers 429 with Retry-After, WebSocket an edgeReject RateLimited, FIX reason 99 and SBE reason 6 (#27).
+
+### Fixed
+
+- Revoking an API key, or deleting a guest account, closes its open WebSocket, FIX, SBE and market data sessions at once; revocations survive a run change (#26).
+- Frontend: an option's break-even title shows the exact value.
+- Scenario golden tests no longer depend on the release version.
+
 ## [1.0.16] - 2026-12-15
 
 ### Fixed
