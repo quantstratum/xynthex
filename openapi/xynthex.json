@@ -2,12 +2,12 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Xynthex REST API",
-    "description": "Read only queries of the Xynthex exchange: the run's status, reference data, books, recent trades, candles and the token's own account views. Orders go over the WebSocket, FIX 4.4 or SBE; REST has no order entry.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A path id that is not a `u32` is a plain text 400, an unknown path an empty 404.\n\n**Rate limits.** Every request counts against its token's account and its client address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in seconds: wait that long before the next request.",
+    "description": "Queries and order entry of the Xynthex exchange: the run's status, reference data, books, recent trades, candles, the token's own account views, and orders and trigger orders (tag Orders) through the account's REST session, answered with the venue's own reports and the WebSocket's reasons.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A path id that is not a number of its type (`u32`; `u64` for order and client ids) is a plain text 400, an unknown path an empty 404.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.0.16"
+    "version": "1.0.15"
   },
   "servers": [
     {
@@ -31,28 +31,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StatusAnswer"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
                 }
               }
             }
@@ -88,28 +66,6 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
                 }
               }
             }
@@ -174,28 +130,6 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
                 }
               }
             }
@@ -289,28 +223,6 @@
               }
             }
           },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -364,28 +276,6 @@
               }
             }
           },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -435,28 +325,6 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
                 }
               }
             }
@@ -550,28 +418,6 @@
               }
             }
           },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -657,28 +503,6 @@
                 },
                 "example": {
                   "reason": "UnknownInstrument"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
                 }
               }
             }
@@ -787,28 +611,6 @@
                 },
                 "example": {
                   "reason": "UnknownInstrument"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
                 }
               }
             }
@@ -958,28 +760,6 @@
               }
             }
           },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
-                }
-              }
-            }
-          },
           "503": {
             "description": "`Unsupported:history`: the history store could not be read. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -1102,28 +882,6 @@
               }
             }
           },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
-                }
-              }
-            }
-          },
           "503": {
             "description": "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).",
             "content": {
@@ -1190,17 +948,138 @@
               }
             }
           },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
                 "schema": {
-                  "type": "integer",
-                  "minimum": 1
+                  "$ref": "#/components/schemas/ErrorBody"
                 },
-                "description": "Seconds to wait before the next request."
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
               }
-            },
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Place a stop, stop limit or take profit order",
+        "description": "A trigger rests at the venue and fires its child order when `source` (`last`, `mark` or `index`) reaches `level` from the `op` side: a stop is a market child, a stop limit a limit child, a take profit a market or limit child on the profit side. `reduceOnly` clips the child to the position when it fires; triggers of one `oco` group cancel each other when one fires. The child's `clOrdId` is the trigger's. Idempotent by `clOrdId` as `POST /api/v1/orders`. The open ones are `GET /api/v1/triggers`.",
+        "operationId": "placeTrigger",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceTriggerBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted: `triggerAccepted` with its row.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused by the edge (`edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's (`NotExternal`), or cannot open an order session (`NotAuthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`DuplicateClOrdId`, `SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "DuplicateClOrdId"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `triggerRejected` with its reason (`unknownInstrument`, `invalid`, `duplicateClOrdId`, `quantityOutOfRange`, ...).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1213,14 +1092,14 @@
             }
           },
           "503": {
-            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "description": "`IngressFull`, `IngressFull:hub`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
-                  "reason": "IngressFull:hub"
+                  "reason": "IngressFull"
                 }
               }
             }
@@ -1278,17 +1157,87 @@
               }
             }
           },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
                 "schema": {
-                  "type": "integer",
-                  "minimum": 1
+                  "$ref": "#/components/schemas/ErrorBody"
                 },
-                "description": "Seconds to wait before the next request."
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
               }
-            },
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orders": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "The account's open orders",
+        "description": "The open orders of every session of the token's account (the web app's, FIX, SBE and REST), as the venue holds them now, by order id. `session` tells whose: only the REST session's own orders can be changed over REST.",
+        "operationId": "listOrders",
+        "responses": {
+          "200": {
+            "description": "The open orders.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrdersAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1319,6 +1268,1403 @@
             "bearer": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Place a limit or market order",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. A market order has no price and no time in force. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
+        "operationId": "placeOrder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewOrderBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`. Retry with the same `clOrdId`, or read the order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused by the edge before the venue (an `edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`{\"reason\": \"Unsupported\"}`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`DuplicateClOrdId` (the `clOrdId` was used with another body), `SessionLimit` (the account's sessions are all taken), `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "DuplicateClOrdId"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, ...).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The venue's queue is full or did not answer the session's open: `IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orders/{orderId}": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "One order of the account",
+        "description": "The order while it is open, and its reports the account's store still keeps (the last ones of the run; the last report has the final state of a done order). Any session's order of the account.",
+        "operationId": "getOrder",
+        "parameters": [
+          {
+            "name": "orderId",
+            "in": "path",
+            "description": "The venue's order id. Not a `u64`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not a `u64`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such order of the account kept: `UnknownOrder`; REST order entry off: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownOrder"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Replace an order's price and quantity",
+        "description": "Changes an open order of your REST session: its new limit price and quantity (cancel and replace; it may trade at once). An order of another session of the account is `NotOwner`.",
+        "operationId": "replaceOrder",
+        "parameters": [
+          {
+            "name": "orderId",
+            "in": "path",
+            "description": "The venue's order id. Not a `u64`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replaced: `orderReplaced`, and any `fill` and `orderDone` of the same input.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused by the edge (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "SessionLimit"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, ...).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Cancel an order",
+        "description": "Cancels an open order of the account by its venue id, of your REST session or of another session of the account (a WS, FIX or SBE one: the cancel is that order's owner's, as from WS; its reports go to its owner too). One that is done or unknown is `UnknownOrder`.",
+        "operationId": "cancelOrder",
+        "parameters": [
+          {
+            "name": "orderId",
+            "in": "path",
+            "description": "The venue's order id. Not a `u64`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled: `orderDone` with `cancelReason` `requested`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not a `u64`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RunEnded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `cancelRejected` with its reason (`UnknownOrder`; `NotOwner` for an order of another account).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/client-orders/{clOrdId}": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "One order of your REST session by your client id",
+        "description": "As `GET /api/v1/orders/{orderId}`, for the order your REST session placed with this `clOrdId` (also a trigger's child once it fired).",
+        "operationId": "getOrderByClientId",
+        "parameters": [
+          {
+            "name": "clOrdId",
+            "in": "path",
+            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not a `u64`: a plain text answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No order of your REST session has this `clOrdId`: `UnknownOrderRef`; REST order entry off: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownOrderRef"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Replace an order of your REST session by your client id",
+        "description": "As `PUT /api/v1/orders/{orderId}`, naming the order by its `clOrdId` in your REST session; one the session does not know is `UnknownOrderRef` (400, from the edge).",
+        "operationId": "replaceOrderByClientId",
+        "parameters": [
+          {
+            "name": "clOrdId",
+            "in": "path",
+            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replaced.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`UnknownOrderRef` and the other edge refusals (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "SessionLimit"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `replaceRejected`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Cancel an order of your REST session by your client id",
+        "description": "As `DELETE /api/v1/orders/{orderId}`, naming the order by its `clOrdId` in your REST session; one the session does not know is `UnknownOrderRef` (400, from the edge).",
+        "operationId": "cancelOrderByClientId",
+        "parameters": [
+          {
+            "name": "clOrdId",
+            "in": "path",
+            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`UnknownOrderRef` (`edgeReject`), or an id that is not a `u64` (plain text).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RunEnded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `cancelRejected`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/triggers/{clOrdId}": {
+      "delete": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Cancel a trigger of your REST session",
+        "description": "Cancels an open trigger of your REST session by its `clOrdId`. A trigger of another session of the account is `notOwner`, one that is not open `unknownTrigger`.",
+        "operationId": "cancelTrigger",
+        "parameters": [
+          {
+            "name": "clOrdId",
+            "in": "path",
+            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled: `triggerCancelled` with `reason` `requested`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`InvalidClOrdId` (`edgeReject`), or an id that is not a `u64` (plain text).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RunEnded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `triggerRejected` (`unknownTrigger`, `notOwner`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/fills": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "The account's fills",
+        "description": "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`.",
+        "operationId": "listFills",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The first store position to read (`acctSeq`), 1 by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most fills returned, 1 to 1,000 (also the default).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of fills.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FillsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`from` or `limit` is not in range: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/session": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Your account's REST session",
+        "description": "The order session your REST requests go through: one per account, opened by the first order request and kept for the run. It does not take the slot of your web, WebSocket, FIX or SBE session: the server keeps one session of the account for it (`max_sessions` counts it). Orders belong to their session: REST changes its own orders only. Its cancel on disconnect (`cod`, `on` by default) cancels its orders and triggers when it closes.",
+        "operationId": "getOrderSession",
+        "responses": {
+          "200": {
+            "description": "The session, `session` `null` when none is open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Close your account's REST session",
+        "description": "Closes the REST session (`logout`) once its commands in flight are answered: with `cod` `on` the venue cancels its orders and triggers. The next order request opens a new session, with new `clOrdId`s and no way to change the old session's orders.",
+        "operationId": "closeOrderSession",
+        "responses": {
+          "200": {
+            "description": "The close was pushed: `closed` `true`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's: `NotExternal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No REST session is open (`SessionNotOpen`), or REST order entry is off (`Unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "SessionNotOpen"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/api/v1/openapi.json": {
@@ -1336,28 +2682,6 @@
               "application/json": {
                 "schema": {
                   "type": "object"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "description": "Seconds to wait before the next request."
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "reason": "RateLimited"
                 }
               }
             }
@@ -1760,6 +3084,36 @@
           "option": {
             "$ref": "#/components/schemas/Fee",
             "description": "Options."
+          }
+        }
+      },
+      "FillsAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/fills`.",
+        "required": [
+          "fills",
+          "through",
+          "latest"
+        ],
+        "properties": {
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "The account's fills, every session's, oldest first, as the WebSocket\n`fill` reports (`acctSeq` orders them)."
+          },
+          "through": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The last store position read: the next page is `from` = `through + 1`."
+          },
+          "latest": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The store's latest position."
+          },
+          "oldest": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The oldest position kept, when `from` named an older one (those\nfills are gone)."
           }
         }
       },
@@ -2435,6 +3789,195 @@
           }
         }
       },
+      "NewOrderBody": {
+        "type": "object",
+        "description": "`POST /api/v1/orders`: a new order, the fields of the WS `newOrder`.",
+        "required": [
+          "clOrdId",
+          "instrument",
+          "side",
+          "qty",
+          "ordType"
+        ],
+        "properties": {
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your id of the order: not 0, unique in your REST session for the run;\na repeated one with the same body gets the first answer again."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Quantity, lots."
+          },
+          "ordType": {
+            "$ref": "#/components/schemas/OrdType",
+            "description": "`limit` or `market`."
+          },
+          "price": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U128",
+                "description": "The limit price, ticks; absent or `\"0\"` for a market order."
+              }
+            ]
+          },
+          "tif": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Tif",
+                "description": "A limit order's time in force: `gtc` (the default), `ioc` or `fok`.\nA market order has none."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenOrder": {
+        "type": "object",
+        "description": "An open order: the row of the WebSocket `accountSnapshot` and `openOrder` messages.",
+        "required": [
+          "orderId",
+          "clOrdId",
+          "session",
+          "instrument",
+          "side",
+          "price",
+          "leaves",
+          "cumQty",
+          "status"
+        ],
+        "properties": {
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its client id in its session."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The owner session; 0 for the venue (a liquidation order).",
+            "minimum": 0
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The limit price, ticks."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OpenOrderStatus",
+            "description": "`new` or `partiallyFilled`."
+          }
+        }
+      },
+      "OpenOrderStatus": {
+        "type": "string",
+        "description": "An open order's status.",
+        "enum": [
+          "new",
+          "partiallyFilled"
+        ]
+      },
+      "OrdType": {
+        "type": "string",
+        "description": "The order's type.",
+        "enum": [
+          "limit",
+          "market"
+        ]
+      },
+      "OrderAnswer": {
+        "type": "object",
+        "description": "The answer to an order or trigger request: the outcome, the order's\nstate after the request's input, and every report of that input routed\nto the REST session, as the WebSocket order entry sends them.",
+        "required": [
+          "outcome",
+          "reports"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/OrderOutcome",
+            "description": "`accepted` (200), `rejected` (400 by the edge, 422 by the venue)\nor `pending` (202: no answer within the wait; retry with the same\n`clOrdId`, or read the order)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "For `rejected`: the reason, the WebSocket's own string (`reason` of\nits `edgeReject`, `orderRejected`, `replaceRejected`,\n`cancelRejected` or `triggerRejected`)."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id, once known."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The order's or trigger's client id."
+          },
+          "triggerId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's trigger id, for a trigger request."
+          },
+          "status": {
+            "type": "string",
+            "description": "The order's status after the request's input: `new`,\n`partiallyFilled`, `filled`, `cancelled` or `rejected`."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "reports": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "The reports, in order: `orderAccepted`, `fill`, `orderDone`,\n`orderReplaced`, `triggerAccepted`, `triggerCancelled`, the\nrejections, or the edge's `edgeReject`. `reqRef` is the request's\nnumber in the REST session."
+          }
+        }
+      },
+      "OrderOutcome": {
+        "type": "string",
+        "description": "What came of the request.",
+        "enum": [
+          "accepted",
+          "rejected",
+          "pending"
+        ]
+      },
       "OrderSide": {
         "type": "string",
         "description": "The order's side.",
@@ -2442,6 +3985,50 @@
           "buy",
           "sell"
         ]
+      },
+      "OrderView": {
+        "type": "object",
+        "description": "`GET /api/v1/orders/{orderId}` and `/api/v1/client-orders/{clOrdId}`.",
+        "required": [
+          "order",
+          "reports"
+        ],
+        "properties": {
+          "order": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OpenOrder",
+                "description": "The order while it is open, `null` once it is done."
+              }
+            ]
+          },
+          "reports": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Its reports the account's store still keeps, oldest first (at most\n1,000): the last one has its final state."
+          }
+        }
+      },
+      "OrdersAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/orders`.",
+        "required": [
+          "orders"
+        ],
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenOrder"
+            },
+            "description": "The account's open orders, every session's, by order id."
+          }
+        }
       },
       "PastInstrument": {
         "type": "object",
@@ -2546,6 +4133,94 @@
           "sealing",
           "ended"
         ]
+      },
+      "PlaceTriggerBody": {
+        "type": "object",
+        "description": "`POST /api/v1/triggers`: a stop, stop limit or take profit order, the\nfields of the WS `placeTrigger`.",
+        "required": [
+          "clOrdId",
+          "instrument",
+          "side",
+          "qty",
+          "source",
+          "op",
+          "level",
+          "ordType"
+        ],
+        "properties": {
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your id of the trigger and of the order it fires: not 0, unique in\nyour REST session for the run; a repeated one with the same body gets\nthe first answer again."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "The child's side: `buy` or `sell`."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The child's quantity, lots."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TriggerSource",
+            "description": "The price watched: `last`, `mark` or `index`."
+          },
+          "op": {
+            "$ref": "#/components/schemas/TriggerOp",
+            "description": "Fires when the source reaches `level` from this side: `atOrAbove` or\n`atOrBelow` (a stop sell is `atOrBelow`, a take profit sell\n`atOrAbove`)."
+          },
+          "level": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The trigger level, ticks."
+          },
+          "ordType": {
+            "$ref": "#/components/schemas/ChildOrdType",
+            "description": "The child: `market` (a stop or take profit) or `limit` (a stop limit)."
+          },
+          "price": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U128",
+                "description": "The child's limit price, ticks; absent or `\"0\"` for a market child."
+              }
+            ]
+          },
+          "tif": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Tif",
+                "description": "A limit child's time in force: `gtc` (the default), `ioc` or `fok`.\nA market child has none."
+              }
+            ]
+          },
+          "reduceOnly": {
+            "type": "boolean",
+            "description": "The child may only reduce the position (it is clipped to it when it\nfires)."
+          },
+          "oco": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U64",
+                "description": "A one cancels other group of your REST session: when one trigger of\nthe group fires the others are cancelled. Absent or `\"0\"`: none."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "Pm": {
         "type": "object",
@@ -2756,6 +4431,25 @@
           }
         }
       },
+      "ReplaceBody": {
+        "type": "object",
+        "description": "`PUT /api/v1/orders/{orderId}` and `/api/v1/client-orders/{clOrdId}`:\nthe new price and quantity, the fields of the WS `replaceOrder`.",
+        "required": [
+          "price",
+          "qty"
+        ],
+        "properties": {
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The new limit price, ticks."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The new quantity, lots."
+          }
+        },
+        "additionalProperties": false
+      },
       "RunAnswer": {
         "type": "object",
         "description": "`GET /api/v1/run`: the fields of `/api/v1/status` but `history`, the\nrun's constants and its live speed.",
@@ -2863,6 +4557,36 @@
           }
         }
       },
+      "SessionAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/session` and `DELETE /api/v1/session`.",
+        "required": [
+          "session",
+          "cod"
+        ],
+        "properties": {
+          "session": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The REST session's id (its orders' `session`), `null` when there is\nnone: the next order request opens one.",
+            "minimum": 0
+          },
+          "cod": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its cancel on disconnect: `on`, `off` or `accountDefault`."
+          },
+          "closed": {
+            "type": "boolean",
+            "description": "`DELETE`: the session's close was pushed."
+          }
+        }
+      },
       "SettlementPrice": {
         "type": "object",
         "description": "A settled expiry.",
@@ -2955,6 +4679,15 @@
             "description": "The persistent history store, when the server has one."
           }
         }
+      },
+      "Tif": {
+        "type": "string",
+        "description": "Time in force: `gtc` rests, `ioc` cancels what does not fill at once, `fok` fills all at once or nothing.",
+        "enum": [
+          "gtc",
+          "ioc",
+          "fok"
+        ]
       },
       "Timeframe": {
         "type": "string",
@@ -3214,6 +4947,10 @@
     {
       "name": "Account",
       "description": "Views of the token's own trading account."
+    },
+    {
+      "name": "Orders",
+      "description": "Order entry through the account's REST session: orders, trigger orders, their state and fills."
     },
     {
       "name": "Meta",

@@ -307,8 +307,10 @@ deploy; they are never in the repository.
   `ACC<account>` (`ACC<account>-<n>` for its further sessions), and any
   other SenderCompID is answered by a Logout with `Text`
   `NotAuthorized:SenderCompID must be ACC<account>` (ADR 0020). Each
-  account has one order session at a time (`max_sessions` 1), whichever
-  of FIX, SBE or WS opens it.
+  account has one interactive order session at a time, whichever of FIX,
+  SBE or WS opens it, and its REST order session beside it
+  (`max_sessions` 2: the gateway keeps one slot for REST order entry,
+  ADR 0020).
 
 Tokens are at least 24 characters of `A-Z a-z 0-9 . _ ~ + / = -`, all
 different (no account token equal to another or to the operator token),

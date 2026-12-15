@@ -1055,13 +1055,19 @@ fn the_openapi_document_describes_the_real_answers() {
         .collect();
     let (first, symbol) = listed.first().cloned().expect("an instrument");
 
-    // Every documented path is routed: an unrouted path is an empty 404,
-    // a wrong method a 405. Without a token each answers its documented
-    // 401, or its public 200.
-    for path in doc["paths"].as_object().expect("paths").keys() {
+    // Every documented GET path is routed: an unrouted path is an empty
+    // 404, a wrong method a 405. Without a token each answers its
+    // documented 401, or its public 200. The order entry's writes (issue
+    // #24) are exercised by tests/rest_orders.rs.
+    for (path, item) in doc["paths"].as_object().expect("paths") {
+        if item.get("get").is_none() {
+            continue;
+        }
         let url = path
             .replace("{id}", &first.to_string())
-            .replace("{key}", &first.to_string());
+            .replace("{key}", &first.to_string())
+            .replace("{orderId}", "1")
+            .replace("{clOrdId}", "1");
         let (code, _, body) = http_raw(addr, &url, None);
         assert!(
             code != 405 && !(code == 404 && body.is_empty()),

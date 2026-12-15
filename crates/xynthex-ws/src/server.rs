@@ -61,6 +61,8 @@ use crate::wire::Client;
 use crate::wire::{Digits, Digits128, Published, Server as Frame};
 use crate::wire_orders::OrderClient;
 
+pub(crate) mod rest_orders;
+
 /// What the hub gives the edge: requests through its inbox.
 pub trait HubPort: Send + Sync + 'static {
     /// Queue a request; refused at once when the queue is full.
@@ -205,6 +207,9 @@ pub enum StartError {
     /// store's part of an answer ends (XM9-M1b).
     #[error("history: the run's clock is not known")]
     HistoryWithoutClock,
+    /// The REST order routes' rate limit has a zero parameter.
+    #[error("rest_orders.rate_limit: {0}")]
+    RestRateLimit(String),
 }
 
 /// Order entry for the WS edge (XM4-15): the gateway's registry, where
@@ -231,6 +236,13 @@ struct Shared {
     status: tokio::sync::watch::Sender<RunView>,
     /// The hub's last status answer, for the REST views.
     hub_status: RwLock<Option<xynthex_gateway::hub::HubStatus>>,
+    /// REST order entry's accounts (issue #24), each with its REST session.
+    rest_accounts:
+        std::sync::Mutex<BTreeMap<xynthex_types::AccountId, Arc<rest_orders::RestAccount>>>,
+    /// The REST order routes' own per account limiter.
+    rest_limiter: std::sync::Mutex<xynthex_gateway::rate_limit::AccountRateLimiter>,
+    /// The limiter's clock.
+    rest_clock: std::time::Instant,
 }
 
 impl Shared {
@@ -243,6 +255,10 @@ impl Shared {
         rest: BTreeMap<u32, Arc<RwLock<Option<RestView>>>>,
     ) -> Self {
         let view = RunView::of(None, run.clock.as_ref(), false, unix_now());
+        // A policy the limiter refuses is refused at start (StartError).
+        let limiter =
+            xynthex_gateway::rate_limit::AccountRateLimiter::new(cfg.rest_orders.rate_limit)
+                .unwrap_or_default();
         Self {
             cfg,
             run,
@@ -253,6 +269,9 @@ impl Shared {
             sealed: RwLock::new(false),
             status: tokio::sync::watch::channel(view).0,
             hub_status: RwLock::new(None),
+            rest_accounts: std::sync::Mutex::new(BTreeMap::new()),
+            rest_limiter: std::sync::Mutex::new(limiter),
+            rest_clock: std::time::Instant::now(),
         }
     }
 
@@ -339,6 +358,15 @@ impl WsServer {
         if cfg.history.is_some() && run.clock.is_none() {
             return Err(StartError::HistoryWithoutClock);
         }
+        xynthex_gateway::rate_limit::AccountRateLimiter::new(cfg.rest_orders.rate_limit)
+            .map_err(|e| StartError::RestRateLimit(e.to_string()))?;
+        // REST order entry keeps each account's REST slot apart from its
+        // interactive ones (ADR 0020).
+        if cfg.rest_orders.enabled
+            && let Some(o) = &orders
+        {
+            o.registry.set_rest_slot(true);
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_io()
@@ -380,7 +408,35 @@ impl WsServer {
                         .route("/api/v1/marks", get(rest_marks))
                         .route("/api/v1/index", get(rest_index))
                         .route("/api/v1/funding/{id}", get(rest_funding))
-                        .route("/api/v1/triggers", get(rest_triggers))
+                        .route(
+                            "/api/v1/triggers",
+                            get(rest_triggers).post(rest_orders::rest_place_trigger),
+                        )
+                        .route(
+                            "/api/v1/triggers/{clOrdId}",
+                            axum::routing::delete(rest_orders::rest_cancel_trigger),
+                        )
+                        .route(
+                            "/api/v1/orders",
+                            get(rest_orders::rest_list_orders).post(rest_orders::rest_place_order),
+                        )
+                        .route(
+                            "/api/v1/orders/{orderId}",
+                            get(rest_orders::rest_get_order)
+                                .put(rest_orders::rest_replace_order)
+                                .delete(rest_orders::rest_cancel_order),
+                        )
+                        .route(
+                            "/api/v1/client-orders/{clOrdId}",
+                            get(rest_orders::rest_get_client_order)
+                                .put(rest_orders::rest_replace_client_order)
+                                .delete(rest_orders::rest_cancel_client_order),
+                        )
+                        .route("/api/v1/fills", get(rest_orders::rest_fills))
+                        .route(
+                            "/api/v1/session",
+                            get(rest_orders::rest_session).delete(rest_orders::rest_close_session),
+                        )
                         .route("/api/v1/equity", get(rest_equity))
                         .route("/api/v1/run", get(rest_run))
                         .route("/api/v1/status", get(rest_status))
@@ -2794,7 +2850,14 @@ async fn rest_admin_account_open(
         return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
     };
     let account = xynthex_types::AccountId(req.account_id);
-    let max_sessions = req.max_sessions.unwrap_or(2).max(1);
+    // With REST order entry on, the account gets one more session: the
+    // registry keeps the last one for its REST session (ADR 0020), so the
+    // asked number stays the interactive one.
+    let max_sessions = req
+        .max_sessions
+        .unwrap_or(2)
+        .max(1)
+        .saturating_add(rest_orders::extra_slot(&s));
     let open = xynthex_core::venue::AccountOpen {
         account,
         max_sessions,

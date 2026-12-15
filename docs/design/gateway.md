@@ -3150,13 +3150,14 @@ clock mode are still not answered. `/api/v1/status` is the one path with
 no token: the same run fields and `runId`, nothing of an account or a
 feed.
 
-A query reads hub state; it never reaches ingress. REST has no order
-entry: an order needs a session, a session is a connection (section
-5.1), and a REST request is not one. The operator endpoints (speed,
-stop, session close) are XM4-16's (section 6.4). Alternative rejected:
-REST orders through an implicit per account session; that session would
-have no connection to close, so cancel on disconnect would have no
-meaning, and its `SessionClose` would be arbitrary.
+A query reads hub state; it never reaches ingress. Order entry over REST
+is 13.8.5 (issue #24): it goes through the account's REST session, which
+the edge opens and keeps for the run. The operator endpoints (speed,
+stop, session close) are XM4-16's (section 6.4). Until issue #24 an
+implicit per account session was rejected because it would have no
+connection to close; ADR 0020 gives its close and its cancel on
+disconnect a meaning (the session's close, `DELETE /api/v1/session`)
+and keeps a slot for it beside the interactive sessions.
 
 Errors are HTTP 400, 401 (`NotAuthorized`), 404 (`UnknownInstrument`
 in the view) and 503 (`IngressFull:hub`: the hub's request channel is
@@ -3433,6 +3434,85 @@ Marks and the index shown beside positions come from the feed view
 (I19). X-M4 has no P&L display: a correct one needs the entry cost of
 futures and the perpetual, which no output carries. The account's
 `equity`, `collateral`, `im` and `mm` come from the collateral view.
+
+#### 13.8.5 REST order entry (issue #24)
+
+Every order and trigger action of the WS order entry (13.8.4), over
+HTTPS with the account's token as `Authorization: Bearer`, answered
+synchronously. The decision and its alternatives are ADR 0020
+(`docs/adr/0020-rest-order-entry.md`); the user walkthrough is
+`docs/user/rest-orders.md`; the schemas are the OpenAPI document's
+(tag `Orders`).
+
+| Method and path | Action | WS frame |
+|---|---|---|
+| `POST /api/v1/orders` | a limit (`tif` `gtc` by default, `ioc`, `fok`) or market order | `newOrder` |
+| `GET /api/v1/orders` | the account's open orders, every session's | `accountSnapshot` rows |
+| `GET /api/v1/orders/{orderId}` | one order: its open row (or `null`) and its kept reports | |
+| `PUT /api/v1/orders/{orderId}` | replace (price and quantity) | `replaceOrder` by `orderId` |
+| `DELETE /api/v1/orders/{orderId}` | cancel; also another session's order of the account (5.4) | `cancelOrder` by `orderId` |
+| `GET`, `PUT`, `DELETE /api/v1/client-orders/{clOrdId}` | the same by the REST session's `clOrdId` | by `clOrdId` |
+| `POST /api/v1/triggers` | stop, stop limit, take profit on `last`, `mark` or `index`, `reduceOnly`, `oco` | `placeTrigger` |
+| `GET /api/v1/triggers` | the account's open triggers (13.8.3) | |
+| `DELETE /api/v1/triggers/{clOrdId}` | cancel a trigger of the REST session | `cancelTrigger` |
+| `GET /api/v1/fills?from=&limit=` | the account's fills from the report store (S7), paged by `acctSeq` | `fill` |
+| `GET`, `DELETE /api/v1/session` | the REST session; its close | `closeSession` |
+
+**The REST session.** The first order request of an account opens its
+REST session (a logon of kind `Rest`, `Registry::logon_kind`) with the
+token's proof; the edge keeps it for the run and sends every order
+request of the account through it, so its orders, `clOrdId`s and
+triggers stay manageable over REST. With REST order entry on
+(`gateway.rest_orders.enabled`, on in `serve`), the registry keeps one
+slot of `max_sessions` for it: an account with 2 or more gives
+interactive logons (WS, FIX, SBE) `max_sessions` minus 1, the REST
+session the last one; with 1 the kinds share it; an account has at most
+one REST session. `admin/account/open` adds 1 to the `max_sessions` it
+is given when REST order entry is on. Cancel on disconnect is
+`gateway.rest_orders.cod` (`on` by default) and applies at the REST
+session's close: `DELETE /api/v1/session` (after the requests in flight
+drain), an operator close, or the edge's end. The next order request
+opens a new session. The core sees a plain session: no input, tape or
+encoding changes.
+
+**Answers.** An account's order requests go one at a time; each is
+converted to its WS frame and then by `orders::command` or
+`orders::trigger`, so refusals carry the WS reason strings. It waits
+up to `gateway.rest_orders.wait_ms` (5,000) until the venue answered
+and the hub routed every report of that input, then answers
+`{outcome, reason?, orderId?, clOrdId?, triggerId?, status?, cumQty?,
+leaves?, reports}` with the reports as WS frames (`reqRef` is the
+request's number in the REST session):
+
+| Code | When |
+|---|---|
+| 200 | `accepted` |
+| 202 | `pending`: no answer within the wait |
+| 400 | an `edgeReject` (`InvalidClOrdId`, `UnknownOrderRef`, ...) or a body that is not the JSON (`Unsupported`) |
+| 401 | `NotAuthorized` |
+| 403 | `NotExternal`, `NotAuthorized` (an operator token, an account that cannot trade) |
+| 404 | `Unsupported` (REST order entry off), `SessionNotOpen` (`DELETE /api/v1/session` with none), `UnknownOrder` (a read) |
+| 409 | `DuplicateClOrdId` (another body under a used `clOrdId`), `SessionLimit`, `SessionNotOpen`, `RunEnded` |
+| 422 | the venue's `orderRejected`, `replaceRejected`, `cancelRejected`, `triggerRejected` with its reason |
+| 429 | `RateLimited` |
+| 503 | `IngressFull`, `IngressFull:hub` |
+
+**Idempotency.** The REST session keeps its last 10,000 requests. A
+`POST` with a `clOrdId` already used and the same body is answered
+with the first answer and `Idempotency-Replayed: true`; another body is
+409 `DuplicateClOrdId`; past the kept requests the venue refuses the
+reused id (`DuplicateClOrdId`, 422).
+
+**Rate limit.** `gateway.rest_orders.rate_limit`
+(`{max_commands, window_ms, exempt_cancels}`, none by default) is an
+`AccountRateLimiter` of the REST order routes only, cancels exempt when
+it says so; the gateway's ingress limiter (#27) is apart.
+
+**Tests.** `crates/xynthex-scenarios/tests/rest_orders.rs` runs the
+server against a live paced run: every action above, the reasons
+against a WS session's for the same requests, coexistence with a WS
+session, the close's cancel on disconnect, the rate limit and the
+routes off.
 
 ### 13.9 Invariants and tests
 

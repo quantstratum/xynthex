@@ -38,7 +38,7 @@ pub use auth::{
 pub use edge_limits::{Bucket, ClassLimits, Limited, RateLimiter, RateLimits};
 pub use rate_limit::{AccountRateLimiter, RateLimitPolicy};
 pub use registry::{
-    CloseQueued, ExternalAccount, GatewaySession, LogonOutcome, LogonRefused, PendingLogon,
-    Registry, RequestRef,
+    CloseQueued, ExternalAccount, GatewaySession, LogonKind, LogonOutcome, LogonRefused,
+    PendingLogon, Registry, RequestRef,
 };
 pub use s1::{Reason, S1};

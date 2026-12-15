@@ -62,19 +62,33 @@ impl<'de> Deserialize<'de> for SignedLots {
     }
 }
 
-/// An open order in the account view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An open order in the account view: the row of the WS `accountSnapshot`
+/// and `openOrder` messages and of REST `GET /api/v1/orders`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[allow(missing_docs)]
+#[schema(
+    description = "An open order: the row of the WebSocket `accountSnapshot` and `openOrder` messages."
+)]
 pub struct OpenOrder {
+    /// The venue's order id.
     pub order_id: Digits,
+    /// Its client id in its session.
     pub cl_ord_id: Digits,
+    /// The owner session; 0 for the venue (a liquidation order).
     pub session: u32,
+    /// The instrument id.
     pub instrument: u32,
+    /// `buy` or `sell`.
+    #[schema(value_type = crate::openapi::OrderSide)]
     pub side: String,
+    /// The limit price, ticks.
     pub price: Digits128,
+    /// Open lots.
     pub leaves: Digits,
+    /// Lots filled so far.
     pub cum_qty: Digits,
+    /// `new` or `partiallyFilled`.
+    #[schema(value_type = crate::openapi::OpenStatus)]
     pub status: String,
 }
 
