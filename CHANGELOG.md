@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-12-15
+
+### Fixed
+
+- Frontend: in the compact trade layout the order ticket's fields scroll inside their own box above a fixed action bar, so no row (the IM · FEE breakdown included) ever sits under Send or Place and the button keeps one position in every ticket state.
+- Frontend: a partly fillable market option order shows max loss and break-even for the part the book fills.
+- Frontend: a market order's Max size shows the binding limit and its reason (book depth, margin, cash, held XYZ or max order size).
+
 ## [1.0.15] - 2026-12-15
 
 ### Fixed
