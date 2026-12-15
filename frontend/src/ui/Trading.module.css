@@ -317,7 +317,9 @@ table td.sideCell {
 .ticketFields {
   display: contents;
 }
-.ticketFields:disabled > :not(.closedButton, .sendBar, [role='alert'], [role='status']) {
+.ticketFields:disabled
+  > :not(.ticketBody, .closedButton, .sendBar, [role='alert'], [role='status']),
+.ticketFields:disabled > .ticketBody > :not([role='alert'], [role='status']) {
   opacity: 0.55;
 }
 /* The send bar: the closed state's button in it keeps its own look. */
@@ -401,6 +403,87 @@ table td.sideCell {
 .stopShort > [class*='stickySubmit'],
 .ticketShort [class*='stickySubmit'] {
   padding-block: 0;
+}
+/* The fields over the action bar, the ticket's and its Stop tab's (QA
+   88): a column of their own at the ticket's spacing. In the Trade
+   screen's compact layout (below) they scroll when the ticket's row is
+   shorter than the ticket, under the bar, never behind it. */
+.ticketBody,
+.stopBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+@media (max-width: 1563px) {
+  /* The ticket is pinned under the book at its own height, capped so the
+     book keeps four levels a side (App.module.css): past the cap the
+     fields give way, never Send, Available or the status line. */
+  :global(#order-ticket) > .ticket {
+    min-height: 0;
+  }
+  /* On the Stop tab the side and type rows stay whole; its form gives way. */
+  :global(#order-ticket) > .ticket:has(+ .stopsTab:not([hidden])) {
+    flex: none;
+  }
+  :global(#order-ticket) > .stopsTab:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  /* Place at the bottom of the height the Stop tab keeps (QA 65), so it
+     stays at one place whether More is open or a limit price is asked. */
+  :global(#order-ticket) .stopForm,
+  :global(#order-ticket) .stopForm > .stopShort {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+  :global(#order-ticket) .ticketBody,
+  :global(#order-ticket) .stopBody {
+    flex: 0 1 auto;
+    min-height: 0;
+    /* Out to the panel's edges, so a focus ring is never cut by the box
+       and its scroll bar is at the panel's edge. */
+    margin: -2px -12px;
+    padding: 2px 12px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  :global(#order-ticket) .stopBody {
+    flex-grow: 1;
+  }
+  /* Place where Send is: under Send the bar keeps its note line (4 px
+     and 14 px, .sendNote), so switching the tab never moves the button. */
+  :global(#order-ticket) .stopForm > .stopShort > [class*='stickySubmit'] {
+    padding-bottom: calc(var(--space-4) + 14px);
+  }
+  /* Only the fields give way: Place, Available and the answers' line keep
+     their height (the answers' line has no minimum of its own). */
+  :global(#order-ticket) .stopForm > .stopShort > :not(.stopBody),
+  :global(#order-ticket) > .ticket > .ticketFields > :not(.ticketBody),
+  :global(#order-ticket) > .ticket > :not(.ticketFields) {
+    flex: none;
+  }
+  /* More to scroll to: the edge it is past fades. */
+  .ticketBody[data-more='below'],
+  .stopBody[data-more='below'] {
+    mask-image: linear-gradient(#000 calc(100% - 32px), rgb(0 0 0 / 15%));
+  }
+  .ticketBody[data-more='above'],
+  .stopBody[data-more='above'] {
+    mask-image: linear-gradient(rgb(0 0 0 / 15%), #000 24px);
+  }
+  .ticketBody[data-more='above below'],
+  .stopBody[data-more='above below'] {
+    mask-image: linear-gradient(
+      rgb(0 0 0 / 15%),
+      #000 24px,
+      #000 calc(100% - 32px),
+      rgb(0 0 0 / 15%)
+    );
+  }
 }
 /* Under the Stop tab's submit: the answers after Place only (a problem
    while typing is the preview line's), no line kept empty. */
