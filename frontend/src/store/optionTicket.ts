@@ -1,7 +1,16 @@
 // An option order's figures at expiry, exact from the price and the strike:
 // the premium, the maximum loss of the side, and the break-even underlying.
 
-import { exact, exactAdd, exactInt, exactMul, exactSub, type Exact } from '../units';
+import {
+  decimalsOf,
+  exact,
+  exactAdd,
+  exactDiv,
+  exactInt,
+  exactMul,
+  exactSub,
+  type Exact,
+} from '../units';
 import type { Instrument } from './market';
 import { notional } from './pnl';
 
@@ -14,26 +23,51 @@ export interface OptionPreview {
   readonly breakEven: Exact;
 }
 
-export function optionPreview(
+/** The quantity in units of the underlying: lots times the lot and the contract size. */
+const sizeOf = (i: Instrument, lots: bigint): Exact =>
+  exactMul(exactMul(exactInt(lots), exact(i.lot)), exact(i.contractSize));
+
+function previewAt(
   i: Instrument,
   side: 'buy' | 'sell',
-  ticks: bigint,
+  premium: Exact,
+  price: Exact,
   lots: bigint,
 ): OptionPreview {
-  const premium = notional(ticks, lots, i);
-  const price = exactMul(exactInt(ticks), exact(i.tick));
   const call = i.putCall === 'Call';
   const strike = exact(i.strike);
   const breakEven = call ? exactAdd(strike, price) : exactSub(strike, price);
   let maxLoss: Exact | null;
   if (side === 'buy') maxLoss = premium;
   else if (call) maxLoss = null;
-  else {
-    // A short put loses the strike less the premium, per unit, at zero.
-    const size = exactMul(exactMul(exactInt(lots), exact(i.lot)), exact(i.contractSize));
-    maxLoss = exactSub(exactMul(strike, size), premium);
-  }
+  // A short put loses the strike less the premium, per unit, at zero.
+  else maxLoss = exactSub(exactMul(strike, sizeOf(i, lots)), premium);
   return { premium, maxLoss, breakEven };
+}
+
+export function optionPreview(
+  i: Instrument,
+  side: 'buy' | 'sell',
+  ticks: bigint,
+  lots: bigint,
+): OptionPreview {
+  const price = exactMul(exactInt(ticks), exact(i.tick));
+  return previewAt(i, side, notional(ticks, lots, i), price, lots);
+}
+
+/**
+ * As `optionPreview` for a market order's premium walked through the book
+ * (QA 81): the price is the premium's average per unit of the underlying,
+ * four decimals past the tick's; `null` for no quantity.
+ */
+export function optionPreviewOfPremium(
+  i: Instrument,
+  side: 'buy' | 'sell',
+  premium: Exact,
+  lots: bigint,
+): OptionPreview | null {
+  const price = exactDiv(premium, sizeOf(i, lots), decimalsOf(i.tick) + 4);
+  return price === null ? null : previewAt(i, side, premium, price, lots);
 }
 
 /** The ticket's short name of an option: `1000-C` from `XYZ-20270129-1000-C`. */
