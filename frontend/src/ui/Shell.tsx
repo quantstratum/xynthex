@@ -30,11 +30,15 @@ import {
   formatTimeLeft,
   formatCountdown,
   formatSimTime,
+  formatBasis,
+  formatExpiryLeft,
+  formatExpiryUtc,
   showSigned,
   exactMul,
   exact,
   exactInt,
   priceDecimals,
+  settlementSpan,
   settlementText,
   type PublishedDecimal,
 } from '../units';
@@ -237,12 +241,21 @@ function Stat({
   label,
   title,
   note = false,
+  width,
+  valueClass,
   children,
 }: {
   label: string;
   title?: string;
   /** The label carries a note (dotted underline and the title): "since connect" values. */
   note?: boolean;
+  /**
+   * The value's least width in characters of the (monospaced) number font,
+   * so a value that changes or a countdown that ticks moves no stat after it.
+   */
+  width?: number;
+  /** A class for the value: a least width that changes with the layout (the expiry's). */
+  valueClass?: string | undefined;
   children: ReactNode;
 }) {
   return (
@@ -251,9 +264,34 @@ function Stat({
         {label}
         {note && <span className={styles.srOnly}> (since this client connected)</span>}
       </span>
-      <span className={ui.num}>{children}</span>
+      <span
+        className={valueClass === undefined ? ui.num : `${ui.num} ${valueClass}`}
+        {...(width === undefined ? {} : { style: { minWidth: `${String(width)}ch` } })}
+      >
+        {children}
+      </span>
     </span>
   );
+}
+
+/**
+ * The least widths of the instrument header's values, in characters (QA
+ * 80): a price to 9,999 at the tick's decimals (XYZ trades near 1,000), a signed change with its
+ * percent, the funding with its countdown, and a future's basis with its
+ * basis points (its expiry's is in App.module.css: it changes at 1280 px).
+ * Each has half a character more, so a text of the full length does not
+ * pass it by a fraction of a pixel.
+ */
+export function statWidths(dp: number) {
+  const fraction = dp > 0 ? dp + 1 : 0;
+  const slack = 0.5;
+  return {
+    price: 5 + fraction + slack,
+    change: 4 + fraction + 8 + slack,
+    volume: 9 + slack,
+    funding: 17 + slack,
+    basis: 3 + fraction + 3 + 10 + slack,
+  } as const;
 }
 
 const kindBadge = (i: Instrument): string =>
@@ -349,6 +387,9 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
   useStoreKey(store, `mark:${id}`);
   useStoreKey(store, `funding:${id}`);
   useStoreKey(store, 'reference');
+  // A future's time to expiry on the simulated clock, to the minute, as the
+  // options chain counts it (useMinute).
+  const minute = useMinute(store);
   const i = store.instrument(id);
   if (i === undefined) return null;
   const trades = store.trades(id);
@@ -377,8 +418,25 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
   const tone = (v: bigint) => (v > 0n ? ui.buy : v < 0n ? ui.sell : '');
   // A stat's title is its accessible name: the text on screen, at the
   // tick's decimals, never the published value's full digits (996.548502).
-  const markText = mark === null ? null : showPublished(mark, priceDecimals(i.tick));
-  const indexText = index === null ? null : showPublished(index.value, priceDecimals(i.tick));
+  const dp = priceDecimals(i.tick);
+  const widths = statWidths(dp);
+  const markText = mark === null ? null : showPublished(mark, dp);
+  const indexText = index === null ? null : showPublished(index.value, dp);
+  // A dated future: its expiry with the time left, its basis (mark minus
+  // index) and how it settles (ECON 7 and 9: in cash at A_T, the index
+  // TWAP of the fixings in the window before expiry, as its options).
+  const future = i.kind === 'Future';
+  const expiryText = future ? formatExpiryUtc(i.expiry) : null;
+  const leftText = future && minute !== null ? formatExpiryLeft(i.expiry, minute) : null;
+  const basisText =
+    future && mark !== null && index !== null ? formatBasis(mark, index.value, dp) : null;
+  const settleText =
+    future && i.settlementWindow !== undefined ? settlementText(i.settlementWindow) : null;
+  const settleTitle = `Settles in cash in ${i.quote ?? 'USDC'} at expiry, at the index TWAP of the fixings${
+    i.settlementWindow === undefined
+      ? ' in the settlement window'
+      : ` in the last ${settlementSpan(i.settlementWindow)}`
+  } before it (ECON 7, 9); the options of this expiry settle at the same price`;
   const pctText = (rate: PublishedDecimal) =>
     `${showSigned(exactMul(exact(rate), exactInt(100n)), 4)}%`;
   // The predicted rate of the next funding with its countdown (13.8.2),
@@ -407,25 +465,73 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
         <span className={styles.arrow} aria-hidden="true">
           {dir === 'down' ? '▼' : dir === 'up' ? '▲' : '•'}
         </span>
-        <span className={ui.num}>{last ? showPrice(last.price, i.tick) : '—'}</span>
+        <span className={ui.num} style={{ minWidth: `${String(widths.price)}ch` }}>
+          {last ? showPrice(last.price, i.tick) : '—'}
+        </span>
       </span>
       <span className={styles.ticker}>
-        <Stat label="Mark" {...(markText === null ? {} : { title: `Mark ${markText}` })}>
+        <Stat
+          label="Mark"
+          width={widths.price}
+          {...(markText === null ? {} : { title: `Mark ${markText}` })}
+        >
           {markText ?? '—'}
         </Stat>
         {/* Funding next to Mark: the narrow header drops the later stats first, whole. */}
         {i.kind === 'Perpetual' && (
-          <Stat label="Funding" {...(fundingText === null ? {} : { title: fundingTitle })}>
+          <Stat
+            label="Funding"
+            width={widths.funding}
+            {...(fundingText === null ? {} : { title: fundingTitle })}
+          >
             {fundingText ?? '—'}
             {countdown !== null && <span className={ui.muted}> · {countdown}</span>}
           </Stat>
         )}
-        <Stat label="Index" {...(indexText === null ? {} : { title: `Index ${indexText}` })}>
+        {/* A future's expiry and basis next to Mark, as the perpetual's funding. */}
+        {future && (
+          <Stat
+            label="Expiry"
+            valueClass={styles.expiryValue}
+            title={`Expiry ${expiryText ?? ''}${
+              leftText === null ? '' : leftText === 'expired' ? ', expired' : `, in ${leftText}`
+            } on the simulated clock. ${settleTitle}`}
+          >
+            {/* The date and time in UTC; under 1280 px the day alone (08 Jan),
+                so the expiry still shows beside Mark at 768 px. */}
+            <span className={styles.expiryLong} data-expiry="long">
+              {expiryText}
+            </span>
+            <span className={styles.expiryShort} data-expiry="short">
+              {formatExpiryShort(i.expiry)}
+            </span>
+            {leftText !== null && <span className={ui.muted}> · {leftText}</span>}
+          </Stat>
+        )}
+        {future && (
+          <Stat
+            label="Basis"
+            width={widths.basis}
+            title={
+              basisText === null
+                ? 'Basis: mark minus index, with its basis points of the index'
+                : `Basis ${basisText}: mark ${markText ?? ''} minus index ${indexText ?? ''}, with its basis points of the index`
+            }
+          >
+            {basisText ?? '—'}
+          </Stat>
+        )}
+        <Stat
+          label="Index"
+          width={widths.price}
+          {...(indexText === null ? {} : { title: `Index ${indexText}` })}
+        >
           {indexText ?? '—'}
         </Stat>
         <Stat
           label="Run change"
           note
+          width={widths.change}
           title="Since this client connected: the run's earlier trades are not on the wire"
         >
           {change === null ? (
@@ -441,10 +547,16 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
         <Stat
           label="Run volume"
           note
+          width={widths.volume}
           title={`In ${i.underlying ?? 'the underlying'}, since this client connected: the run's earlier trades are not on the wire`}
         >
           {totals === null ? '—' : showQuantity(totals.volume, underlyingStep(i))}
         </Stat>
+        {future && (
+          <Stat label="Settlement" title={settleTitle}>
+            {settleText ?? 'Cash · index TWAP'}
+          </Stat>
+        )}
       </span>
     </span>
   );

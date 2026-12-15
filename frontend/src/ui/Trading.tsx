@@ -26,8 +26,9 @@ import type { DustContext } from './sizeLimits';
 import type { Instrument, MarketStore } from '../store/market';
 import {
   averagePrice,
-  marketNotional,
   notional,
+  walkBook,
+  type BookWalk,
   positionStats,
   quoteOf,
   realizedByFill,
@@ -82,10 +83,15 @@ import {
   exactDiv,
 } from '../units';
 import { priceProblem, qtyProblem } from './fieldProblems';
-import { derivedNow } from '../store/greeks';
+import { shownNow, shownTitle } from '../store/greeks';
 import { scaledDelta } from '../store/volMath';
 import { fitTabs, onTabKeys, tabProps, useTabRoom } from './tabs';
-import { optionPreview, optionShortName, type OptionPreview } from '../store/optionTicket';
+import {
+  optionPreview,
+  optionPreviewOfPremium,
+  optionShortName,
+  type OptionPreview,
+} from '../store/optionTicket';
 import { exactGeometry } from './chart/geometry';
 import type { InstrumentId, Unknown } from '../wire/messages';
 import type { Cod, OpenOrder, OrderSide, OrdType, PositionView, Tif } from '../wire/orders';
@@ -953,7 +959,14 @@ export function TicketPanel({
                 data-estimates={estimates}
               >
                 {isOption ? (
-                  <OptionRows i={i} side={side} ordType={ordType} price={price} qty={qty} />
+                  <OptionRows
+                    i={i}
+                    side={side}
+                    ordType={ordType}
+                    price={price}
+                    qty={qty}
+                    market={market}
+                  />
                 ) : ordType === 'market' && market !== undefined ? (
                   <MarketNotional market={market} instrument={i} buy={buy} qty={qty} />
                 ) : (
@@ -1574,7 +1587,101 @@ export function ticketProblem(
   return p.qty ?? p.price;
 }
 
-/** A market order's notional, estimated on the live book at the touch ("—" when stale or too thin). */
+/** The ticket's quantity in lots, or `null` while it is empty or does not parse. */
+function ticketLots(qty: string, i: Instrument): bigint | null {
+  if (qty.trim() === '') return null;
+  try {
+    return parseQuantity(qty, i.lot);
+  } catch (e) {
+    if (!(e instanceof UnitsError)) throw e;
+    return null;
+  }
+}
+
+/**
+ * A market order's quantity walked through the live book on its far side
+ * (asks for a buy, bids for a sell): the one estimate of a market ticket,
+ * its notional or an option's premium. `null` while the stream is not open
+ * (the book would be stale), the quantity does not parse, or that side
+ * holds nothing.
+ */
+function useBookWalk(
+  market: MarketStore,
+  i: Instrument,
+  buy: boolean,
+  qty: string,
+): BookWalk | null {
+  useStoreKey(market, `book:${i.id}`);
+  useStoreKey(market, 'connection');
+  const lots = ticketLots(qty, i);
+  const book = market.connectionState() === 'open' ? market.book(i.id) : undefined;
+  return lots === null ? null : walkBook(buy ? book?.asks : book?.bids, lots, i);
+}
+
+/**
+ * What a market estimate adds when the far side holds less than the
+ * quantity (QA 81): how much it fills, and that the rest is cancelled (a
+ * market order's unfillable remainder is, as an IOC's); `null` otherwise.
+ */
+export function thinBookNote(walk: BookWalk | null, i: Instrument, buy: boolean): string | null {
+  if (walk === null || walk.filled === walk.wanted) return null;
+  return `The book's ${buy ? 'asks' : 'bids'} hold ${showQuantity(walk.filled as Lots, i.lot)} of ${showQuantity(
+    walk.wanted as Lots,
+    i.lot,
+  )}: the estimate is for those; a market order's unfilled rest is cancelled`;
+}
+
+/**
+ * A market order's estimate row: the walked notional or premium; "—" only
+ * when there is nothing to walk; "n of m" and the note in its title when
+ * the book cannot fill the whole quantity.
+ */
+function EstimateRow({
+  label,
+  walk,
+  i,
+  buy,
+}: {
+  label: string;
+  walk: BookWalk | null;
+  i: Instrument;
+  buy: boolean;
+}) {
+  const note = thinBookNote(walk, i, buy);
+  return (
+    <div className={ui.row}>
+      <span
+        className={`${ui.secondary} ${styles.estimateLabel}`}
+        title="Walked through the live book on the far side; the fill may differ"
+      >
+        {label}
+      </span>
+      <span
+        className={`${ui.num} ${styles.estimateValue}`}
+        {...(walk === null
+          ? {}
+          : {
+              title:
+                note === null
+                  ? `${formatExact(walk.cash)} USDC`
+                  : `${formatExact(walk.cash)} USDC. ${note}`,
+            })}
+      >
+        {walk === null ? '—' : `${showMoneyExact(walk.cash)} USDC`}
+        {walk !== null && note !== null && (
+          <span className={styles.fieldWarn}>
+            {' '}
+            <Icon name="warning" size={12} />{' '}
+            {`${showQuantity(walk.filled as Lots, i.lot)} of ${showQuantity(walk.wanted as Lots, i.lot)}`}
+            <span className={ui.srOnly}>. {note}</span>
+          </span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+/** A market order's notional, estimated on the live book (`useBookWalk`). */
 function MarketNotional({
   market,
   instrument: i,
@@ -1586,29 +1693,8 @@ function MarketNotional({
   buy: boolean;
   qty: string;
 }) {
-  useStoreKey(market, `book:${i.id}`);
-  useStoreKey(market, 'connection');
-  let lots: bigint | null = null;
-  try {
-    lots = qty.trim() === '' ? null : parseQuantity(qty, i.lot);
-  } catch (e) {
-    if (!(e instanceof UnitsError)) throw e;
-  }
-  const book = market.connectionState() === 'open' ? market.book(i.id) : undefined;
-  const est = lots === null ? null : marketNotional(buy ? book?.asks : book?.bids, lots, i);
-  return (
-    <div className={ui.row}>
-      <span
-        className={ui.secondary}
-        title="Walked through the live book on the far side; the fill may differ"
-      >
-        Notional (est.)
-      </span>
-      <span className={ui.num} {...(est === null ? {} : { title: `${formatExact(est)} USDC` })}>
-        {est === null ? '—' : `${showMoneyExact(est)} USDC`}
-      </span>
-    </div>
-  );
+  const walk = useBookWalk(market, i, buy, qty);
+  return <EstimateRow label="Notional (est.)" walk={walk} i={i} buy={buy} />;
 }
 
 /** The ticket's text as ticks and lots when it parses, for the notional only. */
@@ -1634,13 +1720,17 @@ function OptionRows({
   ordType,
   price,
   qty,
+  market,
 }: {
   i: Instrument;
   side: OrderSide;
   ordType: OrdType;
   price: string;
   qty: string;
+  market?: MarketStore | undefined;
 }) {
+  if (ordType === 'market' && market !== undefined)
+    return <OptionMarketRows market={market} i={i} side={side} qty={qty} />;
   let p: OptionPreview | null = null;
   if (ordType === 'limit') {
     try {
@@ -1649,21 +1739,68 @@ function OptionRows({
       if (!(e instanceof UnitsError)) throw e;
     }
   }
-  const money = (v: Exact | null | undefined) =>
-    v === null || v === undefined ? '—' : `${showMoneyExact(v)} USDC`;
+  return (
+    <>
+      <div className={ui.row}>
+        <span className={ui.secondary}>{ordType === 'market' ? 'Premium (est.)' : 'Premium'}</span>
+        <span className={ui.num} title={p === null ? undefined : formatExact(p.premium)}>
+          {optionMoney(p?.premium)}
+        </span>
+      </div>
+      <OptionOutcome i={i} side={side} p={p} />
+    </>
+  );
+}
+
+const optionMoney = (v: Exact | null | undefined) =>
+  v === null || v === undefined ? '—' : `${showMoneyExact(v)} USDC`;
+
+/**
+ * A market option ticket (QA 81): the premium walked through the live book
+ * as the notional of a perpetual's is, and the max loss and break-even of
+ * that premium when the book fills the whole quantity.
+ */
+function OptionMarketRows({
+  market,
+  i,
+  side,
+  qty,
+}: {
+  market: MarketStore;
+  i: Instrument;
+  side: OrderSide;
+  qty: string;
+}) {
+  const walk = useBookWalk(market, i, side === 'buy', qty);
+  const p =
+    walk === null || walk.filled !== walk.wanted
+      ? null
+      : optionPreviewOfPremium(i, side, walk.cash, walk.wanted);
+  return (
+    <>
+      <EstimateRow label="Premium (est.)" walk={walk} i={i} buy={side === 'buy'} />
+      <OptionOutcome i={i} side={side} p={p} />
+    </>
+  );
+}
+
+/** An option order's max loss and break-even at expiry, from its preview. */
+function OptionOutcome({
+  i,
+  side,
+  p,
+}: {
+  i: Instrument;
+  side: OrderSide;
+  p: OptionPreview | null;
+}) {
   const dp = priceDecimals(i.tick);
   return (
     <>
       <div className={ui.row}>
-        <span className={ui.secondary}>Premium</span>
-        <span className={ui.num} title={p === null ? undefined : formatExact(p.premium)}>
-          {money(p?.premium)}
-        </span>
-      </div>
-      <div className={ui.row}>
         <span className={ui.secondary}>Max loss ({side === 'buy' ? 'long' : 'short'})</span>
         <span className={ui.num}>
-          {p === null ? '—' : p.maxLoss === null ? 'Unbounded' : money(p.maxLoss)}
+          {p === null ? '—' : p.maxLoss === null ? 'Unbounded' : optionMoney(p.maxLoss)}
         </span>
       </div>
       <div className={ui.row}>
@@ -2346,18 +2483,24 @@ const KIND_LABEL: Partial<Record<string, string>> = {
 /**
  * A position's delta in the underlying: the size for a linear instrument;
  * for an option, its Black-76 delta (derived from the mark and the
- * forward) times the size and the contract size.
+ * forward, or from the smile when the mark has no IV: QA 83) times the
+ * size and the contract size.
  */
 export function positionDelta(market: MarketStore, i: Instrument, lots: bigint): string {
   const size = exactMul(exactMul(exactInt(lots), exact(i.lot)), exact(i.contractSize));
   if (i.kind !== 'Option') return showSigned(size, 2);
-  const d = derivedNow(market, i);
+  const d = shownNow(market, i);
   return d === null ? '—' : formatSignedGeometry(scaledDelta(d.delta, exactGeometry(size)), 2);
 }
 
 function DeltaCell({ market, i, lots }: { market: MarketStore; i: Instrument; lots: bigint }) {
+  const d = i.kind === 'Option' ? shownNow(market, i) : null;
   return (
-    <td title={i.kind === 'Option' ? 'Derived: Black-76 on the mark and the forward' : undefined}>
+    <td
+      title={i.kind === 'Option' ? shownTitle(d) : undefined}
+      className={d?.model ? ui.model : undefined}
+      data-model={d?.model ? true : undefined}
+    >
       {positionDelta(market, i, lots)}
     </td>
   );
@@ -2831,10 +2974,25 @@ export function Collateral({
 }
 
 /**
- * The account's events, the same rows as Portfolio's (`accountTimeline`),
- * each with its time; the fills are in the Fills tab beside it.
+ * The account's events (`accountTimeline`), each with its time: the one
+ * list the Trade screen's Account events tab and Portfolio's side column
+ * both show, fills included (QA 79). With `only` ("This instrument") the
+ * events of that instrument and the account's own, which name none.
  */
-export function AccountEvents({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
+export function AccountEvents({
+  orders,
+  market,
+  only = null,
+  className = styles.events,
+  heading = null,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  only?: InstrumentId | null;
+  className?: string;
+  /** Portfolio's panel title. */
+  heading?: ReactNode;
+}) {
   const liq = useAccount(orders.account, 'liquidation');
   const events = useAccount(orders.account, 'events');
   // The replay's end (the history loaded) is a session change.
@@ -2843,13 +3001,30 @@ export function AccountEvents({ orders, market }: { orders: OrdersClient; market
   const a = orders.account;
   // Built and sorted once per change of what it reads, not on every render.
   const list = useMemo(
-    () => accountTimeline(orders, market, 50, { fills: false }),
+    () => accountTimeline(orders, market, 50, { only }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the versions are the stores' change signals
-    [orders, market, events, liq, session, instruments],
+    [orders, market, only, events, liq, session, instruments],
   );
+  const loaded = a.historyLoaded();
+  const gap = a.replayGap();
+  const symbol = only === null ? null : (market.instrument(only)?.symbol ?? String(only));
   return (
-    <section className={styles.events} aria-label="account events">
-      <TimelineList list={list} loaded={a.historyLoaded()} />
+    <section className={className} aria-label="account events">
+      {heading}
+      <TimelineList list={list} loaded={loaded} />
+      {symbol !== null && (
+        <p className={styles.note}>
+          {symbol} events, with the account's own (session, liquidation); untick This instrument to
+          see every instrument.
+        </p>
+      )}
+      {list.length > 0 && !loaded && <p className={styles.note}>{HISTORY_NOT_LOADED}.</p>}
+      {gap !== null && (
+        <p className={styles.note}>
+          Reports before {gap.toString()} are no longer kept by the server: earlier events are not
+          listed.
+        </p>
+      )}
       <KeptNote shown={a.rejectionList().length} total={a.rejectionCount()} />
     </section>
   );
@@ -3915,7 +4090,7 @@ export function AccountTabs({
           {tab === 'orders' && <OpenTriggers orders={orders} market={market} />}
           {tab === 'fills' && <Fills orders={orders} market={market} only={filter} />}
           {tab === 'history' && <OrderHistory orders={orders} market={market} only={filter} />}
-          {tab === 'events' && <AccountEvents orders={orders} market={market} />}
+          {tab === 'events' && <AccountEvents orders={orders} market={market} only={filter} />}
         </div>
       )}
     </section>

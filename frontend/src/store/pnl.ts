@@ -182,24 +182,35 @@ export function positionStats(
   return { stats, complete };
 }
 
+/** A market order walked through the live book: the cash of what the levels hold, and how much they hold. */
+export interface BookWalk {
+  /** The notional (or an option's premium) of the lots the levels fill, in the quote. */
+  readonly cash: Exact;
+  /** The lots the levels fill: `wanted` when the book is deep enough. */
+  readonly filled: bigint;
+  /** The lots asked for. */
+  readonly wanted: bigint;
+}
+
 /**
- * A market order's estimated notional: the quantity walked through the
- * live levels of one side (asks for a buy, bids for a sell), or `null`
- * when the book is missing or too thin for the whole quantity.
+ * A market order's quantity walked through the live levels of one side
+ * (asks for a buy, bids for a sell), best first: the notional (an option's
+ * premium) of what they fill and how much that is; `null` when the book is
+ * missing or that side holds nothing.
  */
-export function marketNotional(
+export function walkBook(
   levels: readonly { readonly price: bigint; readonly qty: bigint }[] | undefined,
   lots: bigint,
   i: Instrumented,
-): Exact | null {
+): BookWalk | null {
   if (levels === undefined || lots <= 0n) return null;
   let left = lots;
-  let sum = exactInt(0n);
+  let cash = exactInt(0n);
   for (const l of levels) {
     if (left === 0n) break;
     const take = l.qty < left ? l.qty : left;
-    sum = exactAdd(sum, notional(l.price, take, i));
+    cash = exactAdd(cash, notional(l.price, take, i));
     left -= take;
   }
-  return left === 0n ? sum : null;
+  return left === lots ? null : { cash, filled: lots - left, wanted: lots };
 }

@@ -771,6 +771,29 @@
   color: var(--text-muted);
 }
 
+/* A future's expiry (QA 80): its least width holds the longest text, so
+   the countdown never moves the stats after it: `2027-01-08 08:00 UTC ·
+   364d 23h` (31 characters), and under 1280 px the day alone, `08 Jan ·
+   364d 23h` (17), which keeps it beside Mark at 1024 px; half a character
+   more for sub-pixel rounding, as statWidths. */
+.expiryValue {
+  min-width: 31.5ch;
+}
+.expiryShort {
+  display: none;
+}
+@media (width < 1280px) {
+  .expiryValue {
+    min-width: 17.5ch;
+  }
+  .expiryLong {
+    display: none;
+  }
+  .expiryShort {
+    display: inline;
+  }
+}
+
 /* "Since connect" labels: a dotted underline says the title carries a note. */
 .noted {
   text-decoration: underline dotted;

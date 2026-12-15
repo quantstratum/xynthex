@@ -282,15 +282,18 @@ export function formatLagMs(ns: bigint): string {
  * before expiry.
  */
 export function settlementText(windowNs: bigint): string {
+  return `Cash · index TWAP, last ${settlementSpan(windowNs)}`;
+}
+
+/** A settlement window's length as text: `5 min`, `30 s`, `1.5 s`. */
+export function settlementSpan(windowNs: bigint): string {
   if (windowNs < 0n) throw new UnitsError(`negative duration: ${windowNs}`);
   const ms = windowNs / 1_000_000n;
-  const span =
-    ms % 60_000n === 0n
-      ? `${(ms / 60_000n).toString()} min`
-      : ms % 1_000n === 0n
-        ? `${(ms / 1_000n).toString()} s`
-        : `${formatScaled({ mantissa: ms, scale: 3 })} s`;
-  return `Cash · index TWAP, last ${span}`;
+  return ms % 60_000n === 0n
+    ? `${(ms / 60_000n).toString()} min`
+    : ms % 1_000n === 0n
+      ? `${(ms / 1_000n).toString()} s`
+      : `${formatScaled({ mantissa: ms, scale: 3 })} s`;
 }
 
 /** A wall clock duration in ms as `mm:ss` (minutes past 59 keep counting), for countdowns and elapsed time. */
@@ -758,6 +761,37 @@ export function formatCountdown(then: bigint, now: bigint): string {
   if (m === 0n) return '<1m';
   if (m >= 1440n) return `${String(m / 1440n)}d ${String((m / 60n) % 24n)}h`;
   return `${String(m / 60n)}h ${String(m % 60n).padStart(2, '0')}m`;
+}
+
+/**
+ * A dated instrument's expiry to the minute, as the futures header writes
+ * it: `2027-01-08 08:00 UTC`.
+ */
+export const formatExpiryUtc = (ns: bigint): string => `${formatSimTime(ns).slice(0, 16)} UTC`;
+
+/**
+ * The time left to an expiry on the futures header, on the simulated
+ * clock: the countdown (`3d 7h`, `7h 05m`, `<1m`), `expired` once reached.
+ */
+export const formatExpiryLeft = (then: bigint, now: bigint): string =>
+  then - now <= 0n ? 'expired' : formatCountdown(then, now);
+
+/**
+ * A future's basis, mark minus index: signed at `dp` decimals, then in
+ * basis points of the index to one decimal (`+1.25 · +12.5 bps`); `null`
+ * without a positive index.
+ */
+export function formatBasis(
+  mark: PublishedDecimal,
+  index: PublishedDecimal,
+  dp: number,
+): string | null {
+  const ix = exact(index);
+  if (exactSign(ix) <= 0) return null;
+  const d = exactSub(exact(mark), ix);
+  const bps = exactDiv(exactMul(d, exactInt(10_000n)), ix, 1);
+  if (bps === null) return null;
+  return `${showSigned(d, dp)} · ${showSigned(bps, 1)} bps`;
 }
 
 /** A derived fraction (an implied volatility) as a percent with `d` decimals: `46.3%`. */

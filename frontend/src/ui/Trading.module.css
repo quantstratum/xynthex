@@ -663,6 +663,18 @@ table td.sideCell {
 .fieldWarn {
   color: var(--status-sealing);
 }
+/* A market estimate stays one line (QA 81): when the book is thinner than
+   the quantity its "n of m" ends in an ellipsis on a narrow ticket, never
+   a second line that moves what is under it; the whole note is its title. */
+.estimateValue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.estimateLabel {
+  white-space: nowrap;
+}
 
 /* An open order's problems and feedback, in a full-width row under it:
    the sticky action cell keeps its buttons only. */

@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.14] - 2026-12-15
+
+### Added
+
+- Frontend: a dated future's header shows its expiry (date, UTC time and time left on the simulated clock), its basis (mark minus index, also in bps) and how it settles (cash, against the index TWAP before expiry).
+- Frontend: a market option ticket estimates the premium from the book ("Premium (est.)"), with max loss and break-even; a book that cannot fill the whole quantity is noted, for options and for the perpetual and futures notional alike.
+
+### Fixed
+
+- Frontend: the terminal's Account events tab lists fills like the Portfolio panel (one list in both places), comes back after a reload, and "This instrument" filters by each event's instrument; fill lines name the instrument.
+- Frontend: options with no invertible implied volatility (deep in or out of the money) show greeks from the smile at their strike on both legs, in italics, instead of "–" on one leg and a noise IV on the other; deep in the money calls show delta 1.00 and puts -1.00.
+
 ## [1.0.13] - 2026-12-15
 
 ### Fixed

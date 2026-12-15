@@ -25,6 +25,33 @@ export function ivAtDelta(points: readonly SmilePoint[], delta: number): number 
   return null;
 }
 
+/** One strike of the smile: its strike and IV (derived), as numbers. */
+export interface StrikeIv {
+  readonly strike: number;
+  readonly iv: number;
+}
+
+/**
+ * The smile's IV at `strike` (QA 83): linear in the strike between the two
+ * nearest nodes, flat beyond the first and the last; null with no node.
+ */
+export function ivAtStrike(nodes: readonly StrikeIv[], strike: number): number | null {
+  const s = [...nodes].sort((a, b) => a.strike - b.strike);
+  const first = s[0];
+  const last = s[s.length - 1];
+  if (first === undefined || last === undefined) return null;
+  if (strike <= first.strike) return first.iv;
+  if (strike >= last.strike) return last.iv;
+  for (let n = 1; n < s.length; n++) {
+    const a = s[n - 1];
+    const b = s[n];
+    if (a === undefined || b === undefined || strike > b.strike) continue;
+    if (b.strike === a.strike) return a.iv;
+    return a.iv + ((b.iv - a.iv) * (strike - a.strike)) / (b.strike - a.strike);
+  }
+  return last.iv;
+}
+
 /**
  * The 25-delta risk reversal and butterfly, in volatility points:
  * `RR = IV(25Δ call) - IV(25Δ put)`, `BF = (IV(25Δ call) + IV(25Δ put)) / 2 - ATM IV`.

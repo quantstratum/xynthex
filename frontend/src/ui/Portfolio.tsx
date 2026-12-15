@@ -5,7 +5,7 @@
 // account events. The curve, IM by instrument and the IM column come from
 // the gateway (XM8-16); an option's delta is derived with Black-76.
 
-import { useId, useMemo, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { MarketClient } from '../client/market';
 import type { Instrument, MarketStore } from '../store/market';
 import { entryClosed } from '../store/run';
@@ -42,11 +42,11 @@ import { XYChart } from './chart/XYChart';
 import { downloadFillsCsv, missingTitle, runRealized } from './RunStates';
 import { PreviousRunNote, PROVISIONAL_EXPORT } from './PreviousRun';
 import {
+  AccountEvents,
   closeAllPlan,
   ConfirmBar,
   Fills,
   isPosition,
-  KeptNote,
   nothingToClose,
   OpenOrders,
   OrderHistory,
@@ -56,7 +56,6 @@ import {
 } from './Trading';
 import { onTabKeys, tabProps } from './tabs';
 import { liquidationText } from './liquidation';
-import { accountTimeline, TimelineList } from './AccountTimeline';
 
 export { accountTimeline, type TimelineEvent } from './AccountTimeline';
 import styles from './Portfolio.module.css';
@@ -663,26 +662,15 @@ export function markerLeft(h: { ratio: Exact | null; zone: string }): string {
     : formatExact(healthPosition(h.ratio), 1);
 }
 
+/** Account events: the same list as the Trade screen's tab (QA 79). */
 function Timeline({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
-  const events = useAccount(orders.account, 'events');
-  const liq = useAccount(orders.account, 'liquidation');
-  const session = useAccount(orders.account, 'session');
-  const instruments = useStoreKey(market, 'instruments');
-  // Built and sorted once per change of what it reads, not on every render.
-  const list = useMemo(
-    () => accountTimeline(orders, market),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the versions are the stores' change signals
-    [orders, market, events, liq, session, instruments],
-  );
   return (
-    <section className={`${ui.panel} ${styles.side}`} aria-label="account events">
-      <h2 className={`${ui.panelHeader} ${styles.h2}`}>Account events</h2>
-      <KeptNote
-        shown={orders.account.rejectionList().length}
-        total={orders.account.rejectionCount()}
-      />
-      <TimelineList list={list} loaded={orders.account.historyLoaded()} />
-    </section>
+    <AccountEvents
+      orders={orders}
+      market={market}
+      className={`${ui.panel} ${styles.side}`}
+      heading={<h2 className={`${ui.panelHeader} ${styles.h2}`}>Account events</h2>}
+    />
   );
 }
 
