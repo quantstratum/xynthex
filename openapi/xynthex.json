@@ -2,12 +2,12 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Xynthex REST API",
-    "description": "Queries and order entry of the Xynthex exchange: the run's status, reference data, books, recent trades, candles, the token's own account views, and orders and trigger orders (tag Orders) through the account's REST session, answered with the venue's own reports and the WebSocket's reasons.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A path id that is not a number of its type (`u32`; `u64` for order and client ids) is a plain text 400, an unknown path an empty 404.",
+    "description": "Queries and order entry of the Xynthex exchange: the run's status, reference data, books, recent trades, candles, the token's own account views, and orders and trigger orders (tag Orders) through the account's REST session, answered with the venue's own reports and the WebSocket's reasons.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A path id that is not a number of its type (`u32`; `u64` for order and client ids) is a plain text 400, an unknown path an empty 404.\n\n**Rate limits.** Every request counts against its token's account and its client address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in seconds: wait that long before the next request.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.0.15"
+    "version": "1.0.16"
   },
   "servers": [
     {
@@ -31,6 +31,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StatusAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -66,6 +88,28 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -130,6 +174,28 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -223,6 +289,28 @@
               }
             }
           },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -276,6 +364,28 @@
               }
             }
           },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -325,6 +435,28 @@
                 },
                 "example": {
                   "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -418,6 +550,28 @@
               }
             }
           },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -503,6 +657,28 @@
                 },
                 "example": {
                   "reason": "UnknownInstrument"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -611,6 +787,28 @@
                 },
                 "example": {
                   "reason": "UnknownInstrument"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -760,6 +958,28 @@
               }
             }
           },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
           "503": {
             "description": "`Unsupported:history`: the history store could not be read. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).",
             "content": {
@@ -882,6 +1102,28 @@
               }
             }
           },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
           "503": {
             "description": "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).",
             "content": {
@@ -944,6 +1186,28 @@
                 },
                 "example": {
                   "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -1079,7 +1343,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1153,6 +1426,28 @@
                 },
                 "example": {
                   "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
@@ -1237,7 +1532,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1380,7 +1684,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1495,7 +1808,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1651,7 +1973,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1797,7 +2128,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1912,7 +2252,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2068,7 +2417,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2214,7 +2572,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2362,7 +2729,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2491,7 +2867,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2570,7 +2955,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2647,7 +3041,16 @@
             }
           },
           "429": {
-            "description": "Past the REST order routes' rate limit: `RateLimited`.",
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2682,6 +3085,28 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
                 }
               }
             }
