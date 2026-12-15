@@ -144,9 +144,9 @@ describe('the account timeline', () => {
     const orders = { account, accountId: () => 417 } as unknown as OrdersClient;
     const list = accountTimeline(orders, market([perp], {}));
     expect(list.map((e) => e.kind)).toEqual(['Fill', 'Order rejected', 'Fill', 'Session']);
-    expect(list[0]?.detail).toBe('6 SELL 0.50 @ 1,001.00');
+    expect(list[0]?.detail).toBe('SELL 0.50 XYZ-PERP @ 1,001.00');
     expect(list[1]?.detail).toBe('The price must be above 0 · ZeroPrice');
-    expect(list[2]?.detail).toBe('5 BUY 1.00 @ 1,000.00 taker');
+    expect(list[2]?.detail).toBe('BUY 1.00 XYZ-PERP @ 1,000.00 taker');
     expect(list[3]?.detail).toBe('session 12 · acct 417 · COD on');
     expect(accountTimeline(orders, market([perp], {}), 2)).toHaveLength(2);
   });

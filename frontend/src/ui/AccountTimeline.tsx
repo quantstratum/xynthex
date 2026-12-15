@@ -1,12 +1,23 @@
 // The account's events, one list for both places that show them: the
 // Portfolio side column and the Trade screen's Account events tab. They
-// read the same source and show the same rows (Trade leaves out the fills,
-// which its Fills tab beside it lists), so one cannot say "No account
-// events yet" while the other lists the session.
+// read the same source and show the same rows, fills included (QA 79: Trade
+// left the fills out, so after four fills it listed the session alone), so
+// one cannot say "No account events yet" while the other lists the session.
+//
+// The source is the account store: live reports, and after a reload the
+// replay the order session asks for when it opens (the gateway keeps the
+// run's reports; a replay gap says where the kept ones start).
+//
+// "This instrument" keeps the events of that instrument and the account's
+// own, which name none (the session, the liquidation state, an edge
+// rejection): they concern every instrument, so they stay listed, and the
+// panel says so under the list.
 
 import type { OrdersClient } from '../client/orders';
+import type { FillEvent } from '../store/account';
 import type { MarketStore } from '../store/market';
 import { formatSimTime, showPrice, showQuantity } from '../units';
+import type { InstrumentId } from '../wire/messages';
 import { adlText, liquidationText } from './liquidation';
 import { noteText } from './OpenTriggers';
 import { rejectLine } from './rejects';
@@ -37,41 +48,54 @@ export interface TimelineEvent {
   /** A longer text for the detail's title (a reject's reason in plain words). */
   readonly title?: string | undefined;
   readonly key: string;
-}
-
-/** One line of the account timeline. */
-export interface TimelineEvent {
-  readonly t: bigint | null;
-  readonly kind: string;
-  readonly tone: 'buy' | 'sell' | 'neutral';
-  readonly detail: string;
-  /** A longer text for the detail's title (a reject's reason in plain words). */
-  readonly title?: string | undefined;
-  readonly key: string;
+  /** The instrument it is about; `null` for the account's own (the session, the liquidation). */
+  readonly instrument: InstrumentId | null;
 }
 
 /**
- * The account's events, newest first: fills (unless left out), rejections,
- * settlements, ADL closes, session-closed trigger cancels, the liquidation
- * state and the open session.
+ * A fill as a line that names its instrument (QA 82): "BUY 100
+ * XYZ-20270108 @ 1,003.42 taker". Its order and trade are in the line's
+ * title (`fillTitle`), so the line fits Portfolio's narrow column.
+ */
+export function fillText(market: MarketStore, f: FillEvent): string {
+  const i = market.instrument(f.instrument);
+  const qty = i ? showQuantity(f.qty, i.lot) : f.qty.toString();
+  const price = i ? showPrice(f.price, i.tick) : f.price.toString();
+  const symbol = i?.symbol ?? `instrument ${String(f.instrument)}`;
+  const liq = f.liquidity === undefined ? '' : ` ${f.liquidity}`;
+  return `${nameOf(f.side).toUpperCase()} ${qty} ${symbol} @ ${price}${liq}`;
+}
+
+/** A fill line's title: its order, and its trade when the report names it. */
+export function fillTitle(f: FillEvent): string {
+  const trade = f.tradeId === undefined ? '' : `, trade ${f.tradeId.toString()}`;
+  return `Order ${f.orderId.toString()}${trade}`;
+}
+
+/**
+ * The account's events, newest first: fills, rejections, settlements, ADL
+ * closes, session-closed trigger cancels, the liquidation state and the
+ * open session. With `only`, the events of that instrument and the
+ * account's own (no instrument), which stay listed.
  */
 export function accountTimeline(
   orders: OrdersClient,
   market: MarketStore,
   kept = 50,
-  { fills = true }: { fills?: boolean } = {},
+  { only = null }: { only?: InstrumentId | null } = {},
 ): TimelineEvent[] {
   const a = orders.account;
   const d = a.decimals();
   const out: TimelineEvent[] = [];
-  for (const f of fills ? a.fillList() : []) {
-    const i = market.instrument(f.instrument);
+  for (const f of a.fillList()) {
     out.push({
       t: f.t,
       kind: 'Fill',
       tone: 'neutral',
       key: `f${f.acctSeq.toString()}`,
-      detail: `${f.orderId.toString()} ${nameOf(f.side).toUpperCase()} ${i ? showQuantity(f.qty, i.lot) : f.qty.toString()} @ ${i ? showPrice(f.price, i.tick) : f.price.toString()}${f.liquidity === undefined ? '' : ` ${f.liquidity}`}`,
+      instrument: f.instrument,
+      detail: fillText(market, f),
+      title: fillTitle(f),
     });
   }
   // A rejection's key is its own fields, not its place in the list: a new
@@ -86,6 +110,7 @@ export function accountTimeline(
       kind: REJECTED[r.kind],
       tone: 'sell',
       key: n === 0 ? base : `${base}#${String(n)}`,
+      instrument: r.instrument ?? null,
       detail: `${typeof r.reason === 'string' ? rejectLine(r.reason, r.text) : `unknown ${r.reason.unknown}`}${r.orderId === 0n ? '' : ` · order ${r.orderId.toString()}`}`,
     });
   }
@@ -95,6 +120,7 @@ export function accountTimeline(
       kind: 'Settled',
       tone: 'neutral',
       key: `st${s.seq.toString()}:${String(s.instrument)}`,
+      instrument: s.instrument,
       detail: settledText(market, s, d),
     });
   }
@@ -105,6 +131,7 @@ export function accountTimeline(
       kind: 'ADL close',
       tone: 'sell',
       key: `a${x.acctSeq.toString()}`,
+      instrument: x.instrument,
       detail: adlText(x, i, d),
     });
   }
@@ -116,6 +143,7 @@ export function accountTimeline(
       kind: 'Trigger cancelled',
       tone: 'sell',
       key: `tc${n.acctSeq.toString()}`,
+      instrument: n.row?.instrument ?? null,
       detail: noteText(market, n),
     });
   }
@@ -126,6 +154,7 @@ export function accountTimeline(
       kind: 'Liquidation',
       tone: 'sell',
       key: 'liq',
+      instrument: null,
       detail: liquidationText(liq),
     });
   }
@@ -138,11 +167,16 @@ export function accountTimeline(
       kind: 'Session',
       tone: 'neutral',
       key: 's',
+      instrument: null,
       detail: `session ${String(session)} · acct ${String(orders.accountId() ?? '—')} · COD ${nameOf(a.sessionCod() ?? 'none')}`,
     });
   }
-  out.sort((x, y) => (x.t === y.t ? 0 : x.t === null ? 1 : y.t === null ? -1 : x.t > y.t ? -1 : 1));
-  return out.slice(0, kept);
+  const shown =
+    only === null ? out : out.filter((e) => e.instrument === null || e.instrument === only);
+  shown.sort((x, y) =>
+    x.t === y.t ? 0 : x.t === null ? 1 : y.t === null ? -1 : x.t > y.t ? -1 : 1,
+  );
+  return shown.slice(0, kept);
 }
 
 /** The timeline's rows (time, kind, detail), or why there are none. */

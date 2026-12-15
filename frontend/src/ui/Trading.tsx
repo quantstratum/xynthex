@@ -2831,10 +2831,25 @@ export function Collateral({
 }
 
 /**
- * The account's events, the same rows as Portfolio's (`accountTimeline`),
- * each with its time; the fills are in the Fills tab beside it.
+ * The account's events (`accountTimeline`), each with its time: the one
+ * list the Trade screen's Account events tab and Portfolio's side column
+ * both show, fills included (QA 79). With `only` ("This instrument") the
+ * events of that instrument and the account's own, which name none.
  */
-export function AccountEvents({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
+export function AccountEvents({
+  orders,
+  market,
+  only = null,
+  className = styles.events,
+  heading = null,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  only?: InstrumentId | null;
+  className?: string;
+  /** Portfolio's panel title. */
+  heading?: ReactNode;
+}) {
   const liq = useAccount(orders.account, 'liquidation');
   const events = useAccount(orders.account, 'events');
   // The replay's end (the history loaded) is a session change.
@@ -2843,13 +2858,30 @@ export function AccountEvents({ orders, market }: { orders: OrdersClient; market
   const a = orders.account;
   // Built and sorted once per change of what it reads, not on every render.
   const list = useMemo(
-    () => accountTimeline(orders, market, 50, { fills: false }),
+    () => accountTimeline(orders, market, 50, { only }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the versions are the stores' change signals
-    [orders, market, events, liq, session, instruments],
+    [orders, market, only, events, liq, session, instruments],
   );
+  const loaded = a.historyLoaded();
+  const gap = a.replayGap();
+  const symbol = only === null ? null : (market.instrument(only)?.symbol ?? String(only));
   return (
-    <section className={styles.events} aria-label="account events">
-      <TimelineList list={list} loaded={a.historyLoaded()} />
+    <section className={className} aria-label="account events">
+      {heading}
+      <TimelineList list={list} loaded={loaded} />
+      {symbol !== null && (
+        <p className={styles.note}>
+          {symbol} events, with the account's own (session, liquidation); untick This instrument to
+          see every instrument.
+        </p>
+      )}
+      {list.length > 0 && !loaded && <p className={styles.note}>{HISTORY_NOT_LOADED}.</p>}
+      {gap !== null && (
+        <p className={styles.note}>
+          Reports before {gap.toString()} are no longer kept by the server: earlier events are not
+          listed.
+        </p>
+      )}
       <KeptNote shown={a.rejectionList().length} total={a.rejectionCount()} />
     </section>
   );
@@ -3915,7 +3947,7 @@ export function AccountTabs({
           {tab === 'orders' && <OpenTriggers orders={orders} market={market} />}
           {tab === 'fills' && <Fills orders={orders} market={market} only={filter} />}
           {tab === 'history' && <OrderHistory orders={orders} market={market} only={filter} />}
-          {tab === 'events' && <AccountEvents orders={orders} market={market} />}
+          {tab === 'events' && <AccountEvents orders={orders} market={market} only={filter} />}
         </div>
       )}
     </section>
