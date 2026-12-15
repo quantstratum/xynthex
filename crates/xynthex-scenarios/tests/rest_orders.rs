@@ -894,25 +894,6 @@ fn the_order_writes_take_the_shared_order_entry_tokens() {
     venue.end();
 }
 
-/// The best ask of the spot book over REST, once there is one.
-fn best_ask(addr: SocketAddr) -> u128 {
-    for _ in 0..3_000 {
-        let book = http(addr, "GET", &format!("/api/v1/book/{}", SPOT_ID.0), None);
-        let ask = book.body["book"]["levels"].as_array().and_then(|levels| {
-            levels
-                .iter()
-                .find(|l| l["side"] == "ask")
-                .and_then(|l| l["price"].as_str())
-                .and_then(|p| p.parse().ok())
-        });
-        if let Some(ask) = ask {
-            return ask;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("no ask in the spot book");
-}
-
 /// Issues #20, #21, #22 over REST: a post only order that would trade at
 /// once and a reduce only order that would increase the position are 422
 /// with the venue's reasons (a post only order that does not cross
@@ -925,7 +906,7 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
     let server = venue.server(on());
     let addr = server.addr();
 
-    // Post only: resting is fine; through the best ask it is rejected,
+    // Post only: resting is fine; one that would trade is rejected,
     // nothing trades.
     let mut rests = new_order(1, "limit", Some("1"), None, 1);
     rests["postOnly"] = json!(true);
@@ -935,17 +916,28 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
         (200, Some("new")),
         "{a:?}"
     );
-    let through = (best_ask(addr) * 2).to_string();
-    let mut crosses = new_order(2, "limit", Some(&through), None, 1);
-    crosses["postOnly"] = json!(true);
-    let r = http(addr, "POST", "/api/v1/orders", Some(&crosses));
+    // A post only market order reaches the asks, so it is rejected once
+    // there is one (before, the collar finds no price: NoOppositePrice).
+    let mut r = None;
+    for cl in 10..200 {
+        let mut crosses = new_order(cl, "market", None, None, 1);
+        crosses["postOnly"] = json!(true);
+        let a = http(addr, "POST", "/api/v1/orders", Some(&crosses));
+        if a.body["reason"] == "PostOnlyWouldCross" {
+            r = Some(a);
+            break;
+        }
+        assert_eq!(
+            (a.code, a.body["reason"].as_str()),
+            (422, Some("NoOppositePrice")),
+            "{a:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let r = r.expect("a post only order rejected PostOnlyWouldCross");
     assert_eq!(
-        (
-            r.code,
-            r.body["outcome"].as_str(),
-            r.body["reason"].as_str()
-        ),
-        (422, Some("rejected"), Some("PostOnlyWouldCross")),
+        (r.code, r.body["outcome"].as_str()),
+        (422, Some("rejected")),
         "{r:?}"
     );
     assert_eq!(types(&r), ["orderRejected"]);
