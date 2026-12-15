@@ -397,6 +397,12 @@ impl WsServer {
                         tokio::spawn(rest_mirror(Arc::clone(&shared), *feed, Arc::clone(slot)));
                     }
                     tokio::spawn(status_poll(Arc::clone(&shared)));
+                    // REST order entry also takes the order entry tokens
+                    // every protocol shares (issue #27); its reads do not.
+                    let entry = axum::middleware::from_fn_with_state(
+                        crate::limits::LimitGate::of(&shared.cfg),
+                        crate::limits::order_entry_limit,
+                    );
                     let app = Router::new()
                         .route("/ws", get(ws_upgrade))
                         .route("/api/v1/instruments", get(rest_instruments))
@@ -410,27 +416,38 @@ impl WsServer {
                         .route("/api/v1/funding/{id}", get(rest_funding))
                         .route(
                             "/api/v1/triggers",
-                            get(rest_triggers).post(rest_orders::rest_place_trigger),
+                            get(rest_triggers).merge(
+                                axum::routing::post(rest_orders::rest_place_trigger)
+                                    .route_layer(entry.clone()),
+                            ),
                         )
                         .route(
                             "/api/v1/triggers/{clOrdId}",
-                            axum::routing::delete(rest_orders::rest_cancel_trigger),
+                            axum::routing::delete(rest_orders::rest_cancel_trigger)
+                                .route_layer(entry.clone()),
                         )
                         .route(
                             "/api/v1/orders",
-                            get(rest_orders::rest_list_orders).post(rest_orders::rest_place_order),
+                            get(rest_orders::rest_list_orders).merge(
+                                axum::routing::post(rest_orders::rest_place_order)
+                                    .route_layer(entry.clone()),
+                            ),
                         )
                         .route(
                             "/api/v1/orders/{orderId}",
-                            get(rest_orders::rest_get_order)
-                                .put(rest_orders::rest_replace_order)
-                                .delete(rest_orders::rest_cancel_order),
+                            get(rest_orders::rest_get_order).merge(
+                                axum::routing::put(rest_orders::rest_replace_order)
+                                    .delete(rest_orders::rest_cancel_order)
+                                    .route_layer(entry.clone()),
+                            ),
                         )
                         .route(
                             "/api/v1/client-orders/{clOrdId}",
-                            get(rest_orders::rest_get_client_order)
-                                .put(rest_orders::rest_replace_client_order)
-                                .delete(rest_orders::rest_cancel_client_order),
+                            get(rest_orders::rest_get_client_order).merge(
+                                axum::routing::put(rest_orders::rest_replace_client_order)
+                                    .delete(rest_orders::rest_cancel_client_order)
+                                    .route_layer(entry),
+                            ),
                         )
                         .route("/api/v1/fills", get(rest_orders::rest_fills))
                         .route(
