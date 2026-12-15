@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-15
+
+### Fixed
+
+- Serve: the 1.1.0 container hung at start. Each external account has two sessions (one for REST), and the entrypoint declared one FIX CompID, which the FIX edge refuses; the entrypoint now declares ACC<account> and ACC<account>-2, the configuration check refuses fewer CompIDs than sessions before a run starts, and a listener that fails once the run has started ends serve at once instead of waiting for ever.
+- Frontend: a tab opened before a deploy no longer goes blank when the trading screen's files are gone: it reloads once, then shows "Xynthex was updated" with a Reload button.
+
 ## [1.1.0] - 2026-12-15
 
 ### Added

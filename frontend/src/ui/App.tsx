@@ -38,13 +38,16 @@ import { AccountModal } from './AccountModal';
 import { SiteFooter } from './SiteFooter';
 import { AccountTabs, Collateral, TicketPanel, useAccount, type Prefill } from './Trading';
 import styles from './App.module.css';
+import { browserReloadEnv, importOrReload } from './staleBuild';
 import ui from './ui.module.css';
 import tradingStyles from './Trading.module.css';
 
 // The charts load on their own (lightweight-charts and uPlot are most of
 // the bundle): the login screen and the first paint do not wait for them.
 const CandleChart = lazy(() =>
-  import('./chart/CandleChart').then((m) => ({ default: m.CandleChart })),
+  importOrReload(() => import('./chart/CandleChart'), browserReloadEnv()).then((m) => ({
+    default: m.CandleChart,
+  })),
 );
 
 export interface AppProps {

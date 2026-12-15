@@ -37,10 +37,13 @@ import { readBookPrefs, writeBookPrefs, type BarMode } from './bookPrefs';
 import { themeStorage, useThemeName } from './theme';
 import { onTabKeys, tabProps } from './tabs';
 import styles from './Book.module.css';
+import { browserReloadEnv, importOrReload } from './staleBuild';
 import ui from './ui.module.css';
 
 const DepthChart = lazy(() =>
-  import('./chart/DepthChart').then((m) => ({ default: m.DepthChart })),
+  importOrReload(() => import('./chart/DepthChart'), browserReloadEnv()).then((m) => ({
+    default: m.DepthChart,
+  })),
 );
 
 /** Grouping choices, in ticks. */

@@ -1823,6 +1823,41 @@ fn a_fix_listener_needs_its_comp_ids() {
         check(&cfg),
         Err(ServeError::Config("comp_ids.account"))
     ));
+    // As many CompIDs as the account's sessions: the FIX edge refuses
+    // fewer, so `check` does, before the run starts (the 1.1.0
+    // entrypoint gave max_sessions 2 and one CompID).
+    cfg.scenario.external[0].max_sessions = 2;
+    cfg.gateway.comp_ids = vec![("CLIENT1".into(), EXT)];
+    assert!(matches!(
+        check(&cfg),
+        Err(ServeError::Config("comp_ids.sessions"))
+    ));
+    cfg.gateway.comp_ids.push(("CLIENT2".into(), EXT));
+    assert!(check(&cfg).is_ok());
+}
+
+/// A listener that fails once the run has started (its port taken) ends
+/// `serve` with that error at once, unsealed: the cleanup joins the
+/// `diag/` writer only after every sender is gone, `serve`'s own
+/// included (1.1.0 waited on it for ever when the FIX edge refused).
+#[test]
+fn a_listener_that_cannot_start_ends_serve_at_once() {
+    let taken = std::net::TcpListener::bind(ANY_PORT).unwrap();
+    let mut cfg = config("fix-taken", 1);
+    cfg.gateway.listeners = vec![(Protocol::Fix, taken.local_addr().unwrap())];
+    cfg.gateway.comp_ids = vec![("CLIENT1".into(), EXT)];
+    assert!(check(&cfg).is_ok());
+    let cfg_run = cfg.clone();
+    let result = within_a_minute(move || {
+        let (_tx, rx) = channel();
+        serve(&cfg_run, &rx, |_| Vec::new())
+    });
+    assert!(
+        matches!(result, Err(ServeError::Listener("fix", _))),
+        "the FIX listener's error, not {result:?}"
+    );
+    assert!(!cfg.run_dir.exists(), "no run directory");
+    drop(taken);
 }
 
 /// `serve_with` on a scripted wall (XM4-20's gate runs): the driver is

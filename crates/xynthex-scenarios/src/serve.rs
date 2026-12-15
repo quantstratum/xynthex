@@ -1171,6 +1171,26 @@ pub fn check(cfg: &ServeConfig) -> Result<(), ServeError> {
     {
         return Err(ServeError::Config("comp_ids.empty"));
     }
+    // The FIX edge refuses an account with CompIDs fewer than its sessions
+    // (gateway.md 12.3): refused here, before `diag/`, not as a listener
+    // that fails once the run has started.
+    if cfg
+        .gateway
+        .listeners
+        .iter()
+        .any(|(p, _)| *p == Protocol::Fix)
+        && cfg.scenario.external.iter().any(|e| {
+            let listed = cfg
+                .gateway
+                .comp_ids
+                .iter()
+                .filter(|(_, a)| *a == e.account)
+                .count();
+            listed > 0 && listed < usize::try_from(e.max_sessions).unwrap_or(usize::MAX)
+        })
+    {
+        return Err(ServeError::Config("comp_ids.sessions"));
+    }
     let feeds: Vec<u32> = cfg.scenario.external_feeds.iter().map(|f| f.id).collect();
     if cfg
         .scenario
@@ -1390,7 +1410,12 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         guards.clone(),
     ) {
         Ok(ws) => ws,
-        Err(e) => return Err(started.fail(AbortReason::Listener, e)),
+        Err(e) => {
+            // This sender too: the writer `fail` joins ends once every
+            // sender is gone (1.1.0 hung here on a refused FIX edge).
+            drop(diag);
+            return Err(started.fail(AbortReason::Listener, e));
+        }
     };
     started.edges.extend(ws);
     let fix = match start_fix(
@@ -1402,7 +1427,12 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         guards.clone(),
     ) {
         Ok(fix) => fix,
-        Err(e) => return Err(started.fail(AbortReason::Listener, e)),
+        Err(e) => {
+            // This sender too: the writer `fail` joins ends once every
+            // sender is gone (1.1.0 hung here on a refused FIX edge).
+            drop(diag);
+            return Err(started.fail(AbortReason::Listener, e));
+        }
     };
     started.edges.extend(fix);
     // `k_cash` per instrument from the listings the driver commits: a
@@ -1418,12 +1448,22 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         guards,
     ) {
         Ok(sbe) => sbe,
-        Err(e) => return Err(started.fail(AbortReason::Listener, e)),
+        Err(e) => {
+            // This sender too: the writer `fail` joins ends once every
+            // sender is gone (1.1.0 hung here on a refused FIX edge).
+            drop(diag);
+            return Err(started.fail(AbortReason::Listener, e));
+        }
     };
     started.edges.extend(sbe);
     let sbe_md = match start_sbe_md(cfg, requests.clone(), Arc::clone(&sealed), shared_verifier) {
         Ok(md) => md,
-        Err(e) => return Err(started.fail(AbortReason::Listener, e)),
+        Err(e) => {
+            // This sender too: the writer `fail` joins ends once every
+            // sender is gone (1.1.0 hung here on a refused FIX edge).
+            drop(diag);
+            return Err(started.fail(AbortReason::Listener, e));
+        }
     };
     started.edges.extend(sbe_md);
     let more = start_edges(EdgeContext {

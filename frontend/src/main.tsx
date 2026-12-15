@@ -23,6 +23,7 @@ import {
   themeStorage,
 } from './ui/theme';
 import { clearRoute } from './ui/selection';
+import { browserReloadEnv, importOrReload, StaleBuildBoundary } from './ui/staleBuild';
 import { connectingProps, TokenGate, type LoginChoice } from './ui/TokenGate';
 import { tokenAction } from './ui/tokenStore';
 import './ui/tokens.css';
@@ -35,8 +36,11 @@ installPrintTheme(
   typeof window.matchMedia === 'function' ? window.matchMedia('print') : undefined,
 );
 
-// The trading screen and its charts load apart from the login screen.
-const App = lazy(() => import('./ui/App').then((m) => ({ default: m.App })));
+// The trading screen and its charts load apart from the login screen; a
+// chunk gone after a deploy reloads the page once (QA 89).
+const App = lazy(() =>
+  importOrReload(() => import('./ui/App'), browserReloadEnv()).then((m) => ({ default: m.App })),
+);
 
 const TOKEN_KEY = 'xynthex.token';
 
@@ -318,16 +322,18 @@ function Root() {
     );
   }
   return (
-    <Suspense fallback={null}>
-      <App
-        market={clients.market}
-        orders={clients.orders}
-        onLogout={leave}
-        authUser={authUser}
-        authConfig={authConfig}
-        onAuthUserChange={setAuthUser}
-      />
-    </Suspense>
+    <StaleBuildBoundary>
+      <Suspense fallback={null}>
+        <App
+          market={clients.market}
+          orders={clients.orders}
+          onLogout={leave}
+          authUser={authUser}
+          authConfig={authConfig}
+          onAuthUserChange={setAuthUser}
+        />
+      </Suspense>
+    </StaleBuildBoundary>
   );
 }
 
