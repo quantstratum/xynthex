@@ -410,7 +410,7 @@ fn rest_and_the_web_trade_at_once_on_every_account_path() {
                 "max_sessions": 1, "cancel_on_disconnect": true,
             }),
         );
-        assert_eq!(code, 200, "{body}");
+        assert_eq!((code, &body["accepted"]), (202, &json!(true)), "{body}");
         both_orders(
             addr,
             "guest",
