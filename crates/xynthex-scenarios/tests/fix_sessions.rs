@@ -24,6 +24,10 @@ use xynthex_driver::scheduler::{
 };
 use xynthex_driver::session::{IngressSession, core_input};
 use xynthex_fix::{ConnectionEnd, FixConfig, FixEdge, close_reason_of};
+use xynthex_gateway::auth::{
+    AccountRole, REVOKED_REASON, SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier,
+    TokenKind, default_scopes, now_unix_secs,
+};
 use xynthex_gateway::hub::{InlineHub, VenueOutputs};
 use xynthex_gateway::{Credentials, ExternalAccount, Registry};
 use xynthex_scenarios::rm2::{Rm2Config, START, external_venue};
@@ -226,7 +230,20 @@ impl Harness {
         hold: bool,
         limits: IngressLimits,
     ) -> Self {
-        Self::build(max_sessions, open_wait, hold, limits, None)
+        Self::build(max_sessions, open_wait, hold, limits, None, None)
+    }
+
+    /// As [`Harness::new`], with signed token logons checked by `verifier`
+    /// (ADR 0019).
+    fn signed(max_sessions: u32, verifier: SignedTokenVerifier) -> Self {
+        Self::build(
+            max_sessions,
+            Duration::from_secs(10),
+            false,
+            IngressLimits::default(),
+            None,
+            Some(verifier),
+        )
     }
 
     /// As [`Harness::new`], with `retention` records per account store.
@@ -237,6 +254,7 @@ impl Harness {
             false,
             IngressLimits::default(),
             Some((retention, 8192)),
+            None,
         )
     }
 
@@ -249,6 +267,7 @@ impl Harness {
             false,
             IngressLimits::default(),
             Some((1 << 16, capacity)),
+            None,
         )
     }
 
@@ -258,6 +277,7 @@ impl Harness {
         hold: bool,
         limits: IngressLimits,
         store_limits: Option<(usize, usize)>,
+        verifier: Option<SignedTokenVerifier>,
     ) -> Self {
         let account = ExternalAccount {
             account: EXT,
@@ -323,8 +343,10 @@ impl Harness {
             subscribed: subscribed.clone(),
             statuses: statuses.clone(),
         });
-        let edge =
-            Arc::new(FixEdge::new(Arc::clone(&registry), credentials, config, views).unwrap());
+        let edge = Arc::new(
+            FixEdge::new_with_verifier(Arc::clone(&registry), credentials, verifier, config, views)
+                .unwrap(),
+        );
         let hub_registry = Arc::clone(&registry);
         let gate = Gate::default();
         let driver_gate = gate.clone();
@@ -861,6 +883,89 @@ fn fix_close_reasons() {
             CloseReason::HeartbeatTimeout,
             CloseReason::Disconnect
         ]
+    );
+}
+
+/// Issue #26: revoking an API key logs its open FIX session out at once
+/// with `NotAuthorized:revoked` and closes it `Operator`; another key's
+/// session of the account stays until the account is revoked (a deleted
+/// guest); the revoked key cannot log on again.
+#[test]
+fn fix_revoked_key_logs_its_session_out() {
+    let signer = SignedTokenSigner::from_bytes(&[5_u8; 32]);
+    let verifier = signer.verifier();
+    let key = |jti: &str| {
+        signer
+            .sign(&SignedTokenClaims {
+                sub: "u".into(),
+                account_id: EXT.0,
+                role: AccountRole::MarketMaker,
+                kind: TokenKind::ApiKey,
+                exp: now_unix_secs() + 3_600,
+                jti: jti.into(),
+                scopes: default_scopes(),
+            })
+            .unwrap()
+    };
+    let h = Harness::signed(2, verifier.clone());
+    rt().block_on(async {
+        let (mut a, a_task) = connect(&h);
+        a.send(&logon(CLIENT_A, 1, &[], &key("key-a"), true)).await;
+        assert_eq!(a.recv().await.expect("A's ack")[&35], "A");
+        let (mut b, b_task) = connect(&h);
+        b.send(&logon(CLIENT_B, 1, &[], &key("key-b"), true)).await;
+        assert_eq!(b.recv().await.expect("B's ack")[&35], "A");
+        assert_eq!(verifier.watching(), 2);
+
+        verifier.revoke_jti("key-a");
+        let out = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let m = a.recv().await.expect("a Logout");
+                if m[&35] == "5" {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("logged out within seconds");
+        assert_eq!(out[&58], REVOKED_REASON);
+        a.send(&frame("5", CLIENT_A, 2, &[])).await;
+        a.closed().await;
+        let _ = a_task.await;
+        assert!(!b_task.is_finished(), "another key's session stays");
+
+        // The revoked key is refused at the next logon.
+        let (mut again, again_task) = connect(&h);
+        again
+            .send(&logon(CLIENT_A, 1, &[], &key("key-a"), true))
+            .await;
+        let refused = again.recv().await.expect("a Logout");
+        assert_eq!(
+            (refused[&35].as_str(), refused[&58].as_str()),
+            ("5", "NotAuthorized")
+        );
+        again.closed().await;
+        assert_eq!(again_task.await.unwrap(), ConnectionEnd::Refused);
+
+        verifier.revoke_account(EXT);
+        let out = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let m = b.recv().await.expect("a Logout");
+                if m[&35] == "5" {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("logged out within seconds");
+        assert_eq!(out[&58], REVOKED_REASON);
+        b.send(&frame("5", CLIENT_B, 2, &[])).await;
+        b.closed().await;
+        let _ = b_task.await;
+    });
+    assert_eq!(
+        closes(&h.finish(2)),
+        [CloseReason::Operator, CloseReason::Operator]
     );
 }
 

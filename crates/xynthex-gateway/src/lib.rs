@@ -30,8 +30,9 @@ pub mod reports;
 pub mod s1;
 
 pub use auth::{
-    AccountProof, AccountRole, AuthMode, Authenticated, Credentials, EmptySecret,
-    SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier, TokenError, TokenKind,
+    AccountProof, AccountRole, AuthMode, Authenticated, Credentials, EmptySecret, KeyScope,
+    REVOKED_CLOSE_CODE, REVOKED_REASON, RevocationWatch, SignedTokenClaims, SignedTokenSigner,
+    SignedTokenVerifier, TokenError, TokenGrant, TokenKind,
 };
 pub use rate_limit::{AccountRateLimiter, RateLimitPolicy};
 pub use registry::{

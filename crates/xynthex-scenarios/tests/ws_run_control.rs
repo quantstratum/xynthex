@@ -41,6 +41,12 @@ impl RunControl for Control {
         self.calls.lock().expect("lock").push("stop".to_owned());
         self.answer.lock().expect("lock").map_or(Ok(()), Err)
     }
+    fn keep_revocation(&self, jti: Option<&str>, account: Option<AccountId>, until: Option<u64>) {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push(format!("revoke {jti:?} {account:?} {until:?}"));
+    }
 }
 
 fn post(addr: std::net::SocketAddr, path: &str, token: Option<&str>, body: &str) -> (u16, Value) {
@@ -62,6 +68,13 @@ fn post(addr: std::net::SocketAddr, path: &str, token: Option<&str>, body: &str)
 }
 
 fn server(control: Option<Arc<dyn RunControl>>) -> WsServer {
+    server_with(control, None)
+}
+
+fn server_with(
+    control: Option<Arc<dyn RunControl>>,
+    verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+) -> WsServer {
     let tokens = Tokens::new([
         ("op".to_owned(), Role::Operator { feed: 1 }),
         (
@@ -73,6 +86,10 @@ fn server(control: Option<Arc<dyn RunControl>>) -> WsServer {
         ),
     ])
     .expect("tokens");
+    let tokens = match verifier {
+        Some(v) => tokens.with_signed_verifier(v, 1),
+        None => tokens,
+    };
     WsServer::start_with_control(
         WsConfig {
             tokens,
@@ -140,5 +157,55 @@ fn the_operator_controls_the_run_and_every_refusal_has_its_reason() {
     // No control: 404.
     let s = server(None);
     assert_eq!(post(s.addr(), "/api/v1/run/stop", Some("op"), "").0, 404);
+    s.stop();
+}
+
+/// Issue #26: `admin/revoke` (the operator's, as `xynthex-auth` sends it)
+/// revokes on the run's verifier at once and hands the revocation, with
+/// its expiry, to the run control, which keeps it for the next runs.
+#[test]
+fn a_revocation_is_applied_and_kept_for_the_next_runs() {
+    use xynthex_gateway::auth::{
+        AccountRole, SignedTokenClaims, SignedTokenSigner, TokenKind, default_scopes, now_unix_secs,
+    };
+    let signer = SignedTokenSigner::from_bytes(&[23_u8; 32]);
+    let verifier = signer.verifier();
+    let token = signer
+        .sign(&SignedTokenClaims {
+            sub: "u".into(),
+            account_id: 100_000,
+            role: AccountRole::Retail,
+            kind: TokenKind::ApiKey,
+            exp: now_unix_secs() + 3_600,
+            jti: "key-1".into(),
+            scopes: default_scopes(),
+        })
+        .expect("sign");
+    let control = Arc::new(Control::default());
+    let s = server_with(
+        Some(Arc::clone(&control) as Arc<dyn RunControl>),
+        Some(verifier.clone()),
+    );
+    let addr = s.addr();
+    assert!(verifier.verify_token(&token, now_unix_secs()).is_ok());
+    let (code, _) = post(
+        addr,
+        "/api/v1/admin/revoke",
+        Some("acct"),
+        r#"{"jti":"key-1","expires_at":4000000000}"#,
+    );
+    assert_eq!(code, 403, "the operator's route");
+    let (code, v) = post(
+        addr,
+        "/api/v1/admin/revoke",
+        Some("op"),
+        r#"{"jti":"key-1","expires_at":4000000000}"#,
+    );
+    assert_eq!((code, v["revoked"].as_bool()), (200, Some(true)));
+    assert!(verifier.verify_token(&token, now_unix_secs()).is_err());
+    assert_eq!(
+        *control.calls.lock().expect("lock"),
+        [r#"revoke Some("key-1") None Some(4000000000)"#]
+    );
     s.stop();
 }

@@ -18,7 +18,8 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use xynthex_gateway::auth::{
-    AccountRole, SignedTokenClaims, SignedTokenSigner, TokenKind, now_unix_secs,
+    AccountRole, KeyScope, SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier, TokenError,
+    TokenKind, default_scopes, now_unix_secs,
 };
 use xynthex_gateway::rate_limit::{AccountRateLimiter, RateLimitPolicy};
 use xynthex_types::AccountId;
@@ -120,6 +121,9 @@ pub struct AppState {
     pub db: AuthDb,
     /// Ed25519 token signer.
     pub signer: Arc<SignedTokenSigner>,
+    /// The signer's verifier, for the API keys presented as bearer on the
+    /// account routes (issue #25). Revocation is the key store's, not its.
+    pub verifier: SignedTokenVerifier,
     /// Server configuration.
     pub cfg: Arc<AuthServerConfig>,
     /// Shared HTTP client for Google OIDC and internal `serve` calls.
@@ -148,6 +152,7 @@ impl AppState {
         });
         Ok(Self {
             db,
+            verifier: signer.verifier(),
             signer: Arc::new(signer),
             cfg: Arc::new(cfg),
             http,
@@ -173,7 +178,13 @@ impl AppState {
             return 0;
         };
         for acc in &accounts {
-            self.notify_serve_revoke(None, Some(*acc), Some(now)).await;
+            self.notify_serve_revoke(
+                None,
+                Some(*acc),
+                Some(now),
+                Some(now.saturating_add(GUEST_TTL_SECS)),
+            )
+            .await;
         }
         accounts.len()
     }
@@ -229,11 +240,16 @@ impl AppState {
         }
     }
 
+    /// Tells `serve` of a revocation: its verifier refuses the token (or
+    /// the account's tokens), the open sessions of them close (issue #26),
+    /// and later runs keep it until `expires_at`, when every token it names
+    /// has expired.
     async fn notify_serve_revoke(
         &self,
         jti: Option<&str>,
         account_id: Option<u32>,
         revoked_before: Option<u64>,
+        expires_at: Option<u64>,
     ) {
         let (Some(base_url), Some(op)) = (&self.cfg.serve_url, &self.cfg.operator_token) else {
             return;
@@ -247,6 +263,7 @@ impl AppState {
                 "jti": jti,
                 "account_id": account_id,
                 "revoked_before": revoked_before,
+                "expires_at": expires_at,
             }))
             .send()
             .await;
@@ -540,8 +557,14 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(raw) = extract_session_cookie(&headers)
         && let Ok(Some(guest_acc)) = state.db.logout_session(&raw, now)
     {
+        // Every token of a guest expires by its expiry, at most a day on.
         state
-            .notify_serve_revoke(None, Some(guest_acc), Some(now))
+            .notify_serve_revoke(
+                None,
+                Some(guest_acc),
+                Some(now),
+                Some(now.saturating_add(GUEST_TTL_SECS)),
+            )
             .await;
     }
     let clear = clear_session_cookie(is_https(&state));
@@ -558,20 +581,22 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     tag = "Account",
     operation_id = "me",
     summary = "The signed in account",
-    description = "The user and trading account of the session.",
+    description = "The user and trading account of the session, or of the API key (`account` scope).",
     responses(
         (status = 200, description = "The account.", body = shapes::UserView),
-        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
+        (status = 429, description = "Too many requests for the account (every call with an API key counts).", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "session error"})),
     ),
-    security(("session" = [])),
+    security(("session" = []), ("apiKey" = ["account"])),
 )]
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
+    let caller = match require_caller(&state, &headers, false) {
+        Ok(c) => c,
         Err(r) => return *r,
     };
-    Json(user_view(&user)).into_response()
+    Json(user_view(caller.user())).into_response()
 }
 
 #[utoipa::path(
@@ -608,6 +633,7 @@ async fn gateway_token(State(state): State<AppState>, headers: HeaderMap) -> Res
         kind: TokenKind::Session,
         jti: Uuid::new_v4().to_string(),
         exp,
+        scopes: default_scopes(),
     };
     let Ok(token) = state.signer.sign(&claims) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "token signing failed");
@@ -640,27 +666,30 @@ struct UpdateAccountBody {
     tag = "Account",
     operation_id = "updateAccount",
     summary = "Change the account's preferences",
-    description = "Sets the trading role and the cancel on disconnect preference; a field left out is kept.",
+    description = "Sets the trading role and the cancel on disconnect preference; a field left out is kept. Recorded in the audit log.",
     request_body = UpdateAccountBody,
     responses(
         (status = 200, description = "The updated account.", body = shapes::UserView),
         (status = 400, description = "The body is not JSON: a plain text answer.", content_type = "text/plain", body = String),
-        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
         (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 429, description = "Too many requests for the account (every call with an API key counts).", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "update failed"})),
     ),
-    security(("session" = [])),
+    security(("session" = []), ("apiKey" = ["account"])),
 )]
 async fn update_account(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<UpdateAccountBody>,
 ) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
+    let caller = match require_caller(&state, &headers, false) {
+        Ok(c) => c,
         Err(r) => return *r,
     };
+    let user = caller.user();
     if state
         .db
         .update_account_prefs(&user.id, body.role, body.cancel_on_disconnect)
@@ -668,10 +697,21 @@ async fn update_account(
     {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "update failed");
     }
-    let updated = match require_user(&state, &headers) {
-        Ok(u) => u,
-        Err(r) => return *r,
+    let Ok(Some(updated)) = state.db.get_user(&user.id) else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "update failed");
     };
+    let _ = state.db.record_audit(
+        Some(&updated.id),
+        Some(updated.account_id),
+        "account_updated",
+        &json!({
+            "role": updated.role,
+            "cancel_on_disconnect": updated.cancel_on_disconnect,
+            "via": caller.via(),
+        })
+        .to_string(),
+        now_unix_secs(),
+    );
     Json(user_view(&updated)).into_response()
 }
 
@@ -681,20 +721,22 @@ async fn update_account(
     tag = "API keys",
     operation_id = "listApiKeys",
     summary = "The user's API keys",
-    description = "Every key of the user, revoked and expired ones included. Never returns a token.",
+    description = "The user's keys not revoked, with their scopes. Never returns a token.",
     responses(
         (status = 200, description = "The keys.", body = shapes::ApiKeyList),
-        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
+        (status = 429, description = "Too many requests for the account (every call with an API key counts).", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "failed to list api keys"})),
     ),
-    security(("session" = [])),
+    security(("session" = []), ("apiKey" = ["account"])),
 )]
 async fn list_api_keys(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
+    let caller = match require_caller(&state, &headers, false) {
+        Ok(c) => c,
         Err(r) => return *r,
     };
-    let Ok(keys) = state.db.list_api_keys(&user.id) else {
+    let Ok(keys) = state.db.list_api_keys(&caller.user().id) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to list api keys");
     };
     Json(json!({ "keys": keys })).into_response()
@@ -710,10 +752,16 @@ struct CreateApiKeyBody {
     #[serde(default)]
     #[schema(value_type = Option<crate::openapi::Role>, nullable = false)]
     role: Option<AccountRole>,
-    /// Lifetime in days, clamped to 1 hour to 365 days; default 90.
+    /// Lifetime in days, clamped to 1 hour to 365 days; default 90. A key
+    /// minted with an API key never outlives that key.
     #[serde(default)]
     #[schema(nullable = false)]
     ttl_days: Option<u64>,
+    /// What the key may do; default `["trade"]`. A key minted with an API
+    /// key has no scope that key lacks.
+    #[serde(default)]
+    #[schema(value_type = Option<Vec<crate::openapi::Scope>>, nullable = false, example = json!(["trade"]))]
+    scopes: Option<Vec<KeyScope>>,
 }
 
 #[utoipa::path(
@@ -722,35 +770,50 @@ struct CreateApiKeyBody {
     tag = "API keys",
     operation_id = "createApiKey",
     summary = "Create an API key",
-    description = "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs. The token is in this answer only; store it. A guest's key never outlives the guest account.",
+    description = "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs (`trade` scope) and of these account routes (`account` scope). The token is in this answer only; store it. A guest's key never outlives the guest account; a key minted with an API key never has a scope or a later expiry than that key.",
     request_body = CreateApiKeyBody,
     responses(
         (status = 201, description = "The new key and its token.", body = shapes::CreatedApiKey),
-        (status = 400, description = "The label is empty or longer than 64 characters (JSON), or the body is not JSON (plain text).", content((shapes::AuthError = "application/json", example = json!({"error": "label must be 1..=64 chars"})), (String = "text/plain"))),
-        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 400, description = "The label is empty or longer than 64 characters, or the scopes are empty (JSON); or the body is not JSON (plain text).", content((shapes::AuthError = "application/json", example = json!({"error": "label must be 1..=64 chars"})), (String = "text/plain"))),
+        (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 403, description = "The API key lacks the `account` scope, or asks for a scope it lacks.", body = shapes::AuthError, example = json!({"error": "a key cannot mint a scope it lacks"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
-        (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 422, description = "The body is JSON but not of the documented shape (an unknown scope included): a plain text answer.", content_type = "text/plain", body = String),
         (status = 500, description = "The key could not be signed or stored.", body = shapes::AuthError, example = json!({"error": "failed to store api key"})),
     ),
-    security(("session" = [])),
+    security(("session" = []), ("apiKey" = ["account"])),
 )]
 async fn create_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<CreateApiKeyBody>,
 ) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
+    let caller = match require_caller(&state, &headers, true) {
+        Ok(c) => c,
         Err(r) => return *r,
     };
+    let user = caller.user();
     let now = now_unix_secs();
-    if !state.admit_rate(user.account_id, now) {
-        return json_err(StatusCode::TOO_MANY_REQUESTS, "rate limited");
-    }
     let label = body.label.trim();
     if label.is_empty() || label.len() > 64 {
         return json_err(StatusCode::BAD_REQUEST, "label must be 1..=64 chars");
+    }
+    let mut scopes = body.scopes.unwrap_or_else(default_scopes);
+    scopes.sort_unstable();
+    scopes.dedup();
+    if scopes.is_empty() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "scopes must name trade, account or both",
+        );
+    }
+    // Guardrail (issue #25): a key mints nothing it could not do itself.
+    let parent = caller.key();
+    if let Some((_, claims)) = parent
+        && scopes.iter().any(|s| !claims.has_scope(*s))
+    {
+        return json_err(StatusCode::FORBIDDEN, "a key cannot mint a scope it lacks");
     }
     let requested_role = match body.role.unwrap_or(user.role) {
         AccountRole::MarketMaker => AccountRole::MarketMaker,
@@ -760,14 +823,18 @@ async fn create_api_key(
         .ttl_days
         .map_or(DEFAULT_API_KEY_TTL_SECS, |d| d.saturating_mul(86_400))
         .clamp(3_600, MAX_API_KEY_TTL_SECS);
+    let mut exp = now.saturating_add(ttl_secs);
     // Guests cannot mint keys outliving their guest window.
-    let exp = if user.kind == UserKind::Guest {
-        user.expires_at
-            .unwrap_or_else(|| now.saturating_add(GUEST_TTL_SECS))
-            .min(now.saturating_add(ttl_secs))
-    } else {
-        now.saturating_add(ttl_secs)
-    };
+    if user.kind == UserKind::Guest {
+        exp = exp.min(
+            user.expires_at
+                .unwrap_or_else(|| now.saturating_add(GUEST_TTL_SECS)),
+        );
+    }
+    // Nor a key a key outliving it (issue #25).
+    if let Some((_, claims)) = parent {
+        exp = exp.min(claims.exp);
+    }
     let jti = Uuid::new_v4().to_string();
     let claims = SignedTokenClaims {
         sub: user.id.clone(),
@@ -776,6 +843,7 @@ async fn create_api_key(
         kind: TokenKind::ApiKey,
         jti: jti.clone(),
         exp,
+        scopes: scopes.clone(),
     };
     let Ok(token) = state.signer.sign(&claims) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "token signing failed");
@@ -788,6 +856,7 @@ async fn create_api_key(
         prefix,
         suffix: token_suffix(&token),
         role: requested_role,
+        scopes,
         expires_at: exp,
         revoked_at: None,
         created_at: now,
@@ -799,7 +868,13 @@ async fn create_api_key(
         Some(&user.id),
         Some(user.account_id),
         "api_key_created",
-        &format!("{{\"id\":\"{}\"}}", record.id),
+        &json!({
+            "id": record.id,
+            "scopes": record.scopes,
+            "expires_at": record.expires_at,
+            "via": caller.via(),
+        })
+        .to_string(),
         now,
     );
     (
@@ -814,44 +889,74 @@ async fn create_api_key(
         .into_response()
 }
 
+/// The options of a revocation.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct RevokeQuery {
+    /// Revoke the key this request is authenticated with: without it, that
+    /// is refused (409), so a script cannot lock itself out by mistake.
+    #[serde(default)]
+    #[param(nullable = false)]
+    allow_self: Option<bool>,
+}
+
 #[utoipa::path(
     delete,
     path = "/auth/api-keys/{id}",
     tag = "API keys",
     operation_id = "revokeApiKey",
     summary = "Revoke an API key",
-    description = "Revokes one of the user's keys at once on every trading API.",
-    params(("id" = String, Path, description = "The key's id (`key.id`).")),
+    description = "Revokes one of the user's keys at once on every trading API: the open WebSocket, FIX and SBE sessions authenticated with it close with the reason `NotAuthorized:revoked`, and it stays refused after the venue's run restarts.",
+    params(("id" = String, Path, description = "The key's id (`key.id`)."), RevokeQuery),
     responses(
         (status = 200, description = "Revoked.", body = shapes::Revoked),
-        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
         (status = 404, description = "The user has no such key.", body = shapes::AuthError, example = json!({"error": "api key not found"})),
+        (status = 409, description = "The request is authenticated with that key and `allow_self=true` is not set.", body = shapes::AuthError, example = json!({"error": "this request is authenticated with that key; pass allow_self=true to revoke it"})),
+        (status = 429, description = "Too many requests for the account (every call with an API key counts).", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "revoke failed"})),
     ),
-    security(("session" = [])),
+    security(("session" = []), ("apiKey" = ["account"])),
 )]
 async fn revoke_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(q): Query<RevokeQuery>,
 ) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
+    let caller = match require_caller(&state, &headers, false) {
+        Ok(c) => c,
         Err(r) => return *r,
     };
+    let user = caller.user();
+    // Guardrail (issue #25): not the calling key unless asked.
+    if caller.key().is_some_and(|(k, _)| k.id == id) && q.allow_self != Some(true) {
+        return json_err(
+            StatusCode::CONFLICT,
+            "this request is authenticated with that key; pass allow_self=true to revoke it",
+        );
+    }
     let now = now_unix_secs();
+    let expires_at = match state.db.get_api_key(&id) {
+        Ok(Some(k)) if k.user_id == user.id => k.expires_at,
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, "api key not found"),
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "revoke failed"),
+    };
     let Ok(revoked) = state.db.revoke_api_key(&user.id, &id, now) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "revoke failed");
     };
     if !revoked {
         return json_err(StatusCode::NOT_FOUND, "api key not found");
     }
-    state.notify_serve_revoke(Some(&id), None, None).await;
+    state
+        .notify_serve_revoke(Some(&id), None, None, Some(expires_at))
+        .await;
     let _ = state.db.record_audit(
         Some(&user.id),
         Some(user.account_id),
         "api_key_revoked",
-        &format!("{{\"id\":\"{id}\"}}"),
+        &json!({ "id": id, "via": caller.via() }).to_string(),
         now,
     );
     Json(json!({ "revoked": true })).into_response()
@@ -874,32 +979,31 @@ struct DepositBody {
     tag = "Account",
     operation_id = "deposit",
     summary = "Deposit test funds",
-    description = "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^15.",
+    description = "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^15. Recorded in the audit log.",
     request_body = DepositBody,
     responses(
         (status = 200, description = "The venue took the deposit.", body = shapes::DepositAccepted),
         (status = 400, description = "An amount is negative or above the limit, or both are zero (JSON); or the body is not JSON (plain text).", content((shapes::AuthError = "application/json", example = json!({"error": "deposit must be positive"})), (String = "text/plain"))),
-        (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
+        (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
         (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
         (status = 502, description = "The venue could not be reached or refused the deposit.", body = shapes::AuthError, example = json!({"error": "serve unreachable"})),
     ),
-    security(("session" = [])),
+    security(("session" = []), ("apiKey" = ["account"])),
 )]
 async fn deposit(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<DepositBody>,
 ) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
+    let caller = match require_caller(&state, &headers, true) {
+        Ok(c) => c,
         Err(r) => return *r,
     };
+    let user = caller.user();
     let now = now_unix_secs();
-    if !state.admit_rate(user.account_id, now) {
-        return json_err(StatusCode::TOO_MANY_REQUESTS, "rate limited");
-    }
     if body.cash < 0 || body.base < 0 || (body.cash == 0 && body.base == 0) {
         return json_err(StatusCode::BAD_REQUEST, "deposit must be positive");
     }
@@ -916,7 +1020,7 @@ async fn deposit(
         Some(&user.id),
         Some(user.account_id),
         "deposit",
-        &format!("{{\"cash\":{},\"base\":{}}}", body.cash, body.base),
+        &json!({ "cash": body.cash, "base": body.base, "via": caller.via() }).to_string(),
         now,
     );
     Json(json!({
@@ -1035,6 +1139,119 @@ fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserRecord, Box
             "session error",
         ))),
     }
+}
+
+/// Who calls an account route (issue #25): the web app's session, or an
+/// API key with the `account` scope.
+struct Caller {
+    user: UserRecord,
+    /// The calling key and its claims; none for a session.
+    key: Option<(ApiKeyRecord, SignedTokenClaims)>,
+}
+
+impl Caller {
+    const fn user(&self) -> &UserRecord {
+        &self.user
+    }
+
+    /// The calling key and its claims.
+    fn key(&self) -> Option<(&ApiKeyRecord, &SignedTokenClaims)> {
+        self.key.as_ref().map(|(key, claims)| (key, claims))
+    }
+
+    /// How the change was made, for the audit log: `session` or
+    /// `api_key:<id>`.
+    fn via(&self) -> String {
+        self.key().map_or_else(
+            || "session".to_owned(),
+            |(key, _)| format!("api_key:{}", key.id),
+        )
+    }
+}
+
+/// The bearer token of `Authorization`, if any.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = raw.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim())
+        .filter(|t| !t.is_empty())
+}
+
+/// The caller of an account route (issue #25): with an `Authorization:
+/// Bearer` header, an API key that verifies, is in the key store, not
+/// revoked, of a user still there, with the `account` scope (403 without
+/// it); else the session cookie. Every call with a key is rate limited;
+/// a session's only when `session_limited`.
+fn require_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    session_limited: bool,
+) -> Result<Caller, Box<Response>> {
+    let now = now_unix_secs();
+    let Some(token) = bearer(headers) else {
+        let user = require_user(state, headers)?;
+        if session_limited && !state.admit_rate(user.account_id, now) {
+            return Err(Box::new(json_err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate limited",
+            )));
+        }
+        return Ok(Caller { user, key: None });
+    };
+    let unauthorized = |msg: &str| Box::new(json_err(StatusCode::UNAUTHORIZED, msg));
+    let claims = match state.verifier.verify_any_scope(token, now) {
+        Ok((_, claims)) => claims,
+        Err(TokenError::Expired) => return Err(unauthorized("api key expired")),
+        Err(_) => return Err(unauthorized("invalid api key")),
+    };
+    if claims.kind != TokenKind::ApiKey {
+        return Err(unauthorized("not an api key"));
+    }
+    let key = match state.db.get_api_key(&claims.jti) {
+        Ok(Some(key)) => key,
+        // Gone with its user (a deleted guest).
+        Ok(None) => return Err(unauthorized("api key revoked")),
+        Err(_) => {
+            return Err(Box::new(json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "session error",
+            )));
+        }
+    };
+    if key.revoked_at.is_some() {
+        return Err(unauthorized("api key revoked"));
+    }
+    let user = match state.db.get_user(&key.user_id) {
+        Ok(Some(user)) if user.id == claims.sub && user.account_id == claims.account_id => user,
+        Ok(_) => return Err(unauthorized("invalid api key")),
+        Err(_) => {
+            return Err(Box::new(json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "session error",
+            )));
+        }
+    };
+    if user.expires_at.is_some_and(|exp| exp <= now) {
+        return Err(unauthorized("session expired"));
+    }
+    if !claims.has_scope(KeyScope::Account) {
+        return Err(Box::new(json_err(
+            StatusCode::FORBIDDEN,
+            "api key lacks the account scope",
+        )));
+    }
+    if !state.admit_rate(user.account_id, now) {
+        return Err(Box::new(json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate limited",
+        )));
+    }
+    Ok(Caller {
+        user,
+        key: Some((key, claims)),
+    })
 }
 
 fn user_view(user: &UserRecord) -> serde_json::Value {

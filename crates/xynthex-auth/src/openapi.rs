@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 
 use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
-use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::openapi::{InfoBuilder, LicenseBuilder, RefOr, ServerBuilder};
 use utoipa::{Modify, OpenApi, PartialSchema, ToSchema};
 
@@ -20,6 +20,10 @@ pub const PUBLIC_ORIGIN: &str = "https://xynthex.quantstratum.com";
 /// The security scheme of the paths that need a signed in browser session.
 pub const SESSION: &str = "session";
 
+/// The security scheme of the account paths a client calls with an API key
+/// that has the `account` scope (issue #25).
+pub const API_KEY: &str = "apiKey";
+
 const DESCRIPTION: &str = "The account endpoints of the Xynthex web app: sign in with \
 Google or as a temporary guest, read the signed in account, mint the short lived token \
 of the web app, manage personal API keys and deposit test funds.\n\n\
@@ -27,6 +31,14 @@ of the web app, manage personal API keys and deposit test funds.\n\n\
 marked with the `session` scheme read it. They are meant for the web app. A trading \
 client uses an API key (`POST /auth/api-keys`) as the bearer token of the REST, \
 WebSocket, FIX and SBE APIs.\n\n\
+**API keys on the account routes.** A key has scopes: `trade` (the trading APIs) and \
+`account` (these account routes). Sent as `Authorization: Bearer <key>`, a key with \
+`account` reads the account, lists, creates and revokes its user's keys, deposits and \
+changes the role and the cancel on disconnect default (the `apiKey` scheme); a key \
+without it gets 403. A key never mints a key with a scope it lacks or a later expiry \
+than its own, and revokes the key it calls with only with `allow_self=true`. A key \
+minted before scopes existed is `trade` only. Every change is in the audit log, \
+with the key that made it.\n\n\
 **Errors.** An error answer is `{\"error\": \"...\"}` with a human readable message \
 (not the `reason` names of the trading APIs). A request body that is not the \
 documented JSON is refused before any check, with a plain text 400, 415 or 422.";
@@ -91,6 +103,18 @@ impl Modify for Header {
                 "The opaque web session the sign in sets (HttpOnly, SameSite=Lax).",
             ))),
         );
+        components.add_security_scheme(
+            API_KEY,
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some(
+                        "An API key (`POST /auth/api-keys`) with the `account` scope, as \
+                         `Authorization: Bearer <key>`. The scheme's role is the scope it needs.",
+                    ))
+                    .build(),
+            ),
+        );
     }
 }
 
@@ -134,6 +158,29 @@ impl PartialSchema for Role {
 impl ToSchema for Role {
     fn name() -> Cow<'static, str> {
         Cow::Borrowed("AccountRole")
+    }
+}
+
+/// A key scope, as tokens and keys carry it (`KeyScope` of
+/// `xynthex-gateway`, `snake_case`).
+pub(crate) struct Scope;
+
+impl PartialSchema for Scope {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .enum_values(Some(["trade", "account"]))
+            .description(Some(
+                "What a key may do: `trade` (the REST, WebSocket, FIX and SBE APIs) or \
+                 `account` (the account routes with the key as bearer).",
+            ))
+            .into()
+    }
+}
+
+impl ToSchema for Scope {
+    fn name() -> Cow<'static, str> {
+        Cow::Borrowed("KeyScope")
     }
 }
 
