@@ -1914,6 +1914,7 @@ impl Venue {
             .checked_add(1)
             .ok_or("liquidation order ids exhausted")?;
         let order = NewOrder {
+            flags: crate::orders::OrderFlags::NONE,
             owner: Owner::Liquidation,
             account,
             cl_ord_id: ClOrdId(self.liquidation_orders),

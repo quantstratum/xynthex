@@ -126,6 +126,24 @@ fn an_unsealed_directory_is_refused() {
 /// after the market maker's first quotes, so the run has real spot and
 /// funding flows. R-M2 short itself and its hashes stay as they are.
 fn with_taker_flow(cfg: &Rm2Config) -> Rm2Run {
+    let taker = |id: u64, instrument: u32| {
+        VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
+            owner: Owner::Agent(AgentId(NOISE.0)),
+            account: NOISE,
+            cl_ord_id: ClOrdId(u64::MAX - id),
+            instrument: InstrumentId(instrument),
+            side: Side::Buy,
+            qty: Lots(1),
+            kind: OrderKind::Market,
+        })))
+    };
+    with_inputs(cfg, vec![taker(0, 0), taker(1, 1)])
+}
+
+/// R-M2 short's inputs with `extra` added after the market maker's first
+/// quotes, replayed so its outputs are this build's.
+fn with_inputs(cfg: &Rm2Config, extra: Vec<VenueInput>) -> Rm2Run {
     let mut live = run(cfg);
     let first_t = live
         .tape
@@ -142,21 +160,15 @@ fn with_taker_flow(cfg: &Rm2Config) -> Rm2Run {
         .position(|r| r.key.t > first_t)
         .unwrap();
     let template = live.tape.recorded[at - 1].key;
-    let taker = |id: u64, instrument: u32| Recorded {
-        seq: 0,
-        key: template,
-        input: VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
-            owner: Owner::Agent(AgentId(NOISE.0)),
-            account: NOISE,
-            cl_ord_id: ClOrdId(u64::MAX - id),
-            instrument: InstrumentId(instrument),
-            side: Side::Buy,
-            qty: Lots(1),
-            kind: OrderKind::Market,
-        }))),
-    };
     let mut recorded = std::mem::take(&mut live.tape.recorded);
-    recorded.splice(at..at, [taker(0, 0), taker(1, 1)]);
+    recorded.splice(
+        at..at,
+        extra.into_iter().map(|input| Recorded {
+            seq: 0,
+            key: template,
+            input,
+        }),
+    );
     for (i, r) in recorded.iter_mut().enumerate() {
         r.seq = i as u64 + 1;
     }
@@ -646,4 +658,75 @@ fn m2_v2_manifest_round_trips() {
     assert_eq!(replayed.config, cfg);
     assert_eq!(replayed.output_hash, results.output_hash);
     assert_eq!(replayed.outputs, live.tape.outputs);
+}
+
+/// A NOISE order of `side` and `qty` on instrument 1 with `flags`: a
+/// limit at `price` ticks, or a market order for price 0.
+fn flagged(
+    id: u64,
+    side: Side,
+    price: u128,
+    qty: u64,
+    flags: xynthex_core::orders::OrderFlags,
+) -> VenueInput {
+    VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        flags,
+        owner: Owner::Agent(AgentId(NOISE.0)),
+        account: NOISE,
+        cl_ord_id: ClOrdId(u64::MAX - 100 - id),
+        instrument: InstrumentId(1),
+        side,
+        qty: Lots(qty),
+        kind: if price == 0 {
+            OrderKind::Market
+        } else {
+            OrderKind::Limit {
+                price: xynthex_types::Ticks(price),
+                tif: xynthex_core::orders::Tif::Gtc,
+            }
+        },
+    })))
+}
+
+/// Issues #20 to #22: a recorded run with flagged orders replays to its
+/// sealed hashes, and two recordings of it have the same input and output
+/// hashes (the fingerprint of the run). A flagged order is tag 22 on the
+/// input tape; the run without them keeps its tape.
+#[test]
+fn a_run_with_order_flags_replays_to_the_same_fingerprint() {
+    use xynthex_core::orders::OrderFlags;
+    use xynthex_scenarios::run_files::{input_bytes, input_from_bytes};
+    let cfg = Rm2Config::short(7);
+    let extra = || {
+        vec![
+            // Rests far from the market, then a post-only market order,
+            // which always crosses and is refused.
+            flagged(1, Side::Buy, 1, 1, OrderFlags::POST_ONLY),
+            flagged(2, Side::Buy, 0, 1, OrderFlags::POST_ONLY),
+        ]
+    };
+    for input in extra() {
+        let bytes = input_bytes(&input).unwrap();
+        assert_eq!(bytes[0], 22, "a flagged order is tag 22");
+        assert_eq!(input_from_bytes(&bytes).unwrap(), input);
+    }
+    let live = with_inputs(&cfg, extra());
+    let rejected = live
+        .tape
+        .outputs
+        .iter()
+        .any(|o| format!("{o:?}").contains("PostOnlyWouldCross"));
+    assert!(rejected, "the crossing post-only order is refused");
+    let outputs = live.tape.outputs.clone();
+    let mut hashes = Vec::new();
+    for (name, run) in [("flags-a", live), ("flags-b", with_inputs(&cfg, extra()))] {
+        let dir = fresh(name);
+        let manifest = write_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
+        let results = manifest.results.unwrap();
+        let replayed = replay_dir(&dir, &cfg, &fingerprint_input()).unwrap();
+        assert_eq!(replayed.output_hash, results.output_hash);
+        assert_eq!(replayed.outputs, outputs);
+        hashes.push((results.input_hash, results.output_hash));
+    }
+    assert_eq!(hashes[0], hashes[1], "the same fingerprint twice");
 }

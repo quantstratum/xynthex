@@ -106,6 +106,7 @@ export const S1_REASONS = [
   'UnknownAccount',
   'NotExternal',
   'ReduceOnly',
+  'PostOnlyWouldCross',
 ] as const;
 export type Reason = (typeof S1_REASONS)[number];
 
@@ -125,6 +126,8 @@ export type OrderRequest =
       /** Ticks; `"0"` for a market order. */
       readonly price: string;
       readonly tif: Tif;
+      /** Issue #20: sent only when true (rest or be rejected, never take). */
+      readonly postOnly?: true;
     }
   | {
       readonly type: 'cancelOrder';

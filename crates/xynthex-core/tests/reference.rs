@@ -114,6 +114,7 @@ impl Venue {
     fn rest(&mut self, id: InstrumentId, side: Side, price: u128, qty: u64) {
         self.seq += 1;
         let order = NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(1)),
             account: AccountId(1),
             cl_ord_id: ClOrdId(self.seq),

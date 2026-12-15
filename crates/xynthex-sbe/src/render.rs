@@ -759,7 +759,8 @@ mod tests {
                 .expect("a frame");
             let h = ironsbe_core::header::MessageHeader::wrap(&f, 0);
             let version = h.version;
-            assert_eq!(version, 3);
+            // Version 3 or later (4 since issue #20).
+            assert!(version >= 3, "{version}");
             f
         };
         let f = frame(TriggerEvent::Accepted {

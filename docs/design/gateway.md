@@ -1277,6 +1277,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 29 | `UnknownAccount` | core `SessionOpenRejected` (section 5.2) |
 | 30 | `NotExternal` | core `SessionOpenRejected` (section 5.2) |
 | 31 | `ReduceOnly` | core `AdmissionReject::ReduceOnly`: an order that is not risk reducing from an account in `ReduceOnly` or `Default` (XM6-20) |
+| 32 | `PostOnlyWouldCross` | core `RejectReason::PostOnlyWouldCross` (a new post-only order that would trade on entry) and `ReplaceReject::PostOnlyWouldCross` (a replace of one to a price that would trade); issue #20 |
 
 **`ReduceOnly` (XM6-06, X-M6 plan D13; applied by XM6-20).** Before
 XM6-20 the gate gave `InsufficientCollateral` for a risk-increasing
@@ -1679,11 +1680,12 @@ account id, else `SessionAccountMismatch` at the edge.
 | `OrdType (40)` `2` Limit, `Price (44)` | `OrderKind::Limit` at the price in ticks, with the time in force below |
 | `OrdType (40)` `1` Market, no `Price` | `OrderKind::Market` (the core applies the instrument's collar) |
 | `TimeInForce (59)` `1` GTC (default), `3` IOC, `4` FOK | the core's `Tif` |
+| `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99`; other `ExecInst` values are ignored, as before |
 | owner, account | `Owner::Session(id)`, the session's account (section 4.1) |
 
-`Unsupported` at the edge, untaped, until the core has them: `ExecInst
-(18) = 6` (post only), `MaxFloor (111)` (iceberg), a client collar,
-`TimeInForce` `6` GTD, `0` Day (CORE 3.2), any other `OrdType`.
+`Unsupported` at the edge, untaped, until the core has them:
+`MaxFloor (111)` (iceberg), a client collar, `TimeInForce` `6` GTD,
+`0` Day (CORE 3.2), any other `OrdType`.
 
 **Triggers (XM8-15b).** A `D` with `OrdType (40)` `3` (stop), `4` (stop
 limit) or `J` (take profit, market if touched) is a trigger
@@ -2027,7 +2029,8 @@ expected ingress item (or none) and the expected outbound message:
 | `fix_logon_open_wait_expired` | `Logout` with `SessionLimit`; the later `SessionOpened` yields one registry `SessionClose { Disconnect }` |
 | `fix_logon_duplicate_while_live` | a second Logon on a live CompID pair: refused by the engine, **nothing pushed**, the live session unaffected (H2) |
 | `fix_d_limit`, `fix_d_market`, `fix_d_ioc`, `fix_d_fok` | one `New` each |
-| `fix_d_post_only`, `fix_d_iceberg`, `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
+| `fix_d_iceberg`, `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
+| `fix_d_exec_inst_6_is_post_only` (issue #20) | `ExecInst 6` is a post-only `New` |
 | `fix_d_by_symbol`, `fix_d_by_security_id`, `fix_d_symbol_id_mismatch`, `fix_d_not_in_feed` | S2 |
 | `fix_d_bad_clordid`, `fix_d_bad_price`, `fix_d_bad_qty`, `fix_d_account_mismatch` | edge rejects with the S1 name, no `AccountSeq` |
 | `fix_d_price_above_2_96` | S4 wide conversion, both directions |
@@ -2720,7 +2723,7 @@ except a `ReportReplayRequest` (none) and an edge reject (none).
 
 | Id | Template | Fields | Ingress item |
 |---|---|---|---|
-| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market) | `Command(New(NewOrder { owner: Session(s), account, .. }))` |
+| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only; any other bit `Unsupported`). A frame of version 3 or older (block length 39) has no flag | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
 | 102 | **`CancelOrder`** | `by` (0 `OrderId`, 1 `ClOrdId`), `orderId`, `clOrdId` | `Command(Cancel(CancelOrder { owner: Session(s), order }))`, the order resolved by S5 |
 | 103 | **`ReplaceOrder`** | `by`, `orderId`, `clOrdId`, `price`, `qty` | `Command(Replace(ReplaceOrder { .. }))`, own orders only |
 | 104 | **`ReportReplayRequest`** | `from` (`acctSeq`) | none: served by the hub's account store (S7) |
@@ -3261,7 +3264,9 @@ Building the client showed what the list above left open:
   a session by itself, also not after a reconnect: a lost connection
   ends the session (section 5.5) and the user opens a new one.
 - Requests: `newOrder {reqId, clOrdId, instrument, side, qty, ordType,
-  price, tif}` (`price` in ticks, `"0"` for a market order),
+  price, tif, postOnly?}` (`price` in ticks, `"0"` for a market order;
+  `postOnly` a boolean, false when absent and left out when false, issue
+  #20),
   `cancelOrder {reqId, by, orderId, clOrdId}` (`"0"` for the field `by`
   does not name), `replaceOrder {reqId, by, orderId, clOrdId, price,
   qty}`, `reportReplayRequest {reqId, from}`, `closeSession {}`. `reqId`

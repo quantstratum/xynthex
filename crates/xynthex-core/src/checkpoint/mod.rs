@@ -25,6 +25,13 @@
 //! was shipped with and migrates it to its own ([`migrate`]); a schema it
 //! does not know is refused. Golden fixtures of every shipped schema are
 //! decoded by the tests.
+//!
+//! Schema 2 (order flags, issues #20 and #21) appends the flags of the live
+//! orders that have any to the order table section. A state with no such
+//! order is written as schema 1, byte for byte as before, so its file and
+//! its `state_digest` stay those of the builds before the flags, and an
+//! older build still reads it; a state with one is schema 2, which an
+//! older build refuses by its schema instead of dropping the flags.
 
 pub(crate) mod codec;
 mod types;
@@ -36,11 +43,16 @@ use xynthex_types::{Seq, SimTime};
 
 pub use crate::router::Resting;
 
-/// The checkpoint schema this build writes.
-pub const CHECKPOINT_SCHEMA: u16 = 1;
+/// The newest checkpoint schema this build writes: schema 2 when a live
+/// order has flags, schema 1 otherwise ([`SCHEMA_ORDER_FLAGS`]).
+pub const CHECKPOINT_SCHEMA: u16 = 2;
+
+/// The schema whose order table section carries the flags of the live
+/// orders that have any (issues #20, #21); written only for such a state.
+pub const SCHEMA_ORDER_FLAGS: u16 = 2;
 
 /// The schemas this build reads, oldest first.
-pub const READABLE_SCHEMAS: [u16; 1] = [1];
+pub const READABLE_SCHEMAS: [u16; 2] = [1, 2];
 
 /// The header frame.
 pub const KIND_HEADER: u16 = 0x0C01;
@@ -264,9 +276,11 @@ pub type Sections = Vec<(u16, Vec<u8>)>;
 
 /// Migrates a file of a readable `schema` to [`CHECKPOINT_SCHEMA`]: the
 /// header, decoded by its own schema's layout, and the sections. The
-/// identity for schema 1, the only one shipped; a later schema adds its
-/// step here, decoding an older header with that schema's struct and
-/// giving new fields their defined defaults.
+/// identity for schemas 1 and 2, which share the header: a schema 1 file
+/// is a state with no flagged order, which this build also writes as
+/// schema 1, and the restore reads the order table by the header's schema.
+/// A later schema adds its step here, decoding an older header with that
+/// schema's struct and giving new fields their defined defaults.
 ///
 /// # Errors
 ///
@@ -278,9 +292,9 @@ pub fn migrate(
     sections: Sections,
 ) -> Result<(CheckpointHeader, Sections), CheckpointError> {
     match schema {
-        1 => {
+        1 | SCHEMA_ORDER_FLAGS => {
             let header: CheckpointHeader = value_of(header)?;
-            if header.schema != 1 {
+            if header.schema != schema {
                 return Err(CheckpointError::Layout("a header of another schema"));
             }
             Ok((header, sections))
@@ -587,7 +601,7 @@ mod tests {
     fn an_unknown_schema_is_refused_and_schema_1_migrates_to_itself() {
         let mut c = Checkpoint::new(
             CheckpointHeader {
-                schema: 2,
+                schema: 3,
                 world: WorldId::default(),
                 segment: 0,
                 t_end: SimTime(0),
@@ -602,7 +616,7 @@ mod tests {
         let bytes = c.to_file().unwrap().0;
         assert_eq!(
             Checkpoint::from_file(&bytes),
-            Err(CheckpointError::Schema(2))
+            Err(CheckpointError::Schema(3))
         );
         c.header.schema = 1;
         let header = bytes_of(&c.header).unwrap();

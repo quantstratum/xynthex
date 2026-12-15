@@ -263,6 +263,7 @@ fn order(
     tif: Tif,
 ) -> VenueInput {
     VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(account.get())),
         account,
         cl_ord_id: ClOrdId(cl),
@@ -2980,6 +2981,7 @@ fn admitted(out: &[VenueOutput], cl: u64) -> Option<bool> {
 /// `order` from `account`, market.
 fn market(account: AccountId, cl: u64, id: InstrumentId, side: Side, qty: u64) -> VenueInput {
     VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(account.get())),
         account,
         cl_ord_id: ClOrdId(cl),
@@ -3072,6 +3074,7 @@ fn a_liquidation_order_closes_a_dust_position() {
     let out = r.step(
         sec(4),
         VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Liquidation,
             account: TAKER,
             cl_ord_id: ClOrdId(751),
@@ -3978,4 +3981,179 @@ fn account_open_creates_funds_opens_session_and_survives_checkpoint() {
     assert_eq!(o1, o2);
     assert_eq!(state_digest(&v).unwrap(), state_digest(&restored).unwrap());
     restored.exchange().ledger().check_zero_sum().unwrap();
+}
+
+// Order flags and mass cancel (issues #20, #21, #22).
+
+/// A listed venue over MM and TAKER with marks at 1 s, ready for orders.
+fn flags_run() -> Run {
+    let (v, setter) = venue_with(&[MM, TAKER], 0);
+    let mut r = Run {
+        v,
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(1), VenueInput::Step(st));
+    }
+    r
+}
+
+/// `input` (a new order) with `flags`.
+fn with_flags(mut input: VenueInput, flags: xynthex_core::orders::OrderFlags) -> VenueInput {
+    if let VenueInput::Order(CoreInput::Order(OrderCommand::New(o))) = &mut input {
+        o.flags = flags;
+    }
+    input
+}
+
+fn rejected_for(out: &[VenueOutput], cl: u64) -> Option<RejectReason> {
+    out.iter().find_map(|o| match o {
+        VenueOutput::Core(CoreOutput::Rejected {
+            cl_ord_id, reason, ..
+        }) if cl_ord_id.0 == cl => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+/// Issue #20: a post-only order that would trade on entry is rejected with
+/// its own reason and nothing trades; one that does not cross rests. A
+/// post-only market order always crosses.
+#[test]
+fn a_crossing_post_only_order_is_rejected_and_a_passive_one_rests() {
+    use xynthex_core::orders::OrderFlags;
+    let mut r = flags_run();
+    r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 5, Tif::Gtc));
+    r.step(sec(1), order(MM, 2, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    for (cl, input) in [
+        (10, order(TAKER, 10, PERP, Side::Buy, 10_000, 1, Tif::Gtc)),
+        (11, order(TAKER, 11, PERP, Side::Buy, 10_500, 1, Tif::Gtc)),
+        (12, order(TAKER, 12, PERP, Side::Sell, 9_000, 1, Tif::Gtc)),
+        (13, market(TAKER, 13, PERP, Side::Buy, 1)),
+    ] {
+        let out = r.step(sec(1), with_flags(input, OrderFlags::POST_ONLY));
+        assert_eq!(
+            rejected_for(&out, cl),
+            Some(RejectReason::PostOnlyWouldCross),
+            "{out:?}"
+        );
+        assert!(trades_of(&out).is_empty(), "nothing trades: {out:?}");
+    }
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 14, PERP, Side::Buy, 9_999, 1, Tif::Gtc),
+            OrderFlags::POST_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let entry = r.v.exchange().exchange().table().get(id).copied().unwrap();
+    assert_eq!(entry.flags, OrderFlags::POST_ONLY, "it rests with its flag");
+    assert_eq!(entry.leaves, Lots(1));
+    // The same order with no flag trades at once.
+    let out = r.step(
+        sec(1),
+        order(TAKER, 15, PERP, Side::Buy, 10_000, 1, Tif::Gtc),
+    );
+    assert_eq!(trades_of(&out).len(), 1, "{out:?}");
+}
+
+/// Issue #20: a replace keeps the flag. A new price that would cross is
+/// refused and the order stays as it was (price, quantity, queue); a
+/// passive one is applied.
+#[test]
+fn a_post_only_replace_that_would_cross_is_rejected_and_the_order_stays() {
+    use xynthex_core::orders::OrderFlags;
+    use xynthex_core::outputs::ReplaceReject;
+    let mut r = flags_run();
+    r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 5, Tif::Gtc));
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 2, PERP, Side::Buy, 9_000, 2, Tif::Gtc),
+            OrderFlags::POST_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let before = r.v.exchange().exchange().table().get(id).copied().unwrap();
+    let out = r.step(sec(1), replace(TAKER, id, 10_000, 2));
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            VenueOutput::Core(CoreOutput::ReplaceRejected {
+                reason: ReplaceReject::PostOnlyWouldCross,
+                ..
+            })
+        )),
+        "{out:?}"
+    );
+    assert!(trades_of(&out).is_empty());
+    assert_eq!(
+        r.v.exchange().exchange().table().get(id).copied(),
+        Some(before),
+        "the order stays as it was"
+    );
+    let out = r.step(sec(1), replace(TAKER, id, 9_500, 3));
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, VenueOutput::Core(CoreOutput::Replaced { .. }))),
+        "{out:?}"
+    );
+    let after = r.v.exchange().exchange().table().get(id).copied().unwrap();
+    assert_eq!((after.limit, after.leaves), (Ticks(9_500), Lots(3)));
+    assert_eq!(after.flags, OrderFlags::POST_ONLY, "the flag is kept");
+}
+
+/// Issue #20: a resting post-only order makes the checkpoint schema 2,
+/// which restores the flag and writes itself again; with no flagged order
+/// the checkpoint is still schema 1.
+#[test]
+fn a_flagged_order_is_kept_by_a_schema_2_checkpoint() {
+    use xynthex_core::orders::OrderFlags;
+    let mut r = flags_run();
+    let plain = r.v.checkpoint(header()).unwrap();
+    assert_eq!(plain.header.schema, 1, "no flagged order: schema 1");
+    let out = r.step(
+        sec(1),
+        with_flags(
+            order(TAKER, 2, PERP, Side::Buy, 9_000, 2, Tif::Gtc),
+            OrderFlags::POST_ONLY,
+        ),
+    );
+    let id = accepted(&out);
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    assert_eq!(read.header.schema, 2);
+    let (fresh, mut setter) = venue_with(&[MM, TAKER], 0);
+    setter.set(sec(1)).unwrap();
+    let restored = fresh.restore(&read).unwrap();
+    assert_eq!(
+        restored
+            .exchange()
+            .exchange()
+            .table()
+            .get(id)
+            .map(|e| e.flags),
+        Some(OrderFlags::POST_ONLY)
+    );
+    let (again, _) = restored
+        .checkpoint(meta_of(&read))
+        .unwrap()
+        .to_file()
+        .unwrap();
+    assert!(again == file, "the restored venue writes the same file");
+    assert_eq!(
+        state_digest(&restored).unwrap(),
+        state_digest(&r.v).unwrap()
+    );
+    // A schema 1 header over a section with flags is refused.
+    let mut header1 = read.header;
+    header1.schema = 1;
+    let forged = Checkpoint::from_sections(header1, read.sections().to_vec());
+    let (fresh, _) = venue_with(&[MM, TAKER], 0);
+    assert!(fresh.restore(&forged).is_err());
 }

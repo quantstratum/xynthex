@@ -60,8 +60,54 @@ pub enum OrderKind {
     Market,
 }
 
+/// The execution flags of an order (issues #20, #21): none by default.
+///
+/// A flag is part of the recorded input and of the live order, so a
+/// replace keeps it. An order with no flag encodes as it did before the
+/// flags existed, in the input tape and in the checkpoint
+/// (`docs/adr/order-flags-and-mass-cancel.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct OrderFlags {
+    /// Post only (maker only): the order is rejected, and nothing trades,
+    /// if it would take liquidity on entry (its limit reaches the best
+    /// opposite price), or on a replace (the order then stays as it was).
+    pub post_only: bool,
+}
+
+impl OrderFlags {
+    /// No flag.
+    pub const NONE: Self = Self { post_only: false };
+
+    /// Post only.
+    pub const POST_ONLY: Self = Self { post_only: true };
+
+    /// True when no flag is set.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        !self.post_only
+    }
+
+    /// The flags as the bits of one byte, as the input tape and the
+    /// checkpoint carry them: bit 0 post only.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.post_only as u8
+    }
+
+    /// The flags of `bits`, `None` when an unknown bit is set.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        if bits & !1 != 0 {
+            return None;
+        }
+        Some(Self {
+            post_only: bits & 1 != 0,
+        })
+    }
+}
+
 /// A new order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NewOrder {
     /// Sender.
     pub owner: Owner,
@@ -77,6 +123,28 @@ pub struct NewOrder {
     pub qty: Lots,
     /// Limit or market.
     pub kind: OrderKind,
+    /// Execution flags ([`OrderFlags::NONE`] for a plain order).
+    pub flags: OrderFlags,
+}
+
+// The derived form before issue #20, with `flags` last and only when set:
+// a plain order prints as it did, so the text tapes and their goldens keep
+// their bytes.
+impl core::fmt::Debug for NewOrder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("NewOrder");
+        d.field("owner", &self.owner)
+            .field("account", &self.account)
+            .field("cl_ord_id", &self.cl_ord_id)
+            .field("instrument", &self.instrument)
+            .field("side", &self.side)
+            .field("qty", &self.qty)
+            .field("kind", &self.kind);
+        if !self.flags.is_none() {
+            d.field("flags", &self.flags);
+        }
+        d.finish()
+    }
 }
 
 /// A cancel of one live order.
@@ -124,7 +192,7 @@ pub enum OrderCommand {
 }
 
 /// A live order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OrderEntry {
     /// Its id.
     pub id: OrderId,
@@ -149,6 +217,31 @@ pub struct OrderEntry {
     pub tif: Tif,
     /// Submit time.
     pub t_submit: SimTime,
+    /// The order's execution flags, as submitted: a replace keeps them.
+    pub flags: OrderFlags,
+}
+
+// As for `NewOrder`: the derived form before issue #20, `flags` only when
+// set.
+impl core::fmt::Debug for OrderEntry {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("OrderEntry");
+        d.field("id", &self.id)
+            .field("instrument", &self.instrument)
+            .field("owner", &self.owner)
+            .field("account", &self.account)
+            .field("cl_ord_id", &self.cl_ord_id)
+            .field("side", &self.side)
+            .field("limit", &self.limit)
+            .field("qty", &self.qty)
+            .field("leaves", &self.leaves)
+            .field("tif", &self.tif)
+            .field("t_submit", &self.t_submit);
+        if !self.flags.is_none() {
+            d.field("flags", &self.flags);
+        }
+        d.finish()
+    }
 }
 
 /// The `ClOrdId`s one owner has used, compacted: every id in
@@ -412,6 +505,35 @@ impl OrderTable {
 mod journal_tests {
     use super::*;
 
+    /// Issue #20: a plain order prints as before the flags, so text tapes
+    /// and their goldens keep their bytes; a flagged one shows them.
+    #[test]
+    fn a_plain_order_prints_without_flags() {
+        let o = NewOrder {
+            owner: Owner::Agent(AgentId(1)),
+            account: AccountId(1),
+            cl_ord_id: ClOrdId(1),
+            instrument: InstrumentId(1),
+            side: Side::Buy,
+            qty: Lots(1),
+            kind: OrderKind::Market,
+            flags: OrderFlags::NONE,
+        };
+        assert_eq!(
+            format!("{o:?}"),
+            "NewOrder { owner: Agent(AgentId(1)), account: AccountId(1), cl_ord_id: ClOrdId(1), \
+             instrument: InstrumentId(1), side: Buy, qty: Lots(1), kind: Market }"
+        );
+        let flagged = NewOrder {
+            flags: OrderFlags::POST_ONLY,
+            ..o
+        };
+        assert!(
+            format!("{flagged:?}")
+                .ends_with("kind: Market, flags: OrderFlags { post_only: true } }")
+        );
+    }
+
     fn entry(id: u64, account: u32) -> OrderEntry {
         OrderEntry {
             id: OrderId(id),
@@ -425,6 +547,7 @@ mod journal_tests {
             leaves: Lots(5),
             tif: Tif::Gtc,
             t_submit: SimTime(0),
+            flags: OrderFlags::NONE,
         }
     }
 

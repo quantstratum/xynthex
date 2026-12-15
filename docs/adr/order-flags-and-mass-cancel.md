@@ -1,0 +1,65 @@
+# ADR (number on merge): order flags, mass cancel and OCO over FIX
+
+Status: accepted (issues #20, #21, #22, #23). The number is given when it
+merges; other ADRs are written in parallel.
+
+## Context
+
+- The core had one order kind per `NewOrder` (`OrderKind::Limit` or
+  `Market`) and no flag on an order. CORE 5.2 lists a `PostOnly` kind and
+  a `MassCancel { scope }` command that were never built; the FIX edge
+  refused `ExecInst (18) = 6` and offered no `q` (gateway.md 12.2,
+  12.4); SBE and WS had no mass cancel message (gateway.md 13.1, S5).
+- Reduce only exists on triggers only (`PlaceTrigger::reduce_only`,
+  clipped at fire time by `closable`, `crates/xynthex-core/src/triggers.rs`).
+- Inputs are taped (`crates/xynthex-scenarios/src/run_files.rs`), outputs
+  hashed (`stable.rs`) and the state checkpointed
+  (`crates/xynthex-core/src/checkpoint`); goldens and the R-M3 and R-M4
+  fingerprints must not move for runs that do not use a new feature.
+  Precedent: a feature that is not used encodes to the old bytes
+  (`Triggers::to_bytes` is empty when pristine; `funding_on_grid` in
+  1.0.5 takes a new block version only when set).
+
+## Decision
+
+### 1. `OrderFlags` on `NewOrder` (issues #20, #21)
+
+`NewOrder` and the resting `OrderEntry` gain one field, `flags:
+OrderFlags { post_only }` (`crates/xynthex-core/src/orders.rs`).
+Flags are a property of the order as submitted: a replace keeps them.
+`OrderFlags::NONE` is the old behaviour, so every existing caller passes
+`NONE` and nothing else changes. Bits: 0 post only; an unknown bit
+is refused by every decoder.
+
+**Tape.** A flagless order keeps input tag 10, byte for byte. A flagged
+order is the new tag 22: the tag 10 fields then the flags byte, which is
+never 0 (tags are append only). A recorded run with no flag keeps its
+input hash.
+
+**Checkpoint.** `CHECKPOINT_SCHEMA` is 2 (`SCHEMA_ORDER_FLAGS`). The order
+table section appends the map `OrderId -> OrderFlags` of the live flagged
+orders, non empty, only when there is one; a state with no flagged order
+is written as schema 1 byte for byte, so the schema 1 fixtures and the
+writer tests do not move. The reader takes schemas 1 and 2 and refuses
+an empty map, a flag of an order that is not live, and a schema 1 header
+over a map.
+
+### 2. Post only (issue #20)
+
+In `Exchange::admit`, after the limit is known (the collar limit of a
+market order), a post-only order whose limit reaches the best opposite
+price is rejected `RejectReason::PostOnlyWouldCross` before any book
+call: nothing trades, nothing rests. **Reject, not reprice**: a slide
+would change the price the client asked for and needs a new report on
+every edge. A post-only market order therefore always fails when the
+other side has a price. A replace of a post-only order to a new price
+that would cross is `ReplaceReject::PostOnlyWouldCross` and the order
+stays as it was (price, quantity and queue place). S1 number 32
+`PostOnlyWouldCross`; `xenc` tags `RejectReason` 13 and
+`ReplaceReject` 9.
+
+Edges: WS `newOrder.postOnly` (optional, left out when false); FIX
+`ExecInst (18) = 6` on a plain `D`; SBE schema version 4,
+`NewOrder.execInst` (bit 0) with block length 40, a version 3 frame of
+block length 39 still decodes with no flag. The frontend ticket has a
+Post only box on Limit (under More).

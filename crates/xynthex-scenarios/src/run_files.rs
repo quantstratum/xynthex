@@ -32,7 +32,7 @@ use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
 use xynthex_core::ledger::{Asset, Cause, JournalEntry, LedgerAccount, Refs, replay_journal};
 use xynthex_core::liquidation::{FundParams, LiquidationParams, Order, Target};
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder, Side, Tif,
 };
 use xynthex_core::reference::{IndexSource, ReferenceParams, VolSurface};
 use xynthex_core::scenario_margin::{
@@ -2271,8 +2271,10 @@ fn decode_owner(d: &mut Decoder<'_>) -> Result<Owner, XencError> {
     }
 }
 
+/// A new order of tag 10, with no flag; tag 22 appends its flags.
 fn decode_new(d: &mut Decoder<'_>) -> Result<NewOrder, XencError> {
     Ok(NewOrder {
+        flags: OrderFlags::NONE,
         owner: decode_owner(d)?,
         account: AccountId::decode(d)?,
         cl_ord_id: ClOrdId::decode(d)?,
@@ -2357,9 +2359,17 @@ impl Encode for Body<'_> {
                 a.base.encode(out)
             }
             VenueInput::Order(CoreInput::Order(cmd)) => match cmd {
-                OrderCommand::New(o) => {
+                // An order with no flag keeps tag 10 and its bytes; one
+                // with flags (post only, reduce only: issues #20, #21) is
+                // tag 22, the same fields, then the flags' bits.
+                OrderCommand::New(o) if o.flags.is_none() => {
                     tag(out, 10)?;
                     encode_new(o, out)
+                }
+                OrderCommand::New(o) => {
+                    tag(out, 22)?;
+                    encode_new(o, out)?;
+                    tag(out, o.flags.bits())
                 }
                 OrderCommand::Cancel(c) => {
                     tag(out, 11)?;
@@ -2395,6 +2405,17 @@ impl Decode for Decoded {
             8 => Ok(Self::Listing(Vec::<u8>::decode(d)?)),
             9 => step(VenueStep::Collateral),
             10 => order(OrderCommand::New(decode_new(d)?)),
+            22 => {
+                let mut o = decode_new(d)?;
+                // Tag 22 carries at least one known flag: a flagless order
+                // is tag 10, so every order has one encoding.
+                o.flags = OrderFlags::from_bits(u8::decode(d)?)
+                    .filter(|f| !f.is_none())
+                    .ok_or(XencError::Invalid {
+                        what: "order flags",
+                    })?;
+                order(OrderCommand::New(o))
+            }
             11 => order(OrderCommand::Cancel(CancelOrder {
                 owner: decode_owner(d)?,
                 order: OrderId::decode(d)?,

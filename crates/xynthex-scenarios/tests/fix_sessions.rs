@@ -1384,7 +1384,7 @@ fn fix_d_limit_market_ioc_fok() {
     );
 }
 
-/// Edge rejects (fix_d_post_only, fix_d_iceberg, fix_d_gtd, fix_d_day,
+/// Edge rejects (fix_d_iceberg, fix_d_gtd, fix_d_day,
 /// fix_d_bad_clordid, fix_d_bad_price, fix_d_bad_qty,
 /// fix_d_account_mismatch, fix_d_not_in_feed, fix_d_symbol_id_mismatch):
 /// an `8` rejected with the S1 name and no `AccountSeq`, nothing taped;
@@ -1393,14 +1393,6 @@ fn fix_d_limit_market_ioc_fok() {
 fn fix_d_edge_rejects_are_untaped() {
     let h = Harness::new(1, Duration::from_secs(10), false);
     let cases: Vec<(Vec<(u32, String)>, &str)> = vec![
-        (
-            [
-                d("10", "1", "1", "2", Some("1"), None),
-                vec![(18, "6".into())],
-            ]
-            .concat(),
-            "Unsupported",
-        ),
         (
             [
                 d("11", "1", "1", "2", Some("1"), None),

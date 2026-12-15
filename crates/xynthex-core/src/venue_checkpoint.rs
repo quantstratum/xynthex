@@ -3,11 +3,11 @@
 use super::{GridState, Venue};
 use crate::checkpoint::codec::{Ck, R};
 use crate::checkpoint::{
-    BookSection, CHECKPOINT_SCHEMA, Checkpoint, CheckpointError, CheckpointHeader, KIND_BOOK,
-    KIND_FUNDING, KIND_GATE, KIND_GRID, KIND_LEDGER, KIND_ORDERS, KIND_REFERENCE, KIND_SESSIONS,
-    KIND_SLOTS, KIND_TRIGGERS, KIND_VENUE, RestoreError, SegmentMeta, refuse, section,
+    BookSection, Checkpoint, CheckpointError, CheckpointHeader, KIND_BOOK, KIND_FUNDING, KIND_GATE,
+    KIND_GRID, KIND_LEDGER, KIND_ORDERS, KIND_REFERENCE, KIND_SESSIONS, KIND_SLOTS, KIND_TRIGGERS,
+    KIND_VENUE, RestoreError, SCHEMA_ORDER_FLAGS, SegmentMeta, refuse, section,
 };
-use crate::orders::{OrderEntry, Owner, UsedIds};
+use crate::orders::{OrderEntry, OrderFlags, Owner, UsedIds};
 use crate::router::{Book, BookOrder, InstrumentStatus, user_id};
 use crate::sessions::Sessions;
 use crate::triggers::Triggers;
@@ -122,7 +122,21 @@ impl Venue {
             last_order_id: table.last_order_id(),
             last_trade_id: exchange.last_trade_id(),
         };
-        put(KIND_ORDERS, &orders, &mut out)?;
+        // Schema 2: the flags of the live orders that have any, after the
+        // table; none, and the section keeps its schema 1 bytes.
+        let flags: BTreeMap<OrderId, OrderFlags> = table
+            .iter()
+            .filter(|e| !e.flags.is_none())
+            .map(|e| (e.id, e.flags))
+            .collect();
+        let mut body = crate::checkpoint::codec::bytes_of(&orders)?;
+        let schema = if flags.is_empty() {
+            1
+        } else {
+            flags.put(&mut body)?;
+            SCHEMA_ORDER_FLAGS
+        };
+        out.push((KIND_ORDERS, body));
         let router = exchange.router();
         let slots: Vec<Slot> = router
             .slots()
@@ -165,7 +179,7 @@ impl Venue {
         out.push((KIND_GATE, gate));
         Ok(Checkpoint::new(
             CheckpointHeader {
-                schema: CHECKPOINT_SCHEMA,
+                schema,
                 world: meta.world,
                 segment: meta.segment,
                 t_end: meta.t_end,
@@ -242,9 +256,29 @@ impl Venue {
                         .map_err(|source| RestoreError::Section { kind, source })?;
                 }
                 KIND_ORDERS => {
-                    let o: Orders = section(kind, body, Orders::get)?;
+                    let flagged = checkpoint.header.schema >= SCHEMA_ORDER_FLAGS;
+                    let (mut o, flags): (Orders, BTreeMap<OrderId, OrderFlags>) =
+                        section(kind, body, |d: &mut Decoder<'_>| {
+                            let o = Orders::get(d)?;
+                            let flags = if flagged {
+                                Ck::get(d)?
+                            } else {
+                                BTreeMap::new()
+                            };
+                            Ok((o, flags))
+                        })?;
                     if o.live.iter().any(|(id, e)| *id != e.id) {
                         return Err(refuse(kind, "an order keyed by another id"));
+                    }
+                    // Schema 2 lists at least one flagged order, each live.
+                    if flagged && flags.is_empty() {
+                        return Err(refuse(kind, "schema 2 with no flagged order"));
+                    }
+                    for (id, f) in flags {
+                        let Some(entry) = o.live.get_mut(&id) else {
+                            return Err(refuse(kind, "flags of an order that is not live"));
+                        };
+                        entry.flags = f;
                     }
                     self.exchange.exchange_mut().restore_table(
                         o.live,

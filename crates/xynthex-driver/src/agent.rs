@@ -247,6 +247,7 @@ impl AgentSlot {
                 kind,
                 ..
             } => OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner,
                 account: self.account,
                 cl_ord_id: id.unwrap_or(ClOrdId(0)),

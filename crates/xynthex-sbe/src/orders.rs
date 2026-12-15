@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use ironsbe_core::decoder::SbeDecoder;
 use ironsbe_core::header::MessageHeader;
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder, Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerOp, TriggerSource,
@@ -212,9 +212,18 @@ pub fn request(
                 }
                 _ => return Err(refuse(cl, 0, S1::Unsupported)),
             };
+            // `execInst` since version 4 (issue #20): a frame of an older
+            // version has no flag.
+            let flags = match d.exec_inst() {
+                None => OrderFlags::NONE,
+                Some(bits) => {
+                    OrderFlags::from_bits(bits).ok_or_else(|| refuse(cl, 0, S1::Unsupported))?
+                }
+            };
             let instrument = InstrumentId(d.instrument());
             Ok(Request::Command(
                 OrderCommand::New(NewOrder {
+                    flags,
                     owner,
                     account,
                     cl_ord_id: ClOrdId(cl),
@@ -611,6 +620,30 @@ mod tests {
             trigger_request(&v2).expect_err("refused").reason,
             S1::Unsupported
         );
+    }
+
+    /// Issue #20: `execInst` bit 0 is post only (since version 4); an
+    /// unknown bit is `Unsupported`; a version 3 frame with the old block
+    /// length (39) has no flag.
+    #[test]
+    fn exec_inst_carries_the_order_flags() {
+        let flags_of = |b: &[u8]| match trigger_request(b) {
+            Ok(Request::Command(OrderCommand::New(n), _)) => Ok(n.flags),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e.reason),
+        };
+        let mut b = new_order(5, 0, 0, 3001, 0);
+        assert_eq!(flags_of(&b), Ok(OrderFlags::NONE));
+        b[MessageHeader::ENCODED_LENGTH + 39] = 1;
+        assert_eq!(flags_of(&b), Ok(OrderFlags::POST_ONLY));
+        b[MessageHeader::ENCODED_LENGTH + 39] = 0x80;
+        assert_eq!(flags_of(&b), Err(S1::Unsupported));
+        // A version 3 client: block length 39, no `execInst`.
+        let mut old = new_order(5, 0, 0, 3001, 0);
+        old.truncate(MessageHeader::ENCODED_LENGTH + 39);
+        old[0..2].copy_from_slice(&39_u16.to_le_bytes());
+        old[6..8].copy_from_slice(&3_u16.to_le_bytes());
+        assert_eq!(flags_of(&old), Ok(OrderFlags::NONE));
     }
 
     /// Version 3 adds templates only: a client of version 2 (or 1) that

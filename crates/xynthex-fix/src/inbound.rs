@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder, Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerId, TriggerOp, TriggerSource,
@@ -509,12 +509,18 @@ pub fn command(
                 }
                 let listed = instrument(m, view)?;
                 let side = side(m)?;
-                if m.get(tag::EXEC_INST)
-                    .is_some_and(|v| v.split(' ').any(|x| x == "6"))
-                    || m.get(tag::MAX_FLOOR).is_some()
-                {
+                if m.get(tag::MAX_FLOOR).is_some() {
                     return Err(EdgeS1::Unsupported);
                 }
+                // `ExecInst (18)` `6` (participate do not initiate) is post
+                // only (issue #20); other values are ignored, as before.
+                let exec_inst: Vec<&str> = m
+                    .get(tag::EXEC_INST)
+                    .map(|v| v.split(' ').collect())
+                    .unwrap_or_default();
+                let flags = OrderFlags {
+                    post_only: exec_inst.contains(&"6"),
+                };
                 let tif = match m.get(tag::TIME_IN_FORCE) {
                     None | Some("1") => Tif::Gtc,
                     Some("3") => Tif::Ioc,
@@ -546,6 +552,7 @@ pub fn command(
                     .filter(|q| q.0 > 0)
                     .ok_or(EdgeS1::InvalidQuantity)?;
                 let new = NewOrder {
+                    flags,
                     owner,
                     account: cx.account,
                     cl_ord_id: cl,

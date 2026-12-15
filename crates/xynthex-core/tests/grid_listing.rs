@@ -256,6 +256,7 @@ fn full_listing_ids_marks_and_symbols() {
         Seq(10),
         t1,
         &VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(1)),
             account: MM,
             cl_ord_id: ClOrdId(1),

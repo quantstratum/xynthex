@@ -266,6 +266,7 @@ pub fn decode(bytes: &[u8]) -> Option<In> {
                     let qty = Lots(c.u64()?);
                     let price = Ticks(c.u128()?);
                     OrderCommand::New(NewOrder {
+                        flags: xynthex_core::orders::OrderFlags::NONE,
                         owner,
                         account,
                         cl_ord_id,

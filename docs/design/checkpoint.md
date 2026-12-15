@@ -76,7 +76,13 @@ limit) is split into `CHUNK`-byte frames (`0x0C7E` for continuations, the
 last shorter and non-empty); any other split is refused so every state
 still has one file.
 
-**Schema.** `CHECKPOINT_SCHEMA` is 1 and append only. A reader reads the
+**Schema.** `CHECKPOINT_SCHEMA` is 2 and append only. Schema 2
+(`SCHEMA_ORDER_FLAGS`, issue #20) appends to the order table section
+(`0x0C14`) the map from `OrderId` to `OrderFlags` of the live orders
+that carry a flag (post only, reduce only); the map is never empty and
+names only live orders. A state with no flagged order is still written
+as schema 1, byte for byte as before, so every schema 1 fixture and
+every recorded run without flags keeps its hash; a reader takes both. A reader reads the
 schema first, refuses one it does not know, and passes `(schema,
 header_bytes, sections)` to `checkpoint::migrate` so future schemas can
 migrate header fields as well as sections (identity for schema 1). The

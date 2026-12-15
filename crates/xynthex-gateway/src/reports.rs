@@ -1765,6 +1765,7 @@ mod tests {
         let mut new = |reports: &mut Reports, order: u64, qty: u64| {
             seq += 1;
             let command = OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(1)),
                 account,
                 cl_ord_id: ClOrdId(order),
@@ -2092,6 +2093,7 @@ mod tests {
             let mut r = Reports::new();
             resting(&dir, &mut r);
             let sell = NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(2)),
                 account: AccountId(1),
                 cl_ord_id: ClOrdId(5),
@@ -2159,6 +2161,7 @@ mod tests {
             let mut r = Reports::new();
             resting(&dir, &mut r);
             let sell = NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(2)),
                 account: AccountId(1),
                 cl_ord_id: ClOrdId(5),

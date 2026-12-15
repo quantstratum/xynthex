@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use xynthex_core::orders::{
-    CancelOrder, NewOrder, OrderCommand, OrderKind, Owner, ReplaceOrder, Side, Tif,
+    CancelOrder, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder, Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerOp, TriggerSource,
@@ -118,6 +118,7 @@ pub fn command(
             ord_type,
             price,
             tif: t,
+            post_only,
         } => {
             let refuse = |reason| EdgeRefusal {
                 ref_template: "newOrder",
@@ -149,6 +150,9 @@ pub fn command(
             let instrument = InstrumentId(*instrument);
             Ok((
                 OrderCommand::New(NewOrder {
+                    flags: OrderFlags {
+                        post_only: *post_only,
+                    },
                     owner,
                     account,
                     cl_ord_id: ClOrdId(cl_ord_id.0),
@@ -411,6 +415,7 @@ mod tests {
             ord_type: ord_type.to_owned(),
             price: Digits128(price),
             tif: "gtc".to_owned(),
+            post_only: false,
         }
     }
 

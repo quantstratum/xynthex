@@ -254,6 +254,16 @@ fn collar_limit(book: &Book, side: Side, collar: Ticks) -> Result<Ticks, RejectR
     }
 }
 
+/// True if a `side` order at `limit` would take liquidity from `book`:
+/// its limit reaches the best opposite price (a post-only order, issue
+/// #20).
+fn would_cross(book: &Book, side: Side, limit: Ticks) -> bool {
+    match side {
+        Side::Buy => book.best_ask().is_some_and(|ask| limit >= ask),
+        Side::Sell => book.best_bid().is_some_and(|bid| limit <= bid),
+    }
+}
+
 /// The core's order flow over the router and the order table.
 pub struct Exchange<A> {
     router: Router,
@@ -474,6 +484,7 @@ impl<A: Admission> Exchange<A> {
             leaves: order.qty,
             tif,
             t_submit: t,
+            flags: order.flags,
         };
         let mut hold = Some(hold);
         self.execute(out, taker, &mut hold, Incoming::New(*order));
@@ -512,6 +523,11 @@ impl<A: Admission> Exchange<A> {
                 Tif::Ioc,
             ),
         };
+        // Post only: nothing may trade on entry. A market order always
+        // reaches the opposite side, so it is refused here too.
+        if order.flags.post_only && would_cross(&slot.book, order.side, limit) {
+            return Err(RejectReason::PostOnlyWouldCross);
+        }
         let order_id = self
             .table
             .peek_order_id()
@@ -945,6 +961,14 @@ impl<A: Admission> Exchange<A> {
             Some(ReplaceReject::QuantityOutOfRange)
         } else if replace.price.0 == 0 {
             Some(ReplaceReject::ZeroPrice)
+        } else if entry.flags.post_only
+            && replace.price != entry.limit
+            && would_cross(&slot.book, entry.side, replace.price)
+        {
+            // A post-only order keeps its flag: a new price that would
+            // take liquidity is refused before the book, and the order
+            // stays as it was.
+            Some(ReplaceReject::PostOnlyWouldCross)
         } else {
             None
         };
@@ -1165,6 +1189,7 @@ mod tests {
 
     fn buy(cl: u64) -> CoreInput {
         CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: crate::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(1)),
             account: AccountId(1),
             cl_ord_id: ClOrdId(cl),
@@ -1215,6 +1240,7 @@ mod tests {
 
     fn limit(cl: u64, side: Side, price: u128, qty: u64) -> CoreInput {
         CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: crate::orders::OrderFlags::NONE,
             owner: Owner::Agent(AgentId(u32::try_from(cl).unwrap())),
             account: AccountId(u32::try_from(cl).unwrap()),
             cl_ord_id: ClOrdId(cl),

@@ -41,6 +41,8 @@ export const REASON_TEXT: Readonly<Record<Reason, string>> = {
   NotExternal: 'This account cannot trade from outside the venue',
   ReduceOnly:
     'The account is below maintenance or in liquidation and may only reduce its risk; close or reduce positions',
+  PostOnlyWouldCross:
+    'A post only order would have traded at once; it was not sent to the book. Move the price away from the other side',
 };
 
 /** The plain text of a known reject reason, for a title; `undefined` for an unknown one. */

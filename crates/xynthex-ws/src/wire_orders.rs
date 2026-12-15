@@ -573,6 +573,8 @@ pub enum OrderClient {
         cod: String,
     },
     CloseSession {},
+    /// `postOnly` (issue #20): optional, false when absent and left out
+    /// when false, so a client before it sends the same frame.
     NewOrder {
         req_id: Digits,
         cl_ord_id: Digits,
@@ -582,6 +584,8 @@ pub enum OrderClient {
         ord_type: String,
         price: Digits128,
         tif: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        post_only: bool,
     },
     CancelOrder {
         req_id: Digits,

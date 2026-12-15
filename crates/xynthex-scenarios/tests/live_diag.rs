@@ -83,6 +83,7 @@ impl<M> Edge<M> {
         self.calls += 1;
         let buy = |cl| {
             IngressSession::Command(OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Session(SessionId(1)),
                 account: EXT,
                 cl_ord_id: ClOrdId(cl),

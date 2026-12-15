@@ -1150,6 +1150,7 @@ fn the_replica_follows_a_cancel_on_disconnect_close() {
                 {
                     for (n, price) in [(1, 1_010_u128), (2, 1_020), (3, 1_020), (4, 1_030)] {
                         let cmd = OrderCommand::New(NewOrder {
+                            flags: xynthex_core::orders::OrderFlags::NONE,
                             owner: Owner::Session(s.id()),
                             account: MM,
                             cl_ord_id: ClOrdId(n),
@@ -1435,6 +1436,7 @@ mod reports {
 
     fn new(s: &GatewaySession, id: u64, side: Side, qty: u64, price: u128) -> OrderCommand {
         OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Session(s.id()),
             account: s.account(),
             cl_ord_id: ClOrdId(id),
@@ -1863,6 +1865,7 @@ fn a_registry_session_trades_on_the_live_rm2_host_and_replays() {
                     for cl in [1, 2] {
                         s.command(
                             OrderCommand::New(NewOrder {
+                                flags: xynthex_core::orders::OrderFlags::NONE,
                                 owner: xynthex_core::orders::Owner::Session(s.id()),
                                 account: ext,
                                 cl_ord_id: xynthex_types::ClOrdId(cl),
@@ -1949,6 +1952,7 @@ mod probes_q {
 
     fn sell(s: &GatewaySession, id: u64) -> OrderCommand {
         OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Session(s.id()),
             account: s.account(),
             cl_ord_id: ClOrdId(id),
@@ -2475,6 +2479,7 @@ mod slow_consumer_recheck {
 
     fn sell(s: &GatewaySession, id: u64) -> OrderCommand {
         OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Session(s.id()),
             account: s.account(),
             cl_ord_id: ClOrdId(id),

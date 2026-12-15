@@ -608,6 +608,7 @@ impl Triggers {
                 }
             }
             let child = NewOrder {
+                flags: crate::orders::OrderFlags::NONE,
                 owner: p.owner,
                 account: p.account,
                 cl_ord_id: p.cl_ord_id,

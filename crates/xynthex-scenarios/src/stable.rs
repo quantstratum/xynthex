@@ -91,6 +91,7 @@ fn reject(r: &RejectReason, out: Out<'_>) -> R {
         }
         RejectReason::SessionNotOpen => tag(out, 11),
         RejectReason::SessionAccountMismatch => tag(out, 12),
+        RejectReason::PostOnlyWouldCross => tag(out, 13),
     }
 }
 
@@ -111,6 +112,7 @@ fn replace_reject(r: &ReplaceReject, out: Out<'_>) -> R {
             reject(r, out)
         }
         ReplaceReject::SessionNotOpen => tag(out, 8),
+        ReplaceReject::PostOnlyWouldCross => tag(out, 9),
     }
 }
 

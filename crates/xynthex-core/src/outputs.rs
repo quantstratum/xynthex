@@ -61,6 +61,9 @@ pub enum RejectReason {
     SessionNotOpen,
     /// The order's account is not the sending session's account.
     SessionAccountMismatch,
+    /// A post-only order would take liquidity: its limit reaches the best
+    /// opposite price (issue #20). Nothing traded.
+    PostOnlyWouldCross,
 }
 
 /// Why an option leaf refused an order before the engine saw it.
@@ -97,6 +100,9 @@ pub enum ReplaceReject {
     Book(RejectReason),
     /// The sending session is not open (XM4-07b).
     SessionNotOpen,
+    /// A post-only order's new price would take liquidity (issue #20); the
+    /// order stays as it was.
+    PostOnlyWouldCross,
 }
 
 /// A typed admission refusal (XM2-11 fills it in).

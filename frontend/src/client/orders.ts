@@ -51,6 +51,8 @@ export interface Ticket {
   readonly tif: Tif;
   /** Sent by a position's Close (client side only, not on the wire). */
   readonly close?: boolean;
+  /** Post only (issue #20): the order rests or is rejected, it never takes. */
+  readonly postOnly?: boolean;
 }
 
 /**
@@ -690,6 +692,7 @@ export class OrdersClient {
       ordType: t.ordType,
       price: t.ordType === 'market' ? '0' : t.price.toString(),
       tif: t.tif,
+      ...(t.postOnly === true ? { postOnly: true as const } : {}),
     });
     if (!sent) return null;
     const session = this.account.currentSession();

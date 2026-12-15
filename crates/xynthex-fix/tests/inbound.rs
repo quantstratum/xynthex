@@ -131,11 +131,27 @@ fn fix_d_limit_market_ioc_fok() {
     }
 }
 
+/// Issue #20: `ExecInst (18)` `6` on a plain `D` is post only, for a
+/// limit or a market order; with no `6` the order has no flag.
+#[test]
+fn fix_d_exec_inst_6_is_post_only() {
+    use xynthex_core::orders::OrderFlags;
+    let none = OwnOrders::default();
+    let n = new_of(run("D", &d(&[(18, "6")]), &none).unwrap());
+    assert_eq!(n.flags, OrderFlags::POST_ONLY);
+    let n = new_of(run("D", &d(&[(18, "6"), (40, "1"), (44, "")]), &none).unwrap());
+    assert_eq!(
+        (n.flags, n.kind),
+        (OrderFlags::POST_ONLY, OrderKind::Market)
+    );
+    let n = new_of(run("D", &d(&[]), &none).unwrap());
+    assert_eq!(n.flags, OrderFlags::NONE);
+}
+
 #[test]
 fn fix_d_unsupported_kinds() {
     let none = OwnOrders::default();
     for extra in [
-        vec![(18, "6")],  // post only
         vec![(111, "5")], // iceberg
         vec![(59, "6")],  // GTD
         vec![(59, "0")],  // Day

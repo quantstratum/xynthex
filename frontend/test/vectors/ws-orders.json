@@ -158,6 +158,53 @@
       }
     },
     {
+      "name": "order_rejected_post_only",
+      "frame": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "PostOnlyWouldCross",
+        "subCode": 0,
+        "text": ""
+      },
+      "expect": {
+        "type": "orderRejected",
+        "acctSeq": "8",
+        "seq": "120",
+        "index": 2,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "orderId": "0",
+        "clOrdId": "12",
+        "instrument": 42,
+        "side": "buy",
+        "cumQty": "0",
+        "cumCash": "0",
+        "leaves": "0",
+        "status": "rejected",
+        "reqRef": "9",
+        "reqSession": 3,
+        "reason": "PostOnlyWouldCross",
+        "subCode": 0,
+        "text": ""
+      }
+    },
+    {
       "name": "order_rejected_book",
       "frame": {
         "type": "orderRejected",
@@ -1389,6 +1436,21 @@
         "ordType": "market",
         "price": "0",
         "tif": "ioc"
+      }
+    },
+    {
+      "name": "new_order_post_only",
+      "message": {
+        "type": "newOrder",
+        "reqId": "11",
+        "clOrdId": "11",
+        "instrument": 42,
+        "side": "buy",
+        "qty": "10",
+        "ordType": "limit",
+        "price": "3001",
+        "tif": "gtc",
+        "postOnly": true
       }
     },
     {

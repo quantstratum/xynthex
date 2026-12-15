@@ -7,7 +7,7 @@
   optional or constant presence.
 -->
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
-                   package="xynthex" id="22617" version="3" byteOrder="littleEndian">
+                   package="xynthex" id="22617" version="4" byteOrder="littleEndian">
     <types>
         <composite name="messageHeader">
             <type name="blockLength" primitiveType="uint16"/>
@@ -243,7 +243,7 @@
         <field name="cod" id="2" type="uint8" offset="4"/>
         <data name="secret" id="3" type="varStringEncoding"/>
     </sbe:message>
-    <sbe:message name="NewOrder" id="101" blockLength="39">
+    <sbe:message name="NewOrder" id="101" blockLength="40">
         <field name="clOrdId" id="1" type="uint64" offset="0"/>
         <field name="instrument" id="2" type="uint32" offset="8"/>
         <field name="side" id="3" type="uint8" offset="12"/>
@@ -251,6 +251,8 @@
         <field name="ordType" id="5" type="uint8" offset="21"/>
         <field name="price" id="6" type="Ticks128" offset="22"/>
         <field name="tif" id="7" type="uint8" offset="38"/>
+        <!-- Issues #20, #21: bit 0 post only, bit 1 reduce only; other bits refused. -->
+        <field name="execInst" id="8" type="uint8" offset="39" sinceVersion="4"/>
     </sbe:message>
     <sbe:message name="CancelOrder" id="102" blockLength="17">
         <field name="by" id="1" type="uint8" offset="0"/>

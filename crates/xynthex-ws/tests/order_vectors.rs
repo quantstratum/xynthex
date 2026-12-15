@@ -24,7 +24,7 @@ fn normal(frame: &OrderServer) -> Value {
         }
     }
     fn reason(map: &mut Map<String, Value>) {
-        const S1: [&str; 32] = [
+        const S1: [&str; 33] = [
             "UnknownInstrument",
             "NotActive",
             "DuplicateClOrdId",
@@ -57,6 +57,7 @@ fn normal(frame: &OrderServer) -> Value {
             "UnknownAccount",
             "NotExternal",
             "ReduceOnly",
+            "PostOnlyWouldCross",
         ];
         known(map, "reason", &S1);
     }

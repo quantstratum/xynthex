@@ -93,6 +93,7 @@ fn scenario() -> Vec<CoreOutput> {
         let live: Vec<_> = ex.table().iter().copied().collect();
         let command = match next(10) {
             0..=5 => OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Agent(AgentId(owner)),
                 account: AccountId(owner),
                 cl_ord_id: ClOrdId(i),
@@ -106,6 +107,7 @@ fn scenario() -> Vec<CoreOutput> {
                 },
             }),
             6 => OrderCommand::New(NewOrder {
+                flags: xynthex_core::orders::OrderFlags::NONE,
                 owner: Owner::Agent(AgentId(owner)),
                 account: AccountId(owner),
                 cl_ord_id: ClOrdId(i),

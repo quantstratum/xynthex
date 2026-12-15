@@ -124,6 +124,7 @@ fn close(session: u32) -> VenueInput {
 /// the market, so it rests.
 fn resting(template: &NewOrder, cl: u64) -> VenueInput {
     VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Session(SessionId(1)),
         account: EXT,
         cl_ord_id: ClOrdId(cl),
@@ -601,6 +602,7 @@ fn a_close_cancels_exactly_its_orders_on_both_backends() {
     let a = EXT;
     let order = |t: &NewOrder, s: u32, cl: u64, price: u128, qty: u64| {
         VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner: Owner::Session(SessionId(s)),
             account: a,
             cl_ord_id: ClOrdId(cl),
@@ -797,6 +799,7 @@ fn b_cmd(c: OrderCommand) -> VenueInput {
 /// `session`: far below the market, so it rests.
 fn b_buy(template: &NewOrder, session: u32, account: AccountId, cl: u64) -> VenueInput {
     b_cmd(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Session(SessionId(session)),
         account,
         cl_ord_id: ClOrdId(cl),
@@ -1230,6 +1233,7 @@ fn an_external_account_is_liquidated() {
     let sec = |s: u64| SimTime(s * 1_000_000_000);
     let new = |owner: Owner, account, cl, side, qty, price, tif| {
         VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
             owner,
             account,
             cl_ord_id: ClOrdId(cl),

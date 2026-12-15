@@ -70,6 +70,7 @@ fn prices(k: u64) -> impl Fn(InstrumentId) -> FillPrices + Copy {
 
 fn order(seq: u64, id: u32, side: Side, price: u128, tif: Tif) -> CoreInput {
     CoreInput::Order(OrderCommand::New(NewOrder {
+        flags: xynthex_core::orders::OrderFlags::NONE,
         owner: Owner::Agent(AgentId(A.get())),
         account: A,
         cl_ord_id: ClOrdId(seq),

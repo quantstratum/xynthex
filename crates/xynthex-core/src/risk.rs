@@ -1320,6 +1320,7 @@ impl LedgeredExchange<Gate> {
                     return None;
                 }
                 let order = NewOrder {
+                    flags: crate::orders::OrderFlags::NONE,
                     owner: entry.owner,
                     account: entry.account,
                     cl_ord_id: entry.cl_ord_id,
