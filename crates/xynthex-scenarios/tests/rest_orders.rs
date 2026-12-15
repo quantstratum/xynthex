@@ -1,6 +1,6 @@
 //! Issue #24: REST order entry against a live paced R-M2 run with an
 //! external account, the threaded hub, the gateway registry and the WS
-//! server, as serve composes them (ADR 0020, gateway.md 13.8.5).
+//! server, as serve composes them (ADR 0022, gateway.md 13.8.5).
 //!
 //! 1. Orders over REST with the API key only: limit (GTC, IOC, FOK),
 //!    market, replace and cancel by order id and by client id, the open

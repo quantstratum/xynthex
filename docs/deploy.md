@@ -310,7 +310,7 @@ deploy; they are never in the repository.
   account has one interactive order session at a time, whichever of FIX,
   SBE or WS opens it, and its REST order session beside it
   (`max_sessions` 2: the gateway keeps one slot for REST order entry,
-  ADR 0020).
+  ADR 0022).
 
 Tokens are at least 24 characters of `A-Z a-z 0-9 . _ ~ + / = -`, all
 different (no account token equal to another or to the operator token),

@@ -3,8 +3,8 @@
 Every order action of the WebSocket order entry is also a plain HTTPS
 call with your API key: place, replace and cancel limit and market
 orders, stops, stop limits and take profits, list your open orders and
-triggers, read one order and your fills. The design is ADR 0020
-(`docs/adr/0020-rest-order-entry.md`), the reference
+triggers, read one order and your fills. The design is ADR 0022
+(`docs/adr/0022-rest-order-entry.md`), the reference
 `docs/design/gateway.md` 13.8.5 and the OpenAPI document
 (`/api/v1/openapi.json`, tag `Orders`).
 

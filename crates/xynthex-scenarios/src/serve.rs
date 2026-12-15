@@ -131,7 +131,7 @@ pub struct GatewayConfig {
     /// address. Off by default; the container's entrypoint turns them on
     /// with [`RateLimits::defaults`](xynthex_gateway::RateLimits::defaults).
     pub rate_limits: xynthex_gateway::RateLimits,
-    /// REST order entry (issue #24, ADR 0020): on by default in `serve`.
+    /// REST order entry (issue #24, ADR 0022): on by default in `serve`.
     pub rest_orders: xynthex_ws::RestOrders,
 }
 
@@ -1978,7 +1978,7 @@ pub struct BadConfigFile(pub &'static str);
 /// address blocks (`10.0.0.0/8`, `::1`) whose `X-Forwarded-For` the REST
 /// and WS edge reads; `"private"` stands for every private and local block.
 ///
-/// `rest_orders` (issue #24, ADR 0020) is on by default; `false` or
+/// `rest_orders` (issue #24, ADR 0022) is on by default; `false` or
 /// `{ "enabled": false }` turns it off. `cod` is `on` (the default),
 /// `off` or `accountDefault`; with no `rate_limit` the routes have none.
 ///

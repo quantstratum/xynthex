@@ -1,4 +1,4 @@
-# ADR 0020: REST order entry and its session
+# ADR 0022: REST order entry and its session
 
 Status: accepted (2026-12-15). Issue #24.
 
@@ -83,8 +83,11 @@ Three facts of the core decide the design:
    reused `clOrdId` itself.
 6. **Rate limit per route.** The REST order routes (reads included)
    have their own `AccountRateLimiter` (`gateway.rest_orders.rate_limit`,
-   off by default), with cancels exempt when the policy says so, apart
-   from the gateway's ingress limiter that #27 enables globally.
+   off by default), with cancels exempt when the policy says so. The edge
+   rate limits of ADR 0020 (#27) apply on top: every request takes a REST
+   token, and the routes' writes (`POST`, `PUT`, `DELETE` on orders,
+   client orders and triggers) also take an order entry token from the
+   buckets FIX, SBE and WS share.
 7. **Configuration.** `gateway.rest_orders` in the `serve` config:
    `enabled` (on in `serve`, off in `WsConfig::default()`),
    `wait_ms`, `cod` and `rate_limit`. Off, the routes answer 404

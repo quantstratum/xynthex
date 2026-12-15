@@ -361,7 +361,7 @@ impl WsServer {
         xynthex_gateway::rate_limit::AccountRateLimiter::new(cfg.rest_orders.rate_limit)
             .map_err(|e| StartError::RestRateLimit(e.to_string()))?;
         // REST order entry keeps each account's REST slot apart from its
-        // interactive ones (ADR 0020).
+        // interactive ones (ADR 0022).
         if cfg.rest_orders.enabled
             && let Some(o) = &orders
         {
@@ -2868,7 +2868,7 @@ async fn rest_admin_account_open(
     };
     let account = xynthex_types::AccountId(req.account_id);
     // With REST order entry on, the account gets one more session: the
-    // registry keeps the last one for its REST session (ADR 0020), so the
+    // registry keeps the last one for its REST session (ADR 0022), so the
     // asked number stays the interactive one.
     let max_sessions = req
         .max_sessions

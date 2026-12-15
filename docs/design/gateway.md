@@ -3155,7 +3155,7 @@ is 13.8.5 (issue #24): it goes through the account's REST session, which
 the edge opens and keeps for the run. The operator endpoints (speed,
 stop, session close) are XM4-16's (section 6.4). Until issue #24 an
 implicit per account session was rejected because it would have no
-connection to close; ADR 0020 gives its close and its cancel on
+connection to close; ADR 0022 gives its close and its cancel on
 disconnect a meaning (the session's close, `DELETE /api/v1/session`)
 and keeps a slot for it beside the interactive sessions.
 
@@ -3439,8 +3439,8 @@ futures and the perpetual, which no output carries. The account's
 
 Every order and trigger action of the WS order entry (13.8.4), over
 HTTPS with the account's token as `Authorization: Bearer`, answered
-synchronously. The decision and its alternatives are ADR 0020
-(`docs/adr/0020-rest-order-entry.md`); the user walkthrough is
+synchronously. The decision and its alternatives are ADR 0022
+(`docs/adr/0022-rest-order-entry.md`); the user walkthrough is
 `docs/user/rest-orders.md`; the schemas are the OpenAPI document's
 (tag `Orders`).
 

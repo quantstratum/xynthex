@@ -1,4 +1,4 @@
-//! REST order entry (issue #24; `docs/adr/0020-rest-order-entry.md`;
+//! REST order entry (issue #24; `docs/adr/0022-rest-order-entry.md`;
 //! `docs/design/gateway.md` 13.8.5): every order and trigger action of the
 //! WS order entry over plain HTTPS with the API key as bearer, answered
 //! synchronously with the venue's own reports.

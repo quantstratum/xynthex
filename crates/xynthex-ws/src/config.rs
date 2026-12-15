@@ -140,7 +140,7 @@ pub struct HistoryConfig {
     pub reader: std::sync::Arc<xynthex_history::Reader>,
 }
 
-/// REST order entry (issue #24; `docs/adr/0020-rest-order-entry.md`,
+/// REST order entry (issue #24; `docs/adr/0022-rest-order-entry.md`,
 /// `docs/design/gateway.md` 13.8.5): the `/api/v1/orders`, `/api/v1/fills`,
 /// `/api/v1/session` routes and the writes of `/api/v1/triggers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

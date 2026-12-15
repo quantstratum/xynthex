@@ -139,7 +139,7 @@ Migrations live under `crates/xynthex-auth/migrations/` (immutable once committe
 | `PUT /auth/admin/config` | Admin | Updates `admin_config` (optionally triggers `serve` stop to apply on new run) |
 | `POST /auth/admin/run/{speed,stop}` | Admin | Proxies operator run controls to `serve` using the operator secret |
 
-#### API key scopes (issue #25, ADR 0020)
+#### API key scopes (issue #25, ADR 0021)
 
 An API key carries `scopes`: `trade` (the trading APIs: REST, WS, FIX and
 SBE) and `account` (the routes marked "account key" above, with
@@ -192,7 +192,7 @@ pub enum AuthMode {
 ```
 
 - **Zero outbound I/O in `serve`:** `serve` receives `auth_public_key` at startup in `GatewayConfig` (written to `/dev/shm/config.json` by `serve-entrypoint.sh`). Verification is pure CPU signature validation + `exp` check + short-locked `BTreeSet<Uuid>` / `BTreeMap<AccountId, i64>` (`revoked_before`) lookup.
-- **Immediate revocation & session kick (issue #26, ADR 0020):** `serve`'s operator-authenticated `POST /api/v1/admin/revoke` takes `{ jti, account_id, revoked_before, expires_at }`. When `xynthex-auth` revokes an API key or deletes a guest account, it posts the revocation to `serve`; `serve` records the `jti` (or the account), keeps it in `<runs_dir>/revocations.json` until `expires_at` so later runs refuse the key too, and closes every open session authenticated with it at once: WS with close code `4003` and reason `NotAuthorized:revoked`, FIX with `Logout` (58 = `NotAuthorized:revoked`), SBE order entry with FIXP `Terminate` (`NotAuthorized:revoked`), SBE market data with `MdLogonReject` `NotAuthorized`; the order sessions close `CloseReason::Operator` on the tape. Revoking one key leaves the account's other keys' sessions open; deleting a guest closes them all.
+- **Immediate revocation & session kick (issue #26, ADR 0021):** `serve`'s operator-authenticated `POST /api/v1/admin/revoke` takes `{ jti, account_id, revoked_before, expires_at }`. When `xynthex-auth` revokes an API key or deletes a guest account, it posts the revocation to `serve`; `serve` records the `jti` (or the account), keeps it in `<runs_dir>/revocations.json` until `expires_at` so later runs refuse the key too, and closes every open session authenticated with it at once: WS with close code `4003` and reason `NotAuthorized:revoked`, FIX with `Logout` (58 = `NotAuthorized:revoked`), SBE order entry with FIXP `Terminate` (`NotAuthorized:revoked`), SBE market data with `MdLogonReject` `NotAuthorized`; the order sessions close `CloseReason::Operator` on the tape. Revoking one key leaves the account's other keys' sessions open; deleting a guest closes them all.
 - **Dynamic FIX `SenderCompID` validation:** Today `FixConfig::comp_ids` (`crates/xynthex-fix/src/edge.rs`) is a static `BTreeMap<String, AccountId>`. With dynamic `AccountOpen`, `CompIdLookup` and `FixApp` validate that `SenderCompID (49)` matches `ACC<account>` (or `ACC<account>-2` when the authenticated token carries `prof = market_maker`) for the `AccountId` proven by `Password (554)`, rather than requiring every future `AccountId` in a static map at startup. Static `comp_ids` remains supported in `Static` mode.
 - **Protocol mapping (one API key for all 4 protocols):**
   - **REST:** `Authorization: Bearer <token>`

@@ -1,4 +1,4 @@
-# ADR 0020: API key scopes and closing a revoked key's sessions
+# ADR 0021: API key scopes and closing a revoked key's sessions
 
 Status: accepted (2026-12-15). Issues #25 and #26. The number is the next
 free one when written; other ADRs written at the same time may renumber it
