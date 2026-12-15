@@ -297,9 +297,7 @@ describe('trigger orders in the UI', () => {
 
   it('TP/SL needs a position and a price', () => {
     expect(tpSlTickets(instrument, 0n, '1', '', 'mark')).toBe('No position to protect');
-    expect(tpSlTickets(instrument, -5n, '', '', 'mark')).toBe(
-      'Enter a take profit or a stop loss price',
-    );
+    expect(tpSlTickets(instrument, -5n, '', '', 'mark')).toBe('Set a take profit or a stop loss');
     const one = tpSlTickets(instrument, -5n, '', '1600', 'last');
     expect(one).toMatchObject([{ side: 'buy', op: 'atOrAbove', qty: 5n }]);
   });
@@ -616,6 +614,8 @@ describe('trigger orders in the UI', () => {
     const dialog = screen.getByRole('dialog', { name: 'TP/SL XYZ-PERP position' });
     const place = screen.getByRole('button', { name: 'Place TP/SL' });
     const tp = screen.getByLabelText('take profit price');
+    // A level set, so Place is on and in the loop (QA 78).
+    fireEvent.change(tp, { target: { value: '1600' } });
     place.focus();
     fireEvent.keyDown(place, { key: 'Tab' });
     expect(document.activeElement).toBe(tp);

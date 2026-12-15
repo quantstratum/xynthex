@@ -24,7 +24,7 @@ import {
   type Lots,
   type Ticks,
 } from '../units';
-import { priceProblem, qtyShapeProblem } from './fieldProblems';
+import { priceProblem, qtyShapeProblem, tpSlLevelsProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
 import type { TriggerSource } from '../wire/orders';
 import { ConfirmBar } from './ConfirmBar';
@@ -127,6 +127,8 @@ export function tpSlTickets(
   const whole = formatQuantity((lots > 0n ? lots : -lots) as Lots, i.lot);
   const problem = tpSlQtyProblem(i, lots, qtyText ?? whole);
   if (problem !== null) return problem;
+  const none = tpSlLevelsProblem(tp, sl);
+  if (none !== null) return none;
   const qty = parseQuantity(qtyText ?? whole, i.lot);
   const leg = (text: string, kind: 'stop' | 'takeProfit'): TriggerTicket | string | null => {
     if (text.trim() === '') return null;
@@ -152,7 +154,7 @@ export function tpSlTickets(
     if (typeof l === 'string') return l;
     if (l !== null) out.push(l);
   }
-  return out.length === 0 ? 'Enter a take profit or a stop loss price' : out;
+  return out;
 }
 
 /**
@@ -206,6 +208,7 @@ export function TpSlFields({
   const qtyProblemId = useId();
   const tpProblemId = useId();
   const slProblemId = useId();
+  const formLineId = useId();
   const parts = tpSlPartsNote(i, lots);
   const [note, setNote] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string[] | null>(null);
@@ -227,6 +230,10 @@ export function TpSlFields({
   const slBad = tpSlPriceProblem(i, sl);
   // Place waits while a field holds text that is wrong, as the ticket's submit does.
   const fieldBad = tpBad ?? slBad ?? qtyBad;
+  // And while both levels are blank (QA 78): nothing to place. Said on the
+  // form's own line, kept when empty, and as Place's title.
+  const empty = tpSlLevelsProblem(tp, sl);
+  const blocked = fieldBad ?? empty;
   // A field's line, kept when empty: one line high, so nothing under it
   // moves as a problem comes and goes; the whole sentence is its title.
   const line = (id: string, problem: string | null) => (
@@ -356,17 +363,27 @@ export function TpSlFields({
         ref={place}
         type="button"
         className={`${ui.button} ${ui.small}`}
-        aria-disabled={!live || orders.pending('placeTrigger') || fieldBad !== null}
-        disabled={!live || fieldBad !== null}
-        title={fieldBad ?? undefined}
+        aria-disabled={!live || orders.pending('placeTrigger') || blocked !== null}
+        disabled={!live || blocked !== null}
+        title={blocked ?? undefined}
+        aria-describedby={fieldBad === null && empty !== null ? formLineId : undefined}
         onClick={() => {
-          if (orders.pending('placeTrigger') || fieldBad !== null) return;
+          if (orders.pending('placeTrigger') || blocked !== null) return;
           if (across.length > 0) setConfirm(across);
           else send();
         }}
       >
         Place TP/SL
       </button>
+      {/* The form's line under Place, one line high whatever it says (QA 78). */}
+      <span
+        id={formLineId}
+        className={`${ui.caption} ${ui.muted} ${ui.fieldLine}`}
+        aria-live="polite"
+        {...(empty === null ? {} : { title: empty })}
+      >
+        {empty}
+      </span>
       {shut !== null && (
         <p className={ui.muted} role="status">
           {shut}
