@@ -556,6 +556,9 @@ struct SessionState {
     by_cl: BTreeMap<u64, (String, u64)>,
     /// The session is over (its own `SessionClosed`, a dropped queue).
     closed: bool,
+    /// The reports of the latest input not yet tied to a request: a mass
+    /// cancel's `orderDone`s come before its answer in the same input.
+    unrouted: Vec<Arc<Record>>,
 }
 
 /// The request number of a report that answers one: its `ws:<n>` reference.
@@ -571,6 +574,9 @@ impl SessionState {
     /// One report routed to session `sid`.
     fn take(&mut self, sid: SessionId, r: Arc<Record>) {
         self.book.learn(sid, &r);
+        if self.unrouted.first().is_some_and(|u| u.seq != r.seq) {
+            self.unrouted.clear();
+        }
         if matches!(r.output, VenueOutput::SessionClosed { session, .. } if session == sid) {
             self.closed = true;
         }
@@ -580,6 +586,8 @@ impl SessionState {
             .filter(|n| self.open.contains(n));
         if let Some(sent) = answer.and_then(|n| self.sent.get_mut(&n)) {
             if sent.response.is_none() {
+                // The input's reports before its answer belong to it.
+                sent.records.append(&mut self.unrouted);
                 sent.response = Some(sent.records.len());
                 sent.seq = Some(r.seq);
             }
@@ -595,6 +603,8 @@ impl SessionState {
             .find(|n| self.sent.get(n).is_some_and(|s| s.seq == Some(r.seq)));
         if let Some(sent) = of_input.and_then(|n| self.sent.get_mut(&n)) {
             sent.records.push(r);
+        } else {
+            self.unrouted.push(r);
         }
     }
 
