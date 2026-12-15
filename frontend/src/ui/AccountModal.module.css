@@ -282,6 +282,16 @@
   flex: 0 0 220px;
   width: auto;
 }
+/* Trade and Account: two toggles, either or both (issue #25). */
+.scopeField {
+  flex: 0 0 180px;
+  width: auto;
+}
+/* A key's scopes, side by side in their cell. */
+.scopes {
+  display: inline-flex;
+  gap: 4px;
+}
 
 .created {
   display: flex;
@@ -444,7 +454,8 @@
     align-items: stretch;
     gap: 6px;
   }
-  .profileField {
+  .profileField,
+  .scopeField {
     flex: 1 1 100%;
   }
 }

@@ -26,6 +26,13 @@ export interface AuthUser {
   readonly expiresAt: number | null;
 }
 
+/**
+ * What an API key may do (issue #25): `trade` the trading APIs (REST, WS,
+ * FIX and SBE), `account` the account routes (read the account, list,
+ * create and revoke keys, deposit, change the profile and COD).
+ */
+export type KeyScope = 'trade' | 'account';
+
 /** Stored API key metadata returned by `GET /auth/api-keys`. */
 export interface ApiKeyInfo {
   readonly id: string;
@@ -35,6 +42,8 @@ export interface ApiKeyInfo {
   /** The token's last four characters, to tell keys apart; empty for a key minted before it was kept. */
   readonly suffix: string;
   readonly role: AccountRole;
+  /** What the key may do; a key minted before scopes is `['trade']`. */
+  readonly scopes: readonly KeyScope[];
   readonly expires_at: number;
   readonly created_at: number;
 }
@@ -141,12 +150,13 @@ export async function listApiKeys(): Promise<readonly ApiKeyInfo[]> {
 export async function createApiKey(
   label: string,
   role: 'retail' | 'market_maker',
+  scopes: readonly KeyScope[] = ['trade'],
 ): Promise<CreatedApiKey> {
   const res = await fetch('/auth/api-keys', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ label, role }),
+    body: JSON.stringify({ label, role, scopes }),
   });
   return readJson<CreatedApiKey>(res);
 }
