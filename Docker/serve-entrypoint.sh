@@ -141,7 +141,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     sep=","
     [ "$n" -gt 0 ] || sep=""
     external="$external$sep
-    { \"account\": $account, \"cash\": \"$cash\", \"base\": \"$base\", \"inbound_latency_ns\": 0, \"max_sessions\": 1, \"cancel_on_disconnect\": true, \"feed\": 1 }"
+    { \"account\": $account, \"cash\": \"$cash\", \"base\": \"$base\", \"inbound_latency_ns\": 0, \"max_sessions\": 2, \"cancel_on_disconnect\": true, \"feed\": 1 }"
     tokens="$tokens$sep \"$account\": \"$2\""
     comp_ids="$comp_ids$sep \"ACC$account\": $account"
     n=$((n + 1))

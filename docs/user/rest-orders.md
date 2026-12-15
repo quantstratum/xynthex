@@ -1,0 +1,163 @@
+# REST order entry with curl
+
+Every order action of the WebSocket order entry is also a plain HTTPS
+call with your API key: place, replace and cancel limit and market
+orders, stops, stop limits and take profits, list your open orders and
+triggers, read one order and your fills. The design is ADR 0020
+(`docs/adr/0020-rest-order-entry.md`), the reference
+`docs/design/gateway.md` 13.8.5 and the OpenAPI document
+(`/api/v1/openapi.json`, tag `Orders`).
+
+## What to know first
+
+- **Units.** Quantities are lots and prices are ticks, as on the
+  WebSocket, written as strings of digits (`"qty": "1"`, `"price":
+  "101250"`). `GET /api/v1/instruments` gives each instrument's id
+  (`instrument`), `tick` and `lot`.
+- **Your REST session.** Your first order request opens a REST order
+  session for your account; the server keeps it for the run and sends
+  all your REST order requests through it. It does not take the slot of
+  your web, WebSocket, FIX or SBE session: an account keeps one slot for
+  REST (an account with a single slot in all shares it). `GET
+  /api/v1/session` shows it.
+- **Cancel on disconnect.** The REST session has no connection; it ends
+  when you close it (`DELETE /api/v1/session`), the operator closes it,
+  or the server stops. Then its open orders and triggers are cancelled
+  (the server's `gateway.rest_orders.cod`, `on` by default). Your next
+  order request opens a new REST session.
+- **Synchronous answers.** Each call answers with what the venue did:
+  200 `accepted`, 400 refused by the server before the venue (the
+  WebSocket's `edgeReject` reason), 422 rejected by the venue (the
+  WebSocket's reason, such as `InsufficientCollateral`), 202 `pending`
+  when the venue did not answer in time (retry with the same `clOrdId`
+  or read the order). The answer holds the order's state and the
+  reports, as the WebSocket sends them.
+- **Idempotency by `clOrdId`.** Sending the same `POST` again with the
+  same `clOrdId` and body gives the first answer again, with the header
+  `Idempotency-Replayed: true`; a different body under a used
+  `clOrdId` is 409 `DuplicateClOrdId`. A `clOrdId` is yours for the
+  REST session's life: use a new one for each new order.
+- **Your orders from other sessions.** `GET /api/v1/orders` lists the
+  open orders of every session of your account. A cancel by `orderId`
+  reaches any of them; a replace, or a cancel by `clOrdId`, only the
+  REST session's own.
+
+## Walkthrough
+
+Set the server and your key (the API key the web UI shows, or your
+account token):
+
+```sh
+BASE=https://xynthex.quantstratum.com
+TOKEN=your-api-key
+auth="Authorization: Bearer $TOKEN"
+```
+
+Find an instrument and its book:
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/instruments?status=active" \
+  | jq -c '.instruments[] | {instrument, symbol, kind, tick, lot}'
+ID=0
+curl -s -H "$auth" "$BASE/api/v1/book/$ID" \
+  | jq -c '{bids: [.book.levels[] | select(.side == "bid")][:3], asks: [.book.levels[] | select(.side == "ask")][:3]}'
+```
+
+Place a resting limit buy (`tif` is `gtc` unless you say `ioc` or
+`fok`):
+
+```sh
+curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \
+  -d "{\"clOrdId\":\"1\",\"instrument\":$ID,\"side\":\"buy\",\"qty\":\"1\",\"ordType\":\"limit\",\"price\":\"1\"}" \
+  | tee order.json | jq '{outcome, orderId, status, leaves}'
+ORDER=$(jq -r .orderId order.json)
+```
+
+Send it again: the same answer, marked as a replay, and no second
+order:
+
+```sh
+curl -s -i -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \
+  -d "{\"clOrdId\":\"1\",\"instrument\":$ID,\"side\":\"buy\",\"qty\":\"1\",\"ordType\":\"limit\",\"price\":\"1\"}" \
+  | grep -i idempotency-replayed
+```
+
+List your open orders, then read this one by its id or by yours:
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/orders" | jq '.orders'
+curl -s -H "$auth" "$BASE/api/v1/orders/$ORDER" | jq '.order'
+curl -s -H "$auth" "$BASE/api/v1/client-orders/1" | jq '.order'
+```
+
+Replace it (a new price and quantity), by order id or by client id:
+
+```sh
+curl -s -H "$auth" -H 'Content-Type: application/json' -X PUT "$BASE/api/v1/orders/$ORDER" \
+  -d '{"price":"2","qty":"2"}' | jq '{outcome, orderId, status, leaves}'
+curl -s -H "$auth" -H 'Content-Type: application/json' -X PUT "$BASE/api/v1/client-orders/1" \
+  -d '{"price":"3","qty":"1"}' | tee order.json | jq '{outcome, orderId, status, leaves}'
+ORDER=$(jq -r .orderId order.json)
+```
+
+Cancel it by client id (or `DELETE /api/v1/orders/$ORDER`); a second
+cancel is the venue's `UnknownOrder`:
+
+```sh
+curl -s -H "$auth" -X DELETE "$BASE/api/v1/client-orders/1" | jq '{outcome, status}'
+curl -s -H "$auth" -X DELETE "$BASE/api/v1/orders/$ORDER" | jq '{outcome, reason}'
+```
+
+A market order (no price, no `tif`) trades at once against the book,
+or is rejected with `NoOppositePrice` when the book has no ask:
+
+```sh
+curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \
+  -d "{\"clOrdId\":\"2\",\"instrument\":$ID,\"side\":\"buy\",\"qty\":\"1\",\"ordType\":\"market\"}" \
+  | jq '{outcome, reason, status, cumQty, fills: [.reports[] | select(.type == "fill")]}'
+```
+
+Your fills, every session's, oldest first, a page at a time (`from` is
+the `acctSeq` to start at, `limit` at most 1,000; the next page starts
+at `through + 1`):
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/fills?limit=10" | jq '{through, latest, fills}'
+```
+
+Triggers. A stop (market sell when the mark falls to a level), a stop
+limit (limit buy when the last trade rises to a level) and a take profit
+pair on the index that cancel each other (`oco`, any id you choose for
+the group) and may only reduce your position (`reduceOnly`):
+
+```sh
+post_trigger() {
+  curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/triggers" -d "$1" \
+    | jq '{outcome, reason, triggerId, clOrdId}'
+}
+post_trigger "{\"clOrdId\":\"10\",\"instrument\":$ID,\"side\":\"sell\",\"qty\":\"1\",\"source\":\"mark\",\"op\":\"atOrBelow\",\"level\":\"1\",\"ordType\":\"market\"}"
+post_trigger "{\"clOrdId\":\"11\",\"instrument\":$ID,\"side\":\"buy\",\"qty\":\"1\",\"source\":\"last\",\"op\":\"atOrAbove\",\"level\":\"1000000000\",\"ordType\":\"limit\",\"price\":\"1\",\"tif\":\"gtc\"}"
+post_trigger "{\"clOrdId\":\"12\",\"instrument\":$ID,\"side\":\"sell\",\"qty\":\"1\",\"source\":\"index\",\"op\":\"atOrAbove\",\"level\":\"1000000000\",\"ordType\":\"market\",\"reduceOnly\":true,\"oco\":\"7\"}"
+post_trigger "{\"clOrdId\":\"13\",\"instrument\":$ID,\"side\":\"sell\",\"qty\":\"1\",\"source\":\"index\",\"op\":\"atOrBelow\",\"level\":\"1\",\"ordType\":\"limit\",\"price\":\"1\",\"reduceOnly\":true,\"oco\":\"7\"}"
+curl -s -H "$auth" "$BASE/api/v1/triggers" | jq '.triggers'
+curl -s -H "$auth" -X DELETE "$BASE/api/v1/triggers/11" | jq '{outcome, reports}'
+```
+
+Your REST session, and its close (which cancels its open orders and
+triggers with cancel on disconnect on):
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/session"
+curl -s -H "$auth" -X DELETE "$BASE/api/v1/session"
+```
+
+## Errors
+
+An error without reports is `{"reason": "..."}`: 401 `NotAuthorized`
+(no or a bad key), 403 `NotExternal` (a key with no trading account),
+404 `Unsupported` (REST order entry is off on this server), 409
+`SessionLimit` (your account's REST slot is taken: with a single slot,
+close your other session), `DuplicateClOrdId`, `RunEnded`, 429
+`RateLimited` (the server's REST order rate limit; cancels may be
+exempt) and 503 `IngressFull` (the venue is busy: retry). Match on the
+part of `reason` before a `:`.

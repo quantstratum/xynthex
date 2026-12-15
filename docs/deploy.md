@@ -272,8 +272,10 @@ deploy; they are never in the repository.
   WS and REST token and also its FIX and SBE order entry secret: the WS
   edge checks an account token against the account's secret, so they
   are one value. The FIX SenderCompID of account `N` is `ACCN`. Each
-  account has one order session at a time (`max_sessions` 1), whichever
-  of FIX, SBE or WS opens it.
+  account has one interactive order session at a time, whichever of FIX,
+  SBE or WS opens it, and its REST order session beside it
+  (`max_sessions` 2: the gateway keeps one slot for REST order entry,
+  ADR 0020).
 
 Tokens are at least 24 characters of `A-Z a-z 0-9 . _ ~ + / = -`, all
 different (no account token equal to another or to the operator token),

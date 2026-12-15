@@ -126,6 +126,8 @@ pub struct GatewayConfig {
     /// Optional allowed CORS origin for cross-origin browser REST requests
     /// when REST/WS are served on a separate TLS port (ADR 0019).
     pub cors_origin: Option<String>,
+    /// REST order entry (issue #24, ADR 0020): on by default in `serve`.
+    pub rest_orders: xynthex_ws::RestOrders,
 }
 
 /// How `serve` seals its run.
@@ -168,6 +170,7 @@ impl std::fmt::Debug for GatewayConfig {
             .field("signed_auth", &self.signed_auth_public_key.is_some())
             .field("signed_auth_feed", &self.signed_auth_feed)
             .field("cors_origin", &self.cors_origin)
+            .field("rest_orders", &self.rest_orders)
             .finish()
     }
 }
@@ -202,6 +205,10 @@ impl Default for GatewayConfig {
             signed_auth_public_key: None,
             signed_auth_feed: 0,
             cors_origin: None,
+            rest_orders: xynthex_ws::RestOrders {
+                enabled: true,
+                ..xynthex_ws::RestOrders::default()
+            },
         }
     }
 }
@@ -1712,6 +1719,53 @@ impl Started {
     }
 }
 
+/// `gateway.rest_orders`: `true`, `false` or its object; `None` when it is
+/// not one of them.
+fn rest_orders_of(v: &serde_json::Value) -> Option<xynthex_ws::RestOrders> {
+    use serde_json::Value;
+    use xynthex_gateway::rate_limit::RateLimitPolicy;
+    let mut out = GatewayConfig::default().rest_orders;
+    match v {
+        Value::Bool(on) => {
+            out.enabled = *on;
+            return Some(out);
+        }
+        Value::Object(_) => {}
+        _ => return None,
+    }
+    if let Some(on) = v.get("enabled") {
+        out.enabled = on.as_bool()?;
+    }
+    if let Some(ms) = v.get("wait_ms") {
+        out.wait = Duration::from_millis(ms.as_u64().filter(|ms| *ms > 0)?);
+    }
+    if let Some(cod) = v.get("cod") {
+        out.cod = match cod.as_str()? {
+            "on" => Some(true),
+            "off" => Some(false),
+            "accountDefault" => None,
+            _ => return None,
+        };
+    }
+    if let Some(rl) = v.get("rate_limit") {
+        let max_commands = usize::try_from(rl.get("max_commands")?.as_u64()?).ok()?;
+        let window_ms = rl.get("window_ms")?.as_u64()?;
+        let exempt_cancels = match rl.get("exempt_cancels") {
+            None => true,
+            Some(b) => b.as_bool()?,
+        };
+        if max_commands == 0 || window_ms == 0 {
+            return None;
+        }
+        out.rate_limit = RateLimitPolicy::SlidingWindow {
+            max_commands,
+            window_ns: window_ms.checked_mul(1_000_000)?,
+            exempt_cancels,
+        };
+    }
+    Some(out)
+}
+
 /// A configuration file refused: the field that breaks it. Never the
 /// value, which may be a secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -1735,8 +1789,17 @@ pub struct BadConfigFile(pub &'static str);
 ///                "operator": { "token": "op-token", "feed": 1 },
 ///                "stop_grace_ms": 30000, "open_wait_ms": 10000,
 ///                "max_connections": 256,
-///                "allow_remote": false } }
+///                "allow_remote": false,
+///                "rest_orders": { "enabled": true, "wait_ms": 5000,
+///                                 "cod": "on",
+///                                 "rate_limit": { "max_commands": 20,
+///                                                 "window_ms": 1000,
+///                                                 "exempt_cancels": true } } } }
 /// ```
+///
+/// `rest_orders` (issue #24, ADR 0020) is on by default; `false` or
+/// `{ "enabled": false }` turns it off. `cod` is `on` (the default),
+/// `off` or `accountDefault`; with no `rate_limit` the routes have none.
 ///
 /// `preset` is one of `seconds` and `short` (with `length`, seconds or
 /// minutes), `rm3_days` (with `length` in days), `rm3`, `b4` and
@@ -2030,6 +2093,9 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             gateway.signed_auth_feed = u32::try_from(u64_of(feed_v, "gateway.signed_auth")?)
                 .map_err(|_| bad("gateway.signed_auth.default_feed"))?;
         }
+    }
+    if let Some(r) = g.get("rest_orders") {
+        gateway.rest_orders = rest_orders_of(r).ok_or(bad("gateway.rest_orders"))?;
     }
     if let Some(origin) = g.get("cors_origin").and_then(Value::as_str) {
         let trimmed = origin.trim();
@@ -2353,6 +2419,7 @@ fn start_ws(
             candle_history_s: gw.candle_history_s,
             history,
             cors_origin: gw.cors_origin.clone(),
+            rest_orders: gw.rest_orders,
             ..WsConfig::default()
         },
         RunInfo {
@@ -3023,6 +3090,63 @@ mod tests {
         );
         assert_eq!(cfg.gateway.signed_auth_feed, 0);
     }
+
+    /// Issue #24: `gateway.rest_orders` is on by default, `false` turns it
+    /// off, and its object sets the wait, the REST session's cancel on
+    /// disconnect and the routes' rate limit; a wrong value is refused.
+    #[test]
+    fn parse_config_reads_rest_orders() {
+        use xynthex_gateway::rate_limit::RateLimitPolicy;
+        let with = |rest: &str| {
+            parse_config(&format!(
+                r#"{{ "scenario": {{ "preset": "continuous", "seed": 7 }},
+                     "run_dir": "target/tmp/serve-rest-cfg", "speed": "1",
+                     "gateway": {{ {rest} }} }}"#
+            ))
+        };
+        let default = with("").expect("valid").gateway.rest_orders;
+        assert!(default.enabled);
+        assert_eq!(default.cod, Some(true));
+        assert_eq!(default.rate_limit, RateLimitPolicy::Disabled);
+        assert!(
+            !with(r#""rest_orders": false"#)
+                .expect("valid")
+                .gateway
+                .rest_orders
+                .enabled
+        );
+        let set = with(
+            r#""rest_orders": { "wait_ms": 250, "cod": "accountDefault",
+                "rate_limit": { "max_commands": 3, "window_ms": 1000, "exempt_cancels": false } }"#,
+        )
+        .expect("valid")
+        .gateway
+        .rest_orders;
+        assert!(set.enabled);
+        assert_eq!(set.wait, Duration::from_millis(250));
+        assert_eq!(set.cod, None);
+        assert_eq!(
+            set.rate_limit,
+            RateLimitPolicy::SlidingWindow {
+                max_commands: 3,
+                window_ns: 1_000_000_000,
+                exempt_cancels: false,
+            }
+        );
+        for wrong in [
+            r#""rest_orders": 1"#,
+            r#""rest_orders": { "cod": "maybe" }"#,
+            r#""rest_orders": { "wait_ms": 0 }"#,
+            r#""rest_orders": { "rate_limit": { "max_commands": 0, "window_ms": 1 } }"#,
+        ] {
+            assert_eq!(
+                with(wrong).map(|_| ()),
+                Err(BadConfigFile("gateway.rest_orders")),
+                "{wrong}"
+            );
+        }
+    }
+
     /// QA batch 2, bug D: a guest opened during a run (`admin/account/open`)
     /// that deposits, then reconnects to the next run with the token it
     /// holds (no new open), was refused its account view `NotExternal`:

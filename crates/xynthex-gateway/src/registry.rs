@@ -13,6 +13,13 @@
 //!   the same account's class 3 close.
 //! - **The in-flight count** of a session is released from the hub's
 //!   `Dispatched` notice for each of its commands.
+//! - **The REST slot (ADR "REST order entry").** A session opened with
+//!   [`LogonKind::Rest`] is counted apart from the interactive ones (WS,
+//!   FIX, SBE): at most one per account. With [`Registry::set_rest_slot`]
+//!   on, an account with `max_sessions >= 2` keeps its last slot for it, so
+//!   interactive logons get `max_sessions - 1`; with one slot, or with the
+//!   setting off, the two kinds share the account's `max_sessions`. The
+//!   core still counts every session against `max_sessions`.
 //! - **Dead pending open (I12).** If the logon that pushed an open is gone
 //!   when its `SessionOpened` arrives, the registry pushes `SessionClose {
 //!   Disconnect }` for the new session at once.
@@ -60,6 +67,17 @@ pub enum LogonRefused {
     IngressFull,
     /// The run has ended.
     Closed,
+}
+
+/// The kind of order session a logon opens (ADR "REST order entry").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogonKind {
+    /// A client's own session over a connection: WS, FIX or SBE.
+    #[default]
+    Interactive,
+    /// The REST edge's session of the account: at most one per account,
+    /// kept apart from the interactive slots when the REST slot is on.
+    Rest,
 }
 
 /// What became of a pushed open.
@@ -394,6 +412,13 @@ struct State {
     /// Commands pushed and not yet dispatched, with their session's
     /// handle (the in-flight release).
     commands: BTreeMap<Trace, SessionHandle<IngressSession>>,
+    /// Open, closing and pending REST sessions per account (part of
+    /// `counts`).
+    rest_counts: BTreeMap<AccountId, u32>,
+    /// Pending opens of REST logons, by trace.
+    rest_pending: std::collections::BTreeSet<Trace>,
+    /// REST sessions the core opened and has not closed.
+    rest_sessions: std::collections::BTreeSet<SessionId>,
     /// Sessions the core opened and has not closed, with their account and
     /// live report queue.
     sessions: BTreeMap<SessionId, (AccountId, Option<ReportQueue>)>,
@@ -429,6 +454,8 @@ pub struct Registry {
     outbound_capacity: usize,
     /// The run's trace counter, which the ingress queue draws from.
     traces: Arc<TraceCounter>,
+    /// The REST slot is kept apart from the interactive ones.
+    rest_slot: std::sync::atomic::AtomicBool,
     state: Mutex<State>,
 }
 
@@ -481,6 +508,7 @@ impl Registry {
             report_retention: REPORT_RETENTION,
             outbound_capacity: OUTBOUND_CAPACITY,
             traces,
+            rest_slot: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(State {
                 accounts,
                 stores,
@@ -598,6 +626,62 @@ impl Registry {
         cancel_on_disconnect: Option<bool>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<PendingLogon, LogonRefused> {
+        self.logon_kind(auth, cancel_on_disconnect, wake, LogonKind::Interactive)
+    }
+
+    /// Keeps the REST slot apart (ADR "REST order entry"): from now on an
+    /// account with `max_sessions >= 2` gives its interactive logons
+    /// `max_sessions - 1` slots and keeps the last one for its REST
+    /// session. Off by default: every slot is for any kind.
+    pub fn set_rest_slot(&self, on: bool) {
+        self.rest_slot
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the REST slot is kept apart.
+    #[must_use]
+    pub fn rest_slot(&self) -> bool {
+        self.rest_slot.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The account's REST sessions: open, closing or pending.
+    #[must_use]
+    pub fn rest_sessions_of(&self, account: AccountId) -> u32 {
+        self.lock().rest_counts.get(&account).copied().unwrap_or(0)
+    }
+
+    /// Whether `kind` may take one more slot of an account with `limit`
+    /// slots, `total` of them taken, `rest` of those by REST.
+    fn admits(&self, kind: LogonKind, limit: u32, total: u32, rest: u32) -> bool {
+        if total >= limit {
+            return false;
+        }
+        match kind {
+            LogonKind::Rest => rest == 0,
+            LogonKind::Interactive => {
+                let cap = if self.rest_slot() && limit >= 2 {
+                    limit - 1
+                } else {
+                    limit
+                };
+                total.saturating_sub(rest) < cap
+            }
+        }
+    }
+
+    /// As [`Self::logon_with`], for a session of `kind`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::logon`]; `SessionLimit` also when the kind's own slots
+    /// are taken.
+    pub fn logon_kind(
+        self: &Arc<Self>,
+        auth: Authenticated,
+        cancel_on_disconnect: Option<bool>,
+        wake: impl Fn() + Send + Sync + 'static,
+        kind: LogonKind,
+    ) -> Result<PendingLogon, LogonRefused> {
         let account = auth.account();
         let declared = self.account(account);
         let limit = declared.map_or(1, |a| a.max_sessions);
@@ -612,7 +696,8 @@ impl Registry {
             return Err(LogonRefused::Closed);
         }
         let count = state.counts.get(&account).copied().unwrap_or(0);
-        if count >= limit {
+        let rest = state.rest_counts.get(&account).copied().unwrap_or(0);
+        if !self.admits(kind, limit, count, rest) {
             return Err(LogonRefused::SessionLimit);
         }
         let open = IngressSession::Open {
@@ -625,6 +710,10 @@ impl Registry {
         };
         let (tx, rx) = channel();
         state.counts.insert(account, count + 1);
+        if kind == LogonKind::Rest {
+            state.rest_counts.insert(account, rest + 1);
+            state.rest_pending.insert(trace);
+        }
         state.pending.insert(
             trace,
             Pending {
@@ -731,6 +820,15 @@ impl Registry {
         }
     }
 
+    fn release_rest(state: &mut State, account: AccountId) {
+        if let Some(n) = state.rest_counts.get_mut(&account) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                state.rest_counts.remove(&account);
+            }
+        }
+    }
+
     fn on_output(
         self: &Arc<Self>,
         state: &mut State,
@@ -745,6 +843,9 @@ impl Registry {
                 let Some(trace) = state.dispatched_opens.remove(&seq) else {
                     return;
                 };
+                if state.rest_pending.remove(&trace) {
+                    state.rest_sessions.insert(session);
+                }
                 let Some(pending) = state.pending.remove(&trace) else {
                     return;
                 };
@@ -781,6 +882,9 @@ impl Registry {
                     && let Some(pending) = state.pending.remove(&trace)
                 {
                     Self::release(state, account);
+                    if state.rest_pending.remove(&trace) {
+                        Self::release_rest(state, account);
+                    }
                     answers.push((pending.answer, LogonOutcome::Rejected(reason)));
                 }
             }
@@ -788,6 +892,9 @@ impl Registry {
                 state.closing.remove(&session);
                 if let Some((account, _)) = state.sessions.remove(&session) {
                     Self::release(state, account);
+                    if state.rest_sessions.remove(&session) {
+                        Self::release_rest(state, account);
+                    }
                 }
             }
             _ => {}
@@ -830,5 +937,96 @@ impl SessionDirectory for Registry {
                 command,
                 request_ref,
             })
+    }
+}
+
+#[cfg(test)]
+mod rest_slot_tests {
+    use super::*;
+    use crate::auth::Credentials;
+    use xynthex_driver::scheduler::IngressLimits;
+    use xynthex_types::{BaseQ, CashQ, FeedId};
+
+    fn account(id: u32, max_sessions: u32) -> ExternalAccount {
+        ExternalAccount {
+            account: AccountId(id),
+            cash: CashQ(1),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }
+    }
+
+    /// Logons of `kind` for account `id`, untaped refusals as `Err`; the
+    /// pending logons are kept so their slots stay taken.
+    fn logon(
+        registry: &Arc<Registry>,
+        credentials: &Credentials,
+        id: u32,
+        kind: LogonKind,
+        kept: &mut Vec<PendingLogon>,
+    ) -> Result<(), LogonRefused> {
+        let auth = credentials
+            .authenticate(AccountId(id), b"secret")
+            .expect("the account's secret");
+        registry
+            .logon_kind(auth, Some(false), || {}, kind)
+            .map(|p| kept.push(p))
+    }
+
+    #[test]
+    fn the_rest_slot_is_kept_apart_from_the_interactive_ones() {
+        let (_ingress, registry) = Registry::with_ingress(
+            IngressLimits::default(),
+            SimTime(0),
+            (),
+            [account(1, 1), account(2, 2), account(3, 3)],
+        );
+        let credentials = Credentials::new([1, 2, 3].map(|a| (AccountId(a), b"secret".to_vec())))
+            .expect("credentials");
+        let mut kept = Vec::new();
+        let mut go = |id, kind| logon(&registry, &credentials, id, kind, &mut kept);
+        // Off: every slot is for any kind, one REST session at most.
+        assert_eq!(go(2, LogonKind::Interactive), Ok(()));
+        assert_eq!(go(2, LogonKind::Interactive), Ok(()));
+        assert_eq!(go(2, LogonKind::Rest), Err(LogonRefused::SessionLimit));
+        drop(go);
+        assert!(!registry.rest_slot());
+        registry.set_rest_slot(true);
+        let mut go = |id, kind| logon(&registry, &credentials, id, kind, &mut kept);
+        // On, three slots: two interactive, the last one for REST, one
+        // REST session only.
+        assert_eq!(go(3, LogonKind::Rest), Ok(()));
+        assert_eq!(go(3, LogonKind::Rest), Err(LogonRefused::SessionLimit));
+        assert_eq!(go(3, LogonKind::Interactive), Ok(()));
+        assert_eq!(go(3, LogonKind::Interactive), Ok(()));
+        assert_eq!(
+            go(3, LogonKind::Interactive),
+            Err(LogonRefused::SessionLimit)
+        );
+        // On, one slot: the kinds share it.
+        assert_eq!(go(1, LogonKind::Interactive), Ok(()));
+        assert_eq!(go(1, LogonKind::Rest), Err(LogonRefused::SessionLimit));
+        drop(go);
+        assert_eq!(registry.rest_sessions_of(AccountId(3)), 1);
+        assert_eq!(registry.sessions_of(AccountId(3)), 3);
+        assert_eq!(registry.rest_sessions_of(AccountId(2)), 0);
+    }
+
+    #[test]
+    fn with_the_slot_on_an_interactive_logon_never_takes_the_rest_slot() {
+        let (_ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), SimTime(0), (), [account(2, 2)]);
+        registry.set_rest_slot(true);
+        let credentials =
+            Credentials::new([(AccountId(2), b"secret".to_vec())]).expect("credentials");
+        let mut kept = Vec::new();
+        let mut go = |kind| logon(&registry, &credentials, 2, kind, &mut kept);
+        assert_eq!(go(LogonKind::Interactive), Ok(()));
+        assert_eq!(go(LogonKind::Interactive), Err(LogonRefused::SessionLimit));
+        assert_eq!(go(LogonKind::Rest), Ok(()));
+        assert_eq!(go(LogonKind::Rest), Err(LogonRefused::SessionLimit));
     }
 }
