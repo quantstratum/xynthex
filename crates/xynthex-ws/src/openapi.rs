@@ -145,33 +145,43 @@ impl Modify for Header {
 }
 
 /// Adds the 429 `RateLimited` answer to every operation: the edge's
-/// limit layer answers it before any handler (issue #27).
+/// limit layer answers it before any handler (issue #27). An operation
+/// that declares a 429 of its own (the REST order routes' limit, issue
+/// #24) gets one answer naming both.
 fn rate_limited(doc: &mut utoipa::openapi::OpenApi) {
     use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder, header::HeaderBuilder};
-    let answer = ResponseBuilder::new()
-        .description(
-            "Over the rate limit of your token's account or of your address: `RateLimited`. \
-             Retry after `Retry-After` seconds.",
-        )
-        .header(
-            "Retry-After",
-            HeaderBuilder::new()
-                .schema(
-                    ObjectBuilder::new()
-                        .schema_type(Type::Integer)
-                        .minimum(Some(1)),
-                )
-                .description(Some("Seconds to wait before the next request."))
-                .build(),
-        )
-        .content(
-            "application/json",
-            ContentBuilder::new()
-                .schema(Some(Ref::from_schema_name("ErrorBody")))
-                .example(Some(serde_json::json!({"reason": "RateLimited"})))
-                .build(),
-        )
-        .build();
+    let answer = |description: &str| {
+        ResponseBuilder::new()
+            .description(description)
+            .header(
+                "Retry-After",
+                HeaderBuilder::new()
+                    .schema(
+                        ObjectBuilder::new()
+                            .schema_type(Type::Integer)
+                            .minimum(Some(1)),
+                    )
+                    .description(Some("Seconds to wait before the next request."))
+                    .build(),
+            )
+            .content(
+                "application/json",
+                ContentBuilder::new()
+                    .schema(Some(Ref::from_schema_name("ErrorBody")))
+                    .example(Some(serde_json::json!({"reason": "RateLimited"})))
+                    .build(),
+            )
+            .build()
+    };
+    let edge = answer(
+        "Over the rate limit of your token's account or of your address: `RateLimited`. \
+         Retry after `Retry-After` seconds.",
+    );
+    let both = answer(
+        "Over the rate limit of your token's account or of your address (a write also \
+         counts as order entry), or past the REST order routes' own limit: `RateLimited`. \
+         Retry after `Retry-After` seconds when the answer gives it.",
+    );
     for item in doc.paths.paths.values_mut() {
         for op in [
             &mut item.get,
@@ -183,6 +193,8 @@ fn rate_limited(doc: &mut utoipa::openapi::OpenApi) {
         .into_iter()
         .flatten()
         {
+            let own = op.responses.responses.contains_key("429");
+            let answer = if own { &both } else { &edge };
             op.responses
                 .responses
                 .insert("429".to_owned(), answer.clone().into());

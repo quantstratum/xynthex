@@ -437,6 +437,15 @@ impl Venue {
     }
 
     fn server(&self, rest_orders: RestOrders) -> WsServer {
+        self.server_with(rest_orders, xynthex_gateway::RateLimiter::default())
+    }
+
+    /// As [`Venue::server`], with the edge's `rate_limiter` (issue #27).
+    fn server_with(
+        &self,
+        rest_orders: RestOrders,
+        rate_limiter: xynthex_gateway::RateLimiter,
+    ) -> WsServer {
         let tokens = Tokens::new([(
             TOKEN.to_owned(),
             Role::Account {
@@ -451,6 +460,7 @@ impl Venue {
                 feeds: vec![1],
                 heartbeat_ms: 200,
                 rest_orders,
+                rate_limiter,
                 ..loaded(WsConfig::default())
             },
             RunInfo {
@@ -838,5 +848,46 @@ fn the_routes_have_their_rate_limit_and_can_be_off() {
     conforms("/api/v1/orders", "post", &a);
     limited.stop();
     off.stop();
+    venue.end();
+}
+
+/// Issue #27: the REST order routes' writes take the order entry tokens
+/// FIX, SBE and WS share; their reads do not. Over the limit a write is a
+/// 429 `RateLimited` that never reaches the session.
+#[test]
+fn the_order_writes_take_the_shared_order_entry_tokens() {
+    use xynthex_gateway::{Bucket, ClassLimits, RateLimiter, RateLimits};
+    let venue = Venue::start();
+    // Two at once, then one an hour: the test never earns a third.
+    let limiter = RateLimiter::new(RateLimits {
+        order_entry: ClassLimits {
+            per_key: Bucket::every(Duration::from_secs(3_600), 2),
+            per_ip: None,
+        },
+        ..RateLimits::default()
+    });
+    let server = venue.server_with(on(), limiter);
+    let addr = server.addr();
+    for _ in 0..3 {
+        assert_eq!(http(addr, "GET", "/api/v1/orders", None).code, 200);
+    }
+    for cl in [71, 72] {
+        let a = http(addr, "DELETE", &format!("/api/v1/client-orders/{cl}"), None);
+        assert_ne!(a.code, 429, "{a:?}");
+    }
+    let over = http(
+        addr,
+        "POST",
+        "/api/v1/orders",
+        Some(&new_order(1, "market", None, None, 1)),
+    );
+    assert_eq!(
+        (over.code, over.body["reason"].as_str()),
+        (429, Some("RateLimited"))
+    );
+    conforms("/api/v1/orders", "post", &over);
+    // Reads still pass.
+    assert_eq!(http(addr, "GET", "/api/v1/orders", None).code, 200);
+    server.stop();
     venue.end();
 }
