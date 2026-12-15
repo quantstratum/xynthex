@@ -6,9 +6,11 @@
 // `SessionLimit` (gateway.md 13.8.4). A reopen goes on a new socket.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
+import { TopBar } from '../src/ui/Shell';
 import { TicketPanel } from '../src/ui/Trading';
 import { FakeNet, FakeTimers, type FakeSocket } from './fake';
 
@@ -173,5 +175,40 @@ describe('a reopen after the user closed the session (QA 29)', () => {
     });
     expect(orders.account.sessionState()).toBe('open');
     expect(screen.queryByText(/SessionLimit/)).toBeNull();
+  });
+});
+
+describe('the header during the reopen (QA 30b)', () => {
+  it('announces the orders stream as opening, not reconnecting', () => {
+    const { net, timers, orders } = closedByUser();
+    const market = new MarketClient({ url: 'm', token: 't', socket: net.factory, timers });
+    render(
+      <TopBar market={market} orders={orders} selected={null} onSelect={() => undefined} phase="live" />,
+    );
+    const status = () =>
+      screen.getAllByRole('status').find((e) => e.textContent.startsWith('orders'))?.textContent;
+    act(() => {
+      orders.openSession('on');
+    });
+    expect(orders.reopening()).toBe(true);
+    expect(status()).toBe('orders opening');
+    act(() => {
+      timers.advance(0);
+    });
+    expect(status()).toBe('orders opening');
+    const fresh = net.last();
+    act(() => {
+      fresh.open();
+    });
+    expect(status()).toBe('orders opening');
+    act(() => {
+      fresh.emit(welcome);
+    });
+    expect(orders.reopening()).toBe(false);
+    expect(status()).toBe('orders opening');
+    act(() => {
+      fresh.emit(info(4, 'on'));
+    });
+    expect(status()).toBe('orders live');
   });
 });

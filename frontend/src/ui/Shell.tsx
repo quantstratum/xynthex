@@ -106,15 +106,19 @@ export function marketDisplay(stream: StreamDisplay, phase: RunPhase): StreamDis
  * The orders stream as the header shows it (QA 52): "live" only with an
  * order session open, amber while a busy open is retried, neutral when
  * connected with none. The operator token has no session: its stream state.
+ * A reopen on a new socket (QA 29) is the user's open, not a lost stream:
+ * "opening", not "reconnecting" (QA 30b).
  */
 export function ordersDisplay(
   stream: StreamDisplay,
   account: number | null,
   session: string,
   busyRetrying: boolean,
+  reopening = false,
 ): StreamDisplay {
   if (account === null) return stream;
   if (busyRetrying && stream !== 'disconnected') return 'busy';
+  if (reopening) return 'opening';
   if (stream !== 'open') return stream;
   if (session === 'open') return 'open';
   return session === 'opening' ? 'opening' : 'idle';
@@ -907,6 +911,7 @@ export function TopBar({
     account,
     orders.account.sessionState(),
     orders.busyRetrying(),
+    orders.reopening(),
   );
   return (
     <header className={styles.bar}>
