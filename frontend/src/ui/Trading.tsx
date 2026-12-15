@@ -1872,7 +1872,7 @@ function OptionOutcome({
         <span className={ui.secondary}>Break-even at expiry</span>
         <span
           className={ui.num}
-          title={p === null ? undefined : `${formatExact(p.breakEven)}${note}`}
+          title={p === null ? undefined : `${showExact(p.breakEven, dp)} USDC${note}`}
         >
           {p === null ? '—' : showExact(p.breakEven, dp)}
         </span>
