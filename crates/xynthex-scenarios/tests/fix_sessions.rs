@@ -3410,6 +3410,79 @@ fn fix_trigger_fires_on_last() {
     drop(h.finish(2));
 }
 
+/// fix_trigger_oco_group (issue #23): A places a take profit (`J`, sell
+/// at or above 150) and a stop loss (`4`, sell at or below 100, child at
+/// 150) in `OcoGroup (20021)` 9 on the future. C rests an ask of 1 at 100
+/// and A buys it IOC: the trade fires the stop loss and the take profit is
+/// cancelled, reported to A as an `8` `ExecType 4` with `Text Oco`. Every
+/// report of both triggers carries the group, and each validates against
+/// the published dictionary (`Trader::next`).
+#[test]
+fn fix_trigger_oco_group() {
+    let h = Harness::new(2, Duration::from_secs(10), false);
+    let (tp, sl, fired, cancelled) = rt().block_on(async {
+        let mut a = Trader::logon(&h, CLIENT_A).await;
+        let mut c = Trader::logon(&h, CLIENT_C).await;
+        let leg = |cl: &'static str, ord_type: &'static str, level: &'static str| {
+            let mut f = vec![
+                (11, cl),
+                (48, "2"),
+                (22, "8"),
+                (54, "2"),
+                (38, "1"),
+                (40, ord_type),
+                (99, level),
+                (20021, "9"),
+            ];
+            if ord_type == "4" {
+                f.push((44, "150"));
+            }
+            f
+        };
+        a.send("D", &leg("80", "J", "150")).await;
+        let tp = a.next().await;
+        a.send("D", &leg("81", "4", "100")).await;
+        let sl = a.next().await;
+        c.send("D", &refs(&future("82", "2", "1", None))).await;
+        assert_eq!(c.next().await[&150], "0");
+        a.send("D", &refs(&future("83", "1", "1", Some("3")))).await;
+        let (mut fired, mut cancelled) = (None, None);
+        while fired.is_none() || cancelled.is_none() {
+            let m = a.next().await;
+            match (m[&150].as_str(), m.get(&37)) {
+                ("L", Some(id)) if *id == sl[&37] => fired = Some(m),
+                ("4", Some(id)) if *id == tp[&37] => cancelled = Some(m),
+                _ => {}
+            }
+        }
+        a.bye().await;
+        c.bye().await;
+        (tp, sl, fired.unwrap(), cancelled.unwrap())
+    });
+    let f = |m: &Msg, tags: &[u32]| -> Vec<String> {
+        tags.iter()
+            .map(|t| m.get(t).cloned().unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(
+        f(&tp, &[35, 150, 11, 40, 20020, 20021]),
+        ["8", "0", "80", "J", "1", "9"],
+        "{tp:?}"
+    );
+    assert_eq!(
+        f(&sl, &[35, 150, 11, 40, 20020, 20021]),
+        ["8", "0", "81", "4", "2", "9"],
+        "{sl:?}"
+    );
+    assert_eq!(f(&fired, &[11, 20021]), ["81", "9"], "{fired:?}");
+    assert_eq!(
+        f(&cancelled, &[35, 150, 39, 11, 58, 20021, 151]),
+        ["8", "4", "4", "80", "Oco", "9", "0"],
+        "{cancelled:?}"
+    );
+    drop(h.finish(2));
+}
+
 /// fix_trigger_child_refused (12.6, XM8-15b): a buy stop at the future's
 /// `max_qty` is placed (the size limits hold), but its market child finds
 /// no opposite price once the trade at 100 that fires it has emptied the

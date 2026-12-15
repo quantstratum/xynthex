@@ -420,6 +420,34 @@ fn fix_d_stop_stop_limit_and_take_profit_are_triggers() {
     assert_eq!(stop("3", "1", &[(59, "3")]), Err(EdgeS1::Unsupported));
 }
 
+/// Issue #23: `OcoGroup (20021)` on a trigger `D` is its OCO group; `0`
+/// is none; a value that is not a `u64` in decimal is `Unsupported`, and
+/// so is a group on a plain order.
+#[test]
+fn fix_d_oco_group_on_a_trigger() {
+    let orders = OwnOrders::default();
+    let tp = |group: &str| {
+        run_any(
+            "D",
+            &d(&[(40, "J"), (54, "2"), (99, "150"), (44, ""), (20021, group)]),
+            &orders,
+        )
+    };
+    assert_eq!(place(tp("9").unwrap()).oco, Some(9));
+    assert_eq!(
+        place(tp("18446744073709551615").unwrap()).oco,
+        Some(u64::MAX)
+    );
+    assert_eq!(place(tp("0").unwrap()).oco, None);
+    for bad in ["-1", "x", "1.5", "18446744073709551616"] {
+        assert_eq!(tp(bad), Err(EdgeS1::Unsupported), "{bad}");
+    }
+    assert_eq!(
+        run("D", &d(&[(20021, "9")]), &orders),
+        Err(EdgeS1::Unsupported)
+    );
+}
+
 /// An `F` naming one of the session's open triggers, by `OrigClOrdID` or
 /// by `OrderID` `T<id>`, cancels the trigger; a `T` id the session does
 /// not hold is `UnknownOrderRef`; a `D` reusing an open trigger's name is

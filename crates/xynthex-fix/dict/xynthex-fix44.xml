@@ -333,6 +333,7 @@
     <field name='OwnerSession' required='Y'/>
     <field name='AccountReportReqID' required='N'/>
     <field name='TriggerSource' required='N'/>
+    <field name='OcoGroup' required='N'/>
     <field name='TriggerDirection' required='N'/>
     <field name='AdlLots' required='N'/>
     <field name='AdlPosition' required='N'/>
@@ -2663,6 +2664,7 @@
     <field name='RegistID' required='N'/>
     <field name='Designation' required='N'/>
     <field name='TriggerSource' required='N'/>
+    <field name='OcoGroup' required='N'/>
   </message>
   <message name='NewOrderList' msgtype='E' msgcat='app'>
     <field name='ListID' required='Y'/>
@@ -8309,5 +8311,6 @@
   <field number='20018' name='XyzQuantum' type='FLOAT'/>
   <field number='20019' name='TriggerSource' type='INT'/>
   <field number='20020' name='TriggerDirection' type='INT'/>
+  <field number='20021' name='OcoGroup' type='STRING'/>
  </fields>
 </fix>

@@ -260,6 +260,7 @@ mod tag {
     pub const MAX_FLOOR: u32 = 111;
     pub const MASS_CANCEL_REQUEST_TYPE: u32 = 530;
     pub const TRIGGER_SOURCE: u32 = crate::dictionary::TRIGGER_SOURCE;
+    pub const OCO_GROUP: u32 = crate::dictionary::OCO_GROUP;
 }
 
 /// A trigger's `OrderID (37)`: `T` and the venue's trigger id, apart from
@@ -295,7 +296,9 @@ fn trigger_source(m: &impl Fields) -> Result<TriggerSource, EdgeS1> {
 /// take profit the other way. A stop limit's child is a limit at `Price
 /// (44)` with `TimeInForce (59)`; a stop's or a take profit's child is a
 /// market order, with no price and a `59` of GTC at most. `ExecInst (18)`
-/// `E` (do not increase) makes it reduce only. FIX has no OCO group.
+/// `E` (do not increase) makes it reduce only. `OcoGroup (20021)` (issue
+/// #23) puts it in the session's OCO group: absent or `0` for none, else
+/// decimal digits of a `u64` (anything else is `Unsupported`).
 fn place_trigger(
     m: &impl Fields,
     cx: &SessionCx<'_>,
@@ -359,8 +362,20 @@ fn place_trigger(
         level,
         child,
         reduce_only: exec_inst.contains(&"E"),
-        oco: None,
+        oco: oco_group(m)?,
     })
+}
+
+/// `OcoGroup (20021)` of a trigger `D` (issue #23).
+fn oco_group(m: &impl Fields) -> Result<Option<u64>, EdgeS1> {
+    match m.get(tag::OCO_GROUP) {
+        None => Ok(None),
+        Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => v
+            .parse::<u64>()
+            .map(|g| (g != 0).then_some(g))
+            .map_err(|_| EdgeS1::Unsupported),
+        Some(_) => Err(EdgeS1::Unsupported),
+    }
 }
 
 /// The request reference (S7): the request's `ClOrdID` and `OrigClOrdID`,
@@ -521,7 +536,9 @@ pub fn command(
                 }
                 let listed = instrument(m, view)?;
                 let side = side(m)?;
-                if m.get(tag::MAX_FLOOR).is_some() {
+                // An OCO group is a trigger's (issue #23), never a plain
+                // order's.
+                if m.get(tag::MAX_FLOOR).is_some() || m.get(tag::OCO_GROUP).is_some() {
                     return Err(EdgeS1::Unsupported);
                 }
                 // `ExecInst (18)` `6` (participate do not initiate) is post

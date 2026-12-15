@@ -1542,8 +1542,8 @@ gate client loads.
 | Message | Extension |
 |---|---|
 | `A` Logon | `CancelOnDisconnect (20001)` optional; on the Logon response, `CashDecimals (20017)` and `XyzQuantum (20018)` required |
-| `8` ExecutionReport | `OwnerSession (20006)` required; `AccountSeq (20002)` on every stored report, optional in the dictionary because an edge reject (12.6) is not in the store and carries none; `AccountReportReqID (20003)` on a replay; `AdlLots (20010)`, `AdlPosition (20011)`, `AdlCash (20012)`, `AdlAtMark (20013)` (`Y`/`N`) on an ADL report; on a trigger's report (XM8-15b) `TriggerSource (20019)` and `TriggerDirection (20020)`, and `ExecType (150) = L` (triggered or activated by system, a value FIX added after 4.4) on its fire |
-| `D` NewOrderSingle | `TriggerSource (20019)` optional on a trigger (12.4) |
+| `8` ExecutionReport | `OwnerSession (20006)` required; `AccountSeq (20002)` on every stored report, optional in the dictionary because an edge reject (12.6) is not in the store and carries none; `AccountReportReqID (20003)` on a replay; `AdlLots (20010)`, `AdlPosition (20011)`, `AdlCash (20012)`, `AdlAtMark (20013)` (`Y`/`N`) on an ADL report; on a trigger's report (XM8-15b) `TriggerSource (20019)` and `TriggerDirection (20020)`, `OcoGroup (20021)` when grouped (issue #23), and `ExecType (150) = L` (triggered or activated by system, a value FIX added after 4.4) on its fire |
+| `D` NewOrderSingle | `TriggerSource (20019)` and `OcoGroup (20021)` (issue #23) optional on a trigger (12.4) |
 | `9` OrderCancelReject | `AccountSeq (20002)`, `OwnerSession (20006)` required; `AccountReportReqID (20003)` on a replay |
 | `r` OrderMassCancelReport | as `9` (issue #22) |
 | `y` SecurityList | `MinPriceIncrement (969)` (a FIX 5.0 tag, not in the 4.4 dictionary), `LotSize (20014)`, `MaxTradeVol (20016)` in the related symbol group |
@@ -1703,9 +1703,16 @@ limit) or `J` (take profit, market if touched) is a trigger
 | `OrdType` `3` or `J` | a market child: a `Price` is `InvalidPrice`, a `59` other than `1` is `Unsupported` |
 | `TriggerSource (20019)` | `1` last trade (the default), `2` mark, `3` index; other values `Unsupported` |
 | `ExecInst (18)` `E` | reduce only; any other `ExecInst` is `Unsupported` |
+| `OcoGroup (20021)` | issue #23: the trigger's OCO group, decimal digits of a `u64` (`0` or absent for none; anything else `Unsupported`), scoped by the session as on WS and SBE. When one trigger of the group fires, the others are cancelled and reported (`ExecType 4`, `Text Oco`). A plain `D` carrying it is `Unsupported` |
 
-FIX has no OCO group and no `LIT` (limit if touched); both are WS and
-SBE only (13.8.4, 13.6.3). `TriggerDirection (20020)` is outbound only:
+OCO over FIX is a custom tag on each leg's `D`, not `NewOrderList (E)`
+with `ContingencyType (1385)` (issue #23): `1385` is a FIX 5.0 SP1 field
+with no place in the 4.4 dictionary, a list message would need list
+status reports (`N`) and list cancels that the edge does not have, and
+a leg sent as its own `D` keeps the one `ClOrdID` per trigger the rest
+of this section relies on; QuickFIX, QuickFIX/J and IronFix clients send
+a custom tag with one dictionary entry. FIX has no `LIT` (limit if
+touched); it is WS and SBE only (13.8.4, 13.6.3). `TriggerDirection (20020)` is outbound only:
 the direction of a FIX trigger is its `OrdType` and `Side`, and a `D`
 carrying `20020` is refused by the session validator (`Reject (3)`,
 tag not defined for the message type), even when it agrees. The trigger's `ClOrdID` is reserved as a `D`'s is; the edge
@@ -1882,7 +1889,7 @@ allows no instrument or side on `9`, so it carries none.
 | `SessionOpened`, `SessionClosed` | none (the Logon ack and the Logout); store positions skipped |
 | `Posting`, `Trade`, `Level`, marks, funding | none: account views (XM4-15), SBE and WS market data |
 | `Fatal` | run end (12.3) |
-| trigger `Accepted` (XM8-15b) | `8`, `ExecType = 0`, `OrdStatus = 0`, `OrderID (37)` `T<id>`, the trigger's `ClOrdID`, instrument, `Side`, `OrderQty (38)`, `OrdType (40)` (`4` for a limit child; else `3` for a stop, `J` for a take profit, from the comparison and side as in 12.4), `Price` and `TimeInForce` of a limit child, `StopPx (99)`, `ExecInst (18) = E` when reduce only, `TriggerSource (20019)`, `LeavesQty` the quantity |
+| trigger `Accepted` (XM8-15b) | `8`, `ExecType = 0`, `OrdStatus = 0`, `OrderID (37)` `T<id>`, the trigger's `ClOrdID`, instrument, `Side`, `OrderQty (38)`, `OrdType (40)` (`4` for a limit child; else `3` for a stop, `J` for a take profit, from the comparison and side as in 12.4), `Price` and `TimeInForce` of a limit child, `StopPx (99)`, `ExecInst (18) = E` when reduce only, `TriggerSource (20019)`, `OcoGroup (20021)` when grouped (issue #23, whatever dialect placed it), `LeavesQty` the quantity |
 | trigger `Fired` | the same fields, `ExecType = L` (triggered), `OrdStatus = 0`, `OrderQty` and `LeavesQty` the child's quantity (a reduce-only child's clipped to the position), `CumQty = 0`, so `38 = 14 + 151`. It is the last report of `T<id>`: the child order carries the trigger's `ClOrdID`, its own `8`s follow under its `OrderID`, and an `F` names it by that `ClOrdID` from its `Accepted` on |
 | trigger `Cancelled`, response to the session's `F` | the same fields, `ExecType = 4`, `OrdStatus = 4`, `LeavesQty = 0`, the request's `ClOrdID` and `OrigClOrdID` |
 | trigger `Cancelled`, otherwise | as above with the trigger's `ClOrdID` and `Text` the reason (`Requested`, `Liquidation`, `ReduceOnly`, `Oco`, `Expired`, `SessionClosed`) |
@@ -2054,6 +2061,7 @@ expected ingress item (or none) and the expected outbound message:
 | `fix_d_limit`, `fix_d_market`, `fix_d_ioc`, `fix_d_fok` | one `New` each |
 | `fix_d_iceberg`, `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
 | `fix_d_exec_inst_6_is_post_only` (issue #20) | `ExecInst 6` is a post-only `New` |
+| `fix_d_oco_group_on_a_trigger`, `fix_trigger_oco_group` (issue #23) | `OcoGroup (20021)` on a trigger `D` is its group; when the stop loss fires the take profit of its group is cancelled and reported with `Text Oco`, both carrying the group |
 | `fix_q_is_one_mass_cancel` (issue #22) | a `q` of type `1` or `7` with an optional `Side` is one own-orders `MassCancel` with triggers; another type is `Unsupported` |
 | `fix_r_answers_a_mass_cancel` (issue #22) | the `r` goes to the requester only, with `531` and `533`; a refusal is `531 = 0` |
 | `fix_d_by_symbol`, `fix_d_by_security_id`, `fix_d_symbol_id_mismatch`, `fix_d_not_in_feed` | S2 |

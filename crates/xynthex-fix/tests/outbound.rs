@@ -532,6 +532,8 @@ fn fix_8_trigger_events() {
     ] {
         assert_eq!(field(&r, tag), Some(want), "Accepted {tag}");
     }
+    // No group, no `OcoGroup (20021)`.
+    assert_eq!(field(&r, 20021), None);
     let r = at(TriggerEvent::Fired {
         id: TriggerId(3),
         account: p.account,
@@ -567,6 +569,28 @@ fn fix_8_trigger_events() {
     );
     let r = at(TriggerEvent::Deferred { id: TriggerId(3) });
     assert_eq!((field(&r, 150), field(&r, 378)), (Some("D"), Some("99")));
+    // Issue #23: a grouped trigger's reports carry `OcoGroup (20021)`.
+    let grouped = PlaceTrigger { oco: Some(9), ..p };
+    let mut r = replaced();
+    r.output = VenueOutput::Trigger(TriggerEvent::Cancelled {
+        id: TriggerId(3),
+        account: p.account,
+        reason: TriggerCancelReason::Oco,
+    });
+    r.as_of = None;
+    r.requesting_session = None;
+    r.request_ref = None;
+    r.trigger = Some(xynthex_gateway::reports::OpenTrigger {
+        id: TriggerId(3),
+        owner_session: OWNER.0,
+        trigger: grouped,
+    });
+    let out = render(&r, &view(), Some(OWNER), CASH_DECIMALS).expect("an 8");
+    validate(&out);
+    assert_eq!(
+        (field(&out, 20021), field(&out, 58)),
+        (Some("9"), Some("Oco"))
+    );
     // A refused `F` on a trigger is a `9` whatever the reason; a refused
     // `D` an `8`.
     use xynthex_core::triggers::TriggerReject;

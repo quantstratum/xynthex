@@ -20,7 +20,7 @@ use xynthex_types::{Decimal, InstrumentId, SessionId, SimTime, Ticks};
 
 use crate::dictionary::{
     ACCOUNT_REPORT_REQ_ID, ACCOUNT_REPORT_STATUS_TYPE, ACCOUNT_SEQ, ADL_AT_MARK, ADL_CASH,
-    ADL_LOTS, ADL_POSITION, LATEST_ACCOUNT_SEQ, LIQUIDATION_OUTCOME, LIQUIDATION_STATUS,
+    ADL_LOTS, ADL_POSITION, LATEST_ACCOUNT_SEQ, LIQUIDATION_OUTCOME, LIQUIDATION_STATUS, OCO_GROUP,
     OWNER_SESSION, TRIGGER_DIRECTION, TRIGGER_SOURCE,
 };
 use crate::inbound::{Catalog, EdgeS1, Rejected, ids_of};
@@ -753,6 +753,11 @@ fn trigger_report(
         }
         .into(),
     ));
+    // Issue #23: the group, on every report of a grouped trigger (placed
+    // over FIX, WS or SBE alike).
+    if let Some(g) = t.oco {
+        f.push((OCO_GROUP, g.to_string()));
+    }
     if exec_type == "D" {
         // `ExecRestatementReason`, required with `ExecType D`: other.
         f.push((378, "99".into()));

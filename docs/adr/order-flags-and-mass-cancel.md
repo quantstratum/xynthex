@@ -148,3 +148,25 @@ with `TotalAffectedOrders`; SBE `MassCancel` (107) and
 `massCancelReport` or `massCancelRejected`. The expiry scope CORE 5.2
 lists is not built: no client asked for it, and the instrument filter
 covers one expiry's instrument.
+
+### 5. OCO groups over FIX (issue #23)
+
+WS and SBE already place a trigger in a group (`PlaceTrigger.oco`); FIX
+now does too, with a custom tag on each leg's `D`: `OcoGroup (20021)`,
+the next free tag after `TriggerDirection (20020)`, a decimal `u64`
+(`0` or absent for none). The core is unchanged: the venue already
+cancels a fired trigger's partners (`TriggerCancelReason::Oco`).
+
+**Custom tag, not `NewOrderList`.** `NewOrderList (E)` with
+`ContingencyType (1385) = 1` is the standard form, but `1385` is a FIX
+5.0 SP1 field outside the 4.4 dictionary the edge speaks, and a list
+message brings list status (`N`) and list cancel (`K`) flows the edge
+does not have; one `D` per leg keeps one `ClOrdID` and one `T<id>`
+per trigger, so cancels and reports stay as they are. QuickFIX,
+QuickFIX/J and IronFix clients send a custom tag after one dictionary
+entry (`dict/xynthex-fix44.xml` has it on `D` and `8`).
+
+Every `8` of a grouped trigger carries the group, whichever dialect
+placed it; the partner's cancel is an unsolicited `8` `ExecType 4` with
+`Text Oco`, as before. A plain (non trigger) `D` with the tag is
+`Unsupported`.
