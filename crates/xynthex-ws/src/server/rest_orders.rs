@@ -1793,6 +1793,8 @@ mod tests {
                 ord_type: "limit".to_owned(),
                 price: Digits128(101),
                 tif: "gtc".to_owned(),
+                post_only: false,
+                reduce_only: false,
             }
         );
         let m: NewOrderBody = serde_json::from_str(
@@ -1803,10 +1805,24 @@ mod tests {
             panic!("a new order")
         };
         assert_eq!(price, Digits128(0));
-        // A field the WS request does not have is refused, not ignored.
+        // The flags (issues #20, #21) reach the WS frame; a field the WS
+        // request does not have is refused, not ignored.
+        let f: NewOrderBody = serde_json::from_str(
+            r#"{"clOrdId":"8","instrument":3,"side":"sell","qty":"1","ordType":"market","postOnly":true,"reduceOnly":true}"#,
+        )
+        .expect("body");
+        let OrderClient::NewOrder {
+            post_only,
+            reduce_only,
+            ..
+        } = f.client(1)
+        else {
+            panic!("a new order")
+        };
+        assert!(post_only && reduce_only);
         assert!(
             serde_json::from_str::<NewOrderBody>(
-                r#"{"clOrdId":"8","instrument":3,"side":"sell","qty":"1","ordType":"market","postOnly":true}"#,
+                r#"{"clOrdId":"8","instrument":3,"side":"sell","qty":"1","ordType":"market","expireTime":"1"}"#,
             )
             .is_err()
         );
