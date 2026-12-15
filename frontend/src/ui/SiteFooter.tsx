@@ -18,7 +18,9 @@ export function SiteFooter({ compact = false }: { compact?: boolean }) {
       <span className={styles.footerMaker}>
         <img src={quantstratumLogo} alt="" width={size} height={size} />
         <span>
-          Built by <strong>QuantStratum</strong> ·{' '}
+          <span className={styles.footerBy}>
+            Built by <strong>QuantStratum</strong> ·{' '}
+          </span>
           <a href="https://quantstratum.com" target="_blank" rel="noopener noreferrer">
             quantstratum.com ↗
           </a>{' '}

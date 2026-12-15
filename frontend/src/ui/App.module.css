@@ -1371,4 +1371,24 @@
     right: 16px;
     left: 16px;
   }
+  /* The landing scrolls here: the footer follows the endpoints in the
+     flow and may wrap, so it never runs over them (360 px: 8 px over). */
+  .gatePage > .footer {
+    position: static;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .gatePage {
+    padding-bottom: 24px;
+  }
+}
+/* The terminal's strip is one 24 px line: it never wraps, and on a phone
+   it keeps the mark, the links and the release ("Built by" goes). */
+.footerCompact .footerMaker {
+  white-space: nowrap;
+}
+@media (width < 560px) {
+  .footerCompact .footerBy {
+    display: none;
+  }
 }
