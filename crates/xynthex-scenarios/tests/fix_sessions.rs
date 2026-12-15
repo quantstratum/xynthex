@@ -3678,6 +3678,7 @@ fn token_for(account: AccountId) -> String {
             kind: xynthex_gateway::TokenKind::ApiKey,
             exp,
             jti: format!("jti-{}", account.0),
+            scopes: xynthex_gateway::auth::default_scopes(),
         })
         .unwrap()
 }
