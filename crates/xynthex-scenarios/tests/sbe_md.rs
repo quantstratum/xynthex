@@ -922,3 +922,104 @@ fn a_slow_snapshot_with_a_busy_feed_ends_as_a_slow_consumer() {
         "Unsubscribe on the close"
     );
 }
+
+/// Issue #26: an SBE market data connection whose logon token is revoked
+/// gets `MdLogonReject` with `NotAuthorized` and is closed; another key's
+/// connection of the account stays until the account is revoked (a
+/// deleted guest).
+#[test]
+fn a_revoked_token_closes_its_market_data_connection() {
+    use ironsbe_core::decoder::SbeDecoder as _;
+    use xynthex_gateway::auth::{
+        AccountRole, SignedTokenClaims, SignedTokenSigner, TokenKind, default_scopes, now_unix_secs,
+    };
+    let signer = SignedTokenSigner::from_bytes(&[19_u8; 32]);
+    let verifier = signer.verifier();
+    let key = |jti: &str| {
+        signer
+            .sign(&SignedTokenClaims {
+                sub: "u".into(),
+                account_id: 100_000,
+                role: AccountRole::Retail,
+                kind: TokenKind::ApiKey,
+                exp: now_unix_secs() + 3_600,
+                jti: jti.into(),
+                scopes: default_scopes(),
+            })
+            .expect("sign")
+            .into_bytes()
+    };
+    let (sender, req_tx, notices) = inbox::<Out>(64, 64);
+    let hub = spawn(
+        notices,
+        Hub::without_sessions()
+            .with_feeds(&feeds(), [], TRADES_KEPT, COLLATERAL_HELD)
+            .expect("the feeds are declared"),
+    );
+    let server = SbeServer::start(
+        SbeConfig {
+            auth_timeout: BOUND,
+            tokens: Tokens::default().with_signed_verifier(verifier.clone(), 1),
+            ..SbeConfig::default()
+        },
+        run_info(),
+        Arc::new(req_tx),
+    )
+    .expect("server");
+    let addr = server.addr();
+    let not_authorized = xynthex_gateway::s1::S1::NotAuthorized.number();
+    rt(2).block_on(async {
+        let mut a = connect(addr).await;
+        a.send(&logon(&key("key-a"))).await.expect("logon");
+        let ack = next(&mut a, BOUND).await.expect("ack");
+        assert_eq!(template(&ack), codec::MdLogonAckDecoder::TEMPLATE_ID);
+        let mut b = connect(addr).await;
+        b.send(&logon(&key("key-b"))).await.expect("logon");
+        let ack = next(&mut b, BOUND).await.expect("ack");
+        assert_eq!(template(&ack), codec::MdLogonAckDecoder::TEMPLATE_ID);
+        // Both watch their token once logged on.
+        while verifier.watching() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        verifier.revoke_jti("key-a");
+        let mut reasons = Vec::new();
+        assert!(
+            closed_after(&mut a, |f| {
+                if template(f) == codec::MdLogonRejectDecoder::TEMPLATE_ID {
+                    reasons.push(
+                        codec::MdLogonRejectDecoder::decode(f)
+                            .expect("decode")
+                            .reason(),
+                    );
+                }
+            })
+            .await,
+            "closed"
+        );
+        assert_eq!(reasons, [not_authorized]);
+        // B still answers.
+        b.send(&subscribe(1, 1, &[])).await.expect("subscribe");
+        assert!(next(&mut b, BOUND).await.is_some(), "B answers");
+
+        verifier.revoke_account(AccountId(100_000));
+        let mut reasons = Vec::new();
+        assert!(
+            closed_after(&mut b, |f| {
+                if template(f) == codec::MdLogonRejectDecoder::TEMPLATE_ID {
+                    reasons.push(
+                        codec::MdLogonRejectDecoder::decode(f)
+                            .expect("decode")
+                            .reason(),
+                    );
+                }
+            })
+            .await,
+            "closed"
+        );
+        assert_eq!(reasons, [not_authorized]);
+    });
+    server.stop();
+    drop(sender);
+    let _ = hub.join();
+}

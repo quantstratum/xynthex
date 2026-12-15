@@ -443,6 +443,21 @@ async fn session_loop(
     // The session's definition subscription (12.5, `263 = 1`), if any.
     let mut listing = Listings::default();
     loop {
+        // The logon's token was revoked (issue #26): the session is closed
+        // `Operator` and the client logged out with the reason.
+        if live
+            .revocation
+            .as_ref()
+            .is_some_and(xynthex_gateway::auth::RevocationWatch::is_revoked)
+        {
+            close_off_runtime(&live.gateway, CloseReason::Operator);
+            let _ = connection
+                .logout_with_text(xynthex_gateway::auth::REVOKED_REASON)
+                .await;
+            connection.wait_closed().await;
+            listing.close();
+            return;
+        }
         listing.serve(app, connection, live).await;
         // A queue the hub marked slow (8.3, I13): the session is closed
         // `SlowConsumer` (the one close, if no other was taken first) and the

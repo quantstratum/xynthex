@@ -21,6 +21,7 @@ import {
   type AuthPublicConfig,
   type AuthUser,
   type CreatedApiKey,
+  type KeyScope,
 } from '../client/auth';
 import type { OrdersClient } from '../client/orders';
 import { available } from '../store/portfolio';
@@ -133,6 +134,27 @@ export const PROFILE_HELP =
 export const DEPOSIT_HELP =
   'Sent to the live market as an account adjustment; Balance updates once the engine applies it.';
 
+/** The scopes a key may have, in their order on screen. */
+const SCOPES: readonly KeyScope[] = ['trade', 'account'];
+
+const SCOPE_TEXT: Record<KeyScope, string> = { trade: 'Trade', account: 'Account' };
+
+/**
+ * What each scope lets a key do (issue #25): a new key is trade only
+ * unless Account is picked too.
+ */
+export const SCOPE_HELP =
+  'Trade: orders and market data over REST, WS, FIX and SBE. Account: this account over the API (read it, list, create and revoke keys, deposit, change the profile and COD). New keys are trade only unless Account is picked.';
+
+/**
+ * The scopes after a press on `scope`: it toggles, but the last one stays
+ * (a key with no scope could do nothing).
+ */
+export function toggleScope(scopes: readonly KeyScope[], scope: KeyScope): readonly KeyScope[] {
+  if (!scopes.includes(scope)) return SCOPES.filter((s) => s === scope || scopes.includes(s));
+  return scopes.length === 1 ? scopes : scopes.filter((s) => s !== scope);
+}
+
 const QUICK_USDC = [
   ['+10k', 10_000n],
   ['+100k', 100_000n],
@@ -207,6 +229,7 @@ export function AccountModal({
   const [keyRole, setKeyRole] = useState<Profile>(
     user.role === 'market_maker' ? 'market_maker' : 'retail',
   );
+  const [keyScopes, setKeyScopes] = useState<readonly KeyScope[]>(['trade']);
   // The plaintext token, shown once: until the modal closes, another key is
   // created, or this key is revoked (its token no longer works).
   const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null);
@@ -311,7 +334,7 @@ export function AccountModal({
     setBusy(true);
     setNotice(null);
     try {
-      const created = await createApiKey(label, keyRole);
+      const created = await createApiKey(label, keyRole, keyScopes);
       setCreatedKey(created);
       setKeyLabel('');
       await refreshKeys();
@@ -717,10 +740,39 @@ export function AccountModal({
                     </span>
                     {segment('Key profile', keyRole, setKeyRole)}
                   </div>
+                  <div className={`${ui.field} ${styles.scopeField}`}>
+                    <span className={ui.fieldLabel}>
+                      <span>Scopes</span>
+                    </span>
+                    <div
+                      className={ui.segment}
+                      role="group"
+                      aria-label="Key scopes"
+                      aria-describedby={`${ids}-scope-help`}
+                    >
+                      {SCOPES.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          className={ui.segmentTab}
+                          aria-pressed={keyScopes.includes(s)}
+                          disabled={busy}
+                          onClick={() => {
+                            setKeyScopes((now) => toggleScope(now, s));
+                          }}
+                        >
+                          {SCOPE_TEXT[s]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <button type="submit" className={ui.button} disabled={busy}>
                     Create API key
                   </button>
                 </div>
+                <p id={`${ids}-scope-help`} className={`${ui.caption} ${ui.muted} ${styles.help}`}>
+                  {SCOPE_HELP}
+                </p>
               </form>
 
               {createdKey !== null && (
@@ -946,6 +998,7 @@ function KeyTable({
           <tr>
             <th className={ui.text}>Label</th>
             <th className={ui.text}>Profile</th>
+            <th className={ui.text}>Scopes</th>
             <th className={ui.text} title="The token's last 4 characters">
               Key
             </th>
@@ -1021,6 +1074,18 @@ function KeyRows({
             {k.role === 'market_maker' ? 'MM' : roleText(k.role)}
           </span>,
         )}
+        <td className={ui.text}>
+          <span className={styles.scopes}>
+            {SCOPES.filter((s) => k.scopes.includes(s)).map((s) => (
+              <span
+                key={s}
+                className={s === 'account' ? ui.badge : `${ui.badge} ${styles.badgeNeutral}`}
+              >
+                {SCOPE_TEXT[s]}
+              </span>
+            ))}
+          </span>
+        </td>
         <td className={styles.keyCell}>{k.suffix === '' ? '—' : `…${k.suffix}`}</td>
         {cell(relativeText(k.created_at, now), utcText(k.created_at))}
         {cell(relativeText(k.expires_at, now), utcText(k.expires_at))}
@@ -1041,7 +1106,7 @@ function KeyRows({
       </tr>
       {confirming && (
         <tr className={styles.confirmRow}>
-          <td colSpan={6}>
+          <td colSpan={7}>
             <RevokeConfirm label={k.label} onConfirm={onConfirm} onCancel={onCancel} />
           </td>
         </tr>

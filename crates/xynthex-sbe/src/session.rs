@@ -97,6 +97,29 @@ impl Tokens {
         self
     }
 
+    /// The grant of `presented` when it is a signed token valid now (issue
+    /// #26).
+    #[must_use]
+    pub fn grant(&self, presented: &[u8]) -> Option<xynthex_gateway::auth::TokenGrant> {
+        let (verifier, _) = self.signed.as_ref()?;
+        verifier.grant(
+            std::str::from_utf8(presented).ok()?,
+            xynthex_gateway::auth::now_unix_secs(),
+        )
+    }
+
+    /// Watches `grant` with the signed verifier (issue #26); `None`
+    /// without one.
+    #[must_use]
+    pub fn watch(
+        &self,
+        grant: xynthex_gateway::auth::TokenGrant,
+        on_revoke: impl Fn() + Send + Sync + 'static,
+    ) -> Option<xynthex_gateway::auth::RevocationWatch> {
+        let (verifier, _) = self.signed.as_ref()?;
+        Some(verifier.watch(grant, on_revoke))
+    }
+
     /// The role of `presented`, every static token compared in constant time,
     /// falling back to Ed25519 signed token verification when configured.
     #[must_use]
@@ -210,6 +233,8 @@ pub struct Session {
     phase: Phase,
     feed: u32,
     account: Option<AccountId>,
+    /// The logon's signed token, for the server to watch (issue #26).
+    grant: Option<xynthex_gateway::auth::TokenGrant>,
     /// The last release this connection has passed, `(feedSeq, releaseT)`.
     position: Release,
     /// Subscriptions, each with the release its snapshot came from: a
@@ -250,6 +275,7 @@ impl Session {
             phase: Phase::AwaitLogon,
             feed: 0,
             account: None,
+            grant: None,
             position: (0, 0),
             all: None,
             definitions: None,
@@ -270,6 +296,24 @@ impl Session {
     #[must_use]
     pub const fn account(&self) -> Option<AccountId> {
         self.account
+    }
+
+    /// The logon's token was revoked (issue #26): `MdLogonReject` with
+    /// `NotAuthorized` (the one market data message with a reason), then
+    /// the close.
+    pub fn on_revoked(&mut self) -> Vec<Action> {
+        let mut out = Vec::new();
+        let f = self.frames.logon_reject(reason(S1::NotAuthorized));
+        self.send(&mut out, f);
+        self.close(&mut out);
+        out
+    }
+
+    /// The logon's signed token, once logged on with one: the server
+    /// watches its revocation (issue #26).
+    #[must_use]
+    pub const fn grant(&self) -> Option<&xynthex_gateway::auth::TokenGrant> {
+        self.grant.as_ref()
     }
 
     /// The feed, once logged on.
@@ -365,6 +409,7 @@ impl Session {
         self.phase = Phase::Ready;
         self.feed = feed;
         self.account = account;
+        self.grant = token.as_deref().and_then(|t| self.tokens.grant(t));
         // The hub subscription first: the ack goes once it is taken, and a
         // refusal is an `MdLogonReject` ([`Self::on_refused`]).
         out.push(Action::SubscribeHub { feed });

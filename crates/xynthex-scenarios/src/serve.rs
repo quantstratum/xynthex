@@ -395,6 +395,153 @@ fn write_kept(path: &Path, kept: &BTreeMap<AccountId, ExternalAccount>) {
     }
 }
 
+/// The file name, in the runs directory, of the revocations later runs
+/// keep ([`KeptRevocations`]).
+pub const REVOCATIONS_FILE: &str = "revocations.json";
+
+/// How long a revocation that names no expiry is kept: the longest life of
+/// an API key (365 days).
+const REVOCATION_FALLBACK_SECS: u64 = 365 * 24 * 60 * 60;
+
+/// The revocations `xynthex-auth` sent (`admin/revoke`: a key's `jti`, a
+/// deleted guest's account), kept in the runs directory so every later
+/// run's verifier refuses them from its start (issue #26): the verifier of
+/// a run lives in memory only, so without them a revoked key would log on
+/// again once the run restarts. Each is kept until every token it names
+/// has expired (`expires_at` of the request; 365 days without one) and
+/// dropped after. Written whole after each change (a temporary file, then
+/// a rename); nothing in the run reads it, so it never reaches a record.
+#[derive(Debug)]
+pub struct KeptRevocations {
+    path: PathBuf,
+    kept: Mutex<Revocations>,
+}
+
+#[derive(Debug, Default)]
+struct Revocations {
+    jtis: BTreeMap<String, u64>,
+    accounts: BTreeMap<AccountId, u64>,
+}
+
+impl KeptRevocations {
+    /// The revocations kept at `path` still in force at `now` (Unix
+    /// seconds); none when the file is missing or unreadable.
+    #[must_use]
+    pub fn open(path: &Path, now: u64) -> Self {
+        let mut kept = read_revocations(path);
+        kept.jtis.retain(|_, until| *until > now);
+        kept.accounts.retain(|_, until| *until > now);
+        Self {
+            path: path.to_owned(),
+            kept: Mutex::new(kept),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Revocations> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Revokes every kept `jti` and account on `verifier`.
+    pub fn apply(&self, verifier: &xynthex_gateway::auth::SignedTokenVerifier) {
+        let kept = self.lock();
+        for jti in kept.jtis.keys() {
+            verifier.revoke_jti(jti.clone());
+        }
+        for account in kept.accounts.keys() {
+            verifier.revoke_account(*account);
+        }
+    }
+
+    /// Keeps a revocation until `until` (or 365 days after `now`); a
+    /// later one of the same `jti` or account keeps the later bound.
+    pub fn keep(
+        &self,
+        jti: Option<&str>,
+        account: Option<AccountId>,
+        until: Option<u64>,
+        now: u64,
+    ) {
+        if jti.is_none() && account.is_none() {
+            return;
+        }
+        let until = until.unwrap_or_else(|| now.saturating_add(REVOCATION_FALLBACK_SECS));
+        let mut kept = self.lock();
+        if let Some(jti) = jti {
+            let e = kept.jtis.entry(jti.to_owned()).or_insert(until);
+            *e = (*e).max(until);
+        }
+        if let Some(account) = account {
+            let e = kept.accounts.entry(account).or_insert(until);
+            *e = (*e).max(until);
+        }
+        kept.jtis.retain(|_, u| *u > now);
+        kept.accounts.retain(|_, u| *u > now);
+        write_revocations(&self.path, &kept);
+    }
+
+    /// How many `jti`s and accounts are kept (tests).
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize) {
+        let kept = self.lock();
+        (kept.jtis.len(), kept.accounts.len())
+    }
+}
+
+fn read_revocations(path: &Path) -> Revocations {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Revocations::default();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Revocations::default();
+    };
+    if v["version"].as_u64() != Some(1) {
+        return Revocations::default();
+    }
+    let jtis = v["jtis"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((e["jti"].as_str()?.to_owned(), e["until"].as_u64()?)))
+        .collect();
+    let accounts = v["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            Some((
+                AccountId(u32::try_from(e["account"].as_u64()?).ok()?),
+                e["until"].as_u64()?,
+            ))
+        })
+        .collect();
+    Revocations { jtis, accounts }
+}
+
+fn write_revocations(path: &Path, kept: &Revocations) {
+    let jtis: Vec<serde_json::Value> = kept
+        .jtis
+        .iter()
+        .map(|(jti, until)| serde_json::json!({ "jti": jti, "until": until }))
+        .collect();
+    let accounts: Vec<serde_json::Value> = kept
+        .accounts
+        .iter()
+        .map(|(a, until)| serde_json::json!({ "account": a.0, "until": until }))
+        .collect();
+    let text =
+        serde_json::json!({ "version": 1, "jtis": jtis, "accounts": accounts }).to_string() + "\n";
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        eprintln!(
+            "serve: the revocations were not written to {}: {e}",
+            path.display()
+        );
+    }
+}
+
 /// Declares the accounts kept by earlier runs ([`KeptAccounts`]) as
 /// external accounts of this run, from its start, beside the configured
 /// ones (a configured account wins). An account the run could not declare
@@ -1194,11 +1341,13 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     // The run's phase and wall times for the WS and REST edge (XM8-BE1):
     // display only, never a record.
     let run_state = Arc::new(xynthex_ws::RunState::new());
-    let control: Arc<dyn xynthex_ws::RunControl> = Arc::new(ServeControl {
-        tx: std::sync::Mutex::new(rest_tx),
-        sealed: Arc::clone(&sealed),
-        state: Arc::clone(&run_state),
-        kept: cfg.continuity.accounts.as_deref().map(KeptAccounts::open),
+    // The revocations of earlier runs (issue #26), next to the kept
+    // accounts: this run's verifier refuses them from its start.
+    let revocations = cfg.continuity.accounts.as_deref().map(|accounts| {
+        KeptRevocations::open(
+            &accounts.with_file_name(REVOCATIONS_FILE),
+            xynthex_gateway::auth::now_unix_secs(),
+        )
     });
     let shared_verifier = match cfg.gateway.signed_auth_public_key {
         Some(key) => Some(
@@ -1207,6 +1356,16 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         ),
         None => None,
     };
+    if let (Some(v), Some(r)) = (&shared_verifier, &revocations) {
+        r.apply(v);
+    }
+    let control: Arc<dyn xynthex_ws::RunControl> = Arc::new(ServeControl {
+        tx: std::sync::Mutex::new(rest_tx),
+        sealed: Arc::clone(&sealed),
+        state: Arc::clone(&run_state),
+        kept: cfg.continuity.accounts.as_deref().map(KeptAccounts::open),
+        revocations,
+    });
     // One limiter for every order entry edge (issue #27): an account's
     // and an address's buckets are shared across protocols.
     let rate_limiter = xynthex_gateway::RateLimiter::new(cfg.gateway.rate_limits.clone());
@@ -2243,6 +2402,8 @@ struct ServeControl {
     state: Arc<xynthex_ws::RunState>,
     /// The accounts opened during runs, kept for the next runs.
     kept: Option<KeptAccounts>,
+    /// The revocations, kept for the next runs (issue #26).
+    revocations: Option<KeptRevocations>,
 }
 
 impl ServeControl {
@@ -2293,6 +2454,11 @@ impl xynthex_ws::RunControl for ServeControl {
     fn forget_account(&self, account: AccountId) {
         if let Some(kept) = &self.kept {
             kept.forget(account);
+        }
+    }
+    fn keep_revocation(&self, jti: Option<&str>, account: Option<AccountId>, until: Option<u64>) {
+        if let Some(r) = &self.revocations {
+            r.keep(jti, account, until, xynthex_gateway::auth::now_unix_secs());
         }
     }
 }
@@ -3061,6 +3227,7 @@ mod tests {
             sealed: Arc::clone(&sealed),
             state: Arc::clone(&state),
             kept: None,
+            revocations: None,
         };
         // Held for a verification: refused, with nothing queued.
         state.set_waiting(true);
@@ -3217,6 +3384,7 @@ mod tests {
             sealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             state: Arc::new(xynthex_ws::RunState::new()),
             kept: first.continuity.accounts.as_deref().map(KeptAccounts::open),
+            revocations: None,
         };
         control.keep_account(&guest(10));
         assert_eq!(
@@ -3273,5 +3441,72 @@ mod tests {
         assert!(other.scenario.external.is_empty());
         assert!(warnings.iter().any(|w| w.contains("feed")), "{warnings:?}");
         let _ = std::fs::remove_dir_all(&runs);
+    }
+
+    /// Issue #26: a revocation `admin/revoke` queued is kept in the runs
+    /// directory and applied to the verifier of every later run until the
+    /// tokens it names have expired, so a revoked key cannot log on again
+    /// once the run restarts.
+    #[test]
+    fn revocations_are_kept_for_the_next_runs_until_they_expire() {
+        use xynthex_gateway::auth::{
+            AccountRole, SignedTokenClaims, SignedTokenSigner, TokenKind, default_scopes,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "xynthex-revocations-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join(REVOCATIONS_FILE);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let control = ServeControl {
+            tx: std::sync::Mutex::new(tx),
+            sealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            state: Arc::new(xynthex_ws::RunState::new()),
+            kept: None,
+            revocations: Some(KeptRevocations::open(&path, 1_000)),
+        };
+        let now = xynthex_gateway::auth::now_unix_secs();
+        control.keep_revocation(Some("key-1"), None, Some(now + 3_600));
+        control.keep_revocation(None, Some(AccountId(100_001)), Some(now + 60));
+        // Expired already: never kept.
+        control.keep_revocation(Some("old"), None, Some(1));
+
+        // The next run's verifier refuses the key and the guest's tokens.
+        let signer = SignedTokenSigner::from_bytes(&[3_u8; 32]);
+        let token = |jti: &str, account: u32| {
+            signer
+                .sign(&SignedTokenClaims {
+                    sub: "u".into(),
+                    account_id: account,
+                    role: AccountRole::Retail,
+                    kind: TokenKind::ApiKey,
+                    exp: now + 7_200,
+                    jti: jti.into(),
+                    scopes: default_scopes(),
+                })
+                .expect("sign")
+        };
+        let next = KeptRevocations::open(&path, now);
+        assert_eq!(next.counts(), (1, 1));
+        let verifier = signer.verifier();
+        next.apply(&verifier);
+        assert!(
+            verifier
+                .verify_token(&token("key-1", 100_000), now)
+                .is_err()
+        );
+        assert!(
+            verifier
+                .verify_token(&token("guest", 100_001), now)
+                .is_err()
+        );
+        assert!(verifier.verify_token(&token("key-2", 100_000), now).is_ok());
+        // Once every token it names has expired, a revocation is dropped.
+        assert_eq!(KeptRevocations::open(&path, now + 61).counts(), (1, 0));
+        assert_eq!(KeptRevocations::open(&path, now + 3_601).counts(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -671,3 +671,230 @@ fn sbe_order_entry_over_the_limit_is_rate_limited() {
         "no order of the session reached the core"
     );
 }
+
+/// A client that also keeps the reasons of the server's Terminates.
+#[derive(Default)]
+struct Watching {
+    got: Mutex<Vec<Vec<u8>>>,
+    terminated: Mutex<Vec<String>>,
+}
+
+struct WatchingApp(Arc<Watching>);
+
+#[async_trait]
+impl FixpApplication for WatchingApp {
+    async fn on_message(&self, _: SessionId, m: FixpInbound) {
+        self.0.got.lock().expect("lock").push(m.payload.to_vec());
+    }
+    async fn on_event(&self, _: Option<SessionId>, event: &ironfix_fixp::Event) {
+        if let ironfix_fixp::Event::Terminated { reason, .. } = event {
+            self.0.terminated.lock().expect("lock").push(reason.clone());
+        }
+    }
+}
+
+/// Issue #26: revoking an API key terminates its open SBE order entry
+/// session at once with the reason `NotAuthorized:revoked` and closes it
+/// `Operator` on the tape; another key's session of the account stays
+/// until the account is revoked (a deleted guest); the revoked key cannot
+/// establish again.
+#[test]
+#[allow(clippy::too_many_lines)] // one live scenario
+fn sbe_revoked_key_terminates_its_session() {
+    use xynthex_gateway::auth::{
+        AccountRole, REVOKED_REASON, SignedTokenClaims, SignedTokenSigner, TokenKind,
+        default_scopes, now_unix_secs,
+    };
+    let signer = SignedTokenSigner::from_bytes(&[17_u8; 32]);
+    let verifier = signer.verifier();
+    let key = |jti: &str| {
+        signer
+            .sign(&SignedTokenClaims {
+                sub: "u".into(),
+                account_id: EXT.0,
+                role: AccountRole::MarketMaker,
+                kind: TokenKind::ApiKey,
+                exp: now_unix_secs() + 3_600,
+                jti: jti.into(),
+                scopes: default_scopes(),
+            })
+            .expect("sign")
+            .into_bytes()
+    };
+    let mut cfg = Rm2Config::short(7);
+    cfg.duration = SimDuration::from_millis(NEVER).expect("ms");
+    cfg.external = vec![ExternalAccount {
+        account: EXT,
+        cash: CashQ(10_000_000_000_000),
+        base: BaseQ(0),
+        inbound_latency_ns: 1_000,
+        max_sessions: 2,
+        cancel_on_disconnect: true,
+        feed: FeedId(1),
+    }];
+    cfg.external_feeds = vec![ExternalFeedSpec {
+        id: 1,
+        set: FeedSet::Listed,
+        latency: LatencyModel::Fixed(SimDuration(1_000_000)),
+        conflation: Conflation::EveryDelta,
+    }];
+    let (ingress, registry) =
+        Registry::with_ingress(IngressLimits::default(), START, (), cfg.external.clone());
+    let (sender, _req_tx, notices) = inbox::<xynthex_scenarios::rm2::Out>(64, 64);
+    let hub = spawn(
+        notices,
+        Hub::new(Arc::clone(&registry))
+            .with_feeds(
+                &cfg.external_feeds,
+                [(EXT, 1)],
+                TRADES_KEPT,
+                COLLATERAL_HELD,
+            )
+            .expect("the feed is declared"),
+    );
+    let edge = FixpEdge::start_with_verifier(
+        FixpEdgeConfig {
+            auth_timeout: BOUND,
+            write_timeout: BOUND,
+            close_drain: BOUND,
+            ..FixpEdgeConfig::default()
+        },
+        OrderRunInfo {
+            cash_decimals: 6,
+            xyz_quantum: Decimal::new(1, 3),
+        },
+        Arc::clone(&registry),
+        Arc::new(Credentials::new([(EXT, SECRET.to_vec())]).expect("credentials")),
+        Some(verifier.clone()),
+        Arc::new(|_| None),
+    )
+    .expect("edge");
+    let addr = edge.addr();
+    let stop = Arc::new(AtomicBool::new(false));
+    let gate = GatedWall::default();
+    let driver = {
+        let stop = Arc::clone(&stop);
+        let wall = gate.clone();
+        let cfg = cfg.clone();
+        std::thread::spawn(move || {
+            let mut ingress = ingress;
+            let paced = Paced::new(wall, Speed::new(Decimal::from(1)).expect("k"), START)
+                .with_signal(ingress.signal());
+            let mut mode = Stoppable {
+                inner: paced,
+                stop,
+                operator: ingress.handles().operator(),
+                sent: false,
+            };
+            let mut hub = sender;
+            run_with_ingress_and_hub(&cfg, &mut mode, &mut ingress, &mut hub)
+        })
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("rt");
+    let client_cfg = FixpConfig::builder()
+        .handshake_timeout(BOUND)
+        .build()
+        .expect("config");
+    let connect = |client: Arc<Watching>, id: u8, c: FixpCredentials| {
+        let cfg = client_cfg.clone();
+        let gate = gate.clone();
+        async move {
+            let f = FixpInitiator::new(
+                WatchingApp(client),
+                cfg,
+                SessionId::from_bytes([id; 16]),
+                FlowType::Idempotent,
+            )
+            .with_credentials(c)
+            .connect(addr);
+            stepped(&gate, f).await
+        }
+    };
+    // Until the client heard `SessionInfo` (110), or a Terminate.
+    let info = |c: &Arc<Watching>| {
+        let c = Arc::clone(c);
+        let gate = gate.clone();
+        async move {
+            for _ in 0..MAX_STEPS {
+                if c.got
+                    .lock()
+                    .expect("lock")
+                    .iter()
+                    .any(|f| template(f) == 110)
+                {
+                    return;
+                }
+                gate.step();
+                tokio::time::sleep(POLL).await;
+            }
+            panic!("no SessionInfo");
+        }
+    };
+    let terminated = |c: &Arc<Watching>| {
+        let c = Arc::clone(c);
+        let gate = gate.clone();
+        async move {
+            for _ in 0..MAX_STEPS {
+                if let Some(r) = c.terminated.lock().expect("lock").first() {
+                    return r.clone();
+                }
+                gate.step();
+                tokio::time::sleep(POLL).await;
+            }
+            panic!("not terminated");
+        }
+    };
+    rt.block_on(async {
+        let a = Arc::new(Watching::default());
+        let conn_a = connect(Arc::clone(&a), 1, creds(EXT.0, 2, &key("key-a")))
+            .await
+            .expect("A established");
+        info(&a).await;
+        let b = Arc::new(Watching::default());
+        let conn_b = connect(Arc::clone(&b), 2, creds(EXT.0, 2, &key("key-b")))
+            .await
+            .expect("B established");
+        info(&b).await;
+        assert_eq!(registry.sessions_of(EXT), 2);
+
+        verifier.revoke_jti("key-a");
+        assert_eq!(terminated(&a).await, REVOKED_REASON);
+        stepped(&gate, conn_a.wait_closed()).await;
+        assert!(!conn_b.is_closed(), "another key's session stays");
+        // The revoked key cannot establish again.
+        assert!(
+            connect(Arc::default(), 3, creds(EXT.0, 2, &key("key-a")))
+                .await
+                .is_err()
+        );
+
+        verifier.revoke_account(EXT);
+        assert_eq!(terminated(&b).await, REVOKED_REASON);
+        stepped(&gate, conn_b.wait_closed()).await;
+    });
+    let closed = (0..MAX_STEPS).any(|_| {
+        if registry.sessions_of(EXT) == 0 {
+            return true;
+        }
+        gate.step();
+        std::thread::sleep(POLL);
+        false
+    });
+    assert!(closed, "both sessions were closed");
+    stop.store(true, Ordering::SeqCst);
+    gate.open();
+    let run = driver.join().expect("driver");
+    let _ = hub.join().expect("hub");
+    edge.stop();
+    let operator_closes = run
+        .tape
+        .outputs
+        .iter()
+        .filter(|l| l.contains("SessionClosed") && l.contains("Operator"))
+        .count();
+    assert_eq!(operator_closes, 2, "both closed Operator");
+}

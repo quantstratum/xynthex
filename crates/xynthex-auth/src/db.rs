@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use xynthex_gateway::auth::AccountRole;
+use xynthex_gateway::auth::{AccountRole, KeyScope, default_scopes};
 
 /// First dynamically allocated public `AccountId` (leaving `0..99_999`
 /// reserved for internal bots, system accounts, and static test accounts).
@@ -124,6 +124,12 @@ pub struct ApiKeyRecord {
     /// Role encoded in the token.
     #[schema(value_type = crate::openapi::Role)]
     pub role: AccountRole,
+    /// What the key may do (issue #25): `trade` (the REST, WebSocket, FIX
+    /// and SBE APIs) and `account` (the account routes with the key as
+    /// bearer). A key minted before scopes existed is `trade` only.
+    #[serde(default = "default_scopes")]
+    #[schema(value_type = Vec<crate::openapi::Scope>)]
+    pub scopes: Vec<KeyScope>,
     /// Expiration UNIX timestamp in seconds.
     pub expires_at: u64,
     /// Revocation UNIX timestamp in seconds, if revoked.
@@ -240,7 +246,8 @@ impl AuthDb {
                  expires_at INTEGER NOT NULL,
                  revoked_at INTEGER,
                  created_at INTEGER NOT NULL,
-                 suffix TEXT NOT NULL DEFAULT ''
+                 suffix TEXT NOT NULL DEFAULT '',
+                 scopes TEXT NOT NULL DEFAULT 'trade'
              );
              CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
 
@@ -268,24 +275,28 @@ impl AuthDb {
                  created_at INTEGER NOT NULL
              );",
         )?;
-        Self::add_api_key_suffix(&conn)?;
+        // A database created before the key suffix was recorded has no
+        // `suffix` column (`CREATE TABLE IF NOT EXISTS` keeps the old
+        // table): it is added, empty for the keys already minted.
+        Self::add_api_key_column(&conn, "suffix", "TEXT NOT NULL DEFAULT ''")?;
+        // Nor, before scopes (issue #25), a `scopes` column: the keys
+        // already minted are `trade` only, as their tokens say.
+        Self::add_api_key_column(&conn, "scopes", "TEXT NOT NULL DEFAULT 'trade'")?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
     }
 
-    /// A database created before the key suffix was recorded has no
-    /// `suffix` column (`CREATE TABLE IF NOT EXISTS` keeps the old table):
-    /// it is added, empty for the keys already minted.
-    fn add_api_key_suffix(conn: &Connection) -> Result<(), DbError> {
+    /// Adds `column` to `api_keys` unless it is there.
+    fn add_api_key_column(conn: &Connection, column: &str, ddl: &str) -> Result<(), DbError> {
         let has: bool = conn.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('api_keys') WHERE name = 'suffix'",
-            [],
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('api_keys') WHERE name = ?1",
+            params![column],
             |row| row.get(0),
         )?;
         if !has {
             conn.execute(
-                "ALTER TABLE api_keys ADD COLUMN suffix TEXT NOT NULL DEFAULT ''",
+                &format!("ALTER TABLE api_keys ADD COLUMN {column} {ddl}"),
                 [],
             )?;
         }
@@ -689,8 +700,8 @@ impl AuthDb {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.execute(
-            "INSERT INTO api_keys (id, user_id, label, prefix, role, expires_at, revoked_at, created_at, suffix)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8)",
+            "INSERT INTO api_keys (id, user_id, label, prefix, role, expires_at, revoked_at, created_at, suffix, scopes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9)",
             params![
                 key.id,
                 key.user_id,
@@ -700,6 +711,7 @@ impl AuthDb {
                 to_i64(key.expires_at)?,
                 to_i64(key.created_at)?,
                 key.suffix,
+                scopes_to_str(&key.scopes),
             ],
         )?;
         Ok(())
@@ -716,34 +728,60 @@ impl AuthDb {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare(
-            "SELECT id, user_id, label, prefix, role, expires_at, revoked_at, created_at, suffix
+            "SELECT id, user_id, label, prefix, role, expires_at, revoked_at, created_at, suffix, scopes
              FROM api_keys
              WHERE user_id = ?1 AND revoked_at IS NULL
              ORDER BY created_at DESC",
         )?;
-        let rows = stmt.query_map(params![user_id], |row| {
-            let role_s: String = row.get(4)?;
-            let role = str_to_role(&role_s).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let exp_i: i64 = row.get(5)?;
-            let rev_i: Option<i64> = row.get(6)?;
-            let created_i: i64 = row.get(7)?;
-            Ok(ApiKeyRecord {
-                id: row.get(0)?,
-                user_id: row.get(1)?,
-                label: row.get(2)?,
-                prefix: row.get(3)?,
-                suffix: row.get(8)?,
-                role,
-                expires_at: u64::try_from(exp_i).unwrap_or(0),
-                revoked_at: rev_i.and_then(|v| u64::try_from(v).ok()),
-                created_at: u64::try_from(created_i).unwrap_or(0),
-            })
-        })?;
+        let rows = stmt.query_map(params![user_id], row_to_api_key)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// One API key by its id (the token's `jti`), revoked or not; `None`
+    /// when there is no such key (never minted, or its user was deleted).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on database failure.
+    pub fn get_api_key(&self, key_id: &str) -> Result<Option<ApiKeyRecord>, DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(conn
+            .query_row(
+                "SELECT id, user_id, label, prefix, role, expires_at, revoked_at, created_at, suffix, scopes
+                 FROM api_keys WHERE id = ?1",
+                params![key_id],
+                row_to_api_key,
+            )
+            .optional()?)
+    }
+
+    /// One user by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on database failure.
+    pub fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(conn
+            .query_row(
+                "SELECT id, account_id, kind, google_sub, email, display_name,
+                        role, cancel_on_disconnect, preferred_cash, preferred_base,
+                        is_admin, last_seen_at, expires_at, created_at
+                 FROM users WHERE id = ?1",
+                params![user_id],
+                row_to_user,
+            )
+            .optional()?)
     }
 
     /// Marks an API key as revoked if owned by `user_id`. Returns `true` if a row was updated.
@@ -875,6 +913,33 @@ impl AuthDb {
         })
     }
 
+    /// The audit events of `account_id`, oldest first: `(action, detail,
+    /// created_at)`. The account's own history of what was done to it, and
+    /// how (`via` in the detail: `session` or `api_key:<id>`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on database failure.
+    pub fn audit_events(&self, account_id: u32) -> Result<Vec<(String, String, u64)>, DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(
+            "SELECT action, detail, created_at FROM audit_log
+             WHERE account_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![i64::from(account_id)], |row| {
+            let at: i64 = row.get(2)?;
+            Ok((row.get(0)?, row.get(1)?, u64::try_from(at).unwrap_or(0)))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Records an audit event (never pass raw secrets in `detail`).
     ///
     /// # Errors
@@ -926,6 +991,50 @@ fn str_to_role(s: &str) -> Result<AccountRole, DbError> {
         "admin" => Ok(AccountRole::Admin),
         _ => Err(DbError::InvalidData("role")),
     }
+}
+
+/// Scopes as stored: their names, comma separated.
+fn scopes_to_str(scopes: &[KeyScope]) -> String {
+    scopes
+        .iter()
+        .map(|s| s.name())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Stored scopes; an unknown name is refused, an empty list is `trade`.
+fn str_to_scopes(s: &str) -> Result<Vec<KeyScope>, DbError> {
+    let mut out = Vec::new();
+    for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        out.push(KeyScope::parse(name).ok_or(DbError::InvalidData("api_keys.scopes"))?);
+    }
+    out.sort_unstable();
+    out.dedup();
+    if out.is_empty() {
+        out = default_scopes();
+    }
+    Ok(out)
+}
+
+fn row_to_api_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiKeyRecord> {
+    let role_s: String = row.get(4)?;
+    let role = str_to_role(&role_s).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let exp_i: i64 = row.get(5)?;
+    let rev_i: Option<i64> = row.get(6)?;
+    let created_i: i64 = row.get(7)?;
+    let scopes_s: String = row.get(9)?;
+    Ok(ApiKeyRecord {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        label: row.get(2)?,
+        prefix: row.get(3)?,
+        suffix: row.get(8)?,
+        role,
+        scopes: str_to_scopes(&scopes_s).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        expires_at: u64::try_from(exp_i).unwrap_or(0),
+        revoked_at: rev_i.and_then(|v| u64::try_from(v).ok()),
+        created_at: u64::try_from(created_i).unwrap_or(0),
+    })
 }
 
 fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
@@ -1032,12 +1141,19 @@ mod tests {
             prefix: "eyJzdWIiOiJm".to_owned(),
             suffix: "Wx9z".to_owned(),
             role: AccountRole::Retail,
+            scopes: vec![KeyScope::Trade, KeyScope::Account],
             expires_at: 9_000,
             revoked_at: None,
             created_at: 1_500,
         };
         db.insert_api_key(&key).expect("insert");
-        assert_eq!(db.list_api_keys(&g.id).expect("list"), vec![key]);
+        assert_eq!(db.list_api_keys(&g.id).expect("list"), vec![key.clone()]);
+        assert_eq!(db.get_api_key("k1").expect("get"), Some(key));
+        assert_eq!(db.get_api_key("nope").expect("get"), None);
+        assert_eq!(
+            db.get_user(&g.id).expect("user").map(|u| u.account_id),
+            Some(g.account_id)
+        );
 
         // A table from before the suffix: opening it adds the column, and
         // the keys already there list with an empty suffix.
@@ -1061,6 +1177,8 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].label, "legacy");
         assert_eq!(listed[0].suffix, "");
+        // Issue #25: a key minted before scopes is `trade` only.
+        assert_eq!(listed[0].scopes, vec![KeyScope::Trade]);
     }
 
     #[test]

@@ -6,7 +6,14 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiKeyInfo, AuthUser } from '../src/client/auth';
 import { OrdersClient } from '../src/client/orders';
-import { AccountModal, DEPOSIT_HELP, PROFILE_HELP, relativeText } from '../src/ui/AccountModal';
+import {
+  AccountModal,
+  DEPOSIT_HELP,
+  PROFILE_HELP,
+  relativeText,
+  SCOPE_HELP,
+  toggleScope,
+} from '../src/ui/AccountModal';
 import ui from '../src/ui/ui.module.css';
 import { FakeNet, FakeTimers } from './fake';
 
@@ -32,13 +39,20 @@ const guest: AuthUser = {
 // 2026-12-14 10:00:00 UTC; "now" is two hours later.
 const CREATED = 1_797_242_400;
 const NOW = CREATED + 7200;
-const key = (id: string, label: string, suffix: string, role: ApiKeyInfo['role']): ApiKeyInfo => ({
+const key = (
+  id: string,
+  label: string,
+  suffix: string,
+  role: ApiKeyInfo['role'],
+  scopes: ApiKeyInfo['scopes'] = ['trade'],
+): ApiKeyInfo => ({
   id,
   label,
   // The start of every key of an account is the same (the encoded claims).
   prefix: 'eyJzdWIiOiJm',
   suffix,
   role,
+  scopes,
   expires_at: CREATED + 86_400,
   created_at: CREATED,
 });
@@ -60,7 +74,8 @@ function fakeAuth(initial: ApiKeyInfo[] = []) {
       if (url === '/auth/api-keys' && method === 'GET') return json({ keys });
       if (url === '/auth/api-keys' && method === 'POST') {
         minted += 1;
-        const k = key(`new${String(minted)}`, (body as { label: string }).label, 'Zq7f', 'retail');
+        const asked = body as { label: string; scopes?: ApiKeyInfo['scopes'] };
+        const k = key(`new${String(minted)}`, asked.label, 'Zq7f', 'retail', asked.scopes);
         keys = [k, ...keys];
         return json(
           { key: k, token: `eyJzdWIiOiJm.SIG-${String(minted)}-Zq7f`, senderCompId: 'ACC100006' },
@@ -276,14 +291,18 @@ describe('28: the trading profile is a segmented control', () => {
 });
 
 describe('17: the key list tells keys apart', () => {
-  it('label, profile, the last 4 characters, created and expires; never the shared token start', async () => {
-    fakeAuth([key('k1', 'bot-1', 'Wx9z', 'market_maker'), key('k2', 'bot-2', 'Ab12', 'retail')]);
+  it('label, profile, scopes, the last 4 characters, created and expires; never the shared token start', async () => {
+    fakeAuth([
+      key('k1', 'bot-1', 'Wx9z', 'market_maker', ['trade', 'account']),
+      key('k2', 'bot-2', 'Ab12', 'retail'),
+    ]);
     render(<Harness />);
     await keysTab();
     const table = await screen.findByRole('table', { name: 'API keys' });
     expect([...table.querySelectorAll('th')].map((c) => c.textContent)).toEqual([
       'Label',
       'Profile',
+      'Scopes',
       'Key',
       'Created',
       'Expires',
@@ -293,8 +312,8 @@ describe('17: the key list tells keys apart', () => {
       [...r.querySelectorAll('td')].map((c) => c.textContent),
     );
     expect(rows).toEqual([
-      ['bot-1', 'MM', '…Wx9z', '2 h ago', 'in 22 h', 'Revoke'],
-      ['bot-2', 'Retail', '…Ab12', '2 h ago', 'in 22 h', 'Revoke'],
+      ['bot-1', 'MM', 'TradeAccount', '…Wx9z', '2 h ago', 'in 22 h', 'Revoke'],
+      ['bot-2', 'Retail', 'Trade', '…Ab12', '2 h ago', 'in 22 h', 'Revoke'],
     ]);
     expect(table.textContent).not.toContain('eyJ');
     expect(table.querySelector('td[title]')?.getAttribute('title')).toBe('bot-1');
@@ -314,6 +333,66 @@ describe('17: the key list tells keys apart', () => {
     const connect = screen.getByRole('region', { name: 'connect with your key' });
     expect(within(connect).getByText('WebSocket')).toBeTruthy();
     expect(within(connect).getByText('REST')).toBeTruthy();
+  });
+});
+
+describe('#25: a new key picks its scopes', () => {
+  it('trade only by default; Account adds the account scope; the last scope stays', async () => {
+    const auth = fakeAuth();
+    render(<Harness />);
+    await keysTab();
+    const group = screen.getByRole('group', { name: 'Key scopes' });
+    const trade = within(group).getByRole('button', { name: 'Trade' });
+    const account = within(group).getByRole('button', { name: 'Account' });
+    expect([trade.getAttribute('aria-pressed'), account.getAttribute('aria-pressed')]).toEqual([
+      'true',
+      'false',
+    ]);
+    expect(document.getElementById(group.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+      SCOPE_HELP,
+    );
+    // The only scope cannot be taken off: a key with none could do nothing.
+    fireEvent.click(trade);
+    expect(trade.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.change(screen.getByLabelText('Key label'), { target: { value: 'trader' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await screen.findByText('API key “trader” created');
+
+    fireEvent.click(account);
+    fireEvent.change(screen.getByLabelText('Key label'), { target: { value: 'ops' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await screen.findByText('API key “ops” created');
+
+    fireEvent.click(trade);
+    expect([trade.getAttribute('aria-pressed'), account.getAttribute('aria-pressed')]).toEqual([
+      'false',
+      'true',
+    ]);
+    fireEvent.change(screen.getByLabelText('Key label'), { target: { value: 'admin' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await screen.findByText('API key “admin” created');
+
+    expect(
+      auth.calls
+        .filter((c) => c.method === 'POST')
+        .map((c) => (c.body as { scopes: unknown }).scopes),
+    ).toEqual([['trade'], ['trade', 'account'], ['account']]);
+    const table = await screen.findByRole('table', { name: 'API keys' });
+    await waitFor(() => {
+      expect(
+        [...table.querySelectorAll('tbody tr')].map(
+          (r) => r.querySelectorAll('td')[2]?.textContent,
+        ),
+      ).toEqual(['Account', 'TradeAccount', 'Trade']);
+    });
+  });
+
+  it('a press toggles a scope in its screen order; the last one stays', () => {
+    expect(toggleScope(['trade'], 'account')).toEqual(['trade', 'account']);
+    expect(toggleScope(['account'], 'trade')).toEqual(['trade', 'account']);
+    expect(toggleScope(['trade', 'account'], 'trade')).toEqual(['account']);
+    expect(toggleScope(['account'], 'account')).toEqual(['account']);
   });
 });
 

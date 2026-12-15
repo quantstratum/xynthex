@@ -281,6 +281,7 @@ mod tests {
                 kind: TokenKind::ApiKey,
                 exp: future,
                 jti: "j1".into(),
+                scopes: xynthex_gateway::auth::default_scopes(),
             })
             .unwrap();
         assert_eq!(
@@ -299,9 +300,24 @@ mod tests {
                 kind: TokenKind::Session,
                 exp: future,
                 jti: "j2".into(),
+                scopes: xynthex_gateway::auth::default_scopes(),
             })
             .unwrap();
         assert_eq!(tokens.role(&admin_tok), Some(Role::Operator { feed: 3 }));
+
+        // Issue #25: a key with the `account` scope only reads nothing here.
+        let account_only = signer
+            .sign(&SignedTokenClaims {
+                sub: "google:mm".into(),
+                account_id: 50_001,
+                role: AccountRole::MarketMaker,
+                kind: TokenKind::ApiKey,
+                exp: future,
+                jti: "j3".into(),
+                scopes: vec![xynthex_gateway::auth::KeyScope::Account],
+            })
+            .unwrap();
+        assert_eq!(tokens.role(&account_only), None);
         assert_eq!(format!("{tokens:?}"), "Tokens(0, signed)");
     }
 }

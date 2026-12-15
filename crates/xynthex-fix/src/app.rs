@@ -90,6 +90,9 @@ pub(crate) struct Live {
     /// The connection's client address for the order entry limits (issue
     /// #27): `None` when it cannot be known.
     pub(crate) client: Option<std::net::IpAddr>,
+    /// The logon's signed token, watched: its revocation wakes the
+    /// connection task, which logs the session out (issue #26).
+    pub(crate) revocation: Option<xynthex_gateway::auth::RevocationWatch>,
 }
 
 /// The `x` requests a session may have accepted and unanswered at once.
@@ -754,14 +757,22 @@ impl FixApp {
             .map(AccountId)
             .ok_or(s1::NOT_AUTHORIZED)?;
         let password = raw.get_field_str(PASSWORD).ok_or(s1::NOT_AUTHORIZED)?;
+        // A signed token's grant is kept for the session's revocation watch
+        // (issue #26).
         let signed = self
             .signed_verifier
             .as_ref()
-            .and_then(|v| v.authenticate_for_account(named, password, now_unix_secs()));
+            .and_then(|v| v.authenticate_grant(named, password, now_unix_secs()));
         let by_token = signed.is_some();
-        let auth = signed
-            .or_else(|| self.credentials.authenticate(named, password.as_bytes()))
-            .ok_or(s1::NOT_AUTHORIZED)?;
+        let (auth, grant) = match signed {
+            Some((auth, grant)) => (auth, Some(grant)),
+            None => (
+                self.credentials
+                    .authenticate(named, password.as_bytes())
+                    .ok_or(s1::NOT_AUTHORIZED)?,
+                None,
+            ),
+        };
         let sender = self.client_comp_id(session_id);
         let allowed = match self.account_of(session_id) {
             Some(declared) => declared == named,
@@ -823,6 +834,10 @@ impl FixApp {
         match outcome {
             LogonOutcome::Opened(session) => {
                 let (outbox, inbox) = tokio::sync::mpsc::unbounded_channel();
+                let revocation = self.signed_verifier.as_ref().zip(grant).map(|(v, g)| {
+                    let wake = Arc::clone(&wake);
+                    v.watch(g, move || wake.notify_one())
+                });
                 let live = Arc::new(Live {
                     gateway: session.clone(),
                     orders: Mutex::new(OwnOrders::default()),
@@ -835,6 +850,7 @@ impl FixApp {
                     list_asks: std::sync::atomic::AtomicUsize::new(0),
                     responses: std::sync::atomic::AtomicU64::new(0),
                     client,
+                    revocation,
                 });
                 self.live
                     .lock()
