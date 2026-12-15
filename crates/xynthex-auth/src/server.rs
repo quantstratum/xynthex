@@ -647,15 +647,18 @@ async fn gateway_token(State(state): State<AppState>, headers: HeaderMap) -> Res
     .into_response()
 }
 
-/// The preferences to change; a field left out is kept.
+/// The preferences to change; a field left out is kept, an unknown one is
+/// refused (400).
 #[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 struct UpdateAccountBody {
     /// The trading role.
     #[serde(default)]
     #[schema(value_type = Option<crate::openapi::Role>, nullable = false)]
     role: Option<AccountRole>,
-    /// Cancel the account's orders when its session disconnects.
-    #[serde(default)]
+    /// Cancel the account's orders when its session disconnects. Also
+    /// accepted as `cancelOnDisconnect`, its name in the answer.
+    #[serde(default, alias = "cancelOnDisconnect")]
     #[schema(nullable = false)]
     cancel_on_disconnect: Option<bool>,
 }
@@ -670,11 +673,10 @@ struct UpdateAccountBody {
     request_body = UpdateAccountBody,
     responses(
         (status = 200, description = "The updated account.", body = shapes::UserView),
-        (status = 400, description = "The body is not JSON: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 400, description = "The body is not JSON of this shape: an unknown field, a wrong type or not JSON, named in `error`.", body = shapes::AuthError, example = json!({"error": "invalid body: unknown field `cancelOnDisconect`, expected `role` or `cancel_on_disconnect` at line 1 column 20"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
-        (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
-        (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 415, description = "No `Content-Type: application/json`.", body = shapes::AuthError, example = json!({"error": "invalid body: Expected request with `Content-Type: application/json`"})),
         (status = 429, description = "Too many requests for the account (every call with an API key counts).", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "update failed"})),
     ),
@@ -683,7 +685,7 @@ struct UpdateAccountBody {
 async fn update_account(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<UpdateAccountBody>,
+    JsonBody(body): JsonBody<UpdateAccountBody>,
 ) -> Response {
     let caller = match require_caller(&state, &headers, false) {
         Ok(c) => c,
@@ -742,8 +744,9 @@ async fn list_api_keys(State(state): State<AppState>, headers: HeaderMap) -> Res
     Json(json!({ "keys": keys })).into_response()
 }
 
-/// A new API key.
+/// A new API key; an unknown field is refused (400).
 #[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 struct CreateApiKeyBody {
     /// A label, 1 to 64 characters after trimming.
     #[schema(example = "bot-1")]
@@ -753,8 +756,10 @@ struct CreateApiKeyBody {
     #[schema(value_type = Option<crate::openapi::Role>, nullable = false)]
     role: Option<AccountRole>,
     /// Lifetime in days, clamped to 1 hour to 365 days; default 90. A key
-    /// minted with an API key never outlives that key.
-    #[serde(default)]
+    /// minted with an API key never outlives that key, nor a guest's its
+    /// guest account: the answer's `capped` says when the key is shorter
+    /// than asked. Also accepted as `ttlDays`.
+    #[serde(default, alias = "ttlDays")]
     #[schema(nullable = false)]
     ttl_days: Option<u64>,
     /// What the key may do; default `["trade"]`. A key minted with an API
@@ -770,16 +775,15 @@ struct CreateApiKeyBody {
     tag = "API keys",
     operation_id = "createApiKey",
     summary = "Create an API key",
-    description = "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs (`trade` scope) and of these account routes (`account` scope). The token is in this answer only; store it. A guest's key never outlives the guest account; a key minted with an API key never has a scope or a later expiry than that key.",
+    description = "Mints an Ed25519 signed API key: the bearer token of the REST, WebSocket, FIX and SBE APIs (`trade` scope) and of these account routes (`account` scope). The token is in this answer only; store it. A guest's key never outlives the guest account; a key minted with an API key never has a scope or a later expiry than that key. A key shorter than asked (`ttl_days` above 365, past the minting key's expiry or the guest's end) is minted with the shorter life and `capped` `true` in the answer.",
     request_body = CreateApiKeyBody,
     responses(
         (status = 201, description = "The new key and its token.", body = shapes::CreatedApiKey),
-        (status = 400, description = "The label is empty or longer than 64 characters, or the scopes are empty (JSON); or the body is not JSON (plain text).", content((shapes::AuthError = "application/json", example = json!({"error": "label must be 1..=64 chars"})), (String = "text/plain"))),
+        (status = 400, description = "The label is empty or longer than 64 characters, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "label must be 1..=64 chars"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope, or asks for a scope it lacks.", body = shapes::AuthError, example = json!({"error": "a key cannot mint a scope it lacks"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
-        (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
-        (status = 422, description = "The body is JSON but not of the documented shape (an unknown scope included): a plain text answer.", content_type = "text/plain", body = String),
+        (status = 415, description = "No `Content-Type: application/json`.", body = shapes::AuthError, example = json!({"error": "invalid body: Expected request with `Content-Type: application/json`"})),
         (status = 500, description = "The key could not be signed or stored.", body = shapes::AuthError, example = json!({"error": "failed to store api key"})),
     ),
     security(("session" = []), ("apiKey" = ["account"])),
@@ -787,7 +791,7 @@ struct CreateApiKeyBody {
 async fn create_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<CreateApiKeyBody>,
+    JsonBody(body): JsonBody<CreateApiKeyBody>,
 ) -> Response {
     let caller = match require_caller(&state, &headers, true) {
         Ok(c) => c,
@@ -819,10 +823,10 @@ async fn create_api_key(
         AccountRole::MarketMaker => AccountRole::MarketMaker,
         AccountRole::Retail | AccountRole::Admin => AccountRole::Retail,
     };
-    let ttl_secs = body
+    let asked_secs = body
         .ttl_days
-        .map_or(DEFAULT_API_KEY_TTL_SECS, |d| d.saturating_mul(86_400))
-        .clamp(3_600, MAX_API_KEY_TTL_SECS);
+        .map_or(DEFAULT_API_KEY_TTL_SECS, |d| d.saturating_mul(86_400));
+    let ttl_secs = asked_secs.clamp(3_600, MAX_API_KEY_TTL_SECS);
     let mut exp = now.saturating_add(ttl_secs);
     // Guests cannot mint keys outliving their guest window.
     if user.kind == UserKind::Guest {
@@ -835,6 +839,9 @@ async fn create_api_key(
     if let Some((_, claims)) = parent {
         exp = exp.min(claims.exp);
     }
+    // The cap is the policy, said in the answer (QA 93): the key ends
+    // before the lifetime asked (or the default).
+    let capped = exp < now.saturating_add(asked_secs.max(3_600));
     let jti = Uuid::new_v4().to_string();
     let claims = SignedTokenClaims {
         sub: user.id.clone(),
@@ -884,6 +891,7 @@ async fn create_api_key(
             "token": token,
             "senderCompId": format!("ACC{}", user.account_id),
             "endpoints": state.cfg.endpoints,
+            "capped": capped,
         })),
     )
         .into_response()
@@ -962,8 +970,9 @@ async fn revoke_api_key(
     Json(json!({ "revoked": true })).into_response()
 }
 
-/// A deposit; an amount left out is 0.
+/// A deposit; an amount left out is 0, an unknown field is refused (400).
 #[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 struct DepositBody {
     /// Cash, quanta (10^-6 USDC on the public venue).
     #[serde(default)]
@@ -983,12 +992,11 @@ struct DepositBody {
     request_body = DepositBody,
     responses(
         (status = 200, description = "The venue took the deposit.", body = shapes::DepositAccepted),
-        (status = 400, description = "An amount is negative or above the limit, or both are zero (JSON); or the body is not JSON (plain text).", content((shapes::AuthError = "application/json", example = json!({"error": "deposit must be positive"})), (String = "text/plain"))),
+        (status = 400, description = "An amount is negative or above the limit, or both are zero; or the body is not JSON of this shape (an unknown field such as `amount`, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "deposit must be positive"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
-        (status = 415, description = "No `Content-Type: application/json`: a plain text answer.", content_type = "text/plain", body = String),
-        (status = 422, description = "The body is JSON but not of the documented shape: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 415, description = "No `Content-Type: application/json`.", body = shapes::AuthError, example = json!({"error": "invalid body: Expected request with `Content-Type: application/json`"})),
         (status = 502, description = "The venue could not be reached or refused the deposit.", body = shapes::AuthError, example = json!({"error": "serve unreachable"})),
     ),
     security(("session" = []), ("apiKey" = ["account"])),
@@ -996,7 +1004,7 @@ struct DepositBody {
 async fn deposit(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<DepositBody>,
+    JsonBody(body): JsonBody<DepositBody>,
 ) -> Response {
     let caller = match require_caller(&state, &headers, true) {
         Ok(c) => c,
@@ -1047,17 +1055,18 @@ async fn get_admin_config(State(state): State<AppState>, headers: HeaderMap) -> 
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PutAdminConfigBody {
     makers: u32,
     takers: u32,
-    #[serde(default)]
+    #[serde(default, alias = "applyNow")]
     apply_now: bool,
 }
 
 async fn put_admin_config(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<PutAdminConfigBody>,
+    JsonBody(body): JsonBody<PutAdminConfigBody>,
 ) -> Response {
     let user = match require_user(&state, &headers) {
         Ok(u) => u,
@@ -1279,6 +1288,47 @@ fn token_suffix(token: &str) -> String {
 
 fn json_err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
+}
+
+/// A JSON request body whose refusal is this service's JSON error (QA 91,
+/// 92): 400 `{"error": "invalid body: ..."}` naming what is wrong (an
+/// unknown field, a missing one, a wrong type, not JSON), and 415 with the
+/// same shape without `Content-Type: application/json`; never axum's plain
+/// text.
+struct JsonBody<T>(T);
+
+impl<T, S> axum::extract::FromRequest<S> for JsonBody<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Response> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(v)) => Ok(Self(v)),
+            Err(r) => Err(body_refusal(&r)),
+        }
+    }
+}
+
+/// A body refusal as the JSON error: the deserializer's own words, after
+/// axum's generic prefix.
+fn body_refusal(r: &axum::extract::rejection::JsonRejection) -> Response {
+    use axum::extract::rejection::JsonRejection;
+    let status = match r {
+        JsonRejection::MissingJsonContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    let text = r.body_text();
+    let detail = [
+        "Failed to deserialize the JSON body into the target type: ",
+        "Failed to parse the request body as JSON: ",
+    ]
+    .iter()
+    .find_map(|p| text.strip_prefix(p))
+    .unwrap_or(&text);
+    json_err(status, &format!("invalid body: {detail}"))
 }
 
 fn is_https(state: &AppState) -> bool {

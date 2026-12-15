@@ -53,6 +53,8 @@ export interface CreatedApiKey {
   readonly key: ApiKeyInfo;
   readonly token: string;
   readonly senderCompId: string;
+  /** The key ends before the lifetime asked (past the minting key's or the guest's end). */
+  readonly capped?: boolean;
 }
 
 /** Admin-managed liquidity bot population. */
