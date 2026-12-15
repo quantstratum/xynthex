@@ -1578,7 +1578,7 @@
           "Orders"
         ],
         "summary": "Place a limit or market order",
-        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. A market order has no price and no time in force. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
         "operationId": "placeOrder",
         "requestBody": {
           "content": {
@@ -1674,7 +1674,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, ...).",
+            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1707,6 +1707,179 @@
           },
           "503": {
             "description": "The venue's queue is full or did not answer the session's open: `IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Cancel your REST session's orders at once",
+        "description": "Cancels every open order of your REST session (issue #22), or only those on `instrument` and of `side`; with `triggers=true` also its open triggers on them. Orders of your other sessions (web, WebSocket, FIX, SBE) are not touched. Answered once the venue has applied it, with each cancelled order's `orderDone` (reason `massCancel`) and trigger's `triggerCancelled`, then the `massCancelReport` with the counts. Nothing open is not an error: `orders` 0.",
+        "operationId": "massCancel",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "query",
+            "description": "Only the orders on this instrument id; absent for every instrument.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "side",
+            "in": "query",
+            "description": "Only the orders of this side, `buy` or `sell`; absent for both.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "triggers",
+            "in": "query",
+            "description": "Also cancel your REST session's open triggers (`true`); `false`, the\ndefault, leaves them.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Applied: `orders` and `triggersCancelled` count what it cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MassCancelAnswer"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `outcome` `pending`. Read the orders.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MassCancelAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused by the edge (an `edgeReject`: `Unsupported` for a `side` that is not `buy` or `sell`), or a query key or value that is not this one (`{\"reason\": \"Unsupported\"}`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MassCancelAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "SessionLimit"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by the venue: `massCancelRejected` with its reason (`UnknownInstrument`, ...); nothing was cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MassCancelAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`IngressFull`, `IngressFull:hub`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1963,7 +2136,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, ...).",
+            "description": "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, `PostOnlyWouldCross` for a post only order moved to a crossing price, `ReduceOnlyWouldIncrease` for a reduce only order grown past the position, ...); the order stays as it was.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2407,7 +2580,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `replaceRejected`.",
+            "description": "Rejected by the venue: `replaceRejected` (`PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...); the order stays as it was.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4214,6 +4387,43 @@
           }
         }
       },
+      "MassCancelAnswer": {
+        "type": "object",
+        "description": "The answer to a mass cancel (`DELETE /api/v1/orders`, issue #22).",
+        "required": [
+          "outcome",
+          "reports"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/OrderOutcome",
+            "description": "`accepted` (200), `rejected` (400 by the edge, 422 by the venue)\nor `pending` (202: no answer within the wait; read the orders)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "For `rejected`: the reason (`reason` of the `edgeReject` or the\n`massCancelRejected`)."
+          },
+          "orders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For `accepted`: the orders it cancelled.",
+            "minimum": 0
+          },
+          "triggersCancelled": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For `accepted`: the triggers it cancelled (0 without `triggers`).",
+            "minimum": 0
+          },
+          "reports": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "The reports, in order: each cancelled order's `orderDone` (reason\n`massCancel`) and trigger's `triggerCancelled`, then the\n`massCancelReport` or `massCancelRejected`; or the edge's\n`edgeReject`."
+          }
+        }
+      },
       "NewOrderBody": {
         "type": "object",
         "description": "`POST /api/v1/orders`: a new order, the fields of the WS `newOrder`.",
@@ -4268,6 +4478,14 @@
                 "description": "A limit order's time in force: `gtc` (the default), `ioc` or `fok`.\nA market order has none."
               }
             ]
+          },
+          "postOnly": {
+            "type": "boolean",
+            "description": "Post only (issue #20): a limit order that would trade at once is\nrejected `PostOnlyWouldCross` instead; it only ever rests. False\nwhen absent."
+          },
+          "reduceOnly": {
+            "type": "boolean",
+            "description": "Reduce only (issue #21): the order may only reduce your position on\nthe instrument; one that would increase it is rejected\n`ReduceOnlyWouldIncrease`, and a resting one the position no longer\ncovers is cancelled with reason `reduceOnly`. False when absent."
           }
         },
         "additionalProperties": false
