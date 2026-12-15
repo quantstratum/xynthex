@@ -21,15 +21,17 @@ export interface ReloadEnv {
 }
 
 /** The browser's: this tab's sessionStorage, `location.reload`, the wall clock. */
-export function browserReloadEnv(): ReloadEnv {
-  let storage: Storage | null = null;
+function sessionStore(): Storage | null {
   try {
-    storage = window.sessionStorage;
+    return window.sessionStorage;
   } catch {
-    storage = null;
+    return null;
   }
+}
+
+export function browserReloadEnv(): ReloadEnv {
   return {
-    storage,
+    storage: sessionStore(),
     reload: () => {
       window.location.reload();
     },
@@ -41,8 +43,8 @@ function lastReload(env: ReloadEnv): number | null {
   try {
     const v = env.storage?.getItem(CHUNK_RELOAD_KEY) ?? null;
     if (v === null) return null;
-    const t = Number(v);
-    return Number.isFinite(t) ? t : null;
+    const t: unknown = JSON.parse(v);
+    return typeof t === 'number' && Number.isFinite(t) ? t : null;
   } catch {
     return null;
   }
