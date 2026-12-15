@@ -122,7 +122,8 @@ pub trait RunControl: Send + Sync + 'static {
     }
 
     /// An account `admin/account/open` queued (ADR 0019), with its session
-    /// terms and feed: kept for the runs after this one, which declare it
+    /// terms (`max_sessions` is its interactive sessions: each run adds the
+    /// REST slot, ADR 0022) and feed: kept for the runs after this one, which declare it
     /// from their start, so a client that reconnects to the next run with
     /// the token it holds finds its account there. The default keeps none.
     fn keep_account(&self, _account: &xynthex_gateway::registry::ExternalAccount) {}
@@ -2870,12 +2871,10 @@ async fn rest_admin_account_open(
     let account = xynthex_types::AccountId(req.account_id);
     // With REST order entry on, the account gets one more session: the
     // registry keeps the last one for its REST session (ADR 0022), so the
-    // asked number stays the interactive one.
-    let max_sessions = req
-        .max_sessions
-        .unwrap_or(2)
-        .max(1)
-        .saturating_add(rest_orders::extra_slot(&s));
+    // asked number stays the interactive one, which is what the next runs
+    // keep (they add the REST slot themselves).
+    let interactive = req.max_sessions.unwrap_or(2).max(1);
+    let max_sessions = interactive.saturating_add(rest_orders::extra_slot(&s));
     let open = xynthex_core::venue::AccountOpen {
         account,
         max_sessions,
@@ -2901,7 +2900,10 @@ async fn rest_admin_account_open(
     }
     let answer = control.open_account(open);
     if answer.is_ok() {
-        control.keep_account(&ext);
+        control.keep_account(&xynthex_gateway::registry::ExternalAccount {
+            max_sessions: interactive,
+            ..ext
+        });
     }
     control_answer(&s, answer)
 }

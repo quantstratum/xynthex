@@ -17,10 +17,10 @@ triggers, read one order and your fills. The design is ADR 0022
   (`instrument`), `tick` and `lot`.
 - **Your REST session.** Your first order request opens a REST order
   session for your account; the server keeps it for the run and sends
-  all your REST order requests through it. It does not take the slot of
-  your web, WebSocket, FIX or SBE session: an account keeps one slot for
-  REST (an account with a single slot in all shares it). `GET
-  /api/v1/session` shows it.
+  all your REST order requests through it. It has a slot of its own: it
+  never takes the slot of your web, WebSocket, FIX or SBE sessions, and
+  they never take its, whichever opens first. `GET /api/v1/session`
+  shows it.
 - **Cancel on disconnect.** The REST session has no connection; it ends
   when you close it (`DELETE /api/v1/session`), the operator closes it,
   or the server stops. Then its open orders and triggers are cancelled
@@ -190,8 +190,9 @@ curl -s -H "$auth" -X DELETE "$BASE/api/v1/session"
 An error without reports is `{"reason": "..."}`: 401 `NotAuthorized`
 (no or a bad key), 403 `NotExternal` (a key with no trading account),
 404 `Unsupported` (REST order entry is off on this server), 409
-`SessionLimit` (your account's REST slot is taken: with a single slot,
-close your other session), `DuplicateClOrdId`, `RunEnded`, 429
+`SessionLimit` (your account's REST session could not open: it has a
+slot of its own beside your web, WebSocket, FIX and SBE sessions, so
+this is rare; retry), `DuplicateClOrdId`, `RunEnded`, 429
 `RateLimited` (the server's REST order rate limit, where cancels may be
 exempt, or the edge rate limits of ADR 0020, with `Retry-After`) and 503 `IngressFull` (the venue is busy: retry). Match on the
 part of `reason` before a `:`.

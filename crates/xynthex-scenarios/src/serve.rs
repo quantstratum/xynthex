@@ -309,12 +309,23 @@ impl KeptAccounts {
         self.lock().values().copied().collect()
     }
 
-    /// Keeps `account` unless it is kept already (a later open of the same
-    /// account, as `xynthex-auth` repeats at each token, changes nothing:
-    /// the deposits stay). Returns `true` if newly kept.
+    /// Keeps `account` unless it is kept already. A later open of the same
+    /// account, as `xynthex-auth` repeats at each token, keeps its balance
+    /// (the deposits stay) and takes only its interactive sessions, so an
+    /// account kept with an older number (a role change, or one kept
+    /// before ADR 0022) has the asked one from the next run on. Returns
+    /// `true` if newly kept. `account.max_sessions` is the interactive
+    /// sessions: the run adds the REST slot ([`with_rest_slots`]).
     pub fn keep(&self, account: ExternalAccount) -> bool {
         let mut kept = self.lock();
-        if kept.contains_key(&account.account) || kept.len() >= MAX_EXTERNAL_ACCOUNTS {
+        if let Some(a) = kept.get_mut(&account.account) {
+            if a.max_sessions != account.max_sessions && account.max_sessions > 0 {
+                a.max_sessions = account.max_sessions;
+                write_kept(&self.path, &kept);
+            }
+            return false;
+        }
+        if kept.len() >= MAX_EXTERNAL_ACCOUNTS {
             return false;
         }
         kept.insert(account.account, account);
@@ -607,6 +618,40 @@ pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
         ));
     }
     warnings
+}
+
+/// Whether the run keeps a REST slot per account (ADR 0022): REST order
+/// entry is on and a WS or REST listener serves it.
+#[must_use]
+pub fn rest_slot_on(cfg: &ServeConfig) -> bool {
+    cfg.gateway.rest_orders.enabled
+        && cfg
+            .gateway
+            .listeners
+            .iter()
+            .any(|(p, _)| matches!(p, Protocol::Ws | Protocol::Rest))
+}
+
+/// `cfg` with every external account declared to the core with its REST
+/// slot (ADR 0022). Outside the core an account's `max_sessions` is its
+/// interactive sessions (WS, FIX, SBE): in the configuration, in the kept
+/// accounts (`accounts.json`) and in what `admin/account/open` is asked.
+/// With REST order entry on, the run declares each to the core with one
+/// more, the REST session's, here and only here (and in
+/// `admin/account/open` for an account opened during the run), so the
+/// REST session never takes an interactive slot whatever the account's
+/// history: an account kept before REST order entry existed, a Google
+/// account, a static account. The registry counts the two kinds apart
+/// ([`Registry::set_rest_slot`]).
+#[must_use]
+pub fn with_rest_slots(cfg: &ServeConfig) -> ServeConfig {
+    let mut out = cfg.clone();
+    if rest_slot_on(cfg) {
+        for e in &mut out.scenario.external {
+            e.max_sessions = e.max_sessions.saturating_add(1);
+        }
+    }
+    out
 }
 
 /// The largest `carry.json` read, in bytes; a larger file is refused.
@@ -1279,6 +1324,10 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     if cfg.run_dir.exists() {
         return Err(ServeError::RunDirExists(cfg.run_dir.clone()));
     }
+    // Every external account with its REST slot (ADR 0022): from here on
+    // its `max_sessions` is the core's, the interactive ones plus one.
+    let with_slots = with_rest_slots(cfg);
+    let cfg = &with_slots;
     let scenario = &cfg.scenario;
     let gw = &cfg.gateway;
     // `diag/`, staged beside the run directory.
@@ -1298,6 +1347,9 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         scenario.external.clone(),
     );
     let registry = registry.with_limits(gw.report_retention, gw.outbound_capacity);
+    // Before any edge: the FIX edge numbers its CompIDs by the interactive
+    // sessions, which the REST slot leaves out.
+    registry.set_rest_slot(rest_slot_on(cfg));
     let hub = Hub::new(Arc::clone(&registry))
         .with_feeds(
             &scenario.external_feeds,
@@ -3495,6 +3547,89 @@ mod tests {
                 "{wrong}"
             );
         }
+    }
+
+    /// QA 90 (ADR 0022): with REST order entry on and a WS or REST
+    /// listener, the run declares every external account to the core with
+    /// its interactive sessions plus the REST slot, once: the configured
+    /// ones and the kept ones alike, whatever release kept them. Off, or
+    /// without a listener for it, nothing changes. A repeated open of a
+    /// kept account (`xynthex-auth` at each token) takes its interactive
+    /// sessions and keeps its balance.
+    #[test]
+    fn every_external_account_gets_its_rest_slot_once() {
+        let runs = std::env::temp_dir().join(format!("xynthex-rest-slot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runs);
+        std::fs::create_dir_all(&runs).expect("runs dir");
+        let config = |gateway: &str| {
+            let text = format!(
+                r#"{{
+                    "scenario": {{ "preset": "continuous", "seed": 7 }},
+                    "run_dir": "{}",
+                    "runs_dir": "{}",
+                    "speed": "1",
+                    "external": [ {{ "account": 100, "cash": "1", "base": "0", "inbound_latency_ns": 0,
+                                     "max_sessions": 1, "cancel_on_disconnect": true, "feed": 1 }} ],
+                    "external_feeds": [ {{ "id": 1, "set": "listed", "latency": {{ "fixed_ns": 1000000 }} }} ],
+                    "gateway": {{ "secrets": {{ "100": "s3cr3t" }} {gateway} }}
+                }}"#,
+                runs.join("run").display(),
+                runs.display()
+            );
+            parse_config(&text).expect("valid config")
+        };
+        // An account kept before ADR 0022: one session.
+        let old = ExternalAccount {
+            account: AccountId(5_000),
+            cash: CashQ(7),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions: 1,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        };
+        let kept = KeptAccounts::open(&runs.join(ACCOUNTS_FILE));
+        assert!(kept.keep(old));
+        let ws = r#", "listeners": { "ws": "127.0.0.1:0" }"#;
+        let sessions = |cfg: &ServeConfig| -> Vec<(u32, u32)> {
+            cfg.scenario
+                .external
+                .iter()
+                .map(|e| (e.account.0, e.max_sessions))
+                .collect()
+        };
+        let mut on = config(ws);
+        let _ = restore_accounts(&mut on);
+        assert!(rest_slot_on(&on));
+        assert_eq!(sessions(&on), [(100, 1), (5_000, 1)]);
+        let raised = with_rest_slots(&on);
+        assert_eq!(sessions(&raised), [(100, 2), (5_000, 2)]);
+        check(&on).expect("the configuration as written");
+        // Off, or no listener serves REST: no slot.
+        let mut off = config(&format!(r#"{ws}, "rest_orders": false"#));
+        let _ = restore_accounts(&mut off);
+        assert!(!rest_slot_on(&off));
+        assert_eq!(sessions(&with_rest_slots(&off)), [(100, 1), (5_000, 1)]);
+        let mut none = config("");
+        let _ = restore_accounts(&mut none);
+        assert!(!rest_slot_on(&none));
+        assert_eq!(sessions(&with_rest_slots(&none)), [(100, 1), (5_000, 1)]);
+        // The account opened again with two interactive sessions (a market
+        // maker): kept with two from now on, its balance as it was.
+        assert!(!kept.keep(ExternalAccount {
+            max_sessions: 2,
+            cash: CashQ(1),
+            ..old
+        }));
+        let mut next = config(ws);
+        let _ = restore_accounts(&mut next);
+        let account = next.scenario.external.iter().find(|e| e.account.0 == 5_000);
+        assert_eq!(
+            account.map(|e| (e.max_sessions, e.cash)),
+            Some((2, CashQ(7)))
+        );
+        assert_eq!(sessions(&with_rest_slots(&next)), [(100, 2), (5_000, 3)]);
+        let _ = std::fs::remove_dir_all(&runs);
     }
 
     /// QA batch 2, bug D: a guest opened during a run (`admin/account/open`)

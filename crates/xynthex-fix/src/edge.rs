@@ -123,15 +123,16 @@ pub enum FixError {
     /// The dictionary failed to load.
     #[error("the FIX 4.4 dictionary: {0}")]
     Dictionary(String),
-    /// An account lists fewer CompIDs than its `max_sessions`: its
-    /// concurrent sessions need distinct CompIDs (12.3).
+    /// An account lists fewer CompIDs than its interactive sessions (its
+    /// `max_sessions`, less the REST slot when the registry keeps it
+    /// apart): its concurrent sessions need distinct CompIDs (12.3).
     #[error("account {account} lists {listed} CompIDs for {max_sessions} sessions")]
     TooFewCompIds {
         /// The account.
         account: u32,
         /// CompIDs listed.
         listed: usize,
-        /// Its `max_sessions`.
+        /// Its interactive sessions.
         max_sessions: u32,
     },
 }
@@ -183,21 +184,21 @@ impl FixEdge {
         config: FixConfig,
         views: Arc<dyn ViewSource>,
     ) -> Result<Self, FixError> {
-        // Each declared account with CompIDs lists at least max_sessions of
-        // them (12.3; review L6).
+        // Each declared account with CompIDs lists at least one per
+        // interactive session (12.3; review L6): the REST slot of ADR 0022
+        // is no FIX session.
         let mut listed: std::collections::BTreeMap<AccountId, usize> =
             std::collections::BTreeMap::new();
         for account in config.comp_ids.values() {
             *listed.entry(*account).or_default() += 1;
         }
         for (account, n) in &listed {
-            if let Some(a) = registry.account(*account)
-                && *n < a.max_sessions as usize
-            {
+            let sessions = registry.interactive_sessions(*account);
+            if registry.account(*account).is_some() && *n < sessions as usize {
                 return Err(FixError::TooFewCompIds {
                     account: account.0,
                     listed: *n,
-                    max_sessions: a.max_sessions,
+                    max_sessions: sessions,
                 });
             }
         }

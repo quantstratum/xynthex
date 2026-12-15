@@ -675,7 +675,8 @@ impl FixApp {
 
     /// True when `sender` is a CompID an account opened during the run may
     /// log on with (issue #28): `ACC<account>`, or `ACC<account>-<n>` for
-    /// its session `n` (2 up to its `max_sessions`).
+    /// its session `n` (2 up to its interactive sessions: the REST slot of
+    /// ADR 0022 is no FIX session).
     fn dynamic_comp_id_of(&self, sender: &str, account: AccountId) -> bool {
         let base = format!("ACC{}", account.0);
         let Some(rest) = sender.strip_prefix(&base) else {
@@ -684,7 +685,7 @@ impl FixApp {
         if rest.is_empty() {
             return true;
         }
-        let max = self.registry.account(account).map_or(1, |a| a.max_sessions);
+        let max = self.registry.interactive_sessions(account);
         rest.strip_prefix('-')
             .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|n| n.parse::<u32>().ok())
@@ -706,7 +707,7 @@ impl FixApp {
             return declared.join(" or ");
         }
         let base = format!("ACC{}", account.0);
-        let dynamic = match self.registry.account(account).map_or(1, |a| a.max_sessions) {
+        let dynamic = match self.registry.interactive_sessions(account) {
             0 | 1 => base.clone(),
             2 => format!("{base} (or {base}-2)"),
             max => format!("{base} (or {base}-2 to {base}-{max})"),

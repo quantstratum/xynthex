@@ -1717,7 +1717,7 @@ fn session_answer(rs: Option<&RestSession>, closed: bool) -> Response {
     tag = "Orders",
     operation_id = "getOrderSession",
     summary = "Your account's REST session",
-    description = "The order session your REST requests go through: one per account, opened by the first order request and kept for the run. It does not take the slot of your web, WebSocket, FIX or SBE session: the server keeps one session of the account for it (`max_sessions` counts it). Orders belong to their session: REST changes its own orders only. Its cancel on disconnect (`cod`, `on` by default) cancels its orders and triggers when it closes.",
+    description = "The order session your REST requests go through: one per account, opened by the first order request and kept for the run. It has a slot of its own beside your web, WebSocket, FIX and SBE sessions: it never takes theirs and they never take its, whichever opens first. Orders belong to their session: REST changes its own orders only. Its cancel on disconnect (`cod`, `on` by default) cancels its orders and triggers when it closes.",
     responses(
         (status = 200, description = "The session, `session` `null` when none is open.", body = SessionAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
