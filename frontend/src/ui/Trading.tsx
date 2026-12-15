@@ -97,11 +97,18 @@ import type { InstrumentId, Unknown } from '../wire/messages';
 import type { Cod, OpenOrder, OrderSide, OrdType, PositionView, Tif } from '../wire/orders';
 import { useCompact, usePrinting, useStoreKey } from './hooks';
 import { AdvancedOptions } from './AdvancedOptions';
+import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
 import { HISTORY_NOT_LOADED, missingTitle, runChangeReopens, runRealized } from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
-import { LiquidationPrice, specOf, TicketPreview, type WalkLevels } from './TicketPreview';
+import {
+  bookFills,
+  LiquidationPrice,
+  specOf,
+  TicketPreview,
+  type WalkLevels,
+} from './TicketPreview';
 import { kCash, SCENARIO_RULE } from '../store/preview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import ui from './ui.module.css';
@@ -723,317 +730,326 @@ export function TicketPanel({
           aria-disabled={closed !== null}
           title={closed ?? undefined}
         >
-          <div className={styles.side} role="group" aria-label="side">
-            <button
-              type="button"
-              aria-pressed={buy}
-              className={buy ? styles.buyOn : ''}
-              onClick={() => {
-                setSide('buy');
-                setFarAsk(null);
-              }}
-            >
-              {isOption ? 'Buy' : 'Buy / Long'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={!buy}
-              className={!buy ? styles.sellOn : ''}
-              onClick={() => {
-                setSide('sell');
-                setFarAsk(null);
-              }}
-            >
-              {isOption ? 'Sell' : 'Sell / Short'}
-            </button>
-          </div>
-          <div className={ui.segment} role="group" aria-label="type">
-            {(['limit', 'market'] as const).map((t) => (
+          {/* The fields over the send bar (QA 88): when the column is shorter
+              than the ticket (the IM · Fee rows open at 1440 x 757) they
+              scroll in here, and the bar stays at its place under them; it
+              never covers a row. */}
+          <ScrollBody className={styles.ticketBody}>
+            <div className={styles.side} role="group" aria-label="side">
               <button
-                key={t}
                 type="button"
-                className={ui.segmentTab}
-                aria-pressed={ordType === t && !onStop}
+                aria-pressed={buy}
+                className={buy ? styles.buyOn : ''}
                 onClick={() => {
-                  setStopTab(false);
-                  // Leaving the Close's market IOC: the user's own TIF is back, as shown.
-                  if (before !== null) {
-                    setTif(before.tif);
-                    setBefore(null);
-                  }
-                  setOrdType(t);
+                  setSide('buy');
                   setFarAsk(null);
                 }}
               >
-                {t === 'limit' ? 'Limit' : 'Market'}
+                {isOption ? 'Buy' : 'Buy / Long'}
               </button>
-            ))}
-            <button
-              type="button"
-              className={ui.segmentTab}
-              aria-pressed={onStop}
-              title="Stop and trigger orders: the venue holds them until the level is crossed"
-              onClick={() => {
-                if (!onStop)
-                  setOrderHeight(formRef.current?.getBoundingClientRect().height ?? null);
-                setStopTab(true);
-                setFarAsk(null);
-              }}
-            >
-              Stop
-            </button>
-          </div>
-          {!onStop && (
-            <>
-              <div className={styles.fieldPair}>
-                <div className={`${ui.field} ${styles.priceField}`}>
-                  <span className={ui.fieldLabel}>
-                    <span>Price</span>
-                    <span className={ui.fieldHint}>
-                      tick {showPublished(i.tick, priceDecimals(i.tick))}
-                    </span>
-                  </span>
-                  <span className={ui.inputBox}>
-                    <button
-                      type="button"
-                      className={ui.stepper}
-                      aria-label="price down"
-                      title="Lower the price by one tick"
-                      disabled={ordType === 'market'}
-                      onClick={() => {
-                        const v = stepPrice(price, i.tick, -1n, start());
-                        if (v !== null) setPrice(v);
-                      }}
-                    >
-                      <Icon name="minus" />
-                    </button>
-                    <input
-                      ref={priceRef}
-                      aria-label="price"
-                      placeholder={ordType === 'market' ? 'market' : 'price'}
-                      inputMode="decimal"
-                      aria-invalid={priceBad !== null}
-                      aria-describedby={
-                        priceBad !== null
-                          ? priceProblemId
-                          : farShown !== null
-                            ? priceFarId
-                            : undefined
-                      }
-                      value={ordType === 'market' ? '' : price}
-                      disabled={ordType === 'market'}
-                      onChange={(e) => {
-                        setPrice(e.target.value);
-                      }}
-                    />
-                    <span className={ui.unit}>USDC</span>
-                    <button
-                      type="button"
-                      className={ui.stepper}
-                      aria-label="price up"
-                      title="Raise the price by one tick"
-                      disabled={ordType === 'market'}
-                      onClick={() => {
-                        const v = stepPrice(price, i.tick, 1n, start());
-                        if (v !== null) setPrice(v);
-                      }}
-                    >
-                      <Icon name="plus" />
-                    </button>
-                  </span>
-                  {/* Kept when empty, one line high (QA 77): nothing under the
-                      fields moves as a problem comes and goes while typing. */}
-                  <span
-                    id={priceProblemId}
-                    className={`${ui.caption} ${styles.fieldProblem} ${ui.fieldLine}`}
-                    {...(priceBad === null ? {} : { title: priceBad })}
-                  >
-                    {priceBad}
-                  </span>
-                </div>
-                {market !== undefined && !trim && !compact && (
-                  <Shortcuts
-                    market={market}
-                    instrument={i}
-                    up={!buy}
-                    disabled={ordType === 'market'}
-                    onPrice={setPrice}
-                  />
-                )}
-                <div className={`${ui.field} ${styles.qtyField}`}>
-                  <span className={ui.fieldLabel}>
-                    <span>{isOption ? 'Contracts' : 'Quantity'}</span>
-                    <span className={ui.fieldHint}>
-                      lot {formatPublished(i.lot)} · min {showQuantity(i.minQty, i.lot)} · max{' '}
-                      {showQuantity(i.maxQty, i.lot)}
-                    </span>
-                  </span>
-                  <span className={ui.inputBox}>
-                    <button
-                      type="button"
-                      className={ui.stepper}
-                      aria-label="quantity down"
-                      title="Lower the quantity by one lot"
-                      onClick={() => {
-                        const v = stepQuantity(qty, i, -1n);
-                        if (v !== null) setQty(v);
-                      }}
-                    >
-                      <Icon name="minus" />
-                    </button>
-                    <input
-                      ref={qtyRef}
-                      aria-label="quantity"
-                      placeholder="quantity"
-                      inputMode="decimal"
-                      aria-invalid={qtyBad !== null}
-                      aria-describedby={
-                        [
-                          qtyBad === null ? null : qtyProblemId,
-                          contract === null ? null : contractId,
-                        ]
-                          .filter((x) => x !== null)
-                          .join(' ') || undefined
-                      }
-                      value={qty}
-                      onChange={(e) => {
-                        setQty(e.target.value);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className={ui.stepper}
-                      aria-label="quantity up"
-                      title="Raise the quantity by one lot"
-                      onClick={() => {
-                        const v = stepQuantity(qty, i, 1n);
-                        if (v !== null) setQty(v);
-                      }}
-                    >
-                      <Icon name="plus" />
-                    </button>
-                  </span>
-                  {/* Its own line, so the compact ticket (which hides the
-                  label's hint) still says what one unit is. */}
-                  {contract !== null && (
-                    <span id={contractId} className={`${ui.caption} ${styles.contractLine}`}>
-                      {contract}
-                    </span>
-                  )}
-                  <span
-                    id={qtyProblemId}
-                    className={`${ui.caption} ${styles.fieldProblem} ${ui.fieldLine}`}
-                    {...(qtyBad === null ? {} : { title: qtyBad })}
-                  >
-                    {qtyBad}
-                  </span>
-                </div>
-              </div>
-              {!trim && (
-                <QuantitySlider
-                  instrument={i}
-                  whole={
-                    balance !== null
-                      ? balance.lots < i.maxQty
-                        ? balance.lots
-                        : i.maxQty
-                      : affordableSize(
-                          i,
-                          c === null || d === null ? null : quantaExact(c.collateral - c.im, d),
-                          sliderPrice,
-                          side,
-                        )
-                  }
-                  qty={qty}
-                  onQty={(v) => {
-                    setQty(v);
-                  }}
-                  chips
-                />
-              )}
-              {/* The preview over the options: the options are one line until More opens them. */}
-              <div
-                role="group"
-                className={`${styles.preview} ${styles.previewShort}`}
-                aria-label="pre-trade preview"
-                data-estimates={estimates}
+              <button
+                type="button"
+                aria-pressed={!buy}
+                className={!buy ? styles.sellOn : ''}
+                onClick={() => {
+                  setSide('sell');
+                  setFarAsk(null);
+                }}
               >
-                {isOption ? (
-                  <OptionRows
-                    i={i}
-                    side={side}
-                    ordType={ordType}
-                    price={price}
-                    qty={qty}
-                    market={market}
-                  />
-                ) : ordType === 'market' && market !== undefined ? (
-                  <MarketNotional market={market} instrument={i} buy={buy} qty={qty} />
-                ) : (
-                  <div className={ui.row}>
-                    <span className={ui.secondary}>Notional</span>
-                    <span
-                      className={ui.num}
-                      {...(parsed.notional === null
-                        ? {}
-                        : { title: `${formatExact(parsed.notional)} USDC` })}
-                    >
-                      {parsed.notional === null ? '—' : `${showMoneyExact(parsed.notional)} USDC`}
-                    </span>
-                  </div>
-                )}
-                {ordType === 'market' && market !== undefined ? (
-                  <MarketTicketPreview
-                    account={orders.account}
-                    market={market}
-                    i={i}
-                    side={side}
-                    ordType={ordType}
-                    price={price}
-                    qty={qty}
-                  />
-                ) : (
-                  <TicketPreview
-                    account={orders.account}
-                    market={market}
-                    i={i}
-                    side={side}
-                    ordType={ordType}
-                    price={price}
-                    qty={qty}
-                  />
-                )}
+                {isOption ? 'Sell' : 'Sell / Short'}
+              </button>
+            </div>
+            <div className={ui.segment} role="group" aria-label="type">
+              {(['limit', 'market'] as const).map((t) => (
                 <button
+                  key={t}
                   type="button"
-                  className={`${ui.badge} ${styles.estimateBadge}`}
-                  aria-expanded={estimates}
-                  title={
-                    estimates
-                      ? 'Hide the estimates'
-                      : 'Show the estimates: fee, initial margin, collateral after and max size'
-                  }
+                  className={ui.segmentTab}
+                  aria-pressed={ordType === t && !onStop}
                   onClick={() => {
-                    setEstimates(!estimates);
+                    setStopTab(false);
+                    // Leaving the Close's market IOC: the user's own TIF is back, as shown.
+                    if (before !== null) {
+                      setTif(before.tif);
+                      setBefore(null);
+                    }
+                    setOrdType(t);
+                    setFarAsk(null);
                   }}
                 >
-                  IM · Fee
+                  {t === 'limit' ? 'Limit' : 'Market'}
                 </button>
-              </div>
-              <AdvancedOptions summary={`${tif.toUpperCase()} · COD ${codOn ? 'on' : 'off'}`}>
-                {tifRow}
-                {!trim && codBox}
-              </AdvancedOptions>
-              {/* The one live region for it (the account events line is not). */}
-              {inLiquidation && (
-                <p className={`${ui.notice} ${ui.caption}`} role="status">
-                  {LIQUIDATION_NOTE}
-                </p>
-              )}
-              {/* The submit and the line that says why it cannot send yet stay
-              at the panel's bottom while the ticket is in view (the panel
-              scrolls when a confirm or TP/SL makes it taller than its row);
-              the line keeps its height when empty, so the button does not
-              move when it goes. */}
+              ))}
+              <button
+                type="button"
+                className={ui.segmentTab}
+                aria-pressed={onStop}
+                title="Stop and trigger orders: the venue holds them until the level is crossed"
+                onClick={() => {
+                  if (!onStop)
+                    setOrderHeight(formRef.current?.getBoundingClientRect().height ?? null);
+                  setStopTab(true);
+                  setFarAsk(null);
+                }}
+              >
+                Stop
+              </button>
+            </div>
+            {!onStop && (
+              <>
+                <div className={styles.fieldPair}>
+                  <div className={`${ui.field} ${styles.priceField}`}>
+                    <span className={ui.fieldLabel}>
+                      <span>Price</span>
+                      <span className={ui.fieldHint}>
+                        tick {showPublished(i.tick, priceDecimals(i.tick))}
+                      </span>
+                    </span>
+                    <span className={ui.inputBox}>
+                      <button
+                        type="button"
+                        className={ui.stepper}
+                        aria-label="price down"
+                        title="Lower the price by one tick"
+                        disabled={ordType === 'market'}
+                        onClick={() => {
+                          const v = stepPrice(price, i.tick, -1n, start());
+                          if (v !== null) setPrice(v);
+                        }}
+                      >
+                        <Icon name="minus" />
+                      </button>
+                      <input
+                        ref={priceRef}
+                        aria-label="price"
+                        placeholder={ordType === 'market' ? 'market' : 'price'}
+                        inputMode="decimal"
+                        aria-invalid={priceBad !== null}
+                        aria-describedby={
+                          priceBad !== null
+                            ? priceProblemId
+                            : farShown !== null
+                              ? priceFarId
+                              : undefined
+                        }
+                        value={ordType === 'market' ? '' : price}
+                        disabled={ordType === 'market'}
+                        onChange={(e) => {
+                          setPrice(e.target.value);
+                        }}
+                      />
+                      <span className={ui.unit}>USDC</span>
+                      <button
+                        type="button"
+                        className={ui.stepper}
+                        aria-label="price up"
+                        title="Raise the price by one tick"
+                        disabled={ordType === 'market'}
+                        onClick={() => {
+                          const v = stepPrice(price, i.tick, 1n, start());
+                          if (v !== null) setPrice(v);
+                        }}
+                      >
+                        <Icon name="plus" />
+                      </button>
+                    </span>
+                    {/* Kept when empty, one line high (QA 77): nothing under the
+                      fields moves as a problem comes and goes while typing. */}
+                    <span
+                      id={priceProblemId}
+                      className={`${ui.caption} ${styles.fieldProblem} ${ui.fieldLine}`}
+                      {...(priceBad === null ? {} : { title: priceBad })}
+                    >
+                      {priceBad}
+                    </span>
+                  </div>
+                  {market !== undefined && !trim && !compact && (
+                    <Shortcuts
+                      market={market}
+                      instrument={i}
+                      up={!buy}
+                      disabled={ordType === 'market'}
+                      onPrice={setPrice}
+                    />
+                  )}
+                  <div className={`${ui.field} ${styles.qtyField}`}>
+                    <span className={ui.fieldLabel}>
+                      <span>{isOption ? 'Contracts' : 'Quantity'}</span>
+                      <span className={ui.fieldHint}>
+                        lot {formatPublished(i.lot)} · min {showQuantity(i.minQty, i.lot)} · max{' '}
+                        {showQuantity(i.maxQty, i.lot)}
+                      </span>
+                    </span>
+                    <span className={ui.inputBox}>
+                      <button
+                        type="button"
+                        className={ui.stepper}
+                        aria-label="quantity down"
+                        title="Lower the quantity by one lot"
+                        onClick={() => {
+                          const v = stepQuantity(qty, i, -1n);
+                          if (v !== null) setQty(v);
+                        }}
+                      >
+                        <Icon name="minus" />
+                      </button>
+                      <input
+                        ref={qtyRef}
+                        aria-label="quantity"
+                        placeholder="quantity"
+                        inputMode="decimal"
+                        aria-invalid={qtyBad !== null}
+                        aria-describedby={
+                          [
+                            qtyBad === null ? null : qtyProblemId,
+                            contract === null ? null : contractId,
+                          ]
+                            .filter((x) => x !== null)
+                            .join(' ') || undefined
+                        }
+                        value={qty}
+                        onChange={(e) => {
+                          setQty(e.target.value);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className={ui.stepper}
+                        aria-label="quantity up"
+                        title="Raise the quantity by one lot"
+                        onClick={() => {
+                          const v = stepQuantity(qty, i, 1n);
+                          if (v !== null) setQty(v);
+                        }}
+                      >
+                        <Icon name="plus" />
+                      </button>
+                    </span>
+                    {/* Its own line, so the compact ticket (which hides the
+                  label's hint) still says what one unit is. */}
+                    {contract !== null && (
+                      <span id={contractId} className={`${ui.caption} ${styles.contractLine}`}>
+                        {contract}
+                      </span>
+                    )}
+                    <span
+                      id={qtyProblemId}
+                      className={`${ui.caption} ${styles.fieldProblem} ${ui.fieldLine}`}
+                      {...(qtyBad === null ? {} : { title: qtyBad })}
+                    >
+                      {qtyBad}
+                    </span>
+                  </div>
+                </div>
+                {!trim && (
+                  <QuantitySlider
+                    instrument={i}
+                    whole={
+                      balance !== null
+                        ? balance.lots < i.maxQty
+                          ? balance.lots
+                          : i.maxQty
+                        : affordableSize(
+                            i,
+                            c === null || d === null ? null : quantaExact(c.collateral - c.im, d),
+                            sliderPrice,
+                            side,
+                          )
+                    }
+                    qty={qty}
+                    onQty={(v) => {
+                      setQty(v);
+                    }}
+                    chips
+                  />
+                )}
+                {/* The preview over the options: the options are one line until More opens them. */}
+                <div
+                  role="group"
+                  className={`${styles.preview} ${styles.previewShort}`}
+                  aria-label="pre-trade preview"
+                  data-estimates={estimates}
+                >
+                  {isOption ? (
+                    <OptionRows
+                      i={i}
+                      side={side}
+                      ordType={ordType}
+                      price={price}
+                      qty={qty}
+                      market={market}
+                    />
+                  ) : ordType === 'market' && market !== undefined ? (
+                    <MarketNotional market={market} instrument={i} buy={buy} qty={qty} />
+                  ) : (
+                    <div className={ui.row}>
+                      <span className={ui.secondary}>Notional</span>
+                      <span
+                        className={ui.num}
+                        {...(parsed.notional === null
+                          ? {}
+                          : { title: `${formatExact(parsed.notional)} USDC` })}
+                      >
+                        {parsed.notional === null ? '—' : `${showMoneyExact(parsed.notional)} USDC`}
+                      </span>
+                    </div>
+                  )}
+                  {ordType === 'market' && market !== undefined ? (
+                    <MarketTicketPreview
+                      account={orders.account}
+                      market={market}
+                      i={i}
+                      side={side}
+                      ordType={ordType}
+                      price={price}
+                      qty={qty}
+                    />
+                  ) : (
+                    <TicketPreview
+                      account={orders.account}
+                      market={market}
+                      i={i}
+                      side={side}
+                      ordType={ordType}
+                      price={price}
+                      qty={qty}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className={`${ui.badge} ${styles.estimateBadge}`}
+                    aria-expanded={estimates}
+                    title={
+                      estimates
+                        ? 'Hide the estimates'
+                        : 'Show the estimates: fee, initial margin, collateral after and max size'
+                    }
+                    onClick={() => {
+                      setEstimates(!estimates);
+                    }}
+                  >
+                    IM · Fee
+                  </button>
+                </div>
+                <AdvancedOptions summary={`${tif.toUpperCase()} · COD ${codOn ? 'on' : 'off'}`}>
+                  {tifRow}
+                  {!trim && codBox}
+                </AdvancedOptions>
+                {/* The one live region for it (the account events line is not). */}
+                {inLiquidation && (
+                  <p className={`${ui.notice} ${ui.caption}`} role="status">
+                    {LIQUIDATION_NOTE}
+                  </p>
+                )}
+              </>
+            )}
+          </ScrollBody>
+          {!onStop && (
+            <>
+              {/* The submit and the line that says why it cannot send yet,
+              under the fields' scroll box (QA 88): at one place whatever the
+              fields hold; the line keeps its height when empty, so the
+              button does not move when it goes. */}
               <div className={`${ui.stickySubmit} ${styles.sendBar}`}>
                 {/* A busy or refused session says why over the button that answers
                 it (Open, Retry, Close connection), so both stay in view. */}
@@ -1790,9 +1806,10 @@ const optionMoney = (v: Exact | null | undefined) =>
   v === null || v === undefined ? '—' : `${showMoneyExact(v)} USDC`;
 
 /**
- * A market option ticket (QA 81): the premium walked through the live book
- * as the notional of a perpetual's is, and the max loss and break-even of
- * that premium when the book fills the whole quantity.
+ * A market option ticket (QA 81, 86): the premium walked through the live
+ * book as the notional of a perpetual's is, and the max loss and break-even
+ * of that premium for what the book fills: the whole quantity, or the part
+ * the fee and margin estimates are for, with the same note in their title.
  */
 function OptionMarketRows({
   market,
@@ -1806,40 +1823,57 @@ function OptionMarketRows({
   qty: string;
 }) {
   const walk = useBookWalk(market, i, side === 'buy', qty);
-  const p =
-    walk === null || walk.filled !== walk.wanted
-      ? null
-      : optionPreviewOfPremium(i, side, walk.cash, walk.wanted);
+  const p = walk === null ? null : optionPreviewOfPremium(i, side, walk.cash, walk.filled);
+  const fills = walk === null ? null : bookFills(walk, i);
   return (
     <>
       <EstimateRow label="Premium (est.)" walk={walk} i={i} buy={side === 'buy'} />
-      <OptionOutcome i={i} side={side} p={p} />
+      <OptionOutcome i={i} side={side} p={p} fills={fills} />
     </>
   );
 }
 
-/** An option order's max loss and break-even at expiry, from its preview. */
+/**
+ * An option order's max loss and break-even at expiry, from its preview;
+ * `fills` (a market order the book cannot fill whole: `for the 1 of 5 the
+ * book fills`) ends their titles.
+ */
 function OptionOutcome({
   i,
   side,
   p,
+  fills = null,
 }: {
   i: Instrument;
   side: OrderSide;
   p: OptionPreview | null;
+  fills?: string | null;
 }) {
   const dp = priceDecimals(i.tick);
+  const note = fills === null ? '' : `, ${fills}`;
   return (
     <>
       <div className={ui.row}>
         <span className={ui.secondary}>Max loss ({side === 'buy' ? 'long' : 'short'})</span>
-        <span className={ui.num}>
+        <span
+          className={ui.num}
+          title={
+            p === null
+              ? undefined
+              : p.maxLoss === null
+                ? `A short call's loss has no bound${note}`
+                : `${formatExact(p.maxLoss)} USDC${note}`
+          }
+        >
           {p === null ? '—' : p.maxLoss === null ? 'Unbounded' : optionMoney(p.maxLoss)}
         </span>
       </div>
       <div className={ui.row}>
         <span className={ui.secondary}>Break-even at expiry</span>
-        <span className={ui.num} title={p === null ? undefined : formatExact(p.breakEven)}>
+        <span
+          className={ui.num}
+          title={p === null ? undefined : `${formatExact(p.breakEven)}${note}`}
+        >
           {p === null ? '—' : showExact(p.breakEven, dp)}
         </span>
       </div>

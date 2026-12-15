@@ -42,6 +42,7 @@ import { Icon } from './Icon';
 import { sideBadge } from './sideBadge';
 import { sizeProblem } from './sizeLimits';
 import { AdvancedOptions } from './AdvancedOptions';
+import { ScrollBody } from './ScrollBody';
 import styles from './Trading.module.css';
 import ui from './ui.module.css';
 
@@ -305,6 +306,14 @@ export interface StopEmbed {
   readonly foot?: ReactNode;
 }
 
+/**
+ * The Stop tab's fields, which scroll over Place when the ticket's column
+ * is shorter than the form (QA 88); the panel's own form keeps its flow.
+ */
+function StopBody({ short, children }: { short: boolean; children: ReactNode }) {
+  return short ? <ScrollBody className={styles.stopBody}>{children}</ScrollBody> : <>{children}</>;
+}
+
 export function StopTab({
   orders,
   instrument: i,
@@ -472,7 +481,11 @@ export function StopTab({
     </label>
   );
   return (
-    <form aria-label="stop orders" onSubmit={onSubmit}>
+    <form
+      aria-label="stop orders"
+      className={short ? styles.stopForm : undefined}
+      onSubmit={onSubmit}
+    >
       {!short && (
         <div className={ui.row}>
           <span className={ui.secondary}>Stop / trigger orders</span>
@@ -490,146 +503,153 @@ export function StopTab({
       )}
       {(open || short) && (
         <div className={`${ui.field} ${short ? styles.stopShort : ''}`}>
-          <div className={ui.fieldRow}>
-            <Field label="Type" id={`${id}k`}>
-              <KitSelect
-                id={`${id}k`}
-                aria-label="trigger type"
-                value={kind}
-                onChange={(e) => {
-                  setKind(e.target.value as StopKind);
-                  setProblem(null);
-                  setConfirm(null);
-                }}
-              >
-                {KINDS.map((k) => (
-                  <option key={k.value} value={k.value}>
-                    {k.label}
-                  </option>
-                ))}
-              </KitSelect>
-            </Field>
-            <Field label="Watches" id={`${id}s`}>
-              <KitSelect
-                id={`${id}s`}
-                aria-label="trigger source"
-                value={source}
-                onChange={(e) => {
-                  setSource(e.target.value as TriggerSource);
-                }}
-              >
-                {sources.map((x) => (
-                  <option key={x.value} value={x.value}>
-                    {x.label}
-                  </option>
-                ))}
-              </KitSelect>
-            </Field>
-          </div>
-          {kind === 'tpsl' ? (
-            market === undefined ? null : orders.account.positionLots(i.id) === 0n ? (
-              <p className={ui.caption}>No position to protect</p>
-            ) : (
-              <TpSlFields
-                orders={orders}
-                market={market}
-                instrument={i}
-                lots={orders.account.positionLots(i.id)}
-                source={source}
-                paired
-              />
-            )
-          ) : (
-            <>
-              {!short && (
-                <div className={ui.fieldRow}>
-                  <Field label="Side" id={`${id}d`}>
-                    <KitSelect
-                      id={`${id}d`}
-                      aria-label="trigger side"
-                      value={side}
-                      onChange={(e) => {
-                        setSide(e.target.value as OrderSide);
-                        setProblem(null);
-                        setConfirm(null);
-                      }}
-                    >
-                      <option value="buy">Buy</option>
-                      <option value="sell">Sell</option>
-                    </KitSelect>
-                  </Field>
-                  {/* On the select's line, its label on one line (not "Reduce / only"). */}
-                  {reduceBox(true)}
-                </div>
-              )}
-              {short ? (
-                <div className={ui.fieldRow}>
-                  {levelField}
-                  {qtyField}
-                </div>
+          <StopBody short={short}>
+            <div className={ui.fieldRow}>
+              <Field label="Type" id={`${id}k`}>
+                <KitSelect
+                  id={`${id}k`}
+                  aria-label="trigger type"
+                  value={kind}
+                  onChange={(e) => {
+                    setKind(e.target.value as StopKind);
+                    setProblem(null);
+                    setConfirm(null);
+                  }}
+                >
+                  {KINDS.map((k) => (
+                    <option key={k.value} value={k.value}>
+                      {k.label}
+                    </option>
+                  ))}
+                </KitSelect>
+              </Field>
+              <Field label="Watches" id={`${id}s`}>
+                <KitSelect
+                  id={`${id}s`}
+                  aria-label="trigger source"
+                  value={source}
+                  onChange={(e) => {
+                    setSource(e.target.value as TriggerSource);
+                  }}
+                >
+                  {sources.map((x) => (
+                    <option key={x.value} value={x.value}>
+                      {x.label}
+                    </option>
+                  ))}
+                </KitSelect>
+              </Field>
+            </div>
+            {kind === 'tpsl' ? (
+              market === undefined ? null : orders.account.positionLots(i.id) === 0n ? (
+                <p className={ui.caption}>No position to protect</p>
               ) : (
-                levelField
-              )}
-              {kind === 'stopLimit' && (
-                <div className={ui.fieldRow}>
-                  <Field label="Limit price" id={`${id}p`}>
-                    <span className={ui.inputBox}>
-                      <input
-                        id={`${id}p`}
-                        aria-label="limit price"
-                        {...bad('Limit price')}
-                        inputMode="decimal"
-                        value={price}
+                <TpSlFields
+                  orders={orders}
+                  market={market}
+                  instrument={i}
+                  lots={orders.account.positionLots(i.id)}
+                  source={source}
+                  paired
+                />
+              )
+            ) : (
+              <>
+                {!short && (
+                  <div className={ui.fieldRow}>
+                    <Field label="Side" id={`${id}d`}>
+                      <KitSelect
+                        id={`${id}d`}
+                        aria-label="trigger side"
+                        value={side}
                         onChange={(e) => {
-                          setPrice(e.target.value);
+                          setSide(e.target.value as OrderSide);
                           setProblem(null);
                           setConfirm(null);
                         }}
-                      />
-                    </span>
-                  </Field>
-                  <Field label="Time in force" id={`${id}t`}>
-                    <KitSelect
-                      id={`${id}t`}
-                      aria-label="stop time in force"
-                      value={tif}
-                      onChange={(e) => {
-                        setTif(e.target.value as Tif);
-                      }}
+                      >
+                        <option value="buy">Buy</option>
+                        <option value="sell">Sell</option>
+                      </KitSelect>
+                    </Field>
+                    {/* On the select's line, its label on one line (not "Reduce / only"). */}
+                    {reduceBox(true)}
+                  </div>
+                )}
+                {short ? (
+                  <div className={ui.fieldRow}>
+                    {levelField}
+                    {qtyField}
+                  </div>
+                ) : (
+                  levelField
+                )}
+                {kind === 'stopLimit' && (
+                  <div className={ui.fieldRow}>
+                    <Field label="Limit price" id={`${id}p`}>
+                      <span className={ui.inputBox}>
+                        <input
+                          id={`${id}p`}
+                          aria-label="limit price"
+                          {...bad('Limit price')}
+                          inputMode="decimal"
+                          value={price}
+                          onChange={(e) => {
+                            setPrice(e.target.value);
+                            setProblem(null);
+                            setConfirm(null);
+                          }}
+                        />
+                      </span>
+                    </Field>
+                    <Field label="Time in force" id={`${id}t`}>
+                      <KitSelect
+                        id={`${id}t`}
+                        aria-label="stop time in force"
+                        value={tif}
+                        onChange={(e) => {
+                          setTif(e.target.value as Tif);
+                        }}
+                      >
+                        <option value="gtc">GTC</option>
+                        <option value="ioc">IOC</option>
+                        <option value="fok">FOK</option>
+                      </KitSelect>
+                    </Field>
+                  </div>
+                )}
+                {!short && qtyField}
+                {short && (
+                  // One line, kept when the ticket is not complete yet, so the submit never moves.
+                  <>
+                    {market !== undefined && typeof ticket !== 'string' ? (
+                      <Preview market={market} i={i} t={ticket} short />
+                    ) : (
+                      <p
+                        className={`${ui.caption} ${ui.muted} ${styles.oneLine} ${styles.previewLine}`}
+                      >
+                        {typeof ticket === 'string' && (level.trim() !== '' || qty.trim() !== '')
+                          ? ticket
+                          : `Enter a trigger and a ${i.kind === 'Option' ? 'contract count' : 'quantity'}`}
+                      </p>
+                    )}
+                    <AdvancedOptions
+                      summary={`${kind === 'stopLimit' ? tif.toUpperCase() : 'GTC'}${reduceOnly ? ' · Reduce only' : ''} · COD ${embedded.codOn ? 'on' : 'off'}`}
                     >
-                      <option value="gtc">GTC</option>
-                      <option value="ioc">IOC</option>
-                      <option value="fok">FOK</option>
-                    </KitSelect>
-                  </Field>
-                </div>
-              )}
-              {!short && qtyField}
-              {short && (
-                // One line, kept when the ticket is not complete yet, so the submit never moves.
-                <>
-                  {market !== undefined && typeof ticket !== 'string' ? (
-                    <Preview market={market} i={i} t={ticket} short />
-                  ) : (
-                    <p
-                      className={`${ui.caption} ${ui.muted} ${styles.oneLine} ${styles.previewLine}`}
-                    >
-                      {typeof ticket === 'string' && (level.trim() !== '' || qty.trim() !== '')
-                        ? ticket
-                        : `Enter a trigger and a ${i.kind === 'Option' ? 'contract count' : 'quantity'}`}
-                    </p>
-                  )}
-                  <AdvancedOptions
-                    summary={`${kind === 'stopLimit' ? tif.toUpperCase() : 'GTC'}${reduceOnly ? ' · Reduce only' : ''} · COD ${embedded.codOn ? 'on' : 'off'}`}
-                  >
-                    {reduceBox(false)}
-                    {embedded.cod}
-                  </AdvancedOptions>
-                </>
-              )}
+                      {reduceBox(false)}
+                      {embedded.cod}
+                    </AdvancedOptions>
+                  </>
+                )}
+              </>
+            )}
+          </StopBody>
+          {kind !== 'tpsl' && (
+            <>
               {/* The submit before its preview and answers: a line that comes
                   while typing is added under it, so the button never moves,
-                  and it stays at the panel's bottom when the panel scrolls.
+                  and it stays at the panel's bottom when the panel scrolls
+                  (in the ticket's Stop tab, under the fields' scroll box: QA 88).
                   The main submit's pattern and height (40 px), in the side's colour. */}
               <div className={`${ui.stickySubmit} ${short ? styles.submitShort : ''}`}>
                 <button
