@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-12-15
+
+### Added
+
+- Frontend: the login page links the documentation site (https://xynthex-docs.quantstratum.com) from the pitch, and every page's footer links it too.
+
+### Fixed
+
+- Frontend: Place TP/SL stays disabled until a take profit or a stop loss is set, with "Set a take profit or a stop loss" on a fixed line and as its tooltip.
+
 ## [1.0.10] - 2026-12-15
 
 ### Fixed
