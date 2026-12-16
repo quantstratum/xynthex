@@ -22,10 +22,9 @@ another browser or once this one has dropped the session:
    press **Connect**.
 
 The token is an API key with the `trade` scope, labelled `sign-in`; it
-is listed under **API Keys**, where you can revoke it. It works until
-the time shown beside it: the end of the account if it stays idle.
-Trading with the token does not extend that end, and the account is
-never deleted for idleness before the token expires.
+is listed under **API Keys**, where you can revoke it. It expires at
+the time shown beside it, even if you trade with it; the account is
+never deleted for idleness before then.
 
 **Close the tab instead of logging out.** Logging out deletes the
 temporary account with its balances, orders and API keys, the sign-in
