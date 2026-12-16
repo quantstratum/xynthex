@@ -76,6 +76,7 @@ seconds: wait that long before the next request.";
         crate::server::rest_index,
         crate::server::rest_triggers,
         crate::server::rest_equity,
+        crate::server::rest_account,
         crate::server::rest_orders::rest_place_order,
         crate::server::rest_orders::rest_list_orders,
         crate::server::rest_orders::rest_mass_cancel,
@@ -289,6 +290,22 @@ impl ToSchema for Signed {
     }
 }
 
+impl PartialSchema for crate::wire_orders::SignedLots {
+    fn schema() -> RefOr<Schema> {
+        digit_string(
+            "^-?[0-9]+$",
+            "An `i64` as a string of decimal digits with an optional minus sign: a position in lots.",
+            "-3",
+        )
+    }
+}
+
+impl ToSchema for crate::wire_orders::SignedLots {
+    fn name() -> Cow<'static, str> {
+        Cow::Borrowed("I64")
+    }
+}
+
 impl PartialSchema for Published {
     fn schema() -> RefOr<Schema> {
         digit_string(
@@ -330,6 +347,20 @@ macro_rules! names {
     };
 }
 
+names!(
+    /// `liquidation.state`.
+    LiquidationState,
+    "LiquidationState",
+    "A liquidation record's state.",
+    crate::wire_orders::names::STATES
+);
+names!(
+    /// `liquidation.outcome`.
+    LiquidationOutcome,
+    "LiquidationOutcome",
+    "How a liquidation ended; `none` while it runs.",
+    crate::wire_orders::names::OUTCOMES
+);
 names!(
     /// `kind`.
     Kind,

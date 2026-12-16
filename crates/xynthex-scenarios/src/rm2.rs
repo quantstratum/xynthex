@@ -677,8 +677,10 @@ fn spec(
     spec.validate(CashQuantum::MICRO).expect("valid spec")
 }
 
-/// The listed instruments, in id order.
-fn specs(cfg: &Rm2Config) -> Vec<ValidatedSpec> {
+/// The listed instruments, in id order: the venue is built with them, so
+/// no `Listed` output names them.
+#[must_use]
+pub fn specs(cfg: &Rm2Config) -> Vec<ValidatedSpec> {
     let expiry = SimTime(cfg.expiry.0);
     let mut out = vec![
         spec(SPOT, InstrumentKind::Spot, expiry, cfg.window),

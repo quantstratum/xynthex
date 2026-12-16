@@ -15,13 +15,15 @@ use xynthex_core::outputs::CoreOutput;
 use xynthex_core::triggers::TriggerEvent;
 use xynthex_core::venue::VenueOutput;
 use xynthex_gateway::feeds::HeldCollateral;
-use xynthex_gateway::reports::{AsOf, OrderStatus, Record};
+use xynthex_gateway::positions::{GreekSet, PositionEconomics};
+use xynthex_gateway::reports::{AccountSnapshot, AsOf, LiquidationPhase, OrderStatus, Record};
 
 use crate::render;
 use crate::wire::{Digits, Digits128, Published};
 use crate::wire_orders::{
-    Collateral, EquityPoint, Liquidation, OpenOrder, OrderServer, Position, PositionMargin,
-    SettledRow, Signed, SignedLots, TriggerRow,
+    AccountAnswer, Collateral, EquityPoint, Greeks, Liquidation, OpenOrder, OrderServer, Position,
+    PositionGreeks, PositionMargin, PositionView, SettledRow, Signed, SignedLots, TriggerRow,
+    UnderlyingGreeks,
 };
 /// One account's view as the edge renders it.
 #[derive(Debug, Clone, Default)]
@@ -89,6 +91,96 @@ impl AccountView {
             let _ = v.collateral(h);
         }
         v
+    }
+
+    /// The view of the hub's account snapshot (13.8.4; XM4-09e): the one
+    /// conversion the WS `accountSnapshot` and REST `GET /api/v1/account`
+    /// share (ADR 0024).
+    #[must_use]
+    pub fn of_snapshot(snap: &AccountSnapshot) -> Self {
+        let orders = snap
+            .orders
+            .iter()
+            .map(|o| OpenOrder {
+                order_id: Digits(o.order.0),
+                cl_ord_id: Digits(o.cl_ord_id.0),
+                session: o.owner_session,
+                instrument: o.instrument.0,
+                side: render::side(o.side).to_owned(),
+                price: Digits128(o.price.0),
+                leaves: Digits(o.open.0),
+                cum_qty: Digits(o.filled.0),
+                status: match o.status {
+                    OrderStatus::PartiallyFilled => "partiallyFilled",
+                    _ => "new",
+                }
+                .to_owned(),
+            })
+            .collect();
+        let liquidation = snap.liquidation.map(|l| {
+            let (state, outcome) = match l.phase {
+                LiquidationPhase::Started => ("started", "none"),
+                LiquidationPhase::Ended(o) => ("ended", render::outcome(o)),
+            };
+            Liquidation {
+                state: state.to_owned(),
+                outcome: outcome.to_owned(),
+                seq: Digits(l.seq),
+                t: Digits(l.t.0),
+            }
+        });
+        let triggers = snap
+            .triggers
+            .iter()
+            .map(|t| render::trigger_row(t.id, t.owner_session, &t.trigger));
+        Self::seeded(
+            snap.seq,
+            snap.t.0,
+            orders,
+            snap.positions.iter().map(|(i, l)| (i.0, *l)),
+            liquidation,
+            snap.collateral.as_deref(),
+        )
+        .with_triggers(triggers)
+        .with_equity(snap.equity.iter().map(|p| (p.t.0, p.equity)))
+        .with_settled(snap.settled.iter().map(|s| SettledRow {
+            seq: Digits(s.seq),
+            t: Digits(s.t.0),
+            instrument: s.instrument.0,
+            lots: SignedLots(s.lots),
+            price: Published::from(s.price),
+            cash: Signed(s.cash),
+        }))
+    }
+
+    /// The REST answer of the view (ADR 0024): the snapshot frame's fields
+    /// but its request id and equity curve.
+    #[must_use]
+    pub fn answer(&self) -> AccountAnswer {
+        let OrderServer::AccountSnapshot {
+            seq,
+            t,
+            orders,
+            triggers,
+            positions,
+            collateral,
+            liquidation,
+            settled,
+            ..
+        } = self.snapshot(0)
+        else {
+            unreachable!("snapshot() is an accountSnapshot")
+        };
+        AccountAnswer {
+            seq,
+            t,
+            orders,
+            triggers,
+            positions,
+            collateral,
+            liquidation,
+            settled,
+        }
     }
 
     /// The view with the account's equity curve so far (XM8-16).
@@ -325,6 +417,20 @@ impl AccountView {
             im: Signed(v.im),
             mm: Signed(v.mm),
             margins,
+            positions: h.positions.iter().map(position_view).collect(),
+            greeks: xynthex_gateway::positions::totals(&h.positions)
+                .into_iter()
+                .map(|u| {
+                    let g = greeks(&u.total);
+                    UnderlyingGreeks {
+                        underlying: u.underlying.to_string(),
+                        delta: g.delta,
+                        gamma: g.gamma,
+                        vega: g.vega,
+                        theta: g.theta,
+                    }
+                })
+                .collect(),
         };
         self.collateral = Some(c.clone());
         Some(OrderServer::Collateral {
@@ -337,7 +443,39 @@ impl AccountView {
             im: c.im,
             mm: c.mm,
             margins: c.margins,
+            positions: c.positions,
+            greeks: c.greeks,
         })
+    }
+}
+
+fn greeks(g: &GreekSet) -> Greeks {
+    Greeks {
+        delta: g.delta.into(),
+        gamma: g.gamma.into(),
+        vega: g.vega.into(),
+        theta: g.theta.into(),
+    }
+}
+
+/// One position's economics on the wire (ADR 0024).
+fn position_view(p: &PositionEconomics) -> PositionView {
+    PositionView {
+        instrument: p.instrument.0,
+        lots: SignedLots(p.position.q),
+        basis: Signed(p.position.basis),
+        entry_price: p.entry_price.map(Published::from),
+        mark: p.mark.map(Published::from),
+        upnl: p.upnl.map(Signed),
+        realised: Signed(p.position.realised),
+        fees: Signed(p.position.fees),
+        funding: Signed(p.position.funding),
+        greeks: p.greeks.as_ref().map(|g| PositionGreeks {
+            forward: g.forward.into(),
+            iv: g.iv.map(Published::from),
+            unit: greeks(&g.unit),
+            position: greeks(&g.position),
+        }),
     }
 }
 
@@ -460,6 +598,7 @@ mod tests {
             seq,
             t: SimTime(seq),
             margins: Vec::new(),
+            positions: Vec::new(),
             view: CollateralView {
                 account: AccountId(7),
                 cash_usdc: cash,

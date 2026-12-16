@@ -1603,6 +1603,94 @@
         ]
       }
     },
+    "/api/v1/account": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "The account view: positions, collateral and margin, liquidation, settlements",
+        "description": "The token's account as the venue holds it now, in one consistent answer at one `seq`: open orders and triggers, positions in lots, the last released collateral view (cash, equity, collateral, `im`, `mm`, each position's margin and economics: entry price, unrealised PnL at the mark, realised PnL, fees, funding and an option's Greeks, with the option Greeks per underlying), the last liquidation record and the last settlements at expiry. The same state as the WebSocket `accountSnapshot` at that `seq`, its equity curve aside (`GET /api/v1/equity`). The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
+        "operationId": "getAccount",
+        "responses": {
+          "200": {
+            "description": "The account view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/orders": {
       "get": {
         "tags": [
@@ -3080,7 +3168,7 @@
           "Orders"
         ],
         "summary": "The account's fills",
-        "description": "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`.",
+        "description": "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`.",
         "operationId": "listFills",
         "parameters": [
           {
@@ -3104,6 +3192,15 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "adl",
+            "in": "query",
+            "description": "`true` also lists the account's auto-deleveraging closes, as the\nWebSocket `adlClose` reports, in their place among the fills (ADR\n0024); `false` (the default) lists fills only.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -3118,7 +3215,7 @@
             }
           },
           "400": {
-            "description": "`from` or `limit` is not in range: `Unsupported`.",
+            "description": "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3420,6 +3517,80 @@
   },
   "components": {
     "schemas": {
+      "AccountAnswer": {
+        "type": "object",
+        "description": "The account view: what the WebSocket `accountSnapshot` holds at the same `seq`, its equity curve aside (`GET /api/v1/equity`).",
+        "required": [
+          "seq",
+          "t",
+          "orders",
+          "triggers",
+          "positions",
+          "collateral",
+          "liquidation",
+          "settled"
+        ],
+        "properties": {
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input of the last record the view includes; `\"0\"` before any."
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "That input's simulated time, ns."
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenOrder"
+            },
+            "description": "Open orders of every session of the account, by order id."
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriggerRow"
+            },
+            "description": "Open trigger orders of the account's sessions, by trigger id."
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Position"
+            },
+            "description": "Open positions in lots, by instrument."
+          },
+          "collateral": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Collateral",
+                "description": "The last released collateral view, with each position's economics\nand Greeks; `null` before the first."
+              }
+            ]
+          },
+          "liquidation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Liquidation",
+                "description": "The last liquidation record; `null` when none."
+              }
+            ]
+          },
+          "settled": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettledRow"
+            },
+            "description": "The account's last settlements at expiry, oldest first."
+          }
+        }
+      },
       "Bar": {
         "type": "object",
         "description": "A candle.",
@@ -3686,6 +3857,75 @@
           ""
         ]
       },
+      "Collateral": {
+        "type": "object",
+        "description": "The account's last released collateral view, with its own `seq` and `t`: the WebSocket `collateral` message. Cash amounts are in quanta of `10^-cashDecimals` USDC; `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`).",
+        "required": [
+          "seq",
+          "t",
+          "cash",
+          "xyz",
+          "equity",
+          "collateral",
+          "im",
+          "mm"
+        ],
+        "properties": {
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced the view."
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its simulated time, ns."
+          },
+          "cash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "USDC balance, quanta."
+          },
+          "xyz": {
+            "$ref": "#/components/schemas/I128",
+            "description": "XYZ balance, base quanta."
+          },
+          "equity": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Equity at the marks: cash, XYZ at the index and the positions' unrealised PnL, quanta."
+          },
+          "collateral": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Collateral: equity less the haircuts, quanta."
+          },
+          "im": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Initial margin requirement, quanta."
+          },
+          "mm": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Maintenance margin requirement, quanta: below it the account is liquidated."
+          },
+          "margins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PositionMargin"
+            },
+            "description": "Each position with a margin, its `im` and `mm` under the M2 rule,\npriced by the hub from the view's own input (XM8-16); live updates\nand the snapshot's view alike. Absent when none is listed, and\nalways under the scenario rule."
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PositionView"
+            },
+            "description": "Each open position's economics at the view's own input (ADR 0024):\nthe ledger's counters, entry price, unrealised PnL at the mark and\nan option's Greeks. Absent when the account holds nothing."
+          },
+          "greeks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnderlyingGreeks"
+            },
+            "description": "The option positions' Greeks summed per underlying (ADR 0024);\nabsent with no option position."
+          }
+        }
+      },
       "Decimal": {
         "type": "string",
         "description": "A published decimal, exactly as published (its scale kept): use it as received.",
@@ -3829,7 +4069,7 @@
             "items": {
               "type": "object"
             },
-            "description": "The account's fills, every session's, oldest first, as the WebSocket\n`fill` reports (`acctSeq` orders them)."
+            "description": "The account's fills, every session's, oldest first, as the WebSocket\n`fill` reports (`acctSeq` orders them); with `adl=true` its\n`adlClose` reports too."
           },
           "through": {
             "$ref": "#/components/schemas/U64",
@@ -4017,6 +4257,35 @@
           "skipped"
         ]
       },
+      "Greeks": {
+        "type": "object",
+        "description": "Black-76 Greeks, rounded half to even to 12 places: `delta` in units of the underlying, `gamma` in units of the underlying per USDC of the forward, `vega` in USDC per volatility point (0.01), `theta` in USDC per day (1/365 year).",
+        "required": [
+          "delta",
+          "gamma",
+          "vega",
+          "theta"
+        ],
+        "properties": {
+          "delta": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "`dV/dF`."
+          },
+          "gamma": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "`d2V/dF2`."
+          },
+          "vega": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "`dV/dsigma` per volatility point."
+          },
+          "theta": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Time decay per day."
+          }
+        },
+        "additionalProperties": false
+      },
       "HistoryState": {
         "type": "string",
         "description": "`ok`, `warning` (simulated time went back for several runs in a row) or `failed`.",
@@ -4072,6 +4341,14 @@
         "description": "An `i128` as a string of decimal digits with an optional minus sign: cash in quanta.",
         "examples": [
           "-1200000"
+        ],
+        "pattern": "^-?[0-9]+$"
+      },
+      "I64": {
+        "type": "string",
+        "description": "An `i64` as a string of decimal digits with an optional minus sign: a position in lots.",
+        "examples": [
+          "-3"
         ],
         "pattern": "^-?[0-9]+$"
       },
@@ -4411,6 +4688,55 @@
           }
         },
         "additionalProperties": false
+      },
+      "Liquidation": {
+        "type": "object",
+        "description": "The account's last liquidation record: the WebSocket `liquidationStatus`.",
+        "required": [
+          "state",
+          "outcome",
+          "seq",
+          "t"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/LiquidationState",
+            "description": "`started` or `ended`."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/LiquidationOutcome",
+            "description": "`none` while started; how it ended otherwise."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input of the record."
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its simulated time, ns."
+          }
+        }
+      },
+      "LiquidationOutcome": {
+        "type": "string",
+        "description": "How a liquidation ended; `none` while it runs.",
+        "enum": [
+          "none",
+          "recovered",
+          "open",
+          "uncovered",
+          "planUnavailable",
+          "closedCovered",
+          "closedByAdl"
+        ]
+      },
+      "LiquidationState": {
+        "type": "string",
+        "description": "A liquidation record's state.",
+        "enum": [
+          "started",
+          "ended"
+        ]
       },
       "Margin": {
         "type": "object",
@@ -5047,6 +5373,136 @@
           }
         }
       },
+      "Position": {
+        "type": "object",
+        "description": "A position in lots, as of the view's `seq`: the row of the WebSocket `accountSnapshot.positions`.",
+        "required": [
+          "instrument",
+          "lots"
+        ],
+        "properties": {
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "lots": {
+            "$ref": "#/components/schemas/I64",
+            "description": "Signed lots: positive long, negative short."
+          }
+        }
+      },
+      "PositionGreeks": {
+        "type": "object",
+        "description": "An option position's Greeks: the undiscounted Black-76 at the forward published with the option's last mark, its strike, the time from that mark to its expiry (years of 365 days), and the volatility that prices the mark. With no such volatility they are the intrinsic limit and `iv` is absent.",
+        "required": [
+          "forward",
+          "unit",
+          "position"
+        ],
+        "properties": {
+          "forward": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The forward used: the `OptionForward` of the expiry at the mark."
+          },
+          "iv": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The implied volatility used, a fraction (0.8 is 80 percent); absent\nfor the intrinsic limit."
+          },
+          "unit": {
+            "$ref": "#/components/schemas/Greeks",
+            "description": "Per unit of the underlying."
+          },
+          "position": {
+            "$ref": "#/components/schemas/Greeks",
+            "description": "The position's: `unit` times `lots * lot * contractSize`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PositionMargin": {
+        "type": "object",
+        "description": "One position's margin under the M2 rule.",
+        "required": [
+          "instrument",
+          "im",
+          "mm"
+        ],
+        "properties": {
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument.",
+            "minimum": 0
+          },
+          "im": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its initial margin, cash quanta."
+          },
+          "mm": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its maintenance margin, cash quanta."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PositionView": {
+        "type": "object",
+        "description": "One open position's economics at the collateral view's `seq`: the ledger's counters (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark and, for an option, its Greeks.",
+        "required": [
+          "instrument",
+          "lots",
+          "basis",
+          "realised",
+          "fees",
+          "funding"
+        ],
+        "properties": {
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "lots": {
+            "$ref": "#/components/schemas/I64",
+            "description": "Signed lots."
+          },
+          "basis": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Signed cash value of the open position at its entry prices, quanta:\npositive long, negative short."
+          },
+          "entryPrice": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Average entry price, `basis / (lots * lot * contractSize)` in USDC per\nunit of the underlying (the premium per unit for an option), rounded\nhalf to even to 12 places. A computed value, not a tick."
+          },
+          "mark": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The instrument's last mark, as published; absent before the first."
+          },
+          "upnl": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Unrealised PnL at `mark`, quanta: `round_half_even(lots * lot *\ncontractSize * mark / c_q) - basis`; absent with no mark."
+          },
+          "realised": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cumulative realised PnL of the instrument's position, quanta."
+          },
+          "fees": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cumulative fees, quanta; negative for net rebates."
+          },
+          "funding": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cumulative funding received, quanta; negative if paid."
+          },
+          "greeks": {
+            "$ref": "#/components/schemas/PositionGreeks",
+            "description": "An option's Greeks; absent for any other kind or with no mark."
+          }
+        }
+      },
       "PredictedFunding": {
         "type": "object",
         "description": "A perpetual's predicted funding: the WS `mark`'s `predictedFunding`.\nAn estimate, never a record.",
@@ -5360,6 +5816,46 @@
           }
         }
       },
+      "SettledRow": {
+        "type": "object",
+        "description": "A position closed by its instrument's expiry.",
+        "required": [
+          "seq",
+          "t",
+          "instrument",
+          "lots",
+          "price",
+          "cash"
+        ],
+        "properties": {
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input of the expiry."
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its simulated time, ns."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "lots": {
+            "$ref": "#/components/schemas/I64",
+            "description": "The position closed, in lots, signed (its side)."
+          },
+          "price": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The settlement price, as published."
+          },
+          "cash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "The cash it moved to the account, in quanta (negative when paid)."
+          }
+        }
+      },
       "SettlementPrice": {
         "type": "object",
         "description": "A settled expiry.",
@@ -5668,6 +6164,40 @@
           "1799056880900000000"
         ],
         "pattern": "^[0-9]+$"
+      },
+      "UnderlyingGreeks": {
+        "type": "object",
+        "description": "The sum of the account's option positions' Greeks (`position`) on one underlying. Futures, perpetual and spot positions are not in it.",
+        "required": [
+          "underlying",
+          "delta",
+          "gamma",
+          "vega",
+          "theta"
+        ],
+        "properties": {
+          "underlying": {
+            "type": "string",
+            "description": "The underlying, `XYZ`."
+          },
+          "delta": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Summed `delta`."
+          },
+          "gamma": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Summed `gamma`."
+          },
+          "vega": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Summed `vega`."
+          },
+          "theta": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "Summed `theta`."
+          }
+        },
+        "additionalProperties": false
       },
       "Verification": {
         "type": "string",

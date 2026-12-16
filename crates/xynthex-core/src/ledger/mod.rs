@@ -1047,19 +1047,12 @@ impl Ledger {
             .instruments
             .get(&instrument)
             .ok_or(LedgerError::UnknownInstrument(instrument))?;
-        let s = inst.spec.spec();
-        let pos = self.position(account, instrument);
-        let value = Exact::product(
-            &[
-                Factor::Int(i128::from(pos.q)),
-                Factor::Dec(s.lot),
-                Factor::Dec(s.contract_size),
-                Factor::Dec(mark),
-            ],
-            "upnl",
-        )?;
-        let value = round_flow(&value, self.c_q)?;
-        Ok(value.checked_sub(CashQ(pos.basis))?)
+        upnl_of(
+            &self.position(account, instrument),
+            inst.spec.spec(),
+            mark,
+            self.c_q,
+        )
     }
 
     /// Applies one input atomically and returns what it produced.
@@ -1463,7 +1456,6 @@ impl Ledger {
         stage: &mut Stage,
     ) -> Result<()> {
         let invalid = |reason| Err(LedgerError::InvalidInput { reason });
-        let overflow = |op| LedgerError::Types(TypesError::Overflow { op });
         for close in closes {
             let inst = self.instrument(close.instrument)?;
             let option = match inst.spec.spec().kind {
@@ -1482,31 +1474,7 @@ impl Ledger {
                 if line.lots == 0 || line.lots > q_abs {
                     return invalid("an ADL close larger than the position");
                 }
-                let released = if line.lots == q_abs {
-                    pos.basis
-                } else {
-                    Exact::product(
-                        &[Factor::Int(pos.basis), Factor::UInt(u128::from(line.lots))],
-                        "released",
-                    )?
-                    .round_quotient_to_units(
-                        u128::from(q_abs),
-                        0,
-                        Rounding::HalfEven,
-                        "released",
-                    )?
-                };
-                let realised = line
-                    .cash
-                    .checked_sub(released)
-                    .ok_or_else(|| overflow("realised"))?;
-                pos.basis = pos
-                    .basis
-                    .checked_sub(released)
-                    .ok_or_else(|| overflow("basis"))?;
-                let dir = if pos.q > 0 { -1 } else { 1 };
-                pos.q = shift_q(pos.q, dir, line.lots)?;
-                pos.realised = add(pos.realised, realised)?;
+                let realised = apply_adl_to_position(&mut pos, line.lots, line.cash)?;
                 stage.positions.insert(key, pos);
                 // A future or perp pays the cash less the released basis;
                 // an option pays the cash in full, as a premium (ECON 10.3).
@@ -1808,9 +1776,81 @@ fn add(a: i128, b: i128) -> Result<i128> {
         .ok_or(LedgerError::Types(TypesError::Overflow { op: "counter" }))
 }
 
+/// Unrealised PnL of `pos` in an instrument of spec `s` at the published
+/// mark `mark` (ECON 10.3): `round_half_even(Qc * M * mark / c_q) - basis`,
+/// with `Qc = Q * lot`. The ledger's [`Ledger::upnl`], for an edge that
+/// follows a position from the outputs (ADR 0024).
+///
+/// # Errors
+///
+/// Arithmetic errors.
+pub fn upnl_of(
+    pos: &Position,
+    s: &xynthex_types::InstrumentSpec,
+    mark: Decimal,
+    c_q: CashQuantum,
+) -> Result<CashQ> {
+    let value = Exact::product(
+        &[
+            Factor::Int(i128::from(pos.q)),
+            Factor::Dec(s.lot),
+            Factor::Dec(s.contract_size),
+            Factor::Dec(mark),
+        ],
+        "upnl",
+    )?;
+    let value = round_flow(&value, c_q)?;
+    Ok(value.checked_sub(CashQ(pos.basis))?)
+}
+
+/// Applies an ADL close of `lots` toward flat at the gross `cash` to `pos`
+/// (ADR 0014 section 5) and returns the realised amount, also added to its
+/// counter: the cash less the released basis. The caller checks that
+/// `lots` is positive and at most the position.
+///
+/// # Errors
+///
+/// [`LedgerError::InvalidInput`] for a close larger than the position, and
+/// arithmetic errors.
+pub fn apply_adl_to_position(pos: &mut Position, lots: u64, cash: i128) -> Result<i128> {
+    let overflow = |op| LedgerError::Types(TypesError::Overflow { op });
+    let q_abs = pos.q.unsigned_abs();
+    if lots == 0 || lots > q_abs {
+        return Err(LedgerError::InvalidInput {
+            reason: "an ADL close larger than the position",
+        });
+    }
+    let released = if lots == q_abs {
+        pos.basis
+    } else {
+        Exact::product(
+            &[Factor::Int(pos.basis), Factor::UInt(u128::from(lots))],
+            "released",
+        )?
+        .round_quotient_to_units(u128::from(q_abs), 0, Rounding::HalfEven, "released")?
+    };
+    let realised = cash
+        .checked_sub(released)
+        .ok_or_else(|| overflow("realised"))?;
+    pos.basis = pos
+        .basis
+        .checked_sub(released)
+        .ok_or_else(|| overflow("basis"))?;
+    let dir = if pos.q > 0 { -1 } else { 1 };
+    pos.q = shift_q(pos.q, dir, lots)?;
+    pos.realised = add(pos.realised, realised)?;
+    Ok(realised)
+}
+
 /// Applies a fill of `n` lots at `p` ticks on `side` to `pos` and returns
-/// the realised amount (ECON 10.3).
-fn apply_to_position(
+/// the realised amount (ECON 10.3). The caller adds it to `pos.realised`,
+/// with the fee to `pos.fees`, as the ledger does; public for an edge that
+/// follows a position from the outputs (ADR 0024).
+///
+/// # Errors
+///
+/// Arithmetic errors.
+pub fn apply_to_position(
     pos: &mut Position,
     side: Side,
     p: Ticks,

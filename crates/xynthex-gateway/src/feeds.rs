@@ -30,6 +30,9 @@ use std::sync::Arc;
 
 use xynthex_core::funding::FundingRecord;
 use xynthex_core::ledger::collateral::{CollateralView, MarginParams, Prices, position_margin_of};
+use xynthex_core::ledger::{
+    LedgerInput, Position, Side as LedgerSide, apply_adl_to_position, apply_to_position,
+};
 use xynthex_core::orders::Side;
 use xynthex_core::outputs::{CoreOutput, Trade};
 use xynthex_core::reference::{Fixing, IndexEvent, MarkEvent};
@@ -37,7 +40,7 @@ use xynthex_core::router::InstrumentStatus;
 use xynthex_core::venue::{ForwardEvent, VenueOutput};
 use xynthex_driver::external::{ExternalFeedSpec, FeedFilter};
 use xynthex_types::{
-    AccountId, CashQuantum, Decimal, InstrumentId, Lots, SimTime, Ticks, ValidatedSpec,
+    AccountId, CashQuantum, Decimal, InstrumentId, Lots, SimTime, Ticks, ValidatedSpec, round_flow,
 };
 
 use crate::outbound::{Outbound, OutboundState};
@@ -206,6 +209,10 @@ pub struct HeldCollateral {
     /// left out. Empty under the scenario rule, which margins the account
     /// as one portfolio.
     pub margins: Vec<(InstrumentId, i128, i128)>,
+    /// Each open position's economics at the same point (ADR 0024): the
+    /// ledger's counters, the entry price, the unrealised PnL at the last
+    /// mark and an option's Greeks, by instrument.
+    pub positions: Vec<crate::positions::PositionEconomics>,
 }
 
 /// One instrument in a feed view.
@@ -752,17 +759,24 @@ pub struct EquityPoint {
 /// point, keeping the first (the run's start) and the last.
 pub const EQUITY_POINTS: usize = 3_600;
 
-/// The committed state an account's per-position margins are priced from
-/// (XM8-16): the M2 rates and `c_q`, every listed spec, the last index and
-/// marks, and the positions of the accounts with collateral views, all as
-/// of the output being read.
+/// The committed state an account's per-position margins and economics
+/// are priced from (XM8-16; ADR 0024): the M2 rates and `c_q`, every
+/// listed spec, the last index and marks, the forward and instant of each
+/// option's last mark, and the ledger positions of the accounts with
+/// collateral views, all as of the output being read.
 #[derive(Debug, Default)]
 struct Committed {
     margin: Option<(MarginParams, CashQuantum)>,
     specs: BTreeMap<InstrumentId, ValidatedSpec>,
     index: Option<Decimal>,
     marks: BTreeMap<InstrumentId, Decimal>,
-    positions: BTreeMap<AccountId, BTreeMap<InstrumentId, i64>>,
+    /// An option's last mark instant and the forward published with it.
+    forwards: BTreeMap<InstrumentId, (SimTime, Decimal)>,
+    /// Each option's Greeks at its last mark, priced when first needed.
+    greeks: BTreeMap<InstrumentId, crate::positions::UnitGreeks>,
+    /// The ledger's positions and counters (ECON 10.3), followed with its
+    /// own functions; a flat position keeps its counters, as the ledger's.
+    positions: BTreeMap<AccountId, BTreeMap<InstrumentId, Position>>,
 }
 
 impl Prices for Committed {
@@ -784,26 +798,80 @@ impl Committed {
             VenueOutput::Index(e) => self.index = Some(e.value),
             VenueOutput::Mark(m) => {
                 self.marks.insert(m.instrument, m.value);
+                if let Some(f) = m.forward {
+                    self.forwards.insert(m.instrument, (m.t, f.value));
+                }
             }
             VenueOutput::Core(CoreOutput::Fill(f)) if tracked.contains_key(&f.account) => {
-                let lots = i64::try_from(f.qty.0).unwrap_or(i64::MAX);
-                let delta = match f.side {
-                    Side::Buy => lots,
-                    Side::Sell => -lots,
-                };
-                let q = self
+                let spec = self.specs.get(&f.instrument);
+                let pos = self
                     .positions
                     .entry(f.account)
                     .or_default()
                     .entry(f.instrument)
                     .or_default();
-                *q = q.saturating_add(delta);
+                let side = match f.side {
+                    Side::Buy => LedgerSide::Buy,
+                    Side::Sell => LedgerSide::Sell,
+                };
+                let mut next = *pos;
+                let applied = spec.and_then(|spec| {
+                    let r = apply_to_position(&mut next, side, f.price, f.qty, spec).ok()?;
+                    next.realised = next.realised.checked_add(r)?;
+                    next.fees = next.fees.checked_add(f.fee)?;
+                    Some(())
+                });
+                if applied.is_some() {
+                    *pos = next;
+                } else {
+                    // An unknown spec or an overflow the ledger would have
+                    // refused: the lots still follow, for the margins.
+                    let lots = i64::try_from(f.qty.0).unwrap_or(i64::MAX);
+                    pos.q = match f.side {
+                        Side::Buy => pos.q.saturating_add(lots),
+                        Side::Sell => pos.q.saturating_sub(lots),
+                    };
+                }
             }
             VenueOutput::Core(CoreOutput::AdlClose(a)) if tracked.contains_key(&a.account) => {
-                self.positions
+                let pos = self
+                    .positions
                     .entry(a.account)
                     .or_default()
-                    .insert(a.instrument, a.position);
+                    .entry(a.instrument)
+                    .or_default();
+                let mut next = *pos;
+                if apply_adl_to_position(&mut next, a.lots.0, a.cash).is_ok() {
+                    *pos = next;
+                }
+                pos.q = a.position;
+            }
+            VenueOutput::Funding(r) => {
+                if let LedgerInput::CcpFlows { flows, .. } = &r.input {
+                    for flow in flows {
+                        let Some(instrument) = flow.instrument else {
+                            continue;
+                        };
+                        if !tracked.contains_key(&flow.account) {
+                            continue;
+                        }
+                        let Some(c_q) =
+                            self.specs.get(&instrument).map(ValidatedSpec::cash_quantum)
+                        else {
+                            continue;
+                        };
+                        let Ok(amount) = round_flow(&flow.amount, c_q) else {
+                            continue;
+                        };
+                        let pos = self
+                            .positions
+                            .entry(flow.account)
+                            .or_default()
+                            .entry(instrument)
+                            .or_default();
+                        pos.funding = pos.funding.saturating_add(amount.0);
+                    }
+                }
             }
             VenueOutput::Expiry(e) => {
                 for s in &e.settlements {
@@ -816,6 +884,48 @@ impl Committed {
         }
     }
 
+    /// `account`'s open positions' economics now (ADR 0024), by
+    /// instrument. An option's Greeks are priced once per mark.
+    fn economics(&mut self, account: AccountId) -> Vec<crate::positions::PositionEconomics> {
+        let open: Vec<(InstrumentId, Position)> = self
+            .positions
+            .get(&account)
+            .into_iter()
+            .flatten()
+            .filter(|(_, p)| p.q != 0)
+            .map(|(id, p)| (*id, *p))
+            .collect();
+        let mut out = Vec::with_capacity(open.len());
+        for (id, pos) in open {
+            let Some(spec) = self.specs.get(&id) else {
+                continue;
+            };
+            let mark = self.marks.get(&id).copied();
+            let unit = match (mark, self.forwards.get(&id)) {
+                (Some(m), Some(&(t, forward))) => {
+                    let fresh = self
+                        .greeks
+                        .get(&id)
+                        .is_some_and(|g| g.t == t && g.mark == m && g.forward == forward);
+                    if !fresh {
+                        match crate::positions::unit_greeks(spec, m, t, forward) {
+                            Some(g) => {
+                                self.greeks.insert(id, g);
+                            }
+                            None => {
+                                self.greeks.remove(&id);
+                            }
+                        }
+                    }
+                    self.greeks.get(&id)
+                }
+                _ => None,
+            };
+            out.push(crate::positions::economics_of(id, pos, spec, mark, unit));
+        }
+        out
+    }
+
     /// `account`'s per-position margins now; empty without the M2 rule or
     /// an index. A position the core could not price is left out.
     fn margins(&self, account: AccountId) -> Vec<(InstrumentId, i128, i128)> {
@@ -826,10 +936,10 @@ impl Committed {
             .get(&account)
             .into_iter()
             .flatten()
-            .filter(|(_, q)| **q != 0)
-            .filter_map(|(id, q)| {
+            .filter(|(_, p)| p.q != 0)
+            .filter_map(|(id, p)| {
                 let spec = self.specs.get(id)?.spec();
-                let (im, mm) = position_margin_of(spec, *id, *q, self, &params, c_q).ok()?;
+                let (im, mm) = position_margin_of(spec, *id, p.q, self, &params, c_q).ok()?;
                 // A position with no margin (spot, a long option) is not
                 // listed: the rows still sum to the view's `im` and `mm`.
                 (im != 0 || mm != 0).then_some((*id, im, mm))
@@ -997,12 +1107,14 @@ impl HeldViews {
                 && self.feed_of.contains_key(&view.account)
             {
                 let margins = self.committed.margins(view.account);
+                let positions = self.committed.economics(view.account);
                 let q = self.held.entry(view.account).or_default();
                 q.push_back(HeldCollateral {
                     seq,
                     t,
                     view: *view,
                     margins,
+                    positions,
                 });
                 if q.len() > self.capacity {
                     q.pop_front();
@@ -1393,6 +1505,159 @@ mod oi_tests {
         let mut pm = HeldViews::new([(AccountId(7), 1)], 8);
         pm.on_committed(1, SimTime(1), &one);
         assert!(pm.release(|_| Some(None))[0].margins.is_empty());
+    }
+
+    /// ADR 0024: the hub follows a position with the ledger's own
+    /// functions, so its counters are the core ledger's after fills (an
+    /// open, a reduction, a flip), a funding flow and an ADL close, and its
+    /// unrealised PnL is the ledger's at the same mark.
+    #[test]
+    fn the_views_positions_are_the_ledgers() {
+        use xynthex_core::funding::FundingRecord;
+        use xynthex_core::ledger::{
+            AdlClose, AdlLine, Cause, CcpFlow, Fill as LedgerFill, Ledger, LedgerInput, Refs,
+            Side as LSide,
+        };
+        use xynthex_types::{Exact, Factor};
+        let VenueOutput::Listed(spec, _, _) = listed(PERP, InstrumentKind::Perpetual) else {
+            unreachable!()
+        };
+        let fees = FeeSchedule {
+            maker_bps: Decimal::new(-1, 0),
+            taker_bps: Decimal::new(5, 0),
+            basis: FeeBasis::Notional,
+        };
+        let (a, b) = (AccountId(7), AccountId(8));
+        let mut ledger =
+            Ledger::new(CashQuantum::MICRO, &[a, b], vec![(spec.clone(), fees)]).unwrap();
+        let mut held = HeldViews::new([(a, 1)], 8);
+        held.on_committed(0, SimTime(0), &[VenueOutput::Listed(spec, Ticks(1), fees)]);
+        // `a` takes `qty` lots at `price` ticks (0.01 USDC) from `b`.
+        let mut trade = |seq: u64, side: LSide, price: u128, qty: u64| {
+            let fill = LedgerFill {
+                seq: Seq(seq),
+                t: SimTime(seq),
+                trade: TradeId(seq),
+                maker_exec: ExecId {
+                    seq: Seq(seq),
+                    index: 0,
+                },
+                taker_exec: ExecId {
+                    seq: Seq(seq),
+                    index: 1,
+                },
+                instrument: PERP,
+                maker: b,
+                taker: a,
+                aggressor: side,
+                price: Ticks(price),
+                quantity: Lots(qty),
+                index: Decimal::ONE_HUNDRED,
+                mark: None,
+            };
+            let rec = ledger
+                .apply(&LedgerInput::Fill(fill))
+                .unwrap()
+                .fill
+                .unwrap();
+            let leg = |account: AccountId, side: Side, fee: i128| {
+                VenueOutput::Core(CoreOutput::Fill(Fill {
+                    exec: ExecId {
+                        seq: Seq(seq),
+                        index: 0,
+                    },
+                    trade: TradeId(seq),
+                    order: OrderId(seq),
+                    account,
+                    instrument: PERP,
+                    side,
+                    liquidity: Liquidity::Maker,
+                    price: Ticks(price),
+                    qty: Lots(qty),
+                    leaves: Lots(0),
+                    fee,
+                }))
+            };
+            let (mine, theirs) = match side {
+                LSide::Buy => (Side::Buy, Side::Sell),
+                LSide::Sell => (Side::Sell, Side::Buy),
+            };
+            [leg(b, theirs, rec.maker_fee), leg(a, mine, rec.taker_fee)]
+        };
+        let mut outs = Vec::new();
+        outs.extend(trade(1, LSide::Buy, 10_000, 10));
+        outs.extend(trade(2, LSide::Sell, 11_000, 4));
+        outs.extend(trade(3, LSide::Sell, 9_000, 10));
+        // Funding: `a` receives 1.2345675 USDC, rounded half to even.
+        let flows = LedgerInput::CcpFlows {
+            seq: Seq(4),
+            t: SimTime(4),
+            cause: Cause::Funding,
+            refs: Refs::FundingInstant(SimTime(4)),
+            flows: vec![CcpFlow {
+                account: a,
+                instrument: Some(PERP),
+                amount: Exact::product(&[Factor::Dec(Decimal::new(12_345_675, 7))], "t").unwrap(),
+            }],
+        };
+        ledger.apply(&flows).unwrap();
+        outs.push(VenueOutput::Funding(FundingRecord {
+            instrument: PERP,
+            t: SimTime(4),
+            premium: Decimal::ZERO,
+            valid_samples: 0,
+            interest: Decimal::ZERO,
+            rate: Decimal::ZERO,
+            mark: Decimal::ONE_HUNDRED,
+            input: flows,
+        }));
+        // ADL: `a`'s short of 4 closes 2 at 95 USDC, `b`'s long 2.
+        let line = |account, index, cash| AdlLine {
+            account,
+            exec: ExecId { seq: Seq(5), index },
+            lots: 2,
+            cash,
+        };
+        ledger
+            .apply(&LedgerInput::Adl {
+                seq: Seq(5),
+                t: SimTime(5),
+                closes: vec![AdlClose {
+                    instrument: PERP,
+                    lines: vec![line(a, 0, -190_000_000), line(b, 1, 190_000_000)],
+                }],
+                top_up: (a, 0),
+            })
+            .unwrap();
+        outs.push(VenueOutput::Core(CoreOutput::AdlClose(AdlFill {
+            exec: ExecId {
+                seq: Seq(5),
+                index: 0,
+            },
+            account: a,
+            instrument: PERP,
+            lots: Lots(2),
+            position: -2,
+            cash: -190_000_000,
+            at_mark: true,
+        })));
+        outs.push(pmark(PERP, 95));
+        outs.push(cview(7, 1));
+        held.on_committed(5, SimTime(5), &outs);
+        let sent = held.release(|_| Some(None));
+        let p = &sent.last().unwrap().positions;
+        assert_eq!(p.len(), 1);
+        let want = ledger.position(a, PERP);
+        assert_eq!(p[0].position, want);
+        assert_eq!(want.q, -2);
+        assert!(want.realised != 0 && want.fees != 0 && want.funding == 1_234_568);
+        assert_eq!(
+            p[0].upnl,
+            Some(ledger.upnl(a, PERP, Decimal::from(95)).unwrap().0)
+        );
+        // The short of 2 is at 90 USDC: its basis is -180 USDC.
+        assert_eq!(p[0].entry_price, Some(Decimal::from(90)));
+        assert!(p[0].greeks.is_none(), "a perpetual has no Greeks");
     }
 
     /// XM8-16 (review m1): past the cap the equity curve is thinned, not

@@ -1,0 +1,398 @@
+//! Each position's economics in a held collateral view (ADR 0024; gateway.md
+//! 13.8.4): the ledger's counters, the average entry price, the unrealised
+//! PnL at the mark and, for an option, its Greeks.
+//!
+//! The hub follows every position of an account with collateral views from
+//! the committed outputs, in commit order, with the ledger's own functions
+//! ([`apply_to_position`], [`apply_adl_to_position`], [`upnl_of`] and the
+//! funding rounding of [`round_flow`]), so the counters are the core's.
+//! Nothing here is a core input: it never reaches a record, an ingress item
+//! or a hash.
+//!
+//! **Greeks.** An option is priced with the undiscounted Black-76 of
+//! [`xynthex_kernels::b76`] on the forward published with its last mark
+//! (the `OptionForward` of its expiry at that mark event), its strike and
+//! the time `tau` from that mark to its expiry in years of 365 days. The
+//! volatility is the one that prices the mark ([`xynthex_kernels::iv`],
+//! inverted on the out of the money side through parity). `delta` is in
+//! units of the underlying per unit, `gamma` per unit of the forward,
+//! `vega` per volatility point (0.01) and `theta` per day (1/365 year).
+//! When no volatility prices the mark (a mark at or below the model's
+//! intrinsic value, above the cap, or no time left) the Greeks are the
+//! intrinsic limit: `delta` 1 or -1 in the money and 0 otherwise, the
+//! others 0, and no `iv`.
+
+use std::collections::BTreeMap;
+
+use xynthex_core::ledger::{Position, upnl_of};
+use xynthex_kernels::b76::greeks_decimal;
+use xynthex_kernels::iv::{IvParams, Right, implied};
+use xynthex_types::{
+    AssetCode, Decimal, InstrumentId, InstrumentKind, OptionRight, SimTime, ValidatedSpec,
+};
+
+/// Decimal places of every computed value (entry price, implied volatility
+/// and Greeks), rounded half to even.
+pub const COMPUTED_DP: u32 = 12;
+
+/// The volatility cap of the inversion: 1000 percent.
+const SIGMA_MAX: u32 = 10;
+
+/// Nanoseconds in a year of 365 days, as the core's `tau` (ECON 6.5).
+const NS_PER_YEAR: u64 = 31_536_000_000_000_000;
+
+/// One set of Greeks (see the module documentation for units).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GreekSet {
+    /// Underlying units per unit (per unit) or in total (per position).
+    pub delta: Decimal,
+    /// Change of `delta` per unit of the forward.
+    pub gamma: Decimal,
+    /// USDC per volatility point.
+    pub vega: Decimal,
+    /// USDC per day.
+    pub theta: Decimal,
+}
+
+impl GreekSet {
+    fn scaled(&self, by: Decimal) -> Option<Self> {
+        Some(Self {
+            delta: computed(self.delta.checked_mul(by)?),
+            gamma: computed(self.gamma.checked_mul(by)?),
+            vega: computed(self.vega.checked_mul(by)?),
+            theta: computed(self.theta.checked_mul(by)?),
+        })
+    }
+
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self {
+            delta: self.delta.checked_add(o.delta)?,
+            gamma: self.gamma.checked_add(o.gamma)?,
+            vega: self.vega.checked_add(o.vega)?,
+            theta: self.theta.checked_add(o.theta)?,
+        })
+    }
+}
+
+/// An option's Greeks at its last mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitGreeks {
+    /// The mark priced.
+    pub mark: Decimal,
+    /// The mark's instant.
+    pub t: SimTime,
+    /// The forward published with it.
+    pub forward: Decimal,
+    /// The volatility that prices the mark; `None` for the intrinsic limit.
+    pub iv: Option<Decimal>,
+    /// Per unit of the underlying.
+    pub unit: GreekSet,
+}
+
+/// An option position's Greeks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionGreeks {
+    /// The forward used.
+    pub forward: Decimal,
+    /// The implied volatility used; `None` for the intrinsic limit.
+    pub iv: Option<Decimal>,
+    /// Per unit of the underlying.
+    pub unit: GreekSet,
+    /// Per position: per unit times lots times `lot` times `contractSize`.
+    pub position: GreekSet,
+}
+
+/// One position's economics in a held collateral view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionEconomics {
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// Its underlying, for the account's totals.
+    pub underlying: AssetCode,
+    /// The ledger's position and counters (ECON 10.3).
+    pub position: Position,
+    /// `basis / (Q * lot * contractSize)`, in quote per unit of the
+    /// underlying (premium per unit for an option).
+    pub entry_price: Option<Decimal>,
+    /// The instrument's last mark, if any.
+    pub mark: Option<Decimal>,
+    /// The unrealised PnL at that mark, cash quanta (ECON 10.3).
+    pub upnl: Option<i128>,
+    /// An option's Greeks; `None` for any other kind or with no mark.
+    pub greeks: Option<OptionGreeks>,
+}
+
+/// An underlying's option Greeks summed over the account's positions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnderlyingGreeks {
+    /// The underlying.
+    pub underlying: AssetCode,
+    /// The sum of the positions' Greeks.
+    pub total: GreekSet,
+}
+
+fn computed(v: Decimal) -> Decimal {
+    v.round_dp_with_strategy(
+        COMPUTED_DP,
+        rust_decimal::RoundingStrategy::MidpointNearestEven,
+    )
+    .normalize()
+}
+
+/// Units of the underlying per lot: `lot * contractSize`.
+fn size(spec: &ValidatedSpec) -> Option<Decimal> {
+    let s = spec.spec();
+    s.lot.checked_mul(s.contract_size)
+}
+
+/// The average entry price of `pos`, `None` when flat.
+#[must_use]
+pub fn entry_price(pos: &Position, spec: &ValidatedSpec) -> Option<Decimal> {
+    if pos.q == 0 {
+        return None;
+    }
+    let dp = spec.cash_quantum().dp();
+    let cash = Decimal::try_from_i128_with_scale(pos.basis, dp).ok()?;
+    let units = Decimal::from(pos.q).checked_mul(size(spec)?)?;
+    Some(computed(cash.checked_div(units)?))
+}
+
+/// The Greeks per unit of option `spec` at its mark `mark` of instant `t`
+/// with the forward `forward` published with it; `None` for another kind.
+#[must_use]
+pub fn unit_greeks(
+    spec: &ValidatedSpec,
+    mark: Decimal,
+    t: SimTime,
+    forward: Decimal,
+) -> Option<UnitGreeks> {
+    let s = spec.spec();
+    let InstrumentKind::Option { strike, right } = s.kind else {
+        return None;
+    };
+    let expiry = s.dated?.expiry;
+    let call = right == OptionRight::Call;
+    let k = Decimal::from(strike);
+    let tau = expiry
+        .since(t)
+        .and_then(|ns| Decimal::from(ns.0).checked_div(Decimal::from(NS_PER_YEAR)))
+        .unwrap_or(Decimal::ZERO);
+    let iv = implied_vol(call, forward, k, tau, mark);
+    let raw = iv.and_then(|sigma| greeks_decimal(call, forward, k, sigma, tau).ok());
+    let unit = match raw {
+        Some([delta, gamma, vega, theta]) => GreekSet {
+            delta: computed(delta),
+            gamma: computed(gamma),
+            vega: computed(vega.checked_div(Decimal::ONE_HUNDRED)?),
+            theta: computed(theta.checked_div(Decimal::from(365))?),
+        },
+        None => GreekSet {
+            delta: match (call, forward.cmp(&k)) {
+                (true, std::cmp::Ordering::Greater) => Decimal::ONE,
+                (false, std::cmp::Ordering::Less) => Decimal::NEGATIVE_ONE,
+                _ => Decimal::ZERO,
+            },
+            ..GreekSet::default()
+        },
+    };
+    Some(UnitGreeks {
+        mark,
+        t,
+        forward,
+        iv: raw.and(iv).map(computed),
+        unit,
+    })
+}
+
+/// The volatility at which the undiscounted Black-76 of `(forward, k, tau)`
+/// prices `mark`, inverted on the out of the money side through parity
+/// (`c - p = F - K`); `None` when none does.
+fn implied_vol(
+    call: bool,
+    forward: Decimal,
+    k: Decimal,
+    tau: Decimal,
+    mark: Decimal,
+) -> Option<Decimal> {
+    if tau <= Decimal::ZERO || forward <= Decimal::ZERO {
+        return None;
+    }
+    let otm_call = forward <= k;
+    let (right, target) = match (call, otm_call) {
+        (true, true) => (Right::Call, mark),
+        (false, false) => (Right::Put, mark),
+        // An in the money call: its put is `c - (F - K)`.
+        (true, false) => (Right::Put, mark.checked_sub(forward.checked_sub(k)?)?),
+        // An in the money put: its call is `p + (F - K)`.
+        (false, true) => (Right::Call, mark.checked_add(forward.checked_sub(k)?)?),
+    };
+    if target <= Decimal::ZERO {
+        return None;
+    }
+    implied(
+        right,
+        forward,
+        k,
+        tau,
+        target,
+        Decimal::from(SIGMA_MAX),
+        IvParams::default(),
+    )
+    .ok()
+}
+
+/// One position's economics from its ledger position, spec, last mark and
+/// unit Greeks (of that mark).
+#[must_use]
+pub fn economics_of(
+    instrument: InstrumentId,
+    pos: Position,
+    spec: &ValidatedSpec,
+    mark: Option<Decimal>,
+    unit: Option<&UnitGreeks>,
+) -> PositionEconomics {
+    let s = spec.spec();
+    let upnl = mark.and_then(|m| upnl_of(&pos, s, m, spec.cash_quantum()).ok().map(|c| c.0));
+    let greeks = unit.and_then(|u| {
+        let by = Decimal::from(pos.q).checked_mul(size(spec)?)?;
+        Some(OptionGreeks {
+            forward: u.forward,
+            iv: u.iv,
+            unit: u.unit,
+            position: u.unit.scaled(by)?,
+        })
+    });
+    PositionEconomics {
+        instrument,
+        underlying: s.underlying,
+        position: pos,
+        entry_price: entry_price(&pos, spec),
+        mark,
+        upnl,
+        greeks,
+    }
+}
+
+/// The option Greeks of `positions` summed per underlying, in underlying
+/// order; an underlying with no option position is left out.
+#[must_use]
+pub fn totals(positions: &[PositionEconomics]) -> Vec<UnderlyingGreeks> {
+    let mut by: BTreeMap<AssetCode, GreekSet> = BTreeMap::new();
+    for p in positions {
+        if let Some(g) = &p.greeks {
+            let sum = by.entry(p.underlying).or_default();
+            if let Some(next) = sum.add(&g.position) {
+                *sum = next;
+            }
+        }
+    }
+    by.into_iter()
+        .map(|(underlying, total)| UnderlyingGreeks { underlying, total })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xynthex_types::{
+        CashQuantum, DatedTerms, FeeScheduleId, InstrumentSpec, Lots, SimDuration,
+    };
+
+    const DAY: u64 = 86_400_000_000_000;
+
+    fn d(v: &str) -> Decimal {
+        v.parse().unwrap()
+    }
+
+    fn option(right: OptionRight, strike: u64, expiry: SimTime) -> ValidatedSpec {
+        let mut spec = InstrumentSpec {
+            id: InstrumentId(9),
+            symbol: String::new(),
+            kind: InstrumentKind::Option { strike, right },
+            underlying: AssetCode::new("XYZ").unwrap(),
+            quote: AssetCode::new("USDC").unwrap(),
+            settlement: AssetCode::new("USDC").unwrap(),
+            contract_size: d("1"),
+            tick: d("0.01"),
+            lot: d("0.1"),
+            min_qty: Lots(1),
+            max_qty: Lots(1_000_000),
+            fee_schedule: FeeScheduleId(1),
+            dated: Some(DatedTerms {
+                expiry,
+                listing_time: SimTime(0),
+                settlement_window: SimDuration(DAY),
+                date_key: None,
+            }),
+        };
+        spec.symbol = spec.canonical_symbol().unwrap();
+        spec.validate(CashQuantum::MICRO).unwrap()
+    }
+
+    /// ADR 0024, the pinned case: a call at the money, 0.25 years out,
+    /// marked at its undiscounted Black-76 price at 80 percent. The IV
+    /// recovered is 0.8 and the Greeks are `b76`'s at 0.8 in the published
+    /// units; 30 lots of 0.1 scale them by 3.
+    #[test]
+    fn an_option_is_priced_with_b76_at_its_forward_and_mark() {
+        let expiry = SimTime(DAY * 365 / 4);
+        let spec = option(OptionRight::Call, 100, expiry);
+        let (call, _) =
+            xynthex_kernels::b76::prices(d("100"), d("100"), d("0.8"), d("0.25")).unwrap();
+        let u = unit_greeks(&spec, call, SimTime(0), d("100")).unwrap();
+        let iv = u.iv.unwrap();
+        assert!((iv - d("0.8")).abs() < d("0.000000001"), "{iv}");
+        let [delta, gamma, vega, theta] =
+            greeks_decimal(true, d("100"), d("100"), iv, d("0.25")).unwrap();
+        assert_eq!(u.unit.delta, computed(delta));
+        assert_eq!(u.unit.gamma, computed(gamma));
+        assert_eq!(u.unit.vega, computed(vega / Decimal::ONE_HUNDRED));
+        assert_eq!(u.unit.theta, computed(theta / Decimal::from(365)));
+        // d1 = 0.2: delta N(0.2), gamma phi(0.2) / 40, vega 50 phi(0.2)
+        // per point, theta -40 phi(0.2) / 365 per day.
+        let near = |got: Decimal, want: &str| (got - d(want)).abs() < d("0.000000001");
+        assert!(near(u.unit.delta, "0.579259709439"), "{}", u.unit.delta);
+        assert!(near(u.unit.gamma, "0.009776067349"), "{}", u.unit.gamma);
+        assert!(near(u.unit.vega, "0.195521346988"), "{}", u.unit.vega);
+        assert!(near(u.unit.theta, "-0.085707987721"), "{}", u.unit.theta);
+        let pos = Position {
+            q: 30,
+            basis: 3 * 15_000_000,
+            ..Position::default()
+        };
+        let e = economics_of(InstrumentId(9), pos, &spec, Some(call), Some(&u));
+        let g = e.greeks.unwrap();
+        assert_eq!(g.position.delta, computed(u.unit.delta * d("3")));
+        assert_eq!(g.position.vega, computed(u.unit.vega * d("3")));
+        assert_eq!(e.entry_price, Some(d("15")), "45 USDC for 3 units");
+        assert_eq!(
+            totals(&[e.clone(), e])[0].total.delta,
+            g.position.delta * d("2")
+        );
+    }
+
+    /// An in the money put is inverted through its call and gets the same
+    /// volatility; a mark below the model's intrinsic value gets the
+    /// intrinsic limit with no IV.
+    #[test]
+    fn parity_and_the_intrinsic_limit() {
+        let expiry = SimTime(DAY * 365 / 4);
+        let spec = option(OptionRight::Put, 130, expiry);
+        let (_, put) =
+            xynthex_kernels::b76::prices(d("100"), d("130"), d("0.6"), d("0.25")).unwrap();
+        let u = unit_greeks(&spec, put, SimTime(0), d("100")).unwrap();
+        assert!((u.iv.unwrap() - d("0.6")).abs() < d("0.000001"));
+        assert!(u.unit.delta < Decimal::ZERO);
+        let low = unit_greeks(&spec, d("29"), SimTime(0), d("100")).unwrap();
+        assert_eq!(low.iv, None);
+        assert_eq!(
+            low.unit,
+            GreekSet {
+                delta: Decimal::NEGATIVE_ONE,
+                ..GreekSet::default()
+            }
+        );
+        let expired = unit_greeks(&spec, d("30"), expiry, d("100")).unwrap();
+        assert_eq!(expired.iv, None);
+    }
+}

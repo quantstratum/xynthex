@@ -130,6 +130,16 @@ pub enum HubRequest {
             Result<crate::reports::AccountSnapshot, crate::reports::SnapshotRefused>,
         >,
     },
+    /// An account's view without subscribing (REST `GET /api/v1/account`,
+    /// ADR 0024): the same state as an [`HubRequest::AccountSnapshot`]
+    /// answered at this step, with its equity curve left out (REST has
+    /// `GET /api/v1/equity`). `None` for an account with no store.
+    AccountView {
+        /// The account, from its token.
+        account: AccountId,
+        /// Where the answer goes.
+        reply: std::sync::mpsc::SyncSender<Option<crate::reports::AccountSnapshot>>,
+    },
     /// The open triggers of an account's sessions (XM8-15b), or `None`
     /// for an account with no store.
     Triggers {
@@ -198,6 +208,7 @@ impl std::fmt::Debug for HubRequest {
             Self::AccountSnapshot { proof, .. } => {
                 write!(f, "AccountSnapshot({:?})", proof.account())
             }
+            Self::AccountView { account, .. } => write!(f, "AccountView({account:?})"),
             Self::Triggers { account, .. } => write!(f, "Triggers({account:?})"),
             Self::Orders { account, .. } => write!(f, "Orders({account:?})"),
             Self::Equity { account, .. } => write!(f, "Equity({account:?})"),
@@ -303,6 +314,21 @@ impl Hub {
             });
         }
         Ok(self)
+    }
+
+    /// The instruments a venue was built with (no `Listed` output names
+    /// them), for pricing the collateral views' per-position margins and
+    /// economics (XM8-16; ADR 0024). After [`Self::with_feeds`], which
+    /// starts the held views afresh.
+    #[must_use]
+    pub fn with_specs(
+        mut self,
+        specs: impl IntoIterator<Item = xynthex_types::ValidatedSpec>,
+    ) -> Self {
+        for spec in specs {
+            self.held.define(spec);
+        }
+        self
     }
 
     /// Feed `id`'s released view.
@@ -458,6 +484,10 @@ impl Hub {
                 let answer = self.account_snapshot(proof.account(), queue, views);
                 let _ = reply.try_send(answer);
             }
+            HubRequest::AccountView { account, reply } => {
+                let answer = self.account_view(account);
+                let _ = reply.try_send(answer);
+            }
             HubRequest::Triggers { account, reply } => {
                 let answer = self
                     .registry
@@ -535,16 +565,25 @@ impl Hub {
             }
             other => other,
         };
-        let Some(mut snapshot) = self.reports.snapshot_of(registry.as_ref(), account) else {
+        let Some(mut snapshot) = self.account_view(account) else {
             return refuse(SnapshotRefused::NoStore, views);
         };
-        snapshot.collateral = self.held.last_sent(account);
         snapshot.equity = self.held.equity_history(account);
         self.reports.watch(registry.as_ref(), account, queue)?;
         if let Some(v) = views {
             self.held.subscribe(account, v);
         }
         Ok(snapshot)
+    }
+
+    /// The account's state as of its store's latest record, with the last
+    /// collateral view released to it and no equity curve: the one
+    /// snapshot both the WS account view and REST read (ADR 0024).
+    fn account_view(&self, account: AccountId) -> Option<crate::reports::AccountSnapshot> {
+        let registry = self.registry.as_ref()?;
+        let mut snapshot = self.reports.snapshot_of(registry.as_ref(), account)?;
+        snapshot.collateral = self.held.last_sent(account);
+        Some(snapshot)
     }
 
     /// Per-position margins on the collateral views (XM8-16): the M2

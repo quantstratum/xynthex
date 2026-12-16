@@ -4,8 +4,10 @@ Every order action of the WebSocket order entry is also a plain HTTPS
 call with your API key: place, replace and cancel limit and market
 orders (post only and reduce only too), stops, stop limits and take
 profits, cancel all your orders at once, list your open orders and
-triggers, read one order and your fills. The design is ADR 0022
-(`docs/adr/0022-rest-order-entry.md`), the reference
+triggers, read one order and your fills, and read your account view
+(positions, collateral and margin, liquidation, settlements and option
+Greeks). The design is ADR 0022 (`docs/adr/0022-rest-order-entry.md`)
+and, for the account view, ADR 0024, the reference
 `docs/design/gateway.md` 13.8.5 and the OpenAPI document
 (`/api/v1/openapi.json`, tag `Orders`).
 
@@ -191,6 +193,15 @@ at `through + 1`):
 curl -s -H "$auth" "$BASE/api/v1/fills?limit=10" | jq '{through, latest, fills}'
 ```
 
+A fill with `session` 0 is a liquidation order's: the venue closed part
+of your position. Positions closed by auto-deleveraging are not fills
+of an order; add `adl=true` to list them in their place, as the
+WebSocket `adlClose` reports (`type` tells the two apart):
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/fills?adl=true" | jq '.fills[] | select(.type == "adlClose")'
+```
+
 Triggers. A stop (market sell when the mark falls to a level), a stop
 limit (limit buy when the last trade rises to a level) and a take profit
 pair on the index that cancel each other (`oco`, any id you choose for
@@ -216,6 +227,51 @@ triggers with cancel on disconnect on):
 curl -s -H "$auth" "$BASE/api/v1/session"
 curl -s -H "$auth" -X DELETE "$BASE/api/v1/session"
 ```
+
+## The account view
+
+`GET /api/v1/account` answers what the WebSocket `accountSnapshot` holds,
+at one `seq`, in one call (its equity curve is `GET /api/v1/equity`):
+your open orders and triggers, your positions in lots, the last
+collateral view, the last liquidation record and your last settlements
+at expiry.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/account" \
+  | jq '{seq, positions, liquidation, settled, collateral: (.collateral | {seq, equity, collateral, im, mm})}'
+```
+
+- **Liquidation risk.** `collateral.equity` against `collateral.mm`
+  (cash quanta, `10^-cashDecimals` USDC; `GET /api/v1/run` gives
+  `cashDecimals`): below `mm` the venue liquidates the account.
+  `collateral.im` is what new orders must leave covered. Under the M2
+  rule `collateral.margins` splits `im` and `mm` per position.
+  `liquidation` is `null`, or `{state, outcome, seq, t}` of the last
+  liquidation record.
+- **Each position's economics.** `collateral.positions` has one row per
+  open position, at the collateral view's own `seq`: `lots`, `basis` (the
+  signed cash value at your entry prices), `entryPrice` (the average entry
+  price, USDC per unit of the underlying, the premium per unit for an
+  option), `mark` and `upnl` (unrealised PnL at that mark), and the
+  ledger's cumulative `realised`, `fees` and `funding`. Amounts are cash
+  quanta; `entryPrice` and `mark` are decimal strings.
+- **Option Greeks.** An option row has `greeks`: `forward` (the forward
+  published with the option's last mark), `iv` (the volatility that
+  prices that mark under Black-76, 0.8 for 80 percent), `unit` (per unit
+  of the underlying) and `position` (times `lots * lot * contractSize`),
+  each `{delta, gamma, vega, theta}`: `delta` in units of the underlying,
+  `vega` in USDC per volatility point, `theta` in USDC per day.
+  `collateral.greeks` sums the option positions per underlying.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/account" \
+  | jq '.collateral | {greeks, positions: [.positions[] | {instrument, lots, entryPrice, mark, upnl, realised, fees, funding, greeks: .greeks.position}]}'
+```
+
+The collateral view is released after your feed's marks of its input, so
+its `seq` may be older or newer than the answer's `seq`. The route needs
+the `trade` scope (403 `MissingScope` otherwise) and a token of a trading
+account (403 `NotExternal` for the operator's).
 
 ## Errors
 

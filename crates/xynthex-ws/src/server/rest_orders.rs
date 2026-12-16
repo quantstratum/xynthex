@@ -440,7 +440,8 @@ pub struct OrderView {
 #[serde(rename_all = "camelCase")]
 pub struct FillsAnswer {
     /// The account's fills, every session's, oldest first, as the WebSocket
-    /// `fill` reports (`acctSeq` orders them).
+    /// `fill` reports (`acctSeq` orders them); with `adl=true` its
+    /// `adlClose` reports too.
     #[schema(value_type = Vec<Object>)]
     pub fills: Vec<Value>,
     /// The last store position read: the next page is `from` = `through + 1`.
@@ -497,6 +498,10 @@ pub(crate) struct FillsQuery {
     from: Option<u64>,
     /// Most fills returned, 1 to 1,000 (also the default).
     limit: Option<u32>,
+    /// `true` also lists the account's auto-deleveraging closes, as the
+    /// WebSocket `adlClose` reports, in their place among the fills (ADR
+    /// 0024); `false` (the default) lists fills only.
+    adl: Option<bool>,
 }
 
 // ----- the session -----
@@ -1663,11 +1668,11 @@ pub(super) async fn rest_cancel_trigger(
     tag = "Orders",
     operation_id = "listFills",
     summary = "The account's fills",
-    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`.",
+    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`.",
     params(FillsQuery),
     responses(
         (status = 200, description = "A page of fills.", body = FillsAnswer),
-        (status = 400, description = "`from` or `limit` is not in range: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 400, description = "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1694,6 +1699,11 @@ pub(super) async fn rest_fills(
         Some(Ok(n)) if (1..=FILLS_PER_PAGE).contains(&n) => n,
         Some(_) => return error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
     };
+    let adl = match q.get("adl").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
+    };
     let Some(store) = s
         .orders
         .as_ref()
@@ -1701,8 +1711,10 @@ pub(super) async fn rest_fills(
     else {
         return error(StatusCode::FORBIDDEN, S1::NotExternal.name());
     };
-    let page = store.select(from, limit, |r| {
-        matches!(r.output, VenueOutput::Core(CoreOutput::Fill(_)))
+    let page = store.select(from, limit, |r| match r.output {
+        VenueOutput::Core(CoreOutput::Fill(_)) => true,
+        VenueOutput::Core(CoreOutput::AdlClose(_)) => adl,
+        _ => false,
     });
     let fills = s
         .render(caller.feed, &page.records)

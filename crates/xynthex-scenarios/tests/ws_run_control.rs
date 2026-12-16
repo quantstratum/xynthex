@@ -67,6 +67,20 @@ fn post(addr: std::net::SocketAddr, path: &str, token: Option<&str>, body: &str)
     (code, serde_json::from_str(body).unwrap_or(Value::Null))
 }
 
+fn get(addr: std::net::SocketAddr, path: &str, token: &str) -> (u16, Value) {
+    let mut s = std::net::TcpStream::connect(addr).expect("connect");
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("write");
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).expect("read");
+    let code: u16 = buf[9..12].parse().expect("status");
+    let body = buf.split("\r\n\r\n").nth(1).unwrap_or("");
+    (code, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
 fn server(control: Option<Arc<dyn RunControl>>) -> WsServer {
     server_with(control, None)
 }
@@ -249,6 +263,11 @@ fn an_account_only_key_is_403_missing_scope() {
     );
     assert_eq!((code, v["reason"].as_str()), (403, Some("MissingScope")));
     let (code, v) = post(addr, "/api/v1/orders", Some("not-a-key"), order);
+    assert_eq!((code, v["reason"].as_str()), (401, Some("NotAuthorized")));
+    // The account view (ADR 0024) needs the `trade` scope too.
+    let (code, v) = get(addr, "/api/v1/account", &account_only);
+    assert_eq!((code, v["reason"].as_str()), (403, Some("MissingScope")));
+    let (code, v) = get(addr, "/api/v1/account", "not-a-key");
     assert_eq!((code, v["reason"].as_str()), (401, Some("NotAuthorized")));
     let (code, v) = post(addr, "/api/v1/orders", Some(&trade), order);
     assert_eq!((code, v["reason"].as_str()), (404, Some("Unsupported")));

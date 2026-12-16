@@ -3718,11 +3718,13 @@ dependencies = [
  "orderbook-rs",
  "ordstate-core",
  "risk-rs",
+ "rust_decimal",
  "serde",
  "serde_json",
  "thiserror",
  "xynthex-core",
  "xynthex-driver",
+ "xynthex-kernels",
  "xynthex-tape",
  "xynthex-types",
 ]

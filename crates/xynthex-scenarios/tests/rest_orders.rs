@@ -390,7 +390,8 @@ impl Venue {
                     TRADES_KEPT,
                     COLLATERAL_HELD,
                 )
-                .expect("the feed is declared"),
+                .expect("the feed is declared")
+                .with_specs(xynthex_scenarios::rm2::specs(&cfg)),
         );
         let credentials =
             Arc::new(Credentials::new([(EXT, TOKEN.as_bytes().to_vec())]).expect("credentials"));
@@ -705,6 +706,44 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         let page = rest(addr, "GET", "/api/v1/fills?limit=1".into(), None).await;
         assert_eq!(page.body["fills"].as_array().map(Vec::len), Some(1), "{page:?}");
         assert_eq!(rest(addr, "GET", "/api/v1/fills?limit=0".into(), None).await.code, 400);
+        // ADR 0024: `adl=true` adds the ADL closes (none here); anything
+        // but `true` or `false` is refused.
+        let with_adl = rest(addr, "GET", "/api/v1/fills?adl=true".into(), None).await;
+        conforms("/api/v1/fills", "get", &with_adl);
+        assert_eq!(with_adl.body["fills"], fills.body["fills"], "{with_adl:?}");
+        assert_eq!(rest(addr, "GET", "/api/v1/fills?adl=yes".into(), None).await.code, 400);
+        // The account view (ADR 0024): the spot holding, in lots and with
+        // its economics once a collateral view after the fill is out.
+        let mut account = None;
+        let mut last = None;
+        for _ in 0..100 {
+            let a = rest(addr, "GET", "/api/v1/account".into(), None).await;
+            last = Some(a.body.clone());
+            assert_eq!(a.code, 200, "{a:?}");
+            conforms("/api/v1/account", "get", &a);
+            let held = a.body["collateral"]["positions"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|p| p["instrument"] == SPOT_ID.0));
+            if held {
+                account = Some(a);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let a = account.unwrap_or_else(|| panic!("a collateral view with the spot position: {last:?}"));
+        assert!(
+            a.body["positions"].as_array().expect("positions").iter().any(|p| p["instrument"] == SPOT_ID.0),
+            "{a:?}"
+        );
+        let spot = a.body["collateral"]["positions"]
+            .as_array()
+            .expect("economics")
+            .iter()
+            .find(|p| p["instrument"] == SPOT_ID.0)
+            .expect("the spot row")
+            .clone();
+        assert!(spot["entryPrice"].as_str().is_some() && spot["basis"].as_str().is_some(), "{spot}");
+        assert!(spot.get("greeks").is_none(), "{spot}");
 
         // Triggers: a stop (market child on the mark), a stop limit (limit
         // child on the last trade), a take profit pair on the index in one
