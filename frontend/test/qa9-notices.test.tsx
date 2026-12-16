@@ -127,7 +127,7 @@ describe('QA 54: one run change notice', () => {
     const { orders, next } = runChanged({ positions: 1, orders: 1 });
     const n = notice();
     expect(n?.textContent).toContain(
-      'Run aaaa·1111 ended: your 1 position and 1 order were closed · your account starts run bbbb·2222 with its balances',
+      'Run aaaa·1111 ended: your 1 position and 1 order were closed, and your balances were reset to your starting funds for run bbbb·2222',
     );
     // No second banner saying the same.
     expect(document.body.textContent).not.toContain('A new run started');
@@ -155,9 +155,11 @@ describe('QA 54: one run change notice', () => {
     expect(notice()?.textContent).toContain('ended: your 1 position was closed ·');
   });
 
-  it('nothing held: "New run started" with Reopen and no Dismiss; gone once the session is open', () => {
+  it('nothing held: "New run started" (balances reset) with Reopen and no Dismiss; gone once the session is open', () => {
     const { next } = runChanged({ positions: 0, orders: 0 });
-    expect(notice()?.textContent).toBe('New run startedReopen order session');
+    expect(notice()?.textContent).toBe(
+      'New run started: your balances were reset to your starting funds, with no positions or ordersReopen order session',
+    );
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     expect(reopenButtons()).toHaveLength(1);
     fireEvent.click(reopenButtons()[0] as HTMLElement);
