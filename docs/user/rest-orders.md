@@ -276,6 +276,12 @@ from your last collateral view; `seq` and `t` are that view's, so when
   run under the scenario margin rule margins the account as one
   portfolio and sends them on no row.
 
+`realised` excludes fees and funding. The web's Positions panel shows
+these rows from the WebSocket `collateral` view: its **Avg entry** is
+`entryPrice`, its **uPnL** is `basis` valued at the mark shown, and its
+**rPnL net** column is `realised` minus `fees` (before funding), so it
+differs from `realised` by the fees paid.
+
 ```sh
 curl -s -H "$auth" "$BASE/api/v1/positions" | jq '{seq, next, positions}'
 ```

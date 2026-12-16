@@ -282,7 +282,7 @@ describe('H3, N3: positions show fill-derived figures only when the fills add up
     // On screen: the tick's decimals and money at 2; the exact value is the title.
     expect(screen.getByText('1,505.00').getAttribute('title')).toBe('1505.0000'); // avg entry
     expect(screen.getByText('▲ +10.00')).toBeTruthy(); // uPnL (1510 - 1505) * 2
-    expect(screen.getByText(/rPnL is after the fees the server sends/)).toBeTruthy();
+    expect(screen.getByText(/rPnL net is realised minus\s+fees, before funding/)).toBeTruthy();
     act(() => {
       s.emit({ type: 'replayGap', oldest: '1001' });
     });

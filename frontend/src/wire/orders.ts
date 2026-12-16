@@ -404,6 +404,39 @@ export interface CollateralView {
    * scenario rule, which margins the account as one portfolio.
    */
   readonly margins?: readonly PositionMargin[];
+  /**
+   * Each open position's economics at the view's own input (ADR 0024,
+   * gateway.md 13.8.4): the ledger's counters, entry price and unrealised
+   * PnL at the mark. Absent when the account holds nothing.
+   */
+  readonly positions?: readonly PositionEconomics[];
+}
+
+/**
+ * One open position's economics in a collateral view (ADR 0024). Money
+ * (`basis`, `upnl`, `realised`, `fees`, `funding`) in cash quanta
+ * (`10^-cashDecimals` USDC); `entryPrice` and `mark` decimals in USDC per
+ * unit of the underlying (the premium per unit for an option), not ticks.
+ */
+export interface PositionEconomics {
+  /** Opaque and stable for the run; today the instrument id in decimal. */
+  readonly positionId: string;
+  readonly instrument: InstrumentId;
+  readonly lots: PositionLots;
+  /** Signed cash value at the entry prices: positive long, negative short. */
+  readonly basis: Quanta;
+  /** `basis / (lots * lot * contractSize)`, half to even to 12 places. */
+  readonly entryPrice?: PublishedDecimal;
+  /** The instrument's last mark at the view; absent before the first. */
+  readonly mark?: PublishedDecimal;
+  /** Unrealised PnL at `mark`; absent with no mark. */
+  readonly upnl?: Quanta;
+  /** Cumulative realised PnL, before fees and funding. */
+  readonly realised: Quanta;
+  /** Cumulative fees; negative for net rebates. */
+  readonly fees: Quanta;
+  /** Cumulative funding received; negative if paid. */
+  readonly funding: Quanta;
 }
 
 /** One position's margin in a collateral view (XM8-16). */
@@ -671,6 +704,24 @@ function collateral(o: Obj): CollateralView {
           }),
         }
       : {}),
+    ...('positions' in o
+      ? { positions: arr(o, 'positions').map((v) => positionEconomics(obj(v, 'position'))) }
+      : {}),
+  };
+}
+
+function positionEconomics(o: Obj): PositionEconomics {
+  return {
+    positionId: str(o, 'positionId'),
+    instrument: u32(o, 'instrument'),
+    lots: position(o, 'lots'),
+    basis: quanta(o, 'basis'),
+    ...('entryPrice' in o ? { entryPrice: published(o, 'entryPrice') } : {}),
+    ...('mark' in o ? { mark: published(o, 'mark') } : {}),
+    ...('upnl' in o ? { upnl: quanta(o, 'upnl') } : {}),
+    realised: quanta(o, 'realised'),
+    fees: quanta(o, 'fees'),
+    funding: quanta(o, 'funding'),
   };
 }
 

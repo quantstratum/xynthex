@@ -81,6 +81,7 @@ import {
   affordableLots,
   quantaExact,
   exactDiv,
+  exactRound,
 } from '../units';
 import { priceProblem, qtyProblem } from './fieldProblems';
 import { shownNow, shownTitle } from '../store/greeks';
@@ -94,7 +95,15 @@ import {
 } from '../store/optionTicket';
 import { exactGeometry } from './chart/geometry';
 import type { InstrumentId, Unknown } from '../wire/messages';
-import type { Cod, OpenOrder, OrderSide, OrdType, PositionView, Tif } from '../wire/orders';
+import type {
+  Cod,
+  OpenOrder,
+  OrderSide,
+  OrdType,
+  PositionEconomics,
+  PositionView,
+  Tif,
+} from '../wire/orders';
 import { useCompact, usePrinting, useStoreKey } from './hooks';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
@@ -432,13 +441,21 @@ export function TicketPanel({
   const endedRun = orders.account.runEnded() || phase === 'sealing';
   // The order type and TIF from before a Close prefill: the flatten's
   // market IOC is for that one order, then the user's own come back.
-  const [before, setBefore] = useState<{ ordType: OrdType; tif: Tif } | null>(null);
+  const [before, setBefore] = useState<{
+    ordType: OrdType;
+    tif: Tif;
+    reduceOnly: boolean;
+  } | null>(null);
   const restore = () => {
     if (before === null) return;
     setOrdType(before.ordType);
     setTif(before.tif);
+    setReduceOnly(before.reduceOnly);
     setBefore(null);
   };
+  // Bumped by a Close: the Stop tab starts over (no trigger, level or size
+  // left from before), since the Close is a market order (QA 37 N8).
+  const [stopForm, setStopForm] = useState(0);
   // In liquidation the ticket starts on the order that closes the shown
   // position: its side and size (at most the per-order maximum), market
   // IOC, since a resting order is cancelled at the next pass. Once per
@@ -477,6 +494,7 @@ export function TicketPanel({
       setOrdType('limit');
       if (before !== null) {
         setTif(before.tif);
+        setReduceOnly(before.reduceOnly);
         setBefore(null);
       }
     }
@@ -495,10 +513,15 @@ export function TicketPanel({
     if (prefill.close === true) {
       // The prefilled order is what the user acts on next: focus goes to it.
       setCloseFocus((n) => n + 1);
-      // A one-step flatten: never the last order's type, price or TIF.
-      setBefore((b) => b ?? { ordType, tif });
+      // A one-step flatten: never the last order's type, price or TIF, and
+      // never the Stop tab's trigger (QA 37 N8). Reduce only, so a position
+      // that changed before Send cannot open the other side (N9).
+      setBefore((b) => b ?? { ordType, tif, reduceOnly });
+      setStopTab(false);
+      setStopForm((n) => n + 1);
       setOrdType('market');
       setTif('ioc');
+      setReduceOnly(true);
       setPrice('');
       setMessage(null);
     }
@@ -809,9 +832,10 @@ export function TicketPanel({
                   aria-pressed={ordType === t && !onStop}
                   onClick={() => {
                     setStopTab(false);
-                    // Leaving the Close's market IOC: the user's own TIF is back, as shown.
+                    // Leaving the Close's market IOC: the user's own TIF and Reduce only are back, as shown.
                     if (before !== null) {
                       setTif(before.tif);
+                      setReduceOnly(before.reduceOnly);
                       setBefore(null);
                     }
                     setOrdType(t);
@@ -1276,6 +1300,7 @@ export function TicketPanel({
           It is the ticket's Stop tab, kept (hidden) under the other tabs so what was typed in it stays. */}
       <div ref={stopRef} className={styles.stopsTab} hidden={!onStop}>
         <StopTab
+          key={stopForm}
           orders={orders}
           instrument={i}
           market={market}
@@ -2620,10 +2645,97 @@ function DeltaCell({ market, i, lots }: { market: MarketStore; i: Instrument; lo
   );
 }
 
+/** A position's entry, uPnL and net rPnL, and where they came from. */
+export interface PositionFigures {
+  /** The average entry price: shown at the tick's scale, `fine` for the title. */
+  readonly avg: { readonly shown: Exact; readonly fine: string } | null;
+  /** Unrealised PnL at the mark, USDC. */
+  readonly upnl: Exact | null;
+  /** Realised PnL net of fees (the API's `realised` minus `fees`), USDC. */
+  readonly rpnl: Exact | null;
+  /** `rpnl` is gross: fills from an older server carry no fee. */
+  readonly gross: boolean;
+  /** `view`: the collateral view's row; `fills`: this run's fills; `none`: neither. */
+  readonly source: 'view' | 'fills' | 'none';
+}
+
+/** The collateral view's economics row for `id`, if it holds this size (else it is older than the position). */
+export function viewRow(
+  account: AccountStore,
+  id: InstrumentId,
+  lots: bigint,
+): PositionEconomics | null {
+  const row = account.collateralView()?.positions?.find((r) => r.instrument === id);
+  return row !== undefined && row.lots === lots ? row : null;
+}
+
 /**
- * One position: size from the account view; average entry and PnL derived
- * from this run's fills and the mark, shown only when the fills the client
- * saw add up to the view's position (else part of the history is missing).
+ * A position's figures (QA 37 N10): from the account view's collateral
+ * row (ADR 0024), which needs no order session and no fill history; else
+ * derived from this run's fills when they add up to the view's position.
+ * uPnL is at the mark shown beside it (the row's basis at that mark), the
+ * row's own `upnl` while no mark is known.
+ */
+export function positionFigures(
+  account: AccountStore,
+  i: Instrument,
+  lots: bigint,
+  mark: PublishedDecimal | null,
+): PositionFigures {
+  const scale = priceDecimals(i.tick);
+  const d = account.decimals();
+  const row = d === null ? null : viewRow(account, i.id, lots);
+  if (row !== null && d !== null) {
+    const atMark =
+      mark === null
+        ? null
+        : exactMul(
+            exactMul(exactMul(exact(mark), exactInt(lots)), exact(i.lot)),
+            exact(i.contractSize),
+          );
+    const upnl =
+      atMark !== null
+        ? exactSub(atMark, quantaExact(row.basis, d))
+        : row.upnl === undefined
+          ? null
+          : quantaExact(row.upnl, d);
+    return {
+      avg:
+        row.entryPrice === undefined
+          ? null
+          : {
+              shown: exactRound(exact(row.entryPrice), scale),
+              fine: formatPublished(row.entryPrice),
+            },
+      upnl,
+      rpnl: quantaExact(row.realised - row.fees, d),
+      gross: false,
+      source: 'view',
+    };
+  }
+  const { stats, complete } = positionStats(account, i.id, lots);
+  if (!complete) return { avg: null, upnl: null, rpnl: null, gross: false, source: 'none' };
+  const avg = averagePrice(stats, i, scale);
+  const avgFine = averagePrice(stats, i, scale + 2);
+  const net = d === null ? null : ledgerRealisedNet(account.runFills(i.id), specOf(i), d);
+  return {
+    avg: avg === null ? null : { shown: avg, fine: avgFine === null ? '' : formatExact(avgFine) },
+    upnl: mark === null ? null : unrealized(stats, mark, i),
+    rpnl: net ?? quoteOf(stats.realized, i),
+    gross: net === null,
+    source: 'fills',
+  };
+}
+
+/** The rPnL column's header title (QA 37 N11): net of fees, unlike the API's `realised`. */
+export const RPNL_NET_TITLE =
+  "Realized PnL net of fees: the API's realised minus fees (before funding)";
+
+/**
+ * One position: size from the account view; average entry and PnL from
+ * the collateral view's row for it, else derived from this run's fills and
+ * the mark, shown only when the fills the client saw add up to the view's
+ * position (else part of the history is missing).
  */
 function PositionRow({
   orders,
@@ -2651,7 +2763,8 @@ function PositionRow({
   useStoreKey(market, wide ? 'reference' : 'none');
   useStoreKey(market, wide ? 'clock' : 'none');
   useStoreKey(market, `instrument:${id}`);
-  useAccount(orders.account, wide ? 'collateral' : 'none');
+  // The figures come from the collateral view's row (QA 37 N10), in both layouts.
+  useAccount(orders.account, 'collateral');
   const i = lookup(market, id);
   if (i === null) {
     return (
@@ -2664,17 +2777,12 @@ function PositionRow({
       </tr>
     );
   }
-  const { stats, complete } = positionStats(orders.account, id, lots);
   const scale = priceDecimals(i.tick);
-  // Shown rounded once, at the tick's scale; the title has two decimals more.
-  const avg = complete ? averagePrice(stats, i, scale) : null;
-  const avgFine = complete ? averagePrice(stats, i, scale + 2) : null;
   const mark = market.mark(id);
   const cash = MONEY_DECIMALS;
-  const upnl = complete && mark !== null ? unrealized(stats, mark, i) : null;
-  const d = orders.account.decimals();
-  const net = d === null ? null : ledgerRealisedNet(orders.account.runFills(id), specOf(i), d);
-  const rpnl = complete ? (net ?? quoteOf(stats.realized, i)) : null;
+  // Shown rounded once, at the tick's scale; the title is finer.
+  const { avg, upnl, rpnl, gross, source } = positionFigures(orders.account, i, lots, mark);
+  const complete = source !== 'none';
   const absLots = lots < 0n ? -lots : lots;
   const notionalAtMark =
     mark === null
@@ -2683,7 +2791,8 @@ function PositionRow({
           exactMul(exactMul(exact(mark), exactInt(absLots)), exact(i.lot)),
           exact(i.contractSize),
         );
-  const missing = 'Fills before this client connected, or before a replay gap, are missing';
+  const missing =
+    'Not in the last collateral view, and fills before this client connected, or before a replay gap, are missing';
   const pnl = (v: Exact | null) => (v === null ? '—' : signed(v, cash));
   return (
     <tr
@@ -2703,8 +2812,8 @@ function PositionRow({
         {lots === 0n ? '' : sideBadge(lots > 0n ? 'long' : 'short')}
       </td>
       <td>{showQuantity(absLots as Lots, i.lot)}</td>
-      <td title={complete ? (avgFine === null ? undefined : formatExact(avgFine)) : missing}>
-        {avg === null ? '—' : showExact(avg, scale)}
+      <td title={complete ? (avg === null ? undefined : avg.fine) : missing}>
+        {avg === null ? '—' : showExact(avg.shown, scale)}
       </td>
       <td title={mark === null ? undefined : formatPublished(mark)}>
         {mark === null ? '—' : showPublished(mark, scale)}
@@ -2720,7 +2829,13 @@ function PositionRow({
       </td>
       <td
         className={rpnl === null ? '' : tone(rpnl, cash)}
-        title={complete ? (rpnl === null ? undefined : formatExact(rpnl)) : missing}
+        title={
+          complete
+            ? rpnl === null
+              ? undefined
+              : `${formatExact(rpnl)} ${gross ? '(gross: the fills carry no fee)' : '(net of fees)'}`
+            : missing
+        }
       >
         {pnl(rpnl)}
       </td>
@@ -2884,7 +2999,7 @@ export function Positions({
               <th>Mark</th>
               <th>Notional</th>
               <th title="Unrealized PnL">uPnL</th>
-              <th title="Realized PnL">rPnL</th>
+              <th title={RPNL_NET_TITLE}>rPnL net</th>
               {wide && (
                 <th title="Options: Black-76 delta (derived) times size; linear: the size">
                   Delta
@@ -2930,9 +3045,11 @@ export function Positions({
             </span>
           </p>
           <p className={styles.footnote}>
-            <Icon name="warning" size={12} /> Avg entry, uPnL and rPnL are derived in the client
-            from this run&apos;s fills and the mark; rPnL is after the fees the server sends and
-            before funding. They show &quot;—&quot; while part of the fill history is missing.
+            <Icon name="warning" size={12} /> Avg entry, uPnL and rPnL net come from the account
+            view&apos;s last collateral view (uPnL at the mark shown); rPnL net is realised minus
+            fees, before funding (the API&apos;s realised excludes fees). Without that view they are
+            derived from this run&apos;s fills, and show &quot;—&quot; while part of the fill
+            history is missing.
           </p>
         </>
       )}
@@ -2956,9 +3073,9 @@ export function totalUnrealized(orders: OrdersClient, market: MarketStore): Exac
     const i = market.instrument(p.instrument);
     const mark = market.mark(p.instrument);
     if (i === undefined || mark === null) return null;
-    const { stats, complete } = positionStats(orders.account, p.instrument, p.lots);
-    if (!complete) return null;
-    sum = exactAdd(sum, unrealized(stats, mark, i));
+    const { upnl } = positionFigures(orders.account, i, p.lots, mark);
+    if (upnl === null) return null;
+    sum = exactAdd(sum, upnl);
   }
   return sum;
 }
@@ -2968,6 +3085,7 @@ function UnrealizedRow({ orders, market }: { orders: OrdersClient; market: Marke
   useStoreKey(market, 'clock');
   useAccount(orders.account, 'positions');
   useAccount(orders.account, 'events');
+  useAccount(orders.account, 'collateral');
   const u = totalUnrealized(orders, market);
   return (
     <div className={ui.row}>
