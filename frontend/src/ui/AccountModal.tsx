@@ -177,7 +177,7 @@ export const SIGN_IN_HELP =
  * token's own end is at most that end, so the account outlives it.
  */
 export function signInText(expiresAt: number): string {
-  return `Paste it in the login page's Account token field. It works until ${utcText(expiresAt)}, when this temporary account expires if left idle; trading with the token does not extend it. Logging out deletes the temporary account and this token with it: close the tab instead of logging out.`;
+  return `Paste it in the login page's Account token field. The token expires on ${utcText(expiresAt)}, even if you trade with it. Logging out deletes the temporary account and this token with it: close the tab instead of logging out.`;
 }
 
 const QUICK_USDC = [
