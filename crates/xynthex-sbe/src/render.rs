@@ -686,6 +686,29 @@ mod tests {
         assert_eq!((c.lo(), c.hi()), (u64::MAX - 49, -1), "a buy pays 5 x 10");
     }
 
+    /// ADR 0025: a settlement's cancel (a core `MassCancel` of the expiry
+    /// input, marked `expired`) is `cancelReason` 11; another mass cancel
+    /// keeps 5.
+    #[test]
+    fn a_settlement_cancel_is_expired() {
+        use xynthex_core::outputs::{CancelReason, Terminal};
+        let known = |_: InstrumentId| Some(10);
+        for (expired, want) in [(true, CANCEL_EXPIRED), (false, 5)] {
+            let mut r = accepted(0);
+            r.output = VenueOutput::Core(CoreOutput::Done {
+                order: OrderId(1),
+                terminal: Terminal::Cancelled(CancelReason::MassCancel),
+            });
+            r.expired = expired;
+            let f = record(&r, false, &known)
+                .expect("rendered")
+                .expect("a frame");
+            let d = <codec::OrderDoneDecoder as ironsbe_core::decoder::SbeDecoder>::decode(&f)
+                .expect("decode");
+            assert_eq!(d.cancel_reason(), want);
+        }
+    }
+
     /// XM8-14: a fill report carries the fee the ledger charged that side,
     /// a rebate negative, in the `fee` field of schema version 2.
     #[test]
