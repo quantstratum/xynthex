@@ -22,6 +22,7 @@ exclude = ["tests/s1.rs", "tests/dependencies.rs"]
 base64.workspace = true
 ed25519-dalek.workspace = true
 serde = { workspace = true, features = ["derive"] }
+rust_decimal.workspace = true
 serde_json = "1.0"
 thiserror.workspace = true
 orderbook-rs.workspace = true
@@ -29,6 +30,7 @@ ordstate-core.workspace = true
 risk-rs.workspace = true
 xynthex-core.workspace = true
 xynthex-driver.workspace = true
+xynthex-kernels.workspace = true
 xynthex-tape.workspace = true
 xynthex-types.workspace = true
 

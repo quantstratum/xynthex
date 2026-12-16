@@ -29,9 +29,7 @@ use xynthex_gateway::edge_limits::{Class, RateLimiter};
 use xynthex_gateway::feeds::{HeldCollateral, ViewState};
 use xynthex_gateway::outbound::{Outbound, OutboundState};
 use xynthex_gateway::registry::{GatewaySession, LogonOutcome, LogonRefused};
-use xynthex_gateway::reports::{
-    AccountSnapshot, LiquidationPhase, Record, ReplayCursor, SnapshotRefused,
-};
+use xynthex_gateway::reports::{AccountSnapshot, Record, ReplayCursor, SnapshotRefused};
 use xynthex_gateway::s1::S1;
 use xynthex_types::AccountId;
 
@@ -39,10 +37,8 @@ use crate::account::AccountView;
 use crate::orders::{self, EdgeRefusal, OrderBookOfSession};
 use crate::reasons;
 use crate::render;
-use crate::wire::{Digits, Digits128, Published, Server as Frame};
-use crate::wire_orders::{
-    Liquidation, OpenOrder, OrderClient, OrderServer, SettledRow, Signed, SignedLots,
-};
+use crate::wire::{Digits, Server as Frame};
+use crate::wire_orders::{OrderClient, OrderServer};
 
 /// Records per recovery step (S7 replay cap).
 pub const REPLAY_STEP: usize = 1_000;
@@ -424,59 +420,7 @@ impl OrderConn {
             }
             None => return Err(vec![error(Some(id), unanswered)]),
         };
-        let orders = snap
-            .orders
-            .iter()
-            .map(|o| OpenOrder {
-                order_id: Digits(o.order.0),
-                cl_ord_id: Digits(o.cl_ord_id.0),
-                session: o.owner_session,
-                instrument: o.instrument.0,
-                side: render::side(o.side).to_owned(),
-                price: Digits128(o.price.0),
-                leaves: Digits(o.open.0),
-                cum_qty: Digits(o.filled.0),
-                status: match o.status {
-                    xynthex_gateway::reports::OrderStatus::PartiallyFilled => "partiallyFilled",
-                    _ => "new",
-                }
-                .to_owned(),
-            })
-            .collect();
-        let liquidation = snap.liquidation.map(|l| {
-            let (state, outcome) = match l.phase {
-                LiquidationPhase::Started => ("started", "none"),
-                LiquidationPhase::Ended(o) => ("ended", render::outcome(o)),
-            };
-            Liquidation {
-                state: state.to_owned(),
-                outcome: outcome.to_owned(),
-                seq: Digits(l.seq),
-                t: Digits(l.t.0),
-            }
-        });
-        let triggers = snap
-            .triggers
-            .iter()
-            .map(|t| render::trigger_row(t.id, t.owner_session, &t.trigger));
-        let view = AccountView::seeded(
-            snap.seq,
-            snap.t.0,
-            orders,
-            snap.positions.iter().map(|(i, l)| (i.0, *l)),
-            liquidation,
-            snap.collateral.as_deref(),
-        )
-        .with_triggers(triggers)
-        .with_equity(snap.equity.iter().map(|p| (p.t.0, p.equity)))
-        .with_settled(snap.settled.iter().map(|s| SettledRow {
-            seq: Digits(s.seq),
-            t: Digits(s.t.0),
-            instrument: s.instrument.0,
-            lots: SignedLots(s.lots),
-            price: Published::from(s.price),
-            cash: Signed(s.cash),
-        }));
+        let view = AccountView::of_snapshot(&snap);
         let frame = view.snapshot(id);
         self.view = Some(view);
         self.records = Some(records);

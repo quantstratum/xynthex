@@ -109,6 +109,7 @@ export const S1_REASONS = [
   'ReduceOnly',
   'PostOnlyWouldCross',
   'ReduceOnlyWouldIncrease',
+  'UnknownPosition',
 ] as const;
 export type Reason = (typeof S1_REASONS)[number];
 

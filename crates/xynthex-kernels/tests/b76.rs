@@ -195,3 +195,87 @@ const GOLDEN_DECIMAL: [&str; 5] = [
     "0.0166554677445418519710074179 0.5166554677444992194068618118",
     "0 0",
 ];
+
+/// ADR 0024: the Greeks are the derivatives of [`undiscounted`]: central
+/// differences agree, puts and calls share gamma, vega and theta, and
+/// `delta_call - delta_put = 1`.
+#[test]
+fn greeks_are_the_derivatives_of_the_price() {
+    use xynthex_kernels::b76::greeks;
+    for (f, k, sigma, tau) in [
+        (100.0, 100.0, 0.8, 0.25),
+        (100.0, 130.0, 0.6, 0.1),
+        (3000.0, 2800.0, 0.5, 7.0 / 365.0),
+    ] {
+        let price = |call: bool, f: f64, s: f64, t: f64| {
+            let (c, p) = undiscounted(f, k, s, t);
+            if call { c } else { p }
+        };
+        let (c, p) = (
+            greeks(true, f, k, sigma, tau).unwrap(),
+            greeks(false, f, k, sigma, tau).unwrap(),
+        );
+        assert!((c.delta - p.delta - 1.0).abs() < 1e-15);
+        assert_eq!((c.gamma, c.vega, c.theta), (p.gamma, p.vega, p.theta));
+        for (call, g) in [(true, c), (false, p)] {
+            let h = f * 1e-4;
+            let delta =
+                (price(call, f + h, sigma, tau) - price(call, f - h, sigma, tau)) / (2.0 * h);
+            let gamma = (price(call, f + h, sigma, tau) - 2.0 * price(call, f, sigma, tau)
+                + price(call, f - h, sigma, tau))
+                / (h * h);
+            let hs = 1e-6;
+            let vega =
+                (price(call, f, sigma + hs, tau) - price(call, f, sigma - hs, tau)) / (2.0 * hs);
+            let ht = tau * 1e-6;
+            let theta =
+                -(price(call, f, sigma, tau + ht) - price(call, f, sigma, tau - ht)) / (2.0 * ht);
+            assert!((g.delta - delta).abs() < 1e-7, "delta {} {delta}", g.delta);
+            assert!(
+                (g.gamma - gamma).abs() < 1e-4 * gamma.abs().max(1e-6),
+                "gamma {} {gamma}",
+                g.gamma
+            );
+            assert!(
+                (g.vega - vega).abs() < 1e-6 * vega.abs().max(1.0),
+                "vega {} {vega}",
+                g.vega
+            );
+            assert!(
+                (g.theta - theta).abs() < 1e-5 * theta.abs().max(1.0),
+                "theta {} {theta}",
+                g.theta
+            );
+        }
+    }
+    assert!(
+        greeks(true, 100.0, 100.0, 0.0, 0.25).is_none(),
+        "no variance"
+    );
+    assert!(greeks(true, 100.0, 100.0, 0.8, 0.0).is_none(), "no time");
+}
+
+/// ADR 0024: the Greeks in canonical `Decimal` serialization, compared in
+/// both CI jobs, as [`golden_decimal_prices`].
+#[test]
+fn golden_decimal_greeks() {
+    use xynthex_kernels::b76::greeks_decimal;
+    let d = |v: &str| v.parse::<Decimal>().unwrap();
+    let got: Vec<String> = [(true, "100", "100"), (false, "100", "130")]
+        .iter()
+        .map(|(call, f, k)| {
+            let g = greeks_decimal(*call, d(f), d(k), d("0.8"), d("0.25")).unwrap();
+            format!("{} {} {} {}", g[0], g[1], g[2], g[3])
+        })
+        .collect();
+    assert_eq!(got, GOLDEN_GREEKS);
+    assert!(matches!(
+        greeks_decimal(true, d("100"), d("100"), d("0"), d("0.25")),
+        Err(B76Error::InvalidInput("sigma"))
+    ));
+}
+
+const GOLDEN_GREEKS: [&str; 2] = [
+    "0.5792597094391029877158416638 0.0097760673493863976812878747 19.552134698772793086618548832 -31.283415518036470359675149657",
+    "-0.6757728886059006789821523851 0.0089890756750115770323805720 17.978151350023154009249992665 -28.765042160037047835885459782",
+];

@@ -62,6 +62,7 @@ use crate::wire::{Digits, Digits128, Published, Server as Frame};
 use crate::wire_orders::OrderClient;
 
 pub(crate) mod rest_orders;
+pub(crate) mod rest_positions;
 
 /// What the hub gives the edge: requests through its inbox.
 pub trait HubPort: Send + Sync + 'static {
@@ -457,6 +458,12 @@ impl WsServer {
                             get(rest_orders::rest_session).delete(rest_orders::rest_close_session),
                         )
                         .route("/api/v1/equity", get(rest_equity))
+                        .route("/api/v1/account", get(rest_account))
+                        .route("/api/v1/positions", get(rest_positions::rest_positions))
+                        .route(
+                            "/api/v1/positions/{positionId}",
+                            get(rest_positions::rest_position),
+                        )
                         .route("/api/v1/run", get(rest_run))
                         .route("/api/v1/status", get(rest_status))
                         .route("/api/v1/openapi.json", get(rest_openapi))
@@ -2847,6 +2854,48 @@ async fn rest_equity(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respon
                 })
                 .collect();
             axum::Json(json!({ "equity": rows })).into_response()
+        }
+        Some(None) => error(StatusCode::FORBIDDEN, S1::NotExternal.name()),
+        None => error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal()),
+    }
+}
+
+/// `GET /api/v1/account` (ADR 0024): the token's account's totals in one
+/// answer, from the same hub snapshot and conversion as the WS
+/// `accountSnapshot`, at one `seq`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/account",
+    tag = "Account",
+    operation_id = "getAccount",
+    summary = "The account view: balances, collateral and margin, liquidation, settlements",
+    description = "The token's account in one consistent answer at one `seq`: the totals of its last released collateral view (cash, XYZ, equity, collateral, `im`, `mm`), its last liquidation record, its last settlements at expiry and the number of its open positions. The same state as the WebSocket `accountSnapshot` at that `seq`; the positions themselves are `GET /api/v1/positions`, the orders and triggers `GET /api/v1/orders` and `/triggers`, the equity curve `GET /api/v1/equity`. The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
+    responses(
+        (status = 200, description = "The account view.", body = crate::wire_orders::AccountAnswer),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
+async fn rest_account(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    let account = match role(&s, &headers) {
+        Ok(Role::Account { account, .. }) => account,
+        Ok(Role::Operator { .. }) => {
+            return error(StatusCode::FORBIDDEN, S1::NotExternal.name());
+        }
+        Err(e) => return *e,
+    };
+    let (tx, rx) = sync_channel(1);
+    if s.hub
+        .request(HubRequest::AccountView { account, reply: tx })
+        .is_err()
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal());
+    }
+    match ask(rx, s.cfg.hub_answer_timeout).await {
+        Some(Some(snap)) => {
+            axum::Json(crate::account::AccountView::of_snapshot(&snap).answer()).into_response()
         }
         Some(None) => error(StatusCode::FORBIDDEN, S1::NotExternal.name()),
         None => error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal()),

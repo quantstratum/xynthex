@@ -390,7 +390,8 @@ impl Venue {
                     TRADES_KEPT,
                     COLLATERAL_HELD,
                 )
-                .expect("the feed is declared"),
+                .expect("the feed is declared")
+                .with_specs(xynthex_scenarios::rm2::specs(&cfg)),
         );
         let credentials =
             Arc::new(Credentials::new([(EXT, TOKEN.as_bytes().to_vec())]).expect("credentials"));
@@ -705,6 +706,67 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         let page = rest(addr, "GET", "/api/v1/fills?limit=1".into(), None).await;
         assert_eq!(page.body["fills"].as_array().map(Vec::len), Some(1), "{page:?}");
         assert_eq!(rest(addr, "GET", "/api/v1/fills?limit=0".into(), None).await.code, 400);
+        // ADR 0024: `adl=true` adds the ADL closes (none here); anything
+        // but `true` or `false` is refused.
+        let with_adl = rest(addr, "GET", "/api/v1/fills?adl=true".into(), None).await;
+        conforms("/api/v1/fills", "get", &with_adl);
+        assert_eq!(with_adl.body["fills"], fills.body["fills"], "{with_adl:?}");
+        assert_eq!(rest(addr, "GET", "/api/v1/fills?adl=yes".into(), None).await.code, 400);
+        // The account view (ADR 0024): the spot holding, in lots and with
+        // its economics once a collateral view after the fill is out.
+        // The account view (ADR 0024): totals, liquidation, settlements and
+        // a position count; the positions are `GET /api/v1/positions`, from
+        // the same released collateral view.
+        let mut found = None;
+        let mut last = None;
+        for _ in 0..100 {
+            let a = rest(addr, "GET", "/api/v1/positions?kind=spot".into(), None).await;
+            last = Some(a.body.clone());
+            assert_eq!(a.code, 200, "{a:?}");
+            conforms("/api/v1/positions", "get", &a);
+            if a.body["positions"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|p| p["instrument"] == SPOT_ID.0))
+            {
+                found = Some(a);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let p = found.unwrap_or_else(|| panic!("a collateral view with the spot position: {last:?}"));
+        let spot = p.body["positions"][0].clone();
+        let id = spot["positionId"].as_str().expect("positionId").to_owned();
+        assert_eq!(id, SPOT_ID.0.to_string());
+        assert!(spot["entryPrice"].as_str().is_some() && spot["basis"].as_str().is_some(), "{spot}");
+        assert!(spot.get("greeks").is_none() && p.body.get("greeks").is_none(), "{p:?}");
+        let a = rest(addr, "GET", "/api/v1/account".into(), None).await;
+        assert_eq!(a.code, 200, "{a:?}");
+        conforms("/api/v1/account", "get", &a);
+        assert!(a.body["positionCount"].as_u64().is_some_and(|n| n >= 1), "{a:?}");
+        assert!(a.body["collateral"]["mm"].as_str().is_some() && a.body.get("positions").is_none(), "{a:?}");
+        let one = rest(addr, "GET", format!("/api/v1/positions/{id}?includeGreeks=true"), None).await;
+        assert_eq!(one.code, 200, "{one:?}");
+        conforms("/api/v1/positions/{positionId}", "get", &one);
+        assert_eq!(one.body["position"]["positionId"], id.as_str());
+        assert!(one.body["position"].get("greeks").is_none(), "spot has no Greeks");
+        let none = rest(addr, "GET", "/api/v1/positions/999999".into(), None).await;
+        assert_eq!((none.code, none.body["reason"].as_str()), (404, Some("UnknownPosition")), "{none:?}");
+        let listed = rest(
+            addr,
+            "GET",
+            format!("/api/v1/positions?positionId={id}&ids=999999&includeGreeks=true&limit=1"),
+            None,
+        )
+        .await;
+        assert_eq!(listed.code, 200, "{listed:?}");
+        conforms("/api/v1/positions", "get", &listed);
+        assert_eq!(listed.body["positions"][0]["positionId"], id.as_str());
+        assert_eq!(listed.body["missing"], json!(["999999"]), "{listed:?}");
+        assert!(listed.body["greeks"].is_array(), "includeGreeks adds the totals: {listed:?}");
+        for bad in ["/api/v1/positions?kind=swap", "/api/v1/positions?limit=0", "/api/v1/positions?includeGreeks=1"] {
+            let r = rest(addr, "GET", bad.into(), None).await;
+            assert_eq!((r.code, r.body["reason"].as_str()), (400, Some("Unsupported")), "{bad}: {r:?}");
+        }
 
         // Triggers: a stop (market child on the mark), a stop limit (limit
         // child on the last trade), a take profit pair on the index in one

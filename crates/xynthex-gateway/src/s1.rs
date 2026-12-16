@@ -73,6 +73,7 @@ s1! {
     31 ReduceOnly,
     32 PostOnlyWouldCross,
     33 ReduceOnlyWouldIncrease,
+    34 UnknownPosition,
 }
 
 impl S1 {

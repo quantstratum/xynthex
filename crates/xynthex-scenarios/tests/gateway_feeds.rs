@@ -1466,3 +1466,275 @@ fn a_snapshot_of_an_account_with_no_feed_has_no_views() {
         "the records still flow"
     );
 }
+
+/// ADR 0024: REST `GET /api/v1/account` and the WS `accountSnapshot` read
+/// one hub snapshot through one conversion: asked at the same hub step,
+/// the REST answer's `seq`, `t`, orders, triggers, positions, collateral
+/// (each position's economics and an option's Greeks included),
+/// liquidation and settlements are the WS frame's.
+#[test]
+fn rest_and_ws_read_one_account_snapshot() {
+    use serde_json::{Value, json};
+    use std::sync::mpsc::sync_channel;
+    use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
+    use xynthex_core::ledger::{SettlementRecord, SettlementRow};
+    use xynthex_core::lifecycle::ExpiryRecord;
+    use xynthex_core::orders::Owner;
+    use xynthex_core::outputs::{Fill, Liquidity};
+    use xynthex_core::reference::{ForwardRule, MarkBranch, MarkEvent, MarkForward};
+    use xynthex_driver::scheduler::{HubNotice, IngressLimits};
+    use xynthex_gateway::Registry;
+    use xynthex_gateway::hub::HubRequest;
+    use xynthex_types::{
+        AssetCode, CashQuantum, ClOrdId, DatedTerms, Decimal, ExecId, FeeScheduleId,
+        InstrumentKind, InstrumentSpec, OptionRight, OrderId, Seq, SessionId, TradeId,
+    };
+    const DAY: u64 = 86_400_000_000_000;
+    let (perp, call) = (InstrumentId(1), InstrumentId(2));
+    let listed = |id: InstrumentId, kind: InstrumentKind, dated: Option<DatedTerms>| {
+        let mut spec = InstrumentSpec {
+            id,
+            symbol: String::new(),
+            kind,
+            underlying: AssetCode::new("XYZ").unwrap(),
+            quote: AssetCode::new("USDC").unwrap(),
+            settlement: AssetCode::new("USDC").unwrap(),
+            contract_size: Decimal::ONE,
+            tick: Decimal::new(1, 2),
+            lot: Decimal::new(1, 1),
+            min_qty: Lots(1),
+            max_qty: Lots(1_000),
+            fee_schedule: FeeScheduleId(0),
+            dated,
+        };
+        spec.symbol = spec.canonical_symbol().unwrap();
+        let fees = FeeSchedule {
+            maker_bps: Decimal::ZERO,
+            taker_bps: Decimal::ZERO,
+            basis: FeeBasis::Notional,
+        };
+        VenueOutput::Listed(spec.validate(CashQuantum::MICRO).unwrap(), Ticks(1), fees)
+    };
+    let expiry = SimTime(DAY * 30);
+    let dated = DatedTerms {
+        expiry,
+        listing_time: SimTime(0),
+        settlement_window: SimDuration(DAY),
+        date_key: None,
+    };
+    let account = xynthex_core::sessions::ExternalAccount {
+        account: EXT,
+        cash: xynthex_types::CashQ(10_000_000_000_000),
+        base: xynthex_types::BaseQ(0),
+        inbound_latency_ns: 0,
+        max_sessions: 1,
+        cancel_on_disconnect: true,
+        feed: xynthex_types::FeedId(1),
+    };
+    let (_ingress, registry) =
+        Registry::with_ingress(IngressLimits::default(), SimTime(0), (), [account]);
+    let feeds = [spec(1, LatencyModel::Fixed(SimDuration(0)))];
+    let mut hub = Hub::new(Arc::clone(&registry))
+        .with_feeds(&feeds, [(EXT, 1)], TRADES_KEPT, COLLATERAL_HELD)
+        .unwrap()
+        .with_margin(Some((
+            xynthex_core::ledger::collateral::MarginParams::default(),
+            CashQuantum::MICRO,
+        )));
+    let accepted = |order: u64, instrument| {
+        VenueOutput::Core(CoreOutput::Accepted {
+            order: OrderId(order),
+            owner: Owner::Session(SessionId(1)),
+            cl_ord_id: ClOrdId(order),
+            instrument,
+            limit: Ticks(10_000),
+        })
+    };
+    let fill = |order: u64, instrument, price: u128, qty: u64, fee: i128| {
+        VenueOutput::Core(CoreOutput::Fill(Fill {
+            exec: ExecId {
+                seq: Seq(2),
+                index: 0,
+            },
+            trade: TradeId(order),
+            order: OrderId(order),
+            account: EXT,
+            instrument,
+            side: Side::Buy,
+            liquidity: Liquidity::Taker,
+            price: Ticks(price),
+            qty: Lots(qty),
+            leaves: Lots(0),
+            fee,
+        }))
+    };
+    let mark = |instrument, value: Decimal, forward: Option<Decimal>| {
+        VenueOutput::Mark(MarkEvent {
+            instrument,
+            t: SimTime(2),
+            value,
+            branch: MarkBranch::Model,
+            forward: forward.map(|value| MarkForward {
+                value,
+                rule: ForwardRule::SameExpiry,
+            }),
+        })
+    };
+    let outputs = vec![
+        listed(perp, InstrumentKind::Perpetual, None),
+        listed(
+            call,
+            InstrumentKind::Option {
+                strike: 100,
+                right: OptionRight::Call,
+            },
+            Some(dated),
+        ),
+        index_output(1),
+        // 3 perp lots at 100 USDC, 20 call lots at 5 USDC.
+        accepted(11, perp),
+        fill(11, perp, 10_000, 3, 15_000),
+        accepted(12, call),
+        fill(12, call, 500, 20, 1_000),
+        mark(perp, Decimal::from(102), None),
+        mark(call, Decimal::new(65, 1), Some(Decimal::from(101))),
+        VenueOutput::Expiry(ExpiryRecord {
+            expiry: SimTime(2),
+            price: Decimal::from(99),
+            samples: 1,
+            fixings: Vec::new(),
+            stale_count: 0,
+            settlements: vec![SettlementRecord {
+                seq: Seq(2),
+                t: SimTime(2),
+                instrument: InstrumentId(9),
+                expiry: SimTime(2),
+                price: Decimal::from(99),
+                rows: vec![SettlementRow {
+                    account: EXT,
+                    q: 1,
+                    basis: 0,
+                    transfer: 9_900_000,
+                    realised: 0,
+                }],
+            }],
+        }),
+        collateral(EXT, 7),
+    ];
+    // The session first: the registry learns it after the input's records.
+    hub.on_notice::<VenueOutput>(&HubNotice::Committed {
+        seq: 1,
+        t: SimTime(1),
+        outputs: vec![VenueOutput::SessionOpened {
+            session: SessionId(1),
+            account: EXT,
+        }],
+    });
+    hub.on_notice::<VenueOutput>(&HubNotice::Committed {
+        seq: 2,
+        t: SimTime(2),
+        outputs,
+    });
+    hub.on_notice::<VenueOutput>(&HubNotice::Release {
+        feed: 1,
+        seq: 2,
+        t: SimTime(2),
+    });
+    // Both asked at the same hub step.
+    let (records, views) = (
+        Outbound::new(ConnectionKind::Subscriber, 64, || {}),
+        Outbound::new(ConnectionKind::Subscriber, 64, || {}),
+    );
+    let (tx, rx) = sync_channel(1);
+    hub.on_request(HubRequest::AccountSnapshot {
+        proof: proof(EXT),
+        queue: records.clone(),
+        views: Some(views.clone()),
+        reply: tx,
+    });
+    let (rest_tx, rest_rx) = sync_channel(1);
+    hub.on_request(HubRequest::AccountView {
+        account: EXT,
+        reply: rest_tx,
+    });
+    let mut conn = xynthex_ws::order_conn::OrderConn::new(None);
+    let frames = conn
+        .snapshot(1, Some(rx.recv().unwrap()), records, views, String::new())
+        .expect("a snapshot");
+    let ws: Value = serde_json::from_str(&frames[0]).unwrap();
+    let snap = rest_rx.recv().unwrap().expect("a store");
+    let rest = serde_json::to_value(xynthex_ws::account::AccountView::of_snapshot(&snap).answer())
+        .unwrap();
+    assert_eq!(ws["type"], "accountSnapshot");
+    for k in ["seq", "t", "liquidation"] {
+        assert_eq!(ws[k], rest[k], "{k}");
+    }
+    assert_eq!(
+        ws.get("settled").cloned().unwrap_or(json!([])),
+        rest["settled"]
+    );
+    // REST has the totals of the same collateral view, and counts the
+    // positions the WS snapshot lists.
+    let mut totals = ws["collateral"].clone();
+    for k in ["margins", "positions"] {
+        totals.as_object_mut().unwrap().remove(k);
+    }
+    assert_eq!(totals, rest["collateral"]);
+    assert_eq!(rest["positionCount"], 2, "{rest}");
+    assert_eq!(ws["positions"].as_array().map(Vec::len), Some(2), "{ws}");
+    assert!(rest.get("positions").is_none() && rest.get("orders").is_none());
+    assert_eq!(rest["seq"], "2");
+    assert_eq!(rest["settled"][0]["cash"], "9900000", "{rest}");
+    // The WS collateral view carries each position's economics, no Greeks.
+    let econ = &ws["collateral"]["positions"];
+    assert_eq!(econ.as_array().map(Vec::len), Some(2), "{ws}");
+    // The perp: 0.3 units at 100, marked at 102: upnl 0.6 USDC.
+    assert_eq!(
+        (
+            econ[0]["instrument"].as_u64(),
+            econ[0]["positionId"].as_str()
+        ),
+        (Some(1), Some("1"))
+    );
+    assert_eq!(
+        (
+            econ[0]["entryPrice"].as_str(),
+            econ[0]["upnl"].as_str(),
+            econ[0]["fees"].as_str()
+        ),
+        (Some("100"), Some("600000"), Some("15000")),
+        "{econ}"
+    );
+    assert!(econ[0].get("greeks").is_none() && econ[1].get("greeks").is_none());
+    assert_eq!(econ[1]["entryPrice"].as_str(), Some("5"), "{econ}");
+    // REST positions read the same view; the call's Greeks are priced on
+    // request, at its mark 6.5 and the forward 101 published with it.
+    let (tx, rx) = sync_channel(1);
+    hub.on_request(HubRequest::Positions {
+        account: EXT,
+        reply: tx,
+    });
+    let state = rx.recv().unwrap().expect("collateral views");
+    let view = state.view.clone().expect("a released view");
+    assert_eq!(
+        view.seq.to_string(),
+        ws["collateral"]["seq"].as_str().unwrap()
+    );
+    let held = view
+        .positions
+        .iter()
+        .find(|e| e.instrument == call)
+        .expect("the call");
+    let g = xynthex_gateway::positions::greeks_of(held, &state.specs[&call])
+        .expect("an option's Greeks");
+    assert_eq!(g.forward, Decimal::from(101));
+    assert!(g.iv.is_some(), "{g:?}");
+    assert!(
+        g.unit.delta > Decimal::new(5, 1) && g.unit.delta < Decimal::ONE,
+        "{g:?}"
+    );
+    assert_eq!(
+        g.position.delta,
+        (g.unit.delta * Decimal::from(2)).normalize()
+    );
+}
