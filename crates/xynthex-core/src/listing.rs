@@ -356,13 +356,36 @@ impl<'a> Builder<'a> {
     ///
     /// [`ListingPlanError`].
     pub fn chain(&mut self, n: i64, c: Decimal) -> Result<Chain, ListingPlanError> {
+        self.chain_keeping(n, c, &[])
+    }
+
+    /// [`Self::chain`] that also lists the strikes `keep` (ADR 0026: the
+    /// strikes of carried option positions), ascending with the listing
+    /// grid. The chain's lattice (`d`, `lo`, `hi`) is the listing grid's
+    /// alone: a kept strike outside it, or off it, is listed but does not
+    /// widen it.
+    ///
+    /// # Errors
+    ///
+    /// [`ListingPlanError`].
+    pub fn chain_keeping(
+        &mut self,
+        n: i64,
+        c: Decimal,
+        keep: &[u64],
+    ) -> Result<Chain, ListingPlanError> {
         let cal = &self.params.calendar;
         let days = n
             .checked_sub(cal.day_of(self.t)?)
             .ok_or(ListingPlanError::Calendar(CalendarError::OutOfRange))?;
         let d = self.params.strikes.spacing(days)?;
         let grid = self.params.strikes.listing_grid(c, d)?;
-        self.strikes(n, &grid)?;
+        if keep.iter().all(|k| grid.contains(k)) {
+            self.strikes(n, &grid)?;
+        } else {
+            let all: std::collections::BTreeSet<u64> = grid.iter().chain(keep).copied().collect();
+            self.strikes(n, &all.into_iter().collect::<Vec<_>>())?;
+        }
         Ok(Chain {
             expiry: cal.expiry(n)?,
             day: n,
@@ -379,6 +402,9 @@ impl<'a> Builder<'a> {
 /// and fee schedules, in the ECON 3.1 order, and the chains listed.
 /// `centre(T)` is `F_model(t_0, T)` published at the forward decimals.
 /// Ids start at `first`, the number of instruments already listed.
+/// `keep` are the symbols of carried positions (ADR 0026): an option
+/// symbol of a listed expiry has its strike listed in its chain (call and
+/// put) even when the chain, centred anew, leaves it out.
 ///
 /// # Errors
 ///
@@ -387,6 +413,7 @@ pub fn grid_specs<F>(
     params: &GridListing,
     t0: SimTime,
     first: usize,
+    keep: &[String],
     mut centre: F,
 ) -> Result<(Vec<Listing>, Vec<Chain>), ListingPlanError>
 where
@@ -411,7 +438,32 @@ where
     for n in &options {
         let expiry = cal.expiry(*n)?;
         let c = centre(expiry).map_err(|e| ListingPlanError::Centre(expiry, e))?;
-        chains.push(b.chain(*n, c)?);
+        let kept = kept_strikes(params, &b.terms(*n)?, keep);
+        chains.push(b.chain_keeping(*n, c, &kept)?);
     }
     Ok((b.finish(), chains))
+}
+
+/// The strikes of the option symbols in `keep` (ECON 3.1
+/// `XYZ-YYYYMMDD-STRIKE-C|P`) of the expiry `terms`, ascending, without
+/// repeats. A symbol is matched only in its canonical form: the strike in
+/// decimal digits with no leading zero, so the instrument listed for it
+/// has the same symbol.
+fn kept_strikes(params: &GridListing, terms: &DatedTerms, keep: &[String]) -> Vec<u64> {
+    if keep.is_empty() {
+        return Vec::new();
+    }
+    let prefix = format!("{}-{}-", params.underlying, terms.key().yyyymmdd());
+    let strikes: std::collections::BTreeSet<u64> = keep
+        .iter()
+        .filter_map(|s| {
+            let rest = s.strip_prefix(&prefix)?;
+            let k = rest
+                .strip_suffix("-C")
+                .or_else(|| rest.strip_suffix("-P"))?;
+            let strike: u64 = k.parse().ok()?;
+            (strike > 0 && strike.to_string() == k).then_some(strike)
+        })
+        .collect();
+    strikes.into_iter().collect()
 }

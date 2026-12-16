@@ -7,7 +7,10 @@
 //! declares each such account with those balances and sets its positions
 //! at the grid listing of its start (`RFullConfig::carried`), so the
 //! carried state is part of the run's configuration: its manifest records
-//! it and the verifier replays it.
+//! it and the verifier replays it. The grid listing lists the strike of
+//! each carried option of a listed expiry, call and put, even when its
+//! chain, centred anew on the carried index, leaves it out: the position
+//! keeps its instrument until it expires or its holder closes it.
 //!
 //! A position whose symbol the next run does not list (its instrument
 //! expired between the runs) is settled before the run, at the index the
@@ -344,8 +347,9 @@ pub fn settlement_cash(p: &HeldPosition, price: Decimal) -> Option<i128> {
 /// Applies `carry` to `cfg` (ADR 0026): each declared external account in
 /// it gets its carried balances (plus what its kept balance in `kept`
 /// gained since the carry was taken) and its positions whose symbols the
-/// run lists at its start; every other position settles into its cash at
-/// the carry's index. An account the run does not declare is left out. The
+/// run lists at its start (a carried option strike is listed whenever its
+/// expiry is); every other position (its instrument expired between the
+/// runs) settles into its cash at the carry's index. An account the run does not declare is left out. The
 /// balances are held within `0..=MAX_EXTERNAL_ENDOWMENT`: a debt left by
 /// the previous run is forgiven. Returns the warnings; if the scenario
 /// refuses the result, `cfg` is left as it was.
@@ -608,6 +612,121 @@ mod tests {
             "not in the carry: unchanged"
         );
         assert!(warnings.iter().any(|w| w.contains("999")), "{warnings:?}");
+    }
+
+    /// A carried call far from the chain the new run centres is not
+    /// settled early: the run lists its strike, and the venue sets it at
+    /// `t_0` on the instrument of the same symbol, with its lots and basis.
+    #[test]
+    fn a_carried_call_far_from_the_new_centre_is_listed() {
+        use xynthex_core::venue::{VenueInput, VenueOutput, VenueStep};
+        use xynthex_types::{InstrumentKind, OptionRight, Seq};
+        let mut cfg = scenario();
+        let plain = crate::rfull::initial_listing(&cfg);
+        // The highest call strike of the first chain, and a strike twice
+        // as far as it from zero: no chain centred near 1,000 lists it.
+        let call = |s: &&xynthex_types::ValidatedSpec| {
+            matches!(
+                s.spec().kind,
+                InstrumentKind::Option {
+                    right: OptionRight::Call,
+                    ..
+                }
+            )
+        };
+        let first = plain.iter().map(|(s, _)| s).find(call).expect("a call");
+        let expiry = first.spec().dated.expect("dated").expiry;
+        let top = plain
+            .iter()
+            .map(|(s, _)| s)
+            .filter(call)
+            .filter(|s| s.spec().dated.is_some_and(|d| d.expiry == expiry))
+            .max_by_key(|s| match s.spec().kind {
+                InstrumentKind::Option { strike, .. } => strike,
+                _ => 0,
+            })
+            .expect("a call");
+        let InstrumentKind::Option { strike: hi, .. } = top.spec().kind else {
+            unreachable!()
+        };
+        let far = 2 * hi;
+        let symbol = top
+            .spec()
+            .symbol
+            .replace(&format!("-{hi}-C"), &format!("-{far}-C"));
+        assert!(
+            plain.iter().all(|(s, _)| s.spec().symbol != symbol),
+            "{symbol} is listed without the carry"
+        );
+        let carry = AccountCarry {
+            run_id: "r1".into(),
+            index: Decimal::from(1000),
+            accounts: vec![HeldAccount {
+                account: AccountId(100),
+                cash: 4_000_000_000,
+                base: 0,
+                kept: None,
+                positions: vec![HeldPosition {
+                    kind: HeldKind::Option {
+                        strike: far,
+                        call: true,
+                    },
+                    contract_size: Decimal::new(1, 1),
+                    lot: Decimal::ONE,
+                    ..future(&symbol, 3, 1_500_000)
+                }],
+            }],
+        };
+        let warnings = restore(&mut cfg, &carry, &BTreeMap::new());
+        let want = CarryIn {
+            account: AccountId(100),
+            symbol: symbol.clone(),
+            q: 3,
+            basis: 1_500_000,
+        };
+        assert_eq!(cfg.carried, vec![want], "{warnings:?}");
+        assert!(
+            !warnings.iter().any(|w| w.contains("settled")),
+            "{warnings:?}"
+        );
+        assert_eq!(cfg.external[0].cash, CashQ(4_000_000_000));
+        // The run's listing: the carried strike, call and put, besides the
+        // chain as centred anew.
+        let listing = crate::rfull::initial_listing(&cfg);
+        assert_eq!(listing.len(), plain.len() + 2);
+        let put = symbol.replace(&format!("-{far}-C"), &format!("-{far}-P"));
+        for s in [&symbol, &put] {
+            assert!(listing.iter().any(|(l, _)| l.spec().symbol == *s), "{s}");
+        }
+        // The venue sets the position on that instrument at `t_0`.
+        let (mut venue, mut clock) = crate::rfull::fresh_venue(&cfg);
+        clock.set(cfg.start).expect("clock");
+        let out = venue.apply(Seq(1), cfg.start, &VenueInput::Step(VenueStep::GridListing));
+        assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+        let id = out
+            .iter()
+            .find_map(|o| match o {
+                VenueOutput::Listed(s, ..) if s.spec().symbol == symbol => Some(s.spec().id),
+                _ => None,
+            })
+            .expect("listed");
+        let carried: Vec<_> = out
+            .iter()
+            .filter_map(|o| match o {
+                VenueOutput::Carried(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(carried.len(), 1);
+        assert_eq!(
+            (
+                carried[0].account,
+                carried[0].instrument,
+                carried[0].q,
+                carried[0].basis
+            ),
+            (AccountId(100), id, 3, 1_500_000)
+        );
     }
 
     #[test]
