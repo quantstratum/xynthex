@@ -150,12 +150,13 @@ describe('78: TP/SL places nothing until a level is set', () => {
     expect(f.line.hasAttribute('title')).toBe(false);
     expect(f.all()).toEqual(kept);
 
-    // A level that is wrong keeps Place off: its own line says why, not the form's.
+    // A level that is wrong keeps Place off: its own line says why, and the
+    // form's line says it whole with the field named (QA 39 N16).
     fireEvent.change(f.sl, { target: { value: '' } });
     fireEvent.change(f.tp, { target: { value: '-5.5e3' } });
     expect(f.place.disabled).toBe(true);
-    expect(f.place.title).toBe('Price is not a number');
-    expect(f.line.textContent).toBe('');
+    expect(f.place.title).toBe('Take profit price is not a number');
+    expect(f.line.textContent).toBe('Take profit price is not a number');
 
     // Spaces are no level.
     fireEvent.change(f.tp, { target: { value: '   ' } });

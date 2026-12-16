@@ -90,6 +90,20 @@
 .actions {
   font-family: var(--font-ui);
 }
+/* The Positions table (QA 38 N12). At 1054 x 771 the Trade screen's
+   account panel is 670 px wide and the table was 692 px: the sticky
+   TP/SL | Close column covered rPnL net ("-0.01" read "-0."). Its cells
+   take 6 px a side instead of 8, and the row's buttons 6 px instead of
+   8: 635 px at its narrowest. In a narrower panel, or with wider figures,
+   the table scrolls in its box (Portfolio.module.css: at every width), and
+   the sticky column covers only what scrolls out from under it. */
+table.positionsTable th,
+table.positionsTable td {
+  padding-inline: 6px;
+}
+table.positionsTable td[data-sticky='end'] button {
+  padding-inline: 6px;
+}
 .account {
   height: 100%;
 }

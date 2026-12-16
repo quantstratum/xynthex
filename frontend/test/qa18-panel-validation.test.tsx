@@ -247,7 +247,8 @@ describe('77: every order form validates as the ticket does', () => {
     expect(sl.getAttribute('aria-invalid')).toBe('true');
     expect(describedText(sl)).toBe('Price is not a number');
     expect(place.disabled).toBe(true);
-    expect(place.title).toBe('Price is not a number');
+    // Why Place waits, the field named, on its title and its line (QA 39 N16).
+    expect(place.title).toBe('Stop loss price is not a number');
     fireEvent.change(tp, { target: { value: '1000.005' } });
     expect(describedText(tp)).toBe('Price must be a multiple of the tick 0.01');
     fireEvent.change(qty, { target: { value: '1.5' } });
@@ -256,7 +257,7 @@ describe('77: every order form validates as the ticket does', () => {
       'Price must be a multiple of the tick 0.01',
       'Price is not a number',
       'Quantity must be a multiple of the lot 1',
-      '',
+      'Take profit price must be a multiple of the tick 0.01',
     ]);
     fireEvent.change(tp, { target: { value: '1,100' } });
     fireEvent.change(sl, { target: { value: '950' } });
