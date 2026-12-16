@@ -605,9 +605,9 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     tag = "Account",
     operation_id = "gatewayToken",
     summary = "Mint the web app's short lived token",
-    description = "An Ed25519 signed bearer token valid for 15 minutes, for the web app's REST and WebSocket calls. Scripts and bots use an API key instead.",
+    description = "An Ed25519 signed bearer token valid for 15 minutes, for the web app's REST and WebSocket calls. Scripts and bots use an API key instead. A guest's answer sets the session cookie again with a fresh 24 hour life, as its session's own expiry moves on with each call.",
     responses(
-        (status = 200, description = "The token.", body = shapes::GatewayToken),
+        (status = 200, description = "The token.", body = shapes::GatewayToken, headers(("Set-Cookie" = String, description = "A guest's session cookie `xynthex_session` again, its `Max-Age` 24 hours from now; none for a Google account."))),
         (status = 401, description = "No session cookie, or the session expired.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 500, description = "The token could not be signed.", body = shapes::AuthError, example = json!({"error": "token signing failed"})),
@@ -638,13 +638,29 @@ async fn gateway_token(State(state): State<AppState>, headers: HeaderMap) -> Res
     let Ok(token) = state.signer.sign(&claims) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "token signing failed");
     };
-    Json(json!({
+    let mut resp = Json(json!({
         "token": token,
         "accountId": user.account_id,
         "senderCompId": format!("ACC{}", user.account_id),
         "expiresAt": exp,
     }))
-    .into_response()
+    .into_response();
+    // A guest's session moves on with each call (resolve_session), but its
+    // cookie had the 24 hours set when the guest was created: the browser
+    // dropped it a day after sign up however active the guest was, and
+    // signed it out of an account that still stood. The web app mints a
+    // token every few minutes while open, so the cookie is renewed here.
+    if user.kind == UserKind::Guest
+        && let Some(raw) = extract_session_cookie(&headers)
+        && let Ok(val) = HeaderValue::from_str(&build_session_cookie(
+            &raw,
+            GUEST_TTL_SECS,
+            is_https(&state),
+        ))
+    {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
 }
 
 /// The preferences to change; a field left out is kept, an unknown one is
@@ -1502,5 +1518,56 @@ mod tests {
             .await
             .expect("me");
         assert_eq!(me_after.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A guest's gateway token renews its session cookie for another 24
+    /// hours (the session itself moves on with each call); a Google
+    /// account's cookie, whose session does not move, is left alone.
+    #[tokio::test]
+    async fn a_guest_gateway_token_renews_the_session_cookie() {
+        let (base, _) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("{base}/auth/guest"))
+            .send()
+            .await
+            .expect("guest");
+        let cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("cookie")
+            .to_str()
+            .expect("str")
+            .split(';')
+            .next()
+            .expect("pair")
+            .to_owned();
+        let minted = client
+            .post(format!("{base}/auth/gateway-token"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .expect("gw tok");
+        assert_eq!(minted.status(), StatusCode::OK);
+        let renewed = minted
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("the guest's cookie is set again")
+            .to_str()
+            .expect("str");
+        assert!(renewed.starts_with(&format!("{cookie};")), "{renewed}");
+        assert!(
+            renewed.contains(&format!("Max-Age={GUEST_TTL_SECS}")),
+            "{renewed}"
+        );
+        assert!(renewed.contains("HttpOnly"), "{renewed}");
+        // No session: 401, and no cookie set.
+        let none = client
+            .post(format!("{base}/auth/gateway-token"))
+            .send()
+            .await
+            .expect("gw tok");
+        assert_eq!(none.status(), StatusCode::UNAUTHORIZED);
+        assert!(none.headers().get(header::SET_COOKIE).is_none());
     }
 }

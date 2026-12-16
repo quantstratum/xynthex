@@ -155,6 +155,31 @@ export function toggleScope(scopes: readonly KeyScope[], scope: KeyScope): reado
   return scopes.length === 1 ? scopes : scopes.filter((s) => s !== scope);
 }
 
+/** The label of a temporary account's sign-in token (an API key). */
+export const SIGN_IN_LABEL = 'sign-in';
+
+/**
+ * The life asked for a sign-in token: a day, the longest a temporary
+ * account lasts idle. The service caps it at the account's end (and says
+ * `capped`), so the token never outlives the account.
+ */
+export const SIGN_IN_TTL_DAYS = 1;
+
+/** Why a temporary account wants a sign-in token, before one is made. */
+export const SIGN_IN_HELP =
+  'A temporary account has no password. To come back to it later (from another browser, or once this one has dropped the session), create a sign-in token and keep it somewhere safe.';
+
+/**
+ * How to use a sign-in token until `expiresAt` (UNIX seconds). The web
+ * login only needs the `trade` scope: the gateway welcomes a token with it,
+ * and a pasted token never calls the account routes. Trading with it does
+ * not reach xynthex-auth, so it does not move the account's idle end; the
+ * token's own end is at most that end, so the account outlives it.
+ */
+export function signInText(expiresAt: number): string {
+  return `Paste it in the login page's Account token field. It works until ${utcText(expiresAt)}, when this temporary account expires if left idle; trading with the token does not extend it. Logging out deletes the temporary account and this token with it: close the tab instead of logging out.`;
+}
+
 const QUICK_USDC = [
   ['+10k', 10_000n],
   ['+100k', 100_000n],
@@ -235,6 +260,9 @@ export function AccountModal({
   const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null);
   // The key whose Revoke waits for its confirm.
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  // A temporary account's sign-in token, shown once (as `createdKey`).
+  const [signInKey, setSignInKey] = useState<CreatedApiKey | null>(null);
+  const signInBox = useRef<HTMLElement>(null);
 
   // Admin bot config state.
   const [botCfg, setBotCfg] = useState<AdminBotConfig | null>(null);
@@ -345,6 +373,20 @@ export function AccountModal({
     }
   };
 
+  const handleSignInToken = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const role = user.role === 'market_maker' ? 'market_maker' : 'retail';
+      setSignInKey(await createApiKey(SIGN_IN_LABEL, role, ['trade'], SIGN_IN_TTL_DAYS));
+      await refreshKeys();
+    } catch (err) {
+      setNotice(failure(err, 'Failed to create the sign-in token'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRevoke = async (key: ApiKeyInfo) => {
     setConfirmRevoke(null);
     setBusy(true);
@@ -352,6 +394,7 @@ export function AccountModal({
     try {
       await revokeApiKey(key.id);
       setCreatedKey((c) => (c !== null && c.key.id === key.id ? null : c));
+      setSignInKey((c) => (c !== null && c.key.id === key.id ? null : c));
       await refreshKeys();
       setNotice(info(`${key.label} revoked across REST, WS, FIX, and SBE.`));
     } catch (err) {
@@ -611,6 +654,55 @@ export function AccountModal({
                 {sectionTitle(`${ids}-balance`, 'Balance')}
                 {orders === null ? <BalanceCards c={null} /> : <Balance orders={orders} />}
               </section>
+
+              {user.kind === 'guest' && (
+                <section className={styles.section} aria-labelledby={`${ids}-sign-in`}>
+                  {sectionTitle(`${ids}-sign-in`, 'Sign in again later')}
+                  <p
+                    id={`${ids}-sign-in-help`}
+                    className={`${ui.caption} ${ui.muted} ${styles.help}`}
+                  >
+                    {SIGN_IN_HELP}
+                  </p>
+                  <div>
+                    <button
+                      type="button"
+                      className={ui.button}
+                      disabled={busy}
+                      aria-describedby={`${ids}-sign-in-help`}
+                      onClick={() => {
+                        void handleSignInToken();
+                      }}
+                    >
+                      {signInKey === null ? 'Create sign-in token' : 'Create another sign-in token'}
+                    </button>
+                  </div>
+                  {signInKey !== null && (
+                    <div className={styles.created} role="region" aria-label="sign-in token">
+                      <div className={styles.createdHead}>
+                        <Icon name="lock" />
+                        <strong>Sign-in token created</strong>
+                        <span className={`${ui.badge} ${ui.badgeBuy}`}>Shown once</span>
+                      </div>
+                      <code ref={signInBox} className={styles.tokenBox}>
+                        {signInKey.token}
+                      </code>
+                      <div className={styles.createdFoot}>
+                        <CopyButton
+                          text={signInKey.token}
+                          target={signInBox}
+                          what="the token"
+                          label="Copy token"
+                          className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                        />
+                        <span className={`${ui.caption} ${ui.secondary}`}>
+                          {signInText(signInKey.key.expires_at)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
 
               <section className={styles.section} aria-labelledby={`${ids}-profile`}>
                 {sectionTitle(`${ids}-profile`, 'Trading profile')}

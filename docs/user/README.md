@@ -1,6 +1,8 @@
 # Xynthex user documentation
 
 - [Quick start](quick-start.md): install, build, run a scenario
+- [Web accounts and signing in again](web-accounts.md): temporary
+  accounts, and the sign-in token that brings you back to one
 - [Scenarios and manifests](scenarios.md)
 - [The registry](registry.md): `add`, `verify`, `reproduce` and the
   reproduce floor

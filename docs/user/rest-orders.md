@@ -23,6 +23,12 @@ triggers, read one order and your fills. The design is ADR 0022
   WebSocket, written as strings of digits (`"qty": "1"`, `"price":
   "101250"`). `GET /api/v1/instruments` gives each instrument's id
   (`instrument`), `tick` and `lot`.
+- **One net position per instrument.** Your account holds one signed
+  position in each instrument (one way mode), on every protocol: a buy
+  while short reduces or closes the short, and never opens a separate
+  long. To run two strategies that may hold opposite sides at once, use
+  one account for each. A hedge mode with a long and a short side is
+  tracked in issue #35.
 - **Your REST session.** Your first order request opens a REST order
   session for your account; the server keeps it for the run and sends
   all your REST order requests through it. It has a slot of its own: it

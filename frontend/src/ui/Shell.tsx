@@ -46,6 +46,7 @@ import {
 import type { InstrumentId } from '../wire/messages';
 import { chainRows, optionExpiries } from './chainRows';
 import { Clock } from './Clock';
+import { ConfirmBar } from './ConfirmBar';
 import { underlyingStep } from './contract';
 import { atmIv, useMinute } from './OptionsChain';
 import { useStoreKey } from './hooks';
@@ -864,6 +865,7 @@ export function TopBar({
   openPickerRef,
   publicStatus = null,
   onOpenAccount,
+  guest = false,
 }: {
   market: MarketClient;
   orders: OrdersClient;
@@ -873,6 +875,8 @@ export function TopBar({
   onLogout?: () => void;
   /** Open the account & API keys modal (when signed in via `xynthex-auth`). */
   onOpenAccount?: () => void;
+  /** Signed in with a temporary account: logging out deletes it, so it asks first. */
+  guest?: boolean;
   /** Which screen's header: the instrument (trade), the option chain, or the portfolio. */
   screen?: Screen;
   /** The chain's shown expiry (its header's forward, ATM IV and time to expiry). */
@@ -973,6 +977,7 @@ export function TopBar({
         account={account}
         {...(onLogout ? { onLogout } : {})}
         {...(onOpenAccount ? { onOpenAccount } : {})}
+        guest={guest}
       />
     </header>
   );
@@ -984,23 +989,33 @@ const COD_LABEL: Record<string, string> = {
   accountDefault: 'account default',
 };
 
+/** What the logout confirm of a temporary account says will go. */
+export const GUEST_LOGOUT_DETAIL =
+  'Logging out deletes this temporary account with its balances, orders and API keys, sign-in tokens included; it cannot be undone. To come back later, close the tab instead.';
+
 /** The account chip's menu: the session, and the way out (log out or change the token). */
 function AccountMenu({
   orders,
   account,
   onLogout,
   onOpenAccount,
+  guest,
 }: {
   orders: OrdersClient;
   account: number | null;
   onLogout?: () => void;
   onOpenAccount?: () => void;
+  guest: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  // A temporary account's logout deletes it: it asks first, under the item.
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const logoutItem = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => {
     setOpen(false);
+    setConfirmLogout(false);
   }, []);
   usePopover(open, close, button, panel);
   useSyncExternalStore(
@@ -1071,18 +1086,41 @@ function AccountMenu({
             </button>
           )}
           <button
+            ref={logoutItem}
             type="button"
             role="menuitem"
             disabled={onLogout === undefined}
+            aria-expanded={guest ? confirmLogout : undefined}
             onClick={() => {
+              if (guest) {
+                setConfirmLogout(true);
+                return;
+              }
               setOpen(false);
               onLogout?.();
             }}
           >
             Log out or change token
           </button>
+          {confirmLogout && (
+            <ConfirmBar
+              text="Delete this temporary account?"
+              detail={[GUEST_LOGOUT_DETAIL]}
+              action="Log out and delete"
+              label="Log out and delete the temporary account"
+              onConfirm={() => {
+                close();
+                onLogout?.();
+              }}
+              onCancel={() => {
+                setConfirmLogout(false);
+              }}
+              openerRef={logoutItem}
+            />
+          )}
           <span className={`${ui.caption} ${ui.muted} ${styles.menuNote}`}>
             Logging out closes both connections and forgets the token in this tab.
+            {guest && ' It deletes this temporary account.'}
             {cod === 'on' &&
               ' With cancel on disconnect on, the venue cancels your resting orders.'}
           </span>

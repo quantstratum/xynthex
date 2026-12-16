@@ -107,7 +107,13 @@ export function TokenGate({
   authError = null,
   authLoading = false,
   onRenew,
+  resume,
 }: {
+  /**
+   * A cookie session kept after a Cancel on the connecting card: the login
+   * resumes it (a new temporary account would leave the old one behind).
+   */
+  resume?: { readonly label: string; readonly onResume: () => void } | undefined;
   /**
    * A cookie session (guest or Google, QA 45): its gateway token is minted
    * from the session cookie, so "Try again" renews it here instead of
@@ -350,6 +356,18 @@ export function TokenGate({
             <Icon name="chevron-down" />
           </span>
         </div>
+        {resume !== undefined && (
+          <div className={ui.field}>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.block} ${ui.large}`}
+              disabled={authBusy}
+              onClick={resume.onResume}
+            >
+              {authBusy ? 'Resuming…' : resume.label}
+            </button>
+          </div>
+        )}
         {(authLoading ||
           (authConfig !== null && (authConfig.googleEnabled || authConfig.guestEnabled))) && (
           // While the auth config loads, both buttons hold their place
@@ -385,7 +403,8 @@ export function TokenGate({
               </a>
             )}
             <span className={`${ui.caption} ${ui.muted}`}>
-              Temporary accounts expire on logout or after 24 hours of inactivity.
+              Temporary accounts expire on logout or after 24 hours of inactivity. To come back to
+              one later, create a sign-in token in its Account settings and paste it below.
             </span>
             {authError !== null && (
               <span className={`${ui.caption} ${styles.error}`} role="alert">

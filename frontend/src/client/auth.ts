@@ -148,17 +148,25 @@ export async function listApiKeys(): Promise<readonly ApiKeyInfo[]> {
   return data.keys;
 }
 
-/** Creates a new unified API key valid across REST, WS, FIX, and SBE. */
+/**
+ * Creates a new unified API key valid across REST, WS, FIX, and SBE. With
+ * `ttlDays` its lifetime in days (the service's default, 90, without); a
+ * guest's key never outlives the guest account, and the answer's `capped`
+ * says when it is shorter than asked.
+ */
 export async function createApiKey(
   label: string,
   role: 'retail' | 'market_maker',
   scopes: readonly KeyScope[] = ['trade'],
+  ttlDays?: number,
 ): Promise<CreatedApiKey> {
   const res = await fetch('/auth/api-keys', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ label, role, scopes }),
+    body: JSON.stringify(
+      ttlDays === undefined ? { label, role, scopes } : { label, role, scopes, ttl_days: ttlDays },
+    ),
   });
   return readJson<CreatedApiKey>(res);
 }

@@ -8,6 +8,22 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-15
+
+### Added
+
+- A temporary account can create a sign-in token from Account > Profile ("Sign in again later"): paste it in the login's token field to come back to the same account until it expires.
+- Logging out of a temporary account asks first, since it deletes the account.
+
+### Fixed
+
+- Cancel while connecting no longer logs out (and so no longer deletes a temporary account); the login offers to resume the signed in account.
+- An active temporary account's session cookie is renewed with each gateway token; before, the browser dropped it 24 h after sign up.
+
+### Documentation
+
+- One net position per account and instrument (one way mode); hedge mode is tracked in #35.
+
 ## [1.1.4] - 2026-12-15
 
 ### Fixed
