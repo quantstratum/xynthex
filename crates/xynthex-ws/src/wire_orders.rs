@@ -202,10 +202,12 @@ pub struct Collateral {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(
-    description = "The account's balances, collateral and margin totals from its last released collateral view, with that view's own `seq` and `t`. Cash amounts are in quanta of `10^-cashDecimals` USDC; `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`). Below `mm` the account is liquidated."
+    description = "The account's balances, collateral and margin totals from its last released collateral view, with that view's own `seq` and `t`. Cash amounts (`cash`, `equity`, `collateral`, `im`, `mm`) are signed digit strings in cash quanta of `10^-cashDecimals` USDC (micro USDC by default); `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`). Below `mm` the account is liquidated."
 )]
 pub struct CollateralTotals {
-    /// The input that produced the view.
+    /// The input that produced the view: it moves with the marks. The
+    /// `seq` of the WebSocket `collateral` message for this view and of
+    /// `GET /api/v1/positions` when it reads the same view.
     pub seq: Digits,
     /// Its simulated time, ns.
     pub t: Digits,
@@ -243,7 +245,7 @@ impl From<&Collateral> for CollateralTotals {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(
-    description = "One open position at the collateral view's `seq`: the ledger's counters (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark, its margin under the M2 rule and, when asked for, an option's Greeks."
+    description = "One open position at the collateral view's `seq`: the ledger's counters, its average entry price, its unrealised PnL at the instrument's last mark, its margin under the M2 rule and, when asked for, an option's Greeks. Units: `lots` in lots; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` signed digit strings in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal strings in USDC per unit of the underlying (not ticks, unlike a fill's `price`)."
 )]
 pub struct PositionView {
     /// The position's id: opaque and stable for the run. Today the
@@ -252,10 +254,11 @@ pub struct PositionView {
     pub position_id: String,
     /// The instrument id.
     pub instrument: u32,
-    /// Signed lots.
+    /// Signed lots of the instrument: positive long, negative short. Times
+    /// `lot * contractSize` it is units of the underlying.
     pub lots: SignedLots,
-    /// Signed cash value of the open position at its entry prices, quanta:
-    /// positive long, negative short.
+    /// Signed cash value of the open position at its entry prices, cash
+    /// quanta: positive long, negative short.
     pub basis: Signed,
     /// Average entry price, `basis / (lots * lot * contractSize)` in USDC per
     /// unit of the underlying (the premium per unit for an option), rounded
@@ -263,33 +266,39 @@ pub struct PositionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub entry_price: Option<Published>,
-    /// The instrument's last mark, as published; absent before the first.
+    /// The instrument's last mark, as published: a decimal in USDC per
+    /// unit of the underlying (the premium per unit for an option), not
+    /// ticks; absent before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub mark: Option<Published>,
-    /// Unrealised PnL at `mark`, quanta: `round_half_even(lots * lot *
+    /// Unrealised PnL at `mark`, cash quanta: `round_half_even(lots * lot *
     /// contractSize * mark / c_q) - basis`; absent with no mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub upnl: Option<Signed>,
-    /// Cumulative realised PnL of the instrument's position, quanta.
+    /// Cumulative realised PnL of the instrument's position, cash quanta.
     pub realised: Signed,
-    /// Cumulative fees, quanta; negative for net rebates.
+    /// Cumulative fees, cash quanta; negative for net rebates.
     pub fees: Signed,
-    /// Cumulative funding received, quanta; negative if paid.
+    /// Cumulative funding received, cash quanta; negative if paid.
     pub funding: Signed,
-    /// Its initial margin under the M2 rule, quanta (REST only; the
-    /// WebSocket view lists it in `margins`). Absent for a position with no
-    /// margin (spot, a long option) and under the scenario rule.
+    /// Its initial margin under the M2 rule, cash quanta (REST only; the
+    /// WebSocket view lists it in `margins`). On every REST row under the
+    /// M2 rules: `"0"` for a position with no margin (spot, a long option).
+    /// Absent under the scenario rule (`xynthex-scenario-pm/1`, one
+    /// margin for the whole account) and on the WebSocket rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub im: Option<Signed>,
-    /// Its maintenance margin, quanta, as `im`.
+    /// Its maintenance margin, cash quanta, present as `im`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub mm: Option<Signed>,
     /// An option's Greeks, only with `includeGreeks=true` (REST); absent
-    /// for any other kind or with no mark.
+    /// for any other kind (a spot, future or perpetual position's delta is
+    /// its size, `lots * lot * contractSize`, counted in the answer's
+    /// totals) and for an option with no mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub greeks: Option<PositionGreeks>,
@@ -332,23 +341,24 @@ pub struct PositionGreeks {
     pub position: Greeks,
 }
 
-/// The option Greeks of one underlying, summed over the account's option
-/// positions (ADR 0024).
+/// The Greeks of one underlying, summed over the account's selected
+/// positions on it (ADR 0024; QA 35 N4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schema(
-    description = "The sum of the account's option positions' Greeks (`position`) on one underlying. Futures, perpetual and spot positions are not in it."
+    description = "The portfolio's Greeks on one underlying, over every position the filters select (all pages): the option positions' Greeks (`position`) plus each spot, future and perpetual position's delta, its size `lots * lot * contractSize` in units of the underlying (its gamma, vega and theta are 0). Units as `Greeks`. An option with no mark is not in it; the account's `xyz` balance is not a position and is not in it either."
 )]
 pub struct UnderlyingGreeks {
     /// The underlying, `XYZ`.
     pub underlying: String,
-    /// Summed `delta`.
+    /// Summed `delta`, units of the underlying: the options' and the
+    /// linear positions'.
     pub delta: Published,
-    /// Summed `gamma`.
+    /// Summed `gamma` (the options' alone).
     pub gamma: Published,
-    /// Summed `vega`.
+    /// Summed `vega`, USDC per volatility point (the options' alone).
     pub vega: Published,
-    /// Summed `theta`.
+    /// Summed `theta`, USDC per day (the options' alone).
     pub theta: Published,
 }
 
@@ -409,10 +419,13 @@ pub struct SettledRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(
-    description = "The account view: its balances, collateral and margin totals, liquidation state and last settlements, and how many positions it holds; what the WebSocket `accountSnapshot` holds at the same `seq`, its orders, triggers, positions and equity curve aside (`GET /api/v1/orders`, `/triggers`, `/positions`, `/equity`)."
+    description = "The account view: its balances, collateral and margin totals, liquidation state and last settlements, and how many positions it holds; what the WebSocket `accountSnapshot` holds at the same `seq`, its orders, triggers, positions and equity curve aside (`GET /api/v1/orders`, `/triggers`, `/positions`, `/equity`). Two `seq`s: the top level `seq` is the account's records' (it moves with each report the account's store records: orders, triggers, fills, ADL closes, liquidation records, settlements; not with the marks) and is the WebSocket `accountSnapshot`'s `seq`; `collateral.seq` is the collateral view's (it moves with the marks), the WebSocket `collateral` message's and the `seq` of `GET /api/v1/positions`. Poll `collateral.seq` to follow equity and margin, the top level `seq` to follow orders and fills."
 )]
 pub struct AccountAnswer {
-    /// The input of the last record the view includes; `"0"` before any.
+    /// The input of the account's last record in its report store (an
+    /// order or trigger report, a fill, an ADL close, a liquidation record,
+    /// a settlement); `"0"` before any. The WebSocket `accountSnapshot`'s `seq`. It does not move with
+    /// the marks: `collateral.seq` does.
     pub seq: Digits,
     /// That input's simulated time, ns.
     pub t: Digits,
@@ -433,10 +446,12 @@ pub struct AccountAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(
-    description = "One page of the account's open positions, in instrument order, from its last released collateral view: `seq` and `t` are that view's, so an unchanged `seq` means nothing changed."
+    description = "One page of the account's open positions, in instrument order, from its last released collateral view: `seq` and `t` are that view's (`collateral.seq` of `GET /api/v1/account`, the WebSocket `collateral` message's `seq`), so an unchanged `seq` means nothing changed."
 )]
 pub struct PositionsAnswer {
-    /// The collateral view's input; `"0"` before the first view.
+    /// The collateral view's input; `"0"` before the first view. It moves
+    /// with the marks, as `collateral.seq` of `GET /api/v1/account`, not
+    /// as that answer's top level `seq`.
     pub seq: Digits,
     /// Its simulated time, ns.
     pub t: Digits,
@@ -449,8 +464,9 @@ pub struct PositionsAnswer {
     /// `ids` only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
-    /// With `includeGreeks=true`: the option Greeks per underlying, summed
-    /// over every position the filters select, not only this page.
+    /// With `includeGreeks=true`: the portfolio's Greeks per underlying
+    /// (options, and the delta of spot, future and perpetual positions),
+    /// summed over every position the filters select, not only this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub greeks: Option<Vec<UnderlyingGreeks>>,
@@ -463,7 +479,7 @@ pub struct PositionsAnswer {
     description = "One open position at the account's last released collateral view (`seq`, `t`)."
 )]
 pub struct PositionAnswer {
-    /// The collateral view's input.
+    /// The collateral view's input, as `seq` of `GET /api/v1/positions`.
     pub seq: Digits,
     /// Its simulated time, ns.
     pub t: Digits,

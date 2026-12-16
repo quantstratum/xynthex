@@ -24,11 +24,13 @@ use axum::response::{IntoResponse, Response};
 
 use utoipa::IntoParams;
 use xynthex_gateway::hub::{HubRequest, PositionsState};
-use xynthex_gateway::positions::{GreekSet, OptionGreeks, PositionEconomics, greeks_of, totals};
+use xynthex_gateway::positions::{
+    GreekSet, OptionGreeks, PositionEconomics, greeks_of, linear_greeks, totals,
+};
 use xynthex_gateway::s1::S1;
 use xynthex_types::{AssetCode, InstrumentId, InstrumentKind, ValidatedSpec};
 
-use super::{Rejection, Shared, ask, error, role};
+use super::{BadParam, Rejection, Shared, ask, error, role};
 use crate::config::Role;
 use crate::openapi::shapes::ErrorBody;
 use crate::wire::{Digits, Published};
@@ -55,7 +57,8 @@ pub(crate) struct PositionsQuery {
     /// of an instrument on it.
     underlying: Option<String>,
     /// Only positions of this kind: `spot`, `future`, `perpetual` or
-    /// `option`.
+    /// `option`, in any case (`Option`, as `GET /api/v1/instruments`
+    /// writes it, is `option`).
     kind: Option<String>,
     /// Only these positions; repeat the parameter for several. With `ids`,
     /// at most 200 ids in all. Ids with no open position are listed in
@@ -68,8 +71,10 @@ pub(crate) struct PositionsQuery {
     limit: Option<u32>,
     /// The `next` of the previous page; the first page without it.
     cursor: Option<String>,
-    /// `true` prices each option position's Greeks and adds the totals per
-    /// underlying; `false` (the default) leaves them out.
+    /// `true` prices each option position's Greeks and adds `greeks`, the
+    /// portfolio's totals per underlying (options and the delta of spot,
+    /// future and perpetual positions); `false` (the default) leaves them
+    /// out. Exactly `true` or `false`.
     #[param(rename = "includeGreeks")]
     include_greeks: Option<bool>,
 }
@@ -79,7 +84,8 @@ pub(crate) struct PositionsQuery {
 #[into_params(parameter_in = Query)]
 #[allow(dead_code)] // documentation of the query
 pub(crate) struct PositionQuery {
-    /// `true` prices an option's Greeks; `false` by default.
+    /// `true` prices an option's Greeks; `false` by default. Exactly
+    /// `true` or `false`.
     #[param(rename = "includeGreeks")]
     include_greeks: Option<bool>,
 }
@@ -101,8 +107,9 @@ enum Kind {
 }
 
 impl Kind {
+    /// A kind in any case: `/instruments` writes `Option`.
     fn parse(v: &str) -> Option<Self> {
-        Some(match v {
+        Some(match v.to_ascii_lowercase().as_str() {
             "spot" => Self::Spot,
             "future" => Self::Future,
             "perpetual" => Self::Perpetual,
@@ -135,13 +142,27 @@ pub(crate) struct Selection {
     greeks: bool,
 }
 
-/// A position id's instrument; `None` for a string that names none.
-fn instrument_of(id: &str) -> Option<InstrumentId> {
+/// A position id's instrument; `None` for a string that is not a
+/// position id's shape (the instrument id in decimal).
+pub(crate) fn instrument_of(id: &str) -> Option<InstrumentId> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     id.parse().ok().map(InstrumentId)
 }
+
+/// The parameters that may be given once.
+const SINGLE: [&str; 6] = [
+    "instrument",
+    "underlying",
+    "kind",
+    "limit",
+    "cursor",
+    "includeGreeks",
+];
+
+/// `includeGreeks` that is not `true` or `false`.
+const INCLUDE_GREEKS: BadParam = BadParam::new("includeGreeks", "true or false");
 
 fn flag(v: &str) -> Option<bool> {
     match v {
@@ -152,69 +173,80 @@ fn flag(v: &str) -> Option<bool> {
 }
 
 impl Selection {
-    /// Parses the query pairs; `None` for one that is not this route's
-    /// (`400 Unsupported`). Unknown parameters are ignored.
-    pub(crate) fn parse(pairs: &[(String, String)]) -> Option<Self> {
+    /// Parses the query pairs; the first parameter that is not valid
+    /// (`400 Unsupported` naming it). Unknown parameters are ignored.
+    pub(crate) fn parse(pairs: &[(String, String)]) -> Result<Self, BadParam> {
         let mut single: BTreeMap<&str, &str> = BTreeMap::new();
         let mut ids: Option<Vec<String>> = None;
+        let mut ids_param = "positionId";
         for (k, v) in pairs {
             match k.as_str() {
                 "positionId" => ids.get_or_insert_with(Vec::new).push(v.clone()),
-                "ids" => ids
-                    .get_or_insert_with(Vec::new)
-                    .extend(v.split(',').filter(|s| !s.is_empty()).map(str::to_owned)),
-                "instrument" | "underlying" | "kind" | "limit" | "cursor" | "includeGreeks" => {
-                    let twice = single.insert(k.as_str(), v.as_str()).is_some();
-                    if twice {
-                        return None;
+                "ids" => {
+                    ids_param = "ids";
+                    ids.get_or_insert_with(Vec::new)
+                        .extend(v.split(',').filter(|s| !s.is_empty()).map(str::to_owned));
+                }
+                k => {
+                    let Some(name) = SINGLE.iter().copied().find(|n| *n == k) else {
+                        continue;
+                    };
+                    if single.insert(name, v.as_str()).is_some() {
+                        return Err(BadParam::new(name, "given more than once"));
                     }
                 }
-                _ => {}
             }
         }
         if let Some(list) = &mut ids {
             let mut seen = BTreeSet::new();
             list.retain(|id| seen.insert(id.clone()));
             if list.len() > MAX_IDS {
-                return None;
+                return Err(BadParam::new(
+                    ids_param,
+                    "at most 200 ids, positionId and ids together",
+                ));
             }
         }
         let instrument = match single.get("instrument") {
-            Some(v) => Some(InstrumentId(v.parse().ok()?)),
+            Some(v) => Some(InstrumentId(v.parse().map_err(|_| {
+                BadParam::new("instrument", "an instrument id, 0 to 4294967295")
+            })?)),
             None => None,
         };
+        let bad_underlying = || BadParam::new("underlying", "an asset code or an instrument id");
         let underlying = match single.get("underlying") {
-            Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => {
-                Some(Underlying::Of(InstrumentId(v.parse().ok()?)))
-            }
+            Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => Some(
+                Underlying::Of(InstrumentId(v.parse().map_err(|_| bad_underlying())?)),
+            ),
             Some(v) => Some(Underlying::Code(
-                AssetCode::new(&v.to_ascii_uppercase()).ok()?,
+                AssetCode::new(&v.to_ascii_uppercase()).map_err(|_| bad_underlying())?,
             )),
             None => None,
         };
         let kind = match single.get("kind") {
-            Some(v) => Some(Kind::parse(v)?),
+            Some(v) => Some(
+                Kind::parse(v).ok_or(BadParam::new("kind", "spot, future, perpetual or option"))?,
+            ),
             None => None,
         };
         let limit = match single.get("limit") {
-            Some(v) => {
-                let n: usize = v.parse().ok()?;
-                if !(1..=MAX_LIMIT).contains(&n) {
-                    return None;
-                }
-                n
-            }
+            Some(v) => match v.parse::<usize>() {
+                Ok(n) if (1..=MAX_LIMIT).contains(&n) => n,
+                _ => return Err(BadParam::new("limit", "1 to 1000")),
+            },
             None => DEFAULT_LIMIT,
         };
         let after = match single.get("cursor") {
-            Some(v) => Some(instrument_of(v)?),
+            Some(v) => Some(
+                instrument_of(v).ok_or(BadParam::new("cursor", "the next of a previous answer"))?,
+            ),
             None => None,
         };
         let greeks = match single.get("includeGreeks") {
-            Some(v) => flag(v)?,
+            Some(v) => flag(v).ok_or(INCLUDE_GREEKS)?,
             None => false,
         };
-        Some(Self {
+        Ok(Self {
             instrument,
             underlying,
             kind,
@@ -271,15 +303,34 @@ fn position_greeks(g: &OptionGreeks) -> PositionGreeks {
 
 /// One row: the view's economics with its margin and, when priced, its
 /// Greeks.
+///
+/// Under the M2 rules (`margined`) `im` and `mm` are on every row: the
+/// listed margin, or `"0"` for a position that carries none (spot, a long
+/// option), which the view does not list. A short option or a linear
+/// position the view does not list could not be priced and stays without
+/// them, as every row under the scenario rule.
 fn row(
     e: &PositionEconomics,
+    spec: Option<&ValidatedSpec>,
+    margined: bool,
     margins: &BTreeMap<InstrumentId, (i128, i128)>,
     greeks: Option<&OptionGreeks>,
 ) -> PositionView {
     let mut v = crate::account::position_view(e);
-    if let Some((im, mm)) = margins.get(&e.instrument) {
-        v.im = Some(Signed(*im));
-        v.mm = Some(Signed(*mm));
+    let none = || {
+        spec.is_some_and(|s| match s.spec().kind {
+            InstrumentKind::Spot => true,
+            InstrumentKind::Option { .. } => e.position.q > 0,
+            InstrumentKind::Future | InstrumentKind::Perpetual => false,
+        })
+    };
+    let margin = match margins.get(&e.instrument) {
+        Some(m) => Some(*m),
+        None => (margined && none()).then_some((0, 0)),
+    };
+    if let Some((im, mm)) = margin {
+        v.im = Some(Signed(im));
+        v.mm = Some(Signed(mm));
     }
     v.greeks = greeks.map(position_greeks);
     v
@@ -330,21 +381,31 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
         .peekable();
     let mut positions = Vec::new();
     while positions.len() < sel.limit {
-        let Some((e, _)) = page.next() else {
+        let Some((e, spec)) = page.next() else {
             break;
         };
-        positions.push(row(e, &margins, greeks.get(&e.instrument)));
+        positions.push(row(
+            e,
+            Some(spec),
+            state.margined,
+            &margins,
+            greeks.get(&e.instrument),
+        ));
     }
     let next = page
         .peek()
         .and(positions.last())
         .map(|last| last.position_id.clone());
+    // The portfolio's totals: every selected option's Greeks and every
+    // selected linear position's delta, all pages.
     let totals = sel.greeks.then(|| {
-        totals(
-            selected
-                .iter()
-                .filter_map(|(e, _)| Some((e.underlying, greeks.get(&e.instrument)?))),
-        )
+        totals(selected.iter().filter_map(|(e, spec)| {
+            let g = match greeks.get(&e.instrument) {
+                Some(g) => g.position,
+                None => linear_greeks(e, spec)?,
+            };
+            Some((e.underlying, g))
+        }))
         .into_iter()
         .map(|u| {
             let g = greek_set(&u.total);
@@ -380,14 +441,35 @@ pub(crate) fn one(state: &PositionsState, id: &str, greeks: bool) -> Option<Posi
         .filter(|(i, ..)| *i == instrument)
         .map(|(i, im, mm)| (*i, (*im, *mm)))
         .collect();
-    let g = greeks
-        .then(|| greeks_of(e, state.specs.get(&instrument)?))
-        .flatten();
+    let spec = state.specs.get(&instrument);
+    let g = greeks.then(|| greeks_of(e, spec?)).flatten();
     Some(PositionAnswer {
         seq: Digits(h.seq),
         t: Digits(h.t.0),
-        position: row(e, &margins, g.as_ref()),
+        position: row(e, spec, state.margined, &margins, g.as_ref()),
     })
+}
+
+/// The `includeGreeks` of `GET /api/v1/positions/{positionId}`, or the
+/// parameter that is not valid: an id that is not a position id's shape
+/// is a 400, not a 404 (QA 35).
+fn one_query(id: &str, pairs: &[(String, String)]) -> Result<bool, BadParam> {
+    if instrument_of(id).is_none() {
+        return Err(BadParam::new(
+            "positionId",
+            "a position id, the positionId of a row",
+        ));
+    }
+    let mut greeks = None;
+    for (k, v) in pairs {
+        if k == "includeGreeks" {
+            if greeks.is_some() {
+                return Err(BadParam::new("includeGreeks", "given more than once"));
+            }
+            greeks = Some(flag(v).ok_or(INCLUDE_GREEKS)?);
+        }
+    }
+    Ok(greeks.unwrap_or(false))
 }
 
 /// Asks the hub for the account's positions state.
@@ -432,11 +514,11 @@ async fn state_of(s: &Shared, headers: &HeaderMap) -> Result<PositionsState, Rej
     tag = "Account",
     operation_id = "listPositions",
     summary = "The account's open positions, with their economics and margin",
-    description = "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding` (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. `seq` and `t` are the view's: an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind`, and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer the totals per underlying of every selected position, all pages; Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id today. There is no account parameter.",
+    description = "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id today. Unknown query parameters are ignored. There is no account parameter.",
     params(PositionsQuery),
     responses(
         (status = 200, description = "One page of positions.", body = PositionsAnswer),
-        (status = 400, description = "A parameter that is not valid (an unknown `kind`, a `limit` out of range, a `cursor` not from an answer, a repeated single parameter, more than 200 ids): `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 400, description = "A parameter that is not valid (an unknown `kind`, a `limit` out of range, a `cursor` not from an answer, an `includeGreeks` that is not `true` or `false`, a repeated single parameter, more than 200 ids): `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
@@ -452,10 +534,10 @@ pub(super) async fn rest_positions(
         Ok(state) => state,
         Err(r) => return *r,
     };
-    let Some(sel) = Selection::parse(&q) else {
-        return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
-    };
-    axum::Json(select(&state, &sel)).into_response()
+    match Selection::parse(&q) {
+        Ok(sel) => axum::Json(select(&state, &sel)).into_response(),
+        Err(bad) => bad.response(),
+    }
 }
 
 /// `GET /api/v1/positions/{positionId}`.
@@ -465,14 +547,14 @@ pub(super) async fn rest_positions(
     tag = "Account",
     operation_id = "getPosition",
     summary = "One open position",
-    description = "One open position of the token's account at its last released collateral view (`seq`, `t`), as a row of `GET /api/v1/positions`. With `includeGreeks=true` an option carries its Greeks. A flat position, or an id that names none, is `UnknownPosition`.",
+    description = "One open position of the token's account at its last released collateral view (`seq`, `t`), as a row of `GET /api/v1/positions`, in the same units. With `includeGreeks=true` an option carries its Greeks. An id that is not a position id's shape is 400 `Unsupported` naming `positionId`; a well formed id with no open position (a flat position) is 404 `UnknownPosition`. Unknown query parameters are ignored.",
     params(("positionId" = String, Path, description = "The position's id, as `positionId` in a row."), PositionQuery),
     responses(
         (status = 200, description = "The position.", body = PositionAnswer),
-        (status = 400, description = "`includeGreeks` is not `true` or `false`: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 400, description = "The `positionId` is not a position id's shape (`abc`), or `includeGreeks` is not `true` or `false` or is given twice: `Unsupported`, with `param` and `detail`.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "positionId", "detail": "a position id, the positionId of a row"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope: `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
-        (status = 404, description = "No open position of the account has this id: `UnknownPosition`.", body = ErrorBody, example = json!({"reason": "UnknownPosition"})),
+        (status = 404, description = "No open position of the account has this well formed id: `UnknownPosition`.", body = ErrorBody, example = json!({"reason": "UnknownPosition"})),
         (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
@@ -487,16 +569,11 @@ pub(super) async fn rest_position(
         Ok(state) => state,
         Err(r) => return *r,
     };
-    let mut greeks = None;
-    for (k, v) in &q {
-        if k == "includeGreeks" {
-            match (greeks, flag(v)) {
-                (None, Some(g)) => greeks = Some(g),
-                _ => return error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
-            }
-        }
-    }
-    match one(&state, &id, greeks.unwrap_or(false)) {
+    let greeks = match one_query(&id, &q) {
+        Ok(g) => g,
+        Err(bad) => return bad.response(),
+    };
+    match one(&state, &id, greeks) {
         Some(answer) => axum::Json(answer).into_response(),
         None => error(StatusCode::NOT_FOUND, S1::UnknownPosition.name()),
     }
@@ -642,6 +719,7 @@ mod tests {
                 positions,
             })),
             specs: Arc::new(specs),
+            margined: true,
         }
     }
 
@@ -654,12 +732,15 @@ mod tests {
         xynthex_kernels::b76::prices(f, k, s, t).unwrap()
     }
 
-    fn q(pairs: &[(&str, &str)]) -> Option<Selection> {
-        let v: Vec<(String, String)> = pairs
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        Selection::parse(&v)
+            .collect()
+    }
+
+    fn q(p: &[(&str, &str)]) -> Option<Selection> {
+        Selection::parse(&pairs(p)).ok()
     }
 
     fn ids(a: &PositionsAnswer) -> Vec<&str> {
@@ -676,7 +757,27 @@ mod tests {
         assert!(all.greeks.is_none() && all.positions.iter().all(|p| p.greeks.is_none()));
         assert_eq!(all.positions[1].im, Some(Signed(300)));
         assert_eq!(all.positions[1].mm, Some(Signed(150)));
-        assert_eq!(all.positions[0].im, None, "spot has no margin");
+        // Under M2 a position with no margin shows "0" (QA 35): spot and a
+        // long option. A short option the view does not list could not be
+        // priced: no margin fields.
+        for i in [0, 2] {
+            let p = &all.positions[i];
+            assert_eq!((p.im, p.mm), (Some(Signed(0)), Some(Signed(0))), "{i}");
+        }
+        assert_eq!((all.positions[3].im, all.positions[3].mm), (None, None));
+        let json = serde_json::to_value(&all.positions[0]).unwrap();
+        assert_eq!(
+            (json["im"].as_str(), json["mm"].as_str()),
+            (Some("0"), Some("0"))
+        );
+        // Under the scenario rule no row has them.
+        let pm = PositionsState {
+            margined: false,
+            ..state()
+        };
+        let rows = select(&pm, &q(&[]).unwrap()).positions;
+        assert_eq!(rows[1].im, Some(Signed(300)), "a listed margin stays");
+        assert!(rows[0].im.is_none() && rows[2].im.is_none());
         let xyz = select(&s, &q(&[("underlying", "xyz")]).unwrap());
         assert_eq!(ids(&xyz), ["0", "1", "2", "3"]);
         let by_id = select(&s, &q(&[("underlying", "4")]).unwrap());
@@ -686,18 +787,93 @@ mod tests {
             &q(&[("kind", "option"), ("underlying", "XYZ")]).unwrap(),
         );
         assert_eq!(ids(&opts), ["2", "3"]);
+        // `kind` in any case: `/instruments` writes `Option`.
+        for k in ["Option", "OPTION"] {
+            assert_eq!(ids(&select(&s, &q(&[("kind", k)]).unwrap())), ["2", "3"]);
+        }
         let one = select(&s, &q(&[("instrument", "1")]).unwrap());
         assert_eq!(ids(&one), ["1"]);
-        for bad in [
-            vec![("kind", "swap")],
-            vec![("limit", "0")],
-            vec![("limit", "1001")],
-            vec![("cursor", "x")],
-            vec![("includeGreeks", "yes")],
-            vec![("instrument", "1"), ("instrument", "2")],
+        // Unknown parameters are ignored.
+        assert_eq!(ids(&select(&s, &q(&[("foo", "bar")]).unwrap())), ids(&all));
+        // A parameter that is not valid is named, with what it takes.
+        for (bad, param, detail) in [
+            (
+                vec![("kind", "swap")],
+                "kind",
+                "spot, future, perpetual or option",
+            ),
+            (vec![("limit", "0")], "limit", "1 to 1000"),
+            (vec![("limit", "1001")], "limit", "1 to 1000"),
+            (vec![("limit", "x")], "limit", "1 to 1000"),
+            (
+                vec![("cursor", "x")],
+                "cursor",
+                "the next of a previous answer",
+            ),
+            (
+                vec![("includeGreeks", "yes")],
+                "includeGreeks",
+                "true or false",
+            ),
+            (
+                vec![("includeGreeks", "True")],
+                "includeGreeks",
+                "true or false",
+            ),
+            (
+                vec![("instrument", "x")],
+                "instrument",
+                "an instrument id, 0 to 4294967295",
+            ),
+            (
+                vec![("underlying", "")],
+                "underlying",
+                "an asset code or an instrument id",
+            ),
+            (
+                vec![("instrument", "1"), ("instrument", "2")],
+                "instrument",
+                "given more than once",
+            ),
         ] {
-            assert!(q(&bad).is_none(), "{bad:?}");
+            assert_eq!(
+                Selection::parse(&pairs(&bad)),
+                Err(BadParam::new(param, detail)),
+                "{bad:?}"
+            );
         }
+    }
+
+    /// `GET /api/v1/positions/{positionId}`: an id that is not a position
+    /// id's shape is a 400 naming `positionId`; a well formed one with no
+    /// position is the handler's 404.
+    #[test]
+    fn a_position_id_that_is_not_one_is_a_bad_parameter() {
+        assert_eq!(one_query("9", &[]), Ok(false));
+        assert_eq!(
+            one_query("9", &pairs(&[("includeGreeks", "true")])),
+            Ok(true)
+        );
+        for id in ["abc", "", "-1", "9:long", "99999999999"] {
+            assert_eq!(
+                one_query(id, &[]).map_err(|b| b.param),
+                Err("positionId"),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            one_query("9", &pairs(&[("includeGreeks", "1")])),
+            Err(BadParam::new("includeGreeks", "true or false"))
+        );
+        assert_eq!(
+            one_query(
+                "9",
+                &pairs(&[("includeGreeks", "true"), ("includeGreeks", "true")])
+            )
+            .map_err(|b| b.detail),
+            Err("given more than once")
+        );
+        assert!(one(&state(), "77", false).is_none());
     }
 
     #[test]
@@ -714,7 +890,15 @@ mod tests {
         assert_eq!(ids(&b), ["2"]);
         assert!(b.missing.is_empty());
         let many: Vec<String> = (0..=MAX_IDS).map(|i| i.to_string()).collect();
-        assert!(q(&[("ids", many.join(",").as_str())]).is_none());
+        assert_eq!(
+            Selection::parse(&pairs(&[("ids", many.join(",").as_str())])).map_err(|b| b.param),
+            Err("ids")
+        );
+        let by_param: Vec<(&str, &str)> = many.iter().map(|i| ("positionId", i.as_str())).collect();
+        assert_eq!(
+            Selection::parse(&pairs(&by_param)).map_err(|b| b.param),
+            Err("positionId")
+        );
     }
 
     #[test]
@@ -731,8 +915,9 @@ mod tests {
         assert_eq!(p3.next, None);
     }
 
-    /// Greeks only when asked for; the totals cover every selected
-    /// position, not only the page.
+    /// Greeks only when asked for; the totals are the portfolio's (the
+    /// options' Greeks and the linear positions' delta, QA 35 N4) over
+    /// every selected position, not only the page.
     #[test]
     fn greeks_on_request_with_totals_over_the_selection() {
         let s = state();
@@ -746,10 +931,41 @@ mod tests {
         let full = select(&s, &q(&[("includeGreeks", "true")]).unwrap());
         let g3 = full.positions[3].greeks.clone().unwrap();
         let totals = page.greeks.unwrap();
-        assert_eq!(totals.len(), 1, "XYZ only: ABC holds no option");
-        assert_eq!(totals[0].underlying, "XYZ");
-        let sum = d(g2.position.delta.as_str()) + d(g3.position.delta.as_str());
-        assert_eq!(d(totals[0].delta.as_str()), sum);
+        assert_eq!(
+            full.greeks.as_ref(),
+            Some(&totals),
+            "every page the same totals"
+        );
+        let by: Vec<&str> = totals.iter().map(|u| u.underlying.as_str()).collect();
+        assert_eq!(by, ["ABC", "XYZ"]);
+        // ABC: a perpetual long 1 lot of 0.1, delta 0.1, nothing else.
+        assert_eq!(
+            (
+                totals[0].delta.as_str(),
+                totals[0].gamma.as_str(),
+                totals[0].vega.as_str()
+            ),
+            ("0.1", "0", "0")
+        );
+        // XYZ: spot 2 units, perpetual short 0.3 units, and the calls.
+        let options = d(g2.position.delta.as_str()) + d(g3.position.delta.as_str());
+        assert_eq!(d(totals[1].delta.as_str()), d("2") - d("0.3") + options);
+        let gamma = d(g2.position.gamma.as_str()) + d(g3.position.gamma.as_str());
+        assert_eq!(d(totals[1].gamma.as_str()), gamma);
+        // The filters select what the totals cover: options only, or one
+        // underlying.
+        let opts = select(
+            &s,
+            &q(&[("includeGreeks", "true"), ("kind", "option")]).unwrap(),
+        );
+        let t = opts.greeks.unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!(d(t[0].delta.as_str()), options);
+        let abc = select(
+            &s,
+            &q(&[("includeGreeks", "true"), ("underlying", "ABC")]).unwrap(),
+        );
+        assert_eq!(abc.greeks.unwrap(), [totals[0].clone()]);
         // One lot of 0.1 times 10: a position of one unit.
         assert_eq!(g2.position.delta, g2.unit.delta);
         let single = one(&s, "2", true).unwrap();
@@ -764,6 +980,7 @@ mod tests {
         let s = PositionsState {
             view: None,
             specs: Arc::new(BTreeMap::new()),
+            margined: true,
         };
         let a = select(&s, &q(&[("ids", "1")]).unwrap());
         assert_eq!((a.seq, a.positions.len()), (Digits(0), 0));

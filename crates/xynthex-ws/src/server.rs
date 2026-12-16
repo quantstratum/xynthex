@@ -1743,6 +1743,36 @@ fn error(code: StatusCode, reason: &str) -> Response {
     (code, axum::Json(json!({ "reason": reason }))).into_response()
 }
 
+/// A query or path parameter that is not valid: its name and what it
+/// takes (QA 35 N5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BadParam {
+    /// The parameter, as the client wrote it (`limit`, `positionId`).
+    pub(crate) param: &'static str,
+    /// What it takes, or why it was refused.
+    pub(crate) detail: &'static str,
+}
+
+impl BadParam {
+    pub(crate) const fn new(param: &'static str, detail: &'static str) -> Self {
+        Self { param, detail }
+    }
+
+    /// The 400 answer: `reason` stays `Unsupported` (clients match on it);
+    /// `param` and `detail` say which parameter failed and why.
+    fn response(self) -> Response {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({
+                "reason": S1::Unsupported.name(),
+                "param": self.param,
+                "detail": self.detail,
+            })),
+        )
+            .into_response()
+    }
+}
+
 fn role(shared: &Shared, headers: &HeaderMap) -> Result<Role, Rejection> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -2869,7 +2899,7 @@ async fn rest_equity(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respon
     tag = "Account",
     operation_id = "getAccount",
     summary = "The account view: balances, collateral and margin, liquidation, settlements",
-    description = "The token's account in one consistent answer at one `seq`: the totals of its last released collateral view (cash, XYZ, equity, collateral, `im`, `mm`), its last liquidation record, its last settlements at expiry and the number of its open positions. The same state as the WebSocket `accountSnapshot` at that `seq`; the positions themselves are `GET /api/v1/positions`, the orders and triggers `GET /api/v1/orders` and `/triggers`, the equity curve `GET /api/v1/equity`. The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
+    description = "The token's account in one consistent answer at one `seq`: the totals of its last released collateral view (cash, XYZ, equity, collateral, `im`, `mm`), its last liquidation record, its last settlements at expiry and the number of its open positions. The same state as the WebSocket `accountSnapshot` at that `seq`; the positions themselves are `GET /api/v1/positions`, the orders and triggers `GET /api/v1/orders` and `/triggers`, the equity curve `GET /api/v1/equity`. Two `seq`s: the answer's `seq` is that of the account's last record in its report store (an order or trigger report, a fill, an ADL close, a liquidation record, a settlement), the WebSocket `accountSnapshot`'s `seq`; it does not move with the marks. `collateral.seq` is the collateral view's, the input it was computed at, which moves with the marks: the WebSocket `collateral` message's `seq` and the `seq` of `GET /api/v1/positions`. The view is released once your feed has released that input's marks, so `collateral.seq` may be older or newer than the answer's `seq`. Amounts are cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`), `xyz` quanta of `xyzQuantum`; `settled` prices are decimal USDC per unit and its `cash` cash quanta. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
     responses(
         (status = 200, description = "The account view.", body = crate::wire_orders::AccountAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),

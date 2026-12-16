@@ -705,13 +705,21 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         );
         let page = rest(addr, "GET", "/api/v1/fills?limit=1".into(), None).await;
         assert_eq!(page.body["fills"].as_array().map(Vec::len), Some(1), "{page:?}");
-        assert_eq!(rest(addr, "GET", "/api/v1/fills?limit=0".into(), None).await.code, 400);
+        // QA 35 N5: a bad parameter is named, `reason` unchanged.
+        let bad = rest(addr, "GET", "/api/v1/fills?limit=0".into(), None).await;
+        assert_eq!(
+            (bad.code, bad.body["reason"].as_str(), bad.body["param"].as_str(), bad.body["detail"].as_str()),
+            (400, Some("Unsupported"), Some("limit"), Some("1 to 1000")),
+            "{bad:?}"
+        );
+        conforms("/api/v1/fills", "get", &bad);
         // ADR 0024: `adl=true` adds the ADL closes (none here); anything
         // but `true` or `false` is refused.
         let with_adl = rest(addr, "GET", "/api/v1/fills?adl=true".into(), None).await;
         conforms("/api/v1/fills", "get", &with_adl);
         assert_eq!(with_adl.body["fills"], fills.body["fills"], "{with_adl:?}");
-        assert_eq!(rest(addr, "GET", "/api/v1/fills?adl=yes".into(), None).await.code, 400);
+        let bad = rest(addr, "GET", "/api/v1/fills?adl=yes".into(), None).await;
+        assert_eq!((bad.code, bad.body["param"].as_str()), (400, Some("adl")), "{bad:?}");
         // The account view (ADR 0024): the spot holding, in lots and with
         // its economics once a collateral view after the fill is out.
         // The account view (ADR 0024): totals, liquidation, settlements and
@@ -751,6 +759,19 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         assert!(one.body["position"].get("greeks").is_none(), "spot has no Greeks");
         let none = rest(addr, "GET", "/api/v1/positions/999999".into(), None).await;
         assert_eq!((none.code, none.body["reason"].as_str()), (404, Some("UnknownPosition")), "{none:?}");
+        // QA 35: an id that is not a position id's shape is a bad parameter.
+        let abc = rest(addr, "GET", "/api/v1/positions/abc".into(), None).await;
+        assert_eq!(
+            (abc.code, abc.body["reason"].as_str(), abc.body["param"].as_str()),
+            (400, Some("Unsupported"), Some("positionId")),
+            "{abc:?}"
+        );
+        conforms("/api/v1/positions/{positionId}", "get", &abc);
+        // `kind` in any case (`/instruments` writes `Spot`); unknown
+        // parameters ignored.
+        let spot_kind = rest(addr, "GET", "/api/v1/positions?kind=Spot&foo=bar".into(), None).await;
+        assert_eq!(spot_kind.code, 200, "{spot_kind:?}");
+        assert_eq!(spot_kind.body["positions"][0]["positionId"], id.as_str(), "{spot_kind:?}");
         let listed = rest(
             addr,
             "GET",
@@ -763,9 +784,29 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         assert_eq!(listed.body["positions"][0]["positionId"], id.as_str());
         assert_eq!(listed.body["missing"], json!(["999999"]), "{listed:?}");
         assert!(listed.body["greeks"].is_array(), "includeGreeks adds the totals: {listed:?}");
-        for bad in ["/api/v1/positions?kind=swap", "/api/v1/positions?limit=0", "/api/v1/positions?includeGreeks=1"] {
+        // QA 35 N4: the totals are the portfolio's, so the spot holding's
+        // delta is in them though it has no Greeks of its own.
+        let spot_delta = listed.body["greeks"]
+            .as_array()
+            .and_then(|g| g.iter().find(|u| u["underlying"] == "XYZ"))
+            .and_then(|u| u["delta"].as_str())
+            .unwrap_or_else(|| panic!("an XYZ total: {listed:?}"))
+            .to_owned();
+        assert_ne!(spot_delta, "0", "{listed:?}");
+        assert!(!spot_delta.starts_with('-'), "a long spot: {listed:?}");
+        for (bad, param) in [
+            ("/api/v1/positions?kind=swap", "kind"),
+            ("/api/v1/positions?limit=0", "limit"),
+            ("/api/v1/positions?includeGreeks=1", "includeGreeks"),
+        ] {
             let r = rest(addr, "GET", bad.into(), None).await;
-            assert_eq!((r.code, r.body["reason"].as_str()), (400, Some("Unsupported")), "{bad}: {r:?}");
+            assert_eq!(
+                (r.code, r.body["reason"].as_str(), r.body["param"].as_str()),
+                (400, Some("Unsupported"), Some(param)),
+                "{bad}: {r:?}"
+            );
+            assert!(r.body["detail"].as_str().is_some(), "{bad}: {r:?}");
+            conforms("/api/v1/positions", "get", &r);
         }
 
         // Triggers: a stop (market child on the mark), a stop limit (limit
