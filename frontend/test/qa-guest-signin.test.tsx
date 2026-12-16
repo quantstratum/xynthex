@@ -208,6 +208,10 @@ describe('a temporary account asks before logging out deletes it', () => {
     });
     expect(within(confirm).getByText('Delete this temporary account?')).toBeTruthy();
     expect(within(confirm).getByText(GUEST_LOGOUT_DETAIL)).toBeTruthy();
+    // QA batch 34: closing the tab keeps the guest signed in by its cookie
+    // (renewed with each gateway token, 24 hours), and the text says so.
+    expect(GUEST_LOGOUT_DETAIL).toContain('close the tab instead');
+    expect(GUEST_LOGOUT_DETAIL).toContain('within 24 hours');
     const keep = within(confirm).getByRole('button', { name: 'Keep' });
     // The safe answer has the focus: Enter keeps.
     expect(document.activeElement).toBe(keep);
