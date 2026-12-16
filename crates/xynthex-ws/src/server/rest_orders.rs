@@ -280,10 +280,12 @@ pub struct NewOrderBody {
     /// run: send `symbol` instead to name it for good. One of the two is
     /// required; with both, they must name the same instrument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub instrument: Option<u32>,
     /// The instrument's symbol (`XYZ-PERP`, `XYZ-20261217`,
     /// `XYZ-20261217-1000-C`), in place of `instrument`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub symbol: Option<String>,
     /// `buy` or `sell`.
     #[schema(value_type = crate::openapi::OrderSide)]
@@ -2667,9 +2669,8 @@ mod tests {
         assert!(missing.detail.starts_with("required: "), "{missing:?}");
         // The instrument by id or by symbol (ADR 0026): one is required,
         // and both must name the same instrument.
-        let order = |text: &str| {
-            body::<NewOrderBody>(text.as_bytes(), NewOrderBody::FIELDS).expect("body")
-        };
+        let order =
+            |text: &str| body::<NewOrderBody>(text.as_bytes(), NewOrderBody::FIELDS).expect("body");
         let listing = |symbol: &str| (symbol == "XYZ-PERP").then_some(6);
         let mut none = order(r#"{"clOrdId":"7","side":"buy","qty":"1","ordType":"market"}"#);
         let bad = none.resolve(listing).expect_err("no instrument");
@@ -2692,7 +2693,11 @@ mod tests {
             r#"{"clOrdId":"7","instrument":5,"symbol":"XYZ-PERP","side":"buy","qty":"1","ordType":"market"}"#,
             r#"{"clOrdId":"7","symbol":"XYZ-19991231","side":"buy","qty":"1","ordType":"market"}"#,
         ] {
-            assert_eq!(order(text).resolve(listing).map_err(|b| b.param), Err("symbol".to_owned()), "{text}");
+            assert_eq!(
+                order(text).resolve(listing).map_err(|b| b.param),
+                Err("symbol".to_owned()),
+                "{text}"
+            );
         }
         let replace = body::<ReplaceBody>(br#"{"price":"1.5","qty":"1"}"#, ReplaceBody::FIELDS)
             .map(|_| ())

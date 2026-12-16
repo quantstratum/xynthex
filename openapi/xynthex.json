@@ -154,7 +154,7 @@
           "Instruments"
         ],
         "summary": "Every instrument definition of your feed",
-        "description": "In id order. Expired instruments stay listed with status `Expired` for the rest of the run.",
+        "description": "In id order. Expired instruments stay listed with status `Expired` for the rest of the run. Ids are given in listing order at each run, so the same id can name another instrument in another run: `runId` says which run these ids are of; match instruments by `symbol` across runs.",
         "operationId": "listInstruments",
         "parameters": [
           {
@@ -2133,7 +2133,7 @@
           "Orders"
         ],
         "summary": "Place a limit or market order",
-        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
         "operationId": "placeOrder",
         "requestBody": {
           "content": {
@@ -5023,12 +5023,17 @@
         "type": "object",
         "description": "`GET /api/v1/instruments`.",
         "required": [
+          "runId",
           "defSeq",
           "instruments",
           "feedSeq",
           "releaseT"
         ],
         "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The run these ids are of (`runId` of `GET /api/v1/status`): ids are per run."
+          },
           "defSeq": {
             "$ref": "#/components/schemas/U64",
             "description": "The feed's definitions counter at this release."
@@ -5295,7 +5300,6 @@
         "description": "`POST /api/v1/orders`: a new order, the fields of the WS `newOrder`.",
         "required": [
           "clOrdId",
-          "instrument",
           "side",
           "qty",
           "ordType"
@@ -5306,10 +5310,20 @@
             "description": "Your id of the order: not 0, unique in your REST session for the run;\na repeated one with the same body gets the first answer again."
           },
           "instrument": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "The instrument id.",
+            "description": "The instrument id of this run. Ids are given in listing order at\neach run, so the same id can name another instrument in the next\nrun: send `symbol` instead to name it for good. One of the two is\nrequired; with both, they must name the same instrument.",
             "minimum": 0
+          },
+          "symbol": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The instrument's symbol (`XYZ-PERP`, `XYZ-20261217`,\n`XYZ-20261217-1000-C`), in place of `instrument`."
           },
           "side": {
             "$ref": "#/components/schemas/OrderSide",
