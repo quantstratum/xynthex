@@ -748,14 +748,16 @@ fn live_and_expired(v: &Venue) -> InstrumentId {
 // forward rules and volatility records all cross a cut.
 
 /// The inputs of [`run_full`] with the marks, a trade on the first
-/// chain's lowest call (settled at second 40) and a resting one on the
-/// second chain, second by second.
+/// chain's lowest call (settled at second 40) and a resting bid on the
+/// perpetual, second by second.
 fn grid_inputs(seconds: u64) -> Vec<(SimTime, VenueInput)> {
     let t0 = SimTime(1_000_000 * S);
     let orders = [
         limit(MM, 1, InstrumentId(7), Side::Sell, 50_000),
         limit(TAKER, 1, InstrumentId(7), Side::Buy, 50_000),
-        limit(MM, 2, InstrumentId(6), Side::Buy, 900_000),
+        // A bid inside the perpetual's price band (ADR 0027), which rests:
+        // the book has no ask.
+        limit(MM, 2, InstrumentId(6), Side::Buy, 99_000),
     ];
     let mut all = Vec::new();
     for s in 1..=seconds {

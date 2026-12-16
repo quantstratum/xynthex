@@ -60,6 +60,7 @@ pub const fn cancel_reason(r: CancelReason) -> u8 {
         CancelReason::ReplaceRejected => 8,
         CancelReason::SessionClose => 9,
         CancelReason::ReduceOnly => 10,
+        CancelReason::PriceBand => CANCEL_PRICE_BAND,
     }
 }
 
@@ -68,6 +69,10 @@ pub const fn cancel_reason(r: CancelReason) -> u8 {
 /// as a mass cancel of the expiry input; the record says so
 /// (`Record::expired`).
 pub const CANCEL_EXPIRED: u8 = 11;
+
+/// `cancelReason` 12, `PriceBand`: the unfilled remainder of a market
+/// order, an IOC or a FOK that the price band clipped (ADR 0027).
+pub const CANCEL_PRICE_BAND: u8 = 12;
 
 /// `closeReason`, numbered from 0 in the core order.
 #[must_use]
@@ -707,6 +712,26 @@ mod tests {
                 .expect("decode");
             assert_eq!(d.cancel_reason(), want);
         }
+    }
+
+    /// ADR 0027: the remainder of an order the price band clipped is
+    /// `cancelReason` 12.
+    #[test]
+    fn a_price_band_cancel_is_12() {
+        use xynthex_core::outputs::{CancelReason, Terminal};
+        assert_eq!(cancel_reason(CancelReason::PriceBand), CANCEL_PRICE_BAND);
+        let known = |_: InstrumentId| Some(10);
+        let mut r = accepted(0);
+        r.output = VenueOutput::Core(CoreOutput::Done {
+            order: OrderId(1),
+            terminal: Terminal::Cancelled(CancelReason::PriceBand),
+        });
+        let f = record(&r, false, &known)
+            .expect("rendered")
+            .expect("a frame");
+        let d = <codec::OrderDoneDecoder as ironsbe_core::decoder::SbeDecoder>::decode(&f)
+            .expect("decode");
+        assert_eq!(d.cancel_reason(), 12);
     }
 
     /// XM8-14: a fill report carries the fee the ledger charged that side,

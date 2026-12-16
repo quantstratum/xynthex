@@ -5,7 +5,7 @@
 //! - **Admission** (in this order): a `ClOrdId` the owner has not used,
 //!   then a listed and `Active` instrument, a quantity in
 //!   `[min_qty, max_qty]`, a non-zero limit, the collar of a market order,
-//!   a free `OrderId`, and last the [`Admission`] hook (rate limits and
+//!   the price band (ADR 0027), a free `OrderId`, and last the [`Admission`] hook (rate limits and
 //!   collateral, XM2-11), which reserves a hold. A refusal is
 //!   [`CoreOutput::Rejected`], with no book call. The `ClOrdId` is used from
 //!   the duplicate check on, even if the order is then rejected.
@@ -13,6 +13,14 @@
 //!   (buy) or minus (sell) the instrument's collar, read when the input is
 //!   applied: a buy limit that overflows is rejected, a sell limit is at
 //!   least 1 tick, and no opposite price is a reject.
+//! - **The price band** (ADR 0027), when [`Admission::price_band`] gives
+//!   one: no buy above its `high` and no sell below its `low`, so no
+//!   trade prints outside it. A resting (GTC) order or a replace priced
+//!   beyond it is rejected `PriceBand`. A market order, an IOC or a FOK
+//!   beyond it is clipped to it: it trades only inside the band, an
+//!   unfilled remainder is cancelled `PriceBand`, and one whose clipped
+//!   limit no longer reaches the opposite side (or a FOK the band leaves
+//!   short) is rejected `PriceBand` with nothing traded.
 //! - **The book call** is the committed path (CORE 8.3.1), checked against
 //!   the book's listener on every call:
 //!   - taken: accepted, the fills, and `Filled` if nothing rests;
@@ -64,7 +72,9 @@ use crate::router::{Book, BookOrder, InstrumentStatus, Router, Submitted, user_i
 use orderbook_rs::{STPMode, TradeResult};
 use pricelevel::Id;
 use std::collections::BTreeSet;
-use xynthex_types::{AccountId, ExecId, InstrumentId, Lots, OrderId, Seq, SimTime, Ticks, TradeId};
+use xynthex_types::{
+    AccountId, Decimal, ExecId, InstrumentId, Lots, OrderId, Seq, SimTime, Ticks, TradeId,
+};
 
 /// Admission checks that live outside the order flow (XM2-11: rate limits,
 /// the collateral pre-trade check). A refusal is typed, and a refused order
@@ -135,6 +145,14 @@ pub trait Admission {
     /// #21). `None` when it is not known: a reduce-only order is then
     /// refused.
     fn reduce_only_position(&self) -> Option<i64> {
+        None
+    }
+
+    /// The price band of the instrument of the order or replace being
+    /// admitted (ADR 0027), from its last published mark. `None`: no band
+    /// (an option, an instrument with no mark yet, or an exchange without
+    /// marks).
+    fn price_band(&self) -> Option<PriceBand> {
         None
     }
 }
@@ -241,8 +259,8 @@ struct Matched {
 /// How the incoming order of a book call came about.
 #[derive(Clone, Copy)]
 enum Incoming {
-    /// A new order.
-    New(NewOrder),
+    /// A new order, and whether the price band clipped its limit.
+    New(NewOrder, bool),
     /// A replace of `old`, already cancelled in the book.
     Replace(OrderEntry),
 }
@@ -274,6 +292,66 @@ fn collar_limit(book: &Book, side: Side, collar: Ticks) -> Result<Ticks, RejectR
         Side::Sell => {
             let bid = book.best_bid().ok_or(RejectReason::NoOppositePrice)?;
             Ok(Ticks(bid.0.saturating_sub(collar.0).max(1)))
+        }
+    }
+}
+
+/// The share of the mark on either side of it that the price band allows
+/// (ADR 0027): 5 %.
+pub const PRICE_BAND: Decimal = Decimal::from_parts(5, 0, 0, false, 2);
+
+/// An instrument's price band in ticks (ADR 0027): a buy may not be priced
+/// above `high`, a sell not below `low`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PriceBand {
+    /// The lowest price a sell may take.
+    pub low: Ticks,
+    /// The highest price a buy may take.
+    pub high: Ticks,
+}
+
+impl PriceBand {
+    /// [`PRICE_BAND`] around `mark`, on the grid of `tick`: `low` is
+    /// `mark * (1 - 5 %)` rounded up to a tick (at least 1), `high` is
+    /// `mark * (1 + 5 %)` rounded down. `None` for a mark or a tick that
+    /// is not positive, or a band that does not fit in ticks.
+    #[must_use]
+    pub fn around(mark: Decimal, tick: Decimal) -> Option<Self> {
+        if mark <= Decimal::ZERO || tick <= Decimal::ZERO {
+            return None;
+        }
+        let low = mark
+            .checked_mul(Decimal::ONE - PRICE_BAND)?
+            .checked_div(tick)?
+            .ceil();
+        let high = mark
+            .checked_mul(Decimal::ONE + PRICE_BAND)?
+            .checked_div(tick)?
+            .floor();
+        let low = u128::try_from(low).ok()?.max(1);
+        let high = u128::try_from(high).ok()?;
+        (low <= high).then_some(Self {
+            low: Ticks(low),
+            high: Ticks(high),
+        })
+    }
+
+    /// True if a `side` order at `limit` is beyond the band: a buy above
+    /// `high` or a sell below `low`.
+    #[must_use]
+    pub fn beyond(&self, side: Side, limit: Ticks) -> bool {
+        match side {
+            Side::Buy => limit > self.high,
+            Side::Sell => limit < self.low,
+        }
+    }
+
+    /// `limit` clipped to the band on `side`'s aggressive edge.
+    #[must_use]
+    pub fn clip(&self, side: Side, limit: Ticks) -> Ticks {
+        match side {
+            Side::Buy => limit.min(self.high),
+            Side::Sell => limit.max(self.low),
         }
     }
 }
@@ -507,7 +585,7 @@ impl<A: Admission> Exchange<A> {
             return;
         }
         self.table.use_cl_ord_id(order.owner, order.cl_ord_id);
-        let (order_id, limit, tif) = match self.admit(order) {
+        let (order_id, limit, tif, clipped) = match self.admit(order) {
             Ok(admitted) => admitted,
             Err(reason) => {
                 out.push(reject(reason));
@@ -536,7 +614,7 @@ impl<A: Admission> Exchange<A> {
             flags: order.flags,
         };
         let mut hold = Some(hold);
-        self.execute(out, taker, &mut hold, Incoming::New(*order));
+        self.execute(out, taker, &mut hold, Incoming::New(*order, clipped));
         if let Some(hold) = hold.take() {
             self.admission.rollback(hold);
         }
@@ -544,8 +622,9 @@ impl<A: Admission> Exchange<A> {
 
     /// Every check before the admission hook, so nothing after the hook can
     /// refuse the order before the book does. Returns the id the order will
-    /// take and the limit and time in force to submit with.
-    fn admit(&self, order: &NewOrder) -> Result<(OrderId, Ticks, Tif), RejectReason> {
+    /// take, the limit and time in force to submit with, and whether the
+    /// price band clipped that limit.
+    fn admit(&self, order: &NewOrder) -> Result<(OrderId, Ticks, Tif, bool), RejectReason> {
         let slot = self
             .router
             .slot(order.instrument)
@@ -572,6 +651,24 @@ impl<A: Admission> Exchange<A> {
                 Tif::Ioc,
             ),
         };
+        // The price band (ADR 0027): a resting order beyond it is refused,
+        // an immediate one (market, IOC, FOK) is clipped to it and must
+        // still reach the opposite side.
+        let band = self
+            .admission
+            .price_band()
+            .filter(|b| b.beyond(order.side, limit));
+        let (limit, clipped) = match band {
+            None => (limit, false),
+            Some(_) if tif == Tif::Gtc => return Err(RejectReason::PriceBand),
+            Some(b) => {
+                let clipped = b.clip(order.side, limit);
+                if !would_cross(&slot.book, order.side, clipped) {
+                    return Err(RejectReason::PriceBand);
+                }
+                (clipped, true)
+            }
+        };
         // Post only: nothing may trade on entry. A market order always
         // reaches the opposite side, so it is refused here too.
         if order.flags.post_only && would_cross(&slot.book, order.side, limit) {
@@ -591,7 +688,7 @@ impl<A: Admission> Exchange<A> {
             .table
             .peek_order_id()
             .ok_or(RejectReason::OrderIdExhausted)?;
-        Ok((order_id, limit, tif))
+        Ok((order_id, limit, tif, clipped))
     }
 
     /// The open quantity of `account`'s live reduce-only orders on
@@ -707,7 +804,7 @@ impl<A: Admission> Exchange<A> {
         // Accepted: the order enters the table (a new one takes its id) and
         // its hold is committed before any fill or release.
         match incoming {
-            Incoming::New(order) => {
+            Incoming::New(order, _) => {
                 self.table.take_order_id(taker.id);
                 out.push(CoreOutput::Accepted {
                     order: taker.id,
@@ -736,8 +833,14 @@ impl<A: Admission> Exchange<A> {
             out.fatal(FatalReason::TableMismatch(taker.id));
             return;
         };
+        let clipped = matches!(incoming, Incoming::New(_, true));
         let terminal = match ending {
             Some(error) => match error.cancel_reason() {
+                // The remainder of an order the band clipped: the band, not
+                // the depth, stopped it (ADR 0027).
+                Ok(CancelReason::IocRemainder) if clipped => {
+                    Some(Terminal::Cancelled(CancelReason::PriceBand))
+                }
                 Ok(reason) => Some(Terminal::Cancelled(reason)),
                 Err(fatal) => {
                     out.fatal(fatal);
@@ -806,10 +909,14 @@ impl<A: Admission> Exchange<A> {
             }
         };
         match incoming {
-            Incoming::New(order) => out.push(CoreOutput::Rejected {
+            Incoming::New(order, clipped) => out.push(CoreOutput::Rejected {
                 owner: order.owner,
                 cl_ord_id: order.cl_ord_id,
-                reason,
+                // A FOK the band left short (ADR 0027).
+                reason: match reason {
+                    RejectReason::Book(_) if clipped => RejectReason::PriceBand,
+                    reason => reason,
+                },
             }),
             Incoming::Replace(old) => {
                 out.push(CoreOutput::ReplaceRejected {
@@ -1061,6 +1168,15 @@ impl<A: Admission> Exchange<A> {
             // A reduce-only order may shrink freely; a larger open
             // quantity must still fit in the position.
             Some(ReplaceReject::ReduceOnlyWouldIncrease)
+        } else if replace.price != entry.limit
+            && self
+                .admission
+                .price_band()
+                .is_some_and(|b| b.beyond(entry.side, replace.price))
+        {
+            // A resting order may not move beyond the band (ADR 0027); at
+            // its own price it may still be sized.
+            Some(ReplaceReject::PriceBand)
         } else {
             None
         };

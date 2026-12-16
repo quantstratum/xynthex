@@ -6,7 +6,7 @@ use orderbook_rs::{Clock, ReplayEngine, STPMode, snapshots_match};
 use proptest::prelude::*;
 use std::sync::Arc;
 use uuid::Uuid;
-use xynthex_core::exchange::{Admission, AdmitAll, CoreInput, Exchange};
+use xynthex_core::exchange::{Admission, AdmitAll, CoreInput, Exchange, PRICE_BAND, PriceBand};
 use xynthex_core::orders::{
     CancelOrder, NewOrder, OrderCommand, OrderEntry, OrderKind, Owner, Side, Tif,
 };
@@ -742,4 +742,204 @@ proptest! {
             prop_assert!(snapshots_match(&again, &live), "book {} differs after replay", id);
         }
     }
+}
+
+/// QA 44 (ADR 0027): an admission that gives one price band, as the venue's
+/// gate gives the band around the instrument's last mark.
+struct Banded(Option<PriceBand>);
+
+impl Admission for Banded {
+    type Hold = ();
+
+    fn reserve(&mut self, _: &NewOrder, _: Ticks, _: SimTime) -> Result<(), AdmissionReject> {
+        Ok(())
+    }
+
+    fn resize(
+        &mut self,
+        _: &OrderEntry,
+        _: Ticks,
+        _: Lots,
+        _: SimTime,
+    ) -> Result<(), AdmissionReject> {
+        Ok(())
+    }
+
+    fn commit(&mut self, (): (), _: &OrderEntry) {}
+
+    fn rollback(&mut self, (): ()) {}
+
+    fn price_band(&self) -> Option<PriceBand> {
+        self.0
+    }
+}
+
+/// The band around a 1,038.00 mark on a 0.01 tick: 986.10 to 1,089.90.
+fn band_1038() -> PriceBand {
+    PriceBand::around(Decimal::new(1_038, 0), Decimal::new(1, 2)).unwrap()
+}
+
+fn trade_prices(out: &[CoreOutput]) -> Vec<u128> {
+    out.iter()
+        .filter_map(|o| match o {
+            CoreOutput::Trade(t) => Some(t.price.0),
+            _ => None,
+        })
+        .collect()
+}
+
+fn reject_reason(out: &[CoreOutput]) -> Option<RejectReason> {
+    out.iter().find_map(|o| match o {
+        CoreOutput::Rejected { reason, .. } => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_band_is_five_percent_of_the_mark_on_the_tick_grid() {
+    assert_eq!(PRICE_BAND, Decimal::new(5, 2));
+    let b = band_1038();
+    assert_eq!((b.low, b.high), (Ticks(98_610), Ticks(108_990)));
+    // `low` rounds up and `high` down: both stay inside the band.
+    let b = PriceBand::around(Decimal::new(100_001, 2), Decimal::new(1, 2)).unwrap();
+    assert_eq!((b.low, b.high), (Ticks(95_001), Ticks(105_001)));
+    assert!(b.beyond(Side::Sell, Ticks(95_000)) && !b.beyond(Side::Sell, Ticks(95_001)));
+    assert!(b.beyond(Side::Buy, Ticks(105_002)) && !b.beyond(Side::Buy, Ticks(105_001)));
+    assert_eq!(b.clip(Side::Sell, Ticks(1)), Ticks(95_001));
+    assert_eq!(b.clip(Side::Buy, Ticks(200_000)), Ticks(105_001));
+    assert_eq!(b.clip(Side::Buy, Ticks(100)), Ticks(100));
+    // No band for a mark or a tick that is not positive.
+    assert_eq!(PriceBand::around(Decimal::ZERO, Decimal::new(1, 2)), None);
+    assert_eq!(PriceBand::around(Decimal::ONE, Decimal::ZERO), None);
+}
+
+/// QA 44: the perpetual's bid side is one far resting buy (900.00, 13 %
+/// under a 1,038.00 mark) at the instant a market sell arrives. The collar
+/// is measured from the best bid, so without a band the sell prints at
+/// 900.00; with the band it is rejected and the bid stays.
+#[test]
+fn a_market_sell_into_a_lone_far_bid_prints_there_without_the_band_only() {
+    let mut v = venue(1_000);
+    v.send(1, limit(1, 1, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
+    let out = v.send(2, market(2, 1, PERP, Side::Sell, 1));
+    assert_eq!(out[0], accepted(2, 2, 1, PERP, 89_000));
+    assert_eq!(trade_prices(&out), [90_000], "the 900.00 print");
+
+    let mut v = venue_with(Banded(Some(band_1038())), 1_000);
+    v.send(1, limit(1, 1, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
+    let calls = v.journal_len(PERP);
+    let out = v.send(2, market(2, 1, PERP, Side::Sell, 1));
+    assert_eq!(reject_reason(&out), Some(RejectReason::PriceBand));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(v.journal_len(PERP), calls, "no book call");
+    assert_eq!(v.level(PERP, Side::Buy, 90_000), 1);
+}
+
+/// A market sell that sweeps the bids trades down to the band's `low`,
+/// and its remainder is cancelled `PriceBand`.
+#[test]
+fn a_sweep_stops_at_the_band_and_the_remainder_is_cancelled_price_band() {
+    let mut v = venue_with(Banded(Some(band_1038())), 20_000);
+    v.send(1, limit(1, 1, PERP, Side::Buy, 103_700, 2, Tif::Gtc));
+    v.send(1, limit(1, 2, PERP, Side::Buy, 98_610, 1, Tif::Gtc));
+    v.send(1, limit(1, 3, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
+    let out = v.send(2, market(2, 1, PERP, Side::Sell, 5));
+    // The collar limit 837.00 is clipped to the band's 986.10.
+    assert_eq!(out[0], accepted(4, 2, 1, PERP, 98_610));
+    assert_eq!(trade_prices(&out), [103_700, 98_610]);
+    assert!(out.contains(&CoreOutput::Done {
+        order: OrderId(4),
+        terminal: Terminal::Cancelled(CancelReason::PriceBand)
+    }));
+    assert_eq!(v.level(PERP, Side::Buy, 90_000), 1);
+    // Inside the band the collar decides as before: `IocRemainder`.
+    let mut v = venue_with(Banded(Some(band_1038())), 100);
+    v.send(1, limit(1, 1, PERP, Side::Buy, 103_700, 1, Tif::Gtc));
+    let out = v.send(2, market(2, 1, PERP, Side::Sell, 2));
+    assert_eq!(out[0], accepted(2, 2, 1, PERP, 103_600));
+    assert!(out.contains(&CoreOutput::Done {
+        order: OrderId(2),
+        terminal: Terminal::Cancelled(CancelReason::IocRemainder)
+    }));
+}
+
+/// A resting order beyond the band is refused; an IOC is clipped; a FOK
+/// the band leaves short is refused `PriceBand` with nothing traded; a
+/// passive order far from the mark is untouched by the band.
+#[test]
+fn limits_beyond_the_band() {
+    let mut v = venue_with(Banded(Some(band_1038())), 1_000);
+    // Passive: a bid far below and an ask far above rest.
+    let out = v.send(1, limit(1, 1, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
+    assert_eq!(out[0], accepted(1, 1, 1, PERP, 90_000));
+    let out = v.send(1, limit(1, 2, PERP, Side::Sell, 120_000, 1, Tif::Gtc));
+    assert_eq!(out[0], accepted(2, 1, 2, PERP, 120_000));
+    // Aggressive and resting: refused.
+    for (cl, side, price) in [(3, Side::Sell, 98_609), (4, Side::Buy, 108_991)] {
+        let out = v.send(2, limit(2, cl, PERP, side, price, 1, Tif::Gtc));
+        assert_eq!(
+            reject_reason(&out),
+            Some(RejectReason::PriceBand),
+            "{side:?}"
+        );
+    }
+    // At the edge: rests.
+    let out = v.send(2, limit(2, 5, PERP, Side::Sell, 98_610, 1, Tif::Gtc));
+    assert_eq!(out[0], accepted(3, 2, 5, PERP, 98_610));
+    v.send(
+        2,
+        OrderCommand::Cancel(CancelOrder {
+            owner: agent(2),
+            order: OrderId(3),
+        }),
+    );
+    // An IOC sell at 1 tick is clipped to 986.10 and trades a bid inside.
+    v.send(3, limit(1, 6, PERP, Side::Buy, 103_700, 1, Tif::Gtc));
+    let out = v.send(4, limit(2, 7, PERP, Side::Sell, 1, 2, Tif::Ioc));
+    assert_eq!(out[0], accepted(5, 2, 7, PERP, 98_610));
+    assert_eq!(trade_prices(&out), [103_700]);
+    assert!(out.contains(&CoreOutput::Done {
+        order: OrderId(5),
+        terminal: Terminal::Cancelled(CancelReason::PriceBand)
+    }));
+    // A FOK of 2 with one lot inside the band: refused, nothing trades.
+    v.send(5, limit(1, 8, PERP, Side::Buy, 103_700, 1, Tif::Gtc));
+    let out = v.send(6, limit(2, 9, PERP, Side::Sell, 1, 2, Tif::Fok));
+    assert_eq!(reject_reason(&out), Some(RejectReason::PriceBand));
+    assert!(trade_prices(&out).is_empty());
+    assert_eq!(v.level(PERP, Side::Buy, 103_700), 1);
+    assert_eq!(v.level(PERP, Side::Buy, 90_000), 1);
+}
+
+/// A replace may not move a resting order beyond the band; the order
+/// stays as it was. With no band (no mark) nothing changes.
+#[test]
+fn a_replace_beyond_the_band_is_rejected() {
+    let mut v = venue_with(Banded(Some(band_1038())), 1_000);
+    v.send(1, limit(1, 1, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
+    v.send(1, limit(2, 1, PERP, Side::Sell, 104_000, 3, Tif::Gtc));
+    let replace = |price, qty| {
+        OrderCommand::Replace(xynthex_core::orders::ReplaceOrder {
+            owner: agent(2),
+            order: OrderId(2),
+            price: Ticks(price),
+            qty: Lots(qty),
+        })
+    };
+    let out = v.send(2, replace(90_000, 3));
+    assert_eq!(
+        out,
+        [CoreOutput::ReplaceRejected {
+            owner: agent(2),
+            order: OrderId(2),
+            reason: xynthex_core::outputs::ReplaceReject::PriceBand,
+        }]
+    );
+    assert_eq!(v.level(PERP, Side::Sell, 104_000), 3);
+    assert_eq!(v.level(PERP, Side::Buy, 90_000), 1);
+    // No band: the same replace crosses and prints at 900.00.
+    let mut v = venue_with(Banded(None), 1_000);
+    v.send(1, limit(1, 1, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
+    v.send(1, limit(2, 1, PERP, Side::Sell, 104_000, 3, Tif::Gtc));
+    assert_eq!(trade_prices(&v.send(2, replace(90_000, 3))), [90_000]);
 }

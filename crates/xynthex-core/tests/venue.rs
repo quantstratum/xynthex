@@ -1503,6 +1503,11 @@ fn the_earmark_is_released_on_recovery() {
     let out = r.liquidate(2);
     assert!(adl_of(&out).is_some());
     assert_eq!(r.v.earmarks().get(&L), Some(&(100 * USDC)));
+    // The index moves to 320, so a bid at 330 is inside the spot book's
+    // price band (ADR 0027); L is flat on the perpetual after the ADL.
+    r.step(sec(3), VenueInput::Fundamental(dec!(320)));
+    r.step(sec(3), VenueInput::Step(VenueStep::Index));
+    r.step(sec(3), VenueInput::Step(VenueStep::Marks));
     r.step(
         sec(3),
         order(C1, 13, SPOT, Side::Buy, 33_000, 3_000, Tif::Gtc),
@@ -3001,32 +3006,32 @@ fn an_order_below_min_qty_is_admitted_only_as_an_immediate_reducing_close() {
     let mut r = dust_run();
     let out = r.step(
         sec(4),
-        order(TAKER, 710, DUST, Side::Sell, 9_000, 2, Tif::Gtc),
+        order(TAKER, 710, DUST, Side::Sell, 9_600, 2, Tif::Gtc),
     );
     assert_eq!(admitted(&out, 710), Some(false), "a resting close: {out:?}");
     let out = r.step(
         sec(4),
-        order(TAKER, 711, DUST, Side::Buy, 9_000, 2, Tif::Ioc),
+        order(TAKER, 711, DUST, Side::Buy, 9_600, 2, Tif::Ioc),
     );
     assert_eq!(admitted(&out, 711), Some(false), "the adding side: {out:?}");
     let out = r.step(
         sec(4),
-        order(TAKER, 712, DUST, Side::Buy, 9_000, 11, Tif::Ioc),
+        order(TAKER, 712, DUST, Side::Buy, 9_600, 11, Tif::Ioc),
     );
     assert_eq!(admitted(&out, 712), Some(false), "over max_qty: {out:?}");
     let out = r.step(
         sec(4),
-        order(TAKER, 713, DUST, Side::Sell, 9_000, 3, Tif::Ioc),
+        order(TAKER, 713, DUST, Side::Sell, 9_600, 3, Tif::Ioc),
     );
     assert_eq!(
         admitted(&out, 713),
         Some(false),
         "past the position: {out:?}"
     );
-    r.step(sec(4), order(MM, 714, DUST, Side::Buy, 9_000, 5, Tif::Gtc));
+    r.step(sec(4), order(MM, 714, DUST, Side::Buy, 9_600, 5, Tif::Gtc));
     let out = r.step(
         sec(4),
-        order(TAKER, 715, DUST, Side::Sell, 9_000, 2, Tif::Fok),
+        order(TAKER, 715, DUST, Side::Sell, 9_600, 2, Tif::Fok),
     );
     assert_eq!(admitted(&out, 715), Some(true), "the dust close: {out:?}");
     assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 0, "closed");
@@ -3037,11 +3042,11 @@ fn an_order_below_min_qty_is_admitted_only_as_an_immediate_reducing_close() {
 #[test]
 fn stacked_immediate_dust_closes_cannot_flip_or_open() {
     let mut r = dust_run();
-    r.step(sec(4), order(MM, 730, DUST, Side::Buy, 9_000, 10, Tif::Gtc));
+    r.step(sec(4), order(MM, 730, DUST, Side::Buy, 9_600, 10, Tif::Gtc));
     let close = |r: &mut Run, cl: u64, qty: u64| {
         let out = r.step(
             sec(4),
-            order(TAKER, cl, DUST, Side::Sell, 9_000, qty, Tif::Ioc),
+            order(TAKER, cl, DUST, Side::Sell, 9_600, qty, Tif::Ioc),
         );
         admitted(&out, cl)
     };
@@ -3059,7 +3064,7 @@ fn stacked_immediate_dust_closes_cannot_flip_or_open() {
 #[test]
 fn close_all_closes_a_dust_position_at_market() {
     let mut r = dust_run();
-    r.step(sec(4), order(MM, 740, DUST, Side::Buy, 9_000, 5, Tif::Gtc));
+    r.step(sec(4), order(MM, 740, DUST, Side::Buy, 9_600, 5, Tif::Gtc));
     let out = r.step(sec(4), market(TAKER, 741, DUST, Side::Sell, 2));
     assert_eq!(admitted(&out, 741), Some(true), "{out:?}");
     assert_eq!(r.v.exchange().ledger().position(TAKER, DUST).q, 0);
@@ -3070,7 +3075,7 @@ fn close_all_closes_a_dust_position_at_market() {
 #[test]
 fn a_liquidation_order_closes_a_dust_position() {
     let mut r = dust_run();
-    r.step(sec(4), order(MM, 750, DUST, Side::Buy, 9_000, 5, Tif::Gtc));
+    r.step(sec(4), order(MM, 750, DUST, Side::Buy, 9_600, 5, Tif::Gtc));
     let out = r.step(
         sec(4),
         VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
@@ -3082,7 +3087,7 @@ fn a_liquidation_order_closes_a_dust_position() {
             side: Side::Sell,
             qty: Lots(2),
             kind: OrderKind::Limit {
-                price: Ticks(9_000),
+                price: Ticks(9_600),
                 tif: Tif::Ioc,
             },
         }))),
@@ -4173,11 +4178,11 @@ fn a_crossing_post_only_order_is_rejected_and_a_passive_one_rests() {
     use xynthex_core::orders::OrderFlags;
     let mut r = flags_run();
     r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 5, Tif::Gtc));
-    r.step(sec(1), order(MM, 2, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    r.step(sec(1), order(MM, 2, PERP, Side::Buy, 9_600, 5, Tif::Gtc));
     for (cl, input) in [
         (10, order(TAKER, 10, PERP, Side::Buy, 10_000, 1, Tif::Gtc)),
         (11, order(TAKER, 11, PERP, Side::Buy, 10_500, 1, Tif::Gtc)),
-        (12, order(TAKER, 12, PERP, Side::Sell, 9_000, 1, Tif::Gtc)),
+        (12, order(TAKER, 12, PERP, Side::Sell, 9_600, 1, Tif::Gtc)),
         (13, market(TAKER, 13, PERP, Side::Buy, 1)),
     ] {
         let out = r.step(sec(1), with_flags(input, OrderFlags::POST_ONLY));
@@ -4219,7 +4224,7 @@ fn a_post_only_replace_that_would_cross_is_rejected_and_the_order_stays() {
     let out = r.step(
         sec(1),
         with_flags(
-            order(TAKER, 2, PERP, Side::Buy, 9_000, 2, Tif::Gtc),
+            order(TAKER, 2, PERP, Side::Buy, 9_600, 2, Tif::Gtc),
             OrderFlags::POST_ONLY,
         ),
     );
@@ -4265,7 +4270,7 @@ fn a_flagged_order_is_kept_by_a_schema_2_checkpoint() {
     let out = r.step(
         sec(1),
         with_flags(
-            order(TAKER, 2, PERP, Side::Buy, 9_000, 2, Tif::Gtc),
+            order(TAKER, 2, PERP, Side::Buy, 9_600, 2, Tif::Gtc),
             OrderFlags::POST_ONLY,
         ),
     );
@@ -4333,7 +4338,7 @@ fn a_reduce_only_order_only_reduces_and_is_cancelled_when_uncovered() {
     assert_eq!(position(&r), 2);
     let out = r.step(
         sec(1),
-        with_flags(order(TAKER, 4, PERP, Side::Buy, 9_000, 1, Tif::Gtc), RO),
+        with_flags(order(TAKER, 4, PERP, Side::Buy, 9_600, 1, Tif::Gtc), RO),
     );
     assert!(refused(&out, 4), "the adding side: {out:?}");
     let out = r.step(
@@ -4370,10 +4375,10 @@ fn a_reduce_only_order_only_reduces_and_is_cancelled_when_uncovered() {
     );
     // The position shrinks to 1 by a plain sell: the later order is
     // cancelled, the earlier one stays.
-    r.step(sec(1), order(MM, 9, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    r.step(sec(1), order(MM, 9, PERP, Side::Buy, 9_600, 5, Tif::Gtc));
     let out = r.step(
         sec(1),
-        order(TAKER, 10, PERP, Side::Sell, 9_000, 1, Tif::Ioc),
+        order(TAKER, 10, PERP, Side::Sell, 9_600, 1, Tif::Ioc),
     );
     assert_eq!(position(&r), 1);
     let cancelled: Vec<_> = out
@@ -4463,7 +4468,7 @@ fn a_reduce_only_trigger_is_cancelled_when_the_position_closes() {
     assert_eq!(open(&r), vec![50, 51, 52]);
     // The position shrinks to 1: the buy would add, so it is cancelled;
     // the sell still reduces (clipped when it fires) and stays.
-    r.step(sec(1), order(MM, 3, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    r.step(sec(1), order(MM, 3, PERP, Side::Buy, 9_600, 5, Tif::Gtc));
     let out = r.step(sec(1), market(TAKER, 4, PERP, Side::Sell, 1));
     assert_eq!(position(&r), 1);
     assert_eq!(disarmed(&out), vec![2], "{out:?}");
@@ -4510,7 +4515,7 @@ fn a_reduce_only_trigger_is_cancelled_when_the_position_flips() {
     );
     p.reduce_only = true;
     place(&mut r, sec(1), p);
-    r.step(sec(1), order(MM, 3, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    r.step(sec(1), order(MM, 3, PERP, Side::Buy, 9_600, 5, Tif::Gtc));
     let out = r.step(sec(1), market(TAKER, 4, PERP, Side::Sell, 3));
     assert_eq!(r.v.exchange().ledger().position(TAKER, PERP).q, -2);
     assert!(
@@ -4560,4 +4565,112 @@ fn a_reduce_only_order_survives_a_checkpoint() {
         table.reduce_only().iter().copied().collect::<Vec<_>>(),
         vec![id]
     );
+}
+
+/// QA 44 (ADR 0027): the perpetual's maker bids are swept, so the bid
+/// side is one far resting buy (87.00, 13 % under a mark of about 100)
+/// until the maker refills on the next mark. A market sell in that gap
+/// takes its collar from the best bid, 87.00, and printed there. The venue
+/// now bands every order around the instrument's published mark: the sell
+/// is rejected `PriceBand`, nothing prints and the far bid rests.
+#[test]
+fn a_market_sell_in_a_swept_book_cannot_print_far_from_the_mark() {
+    const SWEEPER: AccountId = AccountId(3);
+    let (mut v, mut setter) = venue_with(&[MM, TAKER, SWEEPER], 0);
+    let mut seq = 0_u64;
+    let mut step = |v: &mut Venue, t: SimTime, input: VenueInput| {
+        seq += 1;
+        setter.set(t).unwrap();
+        let out = v.apply(Seq(seq), t, &input);
+        assert!(
+            !out.iter().any(VenueOutput::is_fatal),
+            "{input:?} -> {out:?}"
+        );
+        v.exchange().ledger().check_zero_sum().unwrap();
+        out
+    };
+    let market = |account: AccountId, cl: u64, side: Side, qty: u64| {
+        VenueInput::Order(CoreInput::Order(OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
+            owner: Owner::Agent(AgentId(account.get())),
+            account,
+            cl_ord_id: ClOrdId(cl),
+            instrument: PERP,
+            side,
+            qty: Lots(qty),
+            kind: OrderKind::Market,
+        })))
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000))).collect();
+    step(
+        &mut v,
+        sec(0),
+        VenueInput::Step(VenueStep::Listing(collars)),
+    );
+    step(&mut v, sec(1), VenueInput::Fundamental(dec!(100)));
+    let mut mark = None;
+    for sub in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        for o in step(&mut v, sec(1), VenueInput::Step(sub)) {
+            if let VenueOutput::Mark(m) = o
+                && m.instrument == PERP
+            {
+                mark = Some(m.value);
+            }
+        }
+    }
+    let mark = mark.expect("a perpetual mark");
+    assert!((dec!(99)..=dec!(101)).contains(&mark), "{mark}");
+    let at = sec(1).checked_add(SimDuration(1)).unwrap();
+    // The far bid: 87.00.
+    step(
+        &mut v,
+        at,
+        order(TAKER, 1, PERP, Side::Buy, 8_700, 1, Tif::Gtc),
+    );
+    // The maker's bid, swept by a market sell (its collar, 89.90, stops
+    // above the far bid).
+    step(
+        &mut v,
+        at,
+        order(MM, 1, PERP, Side::Buy, 9_990, 2, Tif::Gtc),
+    );
+    let swept = step(&mut v, at, market(SWEEPER, 1, Side::Sell, 5));
+    assert_eq!(trades(&swept), [(PERP, Ticks(9_990), Lots(2))]);
+    // The market sell in the gap.
+    let out = step(&mut v, at, market(SWEEPER, 2, Side::Sell, 1));
+    assert!(trades(&out).is_empty(), "no print at 87.00: {out:?}");
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            VenueOutput::Core(CoreOutput::Rejected {
+                reason: RejectReason::PriceBand,
+                ..
+            })
+        )),
+        "{out:?}"
+    );
+    assert_eq!(
+        v.exchange()
+            .exchange()
+            .router()
+            .slot(PERP)
+            .unwrap()
+            .book
+            .best_bid(),
+        Some(Ticks(8_700))
+    );
+    // A GTC sell priced at the far bid is refused too; a buy there rests.
+    let out = step(
+        &mut v,
+        at,
+        order(SWEEPER, 3, PERP, Side::Sell, 8_700, 1, Tif::Gtc),
+    );
+    assert!(trades(&out).is_empty(), "{out:?}");
+    assert!(out.iter().any(|o| matches!(
+        o,
+        VenueOutput::Core(CoreOutput::Rejected {
+            reason: RejectReason::PriceBand,
+            ..
+        })
+    )));
 }

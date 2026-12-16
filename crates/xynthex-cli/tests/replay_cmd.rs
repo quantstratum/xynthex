@@ -83,7 +83,7 @@ fn tiny() -> Rm2Config {
 }
 
 /// The output hash stored for `golden_rm2_tiny` in `tests/goldens.rs`.
-const TINY_OUTPUT: &str = "e48fe583096ac0c4de00bf395a1d14e91f59189ead0f65856e848379b32a3202";
+const TINY_OUTPUT: &str = "aae7e6a75d9faf142635805102f629566984745d8db2ebf70e08942b82fcce1d";
 
 fn tiny_dir(name: &str) -> support::RunDir {
     let cfg = tiny();

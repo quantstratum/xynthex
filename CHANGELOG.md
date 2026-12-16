@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- No trade prints more than 5 % away from the mark on the spot book, the futures and the perpetual (ADR 0027, QA 44): a market sell that arrived while the makers' bids were swept took its collar from the best bid left, a far resting buy, and printed there (XYZ-PERP at 900.00 under a 1,038 mark). Every order on a linear book is now banded around the instrument's last mark: a buy may not be priced above `mark * 1.05` nor a sell below `mark * 0.95`. A resting order or a replace beyond the band is rejected `PriceBand`; a market order, an IOC or a FOK is clipped to it and its remainder cancelled with the new reason `PriceBand` (WS `priceBand`, FIX 58 `PriceBand`, SBE `cancelReason` 12), or rejected `PriceBand` when nothing inside the band can trade. Bots, liquidations and trigger children go through the same check.
+
 ## [1.2.7] - 2026-12-16
 
 ### Added

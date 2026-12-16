@@ -1148,7 +1148,7 @@ fn the_replica_follows_a_cancel_on_disconnect_close() {
                 if let Some(LogonOutcome::Opened(s)) =
                     e.p.as_ref().and_then(PendingLogon::try_answer)
                 {
-                    for (n, price) in [(1, 1_010_u128), (2, 1_020), (3, 1_020), (4, 1_030)] {
+                    for (n, price) in [(1, 10_010_u128), (2, 10_020), (3, 10_020), (4, 10_030)] {
                         let cmd = OrderCommand::New(NewOrder {
                             flags: xynthex_core::orders::OrderFlags::NONE,
                             owner: Owner::Session(s.id()),
@@ -1510,7 +1510,7 @@ mod reports {
                 edge.stopped = true;
                 let sell = &edge.sessions[&MM][0];
                 sell.command(
-                    new(sell, 1, Side::Sell, 5, 1_000),
+                    new(sell, 1, Side::Sell, 5, 10_000),
                     RequestRef {
                         opaque: b"sell-1".to_vec(),
                         instrument: Some(SPOT_ID),
@@ -1520,7 +1520,7 @@ mod reports {
                 .unwrap();
                 let buy = &edge.sessions[&ARB][0];
                 buy.command(
-                    new(buy, 1, Side::Buy, 5, 1_000),
+                    new(buy, 1, Side::Buy, 5, 10_000),
                     RequestRef {
                         opaque: b"buy-1".to_vec(),
                         instrument: Some(SPOT_ID),
@@ -1583,7 +1583,7 @@ mod reports {
                 (fill.leaves, fill.cum_qty, fill.status),
                 (Lots(0), 5, OrderStatus::Filled)
             );
-            assert_eq!(fill.cum_cash, 5_000);
+            assert_eq!(fill.cum_cash, 50_000);
             assert!(all.records[2].requesting_session.is_none() || account == ARB);
             // The live session got its order's reports (its open went to
             // the logon answer).
@@ -1637,7 +1637,7 @@ mod reports {
                         e.buy = Some(s);
                     }
                     if let (Some(o), Some(_)) = (&e.owner, &e.buy) {
-                        o.command(new(o, 7, Side::Sell, 3, 1_000), RequestRef::default())
+                        o.command(new(o, 7, Side::Sell, 3, 10_000), RequestRef::default())
                             .unwrap();
                         o.close(CloseReason::Logout).unwrap();
                         e.phase = 2;
@@ -1653,7 +1653,7 @@ mod reports {
                     if let Some(s) = take(&mut e.second) {
                         e.heir = Some(s);
                         let b = e.buy.as_ref().unwrap();
-                        b.command(new(b, 1, Side::Buy, 3, 1_000), RequestRef::default())
+                        b.command(new(b, 1, Side::Buy, 3, 10_000), RequestRef::default())
                             .unwrap();
                         e.phase = 4;
                     }
@@ -1960,7 +1960,7 @@ mod probes_q {
             side: Side::Sell,
             qty: Lots(5),
             kind: OrderKind::Limit {
-                price: Ticks(1_000),
+                price: Ticks(10_000),
                 tif: Tif::Gtc,
             },
         })
@@ -2047,7 +2047,7 @@ mod probes_q {
                             OrderCommand::Replace(ReplaceOrder {
                                 owner: Owner::Session(b.id()),
                                 order,
-                                price: Ticks(1_001),
+                                price: Ticks(10_001),
                                 qty: Lots(1),
                             }),
                             rref("arb-replace"),
@@ -2487,7 +2487,7 @@ mod slow_consumer_recheck {
             side: Side::Sell,
             qty: Lots(5),
             kind: OrderKind::Limit {
-                price: Ticks(1_000 + u128::from(id)),
+                price: Ticks(10_000 + u128::from(id)),
                 tif: Tif::Gtc,
             },
         })

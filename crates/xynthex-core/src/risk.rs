@@ -25,7 +25,7 @@
 //!
 //! A replace is checked as the order it becomes, without its old shape.
 
-use crate::exchange::{Admission, CoreInput};
+use crate::exchange::{Admission, CoreInput, PriceBand};
 use crate::ledger::collateral::{AccountState, MarginParams, OrderRisk, PreTrade, Prices, Resting};
 use crate::ledger::{Asset, Ledger, LedgerAccount, Side as LedgerSide};
 use crate::orders::{NewOrder, OrderCommand, OrderEntry, OrderKind, Owner, Side, Tif};
@@ -89,6 +89,12 @@ pub struct Gate {
     /// The account's position on the instrument of the reduce-only order
     /// being applied ([`Admission::reduce_only_position`], issue #21).
     reduce_only_position: Option<i64>,
+    /// The price band of the instrument of the order or replace being
+    /// applied ([`Admission::price_band`], ADR 0027).
+    price_band: Option<PriceBand>,
+    /// Whether orders are banded around the mark (ADR 0027): always, but
+    /// in tests of the admission rule beyond the band.
+    banded: bool,
     /// Set by [`LedgeredExchange::admission_figures`] only: the figures of the verdict
     /// being computed. Never recorded, never read by the run.
     figures: Option<Option<AdmissionFigures>>,
@@ -162,6 +168,8 @@ impl Gate {
             pending: None,
             closing: false,
             reduce_only_position: None,
+            price_band: None,
+            banded: true,
             figures: None,
             recent: BTreeMap::new(),
             rate_windows: BTreeMap::new(),
@@ -170,6 +178,16 @@ impl Gate {
             m2: std::cell::RefCell::new(crate::m2_aggregates::M2Records::new()),
             valuation: std::cell::RefCell::new(crate::valuation::ValuationRecords::new()),
         }
+    }
+
+    /// The gate with no price band (ADR 0027), for tests of the admission
+    /// rule at prices beyond it: the scenario ranges reach 10 % from the
+    /// mark, the band 5 %. No run builds it.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn without_price_band(mut self) -> Self {
+        self.banded = false;
+        self
     }
 
     /// The gate under `rule` (`margin.rule`; [`MarginRule::M2`] by default).
@@ -199,6 +217,7 @@ impl Gate {
         self.pending.is_some()
             || self.closing
             || self.reduce_only_position.is_some()
+            || self.price_band.is_some()
             || self.figures.is_some()
     }
 
@@ -228,6 +247,8 @@ impl Gate {
             pending: _,
             closing: _,
             reduce_only_position: _,
+            price_band: _,
+            banded: _,
             figures: _,
             recent,
             rate_windows: _,
@@ -1005,6 +1026,10 @@ impl Admission for Gate {
     fn reduce_only_position(&self) -> Option<i64> {
         self.reduce_only_position
     }
+
+    fn price_band(&self) -> Option<PriceBand> {
+        self.price_band
+    }
 }
 
 impl LedgeredExchange<Gate> {
@@ -1242,12 +1267,42 @@ impl LedgeredExchange<Gate> {
         let verdict = self.verdict(input, &Published(prices));
         let closing = self.closes_position(input);
         let position = self.reduce_only_position_of(input);
+        let band = self.price_band_of(input, prices);
         let gate = self.exchange_mut().admission_mut();
         (gate.pending, gate.closing, gate.reduce_only_position) = (verdict, closing, position);
+        gate.price_band = band;
         let out = self.apply_from(seq, t, input, base, prices);
         let gate = self.exchange_mut().admission_mut();
         (gate.pending, gate.closing, gate.reduce_only_position) = (None, false, None);
+        gate.price_band = None;
         out
+    }
+
+    /// The price band of the instrument of `input`, a new order or a
+    /// replace (ADR 0027): [`PriceBand::around`] its published mark, for a
+    /// linear instrument (spot, future, perpetual) with a mark. An option
+    /// has none: its marks move by tens of percent, and its leaf has a
+    /// band of its own.
+    fn price_band_of(
+        &self,
+        input: &CoreInput,
+        prices: impl Fn(InstrumentId) -> FillPrices,
+    ) -> Option<PriceBand> {
+        if !self.exchange().admission().banded {
+            return None;
+        }
+        let instrument = match input {
+            CoreInput::Order(OrderCommand::New(o)) => o.instrument,
+            CoreInput::Order(OrderCommand::Replace(r)) => {
+                self.exchange().table().get(r.order)?.instrument
+            }
+            _ => return None,
+        };
+        let spec = self.exchange().router().slot(instrument)?.spec.spec();
+        if matches!(spec.kind, InstrumentKind::Option { .. }) {
+            return None;
+        }
+        PriceBand::around(prices(instrument).mark?, spec.tick)
     }
 
     /// The account's signed position on the instrument of `input` when it

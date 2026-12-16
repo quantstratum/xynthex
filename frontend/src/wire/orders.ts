@@ -54,7 +54,8 @@ export type CancelReason =
   | 'replaceRejected'
   | 'sessionClose'
   | 'reduceOnly'
-  | 'expired';
+  | 'expired'
+  | 'priceBand';
 
 /** Trigger orders (XM8-15b): the value a trigger watches. */
 export type TriggerSource = 'last' | 'mark' | 'index';
@@ -586,6 +587,7 @@ const CANCEL_REASONS: readonly CancelReason[] = [
   'sessionClose',
   'reduceOnly',
   'expired',
+  'priceBand',
 ];
 
 const reason = (o: Obj): Reasoned => known(o, 'reason', S1_REASONS);

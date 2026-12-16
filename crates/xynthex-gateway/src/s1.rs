@@ -159,6 +159,7 @@ impl From<&RejectReason> for Reason {
             RejectReason::SessionAccountMismatch => S1::SessionAccountMismatch.into(),
             RejectReason::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
             RejectReason::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
+            RejectReason::PriceBand => S1::PriceBand.into(),
         }
     }
 }
@@ -178,6 +179,7 @@ impl From<&ReplaceReject> for Reason {
             ReplaceReject::SessionNotOpen => S1::SessionNotOpen.into(),
             ReplaceReject::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
             ReplaceReject::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
+            ReplaceReject::PriceBand => S1::PriceBand.into(),
         }
     }
 }

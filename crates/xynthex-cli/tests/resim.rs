@@ -31,7 +31,7 @@ fn tiny() -> Rm2Config {
 
 /// The hashes stored for `golden_rm2_tiny`: unchanged by XM5-07.
 const TINY_INPUT: &str = "6e9932c3c528e4e4c7a4681254400827d71ced32a1902ed0f2c5d1691a093efe";
-const TINY_OUTPUT: &str = "e48fe583096ac0c4de00bf395a1d14e91f59189ead0f65856e848379b32a3202";
+const TINY_OUTPUT: &str = "aae7e6a75d9faf142635805102f629566984745d8db2ebf70e08942b82fcce1d";
 
 fn tiny_dir(name: &str) -> support::RunDir {
     let cfg = tiny();

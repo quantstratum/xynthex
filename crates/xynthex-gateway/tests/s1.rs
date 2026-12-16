@@ -56,7 +56,7 @@ fn golden_numbers() {
 #[test]
 fn every_core_reason_has_its_name() {
     let name = |r: Reason| r.name;
-    let cases: [(RejectReason, S1); 17] = [
+    let cases: [(RejectReason, S1); 18] = [
         (RejectReason::UnknownInstrument, S1::UnknownInstrument),
         (RejectReason::NotActive, S1::NotActive),
         (RejectReason::DuplicateClOrdId, S1::DuplicateClOrdId),
@@ -89,6 +89,8 @@ fn every_core_reason_has_its_name() {
             RejectReason::ReduceOnlyWouldIncrease,
             S1::ReduceOnlyWouldIncrease,
         ),
+        // ADR 0027: the linear price band shares the leaves' name.
+        (RejectReason::PriceBand, S1::PriceBand),
     ];
     for (r, s) in &cases {
         assert_eq!(name(r.into()), *s, "{r:?}");
@@ -125,6 +127,7 @@ fn every_core_reason_has_its_name() {
             ReplaceReject::ReduceOnlyWouldIncrease,
             S1::ReduceOnlyWouldIncrease,
         ),
+        (ReplaceReject::PriceBand, S1::PriceBand),
     ] {
         assert_eq!(name((&r).into()), s, "{r:?}");
     }

@@ -196,6 +196,7 @@ fn every_core_variant_has_a_wire_name_and_a_vector() {
         CancelReason::ReplaceRejected,
         CancelReason::SessionClose,
         CancelReason::ReduceOnly,
+        CancelReason::PriceBand,
     ];
     let text = serde_json::to_string(&vectors()).expect("JSON");
     for o in outcomes {
