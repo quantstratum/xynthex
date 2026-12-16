@@ -83,16 +83,19 @@ In the web app a notice under the top bar says the run changed and that
 the balances were reset; when the account held anything it also counts
 the positions and orders that were closed.
 
-**No expiry falls inside a run.** A run that would contain the next
-expiry (08:00 UTC of the simulated calendar) starts just after it
-instead, so on this venue no option or future reaches its expiry and
-nothing settles: the instruments' `settlementWindow` is never reached,
-and the account's settlements stay empty. Hold a dated instrument for
-its price moves within a run, not to expiry. After a skipped expiry
-the next run lists the next dates, and instrument ids are given in
-listing order each run: the same id can name another instrument in
-another run. Match instruments by `symbol`, and read `GET
-/api/v1/instruments` again at each run.
+**No series expires inside a run.** A run never lists a series whose
+expiry (08:00 UTC of the simulated calendar) falls inside the run's
+window: when a run would contain the next expiry, it starts on time but
+leaves that date out and lists the following one instead. So on this
+venue no option or future reaches its expiry and nothing settles: the
+instruments' `settlementWindow` is never reached, and the account's
+settlements stay empty. A dated series stops trading when the run
+before its expiry ends, which can be a few minutes before its nominal
+expiry; a link to it then shows that it is not in this run. Hold a
+dated instrument for its price moves within a run, not to expiry.
+Instrument ids are given in listing order each run: the same id can
+name another instrument in another run. Match instruments by
+`symbol`, and read `GET /api/v1/instruments` again at each run.
 
 **Planning around a run.** `GET /api/v1/status` needs no token and
 answers:
