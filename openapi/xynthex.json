@@ -5310,19 +5310,13 @@
             "description": "Your id of the order: not 0, unique in your REST session for the run;\na repeated one with the same body gets the first answer again."
           },
           "instrument": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int32",
             "description": "The instrument id of this run. Ids are given in listing order at\neach run, so the same id can name another instrument in the next\nrun: send `symbol` instead to name it for good. One of the two is\nrequired; with both, they must name the same instrument.",
             "minimum": 0
           },
           "symbol": {
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": "string",
             "description": "The instrument's symbol (`XYZ-PERP`, `XYZ-20261217`,\n`XYZ-20261217-1000-C`), in place of `instrument`."
           },
           "side": {
