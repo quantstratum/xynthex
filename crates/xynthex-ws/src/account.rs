@@ -490,6 +490,7 @@ mod tests {
             as_of,
             position_side: None,
             trigger: None,
+            expired: false,
         }
     }
 

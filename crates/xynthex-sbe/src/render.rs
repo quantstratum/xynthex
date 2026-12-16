@@ -63,6 +63,12 @@ pub const fn cancel_reason(r: CancelReason) -> u8 {
     }
 }
 
+/// `cancelReason` 11, `Expired`: a resting order cancelled by the
+/// settlement of its instrument's expiry (ADR 0025). The core records it
+/// as a mass cancel of the expiry input; the record says so
+/// (`Record::expired`).
+pub const CANCEL_EXPIRED: u8 = 11;
+
 /// `closeReason`, numbered from 0 in the core order.
 #[must_use]
 pub const fn close_reason(r: CloseReason) -> u8 {
@@ -301,6 +307,10 @@ pub fn record(
             order!(e, w);
             match terminal {
                 Terminal::Filled => e.set_terminal(0).set_cancel_reason(0),
+                // ADR 0025: the settlement's cancel of a resting order.
+                Terminal::Cancelled(_) if r.expired => {
+                    e.set_terminal(1).set_cancel_reason(CANCEL_EXPIRED)
+                }
                 Terminal::Cancelled(c) => e.set_terminal(1).set_cancel_reason(cancel_reason(*c)),
             };
             e.finish()
@@ -651,6 +661,7 @@ mod tests {
             }),
             position_side: None,
             trigger: None,
+            expired: false,
         }
     }
 
@@ -673,6 +684,29 @@ mod tests {
             .expect("decode");
         let c = d.cum_cash();
         assert_eq!((c.lo(), c.hi()), (u64::MAX - 49, -1), "a buy pays 5 x 10");
+    }
+
+    /// ADR 0025: a settlement's cancel (a core `MassCancel` of the expiry
+    /// input, marked `expired`) is `cancelReason` 11; another mass cancel
+    /// keeps 5.
+    #[test]
+    fn a_settlement_cancel_is_expired() {
+        use xynthex_core::outputs::{CancelReason, Terminal};
+        let known = |_: InstrumentId| Some(10);
+        for (expired, want) in [(true, CANCEL_EXPIRED), (false, 5)] {
+            let mut r = accepted(0);
+            r.output = VenueOutput::Core(CoreOutput::Done {
+                order: OrderId(1),
+                terminal: Terminal::Cancelled(CancelReason::MassCancel),
+            });
+            r.expired = expired;
+            let f = record(&r, false, &known)
+                .expect("rendered")
+                .expect("a frame");
+            let d = <codec::OrderDoneDecoder as ironsbe_core::decoder::SbeDecoder>::decode(&f)
+                .expect("decode");
+            assert_eq!(d.cancel_reason(), want);
+        }
     }
 
     /// XM8-14: a fill report carries the fee the ledger charged that side,

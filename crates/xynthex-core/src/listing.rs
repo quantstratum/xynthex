@@ -7,7 +7,9 @@
 //! come from the integer generator around its rule 3 forward
 //! `F_model(t_0, T)`, which the caller supplies, so the plan reads no book.
 
-use crate::calendar::{Calendar, CalendarError, NS_PER_DAY, StrikeParams, initial_grid, window};
+use crate::calendar::{
+    Calendar, CalendarError, Grid, NS_PER_DAY, StrikeParams, grid_at, initial_grid, window,
+};
 use crate::ledger::fees::FeeSchedule;
 use xynthex_types::{
     AssetCode, CashQuantum, DatedTerms, Decimal, FeeScheduleId, InstrumentId, InstrumentKind,
@@ -68,6 +70,13 @@ pub struct GridListing {
     pub second_weekly: bool,
     /// Settlement window `W` of every dated instrument.
     pub window: SimDuration,
+    /// The listing at `t_0` has no lead (ADR 0025): every expiry after
+    /// `t_0` is listed, not only those past `t_0 + min_listing_lead`, so a
+    /// run continued from another holds the expiries that run listed and
+    /// settles them. An expiry whose window `(T - W, T]` opens before `t_0`
+    /// is listed with its window cut to `(t_0, T]`
+    /// ([`GridListing::window_at`]). `false` keeps the ECON 3.6 lead.
+    pub near_at_start: bool,
     /// Underlying (`XYZ`).
     pub underlying: AssetCode,
     /// Quote and settlement currency (`USDC`).
@@ -102,8 +111,42 @@ impl GridListing {
         self.calendar
             .validate_run(t0, self.window, delta, index_interval)?;
         self.strikes.validate_with(&self.calendar)?;
-        initial_grid(&self.calendar, t0, self.second_weekly)?;
+        let grid = self.start_grid(t0)?;
+        // A cut window is a positive multiple of the fixing interval too.
+        for n in grid.option_days() {
+            let w = self.window_at(self.calendar.expiry(n)?, t0);
+            if w.0 == 0 || !w.0.is_multiple_of(delta.0) {
+                return Err(ListingPlanError::Calendar(CalendarError::Sampling(
+                    "the window must be a positive multiple of the fixing interval",
+                )));
+            }
+        }
         Ok(())
+    }
+
+    /// The grid listed at `t0`: [`initial_grid`], or with
+    /// [`GridListing::near_at_start`] every date after `t0`
+    /// ([`grid_at`] at `t0`).
+    ///
+    /// # Errors
+    ///
+    /// As [`grid_at`].
+    pub fn start_grid(&self, t0: SimTime) -> Result<Grid, CalendarError> {
+        if self.near_at_start {
+            grid_at(&self.calendar, t0, self.second_weekly)
+        } else {
+            initial_grid(&self.calendar, t0, self.second_weekly)
+        }
+    }
+
+    /// The settlement window of expiry `expiry` listed at `t`:
+    /// `min(W, T - t)`. It is `W` for every listing with the ECON 3.6 lead
+    /// (`W <= min_listing_lead <= T - t`); only an expiry listed at `t_0`
+    /// with [`GridListing::near_at_start`] inside its window gets the cut
+    /// window `(t, T]`.
+    #[must_use]
+    pub fn window_at(&self, expiry: SimTime, t: SimTime) -> SimDuration {
+        SimDuration(self.window.0.min(expiry.0.saturating_sub(t.0)))
     }
 }
 
@@ -243,10 +286,11 @@ impl<'a> Builder<'a> {
     /// [`ListingPlanError::Calendar`].
     pub fn terms(&self, n: i64) -> Result<DatedTerms, ListingPlanError> {
         let cal = &self.params.calendar;
+        let expiry = cal.expiry(n)?;
         Ok(DatedTerms {
-            expiry: cal.expiry(n)?,
+            expiry,
             listing_time: self.t,
-            settlement_window: self.params.window,
+            settlement_window: self.params.window_at(expiry, self.t),
             date_key: date_key(cal, n)?,
         })
     }
@@ -351,7 +395,7 @@ where
     let cal = &params.calendar;
     cal.validate()?;
     params.strikes.validate_with(cal)?;
-    let grid = initial_grid(cal, t0, params.second_weekly)?;
+    let grid = params.start_grid(t0)?;
     let options = grid.option_days();
     let futures = grid.future_days();
     if futures.iter().any(|d| !options.contains(d)) {

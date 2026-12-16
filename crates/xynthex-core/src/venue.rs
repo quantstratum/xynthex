@@ -23,7 +23,7 @@ mod adl;
 #[path = "venue_checkpoint.rs"]
 mod checkpoint_impl;
 
-use crate::calendar::{Grid, initial_grid};
+use crate::calendar::Grid;
 use crate::exchange::CoreInput;
 use crate::funding::{FundingEngine, FundingRecord};
 use crate::ledger::collateral::{AccountState, CollateralView, MarginParams, Prices};
@@ -967,7 +967,7 @@ impl Venue {
             let expiry = cal.expiry(n).map_err(|e| text(&e))?;
             let c = self
                 .refs
-                .listing_centre(t, expiry, params.window)
+                .listing_centre(t, expiry, params.window_at(expiry, t))
                 .map_err(|e| text(&e))?;
             let chain = b.chain(n, c).map_err(|e| text(&e))?;
             state.chains.insert(expiry, chain);
@@ -982,7 +982,7 @@ impl Venue {
                 }
                 let c = self
                     .refs
-                    .listing_centre(t, chain.expiry, params.window)
+                    .listing_centre(t, chain.expiry, params.window_at(chain.expiry, t))
                     .map_err(|e| text(&e))?;
                 let added = chain
                     .refresh(c, params.strikes.count)
@@ -1337,13 +1337,12 @@ impl Venue {
                     let refs = &self.refs;
                     let first = self.exchange.exchange().router().len();
                     let (listings, chains) = grid_specs(grid, t, first, |expiry| {
-                        refs.listing_centre(t, expiry, grid.window)
+                        refs.listing_centre(t, expiry, grid.window_at(expiry, t))
                             .map_err(|e| text(&e))
                     })
                     .map_err(|e| text(&e))?;
                     let state = GridState {
-                        grid: initial_grid(&grid.calendar, t, grid.second_weekly)
-                            .map_err(|e| text(&e))?,
+                        grid: grid.start_grid(t).map_err(|e| text(&e))?,
                         chains: chains.into_iter().map(|c| (c.expiry, c)).collect(),
                         refresh_series: 0,
                         t0: t,

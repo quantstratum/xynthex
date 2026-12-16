@@ -2168,7 +2168,11 @@ them. What SBE and WS add is only their carriage:
   `ResidualRefused`, `SelfTradePrevention`, `MassCancel`, `Liquidation`,
   `AutoDeleverage`, `ReplaceRejected`, `SessionClose`, then `ReduceOnly`
   (10, issue #21: a resting reduce-only order its position no longer
-  covers). Section 13.5
+  covers) and `Expired` (11, ADR 0025: a resting order cancelled by the
+  settlement of its instrument's expiry; the core records it as a
+  `MassCancel` of the expiry input and the gateway's report store marks
+  it, `Record::expired`, so every edge names it; FIX tag 58 `Expired`).
+  Section 13.5
   states how these and every other enumerated field decode.
 - **S2, instruments.** SBE and WS name an instrument by its
   `InstrumentId` only; the symbol is in the definitions (13.4). S2's one

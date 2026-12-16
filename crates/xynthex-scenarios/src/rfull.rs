@@ -55,9 +55,7 @@ use xynthex_agents::market_maker::Ladder;
 use xynthex_agents::noise_trader::{NoiseConfig, NoiseEvent, NoiseTrader, population};
 use xynthex_agents::options_mm::{OmmEvent, OptionsMarketMaker, OptionsMmConfig};
 use xynthex_agents::relation_arb::{RelArbParams, RelEvent, Relation, RelationArbitrageur};
-use xynthex_core::calendar::{
-    Calendar, Grid, Rule, StrikeParams, days_from_civil, grid_at, initial_grid,
-};
+use xynthex_core::calendar::{Calendar, Grid, Rule, StrikeParams, days_from_civil, grid_at};
 use xynthex_core::exchange::Exchange;
 use xynthex_core::funding::{FundingEngine, FundingParams};
 use xynthex_core::ledger::fees::FeeSchedule;
@@ -224,7 +222,11 @@ pub struct RFullConfig {
     pub relation_arb: Option<RelArbParams>,
     /// Lets an expiry, and so a roll, fall inside the run. B4 has no roll
     /// (CORE 14), so it is off there; a run across a roll sets it, with the
-    /// parity arbitrageur off ([`RFullConfig::validate`] refuses both).
+    /// parity arbitrageur off ([`RFullConfig::validate`] refuses both)
+    /// unless the run follows the grid ([`RFullConfig::follows_grid`]).
+    /// With [`RFullConfig::funding_on_grid`] (the `serve` presets `seconds`
+    /// and `short`, ADR 0025) it also lists every expiry after the start
+    /// ([`RFullConfig::rolls_in_run`]).
     pub allow_roll: bool,
     /// The run calendar (ECON 3.7): the real one in B4, a declared
     /// compressed one in R-M3 (D7).
@@ -980,6 +982,43 @@ impl RFullConfig {
         }
     }
 
+    /// This run with its expiries inside it (ADR 0025): `allow_roll`, so
+    /// with [`RFullConfig::funding_on_grid`] it
+    /// [rolls in the run](RFullConfig::rolls_in_run).
+    #[must_use]
+    pub fn with_roll(self) -> Self {
+        Self {
+            allow_roll: true,
+            ..self
+        }
+    }
+
+    /// True if the run is a `serve` preset run that holds its expiries
+    /// (ADR 0025): `allow_roll` with [`RFullConfig::funding_on_grid`],
+    /// outside a continuous run. Its listing at `t_0` has no lead (every
+    /// expiry after the start, a window that opened before the start cut
+    /// to `(t_0, T]`; [`GridListing::near_at_start`]) and its agents
+    /// follow the grid ([`RFullConfig::follows_grid`]). A manifest records
+    /// both fields (fundamental block version 14 and `allow_roll`), so a
+    /// replay rebuilds the same run; every version 14 run recorded before
+    /// has `allow_roll` off.
+    #[must_use]
+    pub const fn rolls_in_run(&self) -> bool {
+        self.allow_roll && self.funding_on_grid && self.continuous.is_none()
+    }
+
+    /// True if the host follows the grid: a continuous run (XM9-M4) or one
+    /// that [rolls in the run](RFullConfig::rolls_in_run). Its takers drop
+    /// each expiry when its settlement window opens and its makers just
+    /// before it ([`MAKER_RETIRE_LEAD`]), its noise traders and its parity
+    /// arbitrageur move to the live instruments, and its feeds follow each
+    /// listing. Only a continuous run tops up its agents and gives its
+    /// noise traders the option series.
+    #[must_use]
+    pub const fn follows_grid(&self) -> bool {
+        self.continuous.is_some() || self.rolls_in_run()
+    }
+
     /// This run with its funding and premium samples on the epoch grid
     /// ([`RFullConfig::funding_on_grid`]; QA item 58).
     #[must_use]
@@ -1297,15 +1336,18 @@ impl RFullConfig {
         }
         // The calendar first: `initial_grid` divides by its day.
         self.calendar.validate().map_err(|_| "calendar")?;
-        let grid = initial_grid(&self.calendar, self.start, true).map_err(|_| "start")?;
+        let grid = grid_listing(self)
+            .start_grid(self.start)
+            .map_err(|_| "start")?;
         let first = self
             .calendar
             .expiry(grid.option_days()[0])
             .map_err(|_| "start")?;
         // The parity arbitrageur is built once on the chain of the second
         // future and never told of a settlement, so across a roll it would
-        // keep trading settled instruments: refused until it rolls.
-        if self.allow_roll && self.arbitrageur && self.continuous.is_none() {
+        // keep trading settled instruments: refused unless the host moves
+        // it to the next chain (a run that follows the grid).
+        if self.allow_roll && self.arbitrageur && !self.follows_grid() {
             return Err("allow_roll with the parity arbitrageur");
         }
         if first <= self.end() && !self.allow_roll {
@@ -1525,6 +1567,7 @@ fn grid_listing(cfg: &RFullConfig) -> GridListing {
         strikes: cfg.strikes.clone(),
         second_weekly: true,
         window: cfg.window,
+        near_at_start: cfg.rolls_in_run(),
         underlying: AssetCode::new("XYZ").expect("code"),
         quote: AssetCode::new("USDC").expect("code"),
         spot: template(Decimal::ONE, Decimal::new(1, 3), k.linear_fees),
@@ -2084,18 +2127,23 @@ impl RFullHooks {
                 .iter()
                 .map(|f| xynthex_driver::external::ExternalFeed::new(f, cfg.seed))
                 .collect(),
-            roll: cfg.continuous.map(|_| RollState::default()),
+            roll: cfg.follows_grid().then(RollState::default),
         }
     }
 
     /// A continuous run's counts (XM9-M4); `None` in any other run.
     pub(crate) fn continuous_counts(&self) -> Option<ContinuousCounts> {
-        self.roll.as_ref().map(|r| r.top_ups)
+        self.roll
+            .as_ref()
+            .filter(|_| self.cfg.continuous.is_some())
+            .map(|r| r.top_ups)
     }
 
-    /// The noise traders' instruments of a continuous run: every live
-    /// instrument not retired for the takers, ascending by id, weighted by
-    /// kind as the market profile weights the books at the start.
+    /// The noise traders' instruments of a run that follows the grid:
+    /// every live instrument not retired for the takers, ascending by id,
+    /// weighted by kind as the market profile weights the books at the
+    /// start. Outside a continuous run the options are left out, as
+    /// [`agent_params_of`] leaves them out at the start.
     fn noise_instruments(&self) -> Vec<InstrumentId> {
         let Some(roll) = &self.roll else {
             return Vec::new();
@@ -2113,6 +2161,7 @@ impl RFullHooks {
                     (Some(w), InstrumentKind::Spot) => w.spot,
                     (Some(w), InstrumentKind::Perpetual) => w.perpetual,
                     (Some(w), InstrumentKind::Future) => w.future,
+                    (_, InstrumentKind::Option { .. }) if self.cfg.continuous.is_none() => 0,
                     _ => 1,
                 };
                 std::iter::repeat_n(s.spec().id, n as usize)
@@ -2758,7 +2807,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
             Slot::System(SystemStep::Listing) => {
                 if self.grid.is_none() {
                     // t_0: start every calendar.
-                    self.grid = initial_grid(&self.cfg.calendar, key.t, true).ok();
+                    self.grid = grid_listing(&self.cfg).start_grid(key.t).ok();
                     self.arm(cx, self.fundamental.next_time(), Slot::Fundamental)?;
                     for step in [
                         SystemStep::Index,

@@ -55,7 +55,31 @@ fn replaced() -> Record {
         }),
         position_side: None,
         trigger: None,
+        expired: false,
     }
+}
+
+/// ADR 0025: a resting order cancelled by the settlement of its
+/// instrument's expiry (a core `MassCancel` of the expiry input, marked
+/// `expired` by the report store) is unsolicited with tag 58 `Expired`;
+/// another mass cancel keeps `MassCancel`.
+#[test]
+fn a_settlement_cancel_is_named_expired() {
+    use xynthex_core::outputs::{CancelReason, Terminal};
+    let done = |expired: bool| Record {
+        output: VenueOutput::Core(CoreOutput::Done {
+            order: OrderId(9),
+            terminal: Terminal::Cancelled(CancelReason::MassCancel),
+        }),
+        requesting_session: None,
+        request_ref: None,
+        expired,
+        ..replaced()
+    };
+    let r = render(&done(true), &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    assert_eq!(field(&r, 58), Some("Expired"));
+    let r = render(&done(false), &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    assert_eq!(field(&r, 58), Some("MassCancel"));
 }
 
 fn field(r: &xynthex_fix::outbound::Report, tag: u32) -> Option<&str> {
@@ -253,6 +277,7 @@ fn record_of(output: VenueOutput, position_side: Option<Side>) -> Record {
         as_of: None,
         position_side,
         trigger: None,
+        expired: false,
     }
 }
 

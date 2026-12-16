@@ -211,7 +211,10 @@ fn every_core_variant_has_a_wire_name_and_a_vector() {
     for c in cancels {
         assert!(names::CANCEL_REASONS.contains(&cancel_reason(c)), "{c:?}");
     }
-    assert_eq!(cancels.len(), names::CANCEL_REASONS.len());
+    // Plus `expired`: the edge's name of a settlement's cancel, a core
+    // `MassCancel` of an expiry input (ADR 0025).
+    assert!(names::CANCEL_REASONS.contains(&"expired"));
+    assert_eq!(cancels.len() + 1, names::CANCEL_REASONS.len());
     assert_eq!(closes.len(), names::CLOSE_REASONS.len());
     assert_eq!(
         outcomes.len() + 1,

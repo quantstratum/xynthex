@@ -83,18 +83,44 @@ In the web app a notice under the top bar says the run changed and that
 the balances were reset; when the account held anything it also counts
 the positions and orders that were closed.
 
-**No series expires inside a run.** A run never lists a series whose
-expiry (08:00 UTC of the simulated calendar) falls inside the run's
-window: when a run would contain the next expiry, it starts on time but
-leaves that date out and lists the following one instead. So on this
-venue no option or future reaches its expiry and nothing settles: the
-instruments' `settlementWindow` is never reached, and the account's
-settlements stay empty. A dated series stops trading when the run
-before its expiry ends, which can be a few minutes before its nominal
-expiry; a link to it then shows that it is not in this run. Hold a
-dated instrument for its price moves within a run, not to expiry.
-Instrument ids are given in listing order each run: the same id can
-name another instrument in another run. Match instruments by
+**Expiries settle inside a run.** Dated instruments expire at 08:00 UTC
+of the simulated calendar: daily options every day, the weekly future
+and options on Fridays, the monthly and quarterly dates on theirs. A run
+lists every expiry after its start, so an expiry listed in one run is
+listed again in the next until it settles, and a run whose span holds
+an expiry settles it at that instant:
+
+- The settlement price is the average of the index fixings, one a
+  second, over the instrument's `settlementWindow` (30 minutes) before
+  the expiry. A run that starts inside that window lists the expiry
+  with its window cut to the part inside the run (from the start to the
+  expiry), and its instruments' `settlementWindow` says so. The
+  market data stream sends each `fixing` and then a `settlement` with
+  the price.
+- Your resting orders on the expiring instruments are cancelled:
+  `orderDone` with `cancelReason` `expired` (FIX tag 58 `Expired`, SBE
+  `cancelReason` 11). Your triggers on them are cancelled with
+  `triggerCancelled` reason `expired`.
+- Every open position is closed at the settlement price. A future
+  realises its profit or loss against its entry; an option pays its
+  intrinsic value (a call `max(price - strike, 0)`, a put
+  `max(strike - price, 0)`, times your signed position and its contract
+  size): a long receives it, a short pays it. Your account view gets a
+  `settled` update per position (and the row in `settled` of `GET
+  /api/v1/account`): `lots` before the close, the `price` and the
+  `cash` booked.
+- The instruments turn `Expired` (`instrumentStatus`) and their books
+  close. An order on an expired instrument is rejected `NotActive`; an
+  instrument id that this run never listed is `UnknownInstrument`.
+- The next date is listed at the same instant
+  (`instrumentDefinition` messages, and `GET /api/v1/instruments`), so
+  trading goes on.
+
+The venue's bots stop taking an expiry's instruments when its window
+opens and its makers withdraw their quotes a second before the expiry:
+to trade an expiring instrument in its last minutes you may find thin
+books. Instrument ids are given in listing order each run: the same id
+can name another instrument in another run. Match instruments by
 `symbol`, and read `GET /api/v1/instruments` again at each run.
 
 **Planning around a run.** `GET /api/v1/status` needs no token and
