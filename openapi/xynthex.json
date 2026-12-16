@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.0"
+    "version": "1.2.1"
   },
   "servers": [
     {
@@ -1609,7 +1609,7 @@
           "Account"
         ],
         "summary": "The account view: balances, collateral and margin, liquidation, settlements",
-        "description": "The token's account in one consistent answer at one `seq`: the totals of its last released collateral view (cash, XYZ, equity, collateral, `im`, `mm`), its last liquidation record, its last settlements at expiry and the number of its open positions. The same state as the WebSocket `accountSnapshot` at that `seq`; the positions themselves are `GET /api/v1/positions`, the orders and triggers `GET /api/v1/orders` and `/triggers`, the equity curve `GET /api/v1/equity`. The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
+        "description": "The token's account in one consistent answer at one `seq`: the totals of its last released collateral view (cash, XYZ, equity, collateral, `im`, `mm`), its last liquidation record, its last settlements at expiry and the number of its open positions. The same state as the WebSocket `accountSnapshot` at that `seq`; the positions themselves are `GET /api/v1/positions`, the orders and triggers `GET /api/v1/orders` and `/triggers`, the equity curve `GET /api/v1/equity`. Two `seq`s: the answer's `seq` is that of the account's last record in its report store (an order or trigger report, a fill, an ADL close, a liquidation record, a settlement), the WebSocket `accountSnapshot`'s `seq`; it does not move with the marks. `collateral.seq` is the collateral view's, the input it was computed at, which moves with the marks: the WebSocket `collateral` message's `seq` and the `seq` of `GET /api/v1/positions`. The view is released once your feed has released that input's marks, so `collateral.seq` may be older or newer than the answer's `seq`. Amounts are cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`), `xyz` quanta of `xyzQuantum`; `settled` prices are decimal USDC per unit and its `cash` cash quanta. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
         "operationId": "getAccount",
         "responses": {
           "200": {
@@ -1697,7 +1697,7 @@
           "Account"
         ],
         "summary": "The account's open positions, with their economics and margin",
-        "description": "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding` (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. `seq` and `t` are the view's: an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind`, and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer the totals per underlying of every selected position, all pages; Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id today. There is no account parameter.",
+        "description": "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id today. Unknown query parameters are ignored. There is no account parameter.",
         "operationId": "listPositions",
         "parameters": [
           {
@@ -1723,7 +1723,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "Only positions of this kind: `spot`, `future`, `perpetual` or\n`option`.",
+            "description": "Only positions of this kind: `spot`, `future`, `perpetual` or\n`option`, in any case (`Option`, as `GET /api/v1/instruments`\nwrites it, is `option`).",
             "required": false,
             "schema": {
               "type": "string"
@@ -1773,7 +1773,7 @@
           {
             "name": "includeGreeks",
             "in": "query",
-            "description": "`true` prices each option position's Greeks and adds the totals per\nunderlying; `false` (the default) leaves them out.",
+            "description": "`true` prices each option position's Greeks and adds `greeks`, the\nportfolio's totals per underlying (options and the delta of spot,\nfuture and perpetual positions); `false` (the default) leaves them\nout. Exactly `true` or `false`.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1792,13 +1792,15 @@
             }
           },
           "400": {
-            "description": "A parameter that is not valid (an unknown `kind`, a `limit` out of range, a `cursor` not from an answer, a repeated single parameter, more than 200 ids): `Unsupported`.",
+            "description": "A parameter that is not valid (an unknown `kind`, a `limit` out of range, a `cursor` not from an answer, an `includeGreeks` that is not `true` or `false`, a repeated single parameter, more than 200 ids): `Unsupported`, with `param` the parameter and `detail` what it takes.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
+                  "detail": "1 to 1000",
+                  "param": "limit",
                   "reason": "Unsupported"
                 }
               }
@@ -1879,7 +1881,7 @@
           "Account"
         ],
         "summary": "One open position",
-        "description": "One open position of the token's account at its last released collateral view (`seq`, `t`), as a row of `GET /api/v1/positions`. With `includeGreeks=true` an option carries its Greeks. A flat position, or an id that names none, is `UnknownPosition`.",
+        "description": "One open position of the token's account at its last released collateral view (`seq`, `t`), as a row of `GET /api/v1/positions`, in the same units. With `includeGreeks=true` an option carries its Greeks. An id that is not a position id's shape is 400 `Unsupported` naming `positionId`; a well formed id with no open position (a flat position) is 404 `UnknownPosition`. Unknown query parameters are ignored.",
         "operationId": "getPosition",
         "parameters": [
           {
@@ -1894,7 +1896,7 @@
           {
             "name": "includeGreeks",
             "in": "query",
-            "description": "`true` prices an option's Greeks; `false` by default.",
+            "description": "`true` prices an option's Greeks; `false` by default. Exactly\n`true` or `false`.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1913,13 +1915,15 @@
             }
           },
           "400": {
-            "description": "`includeGreeks` is not `true` or `false`: `Unsupported`.",
+            "description": "The `positionId` is not a position id's shape (`abc`), or `includeGreeks` is not `true` or `false` or is given twice: `Unsupported`, with `param` and `detail`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
+                  "detail": "a position id, the positionId of a row",
+                  "param": "positionId",
                   "reason": "Unsupported"
                 }
               }
@@ -1952,7 +1956,7 @@
             }
           },
           "404": {
-            "description": "No open position of the account has this id: `UnknownPosition`.",
+            "description": "No open position of the account has this well formed id: `UnknownPosition`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3484,7 +3488,7 @@
           "Orders"
         ],
         "summary": "The account's fills",
-        "description": "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`.",
+        "description": "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
         "operationId": "listFills",
         "parameters": [
           {
@@ -3531,13 +3535,15 @@
             }
           },
           "400": {
-            "description": "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`.",
+            "description": "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`, with `param` the parameter and `detail` what it takes.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
+                  "detail": "1 to 1000",
+                  "param": "limit",
                   "reason": "Unsupported"
                 }
               }
@@ -3835,7 +3841,7 @@
     "schemas": {
       "AccountAnswer": {
         "type": "object",
-        "description": "The account view: its balances, collateral and margin totals, liquidation state and last settlements, and how many positions it holds; what the WebSocket `accountSnapshot` holds at the same `seq`, its orders, triggers, positions and equity curve aside (`GET /api/v1/orders`, `/triggers`, `/positions`, `/equity`).",
+        "description": "The account view: its balances, collateral and margin totals, liquidation state and last settlements, and how many positions it holds; what the WebSocket `accountSnapshot` holds at the same `seq`, its orders, triggers, positions and equity curve aside (`GET /api/v1/orders`, `/triggers`, `/positions`, `/equity`). Two `seq`s: the top level `seq` is the account's records' (it moves with each report the account's store records: orders, triggers, fills, ADL closes, liquidation records, settlements; not with the marks) and is the WebSocket `accountSnapshot`'s `seq`; `collateral.seq` is the collateral view's (it moves with the marks), the WebSocket `collateral` message's and the `seq` of `GET /api/v1/positions`. Poll `collateral.seq` to follow equity and margin, the top level `seq` to follow orders and fills.",
         "required": [
           "seq",
           "t",
@@ -3847,7 +3853,7 @@
         "properties": {
           "seq": {
             "$ref": "#/components/schemas/U64",
-            "description": "The input of the last record the view includes; `\"0\"` before any."
+            "description": "The input of the account's last record in its report store (an\norder or trigger report, a fill, an ADL close, a liquidation record,\na settlement); `\"0\"` before any. The WebSocket `accountSnapshot`'s `seq`. It does not move with\nthe marks: `collateral.seq` does."
           },
           "t": {
             "$ref": "#/components/schemas/U64",
@@ -4158,7 +4164,7 @@
       },
       "CollateralTotals": {
         "type": "object",
-        "description": "The account's balances, collateral and margin totals from its last released collateral view, with that view's own `seq` and `t`. Cash amounts are in quanta of `10^-cashDecimals` USDC; `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`). Below `mm` the account is liquidated.",
+        "description": "The account's balances, collateral and margin totals from its last released collateral view, with that view's own `seq` and `t`. Cash amounts (`cash`, `equity`, `collateral`, `im`, `mm`) are signed digit strings in cash quanta of `10^-cashDecimals` USDC (micro USDC by default); `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`). Below `mm` the account is liquidated.",
         "required": [
           "seq",
           "t",
@@ -4172,7 +4178,7 @@
         "properties": {
           "seq": {
             "$ref": "#/components/schemas/U64",
-            "description": "The input that produced the view."
+            "description": "The input that produced the view: it moves with the marks. The\n`seq` of the WebSocket `collateral` message for this view and of\n`GET /api/v1/positions` when it reads the same view."
           },
           "t": {
             "$ref": "#/components/schemas/U64",
@@ -4276,6 +4282,16 @@
             "type": "string",
             "description": "A stable name, sometimes followed by `:` and a detail: `NotAuthorized`,\n`NotExternal`, `UnknownInstrument`, `Unsupported`, `Unsupported:feed`,\n`Unsupported:history`, `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.\nMatch on the part before the colon.",
             "example": "UnknownInstrument"
+          },
+          "param": {
+            "type": "string",
+            "description": "With a 400 `Unsupported` for a query or path parameter that is\nnot valid (`GET /api/v1/positions`, `/positions/{positionId}`,\n`/fills`): the parameter, as written in the request (`limit`,\n`includeGreeks`, `positionId`). Absent otherwise.",
+            "example": "limit"
+          },
+          "detail": {
+            "type": "string",
+            "description": "With `param`: what the parameter takes, or why it was refused\n(`1 to 1000`, `true or false`, `given more than once`). For\npeople; do not match on it.",
+            "example": "1 to 1000"
           }
         }
       },
@@ -5662,7 +5678,7 @@
         "properties": {
           "seq": {
             "$ref": "#/components/schemas/U64",
-            "description": "The collateral view's input."
+            "description": "The collateral view's input, as `seq` of `GET /api/v1/positions`."
           },
           "t": {
             "$ref": "#/components/schemas/U64",
@@ -5704,7 +5720,7 @@
       },
       "PositionView": {
         "type": "object",
-        "description": "One open position at the collateral view's `seq`: the ledger's counters (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark, its margin under the M2 rule and, when asked for, an option's Greeks.",
+        "description": "One open position at the collateral view's `seq`: the ledger's counters, its average entry price, its unrealised PnL at the instrument's last mark, its margin under the M2 rule and, when asked for, an option's Greeks. Units: `lots` in lots; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` signed digit strings in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal strings in USDC per unit of the underlying (not ticks, unlike a fill's `price`).",
         "required": [
           "positionId",
           "instrument",
@@ -5727,11 +5743,11 @@
           },
           "lots": {
             "$ref": "#/components/schemas/I64",
-            "description": "Signed lots."
+            "description": "Signed lots of the instrument: positive long, negative short. Times\n`lot * contractSize` it is units of the underlying."
           },
           "basis": {
             "$ref": "#/components/schemas/I128",
-            "description": "Signed cash value of the open position at its entry prices, quanta:\npositive long, negative short."
+            "description": "Signed cash value of the open position at its entry prices, cash\nquanta: positive long, negative short."
           },
           "entryPrice": {
             "$ref": "#/components/schemas/Decimal",
@@ -5739,41 +5755,41 @@
           },
           "mark": {
             "$ref": "#/components/schemas/Decimal",
-            "description": "The instrument's last mark, as published; absent before the first."
+            "description": "The instrument's last mark, as published: a decimal in USDC per\nunit of the underlying (the premium per unit for an option), not\nticks; absent before the first."
           },
           "upnl": {
             "$ref": "#/components/schemas/I128",
-            "description": "Unrealised PnL at `mark`, quanta: `round_half_even(lots * lot *\ncontractSize * mark / c_q) - basis`; absent with no mark."
+            "description": "Unrealised PnL at `mark`, cash quanta: `round_half_even(lots * lot *\ncontractSize * mark / c_q) - basis`; absent with no mark."
           },
           "realised": {
             "$ref": "#/components/schemas/I128",
-            "description": "Cumulative realised PnL of the instrument's position, quanta."
+            "description": "Cumulative realised PnL of the instrument's position, cash quanta."
           },
           "fees": {
             "$ref": "#/components/schemas/I128",
-            "description": "Cumulative fees, quanta; negative for net rebates."
+            "description": "Cumulative fees, cash quanta; negative for net rebates."
           },
           "funding": {
             "$ref": "#/components/schemas/I128",
-            "description": "Cumulative funding received, quanta; negative if paid."
+            "description": "Cumulative funding received, cash quanta; negative if paid."
           },
           "im": {
             "$ref": "#/components/schemas/I128",
-            "description": "Its initial margin under the M2 rule, quanta (REST only; the\nWebSocket view lists it in `margins`). Absent for a position with no\nmargin (spot, a long option) and under the scenario rule."
+            "description": "Its initial margin under the M2 rule, cash quanta (REST only; the\nWebSocket view lists it in `margins`). On every REST row under the\nM2 rules: `\"0\"` for a position with no margin (spot, a long option).\nAbsent under the scenario rule (`xynthex-scenario-pm/1`, one\nmargin for the whole account) and on the WebSocket rows."
           },
           "mm": {
             "$ref": "#/components/schemas/I128",
-            "description": "Its maintenance margin, quanta, as `im`."
+            "description": "Its maintenance margin, cash quanta, present as `im`."
           },
           "greeks": {
             "$ref": "#/components/schemas/PositionGreeks",
-            "description": "An option's Greeks, only with `includeGreeks=true` (REST); absent\nfor any other kind or with no mark."
+            "description": "An option's Greeks, only with `includeGreeks=true` (REST); absent\nfor any other kind (a spot, future or perpetual position's delta is\nits size, `lots * lot * contractSize`, counted in the answer's\ntotals) and for an option with no mark."
           }
         }
       },
       "PositionsAnswer": {
         "type": "object",
-        "description": "One page of the account's open positions, in instrument order, from its last released collateral view: `seq` and `t` are that view's, so an unchanged `seq` means nothing changed.",
+        "description": "One page of the account's open positions, in instrument order, from its last released collateral view: `seq` and `t` are that view's (`collateral.seq` of `GET /api/v1/account`, the WebSocket `collateral` message's `seq`), so an unchanged `seq` means nothing changed.",
         "required": [
           "seq",
           "t",
@@ -5783,7 +5799,7 @@
         "properties": {
           "seq": {
             "$ref": "#/components/schemas/U64",
-            "description": "The collateral view's input; `\"0\"` before the first view."
+            "description": "The collateral view's input; `\"0\"` before the first view. It moves\nwith the marks, as `collateral.seq` of `GET /api/v1/account`, not\nas that answer's top level `seq`."
           },
           "t": {
             "$ref": "#/components/schemas/U64",
@@ -5815,7 +5831,7 @@
             "items": {
               "$ref": "#/components/schemas/UnderlyingGreeks"
             },
-            "description": "With `includeGreeks=true`: the option Greeks per underlying, summed\nover every position the filters select, not only this page."
+            "description": "With `includeGreeks=true`: the portfolio's Greeks per underlying\n(options, and the delta of spot, future and perpetual positions),\nsummed over every position the filters select, not only this page."
           }
         }
       },
@@ -6483,7 +6499,7 @@
       },
       "UnderlyingGreeks": {
         "type": "object",
-        "description": "The sum of the account's option positions' Greeks (`position`) on one underlying. Futures, perpetual and spot positions are not in it.",
+        "description": "The portfolio's Greeks on one underlying, over every position the filters select (all pages): the option positions' Greeks (`position`) plus each spot, future and perpetual position's delta, its size `lots * lot * contractSize` in units of the underlying (its gamma, vega and theta are 0). Units as `Greeks`. An option with no mark is not in it; the account's `xyz` balance is not a position and is not in it either.",
         "required": [
           "underlying",
           "delta",
@@ -6498,19 +6514,19 @@
           },
           "delta": {
             "$ref": "#/components/schemas/Decimal",
-            "description": "Summed `delta`."
+            "description": "Summed `delta`, units of the underlying: the options' and the\nlinear positions'."
           },
           "gamma": {
             "$ref": "#/components/schemas/Decimal",
-            "description": "Summed `gamma`."
+            "description": "Summed `gamma` (the options' alone)."
           },
           "vega": {
             "$ref": "#/components/schemas/Decimal",
-            "description": "Summed `vega`."
+            "description": "Summed `vega`, USDC per volatility point (the options' alone)."
           },
           "theta": {
             "$ref": "#/components/schemas/Decimal",
-            "description": "Summed `theta`."
+            "description": "Summed `theta`, USDC per day (the options' alone)."
           }
         },
         "additionalProperties": false

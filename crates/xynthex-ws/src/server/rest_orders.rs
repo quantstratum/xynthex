@@ -53,7 +53,7 @@ use xynthex_gateway::reports::{Record, SessionDirectory};
 use xynthex_gateway::s1::S1;
 use xynthex_types::{AccountId, InstrumentId, OrderId, SessionId};
 
-use super::{Rejection, Shared, ask, error, role};
+use super::{BadParam, Rejection, Shared, ask, error, role};
 use crate::config::Role;
 use crate::openapi::shapes::ErrorBody;
 use crate::orders::{self, EdgeRefusal, OrderBookOfSession};
@@ -1661,6 +1661,40 @@ pub(super) async fn rest_cancel_trigger(
     cancel(s, &headers, Ask::CancelTrigger(cl)).await
 }
 
+/// A parsed `GET /api/v1/fills` query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FillsSelection {
+    from: u64,
+    limit: usize,
+    adl: bool,
+}
+
+/// Parses the query of `GET /api/v1/fills`, or names the parameter that
+/// is not valid (QA 35 N5). Unknown parameters are ignored.
+fn fills_query(q: &BTreeMap<String, String>) -> Result<FillsSelection, BadParam> {
+    let from = match q.get("from").map(|v| v.parse::<u64>()) {
+        None => 1,
+        Some(Ok(n)) => n,
+        Some(Err(_)) => {
+            return Err(BadParam::new(
+                "from",
+                "a store position (acctSeq), 0 to 18446744073709551615",
+            ));
+        }
+    };
+    let limit = match q.get("limit").map(|v| v.parse::<usize>()) {
+        None => FILLS_PER_PAGE,
+        Some(Ok(n)) if (1..=FILLS_PER_PAGE).contains(&n) => n,
+        Some(_) => return Err(BadParam::new("limit", "1 to 1000")),
+    };
+    let adl = match q.get("adl").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(BadParam::new("adl", "true or false")),
+    };
+    Ok(FillsSelection { from, limit, adl })
+}
+
 /// `GET /api/v1/fills`.
 #[utoipa::path(
     get,
@@ -1668,11 +1702,11 @@ pub(super) async fn rest_cancel_trigger(
     tag = "Orders",
     operation_id = "listFills",
     summary = "The account's fills",
-    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`.",
+    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
     params(FillsQuery),
     responses(
         (status = 200, description = "A page of fills.", body = FillsAnswer),
-        (status = 400, description = "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 400, description = "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1689,20 +1723,9 @@ pub(super) async fn rest_fills(
         Ok(c) => c,
         Err(e) => return *e,
     };
-    let from = match q.get("from").map(|v| v.parse::<u64>()) {
-        None => 1,
-        Some(Ok(n)) => n,
-        Some(Err(_)) => return error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
-    };
-    let limit = match q.get("limit").map(|v| v.parse::<usize>()) {
-        None => FILLS_PER_PAGE,
-        Some(Ok(n)) if (1..=FILLS_PER_PAGE).contains(&n) => n,
-        Some(_) => return error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
-    };
-    let adl = match q.get("adl").map(String::as_str) {
-        None | Some("false") => false,
-        Some("true") => true,
-        Some(_) => return error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
+    let FillsSelection { from, limit, adl } = match fills_query(&q) {
+        Ok(sel) => sel,
+        Err(bad) => return bad.response(),
     };
     let Some(store) = s
         .orders
@@ -1813,6 +1836,48 @@ mod tests {
 
     fn frame(v: Value) -> Option<Value> {
         Some(v)
+    }
+
+    /// QA 35 N5: a fills query that is not valid names its parameter;
+    /// unknown parameters are ignored.
+    #[test]
+    fn a_bad_fills_parameter_is_named() {
+        let q = |pairs: &[(&str, &str)]| {
+            fills_query(
+                &pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            q(&[("foo", "bar")]),
+            Ok(FillsSelection {
+                from: 1,
+                limit: FILLS_PER_PAGE,
+                adl: false
+            })
+        );
+        assert_eq!(
+            q(&[("from", "5"), ("limit", "2"), ("adl", "true")]),
+            Ok(FillsSelection {
+                from: 5,
+                limit: 2,
+                adl: true
+            })
+        );
+        for (bad, param) in [
+            (("from", "x"), "from"),
+            (("limit", "0"), "limit"),
+            (("limit", "1001"), "limit"),
+            (("adl", "yes"), "adl"),
+        ] {
+            assert_eq!(q(&[bad]).map_err(|b| b.param), Err(param), "{bad:?}");
+        }
+        assert_eq!(
+            q(&[("limit", "0")]),
+            Err(BadParam::new("limit", "1 to 1000"))
+        );
     }
 
     #[test]

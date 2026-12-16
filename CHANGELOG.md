@@ -8,6 +8,24 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-16
+
+### Changed
+
+- `GET /api/v1/positions?includeGreeks=true`: the per underlying `greeks` totals are the portfolio's: spot, future and perpetual positions add their delta (gamma, vega and theta 0); in 1.2.0 they held options only (QA 35).
+- A bad query parameter on `/positions`, `/positions/{positionId}` and `/fills` still answers `400 Unsupported` and now names it: optional `param` and `detail` fields. `kind` is accepted in any case (QA 35).
+- `GET /api/v1/positions/{positionId}` with an id that is not a position id is `400` (`param` `positionId`), not `404` (QA 35).
+- With per position margins, every position row carries `im` and `mm`, `"0"` for spot and long options (QA 35).
+- The login's remember checkbox and the temporary account's logout dialog say what the session does: the browser cookie keeps a temporary account signed in after the tab closes (QA 34).
+
+### Fixed
+
+- A reduce only trigger is cancelled (`ReduceOnly`) once its position closes or flips, on every protocol; before, a stop left from a closed position stayed armed and could close the next position (QA 34).
+
+### Documentation
+
+- The unit of every numeric field of `/account`, `/positions` and `/fills` (OpenAPI and a units table in the user guide); what the account's `seq` and `collateral.seq` each follow; unknown query parameters are ignored (QA 35).
+
 ## [1.2.0] - 2026-12-16
 
 ### Added

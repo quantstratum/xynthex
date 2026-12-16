@@ -991,7 +991,7 @@ const COD_LABEL: Record<string, string> = {
 
 /** What the logout confirm of a temporary account says will go. */
 export const GUEST_LOGOUT_DETAIL =
-  'Logging out deletes this temporary account with its balances, orders and API keys, sign-in tokens included; it cannot be undone. To come back later, close the tab instead.';
+  'Logging out deletes this temporary account with its balances, orders and API keys, sign-in tokens included; it cannot be undone. To keep it, close the tab instead: this browser stays signed in to it, and opening the app again within 24 hours goes straight back to it.';
 
 /** The account chip's menu: the session, and the way out (log out or change the token). */
 function AccountMenu({

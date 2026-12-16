@@ -34,6 +34,13 @@ branch.
 
 `GET /api/v1/account` is the account's state at one `seq`, small enough
 to poll: `{seq, t, positionCount, collateral, liquidation, settled}`.
+Its `seq` is the snapshot's: the input of the account's last record in
+its report store (an order or trigger report, a fill, an ADL close, a
+liquidation record, a settlement), the WebSocket `accountSnapshot`'s
+`seq`; it does not move with the marks. `collateral.seq` is the
+collateral view's, which moves with the marks: the WebSocket
+`collateral` message's `seq` and the `seq` of `/positions` (QA 35 N7:
+two clocks, both as promised; the docs now say which is which).
 `collateral` is the last released collateral view's totals (`seq`, `t`,
 `cash`, `xyz`, `equity`, `collateral`, `im`, `mm`; `null` before the
 first), `liquidation` the last liquidation record (`null` when none),
@@ -65,7 +72,8 @@ hub thread):
   changed, so a poller compares one number;
 - filters, all of which must hold: `instrument=<id>`,
   `underlying=<asset code or instrument id>` (an id stands for its
-  underlying), `kind=spot|future|perpetual|option`, and a list of ids
+  underlying), `kind=spot|future|perpetual|option` in any case (`Option`,
+  as `/instruments` writes it, is accepted), and a list of ids
   (`positionId=a&positionId=b`, or `ids=a,b`, or both; at most 200 after
   removing repeats, 400 `Unsupported` above). Ids with no open position
   are listed in `missing` and do not fail the request; an id that a
@@ -75,18 +83,24 @@ hub thread):
   `null` on the last page. A cursor stays valid across views (keyset
   paging on the instrument): a position opened or closed between two
   pages is listed or not by its place, never twice;
-- `includeGreeks=true` adds each option row's Greeks and the answer's
-  `greeks`, the totals per underlying over every selected position (all
-  pages, so each page carries the same totals). Greeks are priced only
-  then (section 3);
+- `includeGreeks=true` (exactly `true` or `false`) adds each option
+  row's Greeks and the answer's `greeks`, the portfolio's totals per
+  underlying over every selected position (all pages, so each page
+  carries the same totals; section 3). Greeks are priced only then;
 - a parameter that is not valid (an unknown `kind`, a `limit` out of
-  range, a cursor not from an answer, a single parameter given twice) is
-  400 `Unsupported`; unknown parameters are ignored, as on the other
-  routes.
+  range, a cursor not from an answer, an `includeGreeks` that is not
+  `true` or `false`, a single parameter given twice, more than 200 ids)
+  is 400 `{"reason": "Unsupported", "param": "<name>", "detail":
+  "<what it takes>"}`: `reason` stays `Unsupported`, which clients match
+  on, and the two optional fields (QA 35 N5, also on `/fills`) name the
+  parameter and say why, for people; unknown parameters are ignored, as
+  on the other routes.
 
 `GET /api/v1/positions/{positionId}` is one row with its view's `seq`
-and `t`, `includeGreeks` as above; a flat position or an id naming none
-is 404 `UnknownPosition`, a new S1 name (number 34, append only).
+and `t`, `includeGreeks` as above. An id that is not a position id's
+shape (`abc`) is 400 `Unsupported` with `param` `positionId`; a well
+formed id with no open position (a flat one) is 404 `UnknownPosition`,
+a new S1 name (number 34, append only).
 
 The three routes are in tag `Account`, need a bearer of a trading
 account with the `trade` scope (401 `NotAuthorized`, 403
@@ -104,7 +118,20 @@ view, priced like `margins` at the marks committed with the view's
 input, so a row has the view's `seq` and agrees with its `equity`, `im`
 and `mm`; the `position` rows of the WS view stay lots only, driven by
 the account's records. A REST row adds the position's `im` and `mm`
-(the WS view lists them in `margins`).
+(the WS view lists them in `margins`). Under the M2 rules they are on
+every REST row: a position with no margin (spot, a long option), which
+`margins` does not list, shows `"0"` (QA 35; `PositionsState::margined`
+tells the edge the rule splits the margin per position). Under the
+scenario rule the account is margined as one portfolio and no row
+carries them.
+
+Units, unchanged and now written on every field of the OpenAPI schemas
+(QA 35 N6): `lots` in lots; `basis`, `upnl`, `realised`, `fees`,
+`funding`, `im`, `mm` and the account's cash amounts in cash quanta
+(`10^-cashDecimals` USDC); `entryPrice` and `mark` decimal USDC per unit
+of the underlying. A fill (`/fills`, the WS `fill`) keeps the order
+entry units: `price` in ticks, `qty` in lots, `cumCash` and `fee` in
+cash quanta.
 
 The hub's `Committed` keeps the ledger's `Position` per tracked account
 and instrument and follows it with the ledger's own functions, made
@@ -159,8 +186,21 @@ request asks with `includeGreeks=true` (`positions::greeks_of`), then:
   (the raw `F phi(d1) sqrt(tau)` over 100) and `theta` in USDC per day
   (`-F phi(d1) sigma / (2 sqrt(tau))` over 365);
 - **per position**: each per unit value times `lots * lot *
-  contractSize`; and per underlying, the sum over the selected option
-  positions (futures, perpetuals and spot are not in it).
+  contractSize`;
+- **per underlying**, the portfolio's: the sum over the selected
+  positions on it of each option's position Greeks and each spot,
+  future and perpetual position's delta, its size `lots * lot *
+  contractSize` in units of the underlying (delta 1 per unit, scaled as
+  an option's), with gamma, vega and theta 0
+  (`positions::linear_greeks`, `positions::totals`). The filters select
+  what the totals cover, as the rows (`kind=option` gives the options'
+  totals alone); the cursor does not. A linear row carries no `greeks`
+  object (`greeks` is a Black-76 pricing with its forward and `iv`); its
+  delta is its size. An option with no mark is in neither. The account's
+  `xyz` balance is not a position and is not counted. First built with
+  the options alone, which QA 35 (N4) found misleading: a perpetual long
+  2, a future long 1, a call long 1 and a put short 1 gave a delta of
+  0.1 instead of about 3.1.
 
 Every value is rounded half to even to 12 places. When no volatility
 prices the mark (a mark at or below the model's intrinsic value, which
@@ -281,6 +321,14 @@ before it is not changed. `GET /api/v1/fills` answers as before without
 `adl`. S1 gains `UnknownPosition` (34), appended. The OpenAPI document
 gains `getAccount`, `listPositions`, `getPosition`, the `adl` query
 parameter and their schemas.
+
+QA 35 changed the 1.2.0 REST answers additively: `ErrorBody` gains the
+optional `param` and `detail`; a REST row's `im` and `mm` are present
+(`"0"`) where they were absent under M2; the per underlying `greeks`
+add the linear positions' delta (a value change of an existing field,
+which 1.2.0 documented as options only); `kind` accepts any case; and
+`GET /api/v1/positions/{positionId}` with an id that is not one is 400
+instead of 404. No field is renamed or removed and no format changes.
 
 ## Alternatives
 

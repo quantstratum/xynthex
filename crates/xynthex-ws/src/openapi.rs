@@ -572,6 +572,17 @@ pub(crate) mod shapes {
         /// Match on the part before the colon.
         #[schema(example = "UnknownInstrument")]
         reason: String,
+        /// With a 400 `Unsupported` for a query or path parameter that is
+        /// not valid (`GET /api/v1/positions`, `/positions/{positionId}`,
+        /// `/fills`): the parameter, as written in the request (`limit`,
+        /// `includeGreeks`, `positionId`). Absent otherwise.
+        #[schema(nullable = false, example = "limit")]
+        param: Option<String>,
+        /// With `param`: what the parameter takes, or why it was refused
+        /// (`1 to 1000`, `true or false`, `given more than once`). For
+        /// people; do not match on it.
+        #[schema(nullable = false, example = "1 to 1000")]
+        detail: Option<String>,
     }
 
     /// The persistent history store's writer.

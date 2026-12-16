@@ -203,7 +203,7 @@ describe('the login card', () => {
     expect(document.body.textContent).not.toMatch(/25.40 min/);
     expect(screen.getByText('647')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Account token'), { target: { value: ' tok ' } });
-    fireEvent.click(screen.getByLabelText(/Remember token/));
+    fireEvent.click(screen.getByLabelText(/Remember the pasted token in this tab/));
     fireEvent.click(screen.getByText('Connect'));
     expect(onToken).toHaveBeenCalledWith('tok', { remember: false, cod: 'on' });
     fireEvent.click(screen.getByLabelText(/Cancel my orders if I disconnect/));

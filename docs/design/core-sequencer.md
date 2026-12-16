@@ -1439,7 +1439,16 @@ against the position at fire time: its child's quantity is clipped to
 the position it closes (a take profit placed for a position that was
 partly closed since closes the rest); with the position flat or on the
 child's side, no child is sent and the trigger is `Cancelled` with
-reason `ReduceOnly`. The child is admitted as any order, so its
+reason `ReduceOnly`. Between fires, after each input (after the
+reduce-only orders, issue #21), an open reduce-only trigger whose
+position the input changed and left flat or on the trigger's side is
+`Cancelled` with reason `ReduceOnly`, in trigger id order: it could no
+longer reduce, and left armed it would close a position opened later.
+A position that only shrank keeps its triggers (the clip handles it), and
+a trigger placed while flat (a bracket placed before its entry) stays
+until its position moves. The pass reads the positions of the open
+reduce-only triggers before the input and nothing at all when there is
+none, so runs without one keep their outputs. The child is admitted as any order, so its
 quantity must be within `[min_qty, max_qty]`; a clipped child below
 `min_qty` is admitted only as a dust close (a market child, or an IOC or
 FOK limit); a resting limit child below it is refused. The clip sees the

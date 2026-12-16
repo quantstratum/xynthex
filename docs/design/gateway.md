@@ -3152,9 +3152,16 @@ hub between two of its messages (13.2). The market data paths answer
 from the released view of the token's feed (I19) and carry the
 `feedSeq` and `releaseT` they are current to. The private account view
 (`/api/v1/account`, issue #38) is a view at commit and carries the
-commit `seq` and `t` it is current to; its `collateral`, and
-`/api/v1/positions`, carry the `seq` and `t` of the collateral view they
-read (the last one released by the I29 rule):
+commit `seq` and `t` it is current to (the input of the account's last
+record, which does not move with the marks: the WS `accountSnapshot`'s
+`seq`); its `collateral`, and `/api/v1/positions`, carry the `seq` and
+`t` of the collateral view they read (the last one released by the I29
+rule; it moves with the marks, as the WS `collateral` message's). The
+account routes answer a query or path parameter that is not valid with
+400 `{"reason": "Unsupported", "param", "detail"}` (`/positions`,
+`/positions/{positionId}`, `/fills`; QA 35): `reason` unchanged, `param`
+the parameter and `detail` what it takes. Unknown query parameters are
+ignored on every route:
 
 | Path | Answer |
 |---|---|
@@ -3168,8 +3175,8 @@ read (the last one released by the I29 rule):
 | `/api/v1/run` | `runId`, `sealed`, `k`, `lagNs`, `lateCount`, the run's `phase`, `t`, `startT`, `endT`, `startWall` and `endWall` (as the WS `runStatus`, 13.8.2), the last `feedSeq` and `releaseT`, and `cashDecimals` and `xyzQuantum`, so a REST-only client learns the scale of amounts, and `economics` as the WS `welcome` (XM8-14) (the tier and clock mode are not answered); with `previous`, `verifyMismatch`, `verifyUnverifiable`, `waitingFor` and `waitingOn` as `/api/v1/status` (XM8-21) |
 | `/api/v1/status` | **public, no token** (XM8-BE1): `phase`, `runId`, `sealed`, `k`, `t`, `startT`, `endT`, `startWall`, `endWall` and `previous` as the WS `runStatus` (13.8.2), with `verifyMismatch` and `verifyUnverifiable` (the run directories whose verification failed, and those that could not be verified; also on the WS `runStatus`), and `waitingFor: "verification"` and `waitingOn` (the run id it waits for) while the backlog cap holds the run (XM8-21). With the history store, `history`: `state` (`ok`, `warning` after `restart_warn` runs in a row went back in time, `failed`), `written`, `dropped`, `skipped`, `restartStreak` and `failed` (XM9-M1b). It reads only memory: `serve` reads the run directories every 2 s. It reads no feed and names no account, for a login screen |
 | `/api/v1/account` | the token's account (issue #38, ADR 0024): `{seq, t, positionCount, collateral, liquidation, settled}` at the `seq` of its store: the WS `accountSnapshot` (13.8.4) converted by the same function (`AccountView::of_snapshot`, from `HubRequest::AccountView`), with its collateral view's totals (`seq`, `t`, `cash`, `xyz`, `equity`, `collateral`, `im`, `mm`; null before the first) and a count of its positions; no positions, orders, triggers or equity curve (their own paths) |
-| `/api/v1/positions?instrument=&underlying=&kind=&positionId=&ids=&limit=&cursor=&includeGreeks=` | the token's account's open positions at its last released collateral view (issue #38, ADR 0024; `HubRequest::Positions`), with that view's `seq` and `t`: rows `{positionId, instrument, lots, basis, entryPrice, mark, upnl, realised, fees, funding, im, mm, greeks}` (13.8.4) in instrument order. Filters combine: `instrument`, `underlying` (asset code or an instrument id on it), `kind` (`spot`, `future`, `perpetual`, `option`), ids (`positionId` repeated and `ids` comma separated, at most 200; ids with no open position in `missing`). `limit` 1 to 1,000 (100), `next` an opaque cursor for `cursor`. `includeGreeks=true` prices each option's Greeks and adds `greeks`, the totals per underlying over every selected position; otherwise none is priced. 400 `Unsupported` for a parameter that is not valid; 403 for an account with no collateral views |
-| `/api/v1/positions/{positionId}?includeGreeks=` | one row as above, `{seq, t, position}`; 404 `UnknownPosition` for a flat position or an id naming none. A `positionId` is the instrument id today, opaque and stable for the run; a hedge mode adds a side (`"9:long"`, ADR 0024) |
+| `/api/v1/positions?instrument=&underlying=&kind=&positionId=&ids=&limit=&cursor=&includeGreeks=` | the token's account's open positions at its last released collateral view (issue #38, ADR 0024; `HubRequest::Positions`), with that view's `seq` and `t`: rows `{positionId, instrument, lots, basis, entryPrice, mark, upnl, realised, fees, funding, im, mm, greeks}` (13.8.4) in instrument order; `lots` in lots, `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta, `entryPrice` and `mark` decimal USDC per unit (not ticks). `im` and `mm` are on every row under the M2 rules (`"0"` for spot and a long option) and on none under the scenario rule. Filters combine: `instrument`, `underlying` (asset code or an instrument id on it), `kind` (`spot`, `future`, `perpetual`, `option`, any case), ids (`positionId` repeated and `ids` comma separated, at most 200; ids with no open position in `missing`). `limit` 1 to 1,000 (100), `next` an opaque cursor for `cursor`. `includeGreeks=true` (exactly `true` or `false`) prices each option's Greeks and adds `greeks`, the portfolio's totals per underlying over every selected position: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` (ADR 0024 section 3); otherwise none is priced. 400 `Unsupported` with `param` and `detail` for a parameter that is not valid; 403 for an account with no collateral views |
+| `/api/v1/positions/{positionId}?includeGreeks=` | one row as above, `{seq, t, position}`; 400 `Unsupported` with `param` `positionId` for an id that is not a position id's shape, 404 `UnknownPosition` for a well formed id with no open position (a flat one). A `positionId` is the instrument id today, opaque and stable for the run; a hedge mode adds a side (`"9:long"`, ADR 0024) |
 | `/api/v1/triggers` | the token's account: its sessions' open triggers as `{"triggers":[rows]}`, the rows of 13.8.4 (XM8-15b); an operator token is refused (403) |
 | `/api/v1/equity` | the token's account: its equity curve as `{"equity":[{t, equity}]}`, the snapshot's `equityHistory` (13.8.4, XM8-16); an operator token, or an account with no collateral views, is refused (403) |
 | `/api/v1/candles/{symbol\|id}?tf=&from=&to=&limit=` | the instrument's candle history in the token's feed (XM8-24, `docs/design/candle-history.md`): bars of `tf` (`1s`, `5s`, `15s`, `1m`, `5m`, `15m`; default `1s`) starting in `[from, to)` (simulated ns), the newest `limit` (at most 2,000, the default), oldest first, as `{t, open, high, low, close, volume, pq, trades}`; with `older` (bars before them exist), the cut `instSeq` and `tradeId` of the last trade in the store, the run totals `sinceT`, `totalVolume` and `totalPq`, `viewSeq` (the REST view's `instSeq` of the instrument), `complete` (false once the view subscribed again and trades may be missing), `dropped` (trades the store left out) and `runId`. Empty bars are not sent; past the window, a coarse bar the window cut into is not sent. A query out of range is 400 `Unsupported`, an unknown instrument 404 `UnknownInstrument`. Kept for `gateway.candle_history_s` seconds (default 7,200, at most one year) and answered after the seal; a client merges live trades with `instSeq` above the cut. With the history store (XM9-M1b, `docs/design/history-store.md`): `tf` adds `1h`, `4h`, `1d`; bars before the run's start come from the store, the bucket holding the start folds both; a symbol the run does not list is answered from the store (`instrument` null, `symbol`) up to the latest event the token's feed released, and 404 when the store does not know it either; seconds the view's window trimmed are answered from the store; the answer adds `runStart` and `gaps` (`{from, to, reason, releases}`); `?segment=<n>` reads an earlier segment of the store as written (a timeline a run that went back abandoned), 400 for one not earlier; 503 `Unsupported:history` when a store read fails or the store did not open |
@@ -3374,7 +3381,8 @@ Building the client showed what the list above left open:
   (both absent before the first mark). The field is absent when empty,
   and a client before it ignores it (no server frame denies unknown
   fields). REST `GET /api/v1/positions` serves the same rows with each
-  position's `im` and `mm`. The WS view sends no Greeks (ADR 0024
+  position's `im` and `mm` (under the M2 rules on every row, `"0"` for a
+  position with no margin). The WS view sends no Greeks (ADR 0024
   section 4); REST prices them on request (`includeGreeks=true`): for an
   option, `greeks: {forward, iv, unit, position}`, each set `{delta,
   gamma, vega, theta}`, the undiscounted Black-76 (`b76`) at the forward
@@ -3384,8 +3392,12 @@ Building the client showed what the list above left open:
   parity); `delta` in units of the underlying, `vega` per volatility
   point, `theta` per day; `position` is `unit` times `lots * lot *
   contractSize`. With no such volatility the Greeks are the intrinsic
-  limit and `iv` is absent. They are edge views: no core input, record
-  or hash changes.
+  limit and `iv` is absent. The answer's per underlying `greeks` are
+  the portfolio's: the selected options' `position` Greeks plus each
+  selected spot, future and perpetual position's delta, its size `lots *
+  lot * contractSize` in units of the underlying (gamma, vega and theta
+  0; a linear row carries no `greeks` object). They are edge views: no
+  core input, record or hash changes.
 - Fills and fees: the account view has no fills message of its own; the
   `fill` reports (13.6.4) are the account's fills, recovered with
   `reportReplayRequest` like every report, and the client keeps a recent
@@ -3501,7 +3513,10 @@ order reports: `triggerAccepted` (the request's `reqRef`, and the row),
 reduce-only child's is clipped to the position at fire time),
 `triggerCancelled` (`reqRef` when the owner asked, `reason` one of
 `requested`, `liquidation`, `reduceOnly`, `expired`, `sessionClosed`,
-`oco`) and `triggerDeferred`. A trigger row carries `triggerId`,
+`oco`; `reduceOnly` when a reduce-only trigger fired with no position
+to reduce, or an input closed its position or turned it to the
+trigger's side, CORE 8.3.5: every edge reports it the same way, FIX
+`Text` `ReduceOnly`, SBE `reason` 2) and `triggerDeferred`. A trigger row carries `triggerId`,
 `clOrdId`, `session`, `instrument`, `side`, `qty`, `source`, `op`,
 `level`, `ordType`, `price`, `tif`, `reduceOnly` and `oco`. The hub keeps
 the open triggers of external sessions (filled on `Accepted`, emptied on
@@ -3545,7 +3560,7 @@ synchronously. The decision and its alternatives are ADR 0022
 | `POST /api/v1/triggers` | stop, stop limit, take profit on `last`, `mark` or `index`, `reduceOnly`, `oco` | `placeTrigger` |
 | `GET /api/v1/triggers` | the account's open triggers (13.8.3) | |
 | `DELETE /api/v1/triggers/{clOrdId}` | cancel a trigger of the REST session | `cancelTrigger` |
-| `GET /api/v1/fills?from=&limit=&adl=` | the account's fills from the report store (S7), paged by `acctSeq`; a liquidation order's fill has `session` 0; `adl=true` adds the account's ADL closes in place (issue #38, ADR 0024) | `fill`, `adlClose` |
+| `GET /api/v1/fills?from=&limit=&adl=` | the account's fills from the report store (S7), paged by `acctSeq`; a liquidation order's fill has `session` 0; `adl=true` adds the account's ADL closes in place (issue #38, ADR 0024). The WS units: `price` in ticks, `qty` in lots, `cumCash` and `fee` in cash quanta. A bad parameter is 400 `Unsupported` with `param` and `detail` | `fill`, `adlClose` |
 | `GET`, `DELETE /api/v1/session` | the REST session; its close | `closeSession` |
 | `GET /api/v1/account` | balances, collateral and margin totals, liquidation, settlements and a position count (13.8.3; issue #38) | `accountSnapshot` |
 | `GET /api/v1/positions`, `GET /api/v1/positions/{positionId}` | open positions with their economics and margin, filtered and paged, Greeks on request (13.8.3; issue #38) | `collateral.positions` |

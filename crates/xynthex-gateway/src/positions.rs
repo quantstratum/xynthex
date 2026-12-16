@@ -22,6 +22,12 @@
 //! intrinsic value, above the cap, or no time left) the Greeks are the
 //! intrinsic limit: `delta` 1 or -1 in the money and 0 otherwise, the
 //! others 0, and no `iv`.
+//!
+//! **Totals per underlying** ([`totals`]) are the portfolio's: each
+//! selected option position's Greeks plus each spot, future and perpetual
+//! position's delta ([`linear_greeks`]), its size `lots * lot *
+//! contractSize` in units of the underlying (delta 1 per unit), with
+//! `gamma`, `vega` and `theta` 0.
 
 use std::collections::BTreeMap;
 
@@ -134,7 +140,8 @@ pub struct PositionEconomics {
     pub forward: Option<MarkForward>,
 }
 
-/// An underlying's option Greeks summed over the account's positions.
+/// An underlying's Greeks summed over the account's positions on it:
+/// the option positions' and the linear positions' delta.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnderlyingGreeks {
     /// The underlying.
@@ -294,16 +301,31 @@ pub fn greeks_of(e: &PositionEconomics, spec: &ValidatedSpec) -> Option<OptionGr
     })
 }
 
-/// The option Greeks `(underlying, greeks)` summed per underlying, in
-/// underlying order; an underlying with no option position is left out.
+/// The Greeks of linear position `e` (of `spec`: spot, future or
+/// perpetual): `delta` its size `lots * lot * contractSize` in units of the
+/// underlying, the others 0. `None` for an option, whose Greeks are
+/// [`greeks_of`]'s.
 #[must_use]
-pub fn totals<'a>(
-    positions: impl IntoIterator<Item = (AssetCode, &'a OptionGreeks)>,
-) -> Vec<UnderlyingGreeks> {
+pub fn linear_greeks(e: &PositionEconomics, spec: &ValidatedSpec) -> Option<GreekSet> {
+    if matches!(spec.spec().kind, InstrumentKind::Option { .. }) {
+        return None;
+    }
+    let delta = Decimal::from(e.position.q).checked_mul(size(spec)?)?;
+    Some(GreekSet {
+        delta: computed(delta),
+        ..GreekSet::default()
+    })
+}
+
+/// The position Greeks `(underlying, greeks)` summed per underlying, in
+/// underlying order: an option's [`OptionGreeks::position`] and a linear
+/// position's [`linear_greeks`]. An underlying with none is left out.
+#[must_use]
+pub fn totals(positions: impl IntoIterator<Item = (AssetCode, GreekSet)>) -> Vec<UnderlyingGreeks> {
     let mut by: BTreeMap<AssetCode, GreekSet> = BTreeMap::new();
     for (underlying, g) in positions {
         let sum = by.entry(underlying).or_default();
-        if let Some(next) = sum.add(&g.position) {
+        if let Some(next) = sum.add(&g) {
             *sum = next;
         }
     }
@@ -392,7 +414,7 @@ mod tests {
         assert_eq!(g.position.vega, computed(u.unit.vega * d("3")));
         assert_eq!(e.entry_price, Some(d("15")), "45 USDC for 3 units");
         assert_eq!(
-            totals([(e.underlying, &g), (e.underlying, &g)])[0]
+            totals([(e.underlying, g.position), (e.underlying, g.position)])[0]
                 .total
                 .delta,
             g.position.delta * d("2")
@@ -422,5 +444,67 @@ mod tests {
         );
         let expired = unit_greeks(&spec, d("30"), expiry, d("100")).unwrap();
         assert_eq!(expired.iv, None);
+    }
+
+    /// QA 35 N4: the totals per underlying are the portfolio's. A
+    /// perpetual long 2 units, a future long 1, a call long 1 and a put
+    /// short 1 on XYZ: the delta is 3 plus the options' deltas, the other
+    /// Greeks the options' alone.
+    #[test]
+    fn totals_add_the_linear_positions_delta() {
+        let expiry = SimTime(DAY * 365 / 4);
+        let linear = |kind: InstrumentKind| {
+            let mut s = option(OptionRight::Call, 100, expiry).spec().clone();
+            s.kind = kind;
+            if kind == InstrumentKind::Perpetual {
+                s.dated = None;
+            }
+            s.symbol = s.canonical_symbol().unwrap();
+            s.validate(CashQuantum::MICRO).unwrap()
+        };
+        let perp = linear(InstrumentKind::Perpetual);
+        let future = linear(InstrumentKind::Future);
+        let call = option(OptionRight::Call, 100, expiry);
+        let put = option(OptionRight::Put, 100, expiry);
+        let (c, p) = xynthex_kernels::b76::prices(d("100"), d("100"), d("0.8"), d("0.25")).unwrap();
+        let forward = Some(MarkForward {
+            t: SimTime(0),
+            forward: d("100"),
+        });
+        let pos = |q| Position {
+            q,
+            ..Position::default()
+        };
+        // Lots of 0.1: 20 lots are 2 units.
+        let ep = economics_of(InstrumentId(1), pos(20), &perp, Some(d("100")), None);
+        let ef = economics_of(InstrumentId(2), pos(10), &future, Some(d("100")), None);
+        let ec = economics_of(InstrumentId(3), pos(10), &call, Some(c), forward);
+        let eq = economics_of(InstrumentId(4), pos(-10), &put, Some(p), forward);
+        assert_eq!(linear_greeks(&ep, &perp).unwrap().delta, d("2"));
+        assert_eq!(
+            linear_greeks(&ef, &future).unwrap(),
+            GreekSet {
+                delta: d("1"),
+                ..GreekSet::default()
+            }
+        );
+        assert!(linear_greeks(&ec, &call).is_none());
+        let gc = greeks_of(&ec, &call).unwrap().position;
+        let gp = greeks_of(&eq, &put).unwrap().position;
+        let t = totals([
+            (ep.underlying, linear_greeks(&ep, &perp).unwrap()),
+            (ef.underlying, linear_greeks(&ef, &future).unwrap()),
+            (ec.underlying, gc),
+            (eq.underlying, gp),
+        ]);
+        assert_eq!(t.len(), 1);
+        // A long call and a short put at one strike: delta 1 synthetic.
+        assert_eq!(t[0].total.delta, d("3") + gc.delta + gp.delta);
+        assert!(
+            (t[0].total.delta - d("4")).abs() < d("0.000000001"),
+            "{t:?}"
+        );
+        assert_eq!(t[0].total.gamma, gc.gamma + gp.gamma);
+        assert_eq!(t[0].total.vega, gc.vega + gp.vega);
     }
 }

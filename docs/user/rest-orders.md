@@ -205,7 +205,13 @@ curl -s -H "$auth" "$BASE/api/v1/fills?adl=true" | jq '.fills[] | select(.type =
 Triggers. A stop (market sell when the mark falls to a level), a stop
 limit (limit buy when the last trade rises to a level) and a take profit
 pair on the index that cancel each other (`oco`, any id you choose for
-the group) and may only reduce your position (`reduceOnly`):
+the group) and may only reduce your position (`reduceOnly`). A reduce
+only trigger sends at most your position when it fires (none when you
+have no position to reduce), and it is cancelled (`triggerCancelled`
+with `reason` `reduceOnly`) as soon as a trade closes your position or
+turns it to the trigger's own side, so a stop left over from a closed
+position never closes the next one. One placed while you have no
+position waits for it:
 
 ```sh
 post_trigger() {
@@ -243,6 +249,14 @@ curl -s -H "$auth" "$BASE/api/v1/account" | jq '{seq, positionCount, collateral,
   `cashDecimals`): below `mm` the venue liquidates the account.
   `collateral.im` is what new orders must leave covered. `liquidation` is
   `null`, or `{state, outcome, seq, t}` of the last liquidation record.
+- **Two `seq`s.** The top level `seq` is the input of your account's
+  last record (an order or trigger report, a fill, an ADL close, a
+  liquidation record, a settlement): the WebSocket `accountSnapshot`'s
+  `seq`. It does not move when only the marks move. `collateral.seq` is
+  your collateral view's: it moves with the marks, and it is the `seq`
+  of the WebSocket `collateral` message and of `GET /api/v1/positions`.
+  To follow equity and margin, compare `collateral.seq`; to follow
+  orders and fills, the top level `seq`.
 
 `GET /api/v1/positions` lists your open positions, in instrument order,
 from your last collateral view; `seq` and `t` are that view's, so when
@@ -256,18 +270,21 @@ from your last collateral view; `seq` and `t` are that view's, so when
   underlying, the premium per unit for an option), `mark` and `upnl`
   (unrealised PnL at that mark), and the cumulative `realised`, `fees`
   and `funding` of the instrument; amounts in cash quanta, prices as
-  decimal strings;
-- `im` and `mm`, the position's margin under the M2 rule (absent for a
-  position with no margin).
+  decimal strings (see the units table below);
+- `im` and `mm`, the position's margin under the M2 rule, on every row:
+  `"0"` for a position with no margin (spot, a long option). A server
+  run under the scenario margin rule margins the account as one
+  portfolio and sends them on no row.
 
 ```sh
 curl -s -H "$auth" "$BASE/api/v1/positions" | jq '{seq, next, positions}'
 ```
 
 Filters combine: `instrument=<id>`, `underlying=XYZ` (or the id of an
-instrument on it), `kind=spot|future|perpetual|option`, and a list of
-ids, `positionId` repeated or `ids` comma separated (at most 200); ids
-you do not hold are listed in `missing`. A page holds `limit` rows (100
+instrument on it), `kind=spot|future|perpetual|option` (any case, so
+the `Option` of `GET /api/v1/instruments` works), and a list of ids,
+`positionId` repeated or `ids` comma separated (at most 200); ids you
+do not hold are listed in `missing`. A page holds `limit` rows (100
 by default, at most 1,000); pass `next` back as `cursor`, with the same
 filters, for the next page (`next` is `null` on the last).
 
@@ -282,16 +299,25 @@ mark), `iv` (the volatility that prices that mark under Black-76, 0.8
 for 80 percent), `unit` (per unit of the underlying) and `position`
 (times `lots * lot * contractSize`), each `{delta, gamma, vega, theta}`:
 `delta` in units of the underlying, `vega` in USDC per volatility point,
-`theta` in USDC per day. The answer's `greeks` sums the option positions
-per underlying, over every position the filters select (every page).
-They are computed only when you ask.
+`theta` in USDC per day. The answer's `greeks` is your portfolio's per
+underlying, over every position the filters select (every page): the
+option positions' Greeks plus the delta of your spot, future and
+perpetual positions on that underlying, each its size `lots * lot *
+contractSize` in units of the underlying (their gamma, vega and theta
+are 0). A spot, future or perpetual row has no `greeks` of its own. With
+`kind=option` the totals are the options' alone. Your `xyz` balance in
+`GET /api/v1/account` is not a position and is not counted. Greeks are
+computed only when you ask; `includeGreeks` takes exactly `true` or
+`false`.
 
 ```sh
 curl -s -H "$auth" "$BASE/api/v1/positions?kind=option&includeGreeks=true" \
   | jq '{greeks, positions: [.positions[] | {positionId, lots, upnl, greeks: .greeks.position}]}'
 ```
 
-One position, by its id (404 `UnknownPosition` once it is flat):
+One position, by its id (404 `UnknownPosition` once it is flat; 400
+`Unsupported` with `param` `positionId` for a string that is not a
+position id, such as `abc`):
 
 ```sh
 curl -s -H "$auth" "$BASE/api/v1/positions/9?includeGreeks=true" | jq '.position'
@@ -299,10 +325,39 @@ curl -s -H "$auth" "$BASE/api/v1/positions/9?includeGreeks=true" | jq '.position
 
 These routes need the `trade` scope (403 `MissingScope` otherwise) and a
 token of a trading account (403 `NotExternal` for the operator's). A
-parameter that is not valid is 400 `Unsupported`.
+parameter that is not valid is 400 `Unsupported`, naming it (see
+Errors); a query parameter the route does not know is ignored, so a
+typo in its name is not an error: check the spelling if a filter seems
+to do nothing.
 
 The WebSocket account view sends the same rows, without `im`, `mm` and
 Greeks, in each `collateral` message as `positions`.
+
+**Units.** Numbers are strings, never JSON numbers. Fills keep the order
+entry units; the positions and the account use cash quanta and decimal
+prices:
+
+| Field | Where | Unit |
+|---|---|---|
+| `price` | `/fills` (`fill`), orders | ticks of the instrument: times its `tick` is USDC per unit |
+| `qty`, `cumQty`, `leaves` | `/fills`, orders | lots |
+| `cumCash`, `fee` | `/fills` (`fill`) | cash quanta, signed (a rebate negative) |
+| `lots`, `position` | `/fills` (`adlClose`) | lots |
+| `cash` | `/fills` (`adlClose`), `settled` | cash quanta, signed |
+| `lots` | `/positions` | lots, signed: times `lot * contractSize` is units of the underlying |
+| `entryPrice`, `mark` | `/positions` | decimal USDC per unit of the underlying (premium per unit for an option) |
+| `basis`, `upnl`, `realised`, `fees`, `funding`, `im`, `mm` | `/positions` | cash quanta, signed |
+| `cash`, `equity`, `collateral`, `im`, `mm` | `/account` `collateral` | cash quanta, signed |
+| `xyz` | `/account` `collateral` | quanta of `xyzQuantum` |
+| `price` | `/account` `settled` | decimal USDC per unit |
+| `delta` | Greeks | units of the underlying |
+| `gamma` | Greeks | units of the underlying per USDC of the forward |
+| `vega`, `theta` | Greeks | USDC per volatility point (0.01), USDC per day |
+| `iv` | Greeks | a fraction: 0.8 is 80 percent |
+| `seq`, `acctSeq`, `t` | everywhere | digit strings; `t` in simulated ns |
+
+A cash quantum is `10^-cashDecimals` USDC (`GET /api/v1/run`; with
+`cashDecimals` 6, a micro USDC).
 
 ## Errors
 
@@ -319,3 +374,14 @@ this is rare; retry), `DuplicateClOrdId`, `RunEnded`, 429
 `RateLimited` (the server's REST order rate limit, where cancels may be
 exempt, or the edge rate limits of ADR 0020, with `Retry-After`) and 503 `IngressFull` (the venue is busy: retry). Match on the
 part of `reason` before a `:`.
+
+On `GET /api/v1/positions`, `/positions/{positionId}` and `/fills` a
+query or path parameter that is not valid is 400 with `reason`
+`Unsupported` and two more fields, `param` (the parameter) and `detail`
+(what it takes):
+
+```json
+{"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"}
+```
+
+Match on `reason` and `param`; `detail` is for people.
