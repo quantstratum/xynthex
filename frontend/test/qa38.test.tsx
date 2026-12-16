@@ -311,9 +311,14 @@ function withoutFills(positions: object[], rows: object[]) {
 const perp2 = { ...instrument, id: 43, symbol: 'XYZ-PERP-2' } as unknown as Instrument;
 /** The fake market with two perpetuals. */
 const twoMarket = {
-  ...fakeMarket,
   instrument: (id: number) => (id === 42 ? instrument : id === 43 ? perp2 : undefined),
   instrumentList: () => [instrument, perp2],
+  top: () => null,
+  trades: () => [],
+  mark: () => publishedFromWire('1510'),
+  connectionState: () => 'open',
+  subscribe: () => () => undefined,
+  version: () => 0,
 } as unknown as MarketStore;
 
 const summary = () => screen.getByText(/^Realized this run/).closest('p');
