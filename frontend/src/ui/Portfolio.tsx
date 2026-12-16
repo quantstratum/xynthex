@@ -539,10 +539,11 @@ function PositionsPanel({
       <Positions orders={orders} market={market} onClose={onClose} wide match={match} />
       <p className={styles.footnote}>
         IM is the gateway's per-position margin at the last collateral view under the M2 rule; under
-        the scenario rule the account is margined as one portfolio, with no per-position split.
-        Positions carry lots only: avg entry and PnL are derived from fills and mark, an option's
-        delta with Black-76 on its mark and forward, and the liquidation price is estimated for a
-        lone futures or perpetual position.
+        the scenario rule the account is margined as one portfolio, with no per-position split. Avg
+        entry, uPnL and rPnL net come from the last collateral view (from fills and mark without
+        it); rPnL net is realised minus fees, before funding. An option's delta is Black-76 on its
+        mark and forward, and the liquidation price is estimated for a lone futures or perpetual
+        position.
       </p>
     </section>
   );
