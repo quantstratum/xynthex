@@ -422,6 +422,13 @@ describe('QA 46: a run change says what does not carry over', () => {
     );
   });
 
+  it('the landing says expiries settle inside a run (ADR 0025)', () => {
+    render(<TokenGate onToken={() => undefined} error={null} readPublicStatus={never} />);
+    expect(document.body.textContent).toMatch(
+      /Futures and options that expire during a run settle at the expiry: their positions close at the settlement price and their orders end\./,
+    );
+  });
+
   it('counts what the account held', () => {
     expect(heldText(null)).toBeNull();
     expect(heldText({ positions: 0, orders: 0 })).toBeNull();
