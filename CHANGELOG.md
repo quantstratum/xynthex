@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-16
+
+### Fixed
+
+- A position's Close button prepares the close from any ticket mode: a Market order on the opposite side for the position's size, with Reduce only checked; from the Stop tab it used to keep the stop, its trigger and its size (QA 37).
+- After a new run, Positions shows the average entry, uPnL and rPnL from the account view's position rows, without reopening the order session; the fills derivation stays as a fallback (QA 37).
+
+### Changed
+
+- The web's realized PnL column is labelled "rPnL net": the API's `realised` minus `fees` (QA 37).
+
 ## [1.2.1] - 2026-12-16
 
 ### Changed
