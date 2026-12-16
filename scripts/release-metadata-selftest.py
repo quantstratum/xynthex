@@ -2,7 +2,9 @@
 """XM7-07: scripts/release-metadata-check.py on altered copies of the
 manifests. The copy as committed passes; each alteration is refused, and
 for its own reason (the message is checked); the tag part is run on a
-copy with the CHANGELOG heading dated and not dated.
+copy with the CHANGELOG heading dated and not dated. The cases are
+written against the workspace version as committed, so a release bump
+needs no change here.
 
 Usage: scripts/release-metadata-selftest.py   (from the root of the checkout)
 Needs Python 3.11 or later and git; stdlib only.
@@ -32,6 +34,24 @@ UNDATED = "] - " "unreleased"
 
 def fail(msg):
     sys.exit(f"release-metadata-selftest: {msg}")
+
+
+def workspace_version():
+    """The `[workspace.package]` version of the root Cargo.toml."""
+    text = (ROOT / W).read_text()
+    m = re.search(r'^\[workspace\.package\]\n(?:(?!\[).*\n)*?version = "([0-9]+)\.([0-9]+)\.([0-9]+)"$',
+                  text, flags=re.M)
+    if m is None:
+        fail(f"{W} holds no [workspace.package] version: update the self test")
+    return tuple(int(g) for g in m.groups())
+
+
+MAJOR, MINOR, PATCH = workspace_version()
+VERSION = f"{MAJOR}.{MINOR}.{PATCH}"
+# MAJOR.MINOR: what an internal requirement must be.
+REQ = f"{MAJOR}.{MINOR}"
+# A version that is not the workspace one.
+OTHER = f"{MAJOR}.{MINOR}.{PATCH + 1}"
 
 
 def sub(f, old, new):
@@ -66,13 +86,14 @@ def libc(spec):
 
 
 def heading(tail):
-    """Set the 0.1.0 CHANGELOG heading, dated or not, whatever is committed."""
+    """Set the CHANGELOG heading of the workspace version, dated or not,
+    whatever is committed."""
     def edit(root):
         text = (root / LOG).read_text()
-        new, n = re.subn(r"^## \[0\.1\.0\] - .*$", f"## [0.1.0{tail}", text,
-                         count=1, flags=re.M)
+        new, n = re.subn(r"^## \[" + re.escape(VERSION) + r"\] - .*$",
+                         f"## [{VERSION}{tail}", text, count=1, flags=re.M)
         if n != 1:
-            fail(f"{LOG} holds no 0.1.0 heading: update the self test")
+            fail(f"{LOG} holds no {VERSION} heading: update the self test")
         (root / LOG).write_text(new)
     return edit
 
@@ -81,10 +102,10 @@ DATED = heading("] - 2026-01-01")
 UNDATED_HEADING = heading(UNDATED)
 # (what, the text the refusal must hold, the alteration, arguments)
 REFUSED = [
-    ("a member with its own version", "xynthex-types: version '0.1.1'",
-     sub(TYPES, "version.workspace = true", 'version = "0.1.1"')),
+    ("a member with its own version", f"xynthex-types: version '{OTHER}'",
+     sub(TYPES, "version.workspace = true", f'version = "{OTHER}"')),
     ("a static version in the wheel", "version must be dynamic",
-     sub(PY, 'dynamic = ["version"]', 'version = "0.1.0"')),
+     sub(PY, 'dynamic = ["version"]', f'version = "{VERSION}"')),
     ("another license on a member", "xynthex-types: license 'Apache-2.0'",
      sub(TYPES, "license.workspace = true", 'license = "Apache-2.0"')),
     ("no license on a member", "xynthex-types: license None",
@@ -140,18 +161,22 @@ REFUSED = [
      sub(SBE, 'ironsbe-codegen = "0.8"', 'ironsbe-codegen = "0.8.1"')),
     ("an external crate named like ours", "xynthex-other: `git` source",
      sub(FIX, 'libc = "0.2"', f'libc = "0.2"\nxynthex-other = {{ version = "0.1", git = "{GIT}" }}')),
-    ("an internal requirement with a patch version", "requirement '0.1.0', want '0.1'",
-     sub(W, 'xynthex-types = { version = "0.1"', 'xynthex-types = { version = "0.1.0"')),
+    ("an internal requirement with a patch version",
+     f"requirement '{REQ}.0', want '{REQ}'",
+     sub(W, f'xynthex-types = {{ version = "{REQ}"',
+         f'xynthex-types = {{ version = "{REQ}.0"')),
     ("a placeholder of the repository URL", "placeholders left",
      add("README.md", f"\nsee {URL_MARK}\n")),
     ("an undated heading of another version", "placeholders left",
      add(LOG, f"\n## [0.0.9{UNDATED}\n")),
-    ("the tag with the heading not dated", "CHANGELOG.md:", UNDATED_HEADING, "--tag", "v0.1.0"),
-    ("a tag of another version", "tag 'v0.1.1' is not 'v0.1.0'", DATED, "--tag", "v0.1.1"),
+    ("the tag with the heading not dated", "CHANGELOG.md:", UNDATED_HEADING, "--tag",
+     f"v{VERSION}"),
+    ("a tag of another version", f"tag 'v{OTHER}' is not 'v{VERSION}'", DATED, "--tag",
+     f"v{OTHER}"),
 ]
 ACCEPTED = [
     ("the manifests as committed", lambda root: None),
-    ("the tag with the heading dated", DATED, "--tag", "v0.1.0"),
+    ("the tag with the heading dated", DATED, "--tag", f"v{VERSION}"),
     ("a patch version in an unpublished crate",
      sub(CLIENT, 'async-trait = "0.1"', 'async-trait = "0.1.5"')),
 ]
