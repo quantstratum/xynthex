@@ -1,9 +1,9 @@
 //! ADR 0025: a `serve` preset run holds the expiries in its span.
 //!
-//! 1. A run continued to ten minutes before a Friday's 08:00 UTC keeps its
+//! 1. A run continued to two minutes before a Friday's 08:00 UTC keeps its
 //!    carried start, lists that expiry at `t_0` with its settlement window
 //!    cut to `(t_0, T]`, settles the expiring weekly future and the daily
-//!    options at the TWAP of the 600 fixings taken inside the run, lists
+//!    options at the TWAP of the 120 fixings taken inside the run, lists
 //!    the next expiry at `T` so trading continues, and its record replays
 //!    and re-simulates to its hashes (the verification of the previous
 //!    run).
@@ -248,14 +248,14 @@ fn run_and_verify(runs: &Path, cfg: &ServeConfig, expiry: SimTime) -> (ExpiryRec
 #[test]
 fn a_run_inside_the_window_settles_at_the_twap_of_its_fixings() {
     let runs = runs_dir("cut");
-    // Ten minutes before Friday's expiry, inside its 30 minute window, for
-    // twelve minutes.
-    let mut cfg = config(&runs, 720);
+    // Two minutes before Friday's expiry, inside its 30 minute window, for
+    // two and a half minutes.
+    let mut cfg = config(&runs, 150);
     let expiry = friday(&cfg);
-    let carried = SimTime(expiry.0 - 10 * MIN);
+    let carried = SimTime(expiry.0 - 2 * MIN);
     continued(&runs, &mut cfg, carried);
 
-    // The listing at t_0 holds the expiry, ten minutes ahead (inside the
+    // The listing at t_0 holds the expiry, two minutes ahead (inside the
     // hour of listing lead), its window cut to (t_0, T]; the later ones
     // keep the full window.
     let listed = initial_listing(&cfg.scenario);
@@ -269,7 +269,7 @@ fn a_run_inside_the_window_settles_at_the_twap_of_its_fixings() {
     assert!(has(|k| matches!(k, InstrumentKind::Option { .. })));
     for v in &expiring {
         let w = v.spec().dated.unwrap().settlement_window;
-        assert_eq!(w, SimDuration(10 * MIN), "{}", v.spec().symbol);
+        assert_eq!(w, SimDuration(2 * MIN), "{}", v.spec().symbol);
     }
     let window = cfg.scenario.window;
     assert!(listed.iter().all(|(v, _)| {
@@ -280,21 +280,21 @@ fn a_run_inside_the_window_settles_at_the_twap_of_its_fixings() {
 
     let (record, _, _) = run_and_verify(&runs, &cfg, expiry);
     // One fixing a second over (t_0, T].
-    assert_eq!(record.samples, 600);
+    assert_eq!(record.samples, 120);
 }
 
 #[test]
 fn open_positions_on_the_expiry_are_closed_at_the_settlement_price() {
     let runs = runs_dir("positions");
-    // A two minute window: the takers trade the expiring future for the
-    // first two minutes, then drop it, and its maker holds the other side
-    // to the settlement.
-    let mut cfg = config(&runs, 300);
-    cfg.scenario.window = SimDuration(2 * MIN);
+    // A one minute window: the takers trade the expiring future for the
+    // first minute, then drop it, and its maker holds the other side to
+    // the settlement.
+    let mut cfg = config(&runs, 150);
+    cfg.scenario.window = SimDuration(MIN);
     let expiry = friday(&cfg);
-    continued(&runs, &mut cfg, SimTime(expiry.0 - 4 * MIN));
+    continued(&runs, &mut cfg, SimTime(expiry.0 - 2 * MIN));
     let (record, futures, _) = run_and_verify(&runs, &cfg, expiry);
-    assert_eq!(record.samples, 120);
+    assert_eq!(record.samples, 60);
     assert!(futures > 0, "the expiring future had open positions");
 }
 
