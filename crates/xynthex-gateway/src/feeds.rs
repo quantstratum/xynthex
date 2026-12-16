@@ -798,9 +798,12 @@ impl Committed {
             VenueOutput::Index(e) => self.index = Some(e.value),
             VenueOutput::Mark(m) => {
                 self.marks.insert(m.instrument, m.value);
-                if let Some(f) = m.forward {
-                    self.forwards.insert(m.instrument, (m.t, f.value));
-                }
+                // A mark with no forward prices no Greeks: the last
+                // forward never pairs with a later mark.
+                match m.forward {
+                    Some(f) => self.forwards.insert(m.instrument, (m.t, f.value)),
+                    None => self.forwards.remove(&m.instrument),
+                };
             }
             VenueOutput::Core(CoreOutput::Fill(f)) if tracked.contains_key(&f.account) => {
                 let spec = self.specs.get(&f.instrument);
@@ -878,6 +881,8 @@ impl Committed {
                     for p in self.positions.values_mut() {
                         p.remove(&s.instrument);
                     }
+                    self.forwards.remove(&s.instrument);
+                    self.greeks.remove(&s.instrument);
                 }
             }
             _ => {}
