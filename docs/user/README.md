@@ -2,7 +2,8 @@
 
 - [Quick start](quick-start.md): install, build, run a scenario
 - [Web accounts and signing in again](web-accounts.md): temporary
-  accounts, and the sign-in token that brings you back to one
+  accounts, the sign-in token that brings you back to one, and
+  [runs](web-accounts.md#runs): what happens to an account at a new run
 - [Scenarios and manifests](scenarios.md)
 - [The registry](registry.md): `add`, `verify`, `reproduce` and the
   reproduce floor

@@ -737,10 +737,14 @@ export const runChangeReopens = (orders: OrdersClient): boolean =>
  * The run changed while signed in (QA 46, QA 54): one notice under the top
  * bar, in place of a reopen banner and a run change banner that said the
  * same twice. With what the client knew the account held: "Run d404·494f
- * ended: your 1 position and 1 order were closed", Reopen while there is
+ * ended: your 1 position and 1 order were closed, and your balances were
+ * reset to your starting funds for run 7e1c·0a2b", Reopen while there is
  * a session to reopen, and Dismiss. With nothing held it says "New run
- * started" beside Reopen alone, and goes once the session is open again.
- * No settlement price is shown: the client has none.
+ * started: your balances were reset to your starting funds, with no
+ * positions or orders" beside Reopen alone, and goes once the session is
+ * open again. The starting funds are the account's opening balance plus
+ * its deposits (docs/user/web-accounts.md, Runs). No settlement price is
+ * shown: the client has none.
  */
 export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   useOrdersVersion(orders);
@@ -761,15 +765,20 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
       </span>
       <span className={styles.runChangeText}>
         {held === null ? (
-          <span className={styles.runChangeLead}>New run started</span>
+          <>
+            <span className={styles.runChangeLead}>New run started:</span>
+            <span className={ui.secondary}>
+              {' your balances were reset to your starting funds, with no positions or orders'}
+            </span>
+          </>
         ) : (
           <>
             <span className={styles.runChangeLead}>
               Run <span className={ui.num}>{shortRunId(change.from)}</span> ended:
             </span>
             <span className={ui.secondary}>
-              {` your ${held} ${plural ? 'were' : 'was'} closed · your account starts run `}
-              <span className={ui.num}>{shortRunId(change.to)}</span> with its balances
+              {` your ${held} ${plural ? 'were' : 'was'} closed, and your balances were reset to your starting funds for run `}
+              <span className={ui.num}>{shortRunId(change.to)}</span>
             </span>
           </>
         )}

@@ -651,8 +651,8 @@ export function TokenGate({
         </span>
         <p className={styles.pitchText}>
           A deterministic exchange with deep, tight books: one perpetual, dated futures and eight
-          option chains on XYZ, settled in USDC. Prices carry on from one run to the next; your
-          account starts each run fresh, with its balances.
+          option chains on XYZ, settled in USDC. Prices carry on from one run to the next; at each
+          run your balances are reset to your starting funds, with no positions or orders.
         </p>
         <dl className={styles.stats}>
           {(

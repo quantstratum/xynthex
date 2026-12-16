@@ -49,3 +49,83 @@ account, whose session is the browser cookie.
 ends the session only. The session is a cookie of this browser that
 lasts 7 days from signing in, also after the tab closes. API keys for bots are made under **API Keys**
 (see [REST order entry with curl](rest-orders.md)).
+
+## Runs
+
+The venue at https://xynthex.quantstratum.com trades in runs, one after
+another. What follows holds for every account, however it signs in
+(temporary, Google, a pasted token or an API key).
+
+**How long a run lasts.** A run is 1,200 s of simulated time at speed 1,
+about 20 minutes of wall time. These are the deployment's defaults
+(`XYNTHEX_LENGTH` and `XYNTHEX_SPEED`, `docs/deploy.md`), not constants
+of the venue: read the length from the run itself, as below. When a run
+ends it is closed (the `sealing` phase, seconds) and the next one starts
+at once; it can wait in `starting` while earlier runs are still being
+verified.
+
+**Prices carry on; the account does not.** Each run continues the
+simulated clock and the index of the one before: its `startT` is the
+previous `endT` rounded up to the next minute, its first index is the
+previous run's last, and the option strikes are centred on it again. At
+the start of every run each account is back to its starting funds:
+
+| | At a new run |
+|---|---|
+| cash and XYZ | the account's opening balance (10,000,000 USDC and 100 XYZ by default) plus the deposits made under **Profile & Funds**; trading profit and loss is not carried |
+| positions, open orders, triggers, fills | none; the previous run's are gone |
+| sequence numbers (`seq`, `acctSeq`) | start again from 0 |
+| order sessions (web, WebSocket, FIX, SBE, REST) | closed with the run; open a new one |
+| the account, its id, its API keys, the sign-in token, the browser session | kept |
+| candles and market history | kept, by symbol (`GET /api/v1/candles` reaches back before the run) |
+
+In the web app a notice under the top bar says the run changed and that
+the balances were reset; when the account held anything it also counts
+the positions and orders that were closed.
+
+**No expiry falls inside a run.** A run that would contain the next
+expiry (08:00 UTC of the simulated calendar) starts just after it
+instead, so on this venue no option or future reaches its expiry and
+nothing settles: the instruments' `settlementWindow` is never reached,
+and the account's settlements stay empty. Hold a dated instrument for
+its price moves within a run, not to expiry. After a skipped expiry
+the next run lists the next dates, and instrument ids are given in
+listing order each run: the same id can name another instrument in
+another run. Match instruments by `symbol`, and read `GET
+/api/v1/instruments` again at each run.
+
+**Planning around a run.** `GET /api/v1/status` needs no token and
+answers:
+
+| Field | Meaning |
+|---|---|
+| `runId` | the run's id; a new value is a new run |
+| `phase` | `starting`, `live`, `sealing` (the run has ended), `ended` |
+| `t`, `startT`, `endT` | simulated time now, at the start and at the end, in ns (digit strings) |
+| `startWall`, `endWall` | the start and end on the server's clock, in Unix ns, for display; while the run is live `endWall` is an estimate |
+| `k` | the speed: simulated seconds per wall second |
+| `previous` | the run before, with its verification state |
+
+The time left is `endT - t` in simulated time, or `endWall` minus now in
+wall time. `GET /api/v1/run` (any valid key) gives the same fields with
+the run's constants.
+
+**What a client should do at a run change.** It learns of it from any
+of these:
+
+- WebSocket: `runStatus` messages carry the same fields as
+  `/api/v1/status`, and `phase` turns `sealing` at the end; then
+  `runEnded` and the server closes the connection. A request after the
+  end is answered `error` `RunEnded:sealing` or `RunEnded`. The next
+  connection's `welcome` has the new `runId`.
+- REST: reads answer 503 `RunEnded:sealing` while the run is closed and
+  `RunEnded` after it; order requests answer 409 `RunEnded`.
+- `GET /api/v1/status`: `phase` turns `sealing`, then `ended`; the
+  server may not answer for a few seconds while the next run starts;
+  then a new `runId` comes with `phase` `starting`, then `live`.
+
+Then: wait for `phase` `live` (poll `/api/v1/status` every few seconds),
+reconnect, read `/api/v1/instruments` and your account view again, open
+the order session again, and place orders afresh with new `clOrdId`s.
+Do not resend orders or triggers of the previous run, and do not assume
+a position or a balance from it.

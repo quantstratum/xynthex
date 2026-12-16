@@ -173,8 +173,9 @@ export function refusalKind(reason: string): 'busy' | 'final' {
 
 /**
  * A run change the account went through (QA 46): positions, open orders
- * and realised PnL do not carry over (docs, Runs and sessions); the
- * account starts the next run with its balances.
+ * and realised PnL do not carry over; the account starts the next run
+ * from its starting funds, its opening balance plus its deposits
+ * (docs/user/web-accounts.md, Runs).
  */
 export interface RunChange {
   readonly from: string;

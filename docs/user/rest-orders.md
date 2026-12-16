@@ -55,6 +55,13 @@ and, for the account view, ADR 0024, the reference
   `Idempotency-Replayed: true`; a different body under a used
   `clOrdId` is 409 `DuplicateClOrdId`. A `clOrdId` is yours for the
   REST session's life: use a new one for each new order.
+- **Runs.** The venue trades in runs of about 20 minutes. At each new
+  run your account starts again from its starting funds, with no
+  positions, orders, triggers or fills, while your API keys keep
+  working; no option or future expires inside a run. See
+  [Runs](web-accounts.md#runs) for what carries over, the
+  `/api/v1/status` fields to plan around and what to do at a run
+  change.
 - **Your orders from other sessions.** `GET /api/v1/orders` lists the
   open orders of every session of your account. A cancel by `orderId`
   reaches any of them; a replace, or a cancel by `clOrdId`, only the
