@@ -14,7 +14,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Positions fits its panel at 1054 px: the actions column no longer covers rPnL net; a table wider than its panel scrolls inside it, and the Portfolio panels scroll at every width (QA 38).
 - After sending a position's Close, the ticket gets back what it held before: side, type, price, quantity, TIF, Reduce only and the Stop tab with its fields (QA 38).
-- "Realized this run" shows the open positions' rPnL net from the account view when the run's fills are missing, labelled as open positions only (QA 39).
+- "Realized this run" (Positions, the Portfolio card and the sealing tile) shows the open positions' rPnL net from the account view when the run's fills are missing, labelled as open positions only (QA 39).
 - The TP/SL form says why Place waits, naming the field, e.g. a price off the tick (QA 39).
 
 ### Changed
