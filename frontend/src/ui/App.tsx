@@ -31,7 +31,7 @@ import {
   StaleBadge,
   StartingOverlay,
 } from './RunStates';
-import { byExpiry, settledText, settledTotal } from './settledText';
+import { byExpiry, settledKey, settledText, settledTotal } from './settledText';
 import type { SettledRow } from '../wire/orders';
 import type { AuthPublicConfig, AuthUser } from '../client/auth';
 import { AccountModal } from './AccountModal';
@@ -720,7 +720,7 @@ export function SettledNotice({
         {settledTotal(rows, d)}
         <ul>
           {rows.map((s) => (
-            <li key={String(s.instrument)}>{settledText(market.store, s, d)}</li>
+            <li key={settledKey(s)}>{settledText(market.store, s, d)}</li>
           ))}
         </ul>
       </>
