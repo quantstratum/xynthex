@@ -274,6 +274,36 @@ export function runRealized(orders: OrdersClient, market: MarketStore): Exact | 
   return sum;
 }
 
+/**
+ * Without the run's fills (after the order session reopened, or a new run
+ * started) the run's realized total is unknown; the collateral view still
+ * has each open position's realised and fees (QA 39 N14). The sum of their
+ * rPnL net (realised minus fees, as the Positions rows show it), or `null`
+ * when there is no open position or one has no row for its size in the
+ * view (the sum would leave it out without saying so). Closed positions
+ * are not in it.
+ */
+export function openPositionsRealized(orders: OrdersClient, market: MarketStore): Exact | null {
+  const d = orders.account.decimals();
+  const rows = orders.account.collateralView()?.positions ?? [];
+  const open = orders.account
+    .positionList()
+    .filter((p) => p.lots !== 0n && market.instrument(p.instrument)?.kind !== 'Spot');
+  if (d === null || open.length === 0) return null;
+  let sum: Exact = exactInt(0n);
+  for (const p of open) {
+    // A row for another size is older than the position (as `viewRow`).
+    const row = rows.find((r) => r.instrument === p.instrument);
+    if (row === undefined || row.lots !== p.lots) return null;
+    sum = exactAdd(sum, quantaExact(row.realised - row.fees, d));
+  }
+  return sum;
+}
+
+/** What the open positions' total covers (QA 39 N14), said wherever it is shown. */
+export const OPEN_ONLY_TITLE =
+  "Open positions only, from the collateral view (rPnL net: realised minus fees, before funding): closed positions need the run's fills";
+
 /** A summary card's value the stream gave before a reload and does not give again. */
 export const AFTER_RELOAD = 'n/a after reload';
 const AFTER_RELOAD_TITLE =
@@ -346,6 +376,9 @@ export function SealingModal({
   const c = orders.account.collateralView();
   const d = orders.account.decimals();
   const realized = runRealized(orders, store);
+  // The fills missing: the open positions' rPnL net (QA 39 N14).
+  const openOnly = realized === null ? openPositionsRealized(orders, store) : null;
+  const rpnl = realized ?? openOnly;
   const i = selected === null ? undefined : store.instrument(selected);
   const trading = orders.accountId() !== null;
   return (
@@ -417,23 +450,23 @@ export function SealingModal({
               : none}
           </Tile>
           <Tile
-            label="rPnL"
+            label={openOnly === null ? 'rPnL' : 'rPnL, open positions only'}
             title={
-              realized === null
-                ? missingTitle(orders)
-                : "Gross, before fees and funding; '—' when fills are missing"
+              openOnly !== null
+                ? OPEN_ONLY_TITLE
+                : realized === null
+                  ? missingTitle(orders)
+                  : "Gross, before fees and funding; '—' when fills are missing"
             }
           >
-            {realized === null ? (
+            {rpnl === null ? (
               none
             ) : (
               <span
-                className={
-                  exactSign(realized) > 0 ? ui.buy : exactSign(realized) < 0 ? ui.sell : ''
-                }
-                title={formatExact(realized)}
+                className={exactSign(rpnl) > 0 ? ui.buy : exactSign(rpnl) < 0 ? ui.sell : ''}
+                title={formatExact(rpnl)}
               >
-                {showSignedMoney(realized)}
+                {showSignedMoney(rpnl)}
               </span>
             )}
           </Tile>

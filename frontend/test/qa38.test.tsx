@@ -13,7 +13,9 @@ import type { Instrument, MarketStore } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { StopTab } from '../src/ui/StopTab';
 import { TpSl } from '../src/ui/TpSl';
-import { OPEN_ONLY_TITLE, openPositionsRealized, Positions, TicketPanel } from '../src/ui/Trading';
+import { Portfolio } from '../src/ui/Portfolio';
+import { OPEN_ONLY_TITLE, openPositionsRealized, SealingModal } from '../src/ui/RunStates';
+import { Positions, TicketPanel } from '../src/ui/Trading';
 import { definition, FakeNet, FakeTimers, SEND } from './fake';
 
 afterEach(cleanup);
@@ -398,6 +400,93 @@ describe('N14: the run realized line without the run fills', () => {
     render(<Positions orders={orders} market={fakeMarket} />);
     expect(summary()?.textContent).toMatch(/^Realized this run, every instrument: /);
     expect(summary()?.textContent).not.toMatch(/open positions only/);
+  });
+});
+
+/** Both streams after a new run, the account view's rows and no fills: for the Portfolio and the seal. */
+function bothWithoutFills(rows: object[]) {
+  const net = new FakeNet();
+  const options = { url: 'u', token: 't', socket: net.factory, timers: new FakeTimers() };
+  const market = new MarketClient(options);
+  const orders = new OrdersClient(options);
+  market.start();
+  const ms = net.last();
+  orders.start();
+  const os = net.last();
+  ms.open();
+  ms.emit({ ...welcome, runId: 'r2' });
+  ms.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1));
+  ms.emit(definition(43, 'XYZ-PERP-2', 'Perpetual', 2));
+  os.open();
+  os.emit({ ...welcome, runId: 'r1' });
+  os.emit({ ...welcome, runId: 'r2' });
+  os.emit({
+    type: 'accountSnapshot',
+    id: 1,
+    seq: '9',
+    t: E,
+    orders: [],
+    positions: [
+      { instrument: 42, lots: '200' },
+      { instrument: 43, lots: '-100' },
+    ],
+    collateral: {
+      seq: '9',
+      t: E,
+      cash: '100000000000',
+      xyz: '0',
+      equity: '100000000000',
+      collateral: '100000000000',
+      im: '0',
+      mm: '0',
+      ...(rows.length === 0 ? {} : { positions: rows }),
+    },
+    liquidation: null,
+  });
+  expect(orders.account.historyLoaded()).toBe(false);
+  return { market, orders, ms };
+}
+
+const BOTH_ROWS = [viewRow(42, '200', '5000000', '1500000'), viewRow(43, '-100', '0', '510000')];
+
+describe('N14: the same sum on the Portfolio card and the sealing tile', () => {
+  const card = () => screen.getByText('Realized this run').closest('div');
+
+  it('the Portfolio card: the sum, "open positions only", and the same title', () => {
+    const { market, orders } = bothWithoutFills(BOTH_ROWS);
+    render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
+    const c = card();
+    expect(c?.textContent).toMatch(/\+2\.99open positions only$/);
+    expect(c?.getAttribute('title')).toBe(`exact 2.990000: ${OPEN_ONLY_TITLE}`);
+  });
+
+  it('the Portfolio card: a position without its row is "—", as before', () => {
+    const { market, orders } = bothWithoutFills([BOTH_ROWS[0] ?? {}]);
+    render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
+    const c = card();
+    expect(c?.textContent).toMatch(/—history not loaded$/);
+    expect(c?.getAttribute('title')).toBe('History not loaded: open the order session to load it');
+  });
+
+  it('the sealing tile: "rPnL, open positions only", the sum and the same title', () => {
+    const { market, orders, ms } = bothWithoutFills(BOTH_ROWS);
+    act(() => {
+      ms.emit({ type: 'runEnded', feedSeq: '5', releaseT: '5000' });
+    });
+    render(<SealingModal market={market} orders={orders} selected={null} />);
+    const label = screen.getByText('rPnL, open positions only');
+    expect(label.nextSibling?.textContent).toBe('+2.99');
+    expect(label.parentElement?.getAttribute('title')).toBe(OPEN_ONLY_TITLE);
+  });
+
+  it('the sealing tile: a position without its row is "—" under "rPnL"', () => {
+    const { market, orders, ms } = bothWithoutFills([BOTH_ROWS[1] ?? {}]);
+    act(() => {
+      ms.emit({ type: 'runEnded', feedSeq: '5', releaseT: '5000' });
+    });
+    render(<SealingModal market={market} orders={orders} selected={null} />);
+    expect(screen.getByText('rPnL').nextSibling?.textContent).toBe('—');
+    expect(screen.queryByText(/open positions only/)).toBeNull();
   });
 });
 

@@ -39,7 +39,13 @@ import type { CollateralView, OrderSide, PositionMargin } from '../wire/orders';
 import { PORTFOLIO_TITLE, portfolioMargined } from './Trading';
 import { exactGeometry } from './chart/geometry';
 import { XYChart } from './chart/XYChart';
-import { downloadFillsCsv, missingTitle, runRealized } from './RunStates';
+import {
+  downloadFillsCsv,
+  missingTitle,
+  OPEN_ONLY_TITLE,
+  openPositionsRealized,
+  runRealized,
+} from './RunStates';
 import { PreviousRunNote, PROVISIONAL_EXPORT } from './PreviousRun';
 import {
   AccountEvents,
@@ -141,7 +147,10 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
   const q = (v: Quanta | bigint) => (d === null ? '—' : showMoney(v as Quanta, d));
   const pct = (v: Exact | null) => (v === null ? '—' : `${formatExact(v)}% of collateral`);
   const upnl = totalUnrealized(orders, store);
-  const rpnl = runRealized(orders, store);
+  const realized = runRealized(orders, store);
+  // The fills missing: the open positions' rPnL net (QA 39 N14).
+  const openOnly = realized === null ? openPositionsRealized(orders, store) : null;
+  const rpnl = realized ?? openOnly;
   const positions = orders.account.positionList().filter((p) => isPosition(p, store)).length;
   const fills = orders.account.fillList().length;
   const xyz = market.welcomeMessage()?.xyzQuantum ?? null;
@@ -185,11 +194,19 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
         value={rpnl === null ? '—' : showSignedMoney(rpnl)}
         tone={toneOf(rpnl)}
         note={
-          orders.account.historyLoaded()
-            ? `from ${String(fills)} fill${fills === 1 ? '' : 's'}`
-            : 'history not loaded'
+          openOnly !== null
+            ? 'open positions only'
+            : orders.account.historyLoaded()
+              ? `from ${String(fills)} fill${fills === 1 ? '' : 's'}`
+              : 'history not loaded'
         }
-        title={rpnl === null ? missingTitle(orders) : `exact ${formatExact(rpnl)}`}
+        title={
+          openOnly !== null
+            ? `exact ${formatExact(openOnly)}: ${OPEN_ONLY_TITLE}`
+            : rpnl === null
+              ? missingTitle(orders)
+              : `exact ${formatExact(rpnl)}`
+        }
       />
     </div>
   );
