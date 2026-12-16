@@ -75,7 +75,8 @@ positions it ended the previous run with (ADR 0026):
 |---|---|
 | cash and XYZ | what the previous run ended with: the opening balance, the deposits, and the run's realised profit and loss, fees and funding |
 | open positions | kept, with their lots, basis and entry price, so the unrealised profit and loss goes on from the new marks; matched by `symbol`, since instrument ids are renumbered at each run; their `realised`, `fees` and `funding` counters start again from 0 and count the new run |
-| a position whose instrument the new run does not list (an option strike the recentred chain no longer has) | settled into the cash at the index the previous run ended at: a future its value at that price less its basis, an option its exercise cash when in the money |
+| an option whose strike the recentred chain no longer has | kept: the new run lists that strike again (call and put) in its expiry's chain, under the same `symbol`, until it expires or you close it |
+| a position whose instrument expired between the runs (the new run does not list it) | settled into the cash at the index the previous run ended at: a future its value at that price less its basis, an option its exercise cash when in the money |
 | open orders and triggers | cancelled when the run ends; place them again |
 | fills and reports | the new run's only: the previous run's are in its run files |
 | sequence numbers (`seq`, `acctSeq`) | start again from 0 |

@@ -18,7 +18,7 @@ use xynthex_core::posting::LedgeredExchange;
 use xynthex_core::reference::{IndexSource, ReferenceEngine, ReferenceParams, VolSurface};
 use xynthex_core::risk::Gate;
 use xynthex_core::router::Router;
-use xynthex_core::venue::{Venue, VenueInput, VenueOutput, VenueStep};
+use xynthex_core::venue::{CarryIn, Venue, VenueInput, VenueOutput, VenueStep};
 use xynthex_types::{
     AccountId, AgentId, AssetCode, BaseQ, CashQ, CashQuantum, ClOrdId, Decimal, FeeScheduleId,
     InstrumentId, InstrumentKind, Lots, OptionRight, PublicationDecimals, Seq, SimDuration,
@@ -85,7 +85,18 @@ fn list_at(
     t0: SimTime,
     perp: InstrumentId,
 ) -> (Venue, xynthex_core::BookClockSetter, Vec<VenueOutput>) {
-    let (mut v, mut setter) = fresh(g, t0, perp);
+    list_carrying(g, t0, perp, Vec::new())
+}
+
+/// [`list_at`] with `carried` positions from a previous run (ADR 0026).
+fn list_carrying(
+    g: GridListing,
+    t0: SimTime,
+    perp: InstrumentId,
+    carried: Vec<CarryIn>,
+) -> (Venue, xynthex_core::BookClockSetter, Vec<VenueOutput>) {
+    let (v, mut setter) = fresh(g, t0, perp);
+    let mut v = v.with_carried(carried);
     let mut out = Vec::new();
     for (seq, input) in [
         VenueInput::Fundamental(dec!(1000)),
@@ -227,7 +238,7 @@ fn run_on(
     orders: &[VenueInput],
     refresh_s: u64,
 ) -> (Venue, Vec<String>, Vec<VenueOutput>) {
-    run_full(g, t0, seconds, path, orders, refresh_s, false)
+    run_full(g, t0, seconds, path, orders, refresh_s, false, Vec::new())
 }
 
 /// [`run_on`], with the marks every second when `marks`.
@@ -240,8 +251,9 @@ fn run_full(
     orders: &[VenueInput],
     refresh_s: u64,
     marks: bool,
+    carried: Vec<CarryIn>,
 ) -> (Venue, Vec<String>, Vec<VenueOutput>) {
-    let (mut v, mut setter, first) = list_at(g, t0, InstrumentId(6));
+    let (mut v, mut setter, first) = list_carrying(g, t0, InstrumentId(6), carried);
     let mut log: Vec<String> = first.iter().map(|o| format!("0 {o:?}")).collect();
     let mut all = first;
     let mut seq = 10_u64;
@@ -503,6 +515,106 @@ fn closed_position_counters_equal_the_journal() {
     }
 }
 
+/// ADR 0026: a carried option whose strike is outside its chain's lattice
+/// at `t_0` keeps its instrument: the listing lists the strike (call and
+/// put) and sets the position on it. A later refresh that reaches the
+/// strike lists the strikes around it but not it again, and counts only
+/// the series it lists.
+#[test]
+fn a_carried_strike_is_listed_once_and_kept_through_refresh() {
+    let t0 = SimTime(1_000_000 * S);
+    let (plain, _, _) = list_at(rm3(t0), t0, InstrumentId(6));
+    let chain = *plain.grid_state().unwrap().chains.values().last().unwrap();
+    let router = plain.exchange().exchange().router();
+    let top = (0..router.len())
+        .filter_map(|i| router.slot(InstrumentId(u32::try_from(i).unwrap())))
+        .map(|s| s.spec.spec().clone())
+        .find(|s| {
+            s.kind
+                == InstrumentKind::Option {
+                    strike: chain.hi,
+                    right: OptionRight::Call,
+                }
+                && s.dated.unwrap().expiry == chain.expiry
+        })
+        .unwrap();
+    let k = chain.hi + chain.d;
+    let symbol = top
+        .symbol
+        .replace(&format!("-{}-C", chain.hi), &format!("-{k}-C"));
+    let carried = vec![CarryIn {
+        account: TAKER,
+        symbol: symbol.clone(),
+        q: 3,
+        basis: 1_234_000,
+    }];
+    // The index jumps 10 % on day 2: the next refresh widens the chain
+    // past `k`.
+    let path = |s: u64| if s < 2 * 120 { dec!(1000) } else { dec!(1100) };
+    let (v, _, out) = run_full(rm3(t0), t0, 4 * 120 + 50, path, &[], 120, false, carried);
+    let listed: Vec<(InstrumentId, String)> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Listed(s, ..) => Some((s.spec().id, s.spec().symbol.clone())),
+            _ => None,
+        })
+        .collect();
+    let ids: Vec<InstrumentId> = listed
+        .iter()
+        .filter(|(_, s)| *s == symbol)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(ids.len(), 1, "{symbol} listed {} times", ids.len());
+    let put = symbol.replace("-C", "-P");
+    assert_eq!(listed.iter().filter(|(_, s)| *s == put).count(), 1);
+    let carried: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            VenueOutput::Carried(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(carried.len(), 1);
+    assert_eq!(
+        (
+            carried[0].account,
+            carried[0].instrument,
+            carried[0].q,
+            carried[0].basis
+        ),
+        (TAKER, ids[0], 3, 1_234_000)
+    );
+    let state = v.grid_state().unwrap();
+    let after = state.chains[&chain.expiry];
+    assert!(after.hi > k, "the refresh did not reach {k}: {after:?}");
+    // Every strike of the lattice, `k` among them, is listed once.
+    let mut strikes: Vec<u64> = (0..v.exchange().exchange().router().len())
+        .filter_map(|i| {
+            let s = v
+                .exchange()
+                .exchange()
+                .router()
+                .slot(InstrumentId(u32::try_from(i).unwrap()))?;
+            let spec = s.spec.spec();
+            match spec.kind {
+                InstrumentKind::Option {
+                    strike,
+                    right: OptionRight::Call,
+                } if spec.dated.unwrap().expiry == chain.expiry => Some(strike),
+                _ => None,
+            }
+        })
+        .collect();
+    strikes.sort_unstable();
+    assert_eq!(strikes.first(), Some(&after.lo));
+    assert_eq!(strikes.last(), Some(&after.hi));
+    assert!(strikes.windows(2).all(|w| w[1] == w[0] + after.d));
+    // The refresh counts the strikes it listed: every one but those of
+    // `t_0`, the lattice's and `k`.
+    let at_t0 = (chain.hi - chain.lo) / chain.d + 1 + 1;
+    assert_eq!(after.refresh_series, 2 * (strikes.len() as u64 - at_t0));
+}
+
 /// ECON 3.10: over a long lifecycle the number of live books stays the
 /// same while the index is flat (no refresh adds a strike).
 #[test]
@@ -623,7 +735,16 @@ fn forward_rules_follow_the_listed_futures() {
     let t0 = SimTime(1_000_000 * S);
     let mut g = rm3_from(t0, days_from_civil(2027, 1, 1));
     g.strikes.count = 2;
-    let (_, _, out) = run_full(g.clone(), t0, 43 * 120, |_| dec!(1000), &[], 120, true);
+    let (_, _, out) = run_full(
+        g.clone(),
+        t0,
+        43 * 120,
+        |_| dec!(1000),
+        &[],
+        120,
+        true,
+        Vec::new(),
+    );
     let cal = g.calendar;
     let at = |y, m, d| cal.expiry(days_from_civil(y, m, d)).unwrap();
     let rule = |f: &ForwardEvent| match f.forward.rule {

@@ -771,9 +771,12 @@ impl Venue {
     /// The positions carried from the previous run (ADR 0026), set by the
     /// grid listing of `t_0` after its instruments are listed, in this
     /// order, each as one [`crate::ledger::LedgerInput::Carry`] and one
-    /// [`VenueOutput::Carried`]. A symbol the listing does not list is
-    /// skipped: the host settles such a position before the run
-    /// (`xynthex_scenarios::serve`), so none reaches the venue.
+    /// [`VenueOutput::Carried`]. The listing lists the strike of each
+    /// carried option of a listed expiry in its chain, call and put, even
+    /// when the chain, centred anew, leaves it out; a strike refresh then
+    /// does not list it again. A symbol the listing does not list (its
+    /// expiry is past) is skipped: the host settles such a position before
+    /// the run (`xynthex_scenarios::serve`), so none reaches the venue.
     #[must_use]
     pub fn with_carried(mut self, carried: Vec<CarryIn>) -> Self {
         self.carried = carried;
@@ -1056,9 +1059,15 @@ impl Venue {
                     .refs
                     .listing_centre(t, chain.expiry, params.window_at(chain.expiry, t))
                     .map_err(|e| text(&e))?;
-                let added = chain
+                let mut added = chain
                     .refresh(c, params.strikes.count)
                     .map_err(|e| text(&e))?;
+                // A strike kept for a carried position (ADR 0026) is listed
+                // already, outside the lattice's bounds.
+                let kept = self.listed_strikes(chain.expiry);
+                let before = added.len();
+                added.retain(|k| !kept.contains(k));
+                chain.refresh_series -= 2 * (before - added.len()) as u64;
                 if added.is_empty() {
                     continue;
                 }
@@ -1069,6 +1078,26 @@ impl Venue {
         self.list_grid(b.finish(), t, out)?;
         self.state = Some(state);
         Ok(())
+    }
+
+    /// The strikes listed for options of `expiry`.
+    fn listed_strikes(&self, expiry: SimTime) -> BTreeSet<u64> {
+        let router = self.exchange.exchange().router();
+        (0..router.len())
+            .filter_map(|i| u32::try_from(i).ok())
+            .filter_map(|i| router.slot(InstrumentId(i)))
+            .filter_map(|s| {
+                let spec = s.spec.spec();
+                match spec.kind {
+                    InstrumentKind::Option { strike, .. }
+                        if spec.dated.is_some_and(|d| d.expiry == expiry) =>
+                    {
+                        Some(strike)
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
     /// The seed mark of a listed instrument (ECON 5.1).
@@ -1408,7 +1437,10 @@ impl Venue {
                     }
                     let refs = &self.refs;
                     let first = self.exchange.exchange().router().len();
-                    let (listings, chains) = grid_specs(grid, t, first, |expiry| {
+                    // A carried option keeps its strike in its chain (ADR
+                    // 0026), however far the chain is centred from it.
+                    let keep: Vec<String> = self.carried.iter().map(|c| c.symbol.clone()).collect();
+                    let (listings, chains) = grid_specs(grid, t, first, &keep, |expiry| {
                         refs.listing_centre(t, expiry, grid.window_at(expiry, t))
                             .map_err(|e| text(&e))
                     })
