@@ -15,15 +15,14 @@ use xynthex_core::outputs::CoreOutput;
 use xynthex_core::triggers::TriggerEvent;
 use xynthex_core::venue::VenueOutput;
 use xynthex_gateway::feeds::HeldCollateral;
-use xynthex_gateway::positions::{GreekSet, PositionEconomics};
+use xynthex_gateway::positions::PositionEconomics;
 use xynthex_gateway::reports::{AccountSnapshot, AsOf, LiquidationPhase, OrderStatus, Record};
 
 use crate::render;
 use crate::wire::{Digits, Digits128, Published};
 use crate::wire_orders::{
-    AccountAnswer, Collateral, EquityPoint, Greeks, Liquidation, OpenOrder, OrderServer, Position,
-    PositionGreeks, PositionMargin, PositionView, SettledRow, Signed, SignedLots, TriggerRow,
-    UnderlyingGreeks,
+    AccountAnswer, Collateral, CollateralTotals, EquityPoint, Liquidation, OpenOrder, OrderServer,
+    Position, PositionMargin, PositionView, SettledRow, Signed, SignedLots, TriggerRow,
 };
 /// One account's view as the edge renders it.
 #[derive(Debug, Clone, Default)]
@@ -153,15 +152,14 @@ impl AccountView {
         }))
     }
 
-    /// The REST answer of the view (ADR 0024): the snapshot frame's fields
-    /// but its request id and equity curve.
+    /// The REST answer of the view (ADR 0024): the snapshot frame's
+    /// collateral totals, liquidation and settlements, and the number of its
+    /// positions.
     #[must_use]
     pub fn answer(&self) -> AccountAnswer {
         let OrderServer::AccountSnapshot {
             seq,
             t,
-            orders,
-            triggers,
             positions,
             collateral,
             liquidation,
@@ -174,10 +172,8 @@ impl AccountView {
         AccountAnswer {
             seq,
             t,
-            orders,
-            triggers,
-            positions,
-            collateral,
+            position_count: u64::try_from(positions.len()).unwrap_or(u64::MAX),
+            collateral: collateral.as_ref().map(CollateralTotals::from),
             liquidation,
             settled,
         }
@@ -418,19 +414,6 @@ impl AccountView {
             mm: Signed(v.mm),
             margins,
             positions: h.positions.iter().map(position_view).collect(),
-            greeks: xynthex_gateway::positions::totals(&h.positions)
-                .into_iter()
-                .map(|u| {
-                    let g = greeks(&u.total);
-                    UnderlyingGreeks {
-                        underlying: u.underlying.to_string(),
-                        delta: g.delta,
-                        gamma: g.gamma,
-                        vega: g.vega,
-                        theta: g.theta,
-                    }
-                })
-                .collect(),
         };
         self.collateral = Some(c.clone());
         Some(OrderServer::Collateral {
@@ -444,23 +427,16 @@ impl AccountView {
             mm: c.mm,
             margins: c.margins,
             positions: c.positions,
-            greeks: c.greeks,
         })
     }
 }
 
-fn greeks(g: &GreekSet) -> Greeks {
-    Greeks {
-        delta: g.delta.into(),
-        gamma: g.gamma.into(),
-        vega: g.vega.into(),
-        theta: g.theta.into(),
-    }
-}
-
-/// One position's economics on the wire (ADR 0024).
-fn position_view(p: &PositionEconomics) -> PositionView {
+/// One position's economics on the wire (ADR 0024), with no margin and no
+/// Greeks (the REST rows add them).
+#[must_use]
+pub fn position_view(p: &PositionEconomics) -> PositionView {
     PositionView {
+        position_id: p.instrument.0.to_string(),
         instrument: p.instrument.0,
         lots: SignedLots(p.position.q),
         basis: Signed(p.position.basis),
@@ -470,12 +446,9 @@ fn position_view(p: &PositionEconomics) -> PositionView {
         realised: Signed(p.position.realised),
         fees: Signed(p.position.fees),
         funding: Signed(p.position.funding),
-        greeks: p.greeks.as_ref().map(|g| PositionGreeks {
-            forward: g.forward.into(),
-            iv: g.iv.map(Published::from),
-            unit: greeks(&g.unit),
-            position: greeks(&g.position),
-        }),
+        im: None,
+        mm: None,
+        greeks: None,
     }
 }
 

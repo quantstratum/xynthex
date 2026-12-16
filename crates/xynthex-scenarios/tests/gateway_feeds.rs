@@ -1666,30 +1666,36 @@ fn rest_and_ws_read_one_account_snapshot() {
     let rest = serde_json::to_value(xynthex_ws::account::AccountView::of_snapshot(&snap).answer())
         .unwrap();
     assert_eq!(ws["type"], "accountSnapshot");
-    for k in [
-        "seq",
-        "t",
-        "orders",
-        "positions",
-        "collateral",
-        "liquidation",
-    ] {
+    for k in ["seq", "t", "liquidation"] {
         assert_eq!(ws[k], rest[k], "{k}");
     }
-    for k in ["triggers", "settled"] {
-        assert_eq!(ws.get(k).cloned().unwrap_or(json!([])), rest[k], "{k}");
-    }
-    assert_eq!(rest["seq"], "2");
     assert_eq!(
-        rest["positions"].as_array().map(Vec::len),
-        Some(2),
-        "{rest}"
+        ws.get("settled").cloned().unwrap_or(json!([])),
+        rest["settled"]
     );
+    // REST has the totals of the same collateral view, and counts the
+    // positions the WS snapshot lists.
+    let mut totals = ws["collateral"].clone();
+    for k in ["margins", "positions"] {
+        totals.as_object_mut().unwrap().remove(k);
+    }
+    assert_eq!(totals, rest["collateral"]);
+    assert_eq!(rest["positionCount"], 2, "{rest}");
+    assert_eq!(ws["positions"].as_array().map(Vec::len), Some(2), "{ws}");
+    assert!(rest.get("positions").is_none() && rest.get("orders").is_none());
+    assert_eq!(rest["seq"], "2");
     assert_eq!(rest["settled"][0]["cash"], "9900000", "{rest}");
-    let econ = &rest["collateral"]["positions"];
-    assert_eq!(econ.as_array().map(Vec::len), Some(2), "{rest}");
+    // The WS collateral view carries each position's economics, no Greeks.
+    let econ = &ws["collateral"]["positions"];
+    assert_eq!(econ.as_array().map(Vec::len), Some(2), "{ws}");
     // The perp: 0.3 units at 100, marked at 102: upnl 0.6 USDC.
-    assert_eq!(econ[0]["instrument"], 1);
+    assert_eq!(
+        (
+            econ[0]["instrument"].as_u64(),
+            econ[0]["positionId"].as_str()
+        ),
+        (Some(1), Some("1"))
+    );
     assert_eq!(
         (
             econ[0]["entryPrice"].as_str(),
@@ -1699,22 +1705,36 @@ fn rest_and_ws_read_one_account_snapshot() {
         (Some("100"), Some("600000"), Some("15000")),
         "{econ}"
     );
-    assert!(econ[0].get("greeks").is_none());
-    // The call: 2 units at 5, marked at 6.5 on the forward 101.
-    let g = &econ[1]["greeks"];
+    assert!(econ[0].get("greeks").is_none() && econ[1].get("greeks").is_none());
+    assert_eq!(econ[1]["entryPrice"].as_str(), Some("5"), "{econ}");
+    // REST positions read the same view; the call's Greeks are priced on
+    // request, at its mark 6.5 and the forward 101 published with it.
+    let (tx, rx) = sync_channel(1);
+    hub.on_request(HubRequest::Positions {
+        account: EXT,
+        reply: tx,
+    });
+    let state = rx.recv().unwrap().expect("collateral views");
+    let view = state.view.clone().expect("a released view");
     assert_eq!(
-        (econ[1]["entryPrice"].as_str(), g["forward"].as_str()),
-        (Some("5"), Some("101")),
-        "{econ}"
+        view.seq.to_string(),
+        ws["collateral"]["seq"].as_str().unwrap()
     );
-    assert!(g["iv"].as_str().is_some(), "{g}");
-    let delta: Decimal = g["unit"]["delta"].as_str().unwrap().parse().unwrap();
-    let total: Decimal = g["position"]["delta"].as_str().unwrap().parse().unwrap();
-    assert!(delta > Decimal::new(5, 1) && delta < Decimal::ONE, "{g}");
-    assert_eq!(total, (delta * Decimal::from(2)).normalize(), "{g}");
-    assert_eq!(rest["collateral"]["greeks"][0]["underlying"], "XYZ");
+    let held = view
+        .positions
+        .iter()
+        .find(|e| e.instrument == call)
+        .expect("the call");
+    let g = xynthex_gateway::positions::greeks_of(held, &state.specs[&call])
+        .expect("an option's Greeks");
+    assert_eq!(g.forward, Decimal::from(101));
+    assert!(g.iv.is_some(), "{g:?}");
+    assert!(
+        g.unit.delta > Decimal::new(5, 1) && g.unit.delta < Decimal::ONE,
+        "{g:?}"
+    );
     assert_eq!(
-        rest["collateral"]["greeks"][0]["delta"],
-        g["position"]["delta"]
+        g.position.delta,
+        (g.unit.delta * Decimal::from(2)).normalize()
     );
 }

@@ -264,11 +264,25 @@ fn an_account_only_key_is_403_missing_scope() {
     assert_eq!((code, v["reason"].as_str()), (403, Some("MissingScope")));
     let (code, v) = post(addr, "/api/v1/orders", Some("not-a-key"), order);
     assert_eq!((code, v["reason"].as_str()), (401, Some("NotAuthorized")));
-    // The account view (ADR 0024) needs the `trade` scope too.
-    let (code, v) = get(addr, "/api/v1/account", &account_only);
-    assert_eq!((code, v["reason"].as_str()), (403, Some("MissingScope")));
-    let (code, v) = get(addr, "/api/v1/account", "not-a-key");
-    assert_eq!((code, v["reason"].as_str()), (401, Some("NotAuthorized")));
+    // The account view and positions (ADR 0024) need the `trade` scope too.
+    for path in [
+        "/api/v1/account",
+        "/api/v1/positions",
+        "/api/v1/positions/0",
+    ] {
+        let (code, v) = get(addr, path, &account_only);
+        assert_eq!(
+            (code, v["reason"].as_str()),
+            (403, Some("MissingScope")),
+            "{path}"
+        );
+        let (code, v) = get(addr, path, "not-a-key");
+        assert_eq!(
+            (code, v["reason"].as_str()),
+            (401, Some("NotAuthorized")),
+            "{path}"
+        );
+    }
     let (code, v) = post(addr, "/api/v1/orders", Some(&trade), order);
     assert_eq!((code, v["reason"].as_str()), (404, Some("Unsupported")));
     s.stop();

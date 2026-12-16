@@ -1,6 +1,7 @@
 //! Each position's economics in a held collateral view (ADR 0024; gateway.md
-//! 13.8.4): the ledger's counters, the average entry price, the unrealised
-//! PnL at the mark and, for an option, its Greeks.
+//! 13.8.4): the ledger's counters, the average entry price and the
+//! unrealised PnL at the mark; and, priced only when asked for (REST
+//! `includeGreeks`), an option's Greeks.
 //!
 //! The hub follows every position of an account with collateral views from
 //! the committed outputs, in commit order, with the ledger's own functions
@@ -102,6 +103,16 @@ pub struct OptionGreeks {
     pub position: GreekSet,
 }
 
+/// An option's last mark instant and the forward published with it: what
+/// its Greeks are priced at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkForward {
+    /// The mark's instant.
+    pub t: SimTime,
+    /// The forward of the option's expiry at that mark.
+    pub forward: Decimal,
+}
+
 /// One position's economics in a held collateral view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionEconomics {
@@ -118,8 +129,9 @@ pub struct PositionEconomics {
     pub mark: Option<Decimal>,
     /// The unrealised PnL at that mark, cash quanta (ECON 10.3).
     pub upnl: Option<i128>,
-    /// An option's Greeks; `None` for any other kind or with no mark.
-    pub greeks: Option<OptionGreeks>,
+    /// For an option, the instant and forward of that mark, for
+    /// [`greeks_of`]; `None` for any other kind or with no such mark.
+    pub forward: Option<MarkForward>,
 }
 
 /// An underlying's option Greeks summed over the account's positions.
@@ -241,27 +253,19 @@ fn implied_vol(
     .ok()
 }
 
-/// One position's economics from its ledger position, spec, last mark and
-/// unit Greeks (of that mark).
+/// One position's economics from its ledger position, spec, last mark and,
+/// for an option, that mark's instant and forward.
 #[must_use]
 pub fn economics_of(
     instrument: InstrumentId,
     pos: Position,
     spec: &ValidatedSpec,
     mark: Option<Decimal>,
-    unit: Option<&UnitGreeks>,
+    forward: Option<MarkForward>,
 ) -> PositionEconomics {
     let s = spec.spec();
     let upnl = mark.and_then(|m| upnl_of(&pos, s, m, spec.cash_quantum()).ok().map(|c| c.0));
-    let greeks = unit.and_then(|u| {
-        let by = Decimal::from(pos.q).checked_mul(size(spec)?)?;
-        Some(OptionGreeks {
-            forward: u.forward,
-            iv: u.iv,
-            unit: u.unit,
-            position: u.unit.scaled(by)?,
-        })
-    });
+    let option = matches!(s.kind, InstrumentKind::Option { .. });
     PositionEconomics {
         instrument,
         underlying: s.underlying,
@@ -269,21 +273,38 @@ pub fn economics_of(
         entry_price: entry_price(&pos, spec),
         mark,
         upnl,
-        greeks,
+        forward: forward.filter(|_| option && mark.is_some()),
     }
 }
 
-/// The option Greeks of `positions` summed per underlying, in underlying
-/// order; an underlying with no option position is left out.
+/// The Greeks of option position `e` (of `spec`) at its mark: per unit and
+/// per position. `None` for any other kind or with no mark and forward.
+/// Priced on each call: nothing caches them.
 #[must_use]
-pub fn totals(positions: &[PositionEconomics]) -> Vec<UnderlyingGreeks> {
+pub fn greeks_of(e: &PositionEconomics, spec: &ValidatedSpec) -> Option<OptionGreeks> {
+    let mark = e.mark?;
+    let f = e.forward?;
+    let u = unit_greeks(spec, mark, f.t, f.forward)?;
+    let by = Decimal::from(e.position.q).checked_mul(size(spec)?)?;
+    Some(OptionGreeks {
+        forward: u.forward,
+        iv: u.iv,
+        unit: u.unit,
+        position: u.unit.scaled(by)?,
+    })
+}
+
+/// The option Greeks `(underlying, greeks)` summed per underlying, in
+/// underlying order; an underlying with no option position is left out.
+#[must_use]
+pub fn totals<'a>(
+    positions: impl IntoIterator<Item = (AssetCode, &'a OptionGreeks)>,
+) -> Vec<UnderlyingGreeks> {
     let mut by: BTreeMap<AssetCode, GreekSet> = BTreeMap::new();
-    for p in positions {
-        if let Some(g) = &p.greeks {
-            let sum = by.entry(p.underlying).or_default();
-            if let Some(next) = sum.add(&g.position) {
-                *sum = next;
-            }
+    for (underlying, g) in positions {
+        let sum = by.entry(underlying).or_default();
+        if let Some(next) = sum.add(&g.position) {
+            *sum = next;
         }
     }
     by.into_iter()
@@ -360,13 +381,20 @@ mod tests {
             basis: 3 * 15_000_000,
             ..Position::default()
         };
-        let e = economics_of(InstrumentId(9), pos, &spec, Some(call), Some(&u));
-        let g = e.greeks.unwrap();
+        let forward = MarkForward {
+            t: SimTime(0),
+            forward: d("100"),
+        };
+        let e = economics_of(InstrumentId(9), pos, &spec, Some(call), Some(forward));
+        let g = greeks_of(&e, &spec).unwrap();
+        assert_eq!(g.unit, u.unit);
         assert_eq!(g.position.delta, computed(u.unit.delta * d("3")));
         assert_eq!(g.position.vega, computed(u.unit.vega * d("3")));
         assert_eq!(e.entry_price, Some(d("15")), "45 USDC for 3 units");
         assert_eq!(
-            totals(&[e.clone(), e])[0].total.delta,
+            totals([(e.underlying, &g), (e.underlying, &g)])[0]
+                .total
+                .delta,
             g.position.delta * d("2")
         );
     }

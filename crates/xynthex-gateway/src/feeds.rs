@@ -211,7 +211,8 @@ pub struct HeldCollateral {
     pub margins: Vec<(InstrumentId, i128, i128)>,
     /// Each open position's economics at the same point (ADR 0024): the
     /// ledger's counters, the entry price, the unrealised PnL at the last
-    /// mark and an option's Greeks, by instrument.
+    /// mark and, for an option, what its Greeks are priced at (they are
+    /// priced only when asked for), by instrument.
     pub positions: Vec<crate::positions::PositionEconomics>,
 }
 
@@ -767,13 +768,13 @@ pub const EQUITY_POINTS: usize = 3_600;
 #[derive(Debug, Default)]
 struct Committed {
     margin: Option<(MarginParams, CashQuantum)>,
-    specs: BTreeMap<InstrumentId, ValidatedSpec>,
+    /// Shared with the REST position answers, which price Greeks from them;
+    /// written only at a listing.
+    specs: Arc<BTreeMap<InstrumentId, ValidatedSpec>>,
     index: Option<Decimal>,
     marks: BTreeMap<InstrumentId, Decimal>,
     /// An option's last mark instant and the forward published with it.
-    forwards: BTreeMap<InstrumentId, (SimTime, Decimal)>,
-    /// Each option's Greeks at its last mark, priced when first needed.
-    greeks: BTreeMap<InstrumentId, crate::positions::UnitGreeks>,
+    forwards: BTreeMap<InstrumentId, crate::positions::MarkForward>,
     /// The ledger's positions and counters (ECON 10.3), followed with its
     /// own functions; a flat position keeps its counters, as the ledger's.
     positions: BTreeMap<AccountId, BTreeMap<InstrumentId, Position>>,
@@ -793,7 +794,7 @@ impl Committed {
     fn on_output(&mut self, out: &VenueOutput, tracked: &BTreeMap<AccountId, u32>) {
         match out {
             VenueOutput::Listed(spec, ..) => {
-                self.specs.insert(spec.spec().id, spec.clone());
+                Arc::make_mut(&mut self.specs).insert(spec.spec().id, spec.clone());
             }
             VenueOutput::Index(e) => self.index = Some(e.value),
             VenueOutput::Mark(m) => {
@@ -801,7 +802,13 @@ impl Committed {
                 // A mark with no forward prices no Greeks: the last
                 // forward never pairs with a later mark.
                 match m.forward {
-                    Some(f) => self.forwards.insert(m.instrument, (m.t, f.value)),
+                    Some(f) => self.forwards.insert(
+                        m.instrument,
+                        crate::positions::MarkForward {
+                            t: m.t,
+                            forward: f.value,
+                        },
+                    ),
                     None => self.forwards.remove(&m.instrument),
                 };
             }
@@ -882,7 +889,6 @@ impl Committed {
                         p.remove(&s.instrument);
                     }
                     self.forwards.remove(&s.instrument);
-                    self.greeks.remove(&s.instrument);
                 }
             }
             _ => {}
@@ -890,45 +896,24 @@ impl Committed {
     }
 
     /// `account`'s open positions' economics now (ADR 0024), by
-    /// instrument. An option's Greeks are priced once per mark.
-    fn economics(&mut self, account: AccountId) -> Vec<crate::positions::PositionEconomics> {
-        let open: Vec<(InstrumentId, Position)> = self
-            .positions
+    /// instrument; no Greeks are priced here.
+    fn economics(&self, account: AccountId) -> Vec<crate::positions::PositionEconomics> {
+        self.positions
             .get(&account)
             .into_iter()
             .flatten()
             .filter(|(_, p)| p.q != 0)
-            .map(|(id, p)| (*id, *p))
-            .collect();
-        let mut out = Vec::with_capacity(open.len());
-        for (id, pos) in open {
-            let Some(spec) = self.specs.get(&id) else {
-                continue;
-            };
-            let mark = self.marks.get(&id).copied();
-            let unit = match (mark, self.forwards.get(&id)) {
-                (Some(m), Some(&(t, forward))) => {
-                    let fresh = self
-                        .greeks
-                        .get(&id)
-                        .is_some_and(|g| g.t == t && g.mark == m && g.forward == forward);
-                    if !fresh {
-                        match crate::positions::unit_greeks(spec, m, t, forward) {
-                            Some(g) => {
-                                self.greeks.insert(id, g);
-                            }
-                            None => {
-                                self.greeks.remove(&id);
-                            }
-                        }
-                    }
-                    self.greeks.get(&id)
-                }
-                _ => None,
-            };
-            out.push(crate::positions::economics_of(id, pos, spec, mark, unit));
-        }
-        out
+            .filter_map(|(id, pos)| {
+                let spec = self.specs.get(id)?;
+                Some(crate::positions::economics_of(
+                    *id,
+                    *pos,
+                    spec,
+                    self.marks.get(id).copied(),
+                    self.forwards.get(id).copied(),
+                ))
+            })
+            .collect()
     }
 
     /// `account`'s per-position margins now; empty without the M2 rule or
@@ -1011,7 +996,14 @@ impl HeldViews {
     /// An instrument listed before the run (a venue built with its specs,
     /// so no `Listed` output names it), for pricing margins (XM8-16).
     pub fn define(&mut self, spec: ValidatedSpec) {
-        self.committed.specs.insert(spec.spec().id, spec);
+        Arc::make_mut(&mut self.committed.specs).insert(spec.spec().id, spec);
+    }
+
+    /// Every spec known, shared: what a REST position answer prices an
+    /// option's Greeks from (ADR 0024).
+    #[must_use]
+    pub fn specs(&self) -> Arc<BTreeMap<InstrumentId, ValidatedSpec>> {
+        Arc::clone(&self.committed.specs)
     }
 
     /// An account view connection of `account`. A connection for an
@@ -1662,7 +1654,7 @@ mod oi_tests {
         );
         // The short of 2 is at 90 USDC: its basis is -180 USDC.
         assert_eq!(p[0].entry_price, Some(Decimal::from(90)));
-        assert!(p[0].greeks.is_none(), "a perpetual has no Greeks");
+        assert!(p[0].forward.is_none(), "a perpetual has no Greeks");
     }
 
     /// XM8-16 (review m1): past the cap the equity curve is thinned, not

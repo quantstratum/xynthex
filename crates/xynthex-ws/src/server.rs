@@ -62,6 +62,7 @@ use crate::wire::{Digits, Digits128, Published, Server as Frame};
 use crate::wire_orders::OrderClient;
 
 pub(crate) mod rest_orders;
+pub(crate) mod rest_positions;
 
 /// What the hub gives the edge: requests through its inbox.
 pub trait HubPort: Send + Sync + 'static {
@@ -458,6 +459,11 @@ impl WsServer {
                         )
                         .route("/api/v1/equity", get(rest_equity))
                         .route("/api/v1/account", get(rest_account))
+                        .route("/api/v1/positions", get(rest_positions::rest_positions))
+                        .route(
+                            "/api/v1/positions/{positionId}",
+                            get(rest_positions::rest_position),
+                        )
                         .route("/api/v1/run", get(rest_run))
                         .route("/api/v1/status", get(rest_status))
                         .route("/api/v1/openapi.json", get(rest_openapi))
@@ -2854,7 +2860,7 @@ async fn rest_equity(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respon
     }
 }
 
-/// `GET /api/v1/account` (ADR 0024): the token's account's view in one
+/// `GET /api/v1/account` (ADR 0024): the token's account's totals in one
 /// answer, from the same hub snapshot and conversion as the WS
 /// `accountSnapshot`, at one `seq`.
 #[utoipa::path(
@@ -2862,8 +2868,8 @@ async fn rest_equity(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respon
     path = "/api/v1/account",
     tag = "Account",
     operation_id = "getAccount",
-    summary = "The account view: positions, collateral and margin, liquidation, settlements",
-    description = "The token's account as the venue holds it now, in one consistent answer at one `seq`: open orders and triggers, positions in lots, the last released collateral view (cash, equity, collateral, `im`, `mm`, each position's margin and economics: entry price, unrealised PnL at the mark, realised PnL, fees, funding and an option's Greeks, with the option Greeks per underlying), the last liquidation record and the last settlements at expiry. The same state as the WebSocket `accountSnapshot` at that `seq`, its equity curve aside (`GET /api/v1/equity`). The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
+    summary = "The account view: balances, collateral and margin, liquidation, settlements",
+    description = "The token's account in one consistent answer at one `seq`: the totals of its last released collateral view (cash, XYZ, equity, collateral, `im`, `mm`), its last liquidation record, its last settlements at expiry and the number of its open positions. The same state as the WebSocket `accountSnapshot` at that `seq`; the positions themselves are `GET /api/v1/positions`, the orders and triggers `GET /api/v1/orders` and `/triggers`, the equity curve `GET /api/v1/equity`. The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
     responses(
         (status = 200, description = "The account view.", body = crate::wire_orders::AccountAnswer),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),

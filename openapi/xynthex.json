@@ -1608,8 +1608,8 @@
         "tags": [
           "Account"
         ],
-        "summary": "The account view: positions, collateral and margin, liquidation, settlements",
-        "description": "The token's account as the venue holds it now, in one consistent answer at one `seq`: open orders and triggers, positions in lots, the last released collateral view (cash, equity, collateral, `im`, `mm`, each position's margin and economics: entry price, unrealised PnL at the mark, realised PnL, fees, funding and an option's Greeks, with the option Greeks per underlying), the last liquidation record and the last settlements at expiry. The same state as the WebSocket `accountSnapshot` at that `seq`, its equity curve aside (`GET /api/v1/equity`). The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
+        "summary": "The account view: balances, collateral and margin, liquidation, settlements",
+        "description": "The token's account in one consistent answer at one `seq`: the totals of its last released collateral view (cash, XYZ, equity, collateral, `im`, `mm`), its last liquidation record, its last settlements at expiry and the number of its open positions. The same state as the WebSocket `accountSnapshot` at that `seq`; the positions themselves are `GET /api/v1/positions`, the orders and triggers `GET /api/v1/orders` and `/triggers`, the equity curve `GET /api/v1/equity`. The collateral view carries its own `seq` and `t`, the input it was computed at: it is released once your feed has released that input's marks, so it may be older or newer than the answer's `seq`. Follow `equity` against `mm` to watch your liquidation risk. There is no account parameter.",
         "operationId": "getAccount",
         "responses": {
           "200": {
@@ -1644,6 +1644,322 @@
                 },
                 "example": {
                   "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/positions": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "The account's open positions, with their economics and margin",
+        "description": "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding` (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. `seq` and `t` are the view's: an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind`, and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer the totals per underlying of every selected position, all pages; Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id today. There is no account parameter.",
+        "operationId": "listPositions",
+        "parameters": [
+          {
+            "name": "instrument",
+            "in": "query",
+            "description": "Only the position in this instrument id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "underlying",
+            "in": "query",
+            "description": "Only positions on this underlying: its asset code (`XYZ`) or the id\nof an instrument on it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only positions of this kind: `spot`, `future`, `perpetual` or\n`option`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "positionId",
+            "in": "query",
+            "description": "Only these positions; repeat the parameter for several. With `ids`,\nat most 200 ids in all. Ids with no open position are listed in\n`missing`.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "Only these positions, comma separated (`ids=0,9`), as `positionId`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most positions returned, 1 to 1,000; 100 by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next` of the previous page; the first page without it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeGreeks",
+            "in": "query",
+            "description": "`true` prices each option position's Greeks and adds the totals per\nunderlying; `false` (the default) leaves them out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of positions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter that is not valid (an unknown `kind`, a `limit` out of range, a `cursor` not from an answer, a repeated single parameter, more than 200 ids): `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/positions/{positionId}": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "One open position",
+        "description": "One open position of the token's account at its last released collateral view (`seq`, `t`), as a row of `GET /api/v1/positions`. With `includeGreeks=true` an option carries its Greeks. A flat position, or an id that names none, is `UnknownPosition`.",
+        "operationId": "getPosition",
+        "parameters": [
+          {
+            "name": "positionId",
+            "in": "path",
+            "description": "The position's id, as `positionId` in a row.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeGreeks",
+            "in": "query",
+            "description": "`true` prices an option's Greeks; `false` by default.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The position.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`includeGreeks` is not `true` or `false`: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope: `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No open position of the account has this id: `UnknownPosition`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "UnknownPosition"
                 }
               }
             }
@@ -3519,13 +3835,11 @@
     "schemas": {
       "AccountAnswer": {
         "type": "object",
-        "description": "The account view: what the WebSocket `accountSnapshot` holds at the same `seq`, its equity curve aside (`GET /api/v1/equity`).",
+        "description": "The account view: its balances, collateral and margin totals, liquidation state and last settlements, and how many positions it holds; what the WebSocket `accountSnapshot` holds at the same `seq`, its orders, triggers, positions and equity curve aside (`GET /api/v1/orders`, `/triggers`, `/positions`, `/equity`).",
         "required": [
           "seq",
           "t",
-          "orders",
-          "triggers",
-          "positions",
+          "positionCount",
           "collateral",
           "liquidation",
           "settled"
@@ -3539,26 +3853,11 @@
             "$ref": "#/components/schemas/U64",
             "description": "That input's simulated time, ns."
           },
-          "orders": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/OpenOrder"
-            },
-            "description": "Open orders of every session of the account, by order id."
-          },
-          "triggers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TriggerRow"
-            },
-            "description": "Open trigger orders of the account's sessions, by trigger id."
-          },
-          "positions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Position"
-            },
-            "description": "Open positions in lots, by instrument."
+          "positionCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of open positions at `seq`.",
+            "minimum": 0
           },
           "collateral": {
             "oneOf": [
@@ -3566,8 +3865,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/Collateral",
-                "description": "The last released collateral view, with each position's economics\nand Greeks; `null` before the first."
+                "$ref": "#/components/schemas/CollateralTotals",
+                "description": "The last released collateral view's totals; `null` before the first."
               }
             ]
           },
@@ -3857,9 +4156,9 @@
           ""
         ]
       },
-      "Collateral": {
+      "CollateralTotals": {
         "type": "object",
-        "description": "The account's last released collateral view, with its own `seq` and `t`: the WebSocket `collateral` message. Cash amounts are in quanta of `10^-cashDecimals` USDC; `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`).",
+        "description": "The account's balances, collateral and margin totals from its last released collateral view, with that view's own `seq` and `t`. Cash amounts are in quanta of `10^-cashDecimals` USDC; `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`). Below `mm` the account is liquidated.",
         "required": [
           "seq",
           "t",
@@ -3902,27 +4201,6 @@
           "mm": {
             "$ref": "#/components/schemas/I128",
             "description": "Maintenance margin requirement, quanta: below it the account is liquidated."
-          },
-          "margins": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PositionMargin"
-            },
-            "description": "Each position with a margin, its `im` and `mm` under the M2 rule,\npriced by the hub from the view's own input (XM8-16); live updates\nand the snapshot's view alike. Absent when none is listed, and\nalways under the scenario rule."
-          },
-          "positions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PositionView"
-            },
-            "description": "Each open position's economics at the view's own input (ADR 0024):\nthe ledger's counters, entry price, unrealised PnL at the mark and\nan option's Greeks. Absent when the account holds nothing."
-          },
-          "greeks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UnderlyingGreeks"
-            },
-            "description": "The option positions' Greeks summed per underlying (ADR 0024);\nabsent with no option position."
           }
         }
       },
@@ -5373,23 +5651,26 @@
           }
         }
       },
-      "Position": {
+      "PositionAnswer": {
         "type": "object",
-        "description": "A position in lots, as of the view's `seq`: the row of the WebSocket `accountSnapshot.positions`.",
+        "description": "One open position at the account's last released collateral view (`seq`, `t`).",
         "required": [
-          "instrument",
-          "lots"
+          "seq",
+          "t",
+          "position"
         ],
         "properties": {
-          "instrument": {
-            "type": "integer",
-            "format": "int32",
-            "description": "The instrument id.",
-            "minimum": 0
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The collateral view's input."
           },
-          "lots": {
-            "$ref": "#/components/schemas/I64",
-            "description": "Signed lots: positive long, negative short."
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its simulated time, ns."
+          },
+          "position": {
+            "$ref": "#/components/schemas/PositionView",
+            "description": "The position."
           }
         }
       },
@@ -5421,36 +5702,11 @@
         },
         "additionalProperties": false
       },
-      "PositionMargin": {
-        "type": "object",
-        "description": "One position's margin under the M2 rule.",
-        "required": [
-          "instrument",
-          "im",
-          "mm"
-        ],
-        "properties": {
-          "instrument": {
-            "type": "integer",
-            "format": "int32",
-            "description": "The instrument.",
-            "minimum": 0
-          },
-          "im": {
-            "$ref": "#/components/schemas/I128",
-            "description": "Its initial margin, cash quanta."
-          },
-          "mm": {
-            "$ref": "#/components/schemas/I128",
-            "description": "Its maintenance margin, cash quanta."
-          }
-        },
-        "additionalProperties": false
-      },
       "PositionView": {
         "type": "object",
-        "description": "One open position's economics at the collateral view's `seq`: the ledger's counters (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark and, for an option, its Greeks.",
+        "description": "One open position at the collateral view's `seq`: the ledger's counters (cash quanta), its average entry price, its unrealised PnL at the instrument's last mark, its margin under the M2 rule and, when asked for, an option's Greeks.",
         "required": [
+          "positionId",
           "instrument",
           "lots",
           "basis",
@@ -5459,6 +5715,10 @@
           "funding"
         ],
         "properties": {
+          "positionId": {
+            "type": "string",
+            "description": "The position's id: opaque and stable for the run. Today the\ninstrument id in decimal (one net position per instrument); a hedge\nmode would add a side, `\"<instrument>:long\"` (ADR 0024)."
+          },
           "instrument": {
             "type": "integer",
             "format": "int32",
@@ -5497,9 +5757,65 @@
             "$ref": "#/components/schemas/I128",
             "description": "Cumulative funding received, quanta; negative if paid."
           },
+          "im": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its initial margin under the M2 rule, quanta (REST only; the\nWebSocket view lists it in `margins`). Absent for a position with no\nmargin (spot, a long option) and under the scenario rule."
+          },
+          "mm": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its maintenance margin, quanta, as `im`."
+          },
           "greeks": {
             "$ref": "#/components/schemas/PositionGreeks",
-            "description": "An option's Greeks; absent for any other kind or with no mark."
+            "description": "An option's Greeks, only with `includeGreeks=true` (REST); absent\nfor any other kind or with no mark."
+          }
+        }
+      },
+      "PositionsAnswer": {
+        "type": "object",
+        "description": "One page of the account's open positions, in instrument order, from its last released collateral view: `seq` and `t` are that view's, so an unchanged `seq` means nothing changed.",
+        "required": [
+          "seq",
+          "t",
+          "positions",
+          "next"
+        ],
+        "properties": {
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The collateral view's input; `\"0\"` before the first view."
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its simulated time, ns."
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PositionView"
+            },
+            "description": "The page, in instrument order."
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cursor of the next page, opaque; `null` on the last page."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The requested ids with no open position (with `positionId` or\n`ids` only)."
+          },
+          "greeks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnderlyingGreeks"
+            },
+            "description": "With `includeGreeks=true`: the option Greeks per underlying, summed\nover every position the filters select, not only this page."
           }
         }
       },

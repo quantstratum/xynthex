@@ -45,6 +45,7 @@ export const REASON_TEXT: Readonly<Record<Reason, string>> = {
     'A post only order would have traded at once; it was not sent to the book. Move the price away from the other side',
   ReduceOnlyWouldIncrease:
     'A reduce only order may only reduce your position: check the side, and that the size (with your other reduce only orders) is at most the position',
+  UnknownPosition: 'The account holds no such position',
 };
 
 /** The plain text of a known reject reason, for a title; `undefined` for an unknown one. */

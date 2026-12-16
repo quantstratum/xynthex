@@ -3942,6 +3942,7 @@ dependencies = [
  "xynthex-driver",
  "xynthex-gateway",
  "xynthex-history",
+ "xynthex-kernels",
  "xynthex-types",
 ]
 

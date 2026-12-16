@@ -1279,6 +1279,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 31 | `ReduceOnly` | core `AdmissionReject::ReduceOnly`: an order that is not risk reducing from an account in `ReduceOnly` or `Default` (XM6-20) |
 | 32 | `PostOnlyWouldCross` | core `RejectReason::PostOnlyWouldCross` (a new post-only order that would trade on entry) and `ReplaceReject::PostOnlyWouldCross` (a replace of one to a price that would trade); issue #20 |
 | 33 | `ReduceOnlyWouldIncrease` | core `RejectReason::ReduceOnlyWouldIncrease` (a new reduce-only order whose side does not reduce the position, or whose quantity with the account's other reduce-only orders on that side exceeds it) and `ReplaceReject::ReduceOnlyWouldIncrease` (a replace growing one past it); issue #21. Distinct from 31, which is the account's state |
+| 34 | `UnknownPosition` | edge: REST `GET /api/v1/positions/{positionId}` names no open position of the account (issue #38, ADR 0024) |
 
 **`ReduceOnly` (XM6-06, X-M6 plan D13; applied by XM6-20).** Before
 XM6-20 the gate gave `InsufficientCollateral` for a risk-increasing
@@ -3151,9 +3152,9 @@ hub between two of its messages (13.2). The market data paths answer
 from the released view of the token's feed (I19) and carry the
 `feedSeq` and `releaseT` they are current to. The private account view
 (`/api/v1/account`, issue #38) is a view at commit and carries the
-commit `seq` and `t` it is current to; its `collateral` carries the
-`seq` and `t` of the view it returns (the last one released by the I29
-rule):
+commit `seq` and `t` it is current to; its `collateral`, and
+`/api/v1/positions`, carry the `seq` and `t` of the collateral view they
+read (the last one released by the I29 rule):
 
 | Path | Answer |
 |---|---|
@@ -3166,7 +3167,9 @@ rule):
 | `/api/v1/funding/{id}` | the last funding record of the perpetual (`funding`, null before the first), and its predicted funding at the view's release (`predicted`: `rate`, `premium`, `interest`, `nextFundingT`, as the WS `mark`'s `predictedFunding`, 13.8.2; null for another instrument) |
 | `/api/v1/run` | `runId`, `sealed`, `k`, `lagNs`, `lateCount`, the run's `phase`, `t`, `startT`, `endT`, `startWall` and `endWall` (as the WS `runStatus`, 13.8.2), the last `feedSeq` and `releaseT`, and `cashDecimals` and `xyzQuantum`, so a REST-only client learns the scale of amounts, and `economics` as the WS `welcome` (XM8-14) (the tier and clock mode are not answered); with `previous`, `verifyMismatch`, `verifyUnverifiable`, `waitingFor` and `waitingOn` as `/api/v1/status` (XM8-21) |
 | `/api/v1/status` | **public, no token** (XM8-BE1): `phase`, `runId`, `sealed`, `k`, `t`, `startT`, `endT`, `startWall`, `endWall` and `previous` as the WS `runStatus` (13.8.2), with `verifyMismatch` and `verifyUnverifiable` (the run directories whose verification failed, and those that could not be verified; also on the WS `runStatus`), and `waitingFor: "verification"` and `waitingOn` (the run id it waits for) while the backlog cap holds the run (XM8-21). With the history store, `history`: `state` (`ok`, `warning` after `restart_warn` runs in a row went back in time, `failed`), `written`, `dropped`, `skipped`, `restartStreak` and `failed` (XM9-M1b). It reads only memory: `serve` reads the run directories every 2 s. It reads no feed and names no account, for a login screen |
-| `/api/v1/account` | the token's account (issue #38, ADR 0024): `{seq, t, orders, triggers, positions, collateral, liquidation, settled}`, the WS `accountSnapshot` (13.8.4) at that `seq` without its `id` and `equityHistory`, in one answer: the hub converts one `AccountSnapshot`, taken without subscribing (`HubRequest::AccountView`), with the WS conversion (`AccountView::of_snapshot`). `collateral` carries each position's economics and Greeks (13.8.4). Needs the `trade` scope; an operator token, or an account with no store, is refused (403) |
+| `/api/v1/account` | the token's account (issue #38, ADR 0024): `{seq, t, positionCount, collateral, liquidation, settled}` at the `seq` of its store: the WS `accountSnapshot` (13.8.4) converted by the same function (`AccountView::of_snapshot`, from `HubRequest::AccountView`), with its collateral view's totals (`seq`, `t`, `cash`, `xyz`, `equity`, `collateral`, `im`, `mm`; null before the first) and a count of its positions; no positions, orders, triggers or equity curve (their own paths) |
+| `/api/v1/positions?instrument=&underlying=&kind=&positionId=&ids=&limit=&cursor=&includeGreeks=` | the token's account's open positions at its last released collateral view (issue #38, ADR 0024; `HubRequest::Positions`), with that view's `seq` and `t`: rows `{positionId, instrument, lots, basis, entryPrice, mark, upnl, realised, fees, funding, im, mm, greeks}` (13.8.4) in instrument order. Filters combine: `instrument`, `underlying` (asset code or an instrument id on it), `kind` (`spot`, `future`, `perpetual`, `option`), ids (`positionId` repeated and `ids` comma separated, at most 200; ids with no open position in `missing`). `limit` 1 to 1,000 (100), `next` an opaque cursor for `cursor`. `includeGreeks=true` prices each option's Greeks and adds `greeks`, the totals per underlying over every selected position; otherwise none is priced. 400 `Unsupported` for a parameter that is not valid; 403 for an account with no collateral views |
+| `/api/v1/positions/{positionId}?includeGreeks=` | one row as above, `{seq, t, position}`; 404 `UnknownPosition` for a flat position or an id naming none. A `positionId` is the instrument id today, opaque and stable for the run; a hedge mode adds a side (`"9:long"`, ADR 0024) |
 | `/api/v1/triggers` | the token's account: its sessions' open triggers as `{"triggers":[rows]}`, the rows of 13.8.4 (XM8-15b); an operator token is refused (403) |
 | `/api/v1/equity` | the token's account: its equity curve as `{"equity":[{t, equity}]}`, the snapshot's `equityHistory` (13.8.4, XM8-16); an operator token, or an account with no collateral views, is refused (403) |
 | `/api/v1/candles/{symbol\|id}?tf=&from=&to=&limit=` | the instrument's candle history in the token's feed (XM8-24, `docs/design/candle-history.md`): bars of `tf` (`1s`, `5s`, `15s`, `1m`, `5m`, `15m`; default `1s`) starting in `[from, to)` (simulated ns), the newest `limit` (at most 2,000, the default), oldest first, as `{t, open, high, low, close, volume, pq, trades}`; with `older` (bars before them exist), the cut `instSeq` and `tradeId` of the last trade in the store, the run totals `sinceT`, `totalVolume` and `totalPq`, `viewSeq` (the REST view's `instSeq` of the instrument), `complete` (false once the view subscribed again and trades may be missing), `dropped` (trades the store left out) and `runId`. Empty bars are not sent; past the window, a coarse bar the window cut into is not sent. A query out of range is 400 `Unsupported`, an unknown instrument 404 `UnknownInstrument`. Kept for `gateway.candle_history_s` seconds (default 7,200, at most one year) and answered after the seal; a client merges live trades with `instSeq` above the cut. With the history store (XM9-M1b, `docs/design/history-store.md`): `tf` adds `1h`, `4h`, `1d`; bars before the run's start come from the store, the bucket holding the start folds both; a symbol the run does not list is answered from the store (`instrument` null, `symbol`) up to the latest event the token's feed released, and 404 when the store does not know it either; seconds the view's window trimmed are answered from the store; the answer adds `runStart` and `gaps` (`{from, to, reason, releases}`); `?segment=<n>` reads an earlier segment of the store as written (a timeline a run that went back abandoned), 400 for one not earlier; 503 `Unsupported:history` when a store read fails or the store did not open |
@@ -3357,30 +3360,32 @@ Building the client showed what the list above left open:
   account is margined as one netted portfolio, with no per-position
   split. The snapshot's `collateral` carries the same field as the live
   updates; it is absent when no position is listed.
-- Position economics and Greeks (issue #38, ADR 0024): a `collateral`
-  view, live or in the snapshot (and REST `GET /api/v1/account`), also
-  carries `positions: [{instrument, lots, basis, entryPrice, mark, upnl,
-  realised, fees, funding, greeks}]`, one per open position, priced by
-  the hub at the same point as `margins`: the ledger's counters (ECON
-  10.3; `basis`, `realised`, `fees`, `funding` in quanta), followed by
-  the hub from the committed outputs with the ledger's own functions
-  (`apply_to_position`, `apply_adl_to_position`, the funding rounding of
-  `round_flow`), so they are the core's; `entryPrice` is `basis / (lots *
-  lot * contractSize)` as a decimal string rounded half to even to 12
-  places; `mark` the instrument's last mark and `upnl` the ledger's
-  `upnl` at it (both absent before the first mark). An option row has
-  `greeks: {forward, iv, unit, position}`, each set `{delta, gamma, vega,
-  theta}`: the undiscounted Black-76 (`b76`) at the forward published
-  with the option's last mark, its strike and the time from that mark to
-  expiry in years of 365 days, at the volatility that prices the mark
-  (`iv`, inverted on the out of the money side through parity); `delta`
-  in units of the underlying, `vega` per volatility point, `theta` per
-  day; `position` is `unit` times `lots * lot * contractSize`. With no
-  such volatility the Greeks are the intrinsic limit and `iv` is absent.
-  `greeks: [{underlying, delta, gamma, vega, theta}]` sums the option
-  positions' Greeks per underlying. Both fields are absent when empty, and
-  a client before them ignores them (no server frame denies unknown
-  fields). They are edge views: no core input, record or hash changes.
+- Position economics (issue #38, ADR 0024): a `collateral` view, live
+  or in the snapshot, also carries `positions: [{positionId, instrument,
+  lots, basis, entryPrice, mark, upnl, realised, fees, funding}]`, one
+  per open position, priced by the hub at the same point as `margins`:
+  the ledger's counters (ECON 10.3; `basis`, `realised`, `fees`,
+  `funding` in quanta), followed by the hub from the committed outputs
+  with the ledger's own functions (`apply_to_position`,
+  `apply_adl_to_position`, the funding rounding of `round_flow`), so
+  they are the core's; `entryPrice` is `basis / (lots * lot *
+  contractSize)` as a decimal string rounded half to even to 12 places;
+  `mark` the instrument's last mark and `upnl` the ledger's `upnl` at it
+  (both absent before the first mark). The field is absent when empty,
+  and a client before it ignores it (no server frame denies unknown
+  fields). REST `GET /api/v1/positions` serves the same rows with each
+  position's `im` and `mm`. The WS view sends no Greeks (ADR 0024
+  section 4); REST prices them on request (`includeGreeks=true`): for an
+  option, `greeks: {forward, iv, unit, position}`, each set `{delta,
+  gamma, vega, theta}`, the undiscounted Black-76 (`b76`) at the forward
+  published with the option's last mark, its strike and the time from
+  that mark to expiry in years of 365 days, at the volatility that
+  prices the mark (`iv`, inverted on the out of the money side through
+  parity); `delta` in units of the underlying, `vega` per volatility
+  point, `theta` per day; `position` is `unit` times `lots * lot *
+  contractSize`. With no such volatility the Greeks are the intrinsic
+  limit and `iv` is absent. They are edge views: no core input, record
+  or hash changes.
 - Fills and fees: the account view has no fills message of its own; the
   `fill` reports (13.6.4) are the account's fills, recovered with
   `reportReplayRequest` like every report, and the client keeps a recent
@@ -3542,7 +3547,8 @@ synchronously. The decision and its alternatives are ADR 0022
 | `DELETE /api/v1/triggers/{clOrdId}` | cancel a trigger of the REST session | `cancelTrigger` |
 | `GET /api/v1/fills?from=&limit=&adl=` | the account's fills from the report store (S7), paged by `acctSeq`; a liquidation order's fill has `session` 0; `adl=true` adds the account's ADL closes in place (issue #38, ADR 0024) | `fill`, `adlClose` |
 | `GET`, `DELETE /api/v1/session` | the REST session; its close | `closeSession` |
-| `GET /api/v1/account` | the account view: positions, collateral and margin with each position's economics and Greeks, liquidation, settlements (13.8.3; issue #38) | `accountSnapshot` |
+| `GET /api/v1/account` | balances, collateral and margin totals, liquidation, settlements and a position count (13.8.3; issue #38) | `accountSnapshot` |
+| `GET /api/v1/positions`, `GET /api/v1/positions/{positionId}` | open positions with their economics and margin, filtered and paged, Greeks on request (13.8.3; issue #38) | `collateral.positions` |
 
 **The REST session.** The first order request of an account opens its
 REST session (a logon of kind `Rest`, `Registry::logon_kind`) with the

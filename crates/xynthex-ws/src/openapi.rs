@@ -77,6 +77,8 @@ seconds: wait that long before the next request.";
         crate::server::rest_triggers,
         crate::server::rest_equity,
         crate::server::rest_account,
+        crate::server::rest_positions::rest_positions,
+        crate::server::rest_positions::rest_position,
         crate::server::rest_orders::rest_place_order,
         crate::server::rest_orders::rest_list_orders,
         crate::server::rest_orders::rest_mass_cancel,

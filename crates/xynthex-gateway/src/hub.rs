@@ -67,6 +67,17 @@ pub struct HubStatus {
     pub t: Option<SimTime>,
 }
 
+/// An account's positions as REST reads them (ADR 0024): its last released
+/// collateral view, whose rows carry each position's economics and margin,
+/// and every spec known, to price an option's Greeks when asked for.
+#[derive(Debug, Clone)]
+pub struct PositionsState {
+    /// The last view released to the account; `None` before the first.
+    pub view: Option<Arc<HeldCollateral>>,
+    /// Every spec known, by instrument.
+    pub specs: Arc<BTreeMap<xynthex_types::InstrumentId, xynthex_types::ValidatedSpec>>,
+}
+
 /// A request from an edge, answered on the hub thread between two
 /// notices, from the released views only (I19).
 #[non_exhaustive]
@@ -140,6 +151,16 @@ pub enum HubRequest {
         /// Where the answer goes.
         reply: std::sync::mpsc::SyncSender<Option<crate::reports::AccountSnapshot>>,
     },
+    /// An account's positions with their economics (REST `GET
+    /// /api/v1/positions`, ADR 0024): its last released collateral view and
+    /// the specs to price an option's Greeks from. `None` for an account
+    /// with no collateral views (no declared feed).
+    Positions {
+        /// The account, from its token.
+        account: AccountId,
+        /// Where the answer goes.
+        reply: std::sync::mpsc::SyncSender<Option<PositionsState>>,
+    },
     /// The open triggers of an account's sessions (XM8-15b), or `None`
     /// for an account with no store.
     Triggers {
@@ -209,6 +230,7 @@ impl std::fmt::Debug for HubRequest {
                 write!(f, "AccountSnapshot({:?})", proof.account())
             }
             Self::AccountView { account, .. } => write!(f, "AccountView({account:?})"),
+            Self::Positions { account, .. } => write!(f, "Positions({account:?})"),
             Self::Triggers { account, .. } => write!(f, "Triggers({account:?})"),
             Self::Orders { account, .. } => write!(f, "Orders({account:?})"),
             Self::Equity { account, .. } => write!(f, "Equity({account:?})"),
@@ -486,6 +508,13 @@ impl Hub {
             }
             HubRequest::AccountView { account, reply } => {
                 let answer = self.account_view(account);
+                let _ = reply.try_send(answer);
+            }
+            HubRequest::Positions { account, reply } => {
+                let answer = self.held.has_feed(account).then(|| PositionsState {
+                    view: self.held.last_sent(account),
+                    specs: self.held.specs(),
+                });
                 let _ = reply.try_send(answer);
             }
             HubRequest::Triggers { account, reply } => {

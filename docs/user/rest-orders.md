@@ -228,50 +228,81 @@ curl -s -H "$auth" "$BASE/api/v1/session"
 curl -s -H "$auth" -X DELETE "$BASE/api/v1/session"
 ```
 
-## The account view
+## The account view and your positions
 
-`GET /api/v1/account` answers what the WebSocket `accountSnapshot` holds,
-at one `seq`, in one call (its equity curve is `GET /api/v1/equity`):
-your open orders and triggers, your positions in lots, the last
-collateral view, the last liquidation record and your last settlements
-at expiry.
+`GET /api/v1/account` is your account at one `seq`, small enough to poll:
+the totals of your last collateral view, your last liquidation record,
+your last settlements at expiry and how many positions you hold.
 
 ```sh
-curl -s -H "$auth" "$BASE/api/v1/account" \
-  | jq '{seq, positions, liquidation, settled, collateral: (.collateral | {seq, equity, collateral, im, mm})}'
+curl -s -H "$auth" "$BASE/api/v1/account" | jq '{seq, positionCount, collateral, liquidation, settled}'
 ```
 
 - **Liquidation risk.** `collateral.equity` against `collateral.mm`
   (cash quanta, `10^-cashDecimals` USDC; `GET /api/v1/run` gives
   `cashDecimals`): below `mm` the venue liquidates the account.
-  `collateral.im` is what new orders must leave covered. Under the M2
-  rule `collateral.margins` splits `im` and `mm` per position.
-  `liquidation` is `null`, or `{state, outcome, seq, t}` of the last
-  liquidation record.
-- **Each position's economics.** `collateral.positions` has one row per
-  open position, at the collateral view's own `seq`: `lots`, `basis` (the
-  signed cash value at your entry prices), `entryPrice` (the average entry
-  price, USDC per unit of the underlying, the premium per unit for an
-  option), `mark` and `upnl` (unrealised PnL at that mark), and the
-  ledger's cumulative `realised`, `fees` and `funding`. Amounts are cash
-  quanta; `entryPrice` and `mark` are decimal strings.
-- **Option Greeks.** An option row has `greeks`: `forward` (the forward
-  published with the option's last mark), `iv` (the volatility that
-  prices that mark under Black-76, 0.8 for 80 percent), `unit` (per unit
-  of the underlying) and `position` (times `lots * lot * contractSize`),
-  each `{delta, gamma, vega, theta}`: `delta` in units of the underlying,
-  `vega` in USDC per volatility point, `theta` in USDC per day.
-  `collateral.greeks` sums the option positions per underlying.
+  `collateral.im` is what new orders must leave covered. `liquidation` is
+  `null`, or `{state, outcome, seq, t}` of the last liquidation record.
+
+`GET /api/v1/positions` lists your open positions, in instrument order,
+from your last collateral view; `seq` and `t` are that view's, so when
+`seq` has not changed nothing has. Each row has:
+
+- `positionId`: use it to read the position again. It is the instrument
+  id today; treat it as an opaque string, since a hedge mode would add a
+  side to it;
+- `lots`, `basis` (the signed cash value at your entry prices),
+  `entryPrice` (the average entry price, USDC per unit of the
+  underlying, the premium per unit for an option), `mark` and `upnl`
+  (unrealised PnL at that mark), and the cumulative `realised`, `fees`
+  and `funding` of the instrument; amounts in cash quanta, prices as
+  decimal strings;
+- `im` and `mm`, the position's margin under the M2 rule (absent for a
+  position with no margin).
 
 ```sh
-curl -s -H "$auth" "$BASE/api/v1/account" \
-  | jq '.collateral | {greeks, positions: [.positions[] | {instrument, lots, entryPrice, mark, upnl, realised, fees, funding, greeks: .greeks.position}]}'
+curl -s -H "$auth" "$BASE/api/v1/positions" | jq '{seq, next, positions}'
 ```
 
-The collateral view is released after your feed's marks of its input, so
-its `seq` may be older or newer than the answer's `seq`. The route needs
-the `trade` scope (403 `MissingScope` otherwise) and a token of a trading
-account (403 `NotExternal` for the operator's).
+Filters combine: `instrument=<id>`, `underlying=XYZ` (or the id of an
+instrument on it), `kind=spot|future|perpetual|option`, and a list of
+ids, `positionId` repeated or `ids` comma separated (at most 200); ids
+you do not hold are listed in `missing`. A page holds `limit` rows (100
+by default, at most 1,000); pass `next` back as `cursor`, with the same
+filters, for the next page (`next` is `null` on the last).
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/positions?kind=option&underlying=XYZ&limit=50" | jq '{next, n: (.positions | length)}'
+curl -s -H "$auth" "$BASE/api/v1/positions?positionId=1&positionId=9&ids=12" | jq '{positions, missing}'
+```
+
+**Option Greeks.** Add `includeGreeks=true`: each option row gets
+`greeks` with `forward` (the forward published with the option's last
+mark), `iv` (the volatility that prices that mark under Black-76, 0.8
+for 80 percent), `unit` (per unit of the underlying) and `position`
+(times `lots * lot * contractSize`), each `{delta, gamma, vega, theta}`:
+`delta` in units of the underlying, `vega` in USDC per volatility point,
+`theta` in USDC per day. The answer's `greeks` sums the option positions
+per underlying, over every position the filters select (every page).
+They are computed only when you ask.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/positions?kind=option&includeGreeks=true" \
+  | jq '{greeks, positions: [.positions[] | {positionId, lots, upnl, greeks: .greeks.position}]}'
+```
+
+One position, by its id (404 `UnknownPosition` once it is flat):
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/positions/9?includeGreeks=true" | jq '.position'
+```
+
+These routes need the `trade` scope (403 `MissingScope` otherwise) and a
+token of a trading account (403 `NotExternal` for the operator's). A
+parameter that is not valid is 400 `Unsupported`.
+
+The WebSocket account view sends the same rows, without `im`, `mm` and
+Greeks, in each `collateral` message as `positions`.
 
 ## Errors
 
@@ -280,7 +311,8 @@ An error without reports is `{"reason": "..."}`: 401 `NotAuthorized`
 scope), 403 `NotExternal` (a key with no trading account), 400
 `Unsupported` (a body that is not the route's JSON, an unknown field
 included),
-404 `Unsupported` (REST order entry is off on this server), 409
+404 `Unsupported` (REST order entry is off on this server),
+`UnknownPosition` (no such open position), 409
 `SessionLimit` (your account's REST session could not open: it has a
 slot of its own beside your web, WebSocket, FIX and SBE sessions, so
 this is rare; retry), `DuplicateClOrdId`, `RunEnded`, 429
