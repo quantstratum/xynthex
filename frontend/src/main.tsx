@@ -158,7 +158,14 @@ function keepToken(token: string): void {
 const initialToken = readToken();
 const initialClients = initialToken === null ? null : connect(initialToken, null);
 
-function Root() {
+/** The login's button that resumes a kept cookie session after a Cancel. */
+export function resumeLabel(user: AuthUser): string {
+  return user.kind === 'guest'
+    ? `Resume temporary account ${String(user.accountId)}`
+    : `Continue as ${user.email ?? `account ${String(user.accountId)}`}`;
+}
+
+export function Root() {
   const [clients, setClients] = useState<Clients | null>(initialClients);
   const [authConfig, setAuthConfig] = useState<AuthPublicConfig | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -166,6 +173,9 @@ function Root() {
   const [authError, setAuthError] = useState<string | null>(null);
   // Until /auth/config answers, the login keeps room for its sign-in buttons.
   const [authLoaded, setAuthLoaded] = useState(false);
+  // A Cancel on the connecting card kept the cookie session: the login
+  // offers to resume it.
+  const [resumable, setResumable] = useState(false);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -241,7 +251,18 @@ function Root() {
     }
     setClients(null);
   };
+  // Cancel on the connecting card stops connecting, nothing more: it never
+  // ends the cookie session (a guest's logout deletes the account, with no
+  // confirm here), so the login can resume it. Logging out is the account
+  // menu's, which asks first for a guest.
+  const cancel = () => {
+    stopClients(clients);
+    forgetToken();
+    setClients(null);
+    setResumable(authUser !== null);
+  };
   const handleGuestLogin = () => {
+    setResumable(false);
     setAuthBusy(true);
     setAuthError(null);
     void startGuestAccount()
@@ -262,6 +283,7 @@ function Root() {
   // "Try again" of a cookie session refused for good: a new token from the
   // session cookie, never a paste; the login only when the session is gone.
   const renewSession = () => {
+    setResumable(false);
     setAuthBusy(true);
     setAuthError(null);
     void (async () => {
@@ -307,14 +329,20 @@ function Root() {
         revoked={revoked}
         connecting={clients !== null}
         {...connectingProps(clients?.market ?? null)}
-        onCancel={leave}
+        onCancel={cancel}
         onRenew={clients?.session != null ? renewSession : undefined}
+        resume={
+          resumable && clients === null && authUser !== null
+            ? { label: resumeLabel(authUser), onResume: renewSession }
+            : undefined
+        }
         authConfig={authConfig}
         authLoading={!authLoaded}
         onGuestLogin={handleGuestLogin}
         authBusy={authBusy}
         authError={authError}
         onToken={(token, choice) => {
+          setResumable(false);
           stopClients(clients);
           setClients(connect(token, choice, authConfig?.apiOrigin ?? ''));
         }}
