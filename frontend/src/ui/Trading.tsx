@@ -110,11 +110,10 @@ import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
 import {
   HISTORY_NOT_LOADED,
-  missingTitle,
+  NOT_KNOWN,
   OPEN_ONLY_TITLE,
-  openPositionsRealized,
   runChangeReopens,
-  runRealized,
+  runRealizedTotal,
 } from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
@@ -2959,10 +2958,10 @@ export function Positions({
         (only === null || p.instrument === only) &&
         (match === undefined || match(market.instrument(p.instrument))),
     );
-  const realized = runRealized(orders, market);
-  // The fills missing: the open positions' rPnL net from the collateral view.
+  // The run's total from the rows' own figures plus the closed positions'
+  // fills; else the open positions' (QA 39 N14); else not known (QA 41).
   useAccount(orders.account, 'collateral');
-  const openOnly = realized === null ? openPositionsRealized(orders, market) : null;
+  const total = runRealizedTotal(orders, market);
   const ids = list.map((p) => p.instrument).join(',');
   // The focused row went (closed, filtered out, a new run) and the focus
   // fell to the page: to the row now at its place, else the last row, else
@@ -3052,28 +3051,34 @@ export function Positions({
       )}
       {!wide && (
         <>
-          {realized === null && openOnly !== null ? (
+          {total.kind === 'open' ? (
             <p className={`${ui.caption} ${styles.runRealized}`} title={OPEN_ONLY_TITLE}>
               <span className={ui.secondary}>
                 Realized this run, open positions only (closed positions need the run&apos;s
                 fills):{' '}
               </span>
               <span
-                className={`${ui.num} ${tone(openOnly, MONEY_DECIMALS)}`}
-                title={`${formatExact(openOnly)}: ${OPEN_ONLY_TITLE}. ${missingTitle(orders)}`}
+                className={`${ui.num} ${tone(total.value, MONEY_DECIMALS)}`}
+                title={`${formatExact(total.value)}: ${OPEN_ONLY_TITLE}. ${total.why}`}
               >
-                {`${signed(openOnly, MONEY_DECIMALS)} USDC`}
+                {`${signed(total.value, MONEY_DECIMALS)} USDC`}
               </span>
             </p>
           ) : (
             <p className={`${ui.caption} ${styles.runRealized}`}>
               <span className={ui.secondary}>Realized this run, every instrument: </span>
-              <span
-                className={`${ui.num} ${realized === null ? '' : tone(realized, MONEY_DECIMALS)}`}
-                title={realized === null ? missingTitle(orders) : formatExact(realized)}
-              >
-                {realized === null ? '—' : `${signed(realized, MONEY_DECIMALS)} USDC`}
-              </span>
+              {total.kind === 'unknown' ? (
+                <span className={ui.num} title={total.why}>
+                  {NOT_KNOWN}
+                </span>
+              ) : (
+                <span
+                  className={`${ui.num} ${tone(total.value, MONEY_DECIMALS)}`}
+                  title={formatExact(total.value)}
+                >
+                  {`${signed(total.value, MONEY_DECIMALS)} USDC`}
+                </span>
+              )}
             </p>
           )}
           <p className={styles.footnote}>

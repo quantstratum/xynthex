@@ -366,7 +366,7 @@ describe("26: a figure's colour comes from its value as shown", () => {
     const portfolio = readFileSync(join(process.cwd(), 'src/ui/Portfolio.tsx'), 'utf8');
     expect(trading).not.toMatch(/exactSign\(e\) > 0 \? ui\.buy/);
     expect(portfolio).not.toMatch(/delta >= 0n \? ui\.buy/);
-    expect(trading.match(/tone\([a-z]+, (cash|MONEY_DECIMALS)\)/g)?.length).toBe(6);
+    expect(trading.match(/tone\([a-zA-Z.]+, (cash|MONEY_DECIMALS)\)/g)?.length).toBe(7);
   });
 });
 

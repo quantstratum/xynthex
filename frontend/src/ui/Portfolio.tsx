@@ -39,13 +39,7 @@ import type { CollateralView, OrderSide, PositionMargin } from '../wire/orders';
 import { PORTFOLIO_TITLE, portfolioMargined } from './Trading';
 import { exactGeometry } from './chart/geometry';
 import { XYChart } from './chart/XYChart';
-import {
-  downloadFillsCsv,
-  missingTitle,
-  OPEN_ONLY_TITLE,
-  openPositionsRealized,
-  runRealized,
-} from './RunStates';
+import { downloadFillsCsv, NOT_KNOWN, OPEN_ONLY_TITLE, runRealizedTotal } from './RunStates';
 import { PreviousRunNote, PROVISIONAL_EXPORT } from './PreviousRun';
 import {
   AccountEvents,
@@ -147,10 +141,9 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
   const q = (v: Quanta | bigint) => (d === null ? '—' : showMoney(v as Quanta, d));
   const pct = (v: Exact | null) => (v === null ? '—' : `${formatExact(v)}% of collateral`);
   const upnl = totalUnrealized(orders, store);
-  const realized = runRealized(orders, store);
-  // The fills missing: the open positions' rPnL net (QA 39 N14).
-  const openOnly = realized === null ? openPositionsRealized(orders, store) : null;
-  const rpnl = realized ?? openOnly;
+  // The run's total, else the open positions' (QA 39 N14), else not known (QA 41).
+  const total = runRealizedTotal(orders, store);
+  const rpnl = total.kind === 'unknown' ? null : total.value;
   const positions = orders.account.positionList().filter((p) => isPosition(p, store)).length;
   const fills = orders.account.fillList().length;
   const xyz = market.welcomeMessage()?.xyzQuantum ?? null;
@@ -191,21 +184,23 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
       <Card
         label="Realized this run"
         derived
-        value={rpnl === null ? '—' : showSignedMoney(rpnl)}
+        value={rpnl === null ? NOT_KNOWN : showSignedMoney(rpnl)}
         tone={toneOf(rpnl)}
         note={
-          openOnly !== null
+          total.kind === 'open'
             ? 'open positions only'
-            : orders.account.historyLoaded()
+            : total.kind === 'run'
               ? `from ${String(fills)} fill${fills === 1 ? '' : 's'}`
-              : 'history not loaded'
+              : orders.account.historyLoaded()
+                ? 'fills not seen here'
+                : 'history not loaded'
         }
         title={
-          openOnly !== null
-            ? `exact ${formatExact(openOnly)}: ${OPEN_ONLY_TITLE}`
-            : rpnl === null
-              ? missingTitle(orders)
-              : `exact ${formatExact(rpnl)}`
+          total.kind === 'open'
+            ? `exact ${formatExact(total.value)}: ${OPEN_ONLY_TITLE}`
+            : total.kind === 'unknown'
+              ? total.why
+              : `exact ${formatExact(total.value)}`
         }
       />
     </div>
