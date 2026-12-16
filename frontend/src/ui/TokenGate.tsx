@@ -543,7 +543,7 @@ export function TokenGate({
         )}
         <label
           className={ui.checkbox}
-          title="This tab's sessionStorage only: it is gone when the tab closes, and never written to localStorage"
+          title="A pasted token only: kept in this tab's sessionStorage, so a reload reconnects with it; gone when the tab closes, and never written to localStorage. A temporary or Google account stays signed in through its browser cookie instead, also after the tab closes"
         >
           <input
             type="checkbox"
@@ -552,7 +552,7 @@ export function TokenGate({
               setRemember(e.target.checked);
             }}
           />
-          Remember token in this tab until it closes
+          Remember the pasted token in this tab until it closes
         </label>
         <label
           className={ui.checkbox}

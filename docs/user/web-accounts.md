@@ -28,14 +28,24 @@ never deleted for idleness before then.
 
 **Close the tab instead of logging out.** Logging out deletes the
 temporary account with its balances, orders and API keys, the sign-in
-token included; the app asks before it does.
+token included; the app asks before it does. Closing the tab keeps you
+signed in: the session is a cookie of this browser, renewed while the
+web app is open, so opening the app again in this browser (in any tab)
+within 24 hours goes straight back to the account. A private window
+forgets the cookie when its last window closes; use a sign-in token
+then.
 
 Signed in with a pasted token, the web app trades on the account; the
 account settings (**Manage account & API keys**) need the account's own
-session and are not shown.
+session and are not shown. **Remember the pasted token in this tab until
+it closes** keeps a pasted token in the tab's session storage only: a
+reload of the tab reconnects with it, while a new tab, or the tab once
+closed, asks for it again. It has no effect on a temporary or Google
+account, whose session is the browser cookie.
 
 ## Google accounts
 
 **Continue with Google** keeps the account across sign ins; logging out
-ends the session only. API keys for bots are made under **API Keys**
+ends the session only. The session is a cookie of this browser that
+lasts 7 days from signing in, also after the tab closes. API keys for bots are made under **API Keys**
 (see [REST order entry with curl](rest-orders.md)).

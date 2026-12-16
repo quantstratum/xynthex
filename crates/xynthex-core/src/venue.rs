@@ -573,10 +573,14 @@ impl Venue {
     pub fn apply(&mut self, seq: Seq, t: SimTime, input: &VenueInput) -> Vec<VenueOutput> {
         self.applied = seq;
         let mut out = Vec::new();
+        let watched = self.reduce_only_trigger_positions(input);
         let result = self
             .step(seq, t, input, &mut out)
             .and_then(|()| self.evaluate_triggers(seq, t, input, &mut out))
             .and_then(|()| self.trim_reduce_only(seq, input, &mut out));
+        if result.is_ok() {
+            self.disarm_reduce_only_triggers(&watched, &mut out);
+        }
         if let Err(reason) = result {
             out.push(VenueOutput::Fatal(reason));
         }
@@ -632,6 +636,68 @@ impl Venue {
         }
         out.extend(cancels.into_iter().map(VenueOutput::Core));
         Ok(())
+    }
+
+    /// The positions the open reduce-only triggers watch, read before an
+    /// input: per account and instrument, the signed size. Empty when no
+    /// reduce-only trigger is open or the input is the run stop, so a run
+    /// without one reads nothing.
+    fn reduce_only_trigger_positions(
+        &self,
+        input: &VenueInput,
+    ) -> BTreeMap<(AccountId, InstrumentId), i64> {
+        if self.triggers.is_empty() || matches!(input, VenueInput::Stop) {
+            return BTreeMap::new();
+        }
+        let ledger = self.exchange.ledger();
+        self.triggers
+            .open()
+            .filter(|(_, p)| p.reduce_only)
+            .map(|(_, p)| {
+                let key = (p.account, p.instrument);
+                (key, ledger.position(key.0, key.1).q)
+            })
+            .collect()
+    }
+
+    /// After each input (after the reduce-only orders), cancels every open
+    /// reduce-only trigger whose position the input changed and left flat
+    /// or on the trigger's side (`TriggerCancelReason::ReduceOnly`, in
+    /// trigger id order): it could no longer reduce, and left armed it
+    /// would close a position opened later. A position that only shrank
+    /// keeps its triggers (their children are clipped when they fire,
+    /// CORE 8.3.5); a trigger placed while flat stays until the position
+    /// it was placed for moves. `before` is
+    /// [`Self::reduce_only_trigger_positions`] of the input.
+    fn disarm_reduce_only_triggers(
+        &mut self,
+        before: &BTreeMap<(AccountId, InstrumentId), i64>,
+        out: &mut Vec<VenueOutput>,
+    ) {
+        if before.is_empty() {
+            return;
+        }
+        let ledger = self.exchange.ledger();
+        let moved: BTreeMap<(AccountId, InstrumentId), i64> = before
+            .iter()
+            .filter_map(|(key, q)| {
+                let now = ledger.position(key.0, key.1).q;
+                (now != *q).then_some((*key, now))
+            })
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let cancels = self.triggers.cancel_where(
+            |p| {
+                p.reduce_only
+                    && moved
+                        .get(&(p.account, p.instrument))
+                        .is_some_and(|q| crate::triggers::closable(*q, p.side, p.qty).is_none())
+            },
+            TriggerCancelReason::ReduceOnly,
+        );
+        out.extend(cancels.into_iter().map(VenueOutput::Trigger));
     }
 
     /// A mass cancel (issue #22): the sender's own live orders it reaches,

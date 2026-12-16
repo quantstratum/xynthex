@@ -4404,6 +4404,128 @@ fn a_reduce_only_order_only_reduces_and_is_cancelled_when_uncovered() {
     assert!(r.v.exchange().exchange().table().reduce_only().is_empty());
 }
 
+/// QA batch 34: a reduce-only trigger is cancelled `ReduceOnly` when an
+/// input changes its position and leaves it flat or on the trigger's side,
+/// as a resting reduce-only order is; a trigger placed while flat waits for
+/// the position, a shrink keeps it, and a plain trigger is never touched.
+#[test]
+fn a_reduce_only_trigger_is_cancelled_when_the_position_closes() {
+    let mut r = flags_run();
+    let position = |r: &Run| r.v.exchange().ledger().position(TAKER, PERP).q;
+    let open =
+        |r: &Run| -> Vec<u64> { r.v.triggers().open().map(|(_, p)| p.cl_ord_id.0).collect() };
+    let disarmed = |out: &[VenueOutput]| -> Vec<u64> {
+        trigger_events(out)
+            .iter()
+            .filter_map(|e| match e {
+                TriggerEvent::Cancelled {
+                    id,
+                    reason: TriggerCancelReason::ReduceOnly,
+                    ..
+                } => Some(id.0),
+                _ => None,
+            })
+            .collect()
+    };
+    // A stop that only a trade at or below 1 tick fires: never here.
+    let stop = |cl: u64, side: Side, reduce_only: bool| {
+        let mut p = trigger(
+            TAKER,
+            cl,
+            PERP,
+            side,
+            TriggerSource::Last,
+            TriggerOp::AtOrBelow,
+            1,
+        );
+        p.child = TriggerChild::Market;
+        p.reduce_only = reduce_only;
+        p
+    };
+    // Placed while flat (a bracket placed before its entry): it waits.
+    assert!(matches!(
+        place(&mut r, sec(1), stop(50, Side::Sell, true))[..],
+        [TriggerEvent::Accepted { .. }]
+    ));
+    let out = r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 3, Tif::Gtc));
+    assert!(disarmed(&out).is_empty(), "{out:?}");
+    // Long 2: the stop sell reduces it and stays.
+    let out = r.step(
+        sec(1),
+        order(TAKER, 2, PERP, Side::Buy, 10_000, 2, Tif::Ioc),
+    );
+    assert_eq!(position(&r), 2);
+    assert!(disarmed(&out).is_empty(), "{out:?}");
+    // A reduce-only buy against the long rests until the position moves,
+    // and a plain stop rests whatever happens.
+    place(&mut r, sec(1), stop(51, Side::Buy, true));
+    place(&mut r, sec(1), stop(52, Side::Sell, false));
+    assert_eq!(open(&r), vec![50, 51, 52]);
+    // The position shrinks to 1: the buy would add, so it is cancelled;
+    // the sell still reduces (clipped when it fires) and stays.
+    r.step(sec(1), order(MM, 3, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    let out = r.step(sec(1), market(TAKER, 4, PERP, Side::Sell, 1));
+    assert_eq!(position(&r), 1);
+    assert_eq!(disarmed(&out), vec![2], "{out:?}");
+    assert_eq!(open(&r), vec![50, 52]);
+    // Closed: the reduce-only stop is cancelled after the trade, in the
+    // same input; the plain one stays.
+    let out = r.step(sec(1), market(TAKER, 5, PERP, Side::Sell, 1));
+    assert_eq!(position(&r), 0);
+    assert_eq!(disarmed(&out), vec![1], "{out:?}");
+    let last_trade = out
+        .iter()
+        .rposition(|o| matches!(o, VenueOutput::Core(CoreOutput::Trade(_))))
+        .unwrap();
+    let cancel = out
+        .iter()
+        .position(|o| matches!(o, VenueOutput::Trigger(_)))
+        .unwrap();
+    assert!(last_trade < cancel, "{out:?}");
+    assert_eq!(open(&r), vec![52]);
+    // Reopening a long finds no stale stop to close it.
+    r.step(sec(1), market(TAKER, 6, PERP, Side::Buy, 1));
+    assert_eq!(position(&r), 1);
+    assert_eq!(open(&r), vec![52]);
+}
+
+/// QA batch 34: a reduce-only trigger whose position flips to its own side
+/// in one input is cancelled with it.
+#[test]
+fn a_reduce_only_trigger_is_cancelled_when_the_position_flips() {
+    let mut r = flags_run();
+    r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 1, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 2, PERP, Side::Buy, 10_000, 1, Tif::Ioc),
+    );
+    let mut p = trigger(
+        TAKER,
+        50,
+        PERP,
+        Side::Sell,
+        TriggerSource::Last,
+        TriggerOp::AtOrBelow,
+        1,
+    );
+    p.reduce_only = true;
+    place(&mut r, sec(1), p);
+    r.step(sec(1), order(MM, 3, PERP, Side::Buy, 9_000, 5, Tif::Gtc));
+    let out = r.step(sec(1), market(TAKER, 4, PERP, Side::Sell, 3));
+    assert_eq!(r.v.exchange().ledger().position(TAKER, PERP).q, -2);
+    assert!(
+        matches!(
+            trigger_events(&out)[..],
+            [TriggerEvent::Cancelled {
+                reason: TriggerCancelReason::ReduceOnly,
+                ..
+            }]
+        ),
+        "{out:?}"
+    );
+    assert!(r.v.triggers().is_empty());
+}
+
 /// Issue #21: a resting reduce-only order survives a checkpoint (schema
 /// 2) with its flag, and the restored venue keeps the index.
 #[test]
