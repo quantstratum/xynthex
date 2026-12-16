@@ -322,7 +322,18 @@ pub struct RFullConfig {
     /// library and every run recorded before it. Recorded as fundamental
     /// block version [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID`].
     pub funding_on_grid: bool,
+    /// The positions the declared external accounts carry from the
+    /// previous run (ADR 0026), by symbol, set at the grid listing of
+    /// `t_0`. Empty everywhere else, so every other run is unchanged.
+    /// Recorded in the manifest's carry block
+    /// ([`xynthex_tape::identity::SCHEMA_CARRY`]).
+    pub carried: Vec<xynthex_core::venue::CarryIn>,
 }
+
+/// The most carried positions a run declares (ADR 0026): far above an
+/// account's open positions, so a crafted manifest cannot make a replay
+/// arbitrarily slow.
+pub const MAX_CARRIED: usize = 65_536;
 
 /// The settings of a continuous run (XM9-M4), declared in its manifest and
 /// reported in the world status (design 13 item 5).
@@ -771,6 +782,7 @@ impl RFullConfig {
             noise_focus: None,
             external: Vec::new(),
             trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
+            carried: Vec::new(),
             external_feeds: Vec::new(),
             library: None,
             feedback: Feedback::Exogenous,
@@ -1168,6 +1180,15 @@ impl RFullConfig {
             return Err("funding_on_grid");
         }
         validate_external(&self.external, &agents)?;
+        if self.carried.len() > MAX_CARRIED
+            || self.carried.iter().any(|c| {
+                c.q == 0
+                    || c.symbol.is_empty()
+                    || !self.external.iter().any(|e| e.account == c.account)
+            })
+        {
+            return Err("carried");
+        }
         if self.feedback.validate().is_err() {
             return Err("feedback");
         }
@@ -1672,6 +1693,7 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
         venue = venue.with_adl_max_shift(fund.max_shift);
     }
     venue.set_trigger_cascade_cap(cfg.trigger_cap);
+    let venue = venue.with_carried(cfg.carried.clone());
     (venue, setter)
 }
 

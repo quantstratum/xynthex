@@ -620,6 +620,83 @@ pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
     warnings
 }
 
+/// Where the account carry (ADR 0026) is read from and written to:
+/// `<runs_dir>/account_carry.json`, beside the carry; `None` without a
+/// `runs_dir`.
+#[must_use]
+pub fn account_carry_path(c: &Continuity) -> Option<PathBuf> {
+    c.carry
+        .as_ref()
+        .map(|p| p.with_file_name(crate::account_carry::ACCOUNT_CARRY_FILE))
+}
+
+/// Accounts continue with their run (ADR 0026): a run that continues the
+/// previous one (`"continue": true`) declares each external account of the
+/// previous run's account carry with the balances and the open positions
+/// it ended with ([`crate::account_carry::restore`]). Called after
+/// [`restore_accounts`], so the accounts opened during earlier runs are
+/// declared already. A missing or unreadable carry leaves the accounts as
+/// configured, with a warning. Returns the warnings.
+pub fn restore_account_carry(cfg: &mut ServeConfig) -> Vec<String> {
+    if !cfg.continuity.resume {
+        return Vec::new();
+    }
+    let Some(path) = account_carry_path(&cfg.continuity) else {
+        return Vec::new();
+    };
+    if !path.exists() {
+        return vec![format!(
+            "no account carry at {}: the accounts start as configured",
+            path.display()
+        )];
+    }
+    let carry = match crate::account_carry::AccountCarry::read(&path) {
+        Ok(c) => c,
+        Err(why) => {
+            return vec![format!(
+                "the account carry is unusable ({why}): the accounts start as configured"
+            )];
+        }
+    };
+    let kept = cfg
+        .continuity
+        .accounts
+        .as_deref()
+        .map(read_kept)
+        .unwrap_or_default();
+    crate::account_carry::restore(&mut cfg.scenario, &carry, &kept)
+}
+
+/// The account carry of a run that ended (ADR 0026): every external
+/// account of its ledger (the agents' are left out), with the kept
+/// accounts' file as it is now.
+fn account_carry_of(
+    cfg: &ServeConfig,
+    scenario: &RFullConfig,
+    run_id: &str,
+    live: &crate::rfull::RFullRun,
+) -> crate::account_carry::AccountCarry {
+    let ledger = live.venue.exchange().ledger();
+    let agents = crate::rfull::agent_ids(scenario);
+    let accounts: Vec<AccountId> = ledger
+        .participants()
+        .filter(|a| !agents.contains(&a.0))
+        .collect();
+    let kept = cfg
+        .continuity
+        .accounts
+        .as_deref()
+        .map(read_kept)
+        .unwrap_or_default();
+    crate::account_carry::AccountCarry::of_ledger(
+        run_id,
+        live.venue.references().index(),
+        ledger,
+        &accounts,
+        &kept,
+    )
+}
+
 /// Whether the run keeps a REST slot per account (ADR 0022): REST order
 /// entry is on and a WS or REST listener serves it.
 #[must_use]
@@ -1771,6 +1848,14 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         .carry
         .as_ref()
         .map(|path| (path, carry_of(&cfg.continuity.preset, scenario, &live)));
+    // The accounts for the next run (ADR 0026), taken now and written with
+    // the carry.
+    let account_carry = account_carry_path(&cfg.continuity).map(|path| {
+        (
+            path,
+            account_carry_of(cfg, scenario, &manifest.run.run_id, &live),
+        )
+    });
     run_state.set_ended();
     let stats = live
         .venue
@@ -1817,6 +1902,21 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     // files): a run killed or failed before it leaves the previous carry.
     if let Some((path, carry)) = carry {
         write_carry(path, carry);
+    }
+    if let Some((path, carry)) = account_carry {
+        match carry.write(&path) {
+            Ok(()) => eprintln!(
+                "serve: account carry written to {}: {} account(s), {} position(s)",
+                path.display(),
+                carry.accounts.len(),
+                carry
+                    .accounts
+                    .iter()
+                    .map(|a| a.positions.len())
+                    .sum::<usize>()
+            ),
+            Err(e) => eprintln!("serve: no account carry written to {}: {e}", path.display()),
+        }
     }
     Ok(Served {
         manifest,

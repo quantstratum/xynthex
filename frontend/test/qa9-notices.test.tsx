@@ -123,11 +123,11 @@ const reopenButtons = () => screen.queryAllByRole('button', { name: 'Reopen orde
 const notice = () => screen.queryByRole('status', { name: 'run changed' });
 
 describe('QA 54: one run change notice', () => {
-  it('says what was closed in one notice, with one Reopen on the screen and Dismiss', () => {
+  it('says what carried on and what was cancelled in one notice, with one Reopen on the screen and Dismiss', () => {
     const { orders, next } = runChanged({ positions: 1, orders: 1 });
     const n = notice();
     expect(n?.textContent).toContain(
-      'Run aaaa·1111 ended: your 1 position and 1 order were closed, and your balances were reset to your starting funds for run bbbb·2222',
+      'Run aaaa·1111 ended: your 1 order was cancelled; your balances and 1 position carry on into run bbbb·2222',
     );
     // No second banner saying the same.
     expect(document.body.textContent).not.toContain('A new run started');
@@ -150,17 +150,25 @@ describe('QA 54: one run change notice', () => {
     expect(orders.runChange()).toBeNull();
   });
 
-  it('a singular count reads "was"', () => {
-    runChanged({ positions: 1, orders: 0 });
+  it('a singular count reads "was"; positions alone are only carried', () => {
+    runChanged({ positions: 0, orders: 1 });
     expect(notice()?.textContent).toContain(
-      'ended: your 1 position was closed, and your balances were reset',
+      'ended: your 1 order was cancelled; your balances carry on into run',
     );
   });
 
-  it('nothing held: "New run started" (balances reset) with Reopen and no Dismiss; gone once the session is open', () => {
+  it('positions alone: nothing was cancelled', () => {
+    runChanged({ positions: 2, orders: 0 });
+    expect(notice()?.textContent).toContain(
+      'ended: your balances and 2 positions carry on into run bbbb·2222',
+    );
+    expect(notice()?.textContent).not.toMatch(/cancelled/);
+  });
+
+  it('nothing held: "New run started" (balances and positions carry on) with Reopen and no Dismiss; gone once the session is open', () => {
     const { next } = runChanged({ positions: 0, orders: 0 });
     expect(notice()?.textContent).toBe(
-      'New run started: your balances were reset to your starting funds, with no positions or ordersReopen order session',
+      'New run started: your balances and positions carry on; open orders end with each runReopen order session',
     );
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     expect(reopenButtons()).toHaveLength(1);
@@ -176,7 +184,9 @@ describe('QA 54: one run change notice', () => {
     fireEvent.click(reopenButtons()[0] as HTMLElement);
     const b = screen.getByRole('button', { name: 'Reopening…' });
     expect((b as HTMLButtonElement).disabled).toBe(true);
-    expect(notice()?.textContent).toContain('your 2 positions and 3 orders were closed');
+    expect(notice()?.textContent).toContain(
+      'your 3 orders were cancelled; your balances and 2 positions carry on',
+    );
   });
 
   it('is one row of 40 px, accent tinted, its text two lines at most', () => {

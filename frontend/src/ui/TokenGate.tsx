@@ -651,10 +651,10 @@ export function TokenGate({
         </span>
         <p className={styles.pitchText}>
           A deterministic exchange with deep, tight books: one perpetual, dated futures and eight
-          option chains on XYZ, settled in USDC. Prices carry on from one run to the next; at each
-          run your balances are reset to your starting funds, with no positions or orders. Futures
-          and options that expire during a run settle at the expiry: their positions close at the
-          settlement price and their orders end.
+          option chains on XYZ, settled in USDC. Prices, balances and open positions carry on from
+          one run to the next; open orders and triggers end with each run. Futures and options that
+          expire during a run settle at the expiry: their positions close at the settlement price
+          and their orders end.
         </p>
         <dl className={styles.stats}>
           {(

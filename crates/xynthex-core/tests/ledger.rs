@@ -7,8 +7,8 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use rust_decimal_macros::dec;
 use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
 use xynthex_core::ledger::{
-    Asset, Cause, CcpFlow, Fill, JournalEntry, Ledger, LedgerAccount, LedgerError, LedgerInput,
-    Refs, Side, replay_journal,
+    Asset, CarriedPosition, Cause, CcpFlow, Fill, JournalEntry, Ledger, LedgerAccount, LedgerError,
+    LedgerInput, Refs, Side, replay_journal,
 };
 use xynthex_types::{
     AccountId, AssetCode, BaseQ, CashQ, CashQuantum, DatedTerms, Decimal, Exact, ExecId, Factor,
@@ -1351,4 +1351,50 @@ fn an_accounts_positions_are_its_range_of_the_ledger() {
             Ok(())
         })
         .unwrap();
+}
+
+/// ADR 0026: a position carried from the previous run is the position its
+/// fills built (lots and basis), with counters at zero, and moves no cash:
+/// a later reduction realises against its basis as if the fills were in
+/// this run. A flat, doubled, unknown or settled carry is refused.
+#[test]
+fn a_carried_position_realises_as_the_fills_that_built_it() {
+    let carry = |q: i64, basis: i128, instrument: InstrumentId| LedgerInput::Carry {
+        seq: Seq(1),
+        t: ms(1_798_761_700_000),
+        position: CarriedPosition {
+            account: A,
+            instrument,
+            q,
+            basis,
+        },
+    };
+    let mut l = ledger();
+    let before = l.balances();
+    let out = l.apply(&carry(3, 3_000_000, FUT)).unwrap();
+    assert!(out.entries.is_empty(), "no cash moves");
+    assert_eq!(l.balances(), before);
+    let a = l.position(A, FUT);
+    assert_eq!((a.q, a.basis, a.realised, a.fees), (3, 3_000_000, 0, 0));
+    // As in `future_open_reduce_and_flip_realise_against_the_ccp`: A sells
+    // 2 at 101.00 and realises +0.02.
+    let out = l.apply(&fill(2, FUT, C, A, Side::Sell, 10_100, 2)).unwrap();
+    assert_eq!(out.fill.as_ref().unwrap().taker_realised, 20_000);
+    assert_eq!(
+        (l.position(A, FUT).q, l.position(A, FUT).basis),
+        (1, 1_000_000)
+    );
+    l.check_zero_sum().unwrap();
+    // Refused, and nothing changes.
+    let snapshot = l.clone();
+    assert!(l.apply(&carry(0, 0, SPOT)).is_err(), "flat");
+    assert!(
+        l.apply(&carry(1, 100, FUT)).is_err(),
+        "over an open position"
+    );
+    assert!(matches!(
+        l.apply(&carry(1, 100, InstrumentId(99))),
+        Err(LedgerError::UnknownInstrument(_))
+    ));
+    assert!(l.same_state(&snapshot));
 }

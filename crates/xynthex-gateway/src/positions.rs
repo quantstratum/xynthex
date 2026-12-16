@@ -5,8 +5,11 @@
 //!
 //! The hub follows every position of an account with collateral views from
 //! the committed outputs, in commit order, with the ledger's own functions
-//! ([`apply_to_position`], [`apply_adl_to_position`], [`upnl_of`] and the
-//! funding rounding of [`round_flow`]), so the counters are the core's.
+//! ([`apply_to_position`](xynthex_core::ledger::apply_to_position),
+//! [`apply_adl_to_position`](xynthex_core::ledger::apply_adl_to_position),
+//! [`upnl_of`] and the funding rounding of
+//! [`round_flow`](xynthex_types::round_flow)), so the counters are the
+//! core's.
 //! Nothing here is a core input: it never reaches a record, an ingress item
 //! or a hash.
 //!

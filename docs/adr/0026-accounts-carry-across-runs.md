@@ -1,0 +1,90 @@
+# ADR 0026: accounts carry their balances and positions across runs
+
+Status: accepted (user decision of 2026-12-16).
+
+## Context
+
+- The hosted venue runs back to back runs of 1,200 s simulated. Prices
+  and the clock already continue from one run to the next (`carry.json`,
+  `docs/deploy.md` "Continuity between runs"), but each account restarted
+  every run from its opening balance plus its deposits, with no
+  positions: a user lost what they held every 20 minutes.
+- Instrument ids are renumbered at every run (listing order), so a
+  position cannot be carried by id.
+- Every run is verified by replay (`status.previous.verification`): what
+  a run starts from must be in what the verifier replays, its manifest and
+  its recorded inputs.
+- Another change (runs that contain expiries, ADR 0025) is made apart;
+  until it ships, a run that would contain the next expiry leaves that
+  series out of its listing, and the option chain is recentred on the
+  carried index at each run, so a held instrument can be missing from
+  the next run.
+
+## Decision
+
+1. **What is carried.** At a run's end `serve` writes
+   `<runs_dir>/account_carry.json` (after the commit, beside
+   `carry.json`): per external account of the ledger (static, kept or
+   opened during the run) its cash and XYZ balances, the kept balance of
+   `accounts.json` at that moment, and each open position by instrument
+   symbol with its lots, its basis and the terms a settlement needs
+   (kind, lot, contract size, strike and right); and the run's last index.
+2. **When.** Only a run that continues (`"continue": true`, so with a
+   usable `carry.json`) applies it, after the kept accounts are declared
+   (`restore_account_carry`). Accounts continue with their run: a run
+   that does not continue starts them as configured.
+3. **Balances.** Each declared external account in the carry is declared
+   with the carried cash and XYZ, plus what its kept balance gained since
+   the carry was taken (a deposit the run did not apply), held within
+   `0..=MAX_EXTERNAL_ENDOWMENT`. A negative cash balance (a loss beyond the
+   collateral) is not carried as a debt: the next run starts it at zero.
+   The balances are the run's endowments, so they are in the manifest's
+   initial config as before.
+4. **Positions.** A position whose symbol the run lists at its start is
+   declared in `RFullConfig::carried` and recorded in the manifest's carry
+   block (schema id 12, after the trigger block, only when not empty, so
+   every other manifest keeps its bytes; it enters the scenario hash and
+   the run id). The venue sets it at the grid listing of `t_0`, after the
+   instruments are listed, by symbol: one `LedgerInput::Carry` (lots and
+   basis on a flat position of a listed, unsettled instrument; no cash
+   moves) and one `VenueOutput::Carried` each. The basis keeps the entry
+   price and the unrealised PnL; the counters (`realised`, `fees`,
+   `funding`) start at zero and count the new run ("realised this run").
+   The CCP holds the opposite side, as it absorbs a settlement: the agents
+   of the new run start flat. The hub follows the output like a fill
+   (positions, report store, account snapshot, WS position update), so
+   REST, WS and the account views show the positions from the run's
+   start, and the market data's open interest counts a carried long; FIX
+   and SBE render nothing for it. Margin is recomputed from the
+   carried positions at the new marks by the ordinary collateral views.
+5. **Expired between runs.** A carried position whose symbol the new run
+   does not list is never dropped: it is settled before the run, into the
+   carried cash, at the previous run's last index, with the ledger's
+   formulas (ECON 9): a future, or the perpetual, its value at that price
+   less its basis; an option its exercise cash, strictly in the money. A
+   spot position needs nothing: its XYZ is in the carried XYZ balance.
+   `serve` logs each such settlement.
+6. **Not carried.** Resting orders and triggers end with their run (the
+   run's end cancels them by ending it). Fills, reports, `seq` and
+   `acctSeq` start afresh in each run: each run's are in its own run
+   files, and `seq` numbers the run's inputs, so a carried `seq` would
+   make a run's numbering depend on another run.
+7. **Failure.** A continued run that fails has both `carry.json` and
+   `account_carry.json` moved aside by the entrypoint, so the next run
+   starts fresh rather than failing on them again.
+
+## Consequences
+
+- A user keeps balance and positions from run to run; the run change
+  notice and the login text say so.
+- A run's starting positions are part of its configuration: the
+  verifier rebuilds them from the manifest, and two runs that differ only
+  in what they carried have different run ids.
+- The CCP's side of a carried position is not an account: the published
+  open interest (the sum of long positions) counts the carried longs, and
+  the positions of the run's accounts no longer sum to zero per
+  instrument.
+- A forgiven debt and a settlement at the last index instead of a
+  settlement TWAP are approximations, documented in
+  `docs/user/web-accounts.md`; the second becomes rare once runs contain
+  their expiries.

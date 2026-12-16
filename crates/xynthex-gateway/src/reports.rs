@@ -956,6 +956,20 @@ impl Reports {
                     position_side: side,
                 })
             }
+            // A position carried from the previous run (ADR 0026), set at
+            // the run's start: stored for the account like an ADL close.
+            VenueOutput::Carried(c) => {
+                dir.store(c.account)?;
+                self.positions.insert((c.account, c.instrument), c.q);
+                Some(Routed {
+                    account: c.account,
+                    owner_session: 0,
+                    response: false,
+                    to_all: true,
+                    as_of: None,
+                    position_side: None,
+                })
+            }
             VenueOutput::SessionOpened { session, account } => {
                 dir.store(*account)?;
                 Some(Routed {

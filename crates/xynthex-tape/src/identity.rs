@@ -82,6 +82,13 @@ pub const SCHEMA_TRIGGERS: u16 = 11;
 /// Version of the trigger block.
 pub const TRIGGERS_VERSION: u16 = 1;
 
+/// Schema id of the carry block (ADR 0026): the positions a run carries
+/// from the previous one, present only when there are some. A
+/// configuration block: it enters the scenario hash, since the positions
+/// are part of the run's initial state. Its body belongs to the host that
+/// writes it (`xynthex_scenarios::run_files`).
+pub const SCHEMA_CARRY: u16 = 12;
+
 /// The canonical scenario bytes of `manifest`.
 ///
 /// # Errors
@@ -114,6 +121,7 @@ fn library_blocks(manifest: &Manifest) -> Vec<Block> {
         .iter()
         .flat_map(|l| [l.scenario.clone(), l.occurrence.clone()])
         .chain(manifest.trigger_cap.map(crate::manifest::triggers_block))
+        .chain(manifest.carry.iter().cloned())
         .collect()
 }
 
