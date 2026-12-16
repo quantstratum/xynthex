@@ -101,6 +101,7 @@ impl Venue {
             triggers: _,
             trigger_cap: _,
             carried: _,
+            carry_settled: _,
         } = self;
         let mut out = Vec::new();
         let scalars = Scalars {

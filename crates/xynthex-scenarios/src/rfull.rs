@@ -328,6 +328,13 @@ pub struct RFullConfig {
     /// Recorded in the manifest's carry block
     /// ([`xynthex_tape::identity::SCHEMA_CARRY`]).
     pub carried: Vec<xynthex_core::venue::CarryIn>,
+    /// The carried positions settled into the declared accounts' cash at
+    /// the run change (ADR 0026): the run does not list their
+    /// instruments. Told at the grid listing of `t_0`, so the account's
+    /// settlements show them; they move no cash (it is in `external`).
+    /// Empty everywhere else. Recorded in the manifest's carry block,
+    /// version [`crate::run_files::CARRY_VERSION_SETTLED`].
+    pub carry_settled: Vec<xynthex_core::venue::CarrySettled>,
 }
 
 /// The most carried positions a run declares (ADR 0026): far above an
@@ -783,6 +790,7 @@ impl RFullConfig {
             external: Vec::new(),
             trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
             carried: Vec::new(),
+            carry_settled: Vec::new(),
             external_feeds: Vec::new(),
             library: None,
             feedback: Feedback::Exogenous,
@@ -1188,6 +1196,16 @@ impl RFullConfig {
             })
         {
             return Err("carried");
+        }
+        if self.carry_settled.len() > MAX_CARRIED
+            || self.carry_settled.iter().any(|c| {
+                c.q == 0
+                    || c.symbol.is_empty()
+                    || c.price <= Decimal::ZERO
+                    || !self.external.iter().any(|e| e.account == c.account)
+            })
+        {
+            return Err("carry_settled");
         }
         if self.feedback.validate().is_err() {
             return Err("feedback");
@@ -1693,7 +1711,9 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
         venue = venue.with_adl_max_shift(fund.max_shift);
     }
     venue.set_trigger_cascade_cap(cfg.trigger_cap);
-    let venue = venue.with_carried(cfg.carried.clone());
+    let venue = venue
+        .with_carried(cfg.carried.clone())
+        .with_carry_settled(cfg.carry_settled.clone());
     (venue, setter)
 }
 

@@ -76,7 +76,7 @@ positions it ended the previous run with (ADR 0026):
 | cash and XYZ | what the previous run ended with: the opening balance, the deposits, and the run's realised profit and loss, fees and funding |
 | open positions | kept, with their lots, basis and entry price, so the unrealised profit and loss goes on from the new marks; matched by `symbol`, since instrument ids are renumbered at each run; their `realised`, `fees` and `funding` counters start again from 0 and count the new run |
 | an option whose strike the recentred chain no longer has | kept: the new run lists that strike again (call and put) in its expiry's chain, under the same `symbol`, until it expires or you close it |
-| a position whose instrument expired between the runs (the new run does not list it) | settled into the cash at the index the previous run ended at: a future its value at that price less its basis, an option its exercise cash when in the money |
+| a position whose instrument expired between the runs (the new run does not list it) | settled into the cash at the index the previous run ended at: a future its value at that price less its basis, an option its exercise cash when in the money; listed in the new run's settlements (`settled` of `GET /api/v1/account` and the WebSocket account view) with its lots, that price and the cash, marked `atRunStart` with its symbol |
 | open orders and triggers | cancelled when the run ends; place them again |
 | fills and reports | the new run's only: the previous run's are in its run files |
 | sequence numbers (`seq`, `acctSeq`) | start again from 0 |
@@ -95,7 +95,9 @@ positions.
 
 In the web app a notice under the top bar says the run changed and that
 the balances and positions carry on; when the account had open orders it
-also counts those that were cancelled.
+also counts those that were cancelled, and when a position was settled
+at the run change it counts those too ("1 position settled at the run
+change"); each is in Account events.
 
 **Expiries settle inside a run.** Dated instruments expire at 08:00 UTC
 of the simulated calendar: daily options every day, the weekly future

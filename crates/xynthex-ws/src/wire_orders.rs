@@ -394,23 +394,35 @@ pub struct Liquidation {
 }
 
 /// A position closed by its instrument's expiry (XM8-18; gateway.md
-/// 13.8.4): the `settled` update and a row of the snapshot's `settled`.
+/// 13.8.4), or a carried position settled at the run change (ADR 0026):
+/// the `settled` update and a row of the snapshot's `settled`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[schema(description = "A position closed by its instrument's expiry.")]
+#[schema(
+    description = "A position closed by its instrument's expiry, or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`)."
+)]
 pub struct SettledRow {
-    /// The input of the expiry.
+    /// The input of the expiry; at the run change, the run's first input.
     pub seq: Digits,
     /// Its simulated time, ns.
     pub t: Digits,
-    /// The instrument id.
+    /// The instrument id; `0` for a position settled at the run change
+    /// (this run does not list its instrument: `atRunStart` names it).
     pub instrument: u32,
     /// The position closed, in lots, signed (its side).
     pub lots: SignedLots,
-    /// The settlement price, as published.
+    /// The settlement price, as published; at the run change, the index
+    /// the previous run ended at.
     pub price: Published,
     /// The cash it moved to the account, in quanta (negative when paid).
+    /// At the run change it is already in the run's opening balance.
     pub cash: Signed,
+    /// Present only for a position carried from the previous run and
+    /// settled at the run change (ADR 0026): its instrument's symbol in
+    /// that run. Absent for an expiry in this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "XYZ-20270107-1000-C")]
+    pub at_run_start: Option<String>,
 }
 
 /// `GET /api/v1/account` (ADR 0024): balances, collateral and margin

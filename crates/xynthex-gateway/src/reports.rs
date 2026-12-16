@@ -107,8 +107,9 @@ pub struct OpenOrder {
 pub const MAX_SETTLED: usize = 64;
 
 /// One position closed by its instrument's expiry (XM8-18): the account's
-/// row of a settlement record, with the record's input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// row of a settlement record, with the record's input; or a carried
+/// position settled at the run change (ADR 0026), told at `t_0`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
     /// Its position in the account's store.
     pub acct_seq: u64,
@@ -116,14 +117,19 @@ pub struct Settled {
     pub seq: u64,
     /// That input's time.
     pub t: SimTime,
-    /// The instrument.
+    /// The instrument; `InstrumentId(0)` for a position settled at the
+    /// run change, which this run does not list.
     pub instrument: InstrumentId,
     /// The position closed, in lots, signed.
     pub lots: i64,
-    /// The settlement price `A_T`.
+    /// The settlement price `A_T`; at the run change, the index the
+    /// previous run ended at.
     pub price: xynthex_types::Decimal,
     /// The cash moved to the account, in quanta (negative when paid).
     pub cash: i128,
+    /// The symbol of a carried position settled at the run change (ADR
+    /// 0026); `None` for an expiry in this run.
+    pub at_run_start: Option<String>,
 }
 
 /// The last liquidation record of an account.
@@ -956,6 +962,19 @@ impl Reports {
                     position_side: side,
                 })
             }
+            // A carried position settled at the run change (ADR 0026):
+            // stored for the account, its settlements keep it.
+            VenueOutput::CarrySettled(c) => {
+                dir.store(c.account)?;
+                Some(Routed {
+                    account: c.account,
+                    owner_session: 0,
+                    response: false,
+                    to_all: true,
+                    as_of: None,
+                    position_side: None,
+                })
+            }
             // A position carried from the previous run (ADR 0026), set at
             // the run's start: stored for the account like an ADL close.
             VenueOutput::Carried(c) => {
@@ -1148,7 +1167,7 @@ impl Reports {
             settled: self
                 .settled
                 .get(&account)
-                .map(|s| s.iter().copied().collect())
+                .map(|s| s.iter().cloned().collect())
                 .unwrap_or_default(),
             collateral: None,
             equity: Vec::new(),
@@ -1417,9 +1436,27 @@ impl Reports {
                             lots: row.q,
                             price: st.price,
                             cash: row.transfer,
+                            at_run_start: None,
                         });
                     }
                 }
+            }
+            // A carried position settled at the run change (ADR 0026).
+            if let VenueOutput::CarrySettled(c) = &record.output {
+                let kept = self.settled.entry(routed.account).or_default();
+                if kept.len() == MAX_SETTLED {
+                    kept.pop_front();
+                }
+                kept.push_back(Settled {
+                    acct_seq: record.acct_seq,
+                    seq,
+                    t,
+                    instrument: InstrumentId(0),
+                    lots: c.q,
+                    price: c.price,
+                    cash: c.cash,
+                    at_run_start: Some(c.symbol.clone()),
+                });
             }
             // The order's row follows the records of its own account only,
             // with or without order fields (L4, H1).
@@ -1637,6 +1674,7 @@ mod tests {
                 lots: 10,
                 price,
                 cash: 100_000_000,
+                at_run_start: None,
             }]
         );
         let snap = reports.snapshot_of(&dir, b).expect("b store");
@@ -1653,6 +1691,54 @@ mod tests {
         let snap = reports.snapshot_of(&dir, a).expect("a store");
         assert_eq!(snap.settled.len(), MAX_SETTLED);
         assert_eq!(snap.settled[0].seq, 8, "the oldest left");
+    }
+
+    /// ADR 0026: a carried position settled at the run change reaches its
+    /// account's store only, and the account's snapshot keeps it among its
+    /// settlements, marked with its symbol, at instrument 0.
+    #[test]
+    fn a_position_settled_at_the_run_change_is_kept_with_the_settlements() {
+        use xynthex_core::venue::CarrySettled;
+        let (a, b) = (AccountId(1), AccountId(2));
+        let dir = Dir {
+            stores: [a, b]
+                .into_iter()
+                .map(|x| (x, Arc::new(AccountStore::new(16))))
+                .collect(),
+        };
+        let mut reports = Reports::new();
+        let price = Decimal::new(10_103, 1);
+        let settled = VenueOutput::CarrySettled(CarrySettled {
+            account: a,
+            symbol: "XYZ-20270107-1000-C".to_owned(),
+            q: 3,
+            price,
+            cash: 1_030_000,
+        });
+        reports.on_committed(&dir, 1, SimTime(5), [&settled]);
+        assert_eq!(dir.stores[&a].replay(1, 10).records.len(), 1);
+        assert!(dir.stores[&b].replay(1, 10).records.is_empty());
+        let snap = reports.snapshot_of(&dir, a).expect("a store");
+        assert_eq!(
+            snap.settled,
+            [Settled {
+                acct_seq: 1,
+                seq: 1,
+                t: SimTime(5),
+                instrument: InstrumentId(0),
+                lots: 3,
+                price,
+                cash: 1_030_000,
+                at_run_start: Some("XYZ-20270107-1000-C".to_owned()),
+            }]
+        );
+        assert!(
+            reports
+                .snapshot_of(&dir, b)
+                .expect("b store")
+                .settled
+                .is_empty()
+        );
     }
 
     /// The order table forgets a terminal order when
