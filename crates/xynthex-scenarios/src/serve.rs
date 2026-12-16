@@ -825,8 +825,10 @@ fn read_carry(path: &Path) -> Result<Carry, String> {
 /// (soft continuity). The scenario starts at the carried instant, rounded
 /// up to [`RFullConfig::schedule_grid`] so the index, marks, option marks
 /// and premium samples keep their phase, with the carried index as its
-/// fundamental's initial value and strike centre (`I_t = S_t`). If a listed
-/// expiry would fall in the run (the roll is not supported yet), it starts
+/// fundamental's initial value and strike centre (`I_t = S_t`). A run that
+/// settles inside it ([`RFullConfig::allow_roll`]: the `seconds` and
+/// `short` presets, ADR 0025) keeps that start, expiry or not. For any other
+/// scenario, if a listed expiry would fall in the run, it starts
 /// [`AFTER_EXPIRY`] after that expiry, aligned the same way.
 ///
 /// An explicit `scenario.start` or `scenario.s0` in the configuration wins
@@ -2123,13 +2125,17 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // before (soft continuity), so funding follows the epoch grid of
         // `H` (ECON 15.3) rather than the start, or no run would ever
         // reach it; an instant on a run's end is paid one second into the
-        // next run (`RFullConfig::first_funding`).
+        // next run (`RFullConfig::first_funding`). ADR 0025: the run holds
+        // the expiries in its span and settles them, lists the next ones
+        // and its agents follow the grid (`RFullConfig::rolls_in_run`).
         "seconds" => RFullConfig::seconds(seed, length()?)
             .with_market(MarketProfile::LIQUID)
-            .with_funding_on_grid(),
+            .with_funding_on_grid()
+            .with_roll(),
         "short" => RFullConfig::short(seed, length()?)
             .with_market(MarketProfile::LIQUID)
-            .with_funding_on_grid(),
+            .with_funding_on_grid()
+            .with_roll(),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.

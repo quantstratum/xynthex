@@ -55,6 +55,7 @@ fn replaced() -> Record {
         }),
         position_side: None,
         trigger: None,
+        expired: false,
     }
 }
 

@@ -345,6 +345,8 @@ pub fn record(record: &Record, replayed: bool, scale: &dyn CashScale) -> Option<
                 .to_owned(),
                 cancel_reason: match terminal {
                     Terminal::Filled => None,
+                    // ADR 0025: the settlement's cancel of a resting order.
+                    Terminal::Cancelled(_) if record.expired => Some("expired".to_owned()),
                     Terminal::Cancelled(r) => Some(cancel_reason(*r).to_owned()),
                 },
             }

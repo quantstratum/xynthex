@@ -45,9 +45,9 @@ kept outside the repository.
 By default each run is the `seconds` preset of R-FULL with
 `XYNTHEX_LENGTH=1200`: the CORE 14 B4 market and agents with no warm-up,
 over 20 minutes of simulated time at real time speed
-(`XYNTHEX_SPEED=1`). B4 is the full instrument set on a real calendar; it
-has no expiry inside the run, so prices, funding and option quotes read as
-real trading. The `seconds` and `short` presets run with a market profile
+(`XYNTHEX_SPEED=1`). B4 is the full instrument set on a real calendar, so
+prices, funding and option quotes read as real trading, and a run whose
+span holds an expiry settles it (ADR 0025). The `seconds` and `short` presets run with a market profile
 (`MarketProfile::LIQUID`, XM8-26): ten levels a side on every linear book
 with a spread of about 2 bps, sized by notional (about 500 USDC a level on
 spot, 2,500 on a future, 10,000 on the perpetual), noise flow weighted to
@@ -132,12 +132,21 @@ is recorded in the manifest (fundamental block version 14), so a replay
 funds at the same instants; a run recorded before it, whose funding came
 8 hours after its start, replays as it ran.
 
-The roll is not supported yet, so no listed expiry may fall inside a run:
-if the options listed at the carried start include one before the run's
-end, the run starts 1 s after that expiry instead (each day at 08:00 UTC),
-on the grid. A run shorter than the listing lead of one hour never lists
-an expiry it would reach, so the deployed 20 minute runs run on through
-08:00 without a gap.
+Runs contain their expiries (ADR 0025): the `seconds` and `short`
+presets set `allow_roll`, so a continued run keeps its carried start
+whatever falls in its span. Its listing at the start has no lead: every
+expiry after the start is listed, so a date listed by one run stays
+listed in the next until it settles, and an expiry whose 30 minute
+settlement window opened before the start is listed with its window cut
+to the part inside the run. At 08:00 UTC the run settles the expiring
+instruments at the average of their fixings (resting orders and triggers
+cancelled, positions closed, books released), lists the next date and
+trading goes on; the bots drop an expiry when its window opens and the
+makers a second before it. The manifest records `allow_roll` beside the
+fundamental block version 14, so the verifier replays the settlement; a
+run recorded before, with `allow_roll` off, replays as it ran. Other
+presets keep the old rule: a listed expiry before the end moves the
+start to 1 s after it.
 
 The run starts at the preset's start and value instead, and `serve` logs
 `serve: WARNING: no continuity` with the reason, without `carry.json`
