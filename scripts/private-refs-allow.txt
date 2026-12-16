@@ -5,5 +5,10 @@ Cargo[.]toml	jb@t[a]unais[.]com
 (.*/)?xynthex-[a-z]+-[0-9]+[.][0-9]+[.][0-9]+/Cargo[.]toml	jb@t[a]unais[.]com
 crates/xynthex-rl-py/pyproject[.]toml	jb@t[a]unais[.]com
 (.*/)?xynthex_rl_py-[0-9]+[.][0-9]+[.][0-9]+[.]dist-info/METADATA	jb@t[a]unais[.]com
-# Public contact email in README.md.
+# Public contact email in README.md, and in the copy each published crate packs.
 README[.]md	joaquin[.]bejar@quantstratum[.]com
+(.*/)?xynthex-[a-z]+-[0-9]+[.][0-9]+[.][0-9]+/README[.]md	joaquin[.]bejar@quantstratum[.]com
+# Test addresses on reserved domains (RFC 2606), no real mailbox.
+frontend/test/[A-Za-z0-9._-]+[.]test[.]tsx	[a-z0-9._%+-]+@example[.](test|com|org|net)
+# Test fixtures of the private address classification (RFC 1918 and RFC 6598 examples, no real host).
+(.*/)?(crates/xynthex-gateway|xynthex-gateway-[0-9]+[.][0-9]+[.][0-9]+)/src/edge_limits[.]rs	(172[.]18[.]0[.]5|192[.]168[.]1[.]2|100[.]64[.]0[.]1|172[.]16[.]0[.]0|192[.]168[.]7[.]7|172[.]20[.]1[.]1)
