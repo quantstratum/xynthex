@@ -11,11 +11,14 @@ so futures and options settle).
   grid afresh at its start, with new instrument ids.
 - No expiry ever fell inside such a run. `allow_roll` was off, so
   `RFullConfig::validate` refused a run whose listing held an expiry
-  before its end, and a carried start that would hold one was moved to
-  1 s after it (`continue_from_carry`). Worse, the listing at `t_0` has
-  ECON 3.6's lead of one hour: a run starting after 07:00 UTC did not
-  list the 08:00 expiry at all, so the dated instruments of that date
-  vanished from the market an hour early and never settled.
+  before its end, and `continue_from_carry` would move a carried start
+  that held one to 1 s after it. On the hosted path neither fired: the
+  listing at `t_0` has ECON 3.6's lead of one hour, so a run starting
+  after 07:00 UTC did not list the 08:00 expiry at all. That run started
+  on time and listed the following date instead (observed on 1.2.3: the
+  80 instruments of the expiring date gone, 80 of the next one listed,
+  their `listingTime` the run's start), so the dated instruments of that
+  date vanished an hour early and never settled.
 - The engine settles and rolls already: sub-step 2.6 cancels the resting
   orders of the expiring books (`CancelReason::MassCancel`), cancels
   their triggers (`TriggerCancelReason::Expired`), closes every position
