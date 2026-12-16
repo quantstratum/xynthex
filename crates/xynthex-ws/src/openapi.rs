@@ -52,8 +52,11 @@ the WebSocket stream.\n\n\
 **Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes \
 followed by `:` and a detail (`IngressFull:hub`); match on the part before the \
 colon. A request body that is not the route's JSON (an unknown field included) is \
-400 `Unsupported`. A path id that is not a number of its type (`u32`; `u64` for order and client \
-ids) is a plain text 400, an unknown path an empty 404.\n\n\
+400 `Unsupported`. A 400 `Unsupported` of the positions, fills and order routes also names \
+what is wrong: `param` (the query parameter, body field or path id, as written) and \
+`detail` (what it takes; for people, do not match on it). An order or client id in a \
+path that is not a `u64` is such a 400; an instrument id that is not a `u32` is a plain \
+text 400, an unknown path an empty 404.\n\n\
 **Rate limits.** Every request counts against its token's account and its client \
 address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 \
 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in \
@@ -574,8 +577,9 @@ pub(crate) mod shapes {
         reason: String,
         /// With a 400 `Unsupported` for a query or path parameter that is
         /// not valid (`GET /api/v1/positions`, `/positions/{positionId}`,
-        /// `/fills`): the parameter, as written in the request (`limit`,
-        /// `includeGreeks`, `positionId`). Absent otherwise.
+        /// `/fills`, `/orders/{orderId}`, `/client-orders/{clOrdId}`): the
+        /// parameter, as written in the request (`limit`, `includeGreeks`,
+        /// `positionId`, `orderId`). Absent otherwise.
         #[schema(nullable = false, example = "limit")]
         param: Option<String>,
         /// With `param`: what the parameter takes, or why it was refused

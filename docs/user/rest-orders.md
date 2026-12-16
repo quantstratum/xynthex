@@ -44,7 +44,8 @@ and, for the account view, ADR 0024, the reference
   order request opens a new REST session.
 - **Synchronous answers.** Each call answers with what the venue did:
   200 `accepted`, 400 refused by the server before the venue (the
-  WebSocket's `edgeReject` reason), 422 rejected by the venue (the
+  WebSocket's `edgeReject` reason, or a request that is not the route's
+  JSON; `param` names the field, see Errors), 422 rejected by the venue (the
   WebSocket's reason, such as `InsufficientCollateral`), 202 `pending`
   when the venue did not answer in time (retry with the same `clOrdId`
   or read the order). The answer holds the order's state and the
@@ -369,9 +370,7 @@ A cash quantum is `10^-cashDecimals` USDC (`GET /api/v1/run`; with
 
 An error without reports is `{"reason": "..."}`: 401 `NotAuthorized`
 (no or a bad key), 403 `MissingScope` (an API key without the `trade`
-scope), 403 `NotExternal` (a key with no trading account), 400
-`Unsupported` (a body that is not the route's JSON, an unknown field
-included),
+scope), 403 `NotExternal` (a key with no trading account),
 404 `Unsupported` (REST order entry is off on this server),
 `UnknownPosition` (no such open position), 409
 `SessionLimit` (your account's REST session could not open: it has a
@@ -381,13 +380,42 @@ this is rare; retry), `DuplicateClOrdId`, `RunEnded`, 429
 exempt, or the edge rate limits of ADR 0020, with `Retry-After`) and 503 `IngressFull` (the venue is busy: retry). Match on the
 part of `reason` before a `:`.
 
-On `GET /api/v1/positions`, `/positions/{positionId}` and `/fills` a
-query or path parameter that is not valid is 400 with `reason`
-`Unsupported` and two more fields, `param` (the parameter) and `detail`
-(what it takes):
+On `GET /api/v1/positions`, `/positions/{positionId}`, `/fills`,
+`/orders/{orderId}` and `/client-orders/{clOrdId}` a query or path
+parameter that is not valid is 400 with `reason` `Unsupported` and two
+more fields, `param` (the parameter) and `detail` (what it takes):
 
 ```json
 {"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"}
 ```
+
+The order writes (`POST /api/v1/orders`, `DELETE /api/v1/orders`, `PUT`
+and `DELETE` of `/orders/{orderId}` and `/client-orders/{clOrdId}`,
+`POST /api/v1/triggers`, `DELETE /api/v1/triggers/{clOrdId}`) answer
+every 400 as an order answer, `outcome` `rejected` with its `reason`,
+and the same `param` and `detail` naming the body field, query
+parameter or path id it is about:
+
+- refused by the edge: the WebSocket's reason (`Unsupported`,
+  `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`,
+  `UnknownOrderRef`) and its `edgeReject` in `reports`;
+- a request that is not the route's JSON (not JSON, an unknown or
+  missing field, a value not of its type, an unknown query parameter, a
+  path id that is not a `u64`): `Unsupported`, `reports` empty. `param`
+  is `body` for a body that is not a JSON object.
+
+```json
+{"outcome": "rejected", "reason": "Unsupported", "param": "tif",
+ "detail": "gtc, ioc or fok", "reports": [{"type": "edgeReject", "...": "..."}]}
+{"outcome": "rejected", "reason": "Unsupported", "param": "price",
+ "detail": "ticks, a digit string: an integer number of ticks (price / tick), not a decimal price",
+ "reports": []}
+```
+
+Names are taken in any case: `side`, `ordType`, `tif`, a trigger's
+`source` and `op`, the mass cancel's `side` (`IOC` is `ioc`, `atorbelow`
+is `atOrBelow`). Prices and levels are integer ticks as digit strings
+(`"100000"`, the price divided by the instrument's `tick`), never
+decimals: `"100000.5"` is 400 naming `price`.
 
 Match on `reason` and `param`; `detail` is for people.
