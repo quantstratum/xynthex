@@ -377,7 +377,7 @@ describe('N14: the run realized line without the run fills', () => {
     expect(summary()?.textContent).toMatch(/: ▼ -2\.00 USDC$/);
   });
 
-  it('an open position with no row: "—" for every instrument, as before (no silent part sum)', () => {
+  it('an open position with no row: "n/a" for every instrument (no silent part sum; QA 41)', () => {
     const { orders } = withoutFills(
       [
         { instrument: 42, lots: '200' },
@@ -387,7 +387,7 @@ describe('N14: the run realized line without the run fills', () => {
     );
     expect(openPositionsRealized(orders, twoMarket)).toBeNull();
     render(<Positions orders={orders} market={twoMarket} />);
-    expect(summary()?.textContent).toBe('Realized this run, every instrument: —');
+    expect(summary()?.textContent).toBe('Realized this run, every instrument: n/a');
   });
 
   it('with the run fills complete, the run total as before', () => {
@@ -460,11 +460,11 @@ describe('N14: the same sum on the Portfolio card and the sealing tile', () => {
     expect(c?.getAttribute('title')).toBe(`exact 2.990000: ${OPEN_ONLY_TITLE}`);
   });
 
-  it('the Portfolio card: a position without its row is "—", as before', () => {
+  it('the Portfolio card: a position without its row is "n/a" (QA 41)', () => {
     const { market, orders } = bothWithoutFills([BOTH_ROWS[0] ?? {}]);
     render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
     const c = card();
-    expect(c?.textContent).toMatch(/—history not loaded$/);
+    expect(c?.textContent).toMatch(/n\/ahistory not loaded$/);
     expect(c?.getAttribute('title')).toBe('History not loaded: open the order session to load it');
   });
 
@@ -479,13 +479,13 @@ describe('N14: the same sum on the Portfolio card and the sealing tile', () => {
     expect(label.parentElement?.getAttribute('title')).toBe(OPEN_ONLY_TITLE);
   });
 
-  it('the sealing tile: a position without its row is "—" under "rPnL"', () => {
+  it('the sealing tile: a position without its row is "n/a" under "rPnL" (QA 41)', () => {
     const { market, orders, ms } = bothWithoutFills([BOTH_ROWS[1] ?? {}]);
     act(() => {
       ms.emit({ type: 'runEnded', feedSeq: '5', releaseT: '5000' });
     });
     render(<SealingModal market={market} orders={orders} selected={null} />);
-    expect(screen.getByText('rPnL').nextSibling?.textContent).toBe('—');
+    expect(screen.getByText('rPnL').nextSibling?.textContent).toBe('n/a');
     expect(screen.queryByText(/open positions only/)).toBeNull();
   });
 });

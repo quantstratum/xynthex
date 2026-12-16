@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-16
+
+### Fixed
+
+- "Realized this run" (Positions, the Portfolio card and the sealing tile) no longer reads 0.00 when the page did not see the run's fills (orders by REST, or with the web order session closed): the account store notices position changes its fills do not explain, and the total then falls back to the open positions' rPnL net, labelled "open positions only", or reads "n/a" with the reason (QA 41).
+
 ## [1.2.4] - 2026-12-16
 
 ### Changed

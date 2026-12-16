@@ -202,11 +202,11 @@ describe('N17: the open positions sum and the rows round the same way', () => {
     );
     render(<Positions orders={orders} market={fakeMarket} />);
     // The view of the close before the position: the PERP's row is for
-    // another size, so the sum is unknown ("—"), never a part sum.
+    // another size, so the sum is unknown ("n/a", QA 41), never a part sum.
     act(() => {
       s.emit({ type: 'collateral', ...collateral('10', [PERP_FLAT, FUT_ROW]) });
     });
-    expect(summary()?.textContent).toBe('—');
+    expect(summary()?.textContent).toBe('n/a');
     act(() => {
       s.emit({ type: 'position', seq: '10', t: E, instrument: PERP, lots: '0' });
     });

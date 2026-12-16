@@ -12,6 +12,7 @@
 //   overwrites the view.
 
 import type { Lots, Quanta, Ticks } from '../units';
+import { ledgerStats } from './pnl';
 import type { Economics, InstrumentId, Unknown } from '../wire/messages';
 import type {
   Cod,
@@ -286,6 +287,15 @@ export class AccountStore {
   private readonly ledger = new Map<InstrumentId, FillEvent[]>();
   private ledgerSize = 0;
   private loaded = false;
+  /**
+   * A position moved with no fill of this page to explain it (QA 41): an
+   * order filled by REST, or while no order session of this page was open,
+   * and its fill, a report, reached no session here. The ledger misses it
+   * until a session opens and its replay ends.
+   */
+  private unseen = false;
+  /** The ledger's lots per instrument at its last position update (QA 41). */
+  private readonly ledgerAt = new Map<InstrumentId, bigint>();
   private readonly rejections: Rejection[] = [];
   private readonly history: HistoryEntry[] = [];
   /** How many rejections and ended orders this run had (the lists keep the newest `KEPT`). */
@@ -401,6 +411,15 @@ export class AccountStore {
 
   ledgerCount(): number {
     return this.ledgerSize;
+  }
+
+  /**
+   * A position moved with no fill of this page to explain it (QA 41): its
+   * fills are not in the ledger, so the run's fills seen here do not add
+   * up to the run. Cleared when a session's replay ends.
+   */
+  fillsUnseen(): boolean {
+    return this.unseen;
   }
 
   /** Orders that ended, newest first (at most `KEPT`). */
@@ -741,6 +760,8 @@ export class AccountStore {
     this.ledger.clear();
     this.ledgerSize = 0;
     this.loaded = false;
+    this.unseen = false;
+    this.ledgerAt.clear();
     this.rejections.length = 0;
     this.history.length = 0;
     this.rejectionsSeen = 0;
@@ -824,8 +845,15 @@ export class AccountStore {
 
   setReplaying(on: boolean): void {
     this.replaying = on;
-    // A finished replay: this run's fill history is all here.
-    if (!on) this.loaded = true;
+    // A finished replay: this run's fill history is all here, the fills
+    // made while no session was open included.
+    if (!on) {
+      this.loaded = true;
+      this.unseen = false;
+      // The ledger and the positions agree again: later moves count from here.
+      this.ledgerAt.clear();
+      for (const [id, list] of this.ledger) this.ledgerAt.set(id, ledgerStats(list).lots);
+    }
     this.notify('session');
   }
 
@@ -1046,8 +1074,43 @@ export class AccountStore {
     if (seq < this.snapshotSeq) return;
     const held = this.positions.get(p.instrument);
     if (held !== undefined && seq < held.seq) return;
+    this.watchUnseen(p.instrument, held?.value.lots ?? 0n, p.lots, held?.seq ?? null, seq);
     this.positions.set(p.instrument, { value: p, seq });
     this.notify('positions');
+  }
+
+  /**
+   * A position moved from `before` to `after` lots (QA 41): the fills this
+   * page saw on the instrument since its last update must move it as much.
+   * A fill reaches only an open order session of this page (one made by
+   * REST, or while no session was open, does not), and is written before
+   * the update its record causes: a move the ledger does not explain is
+   * fills this page missed. An expiry's settlement and an ADL close move a
+   * position with no fill, and are not counted; during a replay the ledger
+   * is still filling, and its end clears the flag.
+   */
+  private watchUnseen(
+    instrument: InstrumentId,
+    before: bigint,
+    after: bigint,
+    from: bigint | null,
+    seq: bigint,
+  ): void {
+    const now = ledgerStats(this.runFills(instrument)).lots;
+    const at = this.ledgerAt.get(instrument) ?? 0n;
+    this.ledgerAt.set(instrument, now);
+    if (before === after || this.unseen || this.replaying || this.ledgerFull()) return;
+    if (now - at === after - before) return;
+    const settledNow =
+      after === 0n &&
+      this.settled.some(
+        (s) => s.instrument === instrument && s.seq <= seq && (from === null || s.seq >= from),
+      );
+    if (settledNow) return;
+    const adl = this.adl.find((a) => a.instrument === instrument);
+    if (adl !== undefined && adl.position === after) return;
+    this.unseen = true;
+    this.notify('session');
   }
 
   private viewLiquidation(l: LiquidationView): void {
@@ -1244,10 +1307,20 @@ export class AccountStore {
           this.triggers.set(t.triggerId, { value: t, seq: m.seq });
         }
         this.notify('triggers');
+        for (const s of m.settled ?? []) this.takeSettled(s);
+        // A snapshot after the view reconnected: what moved meanwhile.
+        {
+          const was = new Map(this.positions);
+          const ids = new Set([...was.keys(), ...m.positions.map((p) => p.instrument)]);
+          for (const id of ids) {
+            const h = was.get(id);
+            const after = m.positions.find((p) => p.instrument === id)?.lots ?? 0n;
+            this.watchUnseen(id, h?.value.lots ?? 0n, after, h?.seq ?? null, m.seq);
+          }
+        }
         this.positions.clear();
         for (const p of m.positions) this.positions.set(p.instrument, { value: p, seq: m.seq });
         this.seedEquity(m.equityHistory ?? []);
-        for (const s of m.settled ?? []) this.takeSettled(s);
         if ((m.settled ?? []).length > 0) this.notify('events');
         if (m.collateral !== null) this.takeCollateral(m.collateral);
         this.notify('orders');

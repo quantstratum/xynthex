@@ -582,7 +582,7 @@ describe('run states', () => {
     expect(within(early).getByText('Fills').parentElement?.getAttribute('title')).toBe(
       'History not loaded: open the order session to load it',
     );
-    expect(within(early).getByText('rPnL').nextSibling?.textContent).toBe('—');
+    expect(within(early).getByText('rPnL').nextSibling?.textContent).toBe('n/a');
     unmount();
     orders.account.setReplaying(false); // the replay completed
     render(<SealingModal market={market} orders={orders} selected={null} />);
