@@ -257,6 +257,12 @@ calendar date, so symbols are unique on every calendar.
 - **Initial grid.** At `t_0` the cut-off is `u = t_0 + min_listing_lead`
   (default 1 h), so a run that starts at 07:59 does not list an expiry one
   minute away. The listed expiries are `E_opt(u)` and `E_fut(u)`.
+  Exception (ADR 0025): a `serve` run of the `seconds` and `short`
+  presets, which continues the run before it, lists with no lead
+  (`u = t_0`), so a date listed by one run is listed by the next until it
+  settles; an expiry whose window `(T - W, T]` opens before `t_0` is
+  listed with the window `(t_0, T]`, and settles at the TWAP of the
+  fixings taken in the run.
 - **Constraint `E_fut ⊆ E_opt`** (ADR 0004). It holds for every cut-off by
   construction and is still checked when the config is validated and after
   every roll; a violation halts the run. A future and the options of the
