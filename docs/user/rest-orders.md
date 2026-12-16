@@ -56,9 +56,10 @@ and, for the account view, ADR 0024, the reference
   `clOrdId` is 409 `DuplicateClOrdId`. A `clOrdId` is yours for the
   REST session's life: use a new one for each new order.
 - **Runs.** The venue trades in runs of about 20 minutes. At each new
-  run your account starts again from its starting funds, with no
-  positions, orders, triggers or fills, while your API keys keep
-  working; no option or future expires inside a run. See
+  run your account keeps its balances and open positions (under the new
+  run's instrument ids: match them by `symbol`); its orders and triggers
+  are cancelled at the run's end, fills start afresh, and your API keys
+  keep working; no option or future expires inside a run. See
   [Runs](web-accounts.md#runs) for what carries over, the
   `/api/v1/status` fields to plan around and what to do at a run
   change.

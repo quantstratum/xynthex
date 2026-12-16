@@ -368,6 +368,10 @@ impl FeedView {
                 VenueOutput::Core(CoreOutput::AdlClose(a)) if member(a.instrument) => {
                     oi.push(OiChange::Set(a.instrument, a.account, a.position));
                 }
+                // A carried position (ADR 0025): its longs count.
+                VenueOutput::Carried(c) if member(c.instrument) => {
+                    oi.push(OiChange::Set(c.instrument, c.account, c.q));
+                }
                 VenueOutput::Expiry(e) => {
                     for s in &e.settlements {
                         if member(s.instrument) {
@@ -855,6 +859,18 @@ impl Committed {
                     *pos = next;
                 }
                 pos.q = a.position;
+            }
+            // A position carried from the previous run (ADR 0025): the
+            // ledger's own, with counters that start at zero.
+            VenueOutput::Carried(c) if tracked.contains_key(&c.account) => {
+                self.positions.entry(c.account).or_default().insert(
+                    c.instrument,
+                    Position {
+                        q: c.q,
+                        basis: c.basis,
+                        ..Position::default()
+                    },
+                );
             }
             VenueOutput::Funding(r) => {
                 if let LedgerInput::CcpFlows { flows, .. } = &r.input {

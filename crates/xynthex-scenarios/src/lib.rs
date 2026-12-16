@@ -6,6 +6,7 @@
 //! Built in X-M2 (`docs/plan/x-m2.md`); this crate is the workspace skeleton
 //! of slice XM2-01.
 
+pub mod account_carry;
 pub mod baseline_run;
 pub mod library;
 pub mod live;

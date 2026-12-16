@@ -151,6 +151,32 @@ run starts fresh rather than failing on it again. To start the simulated
 clock over, stop the stack and remove `carry.json` from the volume. The
 header's clock shows the simulated date and time (`sim`) beside the run.
 
+### Accounts between runs
+
+Accounts continue with their run (ADR 0025). Next to `carry.json`,
+`serve` writes `/data/runs/account_carry.json` at each run's end, after
+the commit, the same way: per external account (static, kept or opened
+during the run) its cash and XYZ balances, its kept balance in
+`accounts.json` at that moment, and its open positions by instrument
+symbol with their lots, basis and the terms a settlement needs; and the
+run's last index. A run that continues (`"continue": true`) declares each
+of those accounts with the carried balances (plus any deposit kept since)
+and sets the positions whose symbols it lists at its start; a position
+whose instrument is not listed is settled into the cash at the carried
+index first. Both are part of the run's configuration: the balances are
+the external accounts' endowments and the positions are the manifest's
+carry block (schema id 12), so they enter the scenario hash and the run
+id, and the verifier replays them. A negative cash balance is carried as
+zero. Resting orders and triggers end with their run; fills, `seq` and
+the report stores start afresh.
+
+A run that does not continue (no `carry.json`, as after a failure, or a
+fresh volume) starts the accounts as configured, from their opening
+balance plus their deposits. A run that continued and failed also has
+`account_carry.json` moved to `account_carry.json.bad`. To start every
+account over while keeping the clock, stop the stack and remove
+`account_carry.json` from the volume.
+
 With a fixed `XYNTHEX_SEED`, every continued run draws the same shocks
 from its own start: the paths differ in level but repeat their returns.
 The default seed is random each run.

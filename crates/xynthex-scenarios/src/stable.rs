@@ -539,7 +539,21 @@ fn ledger_input(i: &LedgerInput, out: Out<'_>) -> R {
             top_up.0.encode(out)?;
             top_up.1.encode(out)
         }
+        LedgerInput::Carry { seq, t, position } => {
+            tag(out, 8)?;
+            seq.encode(out)?;
+            t.encode(out)?;
+            carried(position, out)
+        }
     }
+}
+
+/// A position carried from the previous run (ADR 0025).
+fn carried(c: &ledger::CarriedPosition, out: Out<'_>) -> R {
+    c.account.encode(out)?;
+    c.instrument.encode(out)?;
+    c.q.encode(out)?;
+    c.basis.encode(out)
 }
 
 fn funding(f: &FundingRecord, out: Out<'_>) -> R {
@@ -728,6 +742,10 @@ impl Encode for Stable<'_> {
                 a.max_sessions.encode(out)?;
                 a.cash.encode(out)?;
                 a.base.encode(out)
+            }
+            VenueOutput::Carried(c) => {
+                tag(out, 24)?;
+                carried(c, out)
             }
         }
     }

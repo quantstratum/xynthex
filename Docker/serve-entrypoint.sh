@@ -377,6 +377,10 @@ JSON
         if [ -n "$continue_field" ] && [ -f "$runs/carry.json" ]; then
             mv -f -- "$runs/carry.json" "$runs/carry.json.bad"
             echo "serve-entrypoint: WARNING: run $name continued from carry.json and failed: carry.json moved to carry.json.bad, the next run starts as configured" >&2
+            # The accounts it carried go aside with it (ADR 0025).
+            if [ -f "$runs/account_carry.json" ]; then
+                mv -f -- "$runs/account_carry.json" "$runs/account_carry.json.bad"
+            fi
         fi
         [ "$failures" -lt "$max_failures" ] || exit 1
     fi

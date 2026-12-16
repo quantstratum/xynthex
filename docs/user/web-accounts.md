@@ -64,24 +64,37 @@ ends it is closed (the `sealing` phase, seconds) and the next one starts
 at once; it can wait in `starting` while earlier runs are still being
 verified.
 
-**Prices carry on; the account does not.** Each run continues the
-simulated clock and the index of the one before: its `startT` is the
-previous `endT` rounded up to the next minute, its first index is the
-previous run's last, and the option strikes are centred on it again. At
-the start of every run each account is back to its starting funds:
+**Prices and accounts carry on.** Each run continues the simulated
+clock and the index of the one before: its `startT` is the previous
+`endT` rounded up to the next minute, its first index is the previous
+run's last, and the option strikes are centred on it again. Each account
+continues too: it starts the run with the balances and the open
+positions it ended the previous run with (ADR 0025):
 
 | | At a new run |
 |---|---|
-| cash and XYZ | the account's opening balance (10,000,000 USDC and 100 XYZ by default) plus the deposits made under **Profile & Funds**; trading profit and loss is not carried |
-| positions, open orders, triggers, fills | none; the previous run's are gone |
+| cash and XYZ | what the previous run ended with: the opening balance, the deposits, and the run's realised profit and loss, fees and funding |
+| open positions | kept, with their lots, basis and entry price, so the unrealised profit and loss goes on from the new marks; matched by `symbol`, since instrument ids are renumbered at each run; their `realised`, `fees` and `funding` counters start again from 0 and count the new run |
+| a position whose instrument is no longer listed (it expired between runs) | settled into the cash at the index the previous run ended at: a future its value at that price less its basis, an option its exercise cash when in the money |
+| open orders and triggers | cancelled when the run ends; place them again |
+| fills and reports | the new run's only: the previous run's are in its run files |
 | sequence numbers (`seq`, `acctSeq`) | start again from 0 |
 | order sessions (web, WebSocket, FIX, SBE, REST) | closed with the run; open a new one |
 | the account, its id, its API keys, the sign-in token, the browser session | kept |
 | candles and market history | kept, by symbol (`GET /api/v1/candles` reaches back before the run) |
 
+A cash balance below zero at a run's end (a loss beyond the account's
+collateral) is not carried as a debt: the next run starts it at zero.
+Margin is computed afresh on the carried positions at the new marks, so
+an account that is short of margin is liquidated in the new run as in
+any other. A run that ends in a failure, or a run that does not continue
+the previous one (the operator starts the venue over), starts the
+accounts from their opening balance plus their deposits, with no
+positions.
+
 In the web app a notice under the top bar says the run changed and that
-the balances were reset; when the account held anything it also counts
-the positions and orders that were closed.
+the balances and positions carry on; when the account had open orders it
+also counts those that were cancelled.
 
 **No series expires inside a run.** A run never lists a series whose
 expiry (08:00 UTC of the simulated calendar) falls inside the run's
@@ -128,7 +141,7 @@ of these:
   then a new `runId` comes with `phase` `starting`, then `live`.
 
 Then: wait for `phase` `live` (poll `/api/v1/status` every few seconds),
-reconnect, read `/api/v1/instruments` and your account view again, open
-the order session again, and place orders afresh with new `clOrdId`s.
-Do not resend orders or triggers of the previous run, and do not assume
-a position or a balance from it.
+reconnect, read `/api/v1/instruments` and your account view again (your
+positions are there, under the new run's instrument ids), open the order
+session again, and place orders and triggers afresh with new
+`clOrdId`s: the previous run's were cancelled at its end.

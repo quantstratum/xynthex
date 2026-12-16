@@ -820,6 +820,7 @@ impl Setup {
             refusals: None,
             benchmark: None,
             trigger_cap: None,
+            carry: None,
             results: None,
         };
         xynthex_tape::identity::assign_run_id(&mut m).unwrap();
