@@ -385,7 +385,8 @@ export function TokenGate({
               </a>
             )}
             <span className={`${ui.caption} ${ui.muted}`}>
-              Temporary accounts expire on logout or after 24 hours of inactivity.
+              Temporary accounts expire on logout or after 24 hours of inactivity. To come back to
+              one later, create a sign-in token in its Account settings and paste it below.
             </span>
             {authError !== null && (
               <span className={`${ui.caption} ${styles.error}`} role="alert">

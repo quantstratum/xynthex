@@ -352,6 +352,7 @@ export function App({
         chainExpiry={view === 'chain' ? shownExpiry : null}
         publicStatus={publicStatus}
         {...(onLogout === undefined ? {} : { onLogout })}
+        guest={authUser?.kind === 'guest'}
         {...(authUser === null
           ? {}
           : {
