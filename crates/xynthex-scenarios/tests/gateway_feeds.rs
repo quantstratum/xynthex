@@ -1737,4 +1737,24 @@ fn rest_and_ws_read_one_account_snapshot() {
         g.position.delta,
         (g.unit.delta * Decimal::from(2)).normalize()
     );
+    // QA 35 N4: the totals per underlying are the portfolio's: the call's
+    // Greeks plus the perpetual's delta, its 0.3 units of XYZ.
+    let held_perp = view
+        .positions
+        .iter()
+        .find(|e| e.instrument == perp)
+        .expect("the perp");
+    let linear = xynthex_gateway::positions::linear_greeks(held_perp, &state.specs[&perp])
+        .expect("a linear position's delta");
+    assert_eq!(linear.delta, Decimal::new(3, 1));
+    assert!(xynthex_gateway::positions::linear_greeks(held, &state.specs[&call]).is_none());
+    let totals = xynthex_gateway::positions::totals([
+        (held_perp.underlying, linear),
+        (held.underlying, g.position),
+    ]);
+    assert_eq!(totals.len(), 1);
+    assert_eq!(totals[0].total.delta, g.position.delta + Decimal::new(3, 1));
+    assert_eq!(totals[0].total.gamma, g.position.gamma);
+    // Under the M2 rule the REST rows carry every position's margin.
+    assert!(state.margined);
 }

@@ -76,6 +76,10 @@ pub struct PositionsState {
     pub view: Option<Arc<HeldCollateral>>,
     /// Every spec known, by instrument.
     pub specs: Arc<BTreeMap<xynthex_types::InstrumentId, xynthex_types::ValidatedSpec>>,
+    /// The views split the margin per position (the M2 rules): a position
+    /// the view's `margins` does not list has none. `false` under the
+    /// scenario rule, which margins the account as one portfolio.
+    pub margined: bool,
 }
 
 /// A request from an edge, answered on the hub thread between two
@@ -514,6 +518,7 @@ impl Hub {
                 let answer = self.held.has_feed(account).then(|| PositionsState {
                     view: self.held.last_sent(account),
                     specs: self.held.specs(),
+                    margined: self.held.margin().is_some(),
                 });
                 let _ = reply.try_send(answer);
             }
