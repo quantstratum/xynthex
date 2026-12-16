@@ -184,7 +184,9 @@ describe('QA 54: one run change notice', () => {
     fireEvent.click(reopenButtons()[0] as HTMLElement);
     const b = screen.getByRole('button', { name: 'Reopening…' });
     expect((b as HTMLButtonElement).disabled).toBe(true);
-    expect(notice()?.textContent).toContain('your 3 orders were cancelled; your balances and 2 positions carry on');
+    expect(notice()?.textContent).toContain(
+      'your 3 orders were cancelled; your balances and 2 positions carry on',
+    );
   });
 
   it('is one row of 40 px, accent tinted, its text two lines at most', () => {
