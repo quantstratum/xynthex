@@ -13,12 +13,7 @@ import type { Instrument, MarketStore } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { StopTab } from '../src/ui/StopTab';
 import { TpSl } from '../src/ui/TpSl';
-import {
-  OPEN_ONLY_TITLE,
-  openPositionsRealized,
-  Positions,
-  TicketPanel,
-} from '../src/ui/Trading';
+import { OPEN_ONLY_TITLE, openPositionsRealized, Positions, TicketPanel } from '../src/ui/Trading';
 import { definition, FakeNet, FakeTimers, SEND } from './fake';
 
 afterEach(cleanup);
