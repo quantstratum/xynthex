@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-17
+
+### Fixed
+
+- A carried option position keeps its instrument when the next run recentres the chain: the run's first listing also lists the carried strike (call and put) in its expiry's chain, with the same symbol, so the position is carried instead of settled early at its exercise value. Early settlement is left for a carried expiry that passed between runs (ADR 0026).
+- `release-metadata-selftest` derives its cases from the workspace version instead of a hardcoded 0.1.0.
+
 ## [1.2.7] - 2026-12-16
 
 ### Added
