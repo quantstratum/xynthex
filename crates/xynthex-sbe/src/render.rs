@@ -63,6 +63,12 @@ pub const fn cancel_reason(r: CancelReason) -> u8 {
     }
 }
 
+/// `cancelReason` 11, `Expired`: a resting order cancelled by the
+/// settlement of its instrument's expiry (ADR 0025). The core records it
+/// as a mass cancel of the expiry input; the record says so
+/// (`Record::expired`).
+pub const CANCEL_EXPIRED: u8 = 11;
+
 /// `closeReason`, numbered from 0 in the core order.
 #[must_use]
 pub const fn close_reason(r: CloseReason) -> u8 {
@@ -301,6 +307,10 @@ pub fn record(
             order!(e, w);
             match terminal {
                 Terminal::Filled => e.set_terminal(0).set_cancel_reason(0),
+                // ADR 0025: the settlement's cancel of a resting order.
+                Terminal::Cancelled(_) if r.expired => {
+                    e.set_terminal(1).set_cancel_reason(CANCEL_EXPIRED)
+                }
                 Terminal::Cancelled(c) => e.set_terminal(1).set_cancel_reason(cancel_reason(*c)),
             };
             e.finish()
@@ -651,6 +661,7 @@ mod tests {
             }),
             position_side: None,
             trigger: None,
+            expired: false,
         }
     }
 

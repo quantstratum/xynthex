@@ -289,6 +289,7 @@ fn real_trigger_events_render_to_the_vectors() {
             as_of: None,
             position_side: None,
             trigger: None,
+            expired: false,
         };
         let frame = xynthex_ws::render::record(&record, false, &|_| None)
             .unwrap_or_else(|| panic!("{name}: rendered"));

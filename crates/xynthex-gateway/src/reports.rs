@@ -241,6 +241,27 @@ pub struct Record {
     /// on a trigger child's `Rejected` (the child's instrument and side) and
     /// on a refused cancel of a trigger that is still open.
     pub trigger: Option<OpenTrigger>,
+    /// A `Done` cancelled by the settlement of its instrument's expiry
+    /// (ADR 0025): the core records it as a mass cancel of the expiry
+    /// input (sub-step 2.6), the only mass cancel such an input holds, and
+    /// the edges name its reason `expired` ([`Record::cancel_reason`]).
+    pub expired: bool,
+}
+
+impl Record {
+    /// The reason of an order's cancel as the edges name it: the core's,
+    /// or `None` for a cancel of an expiry's settlement (`expired` on the
+    /// wire, ADR 0025). `None` too for any other output.
+    #[must_use]
+    pub const fn cancel_reason(&self) -> Option<CancelReason> {
+        match &self.output {
+            VenueOutput::Core(CoreOutput::Done {
+                terminal: Terminal::Cancelled(r),
+                ..
+            }) if !self.expired => Some(*r),
+            _ => None,
+        }
+    }
 }
 
 /// The answer to a recovery request (S7).
@@ -336,6 +357,7 @@ impl AccountStore {
             as_of: None,
             position_side: None,
             trigger: None,
+            expired: false,
         });
         r.acct_seq
     }
@@ -572,6 +594,9 @@ pub struct Reports {
     /// The trigger of the output being routed, set by `classify_trigger`
     /// just before it routes, taken by `append_and_route` into the record.
     routed_trigger: Option<OpenTrigger>,
+    /// The input being routed settles an expiry (ADR 0025): its mass
+    /// cancels are the expired instruments' resting orders.
+    expiry_input: bool,
     /// Account view connections (13.8.4): every record appended to the
     /// account's store, in commit order, with no session.
     watchers: BTreeMap<AccountId, Vec<Outbound<Arc<Record>>>>,
@@ -1291,11 +1316,14 @@ impl Reports {
         outputs: impl IntoIterator<Item = &'a VenueOutput>,
     ) {
         let request = self.requests.remove(&seq);
+        let outputs: Vec<&VenueOutput> = outputs.into_iter().collect();
+        self.expiry_input = outputs.iter().any(|o| matches!(o, VenueOutput::Expiry(_)));
         for (index, out) in outputs.into_iter().enumerate() {
             for (routed, own) in self.routes(dir, out, request.as_ref()) {
                 self.append_and_route(dir, seq, t, index, &own, routed, request.as_ref());
             }
         }
+        self.expiry_input = false;
     }
 
     #[expect(clippy::too_many_arguments, reason = "one record's coordinates")]
@@ -1328,6 +1356,14 @@ impl Reports {
                 as_of: routed.as_of,
                 position_side: routed.position_side,
                 trigger,
+                expired: self.expiry_input
+                    && matches!(
+                        out,
+                        VenueOutput::Core(CoreOutput::Done {
+                            terminal: Terminal::Cancelled(CancelReason::MassCancel),
+                            ..
+                        })
+                    ),
             });
             self.last_input.insert(routed.account, (seq, t));
             let phase = match &record.output {
