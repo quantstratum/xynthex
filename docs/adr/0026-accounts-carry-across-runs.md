@@ -14,11 +14,12 @@ Status: accepted (user decision of 2026-12-16).
 - Every run is verified by replay (`status.previous.verification`): what
   a run starts from must be in what the verifier replays, its manifest and
   its recorded inputs.
-- Another change (runs that contain expiries, ADR 0025) is made apart;
-  until it ships, a run that would contain the next expiry leaves that
-  series out of its listing, and the option chain is recentred on the
-  carried index at each run, so a held instrument can be missing from
-  the next run.
+- Runs contain their expiries (ADR 0025): a run lists every expiry
+  after its start, so a dated instrument is missing from the next run
+  only once its expiry has passed. The option chain, though, is
+  recentred on the carried index at each run, so the strike of a held
+  option can be missing from the next run's chain while its expiry is
+  still listed.
 
 ## Decision
 
@@ -44,8 +45,17 @@ Status: accepted (user decision of 2026-12-16).
    declared in `RFullConfig::carried` and recorded in the manifest's carry
    block (schema id 12, after the trigger block, only when not empty, so
    every other manifest keeps its bytes; it enters the scenario hash and
-   the run id). The venue sets it at the grid listing of `t_0`, after the
-   instruments are listed, by symbol: one `LedgerInput::Carry` (lots and
+   the run id). The grid listing of `t_0` lists the strike of each
+   carried option whose expiry it lists, call and put, in that expiry's
+   chain, ascending with the strikes of the chain centred anew, even when
+   the chain leaves it out (a far strike, or one off the new spacing);
+   the chain's lattice (spacing and bounds) is the centred chain's alone,
+   and a later strike refresh that reaches the strike does not list it
+   again. So the position keeps its instrument until it expires (and
+   settles inside the run, ADR 0025) or its holder closes it. The listing
+   depends only on the carried symbols, which are in the manifest, so the
+   verifier lists the same instruments with the same ids. The venue sets
+   each position after the instruments are listed, by symbol: one `LedgerInput::Carry` (lots and
    basis on a flat position of a listed, unsettled instrument; no cash
    moves) and one `VenueOutput::Carried` each. The basis keeps the entry
    price and the unrealised PnL; the counters (`realised`, `fees`,
@@ -58,7 +68,8 @@ Status: accepted (user decision of 2026-12-16).
    and SBE render nothing for it. Margin is recomputed from the
    carried positions at the new marks by the ordinary collateral views.
 5. **Expired between runs.** A carried position whose symbol the new run
-   does not list is never dropped: it is settled before the run, into the
+   does not list (its expiry passed between the runs: a run lists every
+   later expiry, and with it every carried strike) is never dropped: it is settled before the run, into the
    carried cash, at the previous run's last index, with the ledger's
    formulas (ECON 9): a future, or the perpetual, its value at that price
    less its basis; an option its exercise cash, strictly in the money. A
@@ -84,7 +95,10 @@ Status: accepted (user decision of 2026-12-16).
   open interest (the sum of long positions) counts the carried longs, and
   the positions of the run's accounts no longer sum to zero per
   instrument.
+- A run that carries a far option strike lists one more strike (a call
+  and a put) in that chain than a run that carries none.
 - A forgiven debt and a settlement at the last index instead of a
   settlement TWAP are approximations, documented in
-  `docs/user/web-accounts.md`; the second becomes rare once runs contain
-  their expiries.
+  `docs/user/web-accounts.md`; the second is rare, since a run contains
+  its expiries and lists every carried strike: only an instrument whose
+  expiry passed between two runs settles that way.
