@@ -14,7 +14,7 @@ import {
 import type { MarketClient } from '../client/market';
 import type { OrdersClient } from '../client/orders';
 import type { PublicStatus } from '../client/status';
-import type { MarketStore } from '../store/market';
+import type { Instrument, MarketStore } from '../store/market';
 import { notional, positionStats, quoteOf, realizedByFill } from '../store/pnl';
 import type { RunPhase } from '../store/run';
 import {
@@ -254,26 +254,108 @@ export function downloadFillsCsv(orders: OrdersClient, market: MarketStore, runI
 /** Why a run total reads "—" before the account history is in. */
 export const HISTORY_NOT_LOADED = 'History not loaded: open the order session to load it';
 
-/** The title of a run total that is `null`: history not loaded, or part of it missing. */
-export const missingTitle = (orders: OrdersClient): string =>
-  orders.account.historyLoaded() ? 'Part of the fill history is missing' : HISTORY_NOT_LOADED;
+/** Why the run's total is not known after a position moved with no order session open (QA 41). */
+export const FILLS_UNSEEN =
+  'Fills made while no order session of this page was open (by REST, or another tab) did not reach this page: open the order session to load them';
 
-/** This run's realized PnL; `null` until the history is loaded, or with part of it missing. */
+/**
+ * Why the run's fills seen here do not add up to the run, or `null` when
+ * they do: the history not loaded, fills made while no order session of
+ * this page was open (QA 41), or part of the history missing.
+ */
+export function fillsMissingWhy(orders: OrdersClient): string | null {
+  const a = orders.account;
+  if (!a.historyLoaded()) return HISTORY_NOT_LOADED;
+  if (a.fillsUnseen()) return FILLS_UNSEEN;
+  return null;
+}
+
+/** The title of a run total that is not known: why the fills do not add up. */
+export const missingTitle = (orders: OrdersClient): string =>
+  fillsMissingWhy(orders) ?? 'Part of the fill history is missing';
+
+/**
+ * A position's rPnL net, as its Positions row shows it (QA 37 N10): the
+ * collateral view's row when it holds this size (realised minus fees),
+ * else this run's fills when they add up to it; `null` with neither.
+ */
+export function positionRealizedNet(
+  orders: OrdersClient,
+  i: Instrument,
+  lots: bigint,
+): Exact | null {
+  const a = orders.account;
+  const d = a.decimals();
+  const row = a.collateralView()?.positions?.find((r) => r.instrument === i.id);
+  if (d !== null && row !== undefined && row.lots === lots) {
+    return quantaExact(row.realised - row.fees, d);
+  }
+  const p = positionStats(a, i.id, lots);
+  if (!p.complete) return null;
+  const net = d === null ? null : ledgerRealisedNet(a.runFills(i.id), specOf(i), d);
+  return net ?? quoteOf(p.stats.realized, i);
+}
+
+/**
+ * This run's realized PnL, every instrument (QA 41): the open positions'
+ * rPnL net as their rows show it, plus what the instruments with no open
+ * position (closed in the run, spot) realised by this run's fills. `null`
+ * when it is not known: the fills seen here do not add up to the run (the
+ * history not loaded, fills made while no order session was open, part of
+ * the history missing) or a position has no figure. Never 0 for a run
+ * whose fills this page did not see.
+ */
 export function runRealized(orders: OrdersClient, market: MarketStore): Exact | null {
-  if (!orders.account.historyLoaded()) return null;
+  const a = orders.account;
+  if (fillsMissingWhy(orders) !== null) return null;
+  const d = a.decimals();
   let sum: Exact = exactInt(0n);
-  for (const id of orders.account.ledgerInstruments()) {
+  const open = new Set<InstrumentId>();
+  for (const p of a.positionList()) {
+    if (p.lots === 0n) continue;
+    const i = market.instrument(p.instrument);
+    if (i === undefined) return null;
+    // Spot is not a position (its row is the XYZ balance): by its fills below.
+    if (i.kind === 'Spot') continue;
+    const r = positionRealizedNet(orders, i, p.lots);
+    if (r === null) return null;
+    sum = exactAdd(sum, r);
+    open.add(p.instrument);
+  }
+  for (const id of a.ledgerInstruments()) {
+    if (open.has(id)) continue;
     const i = market.instrument(id);
     if (i === undefined) return null;
-    const p = positionStats(orders.account, id, orders.account.positionLots(id));
+    const p = positionStats(a, id, a.positionLots(id));
     if (!p.complete) return null;
     // After fees, as the ledger books it, when the fills carry their fee (XM8-14).
-    const d = orders.account.decimals();
-    const net = d === null ? null : ledgerRealisedNet(orders.account.runFills(id), specOf(i), d);
+    const net = d === null ? null : ledgerRealisedNet(a.runFills(id), specOf(i), d);
     sum = exactAdd(sum, net ?? quoteOf(p.stats.realized, i));
   }
   return sum;
 }
+
+/**
+ * The run's realized total wherever it is shown (QA 41: the Positions
+ * line, the Portfolio card, the sealing tile): the whole run when it is
+ * known; else the open positions' rPnL net, said as such (QA 39 N14);
+ * else not known, with why. Never a 0 made of fills this page missed.
+ */
+export type RunRealizedTotal =
+  | { readonly kind: 'run'; readonly value: Exact }
+  | { readonly kind: 'open'; readonly value: Exact; readonly why: string }
+  | { readonly kind: 'unknown'; readonly why: string };
+
+export function runRealizedTotal(orders: OrdersClient, market: MarketStore): RunRealizedTotal {
+  const run = runRealized(orders, market);
+  if (run !== null) return { kind: 'run', value: run };
+  const why = missingTitle(orders);
+  const open = openPositionsRealized(orders, market);
+  return open === null ? { kind: 'unknown', why } : { kind: 'open', value: open, why };
+}
+
+/** A run total that is not known (QA 41), with its `why` as the title. */
+export const NOT_KNOWN = 'n/a';
 
 /**
  * Without the run's fills (after the order session reopened, or a new run
@@ -376,10 +458,9 @@ export function SealingModal({
   const mark = selected === null ? null : store.mark(selected);
   const c = orders.account.collateralView();
   const d = orders.account.decimals();
-  const realized = runRealized(orders, store);
-  // The fills missing: the open positions' rPnL net (QA 39 N14).
-  const openOnly = realized === null ? openPositionsRealized(orders, store) : null;
-  const rpnl = realized ?? openOnly;
+  // The run's total, else the open positions' (QA 39 N14), else not known (QA 41).
+  const total = runRealizedTotal(orders, store);
+  const rpnl = total.kind === 'unknown' ? null : total.value;
   // Painted by the value as shown (QA 40 N17), as the Positions rows and the
   // Portfolio card: a loss under half a cent reads 0.00 and is not red.
   const rpnlSign = rpnl === null ? 0 : shownSign(rpnl, MONEY_DECIMALS);
@@ -454,23 +535,27 @@ export function SealingModal({
               : none}
           </Tile>
           <Tile
-            label={openOnly === null ? 'rPnL' : 'rPnL, open positions only'}
+            label={total.kind === 'open' ? 'rPnL, open positions only' : 'rPnL'}
             title={
-              openOnly !== null
+              total.kind === 'open'
                 ? OPEN_ONLY_TITLE
-                : realized === null
-                  ? missingTitle(orders)
-                  : "Gross, before fees and funding; '—' when fills are missing"
+                : total.kind === 'unknown'
+                  ? total.why
+                  : "Net of fees, before funding; 'n/a' when this page missed part of the run's fills"
             }
           >
-            {rpnl === null ? (
-              none
+            {total.kind === 'unknown' ? (
+              reloaded ? (
+                none
+              ) : (
+                <span title={total.why}>{NOT_KNOWN}</span>
+              )
             ) : (
               <span
                 className={rpnlSign > 0 ? ui.buy : rpnlSign < 0 ? ui.sell : ''}
-                title={formatExact(rpnl)}
+                title={formatExact(total.value)}
               >
-                {showSignedMoney(rpnl)}
+                {showSignedMoney(total.value)}
               </span>
             )}
           </Tile>
