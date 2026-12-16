@@ -58,7 +58,9 @@ and, for the account view, ADR 0024, the reference
 - **Runs.** The venue trades in runs of about 20 minutes. At each new
   run your account starts again from its starting funds, with no
   positions, orders, triggers or fills, while your API keys keep
-  working; no option or future expires inside a run. See
+  working; an expiry inside a run settles the futures and options of
+  that date (cancelled orders with `cancelReason` `expired`, positions
+  closed at the settlement price, the next date listed). See
   [Runs](web-accounts.md#runs) for what carries over, the
   `/api/v1/status` fields to plan around and what to do at a run
   change.

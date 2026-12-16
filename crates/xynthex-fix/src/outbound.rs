@@ -392,7 +392,13 @@ pub fn render(
             instrument_fields(&mut f, a.instrument, view);
             order_fields(&mut f, a);
             if !response {
-                f.push((58, cancel_reason_name(*reason).into()));
+                // ADR 0025: the settlement's cancel of a resting order.
+                let name = if record.expired {
+                    "Expired"
+                } else {
+                    cancel_reason_name(*reason)
+                };
+                f.push((58, name.into()));
             }
             tail(&mut f);
             Some(Report {

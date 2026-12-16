@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-16
+
+### Changed
+
+- Runs contain expiries: a run lists every expiry after its start and settles the ones its span holds, at 08:00 UTC of the simulated calendar (ADR 0025). Resting orders and triggers on the expiring instruments are cancelled with reason `expired` (FIX 58 `Expired`, SBE `cancelReason` 11), open positions close at the settlement price (the TWAP of the index fixings over `settlementWindow`, cut to the part inside the run when the run starts inside the window), the instruments turn `Expired`, and the next date is listed at the same instant. Until now the series that would expire in a run was left out of it and never settled.
+- An order on an expired instrument is rejected `NotActive`; an instrument id the run never listed is `UnknownInstrument`.
+
+### Documentation
+
+- Runs (web accounts guide), REST orders, deploy, gateway 13.1 and economics 3.6 describe settlement inside a run.
+
 ## [1.2.5] - 2026-12-16
 
 ### Fixed

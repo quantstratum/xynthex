@@ -60,6 +60,7 @@ fn grid(calendar: Calendar) -> GridListing {
         strikes: StrikeParams::default(),
         second_weekly: true,
         window: SimDuration(30 * 60_000 * MS),
+        near_at_start: false,
         underlying: AssetCode::new("XYZ").unwrap(),
         quote: AssetCode::new("USDC").unwrap(),
         spot: template(Decimal::ONE, dec!(0.001), linear()),

@@ -1035,7 +1035,7 @@ pub mod names {
         "session",
     ];
     /// `cancelReason`.
-    pub const CANCEL_REASONS: [&str; 11] = [
+    pub const CANCEL_REASONS: [&str; 12] = [
         "requested",
         "iocRemainder",
         "engineAbort",
@@ -1047,5 +1047,6 @@ pub mod names {
         "replaceRejected",
         "sessionClose",
         "reduceOnly",
+        "expired",
     ];
 }

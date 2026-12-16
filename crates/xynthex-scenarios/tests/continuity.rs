@@ -106,8 +106,10 @@ fn a_continued_run_after_an_off_grid_stop_quotes_options() {
     assert!(live.requotes > 0, "the continued run quotes options");
 }
 
-/// A run whose listing holds an expiry before its end starts after that
-/// expiry, on the grid, and its options are marked and quoted.
+/// A run that does not roll (any preset but `seconds` and `short`, ADR
+/// 0025) whose listing holds an expiry before its end starts after that
+/// expiry, on the grid, and its options are marked and quoted. The
+/// presets that roll keep the carried start (`tests/run_expiries.rs`).
 #[test]
 fn a_run_after_an_expiry_skip_quotes_options() {
     let runs = runs_dir("expiry");
@@ -118,6 +120,7 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     let carried = SimTime(expiry.0 - 90 * MIN + 400_000_000);
     let carry = write_carry(&runs, &probe, carried, Decimal::new(10_123, 1));
     let mut cfg = config(&runs, 7200);
+    cfg.scenario.allow_roll = false;
     let (continued, _) = continue_from_carry(&mut cfg);
     let start = SimTime(expiry.0 + MIN);
     const { assert!(AFTER_EXPIRY.0 < MIN) };
@@ -130,8 +133,9 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     assert!(live.requotes > 0, "the run after the skip quotes options");
 }
 
-/// Only a listed expiry moves the start: a 20 minute run carried to ten
-/// minutes before 08:00 lists the next day's expiry and runs through.
+/// Without the roll only a listed expiry moves the start: a 20 minute run
+/// carried to ten minutes before 08:00 lists the next day's expiry and
+/// runs through. With the roll (ADR 0025) the start never moves.
 #[test]
 fn an_unlisted_expiry_does_not_move_the_start() {
     let runs = runs_dir("unlisted");
@@ -140,6 +144,7 @@ fn an_unlisted_expiry_does_not_move_the_start() {
     let carried = SimTime(expiry.0 - 10 * MIN);
     let carry = write_carry(&runs, &probe, carried, Decimal::ONE_THOUSAND);
     let mut cfg = config(&runs, 1200);
+    cfg.scenario.allow_roll = false;
     assert_eq!(
         continue_from_carry(&mut cfg).0,
         Continued::Carried(carry, carried)
