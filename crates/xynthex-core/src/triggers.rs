@@ -181,7 +181,9 @@ pub enum TriggerCancelReason {
     Requested,
     /// Its account went into liquidation.
     Liquidation,
-    /// It fired as reduce-only but would not reduce the position.
+    /// A reduce-only trigger that would not reduce the position: it
+    /// fired with the position flat or on its side, or an input changed
+    /// the position and left it so.
     ReduceOnly,
     /// Another trigger of its OCO group fired.
     Oco,

@@ -99,7 +99,13 @@ sweep: an order that matches several resting orders of the account in
 one input (a plain order and a reduce-only one on the same side, both
 hit by one sweep) can still overshoot within that input. The pass then
 cancels what is left uncovered. Trigger children keep their own rule
-(`closable` at fire time) and are not flagged.
+(`closable` at fire time) and are not flagged. A resting reduce-only
+trigger is not trimmed to the position (its child is clipped when it
+fires), but it is cancelled with `TriggerCancelReason::ReduceOnly`
+after an input that changed its position and left it flat or on its
+side (CORE 8.3.5), at the same point of the input as a resting
+reduce-only order; otherwise a stop left from a closed position stayed
+armed and closed the next position opened on the instrument.
 
 Edges: WS `newOrder.reduceOnly`; FIX `ExecInst (18) = E` on a plain `D`
 (`6 E` for both flags); SBE `NewOrder.execInst` bit 1. The ticket has a

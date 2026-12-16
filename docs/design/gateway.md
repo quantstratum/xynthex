@@ -3501,7 +3501,10 @@ order reports: `triggerAccepted` (the request's `reqRef`, and the row),
 reduce-only child's is clipped to the position at fire time),
 `triggerCancelled` (`reqRef` when the owner asked, `reason` one of
 `requested`, `liquidation`, `reduceOnly`, `expired`, `sessionClosed`,
-`oco`) and `triggerDeferred`. A trigger row carries `triggerId`,
+`oco`; `reduceOnly` when a reduce-only trigger fired with no position
+to reduce, or an input closed its position or turned it to the
+trigger's side, CORE 8.3.5: every edge reports it the same way, FIX
+`Text` `ReduceOnly`, SBE `reason` 2) and `triggerDeferred`. A trigger row carries `triggerId`,
 `clOrdId`, `session`, `instrument`, `side`, `qty`, `source`, `op`,
 `level`, `ordType`, `price`, `tif`, `reduceOnly` and `oco`. The hub keeps
 the open triggers of external sessions (filled on `Accepted`, emptied on

@@ -205,7 +205,13 @@ curl -s -H "$auth" "$BASE/api/v1/fills?adl=true" | jq '.fills[] | select(.type =
 Triggers. A stop (market sell when the mark falls to a level), a stop
 limit (limit buy when the last trade rises to a level) and a take profit
 pair on the index that cancel each other (`oco`, any id you choose for
-the group) and may only reduce your position (`reduceOnly`):
+the group) and may only reduce your position (`reduceOnly`). A reduce
+only trigger sends at most your position when it fires (none when you
+have no position to reduce), and it is cancelled (`triggerCancelled`
+with `reason` `reduceOnly`) as soon as a trade closes your position or
+turns it to the trigger's own side, so a stop left over from a closed
+position never closes the next one. One placed while you have no
+position waits for it:
 
 ```sh
 post_trigger() {
