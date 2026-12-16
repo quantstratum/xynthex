@@ -418,7 +418,7 @@ describe('QA 46: a run change says what does not carry over', () => {
     const text = document.body.textContent;
     expect(text).not.toMatch(/picks up where the last one ended/);
     expect(text).toMatch(
-      /Prices carry on from one run to the next; your account starts each run fresh, with its balances\./,
+      /Prices carry on from one run to the next; at each run your balances are reset to your starting funds, with no positions or orders\./,
     );
   });
 
