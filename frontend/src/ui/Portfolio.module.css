@@ -283,19 +283,18 @@
   }
 }
 
-/* Under 1440 px a table may be wider than its panel (at 1280 px the open
-   orders are 20 px too wide): the orders, positions and fills tables scroll
-   inside their panel, sideways too, so every column (Cancel, Close) can be
-   reached rather than be clipped. The scroller has a height of its own so
-   the header row stays sticky: it sticks to the top of the scroller as the
-   rows scroll under it. From 1440 px up the tables fit and nothing
-   changes (their header sticks against the column). */
-@media (width < 1440px) {
-  .tableScroll,
-  .mainColumn .panel > section {
-    max-height: 60vh;
-    overflow: auto;
-  }
+/* A table may be wider than its panel (at 1280 px the open orders are
+   20 px too wide; at 1440 px a position with seven figure PnL is 80 px
+   too wide, QA 38 N12): the orders, positions and fills tables scroll
+   inside their panel, sideways too, at every width, so every column
+   (Cancel, Close, and what the sticky action column covers) can be
+   reached rather than be clipped by the panel. The scroller has a height
+   of its own so the header row stays sticky: it sticks to the top of the
+   scroller as the rows scroll under it. */
+.tableScroll,
+.mainColumn .panel > section {
+  max-height: 60vh;
+  overflow: auto;
 }
 
 /* Under 600 px four cards across leave each too narrow: two across, and

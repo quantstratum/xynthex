@@ -3159,8 +3159,10 @@ record, which does not move with the marks: the WS `accountSnapshot`'s
 rule; it moves with the marks, as the WS `collateral` message's). The
 account routes answer a query or path parameter that is not valid with
 400 `{"reason": "Unsupported", "param", "detail"}` (`/positions`,
-`/positions/{positionId}`, `/fills`; QA 35): `reason` unchanged, `param`
-the parameter and `detail` what it takes. Unknown query parameters are
+`/positions/{positionId}`, `/fills`; QA 35; and the order reads
+`/orders/{orderId}`, `/client-orders/{clOrdId}` for an id that is not a
+`u64`, QA 39): `reason` unchanged, `param` the parameter and `detail`
+what it takes. Unknown query parameters are
 ignored on every route:
 
 | Path | Answer |
@@ -3590,15 +3592,20 @@ converted to its WS frame and then by `orders::command` or
 `orders::trigger`, so refusals carry the WS reason strings. It waits
 up to `gateway.rest_orders.wait_ms` (5,000) until the venue answered
 and the hub routed every report of that input, then answers
-`{outcome, reason?, orderId?, clOrdId?, triggerId?, status?, cumQty?,
-leaves?, reports}` with the reports as WS frames (`reqRef` is the
-request's number in the REST session):
+`{outcome, reason?, param?, detail?, orderId?, clOrdId?, triggerId?,
+status?, cumQty?, leaves?, reports}` with the reports as WS frames
+(`reqRef` is the request's number in the REST session). Before the
+conversion the REST layer puts the enumerated names of the body and of
+the mass cancel's `side` in their canonical case (`side`, `ordType`,
+`tif`, `source`, `op`: `IOC` is `ioc`, as the GET routes take `kind`);
+the WS frames stay case sensitive. Idempotency compares the body after
+this, so `IOC` and `ioc` are the same body:
 
 | Code | When |
 |---|---|
 | 200 | `accepted` |
 | 202 | `pending`: no answer within the wait |
-| 400 | an `edgeReject` (`InvalidClOrdId`, `UnknownOrderRef`, ...) or a body that is not the JSON (`Unsupported`) |
+| 400 | `rejected`: an `edgeReject` (`InvalidClOrdId`, `UnknownOrderRef`, ...), or `Unsupported` with no report for a body that is not the JSON, an unknown query parameter or a path id that is not a `u64`. Both add `param` (the body field, query parameter or path id, as written; `body` for a body that is not a JSON object) and `detail` (what it takes, for people) (QA 39 N15) |
 | 401 | `NotAuthorized` |
 | 403 | `NotExternal`, `NotAuthorized` (an operator token, an account that cannot trade) |
 | 404 | `Unsupported` (REST order entry off), `SessionNotOpen` (`DELETE /api/v1/session` with none), `UnknownOrder` (a read) |

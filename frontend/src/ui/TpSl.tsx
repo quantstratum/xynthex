@@ -234,6 +234,17 @@ export function TpSlFields({
   // form's own line, kept when empty, and as Place's title.
   const empty = tpSlLevelsProblem(tp, sl);
   const blocked = fieldBad ?? empty;
+  // Why Place waits, said whole on the form's line under it and in its
+  // title, the field named (QA 39 N16): a field's own line is one line
+  // high and cut with an ellipsis where the field is narrow (the Stop
+  // tab's pair), which lost "the tick 0.01".
+  const named = (field: string, problem: string) => problem.replace(/^Price\b/, `${field} price`);
+  const why =
+    tpBad !== null
+      ? named('Take profit', tpBad)
+      : slBad !== null
+        ? named('Stop loss', slBad)
+        : (qtyBad ?? empty);
   // A field's line, kept when empty: one line high, so nothing under it
   // moves as a problem comes and goes; the whole sentence is its title.
   const line = (id: string, problem: string | null) => (
@@ -365,8 +376,8 @@ export function TpSlFields({
         className={`${ui.button} ${ui.small}`}
         aria-disabled={!live || orders.pending('placeTrigger') || blocked !== null}
         disabled={!live || blocked !== null}
-        title={blocked ?? undefined}
-        aria-describedby={fieldBad === null && empty !== null ? formLineId : undefined}
+        title={why ?? undefined}
+        aria-describedby={why === null ? undefined : formLineId}
         onClick={() => {
           if (orders.pending('placeTrigger') || blocked !== null) return;
           if (across.length > 0) setConfirm(across);
@@ -375,14 +386,15 @@ export function TpSlFields({
       >
         Place TP/SL
       </button>
-      {/* The form's line under Place, one line high whatever it says (QA 78). */}
+      {/* The form's line under Place, kept when empty (QA 78): why Place
+          waits, in full; a field's problem may wrap to a second line (N16). */}
       <span
         id={formLineId}
-        className={`${ui.caption} ${ui.muted} ${ui.fieldLine}`}
+        className={`${ui.caption} ${fieldBad === null ? ui.muted : `${ui.fieldError} ${ui.fieldLineWrap}`} ${ui.fieldLine}`}
         aria-live="polite"
-        {...(empty === null ? {} : { title: empty })}
+        {...(why === null ? {} : { title: why })}
       >
-        {empty}
+        {why}
       </span>
       {shut !== null && (
         <p className={ui.muted} role="status">

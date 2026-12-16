@@ -2,12 +2,12 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Xynthex REST API",
-    "description": "Queries and order entry of the Xynthex exchange: the run's status, reference data, books, recent trades, candles, the token's own account views, and orders and trigger orders (tag Orders) through the account's REST session, answered with the venue's own reports and the WebSocket's reasons.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Authentication.** Every route but `GET /api/v1/status` and this document needs a bearer token, market data included: the server authenticates every client, and the token decides the feed you read. Without a valid one the answer is 401 `NotAuthorized`; an API key without the `trade` scope (an `account` only key) is 403 `MissingScope`.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A request body that is not the route's JSON (an unknown field included) is 400 `Unsupported`. A path id that is not a number of its type (`u32`; `u64` for order and client ids) is a plain text 400, an unknown path an empty 404.\n\n**Rate limits.** Every request counts against its token's account and its client address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in seconds: wait that long before the next request.",
+    "description": "Queries and order entry of the Xynthex exchange: the run's status, reference data, books, recent trades, candles, the token's own account views, and orders and trigger orders (tag Orders) through the account's REST session, answered with the venue's own reports and the WebSocket's reasons.\n\n**Wire units.** No value is a JSON floating point number. Integers that can exceed 2^53 (`u64`, `u128`, `i128`) are strings of decimal digits; published decimals are strings exactly as published (`-?[0-9]+(\\.[0-9]+)?`, scale kept); `u32` ids are JSON numbers.\n\n**Versioning.** Within `/api/v1` the server may add fields to an answer and names to an enumerated value: ignore a field you do not know and keep an unknown name as unknown.\n\n**Authentication.** Every route but `GET /api/v1/status` and this document needs a bearer token, market data included: the server authenticates every client, and the token decides the feed you read. Without a valid one the answer is 401 `NotAuthorized`; an API key without the `trade` scope (an `account` only key) is 403 `MissingScope`.\n\n**Consistency.** Market data answers are read from your feed's released view at a release boundary and carry that release as `feedSeq` and `releaseT`, the counters of the WebSocket stream.\n\n**Errors.** An error answer is `{\"reason\": \"...\"}`: a stable name, sometimes followed by `:` and a detail (`IngressFull:hub`); match on the part before the colon. A request body that is not the route's JSON (an unknown field included) is 400 `Unsupported`. A 400 `Unsupported` of the positions, fills and order routes also names what is wrong: `param` (the query parameter, body field or path id, as written) and `detail` (what it takes; for people, do not match on it). An order or client id in a path that is not a `u64` is such a 400; an instrument id that is not a `u32` is a plain text 400, an unknown path an empty 404.\n\n**Rate limits.** Every request counts against its token's account and its client address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in seconds: wait that long before the next request.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.2"
+    "version": "1.2.3"
   },
   "servers": [
     {
@@ -1367,7 +1367,7 @@
           "Orders"
         ],
         "summary": "Place a stop, stop limit or take profit order",
-        "description": "A trigger rests at the venue and fires its child order when `source` (`last`, `mark` or `index`) reaches `level` from the `op` side: a stop is a market child, a stop limit a limit child, a take profit a market or limit child on the profit side. `reduceOnly` clips the child to the position when it fires; triggers of one `oco` group cancel each other when one fires. The child's `clOrdId` is the trigger's. Idempotent by `clOrdId` as `POST /api/v1/orders`. The open ones are `GET /api/v1/triggers`.",
+        "description": "A trigger rests at the venue and fires its child order when `source` (`last`, `mark` or `index`) reaches `level` from the `op` side: a stop is a market child, a stop limit a limit child, a take profit a market or limit child on the profit side. `reduceOnly` clips the child to the position when it fires; triggers of one `oco` group cancel each other when one fires. The child's `clOrdId` is the trigger's. Idempotent by `clOrdId` as `POST /api/v1/orders`. The open ones are `GET /api/v1/triggers`. `side`, `source`, `op`, `ordType` and `tif` are taken in any case. A 400 names the field it is about in `param`, with what it takes in `detail`.",
         "operationId": "placeTrigger",
         "requestBody": {
           "content": {
@@ -1401,11 +1401,28 @@
             }
           },
           "400": {
-            "description": "Refused by the edge (`edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`).",
+            "description": "`outcome` `rejected`. Refused by the edge (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report). `param` names the field (`op`, `level`, `tif`; `body` for a body that is not a JSON object) and `detail` says what it takes.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderAnswer"
+                },
+                "example": {
+                  "detail": "atOrAbove or atOrBelow",
+                  "outcome": "rejected",
+                  "param": "op",
+                  "reason": "Unsupported",
+                  "reports": [
+                    {
+                      "clOrdId": "8",
+                      "orderId": "0",
+                      "reason": "Unsupported",
+                      "refTemplate": "placeTrigger",
+                      "reqRef": "2",
+                      "text": "",
+                      "type": "edgeReject"
+                    }
+                  ]
                 }
               }
             }
@@ -2116,7 +2133,7 @@
           "Orders"
         ],
         "summary": "Place a limit or market order",
-        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
         "operationId": "placeOrder",
         "requestBody": {
           "content": {
@@ -2150,11 +2167,28 @@
             }
           },
           "400": {
-            "description": "Refused by the edge before the venue (an `edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`{\"reason\": \"Unsupported\"}`).",
+            "description": "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`). `param` names the field (`tif`, `price`, `side`; `body` for a body that is not a JSON object) and `detail` says what it takes.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderAnswer"
+                },
+                "example": {
+                  "detail": "gtc, ioc or fok",
+                  "outcome": "rejected",
+                  "param": "tif",
+                  "reason": "Unsupported",
+                  "reports": [
+                    {
+                      "clOrdId": "7",
+                      "orderId": "0",
+                      "reason": "Unsupported",
+                      "refTemplate": "newOrder",
+                      "reqRef": "1",
+                      "text": "",
+                      "type": "edgeReject"
+                    }
+                  ]
                 }
               }
             }
@@ -2323,11 +2357,18 @@
             }
           },
           "400": {
-            "description": "Refused by the edge (an `edgeReject`: `Unsupported` for a `side` that is not `buy` or `sell`), or a query key or value that is not this one (`{\"reason\": \"Unsupported\"}`).",
+            "description": "`outcome` `rejected`, `reason` `Unsupported`: a `side` that is not `buy` or `sell` in any case (an `edgeReject` in `reports`), or a query key or value that is not one of this route's (no report). `param` names the parameter and `detail` says what it takes.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MassCancelAnswer"
+                },
+                "example": {
+                  "detail": "true or false",
+                  "outcome": "rejected",
+                  "param": "triggers",
+                  "reason": "Unsupported",
+                  "reports": []
                 }
               }
             }
@@ -2449,7 +2490,7 @@
           {
             "name": "orderId",
             "in": "path",
-            "description": "The venue's order id. Not a `u64`: a plain text 400.",
+            "description": "The venue's order id. Not a `u64`: 400 `Unsupported` naming `orderId`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -2470,11 +2511,16 @@
             }
           },
           "400": {
-            "description": "The id is not a `u64`: a plain text answer.",
+            "description": "The id is not a `u64`: `Unsupported`, with `param` `orderId` and `detail`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "the venue's order id, a decimal integer 0 to 18446744073709551615",
+                  "param": "orderId",
+                  "reason": "Unsupported"
                 }
               }
             }
@@ -2571,7 +2617,7 @@
           {
             "name": "orderId",
             "in": "path",
-            "description": "The venue's order id. Not a `u64`: a plain text 400.",
+            "description": "The venue's order id. Not a `u64`: 400 `Unsupported` naming `orderId`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -2612,11 +2658,18 @@
             }
           },
           "400": {
-            "description": "Refused by the edge (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).",
+            "description": "`outcome` `rejected`: refused by the edge (an `edgeReject` in `reports`), or `Unsupported` with no report for a body that is not this JSON or an id that is not a `u64`. `param` names the field or path id (`price`, `qty`, `orderId`) and `detail` says what it takes.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderAnswer"
+                },
+                "example": {
+                  "detail": "ticks, a digit string: an integer number of ticks (price / tick), not a decimal price",
+                  "outcome": "rejected",
+                  "param": "price",
+                  "reason": "Unsupported",
+                  "reports": []
                 }
               }
             }
@@ -2736,7 +2789,7 @@
           {
             "name": "orderId",
             "in": "path",
-            "description": "The venue's order id. Not a `u64`: a plain text 400.",
+            "description": "The venue's order id. Not a `u64`: 400 `Unsupported` naming `orderId`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -2767,11 +2820,18 @@
             }
           },
           "400": {
-            "description": "The id is not a `u64`: a plain text answer.",
+            "description": "The id is not a `u64`: `outcome` `rejected`, `reason` `Unsupported`, with `param` `orderId` and `detail`, no report.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/OrderAnswer"
+                },
+                "example": {
+                  "detail": "the venue's order id, a decimal integer 0 to 18446744073709551615",
+                  "outcome": "rejected",
+                  "param": "orderId",
+                  "reason": "Unsupported",
+                  "reports": []
                 }
               }
             }
@@ -2893,7 +2953,7 @@
           {
             "name": "clOrdId",
             "in": "path",
-            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "description": "Your client id in the REST session. Not a `u64`: 400 `Unsupported`\nnaming `clOrdId`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -2914,11 +2974,16 @@
             }
           },
           "400": {
-            "description": "The id is not a `u64`: a plain text answer.",
+            "description": "The id is not a `u64`: `Unsupported`, with `param` `clOrdId` and `detail`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "your client id, a decimal integer 0 to 18446744073709551615",
+                  "param": "clOrdId",
+                  "reason": "Unsupported"
                 }
               }
             }
@@ -3015,7 +3080,7 @@
           {
             "name": "clOrdId",
             "in": "path",
-            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "description": "Your client id in the REST session. Not a `u64`: 400 `Unsupported`\nnaming `clOrdId`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -3056,11 +3121,28 @@
             }
           },
           "400": {
-            "description": "`UnknownOrderRef` and the other edge refusals (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).",
+            "description": "`outcome` `rejected`: `UnknownOrderRef` and the other edge refusals (an `edgeReject` in `reports`), or `Unsupported` with no report for a body that is not this JSON or an id that is not a `u64`. `param` names the field or path id (`clOrdId`, `price`, `qty`) and `detail` says what it takes.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderAnswer"
+                },
+                "example": {
+                  "detail": "the clOrdId of an open order your REST session placed",
+                  "outcome": "rejected",
+                  "param": "clOrdId",
+                  "reason": "UnknownOrderRef",
+                  "reports": [
+                    {
+                      "clOrdId": "7",
+                      "orderId": "0",
+                      "reason": "UnknownOrderRef",
+                      "refTemplate": "replaceOrder",
+                      "reqRef": "3",
+                      "text": "",
+                      "type": "edgeReject"
+                    }
+                  ]
                 }
               }
             }
@@ -3180,7 +3262,7 @@
           {
             "name": "clOrdId",
             "in": "path",
-            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "description": "Your client id in the REST session. Not a `u64`: 400 `Unsupported`\nnaming `clOrdId`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -3211,11 +3293,18 @@
             }
           },
           "400": {
-            "description": "`UnknownOrderRef` (`edgeReject`), or an id that is not a `u64` (plain text).",
+            "description": "`outcome` `rejected`: `UnknownOrderRef` (an `edgeReject` in `reports`), or `Unsupported` with no report for an id that is not a `u64`; `param` `clOrdId` and `detail` say which and why.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderAnswer"
+                },
+                "example": {
+                  "detail": "your client id, a decimal integer 0 to 18446744073709551615",
+                  "outcome": "rejected",
+                  "param": "clOrdId",
+                  "reason": "Unsupported",
+                  "reports": []
                 }
               }
             }
@@ -3337,7 +3426,7 @@
           {
             "name": "clOrdId",
             "in": "path",
-            "description": "Your client id in the REST session. Not a `u64`: a plain text 400.",
+            "description": "Your client id in the REST session. Not a `u64`: 400 `Unsupported`\nnaming `clOrdId`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -3368,11 +3457,28 @@
             }
           },
           "400": {
-            "description": "`InvalidClOrdId` (`edgeReject`), or an id that is not a `u64` (plain text).",
+            "description": "`outcome` `rejected`: `InvalidClOrdId` for 0 (an `edgeReject` in `reports`), or `Unsupported` with no report for an id that is not a `u64`; `param` `clOrdId` and `detail` say which and why.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderAnswer"
+                },
+                "example": {
+                  "detail": "your client id of the trigger, not 0",
+                  "outcome": "rejected",
+                  "param": "clOrdId",
+                  "reason": "InvalidClOrdId",
+                  "reports": [
+                    {
+                      "clOrdId": "0",
+                      "orderId": "0",
+                      "reason": "InvalidClOrdId",
+                      "refTemplate": "cancelTrigger",
+                      "reqRef": "4",
+                      "text": "",
+                      "type": "edgeReject"
+                    }
+                  ]
                 }
               }
             }
@@ -4285,7 +4391,7 @@
           },
           "param": {
             "type": "string",
-            "description": "With a 400 `Unsupported` for a query or path parameter that is\nnot valid (`GET /api/v1/positions`, `/positions/{positionId}`,\n`/fills`): the parameter, as written in the request (`limit`,\n`includeGreeks`, `positionId`). Absent otherwise.",
+            "description": "With a 400 `Unsupported` for a query or path parameter that is\nnot valid (`GET /api/v1/positions`, `/positions/{positionId}`,\n`/fills`, `/orders/{orderId}`, `/client-orders/{clOrdId}`): the\nparameter, as written in the request (`limit`, `includeGreeks`,\n`positionId`, `orderId`). Absent otherwise.",
             "example": "limit"
           },
           "detail": {
@@ -5153,6 +5259,16 @@
             "type": "string",
             "description": "For `rejected`: the reason (`reason` of the `edgeReject` or the\n`massCancelRejected`)."
           },
+          "param": {
+            "type": "string",
+            "description": "With a 400 that one field explains (QA 39 N15): the body field,\nquery parameter or path id, as written in the request (`tif`,\n`price`, `orderId`); `body` for a body that is not a JSON object.\nAbsent otherwise.",
+            "example": "tif"
+          },
+          "detail": {
+            "type": "string",
+            "description": "With `param`: what it takes, or why it was refused (`gtc, ioc or\nfok`). For people; do not match on it.",
+            "example": "gtc, ioc or fok"
+          },
           "orders": {
             "type": "integer",
             "format": "int32",
@@ -5328,6 +5444,16 @@
           "reason": {
             "type": "string",
             "description": "For `rejected`: the reason, the WebSocket's own string (`reason` of\nits `edgeReject`, `orderRejected`, `replaceRejected`,\n`cancelRejected` or `triggerRejected`)."
+          },
+          "param": {
+            "type": "string",
+            "description": "With a 400 that one field explains (QA 39 N15): the body field,\nquery parameter or path id, as written in the request (`tif`,\n`price`, `orderId`); `body` for a body that is not a JSON object.\nAbsent otherwise.",
+            "example": "tif"
+          },
+          "detail": {
+            "type": "string",
+            "description": "With `param`: what it takes, or why it was refused (`gtc, ioc or\nfok`). For people; do not match on it.",
+            "example": "gtc, ioc or fok"
           },
           "orderId": {
             "$ref": "#/components/schemas/U64",

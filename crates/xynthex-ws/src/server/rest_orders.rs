@@ -98,6 +98,173 @@ pub(super) fn extra_slot(s: &Shared) -> u32 {
     u32::from(s.cfg.rest_orders.enabled && s.orders.is_some())
 }
 
+// ----- the bad requests (QA 39 N15) -----
+
+/// A field of an order request, query parameter or path id that is not
+/// valid: its name as the request wrote it and what it takes. The 400
+/// keeps its `reason` (clients match on it) and adds `param` and `detail`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Bad {
+    param: String,
+    detail: String,
+}
+
+impl Bad {
+    fn new(param: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            param: param.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// The 400 of a write route: an [`OrderAnswer`] `rejected`
+    /// `Unsupported`, no report.
+    fn answer(self) -> Response {
+        let answer = OrderAnswer {
+            outcome: "rejected".to_owned(),
+            reason: Some(S1::Unsupported.name().to_owned()),
+            param: Some(self.param),
+            detail: Some(self.detail),
+            order_id: None,
+            cl_ord_id: None,
+            trigger_id: None,
+            status: None,
+            cum_qty: None,
+            leaves: None,
+            reports: Vec::new(),
+        };
+        (StatusCode::BAD_REQUEST, axum::Json(answer)).into_response()
+    }
+
+    /// The 400 of a mass cancel: a [`MassCancelAnswer`] `rejected`
+    /// `Unsupported`, no report.
+    fn mass_answer(self) -> Response {
+        let answer = MassCancelAnswer {
+            outcome: "rejected".to_owned(),
+            reason: Some(S1::Unsupported.name().to_owned()),
+            param: Some(self.param),
+            detail: Some(self.detail),
+            orders: None,
+            triggers_cancelled: None,
+            reports: Vec::new(),
+        };
+        (StatusCode::BAD_REQUEST, axum::Json(answer)).into_response()
+    }
+
+    /// The 400 of a read route: an [`ErrorBody`], as `GET /api/v1/fills`.
+    fn error(self) -> Response {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({
+                "reason": S1::Unsupported.name(),
+                "param": self.param,
+                "detail": self.detail,
+            })),
+        )
+            .into_response()
+    }
+}
+
+/// One field of a request body: its JSON name, whether it must be there,
+/// whether a value is of its type, and what it takes.
+struct Field {
+    name: &'static str,
+    required: bool,
+    fits: fn(&Value) -> bool,
+    detail: &'static str,
+}
+
+impl Field {
+    const fn required(name: &'static str, fits: fn(&Value) -> bool, detail: &'static str) -> Self {
+        Self {
+            name,
+            required: true,
+            fits,
+            detail,
+        }
+    }
+
+    const fn optional(name: &'static str, fits: fn(&Value) -> bool, detail: &'static str) -> Self {
+        Self {
+            name,
+            required: false,
+            fits,
+            detail,
+        }
+    }
+}
+
+/// The value deserializes as a `T`.
+fn is<T: for<'de> Deserialize<'de>>(v: &Value) -> bool {
+    T::deserialize(v).is_ok()
+}
+
+/// `v` as the one of `names` it equals in any case; unchanged when none.
+fn canonical(v: &mut String, names: &[&str]) {
+    if let Some(n) = names.iter().find(|n| n.eq_ignore_ascii_case(v)) {
+        (*n).clone_into(v);
+    }
+}
+
+const SIDES: [&str; 2] = ["buy", "sell"];
+const ORD_TYPES: [&str; 2] = ["limit", "market"];
+const TIFS: [&str; 3] = ["gtc", "ioc", "fok"];
+const SOURCES: [&str; 3] = ["last", "mark", "index"];
+const OPS: [&str; 2] = ["atOrAbove", "atOrBelow"];
+
+const CL_ORD_ID: &str = "a digit string, 1 to 18446744073709551615";
+const INSTRUMENT: &str = "an instrument id, a number 0 to 4294967295";
+const SIDE: &str = "buy or sell";
+const QTY: &str = "lots, a digit string, 1 to 18446744073709551615";
+const LOTS: &str = "lots, a digit string";
+const ORD_TYPE: &str = "limit or market";
+const TICKS: &str =
+    "ticks, a digit string: an integer number of ticks (price / tick), not a decimal price";
+const PRICE: &str = "ticks, a digit string: an integer number of ticks (price / tick), not a decimal price; absent or \"0\" for a market order";
+const TIF: &str = "gtc, ioc or fok";
+const BOOL: &str = "true or false";
+const SOURCE: &str = "last, mark or index";
+const OP: &str = "atOrAbove or atOrBelow";
+const LEVEL: &str = "ticks, a digit string: an integer number of ticks (price / tick), not 0";
+const CHILD_PRICE: &str = "ticks, a digit string: an integer number of ticks (price / tick); not 0 for a limit child, absent or \"0\" for a market child";
+const CHILD_TIF: &str = "gtc, ioc or fok for a limit child; absent for a market child";
+const OCO: &str = "a group id, a digit string; absent or \"0\" for none";
+const ORDER_ID: &str = "the venue's order id, a decimal integer 0 to 18446744073709551615";
+const CLIENT_ID: &str = "your client id, a decimal integer 0 to 18446744073709551615";
+const UNKNOWN_REF: &str = "the clOrdId of an open order your REST session placed";
+
+/// A path id, or the [`Bad`] naming it.
+fn path_id(raw: &str, param: &'static str, detail: &'static str) -> Result<u64, Bad> {
+    raw.parse().map_err(|_| Bad::new(param, detail))
+}
+
+/// Why a body that does not deserialize was refused: the first field
+/// that is unknown, missing or not of its type, or `body`.
+fn diagnose(bytes: &[u8], fields: &[Field]) -> Bad {
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(bytes) else {
+        return Bad::new("body", "a JSON object with the request's fields");
+    };
+    if let Some(k) = map
+        .keys()
+        .find(|k| !fields.iter().any(|f| f.name == k.as_str()))
+    {
+        return Bad::new(k.as_str(), "not a field of this request");
+    }
+    for f in fields {
+        match map.get(f.name) {
+            None if f.required => return Bad::new(f.name, format!("required: {}", f.detail)),
+            Some(v) if !(f.fits)(v) => return Bad::new(f.name, f.detail),
+            _ => {}
+        }
+    }
+    Bad::new("body", "a JSON object with each field once")
+}
+
+/// A request body, or the [`Bad`] naming its field.
+fn body<T: for<'de> Deserialize<'de>>(bytes: &[u8], fields: &[Field]) -> Result<T, Bad> {
+    serde_json::from_slice(bytes).map_err(|_| diagnose(bytes, fields))
+}
+
 // ----- the requests -----
 
 /// `POST /api/v1/orders`: a new order, the fields of the WS `newOrder`.
@@ -139,6 +306,44 @@ pub struct NewOrderBody {
 }
 
 impl NewOrderBody {
+    /// The fields of the body, for naming the one that is not valid.
+    const FIELDS: &'static [Field] = &[
+        Field::required("clOrdId", is::<Digits>, CL_ORD_ID),
+        Field::required("instrument", is::<u32>, INSTRUMENT),
+        Field::required("side", is::<String>, SIDE),
+        Field::required("qty", is::<Digits>, QTY),
+        Field::required("ordType", is::<String>, ORD_TYPE),
+        Field::optional("price", is::<Option<Digits128>>, PRICE),
+        Field::optional("tif", is::<Option<String>>, TIF),
+        Field::optional("postOnly", is::<bool>, BOOL),
+        Field::optional("reduceOnly", is::<bool>, BOOL),
+    ];
+
+    /// The names in their canonical case (`IOC` is `ioc`), as the GET
+    /// routes take theirs; a name that is none is left for the edge.
+    fn normalize(&mut self) {
+        canonical(&mut self.side, &SIDES);
+        canonical(&mut self.ord_type, &ORD_TYPES);
+        if let Some(t) = &mut self.tif {
+            canonical(t, &TIFS);
+        }
+    }
+
+    /// The field an edge refusal of this body is about.
+    fn explain(&self, reason: &str) -> Option<Bad> {
+        match reason {
+            "InvalidClOrdId" => Some(Bad::new("clOrdId", CL_ORD_ID)),
+            "InvalidQuantity" => Some(Bad::new("qty", QTY)),
+            "InvalidPrice" => Some(Bad::new("price", "absent or \"0\" for a market order")),
+            "Unsupported" if !SIDES.contains(&self.side.as_str()) => Some(Bad::new("side", SIDE)),
+            "Unsupported" if !ORD_TYPES.contains(&self.ord_type.as_str()) => {
+                Some(Bad::new("ordType", ORD_TYPE))
+            }
+            "Unsupported" => Some(Bad::new("tif", TIF)),
+            _ => None,
+        }
+    }
+
     /// The WS frame of the request.
     fn client(&self, req_id: u64) -> OrderClient {
         OrderClient::NewOrder {
@@ -166,19 +371,37 @@ struct MassCancelAsk {
 }
 
 impl MassCancelAsk {
-    /// The query's fields; `None` for an unknown key or a value out of
-    /// its type.
-    fn of(q: &BTreeMap<String, String>) -> Option<Self> {
+    /// The query's fields, `side` in any case; an unknown key or a value
+    /// out of its type is named (QA 39 N15).
+    fn of(q: &BTreeMap<String, String>) -> Result<Self, Bad> {
         let mut ask = Self::default();
         for (k, v) in q {
             match k.as_str() {
-                "instrument" => ask.instrument = Some(v.parse().ok()?),
-                "side" => ask.side = Some(v.clone()),
-                "triggers" => ask.triggers = v.parse().ok()?,
-                _ => return None,
+                "instrument" => {
+                    ask.instrument = Some(v.parse().map_err(|_| Bad::new(k, INSTRUMENT))?);
+                }
+                "side" => {
+                    let mut side = v.clone();
+                    canonical(&mut side, &SIDES);
+                    ask.side = Some(side);
+                }
+                "triggers" => {
+                    ask.triggers = v.parse().map_err(|_| Bad::new(k, BOOL))?;
+                }
+                _ => {
+                    return Err(Bad::new(
+                        k,
+                        "not a parameter of this route: instrument, side or triggers",
+                    ));
+                }
             }
         }
-        Some(ask)
+        Ok(ask)
+    }
+
+    /// The parameter an edge refusal of this mass cancel is about.
+    fn explain(&self, reason: &str) -> Option<Bad> {
+        (reason == "Unsupported" && self.side.is_some()).then(|| Bad::new("side", SIDE))
     }
 
     /// The WS frame of the request.
@@ -215,6 +438,14 @@ pub struct ReplaceBody {
     pub price: Digits128,
     /// The new quantity, lots.
     pub qty: Digits,
+}
+
+impl ReplaceBody {
+    /// The fields of the body, for naming the one that is not valid.
+    const FIELDS: &'static [Field] = &[
+        Field::required("price", is::<Digits128>, TICKS),
+        Field::required("qty", is::<Digits>, LOTS),
+    ];
 }
 
 /// `POST /api/v1/triggers`: a stop, stop limit or take profit order, the
@@ -265,6 +496,60 @@ pub struct PlaceTriggerBody {
 }
 
 impl PlaceTriggerBody {
+    /// The fields of the body, for naming the one that is not valid.
+    const FIELDS: &'static [Field] = &[
+        Field::required("clOrdId", is::<Digits>, CL_ORD_ID),
+        Field::required("instrument", is::<u32>, INSTRUMENT),
+        Field::required("side", is::<String>, SIDE),
+        Field::required("qty", is::<Digits>, QTY),
+        Field::required("source", is::<String>, SOURCE),
+        Field::required("op", is::<String>, OP),
+        Field::required("level", is::<Digits128>, LEVEL),
+        Field::required("ordType", is::<String>, ORD_TYPE),
+        Field::optional("price", is::<Option<Digits128>>, CHILD_PRICE),
+        Field::optional("tif", is::<Option<String>>, CHILD_TIF),
+        Field::optional("reduceOnly", is::<bool>, BOOL),
+        Field::optional("oco", is::<Option<Digits>>, OCO),
+    ];
+
+    /// The names in their canonical case (`atorbelow` is `atOrBelow`).
+    fn normalize(&mut self) {
+        canonical(&mut self.side, &SIDES);
+        canonical(&mut self.source, &SOURCES);
+        canonical(&mut self.op, &OPS);
+        canonical(&mut self.ord_type, &ORD_TYPES);
+        if let Some(t) = &mut self.tif {
+            canonical(t, &TIFS);
+        }
+    }
+
+    /// The field an edge refusal of this body is about, in the edge's
+    /// order of checks.
+    fn explain(&self, reason: &str) -> Option<Bad> {
+        let limit = self.ord_type == "limit";
+        let price = self.price.map_or(0, |p| p.0);
+        match reason {
+            "InvalidClOrdId" => Some(Bad::new("clOrdId", CL_ORD_ID)),
+            "InvalidQuantity" => Some(Bad::new("qty", QTY)),
+            "InvalidPrice" if self.level.0 == 0 => Some(Bad::new("level", LEVEL)),
+            "InvalidPrice" if limit && price == 0 => {
+                Some(Bad::new("price", "ticks, not 0, for a limit child"))
+            }
+            "InvalidPrice" => Some(Bad::new("price", "absent or \"0\" for a market child")),
+            "Unsupported" if !SIDES.contains(&self.side.as_str()) => Some(Bad::new("side", SIDE)),
+            "Unsupported" if !SOURCES.contains(&self.source.as_str()) => {
+                Some(Bad::new("source", SOURCE))
+            }
+            "Unsupported" if !OPS.contains(&self.op.as_str()) => Some(Bad::new("op", OP)),
+            "Unsupported" if !ORD_TYPES.contains(&self.ord_type.as_str()) => {
+                Some(Bad::new("ordType", ORD_TYPE))
+            }
+            "Unsupported" if limit => Some(Bad::new("tif", TIF)),
+            "Unsupported" => Some(Bad::new("tif", "absent for a market child")),
+            _ => None,
+        }
+    }
+
     /// The WS frame of the request.
     fn client(&self, req_id: u64) -> OrderClient {
         let tif = self.tif.clone().unwrap_or_else(|| {
@@ -354,6 +639,18 @@ pub struct OrderAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub reason: Option<String>,
+    /// With a 400 that one field explains (QA 39 N15): the body field,
+    /// query parameter or path id, as written in the request (`tif`,
+    /// `price`, `orderId`); `body` for a body that is not a JSON object.
+    /// Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "tif")]
+    pub param: Option<String>,
+    /// With `param`: what it takes, or why it was refused (`gtc, ioc or
+    /// fok`). For people; do not match on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "gtc, ioc or fok")]
+    pub detail: Option<String>,
     /// The venue's order id, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -400,6 +697,18 @@ pub struct MassCancelAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub reason: Option<String>,
+    /// With a 400 that one field explains (QA 39 N15): the body field,
+    /// query parameter or path id, as written in the request (`tif`,
+    /// `price`, `orderId`); `body` for a body that is not a JSON object.
+    /// Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "tif")]
+    pub param: Option<String>,
+    /// With `param`: what it takes, or why it was refused (`gtc, ioc or
+    /// fok`). For people; do not match on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "gtc, ioc or fok")]
+    pub detail: Option<String>,
     /// For `accepted`: the orders it cancelled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -476,7 +785,7 @@ pub struct SessionAnswer {
 #[into_params(parameter_in = Path, rename_all = "camelCase")]
 #[allow(dead_code)] // documentation of the path
 pub(crate) struct OrderIdPath {
-    /// The venue's order id. Not a `u64`: a plain text 400.
+    /// The venue's order id. Not a `u64`: 400 `Unsupported` naming `orderId`.
     order_id: u64,
 }
 
@@ -485,7 +794,8 @@ pub(crate) struct OrderIdPath {
 #[into_params(parameter_in = Path, rename_all = "camelCase")]
 #[allow(dead_code)] // documentation of the path
 pub(crate) struct ClOrdIdPath {
-    /// Your client id in the REST session. Not a `u64`: a plain text 400.
+    /// Your client id in the REST session. Not a `u64`: 400 `Unsupported`
+    /// naming `clOrdId`.
     cl_ord_id: u64,
 }
 
@@ -914,12 +1224,16 @@ async fn session_of(
     }
 }
 
-/// An edge refusal as the answer: 400 with its `edgeReject`.
-fn edge_answer(r: &EdgeRefusal) -> Response {
+/// An edge refusal as the answer: 400 with its `edgeReject`, and the
+/// field it is about when one is (QA 39 N15).
+fn edge_answer(r: &EdgeRefusal, bad: Option<Bad>) -> Response {
     let frame = serde_json::to_value(r.frame()).unwrap_or(Value::Null);
+    let (param, detail) = bad.map(|b| (b.param, b.detail)).unzip();
     let answer = OrderAnswer {
         outcome: "rejected".to_owned(),
         reason: Some(r.reason.to_owned()),
+        param,
+        detail,
         order_id: (r.order_id != 0).then_some(Digits(r.order_id)),
         cl_ord_id: (r.cl_ord_id != 0).then_some(Digits(r.cl_ord_id)),
         trigger_id: None,
@@ -932,12 +1246,15 @@ fn edge_answer(r: &EdgeRefusal) -> Response {
 }
 
 /// An edge refusal of a mass cancel as the answer: 400 with its
-/// `edgeReject`.
-fn mass_edge_answer(r: &EdgeRefusal) -> Response {
+/// `edgeReject`, and the parameter it is about when one is.
+fn mass_edge_answer(r: &EdgeRefusal, bad: Option<Bad>) -> Response {
     let frame = serde_json::to_value(r.frame()).unwrap_or(Value::Null);
+    let (param, detail) = bad.map(|b| (b.param, b.detail)).unzip();
     let answer = MassCancelAnswer {
         outcome: "rejected".to_owned(),
         reason: Some(r.reason.to_owned()),
+        param,
+        detail,
         orders: None,
         triggers_cancelled: None,
         reports: vec![frame],
@@ -954,6 +1271,8 @@ fn mass_cancel_answer(frames: Vec<Option<Value>>, done: bool) -> (StatusCode, Ma
     let mut answer = MassCancelAnswer {
         outcome: "pending".to_owned(),
         reason: None,
+        param: None,
+        detail: None,
         orders: None,
         triggers_cancelled: None,
         reports: Vec::new(),
@@ -1006,6 +1325,8 @@ fn order_answer(
     let answer = OrderAnswer {
         outcome: outcome.to_owned(),
         reason: rejected.and_then(answer_reason),
+        param: None,
+        detail: None,
         order_id: order
             .and_then(|f| digits(f, "orderId"))
             .filter(|d| d.0 != 0),
@@ -1085,6 +1406,25 @@ impl Ask {
         (cl != 0).then(|| (cl, body.to_string()))
     }
 
+    /// The field, parameter or path id an edge refusal of the request is
+    /// about (QA 39 N15).
+    fn explain(&self, reason: &str) -> Option<Bad> {
+        match self {
+            Self::New(b) => b.explain(reason),
+            Self::Trigger(b) => b.explain(reason),
+            Self::MassCancel(m) => m.explain(reason),
+            Self::Cancel(By::ClOrdId(_)) | Self::Replace(By::ClOrdId(_), _)
+                if reason == "UnknownOrderRef" =>
+            {
+                Some(Bad::new("clOrdId", UNKNOWN_REF))
+            }
+            Self::CancelTrigger(_) if reason == "InvalidClOrdId" => {
+                Some(Bad::new("clOrdId", "your client id of the trigger, not 0"))
+            }
+            Self::Cancel(_) | Self::Replace(..) | Self::CancelTrigger(_) => None,
+        }
+    }
+
     const fn is_trigger(&self) -> bool {
         matches!(self, Self::Trigger(_) | Self::CancelTrigger(_))
     }
@@ -1143,8 +1483,8 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
                 };
                 let command = match command {
                     Ok(c) => c,
-                    Err(r) if mass => return mass_edge_answer(&r),
-                    Err(r) => return edge_answer(&r),
+                    Err(r) if mass => return mass_edge_answer(&r, ask.explain(r.reason)),
+                    Err(r) => return edge_answer(&r, ask.explain(r.reason)),
                 };
                 st.last_req = req;
                 // Known before the push: its answer can be routed at once.
@@ -1198,12 +1538,6 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
     out
 }
 
-/// A request body, or 400 `Unsupported`.
-fn body<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Rejection> {
-    serde_json::from_slice(bytes)
-        .map_err(|_| reject(StatusCode::BAD_REQUEST, S1::Unsupported.name()))
-}
-
 // ----- the routes -----
 
 /// `POST /api/v1/orders`.
@@ -1213,12 +1547,12 @@ fn body<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Rejection> {
     tag = "Orders",
     operation_id = "placeOrder",
     summary = "Place a limit or market order",
-    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's.",
+    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
     request_body = NewOrderBody,
     responses(
         (status = 200, description = "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`. Retry with the same `clOrdId`, or read the order.", body = OrderAnswer),
-        (status = 400, description = "Refused by the edge before the venue (an `edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`{\"reason\": \"Unsupported\"}`).", body = OrderAnswer),
+        (status = 400, description = "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`). `param` names the field (`tif`, `price`, `side`; `body` for a body that is not a JSON object) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "tif", "detail": "gtc, ioc or fok", "reports": [{"type": "edgeReject", "refTemplate": "newOrder", "reqRef": "1", "clOrdId": "7", "orderId": "0", "reason": "Unsupported", "text": ""}]})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1238,9 +1572,12 @@ pub(super) async fn rest_place_order(
         Ok(c) => c,
         Err(e) => return *e,
     };
-    match body::<NewOrderBody>(&bytes) {
-        Ok(b) => submit(s, caller, Ask::New(b)).await,
-        Err(e) => *e,
+    match body::<NewOrderBody>(&bytes, NewOrderBody::FIELDS) {
+        Ok(mut b) => {
+            b.normalize();
+            submit(s, caller, Ask::New(b)).await
+        }
+        Err(bad) => bad.answer(),
     }
 }
 
@@ -1256,7 +1593,7 @@ pub(super) async fn rest_place_order(
     responses(
         (status = 200, description = "Applied: `orders` and `triggersCancelled` count what it cancelled.", body = MassCancelAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`. Read the orders.", body = MassCancelAnswer),
-        (status = 400, description = "Refused by the edge (an `edgeReject`: `Unsupported` for a `side` that is not `buy` or `sell`), or a query key or value that is not this one (`{\"reason\": \"Unsupported\"}`).", body = MassCancelAnswer),
+        (status = 400, description = "`outcome` `rejected`, `reason` `Unsupported`: a `side` that is not `buy` or `sell` in any case (an `edgeReject` in `reports`), or a query key or value that is not one of this route's (no report). `param` names the parameter and `detail` says what it takes.", body = MassCancelAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "triggers", "detail": "true or false", "reports": []})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1277,8 +1614,8 @@ pub(super) async fn rest_mass_cancel(
         Err(e) => return *e,
     };
     match MassCancelAsk::of(&q) {
-        Some(m) => submit(s, caller, Ask::MassCancel(m)).await,
-        None => error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
+        Ok(m) => submit(s, caller, Ask::MassCancel(m)).await,
+        Err(bad) => bad.mass_answer(),
     }
 }
 
@@ -1386,7 +1723,7 @@ async fn order_view(s: &Shared, caller: &Caller, order: OrderId, reason: S1) -> 
     params(OrderIdPath),
     responses(
         (status = 200, description = "The order.", body = OrderView),
-        (status = 400, description = "The id is not a `u64`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 400, description = "The id is not a `u64`: `Unsupported`, with `param` `orderId` and `detail`.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "orderId", "detail": "the venue's order id, a decimal integer 0 to 18446744073709551615"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "No such order of the account kept: `UnknownOrder`; REST order entry off: `Unsupported`.", body = ErrorBody, example = json!({"reason": "UnknownOrder"})),
@@ -1398,13 +1735,16 @@ async fn order_view(s: &Shared, caller: &Caller, order: OrderId, reason: S1) -> 
 pub(super) async fn rest_get_order(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(order): Path<u64>,
+    Path(raw): Path<String>,
 ) -> Response {
     let caller = match caller(&s, &headers, false) {
         Ok(c) => c,
         Err(e) => return *e,
     };
-    order_view(&s, &caller, OrderId(order), S1::UnknownOrder).await
+    match path_id(&raw, "orderId", ORDER_ID) {
+        Ok(order) => order_view(&s, &caller, OrderId(order), S1::UnknownOrder).await,
+        Err(bad) => bad.error(),
+    }
 }
 
 /// `PUT /api/v1/orders/{orderId}`.
@@ -1420,7 +1760,7 @@ pub(super) async fn rest_get_order(
     responses(
         (status = 200, description = "Replaced: `orderReplaced`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
-        (status = 400, description = "Refused by the edge (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
+        (status = 400, description = "`outcome` `rejected`: refused by the edge (an `edgeReject` in `reports`), or `Unsupported` with no report for a body that is not this JSON or an id that is not a `u64`. `param` names the field or path id (`price`, `qty`, `orderId`) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "price", "detail": "ticks, a digit string: an integer number of ticks (price / tick), not a decimal price", "reports": []})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1434,27 +1774,42 @@ pub(super) async fn rest_get_order(
 pub(super) async fn rest_replace_order(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(order): Path<u64>,
+    Path(raw): Path<String>,
     bytes: axum::body::Bytes,
 ) -> Response {
-    replace(s, &headers, By::OrderId(order), &bytes).await
+    let by = path_id(&raw, "orderId", ORDER_ID).map(By::OrderId);
+    replace(s, &headers, by, &bytes).await
 }
 
-async fn replace(s: Arc<Shared>, headers: &HeaderMap, by: By, bytes: &[u8]) -> Response {
+/// A replace after the route's checks: the path id, then the body.
+async fn replace(
+    s: Arc<Shared>,
+    headers: &HeaderMap,
+    by: Result<By, Bad>,
+    bytes: &[u8],
+) -> Response {
     let caller = match caller(&s, headers, false) {
         Ok(c) => c,
         Err(e) => return *e,
     };
-    match body::<ReplaceBody>(bytes) {
-        Ok(b) => submit(s, caller, Ask::Replace(by, b)).await,
-        Err(e) => *e,
+    let ask = by.and_then(|by| {
+        body::<ReplaceBody>(bytes, ReplaceBody::FIELDS).map(|b| Ask::Replace(by, b))
+    });
+    match ask {
+        Ok(ask) => submit(s, caller, ask).await,
+        Err(bad) => bad.answer(),
     }
 }
 
-async fn cancel(s: Arc<Shared>, headers: &HeaderMap, ask: Ask) -> Response {
-    match caller(&s, headers, true) {
-        Ok(c) => submit(s, c, ask).await,
-        Err(e) => *e,
+/// A cancel after the route's checks and its path id's.
+async fn cancel(s: Arc<Shared>, headers: &HeaderMap, ask: Result<Ask, Bad>) -> Response {
+    let caller = match caller(&s, headers, true) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    match ask {
+        Ok(ask) => submit(s, caller, ask).await,
+        Err(bad) => bad.answer(),
     }
 }
 
@@ -1470,7 +1825,7 @@ async fn cancel(s: Arc<Shared>, headers: &HeaderMap, ask: Ask) -> Response {
     responses(
         (status = 200, description = "Cancelled: `orderDone` with `cancelReason` `requested`.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
-        (status = 400, description = "The id is not a `u64`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 400, description = "The id is not a `u64`: `outcome` `rejected`, `reason` `Unsupported`, with `param` `orderId` and `detail`, no report.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "orderId", "detail": "the venue's order id, a decimal integer 0 to 18446744073709551615", "reports": []})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1484,9 +1839,10 @@ async fn cancel(s: Arc<Shared>, headers: &HeaderMap, ask: Ask) -> Response {
 pub(super) async fn rest_cancel_order(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(order): Path<u64>,
+    Path(raw): Path<String>,
 ) -> Response {
-    cancel(s, &headers, Ask::Cancel(By::OrderId(order))).await
+    let ask = path_id(&raw, "orderId", ORDER_ID).map(|o| Ask::Cancel(By::OrderId(o)));
+    cancel(s, &headers, ask).await
 }
 
 /// `GET /api/v1/client-orders/{clOrdId}`.
@@ -1500,7 +1856,7 @@ pub(super) async fn rest_cancel_order(
     params(ClOrdIdPath),
     responses(
         (status = 200, description = "The order.", body = OrderView),
-        (status = 400, description = "The id is not a `u64`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 400, description = "The id is not a `u64`: `Unsupported`, with `param` `clOrdId` and `detail`.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "clOrdId", "detail": "your client id, a decimal integer 0 to 18446744073709551615"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "No order of your REST session has this `clOrdId`: `UnknownOrderRef`; REST order entry off: `Unsupported`.", body = ErrorBody, example = json!({"reason": "UnknownOrderRef"})),
@@ -1512,11 +1868,15 @@ pub(super) async fn rest_cancel_order(
 pub(super) async fn rest_get_client_order(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(cl): Path<u64>,
+    Path(raw): Path<String>,
 ) -> Response {
     let caller = match caller(&s, &headers, false) {
         Ok(c) => c,
         Err(e) => return *e,
+    };
+    let cl = match path_id(&raw, "clOrdId", CLIENT_ID) {
+        Ok(cl) => cl,
+        Err(bad) => return bad.error(),
     };
     let order = s
         .rest_account(caller.account)
@@ -1541,7 +1901,7 @@ pub(super) async fn rest_get_client_order(
     responses(
         (status = 200, description = "Replaced.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
-        (status = 400, description = "`UnknownOrderRef` and the other edge refusals (`edgeReject`), a body that is not this JSON (`Unsupported`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
+        (status = 400, description = "`outcome` `rejected`: `UnknownOrderRef` and the other edge refusals (an `edgeReject` in `reports`), or `Unsupported` with no report for a body that is not this JSON or an id that is not a `u64`. `param` names the field or path id (`clOrdId`, `price`, `qty`) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "UnknownOrderRef", "param": "clOrdId", "detail": "the clOrdId of an open order your REST session placed", "reports": [{"type": "edgeReject", "refTemplate": "replaceOrder", "reqRef": "3", "clOrdId": "7", "orderId": "0", "reason": "UnknownOrderRef", "text": ""}]})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1555,10 +1915,11 @@ pub(super) async fn rest_get_client_order(
 pub(super) async fn rest_replace_client_order(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(cl): Path<u64>,
+    Path(raw): Path<String>,
     bytes: axum::body::Bytes,
 ) -> Response {
-    replace(s, &headers, By::ClOrdId(cl), &bytes).await
+    let by = path_id(&raw, "clOrdId", CLIENT_ID).map(By::ClOrdId);
+    replace(s, &headers, by, &bytes).await
 }
 
 /// `DELETE /api/v1/client-orders/{clOrdId}`.
@@ -1573,7 +1934,7 @@ pub(super) async fn rest_replace_client_order(
     responses(
         (status = 200, description = "Cancelled.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
-        (status = 400, description = "`UnknownOrderRef` (`edgeReject`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
+        (status = 400, description = "`outcome` `rejected`: `UnknownOrderRef` (an `edgeReject` in `reports`), or `Unsupported` with no report for an id that is not a `u64`; `param` `clOrdId` and `detail` say which and why.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "clOrdId", "detail": "your client id, a decimal integer 0 to 18446744073709551615", "reports": []})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1587,9 +1948,10 @@ pub(super) async fn rest_replace_client_order(
 pub(super) async fn rest_cancel_client_order(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(cl): Path<u64>,
+    Path(raw): Path<String>,
 ) -> Response {
-    cancel(s, &headers, Ask::Cancel(By::ClOrdId(cl))).await
+    let ask = path_id(&raw, "clOrdId", CLIENT_ID).map(|cl| Ask::Cancel(By::ClOrdId(cl)));
+    cancel(s, &headers, ask).await
 }
 
 /// `POST /api/v1/triggers`.
@@ -1599,12 +1961,12 @@ pub(super) async fn rest_cancel_client_order(
     tag = "Orders",
     operation_id = "placeTrigger",
     summary = "Place a stop, stop limit or take profit order",
-    description = "A trigger rests at the venue and fires its child order when `source` (`last`, `mark` or `index`) reaches `level` from the `op` side: a stop is a market child, a stop limit a limit child, a take profit a market or limit child on the profit side. `reduceOnly` clips the child to the position when it fires; triggers of one `oco` group cancel each other when one fires. The child's `clOrdId` is the trigger's. Idempotent by `clOrdId` as `POST /api/v1/orders`. The open ones are `GET /api/v1/triggers`.",
+    description = "A trigger rests at the venue and fires its child order when `source` (`last`, `mark` or `index`) reaches `level` from the `op` side: a stop is a market child, a stop limit a limit child, a take profit a market or limit child on the profit side. `reduceOnly` clips the child to the position when it fires; triggers of one `oco` group cancel each other when one fires. The child's `clOrdId` is the trigger's. Idempotent by `clOrdId` as `POST /api/v1/orders`. The open ones are `GET /api/v1/triggers`. `side`, `source`, `op`, `ordType` and `tif` are taken in any case. A 400 names the field it is about in `param`, with what it takes in `detail`.",
     request_body = PlaceTriggerBody,
     responses(
         (status = 200, description = "Accepted: `triggerAccepted` with its row.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
-        (status = 400, description = "Refused by the edge (`edgeReject`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`).", body = OrderAnswer),
+        (status = 400, description = "`outcome` `rejected`. Refused by the edge (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report). `param` names the field (`op`, `level`, `tif`; `body` for a body that is not a JSON object) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "op", "detail": "atOrAbove or atOrBelow", "reports": [{"type": "edgeReject", "refTemplate": "placeTrigger", "reqRef": "2", "clOrdId": "8", "orderId": "0", "reason": "Unsupported", "text": ""}]})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's (`NotExternal`), or cannot open an order session (`NotAuthorized`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1624,9 +1986,12 @@ pub(super) async fn rest_place_trigger(
         Ok(c) => c,
         Err(e) => return *e,
     };
-    match body::<PlaceTriggerBody>(&bytes) {
-        Ok(b) => submit(s, caller, Ask::Trigger(b)).await,
-        Err(e) => *e,
+    match body::<PlaceTriggerBody>(&bytes, PlaceTriggerBody::FIELDS) {
+        Ok(mut b) => {
+            b.normalize();
+            submit(s, caller, Ask::Trigger(b)).await
+        }
+        Err(bad) => bad.answer(),
     }
 }
 
@@ -1642,7 +2007,7 @@ pub(super) async fn rest_place_trigger(
     responses(
         (status = 200, description = "Cancelled: `triggerCancelled` with `reason` `requested`.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`.", body = OrderAnswer),
-        (status = 400, description = "`InvalidClOrdId` (`edgeReject`), or an id that is not a `u64` (plain text).", body = OrderAnswer),
+        (status = 400, description = "`outcome` `rejected`: `InvalidClOrdId` for 0 (an `edgeReject` in `reports`), or `Unsupported` with no report for an id that is not a `u64`; `param` `clOrdId` and `detail` say which and why.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "InvalidClOrdId", "param": "clOrdId", "detail": "your client id of the trigger, not 0", "reports": [{"type": "edgeReject", "refTemplate": "cancelTrigger", "reqRef": "4", "clOrdId": "0", "orderId": "0", "reason": "InvalidClOrdId", "text": ""}]})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1656,9 +2021,10 @@ pub(super) async fn rest_place_trigger(
 pub(super) async fn rest_cancel_trigger(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(cl): Path<u64>,
+    Path(raw): Path<String>,
 ) -> Response {
-    cancel(s, &headers, Ask::CancelTrigger(cl)).await
+    let ask = path_id(&raw, "clOrdId", CLIENT_ID).map(Ask::CancelTrigger);
+    cancel(s, &headers, ask).await
 }
 
 /// A parsed `GET /api/v1/fills` query.
@@ -2088,7 +2454,229 @@ mod tests {
             order_id: 0,
             reason: "InvalidClOrdId",
         };
-        let res = edge_answer(&r);
+        let res = edge_answer(&r, None);
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// The edge's refusal of a REST body, with the field it names.
+    fn refused(body: &str) -> (&'static str, Option<Bad>) {
+        let mut b: NewOrderBody = serde_json::from_str(body).expect("body");
+        b.normalize();
+        let ask = Ask::New(b);
+        let book = OrderBookOfSession::default();
+        let r = orders::command(&ask.client(1), SessionId(1), AccountId(1), &book)
+            .expect_err("refused");
+        (r.reason, ask.explain(r.reason))
+    }
+
+    /// QA 39 N15: a 400 of an order route names its field; `reason` is
+    /// the edge's, unchanged.
+    #[test]
+    fn an_edge_refusal_names_its_field() {
+        let base = json!({
+            "clOrdId": "7", "instrument": 3, "side": "buy", "qty": "2",
+            "ordType": "limit", "price": "101"
+        });
+        for (patch, reason, param) in [
+            (json!({"tif": "XYZ"}), "Unsupported", "tif"),
+            (json!({"side": "up"}), "Unsupported", "side"),
+            (json!({"ordType": "stop"}), "Unsupported", "ordType"),
+            (json!({"qty": "0"}), "InvalidQuantity", "qty"),
+            (json!({"clOrdId": "0"}), "InvalidClOrdId", "clOrdId"),
+        ] {
+            let mut v = base.clone();
+            for (k, x) in patch.as_object().expect("object") {
+                v[k] = x.clone();
+            }
+            let (r, bad) = refused(&v.to_string());
+            assert_eq!(
+                (r, bad.map(|b| b.param)),
+                (reason, Some(param.to_owned())),
+                "{patch}"
+            );
+        }
+        let (r, bad) = refused(
+            r#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"market","price":"5"}"#,
+        );
+        assert_eq!(
+            (r, bad.map(|b| b.param)),
+            ("InvalidPrice", Some("price".to_owned()))
+        );
+        let res = edge_answer(
+            &EdgeRefusal {
+                ref_template: "newOrder",
+                req_id: 1,
+                cl_ord_id: 7,
+                order_id: 0,
+                reason: "Unsupported",
+            },
+            Some(Bad::new("tif", TIF)),
+        );
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// Names are taken in any case, as the GET routes take `kind`.
+    #[test]
+    fn names_are_taken_in_any_case() {
+        let mut b: NewOrderBody = serde_json::from_str(
+            r#"{"clOrdId":"7","instrument":3,"side":"BUY","qty":"2","ordType":"Limit","price":"101","tif":"IOC"}"#,
+        )
+        .expect("body");
+        b.normalize();
+        assert_eq!(
+            (b.side.as_str(), b.ord_type.as_str(), b.tif.as_deref()),
+            ("buy", "limit", Some("ioc"))
+        );
+        let mut t: PlaceTriggerBody = serde_json::from_str(
+            r#"{"clOrdId":"7","instrument":3,"side":"Sell","qty":"1","source":"MARK","op":"atorbelow","level":"5","ordType":"MARKET"}"#,
+        )
+        .expect("body");
+        t.normalize();
+        assert_eq!(
+            (
+                t.side.as_str(),
+                t.source.as_str(),
+                t.op.as_str(),
+                t.ord_type.as_str()
+            ),
+            ("sell", "mark", "atOrBelow", "market")
+        );
+        let ask = Ask::Trigger(t);
+        assert!(orders::trigger(&ask.client(1), SessionId(1), AccountId(1)).is_ok());
+        let mut q = BTreeMap::new();
+        q.insert("side".to_owned(), "SELL".to_owned());
+        assert_eq!(
+            MassCancelAsk::of(&q).map(|m| m.side),
+            Ok(Some("sell".to_owned()))
+        );
+    }
+
+    /// A body that does not deserialize names its first bad field.
+    #[test]
+    fn a_body_that_is_not_the_json_names_its_field() {
+        let new = |b: &str| {
+            body::<NewOrderBody>(b.as_bytes(), NewOrderBody::FIELDS)
+                .map(|_| ())
+                .map_err(|bad| bad.param)
+        };
+        for (b, param) in [
+            (
+                r#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"limit","price":"100000.5"}"#,
+                "price",
+            ),
+            (
+                r#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"limit","price":100000}"#,
+                "price",
+            ),
+            (
+                r#"{"clOrdId":"7","instrument":"3","side":"buy","qty":"2","ordType":"limit"}"#,
+                "instrument",
+            ),
+            (
+                r#"{"clOrdId":"7","instrument":3,"side":"buy","ordType":"limit"}"#,
+                "qty",
+            ),
+            (
+                r#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"limit","expiry":"1"}"#,
+                "expiry",
+            ),
+            (
+                r#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"limit","postOnly":"yes"}"#,
+                "postOnly",
+            ),
+            (
+                r#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"limit","tif":5}"#,
+                "tif",
+            ),
+            ("not json", "body"),
+            ("[1]", "body"),
+            (
+                r#"{"clOrdId":"7","clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"limit"}"#,
+                "body",
+            ),
+        ] {
+            assert_eq!(new(b), Err(param.to_owned()), "{b}");
+        }
+        assert_eq!(
+            new(
+                r#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"2","ordType":"limit","price":null}"#
+            ),
+            Ok(())
+        );
+        let missing = body::<NewOrderBody>(br#"{"clOrdId":"7"}"#, NewOrderBody::FIELDS)
+            .map(|_| ())
+            .expect_err("missing");
+        assert_eq!(missing.param, "instrument");
+        assert!(missing.detail.starts_with("required: "), "{missing:?}");
+        let replace = body::<ReplaceBody>(br#"{"price":"1.5","qty":"1"}"#, ReplaceBody::FIELDS)
+            .map(|_| ())
+            .map_err(|b| b.param);
+        assert_eq!(replace, Err("price".to_owned()));
+        let trigger = body::<PlaceTriggerBody>(
+            br#"{"clOrdId":"7","instrument":3,"side":"buy","qty":"1","source":"last","op":"atOrAbove","level":"1.5","ordType":"market"}"#,
+            PlaceTriggerBody::FIELDS,
+        )
+        .map(|_| ())
+        .map_err(|b| b.param);
+        assert_eq!(trigger, Err("level".to_owned()));
+    }
+
+    /// Mass cancel query parameters and path ids are named too.
+    #[test]
+    fn a_bad_query_or_path_id_is_named() {
+        let q = |k: &str, v: &str| {
+            let mut q = BTreeMap::new();
+            q.insert(k.to_owned(), v.to_owned());
+            MassCancelAsk::of(&q).map(|_| ()).map_err(|b| b.param)
+        };
+        assert_eq!(q("instrument", "x"), Err("instrument".to_owned()));
+        assert_eq!(q("triggers", "yes"), Err("triggers".to_owned()));
+        assert_eq!(q("expiry", "1"), Err("expiry".to_owned()));
+        assert_eq!(q("triggers", "true"), Ok(()));
+        assert_eq!(path_id("42", "orderId", ORDER_ID), Ok(42));
+        for raw in ["x", "-1", "1.5", "18446744073709551616", ""] {
+            assert_eq!(
+                path_id(raw, "clOrdId", CLIENT_ID).map_err(|b| b.param),
+                Err("clOrdId".to_owned()),
+                "{raw}"
+            );
+        }
+    }
+
+    /// The trigger's edge refusals name their field in the edge's order.
+    #[test]
+    fn a_trigger_refusal_names_its_field() {
+        let base = json!({
+            "clOrdId": "7", "instrument": 3, "side": "buy", "qty": "1",
+            "source": "last", "op": "atOrAbove", "level": "5", "ordType": "limit", "price": "4"
+        });
+        for (patch, reason, param) in [
+            (json!({"op": "above"}), "Unsupported", "op"),
+            (json!({"source": "bid"}), "Unsupported", "source"),
+            (json!({"level": "0"}), "InvalidPrice", "level"),
+            (json!({"price": "0"}), "InvalidPrice", "price"),
+            (json!({"tif": "day"}), "Unsupported", "tif"),
+            (
+                json!({"ordType": "market", "price": "0", "tif": "gtc"}),
+                "Unsupported",
+                "tif",
+            ),
+            (json!({"ordType": "market"}), "InvalidPrice", "price"),
+        ] {
+            let mut v = base.clone();
+            for (k, x) in patch.as_object().expect("object") {
+                v[k] = x.clone();
+            }
+            let mut b: PlaceTriggerBody = serde_json::from_value(v).expect("body");
+            b.normalize();
+            let ask = Ask::Trigger(b);
+            let r =
+                orders::trigger(&ask.client(1), SessionId(1), AccountId(1)).expect_err("refused");
+            assert_eq!(
+                (r.reason, ask.explain(r.reason).map(|b| b.param)),
+                (reason, Some(param.to_owned())),
+                "{patch}"
+            );
+        }
     }
 }

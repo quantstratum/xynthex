@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-16
+
+### Fixed
+
+- Positions fits its panel at 1054 px: the actions column no longer covers rPnL net; a table wider than its panel scrolls inside it, and the Portfolio panels scroll at every width (QA 38).
+- After sending a position's Close, the ticket gets back what it held before: side, type, price, quantity, TIF, Reduce only and the Stop tab with its fields (QA 38).
+- "Realized this run" (Positions, the Portfolio card and the sealing tile) shows the open positions' rPnL net from the account view when the run's fills are missing, labelled as open positions only (QA 39).
+- The TP/SL form says why Place waits, naming the field, e.g. a price off the tick (QA 39).
+
+### Changed
+
+- Every 400 of the REST order routes names the field: optional `param` and `detail`, `outcome` and `reason` unchanged; a body or query that is not the route's JSON answers the documented order answer shape. Enum values (side, ordType, tif, source, op) are accepted in any case; a non numeric order or client id in the path is a JSON 400 (QA 39).
+
 ## [1.2.2] - 2026-12-16
 
 ### Fixed

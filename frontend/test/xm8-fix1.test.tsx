@@ -1208,11 +1208,14 @@ describe('narrow panels wrap instead of spilling', () => {
       /@media \(width < 600px\) \{\s*\.cards \{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/,
     );
   });
-  it('under 1440 the Portfolio tables scroll inside their panel (Cancel and Close reachable)', () => {
+  it('the Portfolio tables scroll inside their panel (Cancel and Close reachable)', () => {
     const c = css('Portfolio.module.css');
+    // At every width since QA 38 N12 (under 1440 px before): a table wider
+    // than its panel at 1440 px was clipped under Close.
     expect(c).toMatch(
-      /@media \(width < 1440px\) \{\s*\.tableScroll,\s*\.mainColumn \.panel > section \{\s*max-height: 60vh;\s*overflow: auto;/,
+      /\*\/\n\.tableScroll,\s*\.mainColumn \.panel > section \{\s*max-height: 60vh;\s*overflow: auto;/,
     );
+    expect(c).not.toMatch(/@media \(width < 1440px\)/);
     expect(readFileSync(join(process.cwd(), 'src/ui/Portfolio.tsx'), 'utf8')).toMatch(
       /role="tabpanel"\s*className=\{styles\.tableScroll\}/,
     );

@@ -643,3 +643,11 @@ td:has(> .badge) {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* A line that must be read whole (why TP/SL's Place waits, QA 39 N16):
+   one line high when empty or short, a second line when the sentence
+   needs it, never cut. */
+.fieldLine.fieldLineWrap {
+  height: auto;
+  min-height: 14px;
+  white-space: normal;
+}
