@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-16
+
+### Added
+
+- `POST /api/v1/orders` takes `symbol` in place of `instrument` (with both, they must name the same instrument, else 400 with `param` `symbol`), and `GET /api/v1/instruments` answers the `runId` its ids belong to, so a client never trades the instrument an old id names in a new run (QA 37b).
+
 ### Changed
 
 - Accounts keep their balances and open positions from one run to the next (ADR 0026): each run that continues the previous one starts every account with the cash, XYZ and positions (lots, basis, entry price) it ended with, matched by symbol; REST, WebSocket and the account views show them from the run's start. Open orders and triggers end with their run; fills and sequence numbers start afresh. A position in an instrument no longer listed is settled into the cash at the last index. The run change notice and the login page say so.
