@@ -22,8 +22,9 @@ import {
   exactSub,
   quantaExact,
   exactInt,
-  exactSign,
   formatClock,
+  MONEY_DECIMALS,
+  shownSign,
   formatPrice,
   formatQuantity,
   formatSimClock,
@@ -379,6 +380,9 @@ export function SealingModal({
   // The fills missing: the open positions' rPnL net (QA 39 N14).
   const openOnly = realized === null ? openPositionsRealized(orders, store) : null;
   const rpnl = realized ?? openOnly;
+  // Painted by the value as shown (QA 40 N17), as the Positions rows and the
+  // Portfolio card: a loss under half a cent reads 0.00 and is not red.
+  const rpnlSign = rpnl === null ? 0 : shownSign(rpnl, MONEY_DECIMALS);
   const i = selected === null ? undefined : store.instrument(selected);
   const trading = orders.accountId() !== null;
   return (
@@ -463,7 +467,7 @@ export function SealingModal({
               none
             ) : (
               <span
-                className={exactSign(rpnl) > 0 ? ui.buy : exactSign(rpnl) < 0 ? ui.sell : ''}
+                className={rpnlSign > 0 ? ui.buy : rpnlSign < 0 ? ui.sell : ''}
                 title={formatExact(rpnl)}
               >
                 {showSignedMoney(rpnl)}
