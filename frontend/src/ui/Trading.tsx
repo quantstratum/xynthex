@@ -439,23 +439,31 @@ export function TicketPanel({
   }
   // Sealing, or ended: what is shown is from the ended run, dimmed and said so.
   const endedRun = orders.account.runEnded() || phase === 'sealing';
-  // The order type and TIF from before a Close prefill: the flatten's
-  // market IOC is for that one order, then the user's own come back.
+  // The ticket from before a Close prefill: the flatten's market IOC is
+  // for that one order, then the user's own ticket comes back after Send
+  // (QA 38 N13): side, type, price, quantity, TIF, Reduce only and the
+  // Stop tab. The Stop form stays mounted (hidden) under the Close, so
+  // what was typed in it is there again; the Close never sends it (N8).
   const [before, setBefore] = useState<{
+    side: OrderSide;
     ordType: OrdType;
+    price: string;
+    qty: string;
     tif: Tif;
     reduceOnly: boolean;
+    onStop: boolean;
   } | null>(null);
   const restore = () => {
     if (before === null) return;
+    setSide(before.side);
     setOrdType(before.ordType);
+    setPrice(before.price);
+    setQty(before.qty);
     setTif(before.tif);
     setReduceOnly(before.reduceOnly);
+    setStopTab(before.onStop);
     setBefore(null);
   };
-  // Bumped by a Close: the Stop tab starts over (no trigger, level or size
-  // left from before), since the Close is a market order (QA 37 N8).
-  const [stopForm, setStopForm] = useState(0);
   // In liquidation the ticket starts on the order that closes the shown
   // position: its side and size (at most the per-order maximum), market
   // IOC, since a resting order is cancelled at the next pass. Once per
@@ -515,10 +523,10 @@ export function TicketPanel({
       setCloseFocus((n) => n + 1);
       // A one-step flatten: never the last order's type, price or TIF, and
       // never the Stop tab's trigger (QA 37 N8). Reduce only, so a position
-      // that changed before Send cannot open the other side (N9).
-      setBefore((b) => b ?? { ordType, tif, reduceOnly });
+      // that changed before Send cannot open the other side (N9). What the
+      // ticket held comes back after Send (QA 38 N13).
+      setBefore((b) => b ?? { side, ordType, price, qty, tif, reduceOnly, onStop });
       setStopTab(false);
-      setStopForm((n) => n + 1);
       setOrdType('market');
       setTif('ioc');
       setReduceOnly(true);
@@ -1300,7 +1308,6 @@ export function TicketPanel({
           It is the ticket's Stop tab, kept (hidden) under the other tabs so what was typed in it stays. */}
       <div ref={stopRef} className={styles.stopsTab} hidden={!onStop}>
         <StopTab
-          key={stopForm}
           orders={orders}
           instrument={i}
           market={market}
@@ -2988,7 +2995,7 @@ export function Positions({
       {list.length === 0 ? (
         <p className={ui.empty}>{emptyText('positions', only, market)}</p>
       ) : (
-        <table className={ui.table}>
+        <table className={`${ui.table} ${styles.positionsTable}`}>
           <thead>
             <tr>
               <th>Instrument</th>

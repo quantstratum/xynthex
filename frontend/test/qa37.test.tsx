@@ -103,11 +103,12 @@ describe('N8, N9: Close prepares a reduce only market order whatever the ticket 
       qty: '300',
       reduceOnly: true,
     });
-    // No trigger went out, and the Stop tab starts over: no level, no size.
+    // No trigger went out. After Send the Stop tab is back as the user
+    // left it, level and size included (QA 38 N13: it was started over).
     expect((os.sent as { type: string }[]).some((m) => m.type === 'newTrigger')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
-    expect(screen.getByLabelText<HTMLInputElement>('trigger price').value).toBe('');
-    expect(screen.getByLabelText<HTMLInputElement>('trigger quantity').value).toBe('');
+    expect(screen.getByRole('button', { name: 'Stop' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByLabelText<HTMLInputElement>('trigger price').value).toBe('1200');
+    expect(screen.getByLabelText<HTMLInputElement>('trigger quantity').value).toBe('3');
   });
 
   it('from Limit: reduce only is checked, and the user own setting is back after Send', () => {
