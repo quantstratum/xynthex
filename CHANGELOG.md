@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-15
+
+### Changed
+
+- The temporary account's sign-in token says plainly when it expires, even if you trade with it (QA 32).
+
 ## [1.1.5] - 2026-12-15
 
 ### Added
