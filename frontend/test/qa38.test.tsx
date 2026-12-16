@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // QA batch 38: the Positions columns fit the Trade screen's account panel
 // at 1054 x 771 (N12), and the ticket is the user's own again after a
-// position's Close is sent, quantity included (N13).
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+// position's Close is sent, quantity included (N13). QA batch 39: the run's
+// realized line without the fills (N14), and why TP/SL's Place waits (N16).
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,7 +11,14 @@ import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument, MarketStore } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
-import { Positions, TicketPanel } from '../src/ui/Trading';
+import { StopTab } from '../src/ui/StopTab';
+import { TpSl } from '../src/ui/TpSl';
+import {
+  OPEN_ONLY_TITLE,
+  openPositionsRealized,
+  Positions,
+  TicketPanel,
+} from '../src/ui/Trading';
 import { definition, FakeNet, FakeTimers, SEND } from './fake';
 
 afterEach(cleanup);
@@ -46,7 +54,7 @@ const welcome = {
 };
 
 /** A market and an orders client with an open order session, long 2.00 XYZ-PERP. */
-function trading() {
+function trading(extra: object = {}) {
   const net = new FakeNet();
   const timers = new FakeTimers();
   const options = { url: 'u', token: 't', socket: net.factory, timers };
@@ -58,7 +66,7 @@ function trading() {
   const os = net.last();
   ms.open();
   ms.emit(welcome);
-  ms.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1));
+  ms.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1, extra));
   os.open();
   os.emit(welcome);
   orders.openSession('on');
@@ -246,5 +254,203 @@ describe('N13: after the Close is sent, the ticket is the user own again', () =>
     rerender(<TicketPanel orders={orders} instrument={instrument} prefill={closePrefill} />);
     fireEvent.click(screen.getByRole('button', { name: 'Limit' }));
     expect(screen.getByLabelText<HTMLInputElement>('quantity').value).toBe('2.00');
+  });
+});
+
+const E = '1806048000000000000';
+
+/** A collateral view's position row: realised and fees in quanta (6 decimals). */
+const viewRow = (instrument: number, lots: string, realised: string, fees: string) => ({
+  positionId: String(instrument),
+  instrument,
+  lots,
+  basis: '3010000000',
+  entryPrice: '1505',
+  mark: '1515',
+  upnl: '20000000',
+  realised,
+  fees,
+  funding: '0',
+});
+
+/**
+ * After "New run started" (or the order session closed and opened again):
+ * the account view's snapshot with its collateral rows, and no fills.
+ */
+function withoutFills(positions: object[], rows: object[]) {
+  const net = new FakeNet();
+  const orders = new OrdersClient({
+    url: 'u',
+    token: 't',
+    socket: net.factory,
+    timers: new FakeTimers(),
+  });
+  orders.start();
+  const s = net.last();
+  s.open();
+  s.emit({ ...welcome, runId: 'r1' });
+  s.emit({ ...welcome, runId: 'r2' });
+  s.emit({
+    type: 'accountSnapshot',
+    id: 1,
+    seq: '9',
+    t: E,
+    orders: [],
+    positions,
+    collateral: {
+      seq: '9',
+      t: E,
+      cash: '100000000000',
+      xyz: '0',
+      equity: '100000000000',
+      collateral: '100000000000',
+      im: '0',
+      mm: '0',
+      ...(rows.length === 0 ? {} : { positions: rows }),
+    },
+    liquidation: null,
+  });
+  return { orders, s };
+}
+
+const perp2 = { ...instrument, id: 43, symbol: 'XYZ-PERP-2' } as unknown as Instrument;
+/** The fake market with two perpetuals. */
+const twoMarket = {
+  ...fakeMarket,
+  instrument: (id: number) => (id === 42 ? instrument : id === 43 ? perp2 : undefined),
+  instrumentList: () => [instrument, perp2],
+} as unknown as MarketStore;
+
+const summary = () => screen.getByText(/^Realized this run/).closest('p');
+
+describe('N14: the run realized line without the run fills', () => {
+  it('the sum of the open positions rPnL net, said to cover open positions only', () => {
+    // 42: realised 5, fees 1.5 (+3.50); 43: realised 0, fees 0.51 (-0.51).
+    const { orders } = withoutFills(
+      [
+        { instrument: 42, lots: '200' },
+        { instrument: 43, lots: '-100' },
+      ],
+      [viewRow(42, '200', '5000000', '1500000'), viewRow(43, '-100', '0', '510000')],
+    );
+    expect(orders.account.historyLoaded()).toBe(false);
+    render(<Positions orders={orders} market={twoMarket} />);
+    const p = summary();
+    expect(p?.textContent).toBe(
+      "Realized this run, open positions only (closed positions need the run's fills): ▲ +2.99 USDC",
+    );
+    expect(p?.getAttribute('title')).toBe(OPEN_ONLY_TITLE);
+    expect(OPEN_ONLY_TITLE).toMatch(/^Open positions only.*closed positions need the run's fills$/);
+    const value = p?.querySelector('[class*="num"]');
+    expect(value?.getAttribute('title')).toMatch(/^2\.990000: Open positions only/);
+    // Each row shows its own, as before.
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows.map((r) => r.querySelectorAll('td')[7]?.textContent)).toEqual([
+      '▲ +3.50',
+      '▼ -0.51',
+    ]);
+  });
+
+  it('a later collateral view moves it', () => {
+    const { orders, s } = withoutFills(
+      [{ instrument: 42, lots: '200' }],
+      [viewRow(42, '200', '5000000', '1500000')],
+    );
+    render(<Positions orders={orders} market={twoMarket} />);
+    expect(summary()?.textContent).toMatch(/: ▲ \+3\.50 USDC$/);
+    act(() => {
+      s.emit({
+        type: 'collateral',
+        seq: '10',
+        t: E,
+        cash: '100000000000',
+        xyz: '0',
+        equity: '100000000000',
+        collateral: '100000000000',
+        im: '0',
+        mm: '0',
+        positions: [viewRow(42, '200', '1000000', '3000000')],
+      });
+    });
+    expect(summary()?.textContent).toMatch(/: ▼ -2\.00 USDC$/);
+  });
+
+  it('an open position with no row: "—" for every instrument, as before (no silent part sum)', () => {
+    const { orders } = withoutFills(
+      [
+        { instrument: 42, lots: '200' },
+        { instrument: 43, lots: '-100' },
+      ],
+      [viewRow(42, '200', '5000000', '1500000')],
+    );
+    expect(openPositionsRealized(orders, twoMarket)).toBeNull();
+    render(<Positions orders={orders} market={twoMarket} />);
+    expect(summary()?.textContent).toBe('Realized this run, every instrument: —');
+  });
+
+  it('with the run fills complete, the run total as before', () => {
+    const { orders } = trading();
+    // The replay finished: this run's fill history is all here (none).
+    act(() => {
+      orders.account.setReplaying(false);
+    });
+    expect(orders.account.historyLoaded()).toBe(true);
+    render(<Positions orders={orders} market={fakeMarket} />);
+    expect(summary()?.textContent).toMatch(/^Realized this run, every instrument: /);
+    expect(summary()?.textContent).not.toMatch(/open positions only/);
+  });
+});
+
+describe('N16: TP/SL says why Place waits for a price off the tick', () => {
+  const ON_TICK = 'Take profit price must be a multiple of the tick 0.01';
+
+  it('the dialog: the sentence in full under Place, in its title and its description', () => {
+    const { orders, market } = trading({ tick: '0.01' });
+    const perp = market.store.instrument(42);
+    if (perp === undefined) throw new Error('no instrument');
+    render(<TpSl orders={orders} market={market.store} instrument={perp} lots={200n} />);
+    fireEvent.click(screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' }));
+    fireEvent.change(screen.getByLabelText('take profit price'), {
+      target: { value: '1100.005' },
+    });
+    const place = screen.getByRole<HTMLButtonElement>('button', { name: 'Place TP/SL' });
+    expect(place.disabled).toBe(true);
+    const line = place.nextElementSibling;
+    expect(line?.textContent).toBe(ON_TICK);
+    expect(place.title).toBe(ON_TICK);
+    expect(place.getAttribute('aria-describedby')).toBe(line?.id);
+    // Read whole: it wraps rather than end in an ellipsis.
+    expect(line?.className).toMatch(/fieldLineWrap/);
+    expect(line?.className).toMatch(/fieldError/);
+    // A stop loss off the tick is named too; on the tick, the line is empty again.
+    fireEvent.change(screen.getByLabelText('take profit price'), { target: { value: '1100' } });
+    fireEvent.change(screen.getByLabelText('stop loss price'), { target: { value: '900.001' } });
+    expect(line?.textContent).toBe('Stop loss price must be a multiple of the tick 0.01');
+    fireEvent.change(screen.getByLabelText('stop loss price'), { target: { value: '900' } });
+    expect(line?.textContent).toBe('');
+    expect(line?.className).not.toMatch(/fieldLineWrap/);
+    expect(place.disabled).toBe(false);
+  });
+
+  it("the Stop tab's pair says it too (its narrow field lines are cut)", () => {
+    const { orders, market } = trading({ tick: '0.01' });
+    const perp = market.store.instrument(42);
+    if (perp === undefined) throw new Error('no instrument');
+    render(<StopTab orders={orders} instrument={perp} market={market.store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    fireEvent.change(screen.getByLabelText('trigger type'), { target: { value: 'tpsl' } });
+    fireEvent.change(screen.getByLabelText('take profit price'), {
+      target: { value: '1100.005' },
+    });
+    const place = screen.getByRole<HTMLButtonElement>('button', { name: 'Place TP/SL' });
+    expect(place.disabled).toBe(true);
+    expect(place.nextElementSibling?.textContent).toBe(ON_TICK);
+  });
+
+  it('the wrapping line: no fixed height, no nowrap, at least one line high', () => {
+    const rule = /\.fieldLine\.fieldLineWrap \{([^}]*)\}/.exec(rules('ui.module.css'))?.[1] ?? '';
+    expect(rule).toMatch(/height: auto;/);
+    expect(rule).toMatch(/min-height: 14px;/);
+    expect(rule).toMatch(/white-space: normal;/);
   });
 });

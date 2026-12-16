@@ -2734,6 +2734,31 @@ export function positionFigures(
   };
 }
 
+/**
+ * Without the run's fills (after the order session reopened, or a new run
+ * started) the run's realized total is unknown; the collateral view still
+ * has each open position's rPnL net (QA 39 N14). Their sum, or `null` when
+ * there is no open position or one has no row in the view (the sum would
+ * leave it out without saying so). Closed positions are not in it.
+ */
+export function openPositionsRealized(orders: OrdersClient, market: MarketStore): Exact | null {
+  const open = orders.account.positionList().filter((p) => p.lots !== 0n && isPosition(p, market));
+  if (open.length === 0) return null;
+  let sum: Exact = exactInt(0n);
+  for (const p of open) {
+    const i = market.instrument(p.instrument);
+    if (i === undefined) return null;
+    const f = positionFigures(orders.account, i, p.lots, null);
+    if (f.source !== 'view' || f.rpnl === null) return null;
+    sum = exactAdd(sum, f.rpnl);
+  }
+  return sum;
+}
+
+/** What the open positions' total covers (QA 39 N14). */
+export const OPEN_ONLY_TITLE =
+  "Open positions only, from the collateral view (rPnL net: realised minus fees, before funding): closed positions need the run's fills";
+
 /** The rPnL column's header title (QA 37 N11): net of fees, unlike the API's `realised`. */
 export const RPNL_NET_TITLE =
   "Realized PnL net of fees: the API's realised minus fees (before funding)";
@@ -2953,6 +2978,9 @@ export function Positions({
         (match === undefined || match(market.instrument(p.instrument))),
     );
   const realized = runRealized(orders, market);
+  // The fills missing: the open positions' rPnL net from the collateral view.
+  useAccount(orders.account, 'collateral');
+  const openOnly = realized === null ? openPositionsRealized(orders, market) : null;
   const ids = list.map((p) => p.instrument).join(',');
   // The focused row went (closed, filtered out, a new run) and the focus
   // fell to the page: to the row now at its place, else the last row, else
@@ -3042,15 +3070,30 @@ export function Positions({
       )}
       {!wide && (
         <>
-          <p className={`${ui.caption} ${styles.runRealized}`}>
-            <span className={ui.secondary}>Realized this run, every instrument: </span>
-            <span
-              className={`${ui.num} ${realized === null ? '' : tone(realized, MONEY_DECIMALS)}`}
-              title={realized === null ? missingTitle(orders) : formatExact(realized)}
-            >
-              {realized === null ? '—' : `${signed(realized, MONEY_DECIMALS)} USDC`}
-            </span>
-          </p>
+          {realized === null && openOnly !== null ? (
+            <p className={`${ui.caption} ${styles.runRealized}`} title={OPEN_ONLY_TITLE}>
+              <span className={ui.secondary}>
+                Realized this run, open positions only (closed positions need the run&apos;s
+                fills):{' '}
+              </span>
+              <span
+                className={`${ui.num} ${tone(openOnly, MONEY_DECIMALS)}`}
+                title={`${formatExact(openOnly)}: ${OPEN_ONLY_TITLE}. ${missingTitle(orders)}`}
+              >
+                {`${signed(openOnly, MONEY_DECIMALS)} USDC`}
+              </span>
+            </p>
+          ) : (
+            <p className={`${ui.caption} ${styles.runRealized}`}>
+              <span className={ui.secondary}>Realized this run, every instrument: </span>
+              <span
+                className={`${ui.num} ${realized === null ? '' : tone(realized, MONEY_DECIMALS)}`}
+                title={realized === null ? missingTitle(orders) : formatExact(realized)}
+              >
+                {realized === null ? '—' : `${signed(realized, MONEY_DECIMALS)} USDC`}
+              </span>
+            </p>
+          )}
           <p className={styles.footnote}>
             <Icon name="warning" size={12} /> Avg entry, uPnL and rPnL net come from the account
             view&apos;s last collateral view (uPnL at the mark shown); rPnL net is realised minus
