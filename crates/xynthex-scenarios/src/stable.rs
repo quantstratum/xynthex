@@ -548,7 +548,7 @@ fn ledger_input(i: &LedgerInput, out: Out<'_>) -> R {
     }
 }
 
-/// A position carried from the previous run (ADR 0025).
+/// A position carried from the previous run (ADR 0026).
 fn carried(c: &ledger::CarriedPosition, out: Out<'_>) -> R {
     c.account.encode(out)?;
     c.instrument.encode(out)?;

@@ -59,7 +59,10 @@ and, for the account view, ADR 0024, the reference
   run your account keeps its balances and open positions (under the new
   run's instrument ids: match them by `symbol`); its orders and triggers
   are cancelled at the run's end, fills start afresh, and your API keys
-  keep working; no option or future expires inside a run. See
+  keep working. Ids are per run: `GET /api/v1/instruments` answers the
+  `runId` they belong to, and `POST /api/v1/orders` takes `symbol` in
+  place of `instrument`, so an order never lands on the instrument an
+  old id names in a new run; no option or future expires inside a run. See
   [Runs](web-accounts.md#runs) for what carries over, the
   `/api/v1/status` fields to plan around and what to do at a run
   change.

@@ -620,7 +620,7 @@ pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
     warnings
 }
 
-/// Where the account carry (ADR 0025) is read from and written to:
+/// Where the account carry (ADR 0026) is read from and written to:
 /// `<runs_dir>/account_carry.json`, beside the carry; `None` without a
 /// `runs_dir`.
 #[must_use]
@@ -630,7 +630,7 @@ pub fn account_carry_path(c: &Continuity) -> Option<PathBuf> {
         .map(|p| p.with_file_name(crate::account_carry::ACCOUNT_CARRY_FILE))
 }
 
-/// Accounts continue with their run (ADR 0025): a run that continues the
+/// Accounts continue with their run (ADR 0026): a run that continues the
 /// previous one (`"continue": true`) declares each external account of the
 /// previous run's account carry with the balances and the open positions
 /// it ended with ([`crate::account_carry::restore`]). Called after
@@ -667,7 +667,7 @@ pub fn restore_account_carry(cfg: &mut ServeConfig) -> Vec<String> {
     crate::account_carry::restore(&mut cfg.scenario, &carry, &kept)
 }
 
-/// The account carry of a run that ended (ADR 0025): every external
+/// The account carry of a run that ended (ADR 0026): every external
 /// account of its ledger (the agents' are left out), with the kept
 /// accounts' file as it is now.
 fn account_carry_of(
@@ -1846,7 +1846,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         .carry
         .as_ref()
         .map(|path| (path, carry_of(&cfg.continuity.preset, scenario, &live)));
-    // The accounts for the next run (ADR 0025), taken now and written with
+    // The accounts for the next run (ADR 0026), taken now and written with
     // the carry.
     let account_carry = account_carry_path(&cfg.continuity).map(|path| {
         (

@@ -1,4 +1,4 @@
-//! Accounts that continue from one run to the next (ADR 0025).
+//! Accounts that continue from one run to the next (ADR 0026).
 //!
 //! At a run's end `serve` records, per external account, its cash and XYZ
 //! balances and its open positions, each by instrument symbol (ids are
@@ -341,7 +341,7 @@ pub fn settlement_cash(p: &HeldPosition, price: Decimal) -> Option<i128> {
     }
 }
 
-/// Applies `carry` to `cfg` (ADR 0025): each declared external account in
+/// Applies `carry` to `cfg` (ADR 0026): each declared external account in
 /// it gets its carried balances (plus what its kept balance in `kept`
 /// gained since the carry was taken) and its positions whose symbols the
 /// run lists at its start; every other position settles into its cash at
@@ -355,15 +355,33 @@ pub fn restore(
     kept: &BTreeMap<AccountId, ExternalAccount>,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    let (before, carried_before) = (cfg.external.clone(), cfg.carried.clone());
+    // The listing at the run's start, with every candidate position
+    // declared: a listing that keeps the carried series (an option strike
+    // a recentred chain would leave out) sees them.
     let listed: BTreeSet<String> = if carry.accounts.iter().any(|a| !a.positions.is_empty()) {
-        crate::rfull::initial_listing(cfg)
+        cfg.carried = carry
+            .accounts
+            .iter()
+            .filter(|a| cfg.external.iter().any(|e| e.account == a.account))
+            .flat_map(|a| {
+                a.positions.iter().map(|p| CarryIn {
+                    account: a.account,
+                    symbol: p.symbol.clone(),
+                    q: p.q,
+                    basis: p.basis,
+                })
+            })
+            .collect();
+        let listed = crate::rfull::initial_listing(cfg)
             .into_iter()
             .map(|(s, _)| s.spec().symbol.clone())
-            .collect()
+            .collect();
+        cfg.carried.clone_from(&carried_before);
+        listed
     } else {
         BTreeSet::new()
     };
-    let (before, carried_before) = (cfg.external.clone(), cfg.carried.clone());
     let mut carried = Vec::new();
     let mut restored = 0usize;
     for held in &carry.accounts {

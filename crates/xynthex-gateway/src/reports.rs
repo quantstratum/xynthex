@@ -931,7 +931,7 @@ impl Reports {
                     position_side: side,
                 })
             }
-            // A position carried from the previous run (ADR 0025), set at
+            // A position carried from the previous run (ADR 0026), set at
             // the run's start: stored for the account like an ADL close.
             VenueOutput::Carried(c) => {
                 dir.store(c.account)?;

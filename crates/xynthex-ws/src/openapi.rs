@@ -815,6 +815,8 @@ pub(crate) mod shapes {
     #[derive(ToSchema)]
     #[schema(rename_all = "camelCase")]
     pub(crate) struct InstrumentsAnswer {
+        /// The run these ids are of (`runId` of `GET /api/v1/status`): ids are per run.
+        run_id: String,
         /// The feed's definitions counter at this release.
         def_seq: Digits,
         /// Definitions, in id order.

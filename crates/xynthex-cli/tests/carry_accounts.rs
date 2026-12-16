@@ -1,4 +1,4 @@
-//! ADR 0025: accounts keep their balance and open positions from one run
+//! ADR 0026: accounts keep their balance and open positions from one run
 //! to the next, through `serve` itself. An account buys the perpetual over
 //! REST in run N; run N+1, continued from the carry, shows the same
 //! position (lots, basis and entry price) on `GET /api/v1/positions` and

@@ -826,7 +826,7 @@ export const runChangeReopens = (orders: OrdersClient): boolean =>
  * The run changed while signed in (QA 46, QA 54): one notice under the top
  * bar, in place of a reopen banner and a run change banner that said the
  * same twice. Balances and open positions carry on from one run to the
- * next; open orders and triggers end with their run (ADR 0025). With what
+ * next; open orders and triggers end with their run (ADR 0026). With what
  * the client knew the account held: "Run d404·494f ended: your 1 order
  * was cancelled; your balances and 1 position carry on into run
  * 7e1c·0a2b", Reopen while there is a session to reopen, and Dismiss.

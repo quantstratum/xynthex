@@ -69,7 +69,7 @@ clock and the index of the one before: its `startT` is the previous
 `endT` rounded up to the next minute, its first index is the previous
 run's last, and the option strikes are centred on it again. Each account
 continues too: it starts the run with the balances and the open
-positions it ended the previous run with (ADR 0025):
+positions it ended the previous run with (ADR 0026):
 
 | | At a new run |
 |---|---|

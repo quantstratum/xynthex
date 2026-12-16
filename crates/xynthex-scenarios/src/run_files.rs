@@ -4456,10 +4456,10 @@ pub fn rfull_config_of(manifest: &Manifest) -> Result<RFullConfig, RunFileError>
     Ok(cfg)
 }
 
-/// The version of the carry block (ADR 0025).
+/// The version of the carry block (ADR 0026).
 pub const CARRY_VERSION: u16 = 1;
 
-/// The carry block of `carried` (ADR 0025): schema id
+/// The carry block of `carried` (ADR 0026): schema id
 /// [`xynthex_tape::identity::SCHEMA_CARRY`], version [`CARRY_VERSION`],
 /// the `xenc` of `(account, symbol, q, basis)` per position, in the
 /// configuration's order; none when nothing is carried, so every other

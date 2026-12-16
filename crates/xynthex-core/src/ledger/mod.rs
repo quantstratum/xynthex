@@ -436,7 +436,7 @@ pub enum LedgerInput {
         /// XYZ base quanta, signed.
         base: i128,
     },
-    /// A position carried from the previous run (ADR 0025): set on a
+    /// A position carried from the previous run (ADR 0026): set on a
     /// flat position of a listed, unsettled instrument at the run's start,
     /// with its basis, so its entry price and its unrealised PnL are those
     /// of the previous run. Its counters (realised, fees, funding) start at

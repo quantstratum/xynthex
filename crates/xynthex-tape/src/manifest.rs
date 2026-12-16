@@ -702,7 +702,7 @@ pub struct Manifest {
     /// ([`crate::identity::SCHEMA_TRIGGERS`]), always last, so a manifest
     /// without it keeps its bytes. Enters the scenario hash.
     pub trigger_cap: Option<u32>,
-    /// The carry block (ADR 0025), present only when the run carries
+    /// The carry block (ADR 0026), present only when the run carries
     /// positions from the previous one: schema id
     /// [`crate::identity::SCHEMA_CARRY`], after the trigger block, always
     /// last, so a manifest without it keeps its bytes. Its body is the

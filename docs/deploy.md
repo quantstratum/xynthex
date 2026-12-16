@@ -153,7 +153,7 @@ header's clock shows the simulated date and time (`sim`) beside the run.
 
 ### Accounts between runs
 
-Accounts continue with their run (ADR 0025). Next to `carry.json`,
+Accounts continue with their run (ADR 0026). Next to `carry.json`,
 `serve` writes `/data/runs/account_carry.json` at each run's end, after
 the commit, the same way: per external account (static, kept or opened
 during the run) its cash and XYZ balances, its kept balance in

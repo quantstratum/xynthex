@@ -1,4 +1,4 @@
-# ADR 0025: accounts carry their balances and positions across runs
+# ADR 0026: accounts carry their balances and positions across runs
 
 Status: accepted (user decision of 2026-12-16).
 

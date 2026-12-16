@@ -82,7 +82,7 @@ pub const SCHEMA_TRIGGERS: u16 = 11;
 /// Version of the trigger block.
 pub const TRIGGERS_VERSION: u16 = 1;
 
-/// Schema id of the carry block (ADR 0025): the positions a run carries
+/// Schema id of the carry block (ADR 0026): the positions a run carries
 /// from the previous one, present only when there are some. A
 /// configuration block: it enters the scenario hash, since the positions
 /// are part of the run's initial state. Its body belongs to the host that

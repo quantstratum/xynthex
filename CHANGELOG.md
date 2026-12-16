@@ -10,7 +10,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Accounts keep their balances and open positions from one run to the next (ADR 0025): each run that continues the previous one starts every account with the cash, XYZ and positions (lots, basis, entry price) it ended with, matched by symbol; REST, WebSocket and the account views show them from the run's start. Open orders and triggers end with their run; fills and sequence numbers start afresh. A position in an instrument no longer listed is settled into the cash at the last index. The run change notice and the login page say so.
+- Accounts keep their balances and open positions from one run to the next (ADR 0026): each run that continues the previous one starts every account with the cash, XYZ and positions (lots, basis, entry price) it ended with, matched by symbol; REST, WebSocket and the account views show them from the run's start. Open orders and triggers end with their run; fills and sequence numbers start afresh. A position in an instrument no longer listed is settled into the cash at the last index. The run change notice and the login page say so.
 
 ## [1.2.5] - 2026-12-16
 

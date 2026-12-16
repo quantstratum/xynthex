@@ -1840,7 +1840,7 @@ fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
     tag = "Instruments",
     operation_id = "listInstruments",
     summary = "Every instrument definition of your feed",
-    description = "In id order. Expired instruments stay listed with status `Expired` for the rest of the run.",
+    description = "In id order. Expired instruments stay listed with status `Expired` for the rest of the run. Ids are given in listing order at each run, so the same id can name another instrument in another run: `runId` says which run these ids are of; match instruments by `symbol` across runs.",
     params(shapes::InstrumentsQuery),
     responses(
         (status = 200, description = "The definitions.", body = shapes::InstrumentsAnswer),
@@ -1861,7 +1861,7 @@ async fn rest_instruments(
             // The store did not open (XM9-M1b section 6).
             return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
         }
-        return with_view(&s, &headers, |m| Ok(instruments_json(m, &q)));
+        return with_view(&s, &headers, |m| Ok(instruments_json(m, &q, &s.run.run_id)));
     };
     // `status=all` (XM9-M1b): the stored instruments of earlier runs too,
     // those the run does not list, read outside the view's lock on the
@@ -1885,7 +1885,7 @@ async fn rest_instruments(
                 .collect();
             let (feed_seq, release_t) = m.release();
             (
-                instruments_json(m, &q),
+                instruments_json(m, &q, &s.run.run_id),
                 listed,
                 view.applied_t(),
                 feed_seq,
@@ -1927,8 +1927,9 @@ async fn rest_instruments(
     axum::Json(answer).into_response()
 }
 
-/// The run's instruments (`status=active` only the active ones).
-fn instruments_json(m: &Mirror, q: &BTreeMap<String, String>) -> Value {
+/// The run's instruments (`status=active` only the active ones), with the
+/// run's id: ids are per run (ADR 0026).
+fn instruments_json(m: &Mirror, q: &BTreeMap<String, String>, run_id: &str) -> Value {
     let active = q.get("status").is_some_and(|v| v == "active");
     let list: Vec<Frame> = m
         .definitions()
@@ -1937,7 +1938,7 @@ fn instruments_json(m: &Mirror, q: &BTreeMap<String, String>) -> Value {
             !active || matches!(d, Frame::InstrumentDefinition { status, .. } if status == "Active")
         })
         .collect();
-    json!({ "defSeq": Digits(m.state().def_seq), "instruments": list })
+    json!({ "runId": run_id, "defSeq": Digits(m.state().def_seq), "instruments": list })
 }
 
 /// The history store, when it opened (XM9-M1b): its routes answer 503

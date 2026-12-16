@@ -310,7 +310,7 @@ impl AccountView {
             VenueOutput::Core(CoreOutput::AdlClose(adl)) => {
                 out.push(self.position(adl.instrument.0, adl.position, seq, t));
             }
-            // A position carried from the previous run (ADR 0025).
+            // A position carried from the previous run (ADR 0026).
             VenueOutput::Carried(c) => {
                 out.push(self.position(c.instrument.0, c.q, seq, t));
             }

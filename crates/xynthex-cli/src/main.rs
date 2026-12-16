@@ -366,7 +366,7 @@ fn serve(config: &Path) -> ExitCode {
     for w in restore_accounts(&mut cfg) {
         eprintln!("serve: {w}");
     }
-    // Accounts continue with their run (ADR 0025): the balances and the
+    // Accounts continue with their run (ADR 0026): the balances and the
     // open positions of the previous run's end.
     for w in restore_account_carry(&mut cfg) {
         eprintln!("serve: {w}");

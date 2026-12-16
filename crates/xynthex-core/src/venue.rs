@@ -197,7 +197,7 @@ pub enum VenueOutput {
     AccountOpened(AccountOpen),
     /// An account open was refused; nothing was created or posted.
     AccountOpenRejected(AccountOpen),
-    /// A position carried from the previous run (ADR 0025), set at the
+    /// A position carried from the previous run (ADR 0026), set at the
     /// grid listing of `t_0` after the instruments it lists.
     Carried(crate::ledger::CarriedPosition),
     /// A session opened with the next id.
@@ -271,12 +271,12 @@ pub struct Venue {
     triggers: Triggers,
     /// The most triggers one input fires.
     trigger_cap: u32,
-    /// The positions carried from the previous run (ADR 0025), set at the
+    /// The positions carried from the previous run (ADR 0026), set at the
     /// grid listing of `t_0`: configuration, like `trigger_cap`.
     carried: Vec<CarryIn>,
 }
 
-/// A position carried from the previous run, by symbol (ADR 0025):
+/// A position carried from the previous run, by symbol (ADR 0026):
 /// instrument ids are renumbered at each run, so the venue resolves the
 /// symbol against its grid listing at `t_0`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -768,7 +768,7 @@ impl Venue {
         &self.triggers
     }
 
-    /// The positions carried from the previous run (ADR 0025), set by the
+    /// The positions carried from the previous run (ADR 0026), set by the
     /// grid listing of `t_0` after its instruments are listed, in this
     /// order, each as one [`crate::ledger::LedgerInput::Carry`] and one
     /// [`VenueOutput::Carried`]. A symbol the listing does not list is
@@ -932,7 +932,7 @@ impl Venue {
 
     /// Lists grid instruments new to the ledger, each as a `Listed` output
     /// followed by its seed mark.
-    /// Sets the carried positions (ADR 0025) on the instruments the grid
+    /// Sets the carried positions (ADR 0026) on the instruments the grid
     /// listing just listed (`out[from..]`).
     fn carry(
         &mut self,

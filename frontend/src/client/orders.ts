@@ -174,7 +174,7 @@ export function refusalKind(reason: string): 'busy' | 'final' {
 /**
  * A run change the account went through (QA 46): balances and open
  * positions carry over, open orders and triggers are cancelled at the
- * run's end (ADR 0025; docs/user/web-accounts.md, Runs).
+ * run's end (ADR 0026; docs/user/web-accounts.md, Runs).
  */
 export interface RunChange {
   readonly from: string;

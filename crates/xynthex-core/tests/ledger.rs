@@ -1353,7 +1353,7 @@ fn an_accounts_positions_are_its_range_of_the_ledger() {
         .unwrap();
 }
 
-/// ADR 0025: a position carried from the previous run is the position its
+/// ADR 0026: a position carried from the previous run is the position its
 /// fills built (lots and basis), with counters at zero, and moves no cash:
 /// a later reduction realises against its basis as if the fills were in
 /// this run. A flat, doubled, unknown or settled carry is refused.

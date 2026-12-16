@@ -321,14 +321,14 @@ pub struct RFullConfig {
     /// block version [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID`].
     pub funding_on_grid: bool,
     /// The positions the declared external accounts carry from the
-    /// previous run (ADR 0025), by symbol, set at the grid listing of
+    /// previous run (ADR 0026), by symbol, set at the grid listing of
     /// `t_0`. Empty everywhere else, so every other run is unchanged.
     /// Recorded in the manifest's carry block
     /// ([`xynthex_tape::identity::SCHEMA_CARRY`]).
     pub carried: Vec<xynthex_core::venue::CarryIn>,
 }
 
-/// The most carried positions a run declares (ADR 0025): far above an
+/// The most carried positions a run declares (ADR 0026): far above an
 /// account's open positions, so a crafted manifest cannot make a replay
 /// arbitrarily slow.
 pub const MAX_CARRIED: usize = 65_536;
