@@ -108,7 +108,14 @@ import { useCompact, usePrinting, useStoreKey } from './hooks';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
-import { HISTORY_NOT_LOADED, missingTitle, runChangeReopens, runRealized } from './RunStates';
+import {
+  HISTORY_NOT_LOADED,
+  missingTitle,
+  OPEN_ONLY_TITLE,
+  openPositionsRealized,
+  runChangeReopens,
+  runRealized,
+} from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
 import {
@@ -2733,31 +2740,6 @@ export function positionFigures(
     source: 'fills',
   };
 }
-
-/**
- * Without the run's fills (after the order session reopened, or a new run
- * started) the run's realized total is unknown; the collateral view still
- * has each open position's rPnL net (QA 39 N14). Their sum, or `null` when
- * there is no open position or one has no row in the view (the sum would
- * leave it out without saying so). Closed positions are not in it.
- */
-export function openPositionsRealized(orders: OrdersClient, market: MarketStore): Exact | null {
-  const open = orders.account.positionList().filter((p) => p.lots !== 0n && isPosition(p, market));
-  if (open.length === 0) return null;
-  let sum: Exact = exactInt(0n);
-  for (const p of open) {
-    const i = market.instrument(p.instrument);
-    if (i === undefined) return null;
-    const f = positionFigures(orders.account, i, p.lots, null);
-    if (f.source !== 'view' || f.rpnl === null) return null;
-    sum = exactAdd(sum, f.rpnl);
-  }
-  return sum;
-}
-
-/** What the open positions' total covers (QA 39 N14). */
-export const OPEN_ONLY_TITLE =
-  "Open positions only, from the collateral view (rPnL net: realised minus fees, before funding): closed positions need the run's fills";
 
 /** The rPnL column's header title (QA 37 N11): net of fees, unlike the API's `realised`. */
 export const RPNL_NET_TITLE =
