@@ -152,7 +152,9 @@ describe('QA 54: one run change notice', () => {
 
   it('a singular count reads "was"', () => {
     runChanged({ positions: 1, orders: 0 });
-    expect(notice()?.textContent).toContain('ended: your 1 position was closed, and your balances were reset');
+    expect(notice()?.textContent).toContain(
+      'ended: your 1 position was closed, and your balances were reset',
+    );
   });
 
   it('nothing held: "New run started" (balances reset) with Reopen and no Dismiss; gone once the session is open', () => {
