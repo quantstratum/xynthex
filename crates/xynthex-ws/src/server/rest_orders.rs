@@ -214,6 +214,7 @@ const OPS: [&str; 2] = ["atOrAbove", "atOrBelow"];
 
 const CL_ORD_ID: &str = "a digit string, 1 to 18446744073709551615";
 const INSTRUMENT: &str = "an instrument id, a number 0 to 4294967295";
+const SYMBOL: &str = "an instrument symbol of this run (GET /api/v1/instruments), such as XYZ-PERP";
 const SIDE: &str = "buy or sell";
 const QTY: &str = "lots, a digit string, 1 to 18446744073709551615";
 const LOTS: &str = "lots, a digit string";
@@ -274,8 +275,18 @@ pub struct NewOrderBody {
     /// Your id of the order: not 0, unique in your REST session for the run;
     /// a repeated one with the same body gets the first answer again.
     pub cl_ord_id: Digits,
-    /// The instrument id.
-    pub instrument: u32,
+    /// The instrument id of this run. Ids are given in listing order at
+    /// each run, so the same id can name another instrument in the next
+    /// run: send `symbol` instead to name it for good. One of the two is
+    /// required; with both, they must name the same instrument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub instrument: Option<u32>,
+    /// The instrument's symbol (`XYZ-PERP`, `XYZ-20261217`,
+    /// `XYZ-20261217-1000-C`), in place of `instrument`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub symbol: Option<String>,
     /// `buy` or `sell`.
     #[schema(value_type = crate::openapi::OrderSide)]
     pub side: String,
@@ -309,7 +320,8 @@ impl NewOrderBody {
     /// The fields of the body, for naming the one that is not valid.
     const FIELDS: &'static [Field] = &[
         Field::required("clOrdId", is::<Digits>, CL_ORD_ID),
-        Field::required("instrument", is::<u32>, INSTRUMENT),
+        Field::optional("instrument", is::<u32>, INSTRUMENT),
+        Field::optional("symbol", is::<String>, SYMBOL),
         Field::required("side", is::<String>, SIDE),
         Field::required("qty", is::<Digits>, QTY),
         Field::required("ordType", is::<String>, ORD_TYPE),
@@ -318,6 +330,32 @@ impl NewOrderBody {
         Field::optional("postOnly", is::<bool>, BOOL),
         Field::optional("reduceOnly", is::<bool>, BOOL),
     ];
+
+    /// Sets `instrument` from `symbol` with `id_of`, the run's listing;
+    /// the field that is not valid otherwise: neither given, a symbol the
+    /// run does not list, or both given for two instruments.
+    fn resolve(&mut self, id_of: impl FnOnce(&str) -> Option<u32>) -> Result<(), Bad> {
+        let Some(symbol) = &self.symbol else {
+            return match self.instrument {
+                Some(_) => Ok(()),
+                None => Err(Bad::new(
+                    "instrument",
+                    format!("required: {INSTRUMENT}, or `symbol`, {SYMBOL}"),
+                )),
+            };
+        };
+        match (id_of(symbol), self.instrument) {
+            (None, _) => Err(Bad::new("symbol", SYMBOL)),
+            (Some(id), Some(i)) if i != id => Err(Bad::new(
+                "symbol",
+                "the instrument `instrument` names, or left out",
+            )),
+            (Some(id), _) => {
+                self.instrument = Some(id);
+                Ok(())
+            }
+        }
+    }
 
     /// The names in their canonical case (`IOC` is `ioc`), as the GET
     /// routes take theirs; a name that is none is left for the edge.
@@ -349,7 +387,8 @@ impl NewOrderBody {
         OrderClient::NewOrder {
             req_id: Digits(req_id),
             cl_ord_id: self.cl_ord_id,
-            instrument: self.instrument,
+            // Resolved before the request is submitted.
+            instrument: self.instrument.unwrap_or(u32::MAX),
             side: self.side.clone(),
             qty: self.qty,
             ord_type: self.ord_type.clone(),
@@ -1130,6 +1169,23 @@ impl Shared {
             })
     }
 
+    /// The id of the instrument `symbol` names in `feed`'s view of this
+    /// run, if it lists it.
+    fn instrument_of(&self, feed: u32, symbol: &str) -> Option<u32> {
+        let slot = self
+            .rest
+            .get(&feed)?
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let view = Option::as_ref(&*slot)?;
+        view.mirror()
+            .state()
+            .instruments
+            .iter()
+            .find(|(_, d)| d.spec.spec().symbol == symbol)
+            .map(|(id, _)| id.0)
+    }
+
     /// Renders `records` as the WS reports, with the cash scale of the
     /// caller's feed.
     fn render(&self, feed: u32, records: &[Arc<Record>]) -> Vec<Option<Value>> {
@@ -1547,7 +1603,7 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
     tag = "Orders",
     operation_id = "placeOrder",
     summary = "Place a limit or market order",
-    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
     request_body = NewOrderBody,
     responses(
         (status = 200, description = "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
@@ -1575,6 +1631,9 @@ pub(super) async fn rest_place_order(
     match body::<NewOrderBody>(&bytes, NewOrderBody::FIELDS) {
         Ok(mut b) => {
             b.normalize();
+            if let Err(bad) = b.resolve(|symbol| s.instrument_of(caller.feed, symbol)) {
+                return bad.answer();
+            }
             submit(s, caller, Ask::New(b)).await
         }
         Err(bad) => bad.answer(),
@@ -2606,8 +2665,40 @@ mod tests {
         let missing = body::<NewOrderBody>(br#"{"clOrdId":"7"}"#, NewOrderBody::FIELDS)
             .map(|_| ())
             .expect_err("missing");
-        assert_eq!(missing.param, "instrument");
+        assert_eq!(missing.param, "side");
         assert!(missing.detail.starts_with("required: "), "{missing:?}");
+        // The instrument by id or by symbol (ADR 0026): one is required,
+        // and both must name the same instrument.
+        let order =
+            |text: &str| body::<NewOrderBody>(text.as_bytes(), NewOrderBody::FIELDS).expect("body");
+        let listing = |symbol: &str| (symbol == "XYZ-PERP").then_some(6);
+        let mut none = order(r#"{"clOrdId":"7","side":"buy","qty":"1","ordType":"market"}"#);
+        let bad = none.resolve(listing).expect_err("no instrument");
+        assert_eq!(bad.param, "instrument");
+        assert!(bad.detail.starts_with("required: "), "{bad:?}");
+        let mut by_symbol = order(
+            r#"{"clOrdId":"7","symbol":"XYZ-PERP","side":"buy","qty":"1","ordType":"market"}"#,
+        );
+        assert!(by_symbol.resolve(listing).is_ok());
+        assert_eq!(by_symbol.instrument, Some(6));
+        assert!(matches!(
+            by_symbol.client(1),
+            OrderClient::NewOrder { instrument: 6, .. }
+        ));
+        let mut both = order(
+            r#"{"clOrdId":"7","instrument":6,"symbol":"XYZ-PERP","side":"buy","qty":"1","ordType":"market"}"#,
+        );
+        assert!(both.resolve(listing).is_ok());
+        for text in [
+            r#"{"clOrdId":"7","instrument":5,"symbol":"XYZ-PERP","side":"buy","qty":"1","ordType":"market"}"#,
+            r#"{"clOrdId":"7","symbol":"XYZ-19991231","side":"buy","qty":"1","ordType":"market"}"#,
+        ] {
+            assert_eq!(
+                order(text).resolve(listing).map_err(|b| b.param),
+                Err("symbol".to_owned()),
+                "{text}"
+            );
+        }
         let replace = body::<ReplaceBody>(br#"{"price":"1.5","qty":"1"}"#, ReplaceBody::FIELDS)
             .map(|_| ())
             .map_err(|b| b.param);

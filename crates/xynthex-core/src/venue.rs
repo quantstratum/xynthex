@@ -197,6 +197,9 @@ pub enum VenueOutput {
     AccountOpened(AccountOpen),
     /// An account open was refused; nothing was created or posted.
     AccountOpenRejected(AccountOpen),
+    /// A position carried from the previous run (ADR 0026), set at the
+    /// grid listing of `t_0` after the instruments it lists.
+    Carried(crate::ledger::CarriedPosition),
     /// A session opened with the next id.
     SessionOpened {
         /// Its id.
@@ -268,6 +271,24 @@ pub struct Venue {
     triggers: Triggers,
     /// The most triggers one input fires.
     trigger_cap: u32,
+    /// The positions carried from the previous run (ADR 0026), set at the
+    /// grid listing of `t_0`: configuration, like `trigger_cap`.
+    carried: Vec<CarryIn>,
+}
+
+/// A position carried from the previous run, by symbol (ADR 0026):
+/// instrument ids are renumbered at each run, so the venue resolves the
+/// symbol against its grid listing at `t_0`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CarryIn {
+    /// The account, a declared external account.
+    pub account: AccountId,
+    /// The instrument's canonical symbol (ECON 3.1).
+    pub symbol: String,
+    /// Signed lots, not zero.
+    pub q: i64,
+    /// The basis in quanta (ECON 10.3).
+    pub basis: i128,
 }
 
 /// The forward of one option expiry at a mark event (ECON 6.3): its rule
@@ -351,6 +372,7 @@ impl Venue {
             sessions: Sessions::default(),
             triggers: Triggers::default(),
             trigger_cap: DEFAULT_CASCADE_CAP,
+            carried: Vec::new(),
         }
     }
 
@@ -746,6 +768,18 @@ impl Venue {
         &self.triggers
     }
 
+    /// The positions carried from the previous run (ADR 0026), set by the
+    /// grid listing of `t_0` after its instruments are listed, in this
+    /// order, each as one [`crate::ledger::LedgerInput::Carry`] and one
+    /// [`VenueOutput::Carried`]. A symbol the listing does not list is
+    /// skipped: the host settles such a position before the run
+    /// (`xynthex_scenarios::serve`), so none reaches the venue.
+    #[must_use]
+    pub fn with_carried(mut self, carried: Vec<CarryIn>) -> Self {
+        self.carried = carried;
+        self
+    }
+
     /// Sets the cascade cap: the most triggers one input fires (at least
     /// 1).
     pub fn set_trigger_cascade_cap(&mut self, cap: u32) {
@@ -898,6 +932,44 @@ impl Venue {
 
     /// Lists grid instruments new to the ledger, each as a `Listed` output
     /// followed by its seed mark.
+    /// Sets the carried positions (ADR 0026) on the instruments the grid
+    /// listing just listed (`out[from..]`).
+    fn carry(
+        &mut self,
+        seq: Seq,
+        t: SimTime,
+        from: usize,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        if self.carried.is_empty() {
+            return Ok(());
+        }
+        let ids: BTreeMap<String, InstrumentId> = out[from..]
+            .iter()
+            .filter_map(|o| match o {
+                VenueOutput::Listed(spec, ..) => Some((spec.spec().symbol.clone(), spec.spec().id)),
+                _ => None,
+            })
+            .collect();
+        for c in std::mem::take(&mut self.carried) {
+            let Some(instrument) = ids.get(&c.symbol).copied() else {
+                continue;
+            };
+            let position = crate::ledger::CarriedPosition {
+                account: c.account,
+                instrument,
+                q: c.q,
+                basis: c.basis,
+            };
+            self.exchange
+                .ledger_mut()
+                .apply(&crate::ledger::LedgerInput::Carry { seq, t, position })
+                .map_err(|e| e.to_string())?;
+            out.push(VenueOutput::Carried(position));
+        }
+        Ok(())
+    }
+
     fn list_grid(
         &mut self,
         listings: Vec<Listing>,
@@ -1347,8 +1419,10 @@ impl Venue {
                         refresh_series: 0,
                         t0: t,
                     };
+                    let from = out.len();
                     self.list_grid(listings, t, out)?;
                     self.state = Some(state);
+                    self.carry(seq, t, from, out)?;
                 }
                 VenueStep::GridLifecycle => self.grid_lifecycle(t, out)?,
                 VenueStep::Collateral => {

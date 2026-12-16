@@ -2080,6 +2080,7 @@ fn manifest_without_run_id(
         refusals: None,
         benchmark: None,
         trigger_cap: trigger_block_of(cfg.trigger_cap),
+        carry: None,
         results: None,
     };
     Ok(m)
@@ -4448,7 +4449,65 @@ pub fn is_rfull(manifest: &Manifest) -> bool {
 pub fn rfull_config_of(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
     let mut cfg = rfull_config_of_blocks(manifest)?;
     cfg.trigger_cap = trigger_cap_of(manifest)?;
+    cfg.carried = carried_of(manifest)?;
+    if !cfg.carried.is_empty() && cfg.validate().is_err() {
+        return Err(RunFileError::InvalidConfig { field: "carried" });
+    }
     Ok(cfg)
+}
+
+/// The version of the carry block (ADR 0026).
+pub const CARRY_VERSION: u16 = 1;
+
+/// The carry block of `carried` (ADR 0026): schema id
+/// [`xynthex_tape::identity::SCHEMA_CARRY`], version [`CARRY_VERSION`],
+/// the `xenc` of `(account, symbol, q, basis)` per position, in the
+/// configuration's order; none when nothing is carried, so every other
+/// manifest keeps its bytes.
+fn carry_block_of(
+    carried: &[xynthex_core::venue::CarryIn],
+) -> Result<Option<xynthex_tape::manifest::Block>, xynthex_types::xenc::XencError> {
+    if carried.is_empty() {
+        return Ok(None);
+    }
+    let rows: Vec<(u32, String, i64, i128)> = carried
+        .iter()
+        .map(|c| (c.account.0, c.symbol.clone(), c.q, c.basis))
+        .collect();
+    Ok(Some(xynthex_tape::manifest::Block {
+        schema: xynthex_tape::identity::SCHEMA_CARRY,
+        version: CARRY_VERSION,
+        bytes: xynthex_types::xenc::to_bytes(&rows)?,
+    }))
+}
+
+/// The carried positions of `manifest`'s carry block; none without one.
+/// An empty block is not canonical.
+fn carried_of(manifest: &Manifest) -> Result<Vec<xynthex_core::venue::CarryIn>, RunFileError> {
+    let Some(b) = &manifest.carry else {
+        return Ok(Vec::new());
+    };
+    if b.version != CARRY_VERSION {
+        return Err(RunFileError::ConfigSchema {
+            block: "carry",
+            schema: b.schema,
+            version: b.version,
+        });
+    }
+    let rows: Vec<(u32, String, i64, i128)> = xynthex_types::xenc::from_bytes(&b.bytes)
+        .map_err(|_| RunFileError::InvalidConfig { field: "carried" })?;
+    if rows.is_empty() {
+        return Err(RunFileError::InvalidConfig { field: "carried" });
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(account, symbol, q, basis)| xynthex_core::venue::CarryIn {
+            account: AccountId(account),
+            symbol,
+            q,
+            basis,
+        })
+        .collect())
 }
 
 /// [`rfull_config_of`] from the three configuration blocks.
@@ -4546,6 +4605,8 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
     let cfg = RFullConfig {
         // Set from the trigger block by the caller.
         trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
+        // Set from the carry block by the caller.
+        carried: Vec::new(),
         seed: manifest.run.seed,
         start: f.start,
         warm_up: i.warm_up,
@@ -4807,6 +4868,10 @@ fn rfull_manifest_without_run_id(
         })?;
     let mut m = manifest_without_run_id(&Rm2Config::short(cfg.seed), input)?;
     m.trigger_cap = trigger_block_of(cfg.trigger_cap);
+    m.carry = carry_block_of(&cfg.carried).map_err(|source| TapeError::Xenc {
+        file: run::MANIFEST,
+        source,
+    })?;
     m.run.seed = cfg.seed;
     m.run.start = cfg.start;
     m.run.stop = StopCondition::AtTime(cfg.end());

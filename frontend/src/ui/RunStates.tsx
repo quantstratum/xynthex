@@ -825,16 +825,27 @@ export const runChangeReopens = (orders: OrdersClient): boolean =>
 /**
  * The run changed while signed in (QA 46, QA 54): one notice under the top
  * bar, in place of a reopen banner and a run change banner that said the
- * same twice. With what the client knew the account held: "Run d404·494f
- * ended: your 1 position and 1 order were closed, and your balances were
- * reset to your starting funds for run 7e1c·0a2b", Reopen while there is
- * a session to reopen, and Dismiss. With nothing held it says "New run
- * started: your balances were reset to your starting funds, with no
- * positions or orders" beside Reopen alone, and goes once the session is
- * open again. The starting funds are the account's opening balance plus
- * its deposits (docs/user/web-accounts.md, Runs). No settlement price is
- * shown: the client has none.
+ * same twice. Balances and open positions carry on from one run to the
+ * next; open orders and triggers end with their run (ADR 0026). With what
+ * the client knew the account held: "Run d404·494f ended: your 1 order
+ * was cancelled; your balances and 1 position carry on into run
+ * 7e1c·0a2b", Reopen while there is a session to reopen, and Dismiss.
+ * With nothing known held it says "New run started: your balances and
+ * positions carry on; open orders end with each run" beside Reopen
+ * alone, and goes once the session is open again
+ * (docs/user/web-accounts.md, Runs).
  */
+export function carriedText(held: { positions: number; orders: number }): string {
+  const n = (count: number, word: string) => `${String(count)} ${word}${count === 1 ? '' : 's'}`;
+  const cancelled =
+    held.orders > 0
+      ? `your ${n(held.orders, 'order')} ${held.orders === 1 ? 'was' : 'were'} cancelled; `
+      : '';
+  const positions = held.positions > 0 ? ` and ${n(held.positions, 'position')}` : '';
+  return `${cancelled}your balances${positions} carry on into run`;
+}
+
+/** The run change notice: see {@link carriedText}. */
 export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   useOrdersVersion(orders);
   useAccountKey(orders, 'session');
@@ -846,7 +857,6 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   // reopen in this run): nothing left to say or do.
   if (held === null && !reopen && orders.hadSession()) return null;
   const st = orders.account.sessionState();
-  const plural = change.held !== null && change.held.positions + change.held.orders > 1;
   return (
     <div className={styles.runChange} role="status" aria-label="run changed">
       <span className={styles.runChangeIcon} aria-hidden="true">
@@ -857,7 +867,7 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
           <>
             <span className={styles.runChangeLead}>New run started:</span>
             <span className={ui.secondary}>
-              {' your balances were reset to your starting funds, with no positions or orders'}
+              {' your balances and positions carry on; open orders end with each run'}
             </span>
           </>
         ) : (
@@ -866,7 +876,7 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
               Run <span className={ui.num}>{shortRunId(change.from)}</span> ended:
             </span>
             <span className={ui.secondary}>
-              {` your ${held} ${plural ? 'were' : 'was'} closed, and your balances were reset to your starting funds for run `}
+              {` ${carriedText(change.held ?? { positions: 0, orders: 0 })} `}
               <span className={ui.num}>{shortRunId(change.to)}</span>
             </span>
           </>

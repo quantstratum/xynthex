@@ -413,12 +413,12 @@ describe('QA 45: the refused gate of a cookie session', () => {
 });
 
 describe('QA 46: a run change says what does not carry over', () => {
-  it('the landing says the market continues and accounts start fresh', () => {
+  it('the landing says the market and the accounts continue, orders do not', () => {
     render(<TokenGate onToken={() => undefined} error={null} readPublicStatus={never} />);
     const text = document.body.textContent;
     expect(text).not.toMatch(/picks up where the last one ended/);
     expect(text).toMatch(
-      /Prices carry on from one run to the next; at each run your balances are reset to your starting funds, with no positions or orders\./,
+      /Prices, balances and open positions carry on from one run to the next; open orders and triggers end with each run\./,
     );
   });
 
@@ -490,7 +490,7 @@ describe('QA 46: a run change says what does not carry over', () => {
     });
     const notice = screen.getByRole('status', { name: 'run changed' });
     expect(notice.textContent).toContain(
-      'Run aaaa·1111 ended: your 1 position and 1 order were closed, and your balances were reset to your starting funds for run bbbb·2222',
+      'Run aaaa·1111 ended: your 1 order was cancelled; your balances and 1 position carry on into run bbbb·2222',
     );
     // No settlement price: the client has none.
     expect(notice.textContent).not.toMatch(/settle|price/i);
@@ -517,7 +517,7 @@ describe('QA 46: a run change says what does not carry over', () => {
     // Reopen, only Dismiss (QA 54).
     const notice = screen.getByRole('status', { name: 'run changed' });
     expect(notice.textContent).toBe(
-      'New run started: your balances were reset to your starting funds, with no positions or ordersDismiss',
+      'New run started: your balances and positions carry on; open orders end with each runDismiss',
     );
   });
 

@@ -436,6 +436,34 @@ pub enum LedgerInput {
         /// XYZ base quanta, signed.
         base: i128,
     },
+    /// A position carried from the previous run (ADR 0026): set on a
+    /// flat position of a listed, unsettled instrument at the run's start,
+    /// with its basis, so its entry price and its unrealised PnL are those
+    /// of the previous run. Its counters (realised, fees, funding) start at
+    /// zero: they count this run. No cash moves: the cash the position
+    /// moved is in the account's carried balance, and the CCP holds the
+    /// opposite position, as it absorbs a settlement.
+    Carry {
+        /// Input sequence.
+        seq: Seq,
+        /// Instant.
+        t: SimTime,
+        /// The position.
+        position: CarriedPosition,
+    },
+}
+
+/// A position carried from the previous run ([`LedgerInput::Carry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CarriedPosition {
+    /// The account.
+    pub account: AccountId,
+    /// The instrument, as listed in this run.
+    pub instrument: InstrumentId,
+    /// Signed lots, not zero.
+    pub q: i64,
+    /// Its basis in quanta (ECON 10.3), as at the previous run's end.
+    pub basis: i128,
 }
 
 /// One account's line of a settlement.
@@ -1234,6 +1262,32 @@ impl Ledger {
                         Refs::Account(*account),
                     )?;
                 }
+            }
+            LedgerInput::Carry { position: c, .. } => {
+                self.slot(LedgerAccount::Participant(c.account))?;
+                self.instrument(c.instrument)?;
+                if self.settled.contains_key(&c.instrument) {
+                    return Err(LedgerError::InstrumentSettled(c.instrument));
+                }
+                if c.q == 0 {
+                    return Err(LedgerError::InvalidInput {
+                        reason: "a carried position is flat",
+                    });
+                }
+                let key = (c.account, c.instrument);
+                if stage.position(self, key).q != 0 {
+                    return Err(LedgerError::InvalidInput {
+                        reason: "a carried position over an open one",
+                    });
+                }
+                stage.positions.insert(
+                    key,
+                    Position {
+                        q: c.q,
+                        basis: c.basis,
+                        ..Position::default()
+                    },
+                );
             }
         }
         let settlement = stage.settlement.clone();

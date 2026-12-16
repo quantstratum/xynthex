@@ -1,0 +1,661 @@
+//! Accounts that continue from one run to the next (ADR 0026).
+//!
+//! At a run's end `serve` records, per external account, its cash and XYZ
+//! balances and its open positions, each by instrument symbol (ids are
+//! renumbered at every run) with its basis, in `<runs_dir>/account_carry.json`
+//! ([`AccountCarry`]). The next run that continues (`"continue": true`)
+//! declares each such account with those balances and sets its positions
+//! at the grid listing of its start (`RFullConfig::carried`), so the
+//! carried state is part of the run's configuration: its manifest records
+//! it and the verifier replays it.
+//!
+//! A position whose symbol the next run does not list (its instrument
+//! expired between the runs) is settled before the run, at the index the
+//! previous run ended at, with the ledger's settlement formulas: a future
+//! (or a perpetual) is paid its value at that price less its basis, an
+//! option its exercise cash when strictly in the money. The amount goes
+//! into the carried cash. A spot position needs no settlement: its XYZ is
+//! in the carried XYZ balance, so only its entry price is lost.
+//!
+//! Resting orders and triggers are not carried: they end with the run.
+//! Fills, `seq` and the report stores start afresh in every run.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use xynthex_core::ledger::{Asset, Ledger, LedgerAccount};
+use xynthex_core::sessions::{ExternalAccount, MAX_EXTERNAL_ENDOWMENT};
+use xynthex_core::venue::CarryIn;
+use xynthex_types::{
+    AccountId, BaseQ, CashQ, CashQuantum, Decimal, Exact, Factor, InstrumentKind, OptionRight,
+    round_flow,
+};
+
+use crate::rfull::RFullConfig;
+
+/// The file name of the account carry in the runs directory.
+pub const ACCOUNT_CARRY_FILE: &str = "account_carry.json";
+
+/// The largest `account_carry.json` read, in bytes.
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The kind of a held position, with what its settlement needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldKind {
+    /// Spot: its XYZ is in the balance.
+    Spot,
+    /// A dated linear future.
+    Future,
+    /// The perpetual.
+    Perpetual,
+    /// An option.
+    Option {
+        /// Integer strike in USDC.
+        strike: u64,
+        /// Call (`true`) or put.
+        call: bool,
+    },
+}
+
+/// One open position at a run's end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPosition {
+    /// The instrument's canonical symbol.
+    pub symbol: String,
+    /// Signed lots, not zero.
+    pub q: i64,
+    /// Its basis in cash quanta (ECON 10.3).
+    pub basis: i128,
+    /// The instrument's lot.
+    pub lot: Decimal,
+    /// Its contract size `M`.
+    pub contract_size: Decimal,
+    /// Its kind.
+    pub kind: HeldKind,
+}
+
+/// One external account at a run's end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldAccount {
+    /// The account.
+    pub account: AccountId,
+    /// USDC, cash quanta (may be negative: a debt).
+    pub cash: i128,
+    /// XYZ, base quanta.
+    pub base: i128,
+    /// Its kept balance (`accounts.json`) at the same moment, for an
+    /// account opened during runs: a deposit kept after it (one the run
+    /// did not apply) is added at the next start.
+    pub kept: Option<(i128, i128)>,
+    /// Its open positions, by symbol.
+    pub positions: Vec<HeldPosition>,
+}
+
+/// The accounts of a run that ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountCarry {
+    /// The run they come from.
+    pub run_id: String,
+    /// The index the run ended at: the settlement price of a position
+    /// whose instrument the next run does not list.
+    pub index: Decimal,
+    /// The accounts, by id.
+    pub accounts: Vec<HeldAccount>,
+}
+
+fn held_kind(kind: InstrumentKind) -> HeldKind {
+    match kind {
+        InstrumentKind::Spot => HeldKind::Spot,
+        InstrumentKind::Future => HeldKind::Future,
+        InstrumentKind::Perpetual => HeldKind::Perpetual,
+        InstrumentKind::Option { strike, right } => HeldKind::Option {
+            strike,
+            call: right == OptionRight::Call,
+        },
+    }
+}
+
+impl AccountCarry {
+    /// The carry of `accounts` in `ledger` at a run's end; `kept` is the
+    /// kept accounts' file at that moment.
+    #[must_use]
+    pub fn of_ledger(
+        run_id: &str,
+        index: Decimal,
+        ledger: &Ledger,
+        accounts: &[AccountId],
+        kept: &BTreeMap<AccountId, ExternalAccount>,
+    ) -> Self {
+        let balance = |a: AccountId, asset| {
+            ledger
+                .balance(LedgerAccount::Participant(a), asset)
+                .unwrap_or(0)
+        };
+        let accounts = accounts
+            .iter()
+            .map(|&account| HeldAccount {
+                account,
+                cash: balance(account, Asset::Quote),
+                base: balance(account, Asset::Base),
+                kept: kept.get(&account).map(|k| (k.cash.0, k.base.0)),
+                positions: ledger
+                    .positions()
+                    .range((account, xynthex_types::InstrumentId(0))..)
+                    .take_while(|((a, _), _)| *a == account)
+                    .filter(|(_, p)| p.q != 0)
+                    .filter_map(|((_, id), p)| {
+                        let s = ledger.instrument_spec(*id)?.spec();
+                        Some(HeldPosition {
+                            symbol: s.symbol.clone(),
+                            q: p.q,
+                            basis: p.basis,
+                            lot: s.lot,
+                            contract_size: s.contract_size,
+                            kind: held_kind(s.kind),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self {
+            run_id: run_id.to_owned(),
+            index,
+            accounts,
+        }
+    }
+
+    /// The carry as `account_carry.json` holds it: integers and decimals as
+    /// strings.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let position = |p: &HeldPosition| {
+            let (kind, strike, right) = match p.kind {
+                HeldKind::Spot => ("spot", None, None),
+                HeldKind::Future => ("future", None, None),
+                HeldKind::Perpetual => ("perpetual", None, None),
+                HeldKind::Option { strike, call } => {
+                    ("option", Some(strike), Some(if call { "C" } else { "P" }))
+                }
+            };
+            serde_json::json!({
+                "symbol": p.symbol,
+                "q": p.q.to_string(),
+                "basis": p.basis.to_string(),
+                "lot": p.lot.to_string(),
+                "contract_size": p.contract_size.to_string(),
+                "kind": kind,
+                "strike": strike,
+                "right": right,
+            })
+        };
+        let accounts: Vec<serde_json::Value> = self
+            .accounts
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "account": a.account.0,
+                    "cash": a.cash.to_string(),
+                    "base": a.base.to_string(),
+                    "kept_cash": a.kept.map(|k| k.0.to_string()),
+                    "kept_base": a.kept.map(|k| k.1.to_string()),
+                    "positions": a.positions.iter().map(position).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "version": 1,
+            "run_id": self.run_id,
+            "index": self.index.to_string(),
+            "accounts": accounts,
+        })
+        .to_string()
+            + "\n"
+    }
+
+    /// Reads `account_carry.json`; `None` if a field is missing or wrong.
+    #[must_use]
+    pub fn from_json(text: &str) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        if v["version"].as_u64() != Some(1) {
+            return None;
+        }
+        let int = |x: &serde_json::Value| x.as_str()?.parse::<i128>().ok();
+        let dec = |x: &serde_json::Value| x.as_str()?.parse::<Decimal>().ok();
+        let position = |p: &serde_json::Value| -> Option<HeldPosition> {
+            let kind = match p["kind"].as_str()? {
+                "spot" => HeldKind::Spot,
+                "future" => HeldKind::Future,
+                "perpetual" => HeldKind::Perpetual,
+                "option" => HeldKind::Option {
+                    strike: p["strike"].as_u64()?,
+                    call: match p["right"].as_str()? {
+                        "C" => true,
+                        "P" => false,
+                        _ => return None,
+                    },
+                },
+                _ => return None,
+            };
+            let q = i64::try_from(int(&p["q"])?).ok()?;
+            Some(HeldPosition {
+                symbol: p["symbol"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+                q: (q != 0).then_some(q)?,
+                basis: int(&p["basis"])?,
+                lot: dec(&p["lot"])?,
+                contract_size: dec(&p["contract_size"])?,
+                kind,
+            })
+        };
+        let account = |a: &serde_json::Value| -> Option<HeldAccount> {
+            let kept = match (&a["kept_cash"], &a["kept_base"]) {
+                (serde_json::Value::Null, serde_json::Value::Null) => None,
+                (c, b) => Some((int(c)?, int(b)?)),
+            };
+            Some(HeldAccount {
+                account: AccountId(u32::try_from(a["account"].as_u64()?).ok()?),
+                cash: int(&a["cash"])?,
+                base: int(&a["base"])?,
+                kept,
+                positions: a["positions"]
+                    .as_array()?
+                    .iter()
+                    .map(position)
+                    .collect::<Option<_>>()?,
+            })
+        };
+        let index = dec(&v["index"]).filter(|i| *i > Decimal::ZERO)?;
+        Some(Self {
+            run_id: v["run_id"].as_str()?.to_owned(),
+            index,
+            accounts: v["accounts"]
+                .as_array()?
+                .iter()
+                .map(account)
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// Writes the carry to `path` atomically (a temporary file beside it,
+    /// then a rename).
+    ///
+    /// # Errors
+    ///
+    /// The IO error of the write or the rename.
+    pub fn write(&self, path: &Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, self.to_json())?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// Reads the carry at `path`, bounded in size; the reason it is
+    /// unusable.
+    ///
+    /// # Errors
+    ///
+    /// A missing, oversized or corrupt file.
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.len() > MAX_BYTES {
+            return Err(format!(
+                "{} is larger than {MAX_BYTES} bytes",
+                path.display()
+            ));
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::from_json(&text).ok_or_else(|| format!("{} is not an account carry", path.display()))
+    }
+}
+
+/// The cash a position receives (negative: pays) when it settles at
+/// `price`: a future or the perpetual its value at `price` less its basis,
+/// an option its exercise cash, strictly in the money (the ledger's
+/// formulas, ECON 9); `0` for spot. `None` on an overflow.
+#[must_use]
+pub fn settlement_cash(p: &HeldPosition, price: Decimal) -> Option<i128> {
+    let c_q = CashQuantum::MICRO;
+    let value = |of: Decimal| {
+        let exact = Exact::product(
+            &[
+                Factor::Int(i128::from(p.q)),
+                Factor::Dec(p.lot),
+                Factor::Dec(p.contract_size),
+                Factor::Dec(of),
+            ],
+            "carry settlement",
+        )
+        .ok()?;
+        round_flow(&exact, c_q).ok().map(|c| c.get())
+    };
+    match p.kind {
+        HeldKind::Spot => Some(0),
+        HeldKind::Future | HeldKind::Perpetual => value(price)?.checked_sub(p.basis),
+        HeldKind::Option { strike, call } => {
+            let k = Decimal::from(strike);
+            let payoff = if call { price - k } else { k - price };
+            if payoff > Decimal::ZERO {
+                value(payoff)
+            } else {
+                Some(0)
+            }
+        }
+    }
+}
+
+/// Applies `carry` to `cfg` (ADR 0026): each declared external account in
+/// it gets its carried balances (plus what its kept balance in `kept`
+/// gained since the carry was taken) and its positions whose symbols the
+/// run lists at its start; every other position settles into its cash at
+/// the carry's index. An account the run does not declare is left out. The
+/// balances are held within `0..=MAX_EXTERNAL_ENDOWMENT`: a debt left by
+/// the previous run is forgiven. Returns the warnings; if the scenario
+/// refuses the result, `cfg` is left as it was.
+pub fn restore(
+    cfg: &mut RFullConfig,
+    carry: &AccountCarry,
+    kept: &BTreeMap<AccountId, ExternalAccount>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let (before, carried_before) = (cfg.external.clone(), cfg.carried.clone());
+    // The listing at the run's start, with every candidate position
+    // declared: a listing that keeps the carried series (an option strike
+    // a recentred chain would leave out) sees them.
+    let listed: BTreeSet<String> = if carry.accounts.iter().any(|a| !a.positions.is_empty()) {
+        cfg.carried = carry
+            .accounts
+            .iter()
+            .filter(|a| cfg.external.iter().any(|e| e.account == a.account))
+            .flat_map(|a| {
+                a.positions.iter().map(|p| CarryIn {
+                    account: a.account,
+                    symbol: p.symbol.clone(),
+                    q: p.q,
+                    basis: p.basis,
+                })
+            })
+            .collect();
+        let listed = crate::rfull::initial_listing(cfg)
+            .into_iter()
+            .map(|(s, _)| s.spec().symbol.clone())
+            .collect();
+        cfg.carried.clone_from(&carried_before);
+        listed
+    } else {
+        BTreeSet::new()
+    };
+    let mut carried = Vec::new();
+    let mut restored = 0usize;
+    for held in &carry.accounts {
+        let Some(e) = cfg.external.iter_mut().find(|e| e.account == held.account) else {
+            if !held.positions.is_empty() || held.cash != 0 || held.base != 0 {
+                warnings.push(format!(
+                    "carried account {} not declared by this run: its carry is dropped",
+                    held.account.0
+                ));
+            }
+            continue;
+        };
+        // Deposits kept after the carry was taken.
+        let (dc, db) = match (held.kept, kept.get(&held.account)) {
+            (Some((c, b)), Some(k)) => (k.cash.0.saturating_sub(c), k.base.0.saturating_sub(b)),
+            _ => (0, 0),
+        };
+        let mut cash = held.cash.saturating_add(dc);
+        for p in &held.positions {
+            if listed.contains(&p.symbol) {
+                carried.push(CarryIn {
+                    account: held.account,
+                    symbol: p.symbol.clone(),
+                    q: p.q,
+                    basis: p.basis,
+                });
+                continue;
+            }
+            match settlement_cash(p, carry.index) {
+                Some(c) => {
+                    cash = cash.saturating_add(c);
+                    warnings.push(format!(
+                        "account {}: {} {} not listed in this run, settled at {}: cash {c}",
+                        held.account.0, p.q, p.symbol, carry.index
+                    ));
+                }
+                None => warnings.push(format!(
+                    "account {}: {} {} not listed in this run and not settled (overflow)",
+                    held.account.0, p.q, p.symbol
+                )),
+            }
+        }
+        if cash < 0 {
+            warnings.push(format!(
+                "account {}: a debt of {} cash quanta is forgiven",
+                held.account.0,
+                cash.unsigned_abs()
+            ));
+        }
+        let bound = |v: i128| v.clamp(0, MAX_EXTERNAL_ENDOWMENT);
+        e.cash = CashQ(bound(cash));
+        e.base = BaseQ(bound(held.base.saturating_add(db)));
+        restored += 1;
+    }
+    carried.sort_by(|a, b| (a.account, &a.symbol).cmp(&(b.account, &b.symbol)));
+    cfg.carried = carried;
+    if let Err(field) = cfg.validate_serve() {
+        warnings.push(format!(
+            "the account carry was not applied: the scenario refused it ({field})"
+        ));
+        cfg.external = before;
+        cfg.carried = carried_before;
+    } else if restored > 0 {
+        warnings.push(format!(
+            "{restored} account(s) continue from run {} with {} position(s)",
+            carry.run_id,
+            cfg.carried.len()
+        ));
+    }
+    warnings
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use xynthex_types::FeedId;
+
+    fn external(account: u32, cash: i128) -> ExternalAccount {
+        ExternalAccount {
+            account: AccountId(account),
+            cash: CashQ(cash),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions: 2,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }
+    }
+
+    fn future(symbol: &str, q: i64, basis: i128) -> HeldPosition {
+        HeldPosition {
+            symbol: symbol.to_owned(),
+            q,
+            basis,
+            lot: Decimal::new(1, 2),
+            contract_size: Decimal::ONE,
+            kind: HeldKind::Future,
+        }
+    }
+
+    fn scenario() -> RFullConfig {
+        let account = |id: u32, cash: &str| {
+            format!(
+                r#"{{ "account": {id}, "cash": "{cash}", "base": "0", "inbound_latency_ns": 0,
+                     "max_sessions": 2, "cancel_on_disconnect": true, "feed": 1 }}"#
+            )
+        };
+        let text = format!(
+            r#"{{ "run_dir": "/nonexistent/r1", "speed": "1",
+                 "scenario": {{ "preset": "seconds", "seed": 7, "length": 60 }},
+                 "external": [ {}, {} ],
+                 "external_feeds": [ {{ "id": 1, "set": "listed", "latency": {{ "fixed_ns": 1000000 }} }} ],
+                 "gateway": {{}} }}"#,
+            account(100, "5000000000"),
+            account(101, "1")
+        );
+        crate::serve::parse_config(&text).expect("config").scenario
+    }
+
+    #[test]
+    fn the_carry_file_round_trips() {
+        let carry = AccountCarry {
+            run_id: "r1".into(),
+            index: Decimal::new(10125, 1),
+            accounts: vec![HeldAccount {
+                account: AccountId(100),
+                cash: -3,
+                base: 7,
+                kept: Some((10, 0)),
+                positions: vec![
+                    future("XYZ-PERP", -4, -40_000_000),
+                    HeldPosition {
+                        kind: HeldKind::Option {
+                            strike: 1000,
+                            call: false,
+                        },
+                        ..future("XYZ-20261217-1000-P", 2, 1_500_000)
+                    },
+                ],
+            }],
+        };
+        assert_eq!(AccountCarry::from_json(&carry.to_json()), Some(carry));
+        assert_eq!(AccountCarry::from_json("{\"version\":2}"), None);
+    }
+
+    #[test]
+    fn settlement_follows_the_ledger_formulas() {
+        // 3 lots of 0.01 bought at 1,000: basis 30 USDC.
+        let long = future("XYZ-20261217", 3, 30_000_000);
+        assert_eq!(settlement_cash(&long, Decimal::from(1010)), Some(300_000));
+        let call = HeldPosition {
+            kind: HeldKind::Option {
+                strike: 1000,
+                call: true,
+            },
+            basis: 5_000_000,
+            ..future("XYZ-20261217-1000-C", -2, 0)
+        };
+        // A short call pays (1010 - 1000) * 0.02; out of the money, nothing.
+        assert_eq!(settlement_cash(&call, Decimal::from(1010)), Some(-200_000));
+        assert_eq!(settlement_cash(&call, Decimal::from(990)), Some(0));
+        let spot = HeldPosition {
+            kind: HeldKind::Spot,
+            ..future("XYZ-USDC", 5, 5_000_000)
+        };
+        assert_eq!(settlement_cash(&spot, Decimal::from(990)), Some(0));
+    }
+
+    /// Positions restore by symbol whatever the ids; a position the run
+    /// does not list settles into the cash; a deposit kept after the carry
+    /// is added; an undeclared account is dropped.
+    #[test]
+    fn restore_maps_positions_by_symbol_and_settles_the_rest() {
+        let mut cfg = scenario();
+        let listing = crate::rfull::initial_listing(&cfg);
+        let perp = listing
+            .iter()
+            .map(|(s, _)| s.spec().symbol.clone())
+            .find(|s| s.ends_with("PERP"))
+            .expect("a perpetual");
+        let carry = AccountCarry {
+            run_id: "r1".into(),
+            index: Decimal::from(1010),
+            accounts: vec![
+                HeldAccount {
+                    account: AccountId(100),
+                    cash: 4_000_000_000,
+                    base: 0,
+                    kept: Some((5_000_000_000, 0)),
+                    positions: vec![
+                        future(&perp, -4, -40_000_000),
+                        future("XYZ-19991231", 3, 30_000_000),
+                    ],
+                },
+                HeldAccount {
+                    account: AccountId(999),
+                    cash: 1,
+                    base: 0,
+                    kept: None,
+                    positions: Vec::new(),
+                },
+            ],
+        };
+        let mut kept = BTreeMap::new();
+        kept.insert(AccountId(100), external(100, 5_000_000_100));
+        let warnings = restore(&mut cfg, &carry, &kept);
+        assert_eq!(
+            cfg.carried,
+            vec![CarryIn {
+                account: AccountId(100),
+                symbol: perp,
+                q: -4,
+                basis: -40_000_000,
+            }],
+            "{warnings:?}"
+        );
+        // 4,000 USDC, the 100 quanta deposited since, and the expired future
+        // settled at 1,010: 0.03 * 1,010 - 30 = 0.3 USDC.
+        assert_eq!(cfg.external[0].cash, CashQ(4_000_000_000 + 100 + 300_000));
+        assert_eq!(
+            cfg.external[1].cash,
+            CashQ(1),
+            "not in the carry: unchanged"
+        );
+        assert!(warnings.iter().any(|w| w.contains("999")), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_debt_is_forgiven_and_the_carry_validates() {
+        let mut cfg = scenario();
+        let carry = AccountCarry {
+            run_id: "r1".into(),
+            index: Decimal::from(1000),
+            accounts: vec![HeldAccount {
+                account: AccountId(101),
+                cash: -5,
+                base: 2,
+                kept: None,
+                positions: Vec::new(),
+            }],
+        };
+        let warnings = restore(&mut cfg, &carry, &BTreeMap::new());
+        assert_eq!(cfg.external[1].cash, CashQ(0));
+        assert_eq!(cfg.external[1].base, BaseQ(2));
+        assert!(warnings.iter().any(|w| w.contains("forgiven")));
+    }
+
+    /// The carried positions are part of the run's configuration: the
+    /// manifest's carry block, read back as they were, in the scenario
+    /// hash (another `RunId`); none without any, so every other manifest
+    /// keeps its bytes.
+    #[test]
+    fn the_carried_positions_are_in_the_manifest() {
+        use crate::run_files::{fingerprint_input, rfull_config_of, rfull_manifest};
+        let mut cfg = scenario();
+        let plain = rfull_manifest(&cfg, fingerprint_input()).expect("manifest");
+        assert!(plain.carry.is_none());
+        cfg.carried = vec![CarryIn {
+            account: AccountId(100),
+            symbol: "XYZ-PERP".into(),
+            q: -4,
+            basis: -40_000_000,
+        }];
+        let m = rfull_manifest(&cfg, fingerprint_input()).expect("manifest");
+        let bytes = xynthex_types::xenc::to_bytes(&m).expect("encode");
+        let back: xynthex_tape::manifest::Manifest =
+            xynthex_types::xenc::from_bytes(&bytes).expect("decode");
+        assert_eq!(back, m);
+        assert_eq!(rfull_config_of(&back).expect("config").carried, cfg.carried);
+        assert_ne!(m.run.run_id, plain.run.run_id);
+        // A carry naming an account the run does not declare is refused.
+        cfg.carried[0].account = AccountId(7_777);
+        let m = rfull_manifest(&cfg, fingerprint_input()).expect("manifest");
+        assert!(rfull_config_of(&m).is_err());
+    }
+}

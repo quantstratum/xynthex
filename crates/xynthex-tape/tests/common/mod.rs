@@ -92,6 +92,7 @@ pub fn manifest() -> Manifest {
         refusals: None,
         benchmark: None,
         trigger_cap: None,
+        carry: None,
         results: None,
     }
 }

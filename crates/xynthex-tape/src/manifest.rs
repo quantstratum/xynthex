@@ -702,6 +702,12 @@ pub struct Manifest {
     /// ([`crate::identity::SCHEMA_TRIGGERS`]), always last, so a manifest
     /// without it keeps its bytes. Enters the scenario hash.
     pub trigger_cap: Option<u32>,
+    /// The carry block (ADR 0026), present only when the run carries
+    /// positions from the previous one: schema id
+    /// [`crate::identity::SCHEMA_CARRY`], after the trigger block, always
+    /// last, so a manifest without it keeps its bytes. Its body is the
+    /// host's. Enters the scenario hash.
+    pub carry: Option<Block>,
     /// Written at the seal.
     pub results: Option<Results>,
 }
@@ -768,7 +774,11 @@ impl Encode for Manifest {
             check_lockstep(self.lockstep.as_ref(), outcome)?;
             self.lockstep.encode(out)?;
             outcome.cloned().encode(out)?;
-        } else if self.library.is_some() || self.benchmark.is_some() || self.trigger_cap.is_some() {
+        } else if self.library.is_some()
+            || self.benchmark.is_some()
+            || self.trigger_cap.is_some()
+            || self.carry.is_some()
+        {
             self.lockstep.encode(out)?;
             outcome.cloned().encode(out)?;
         }
@@ -796,6 +806,12 @@ impl Encode for Manifest {
                 return invalid("a zero trigger cascade cap");
             }
             triggers_block(cap).encode(out)?;
+        }
+        if let Some(carry) = &self.carry {
+            if carry.schema != crate::identity::SCHEMA_CARRY {
+                return invalid("a carry block with another schema id");
+            }
+            carry.encode(out)?;
         }
         Ok(())
     }
@@ -942,6 +958,7 @@ impl Decode for Manifest {
             refusals: None,
             benchmark: None,
             trigger_cap: None,
+            carry: None,
             results: Decode::decode(d)?,
         };
         if d.remaining() > 0 {
@@ -955,6 +972,7 @@ impl Decode for Manifest {
             while d.remaining() > 0 {
                 blocks.push(Decode::decode(d)?);
             }
+            m.carry = blocks.pop_if(|b| b.schema == crate::identity::SCHEMA_CARRY);
             if let Some(b) = blocks.pop_if(|b| b.schema == crate::identity::SCHEMA_TRIGGERS) {
                 m.trigger_cap = Some(decode_triggers(&b)?);
             }
@@ -995,7 +1013,12 @@ impl Decode for Manifest {
             let empty = m.lockstep.is_none() && outcome.is_none();
             // An empty extension is not the canonical encoding, unless the
             // library extension follows it.
-            if empty && m.library.is_none() && m.benchmark.is_none() && m.trigger_cap.is_none() {
+            if empty
+                && m.library.is_none()
+                && m.benchmark.is_none()
+                && m.trigger_cap.is_none()
+                && m.carry.is_none()
+            {
                 return Err(XencError::Invalid {
                     what: "empty lockstep extension",
                 });

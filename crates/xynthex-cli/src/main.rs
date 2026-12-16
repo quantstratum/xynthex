@@ -326,7 +326,8 @@ fn resimulate(path: &Path) -> ExitCode {
 
 fn serve(config: &Path) -> ExitCode {
     use xynthex_scenarios::serve::{
-        Continued, Control, continue_from_carry, parse_config, restore_accounts, serve_with,
+        Continued, Control, continue_from_carry, parse_config, restore_account_carry,
+        restore_accounts, serve_with,
     };
     let mut cfg = match std::fs::read_to_string(config)
         .map_err(|_| "cannot read the configuration file".to_owned())
@@ -363,6 +364,11 @@ fn serve(config: &Path) -> ExitCode {
     // this run's start, so a client that reconnects with its token finds
     // its account, its account view and its collateral views.
     for w in restore_accounts(&mut cfg) {
+        eprintln!("serve: {w}");
+    }
+    // Accounts continue with their run (ADR 0026): the balances and the
+    // open positions of the previous run's end.
+    for w in restore_account_carry(&mut cfg) {
         eprintln!("serve: {w}");
     }
     let (tx, rx) = std::sync::mpsc::channel();
