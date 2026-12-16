@@ -574,7 +574,46 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         assert_eq!(edge.code, 400, "{edge:?}");
         assert_eq!(edge.body["reason"], ws_edge["reason"]);
         assert_eq!(edge.body["reason"], "InvalidClOrdId");
+        assert_eq!(edge.body["param"], "clOrdId", "{edge:?}");
         conforms("/api/v1/orders", "post", &edge);
+        // QA 39 N15: every 400 of the order routes names its field, with
+        // `outcome` and `reason` unchanged; names are taken in any case.
+        let ioc = rest(addr, "POST", "/api/v1/orders".into(), Some(new_order(4501, "limit", Some("1"), Some("IOC"), 1))).await;
+        assert_eq!((ioc.code, ioc.body["reason"].as_str()), (422, Some("BookRefused")), "an IOC that trades nothing: {ioc:?}");
+        conforms("/api/v1/orders", "post", &ioc);
+        for (order, reason, param, edge_reject) in [
+            (new_order(4502, "limit", Some("1"), Some("XYZ"), 1), "Unsupported", "tif", true),
+            (new_order(4503, "limit", Some("100000.5"), None, 1), "Unsupported", "price", false),
+            (new_order(4504, "limit", Some("1"), None, 0), "InvalidQuantity", "qty", true),
+            (json!({"clOrdId": "4505", "instrument": SPOT_ID.0, "side": "buy", "qty": "1", "ordType": "limit", "expiry": "1"}), "Unsupported", "expiry", false),
+        ] {
+            let r = rest(addr, "POST", "/api/v1/orders".into(), Some(order)).await;
+            assert_eq!(
+                (r.code, r.body["outcome"].as_str(), r.body["reason"].as_str(), r.body["param"].as_str()),
+                (400, Some("rejected"), Some(reason), Some(param)),
+                "{r:?}"
+            );
+            assert!(r.body["detail"].as_str().is_some_and(|d| !d.is_empty()), "{r:?}");
+            assert_eq!(types(&r), if edge_reject { vec!["edgeReject"] } else { Vec::<&str>::new() }, "{r:?}");
+            conforms("/api/v1/orders", "post", &r);
+        }
+        let not_id = rest(addr, "GET", "/api/v1/client-orders/x".into(), None).await;
+        assert_eq!(
+            (not_id.code, not_id.body["reason"].as_str(), not_id.body["param"].as_str()),
+            (400, Some("Unsupported"), Some("clOrdId")),
+            "{not_id:?}"
+        );
+        conforms("/api/v1/client-orders/{clOrdId}", "get", &not_id);
+        let not_id = rest(addr, "DELETE", "/api/v1/orders/x".into(), None).await;
+        assert_eq!(
+            (not_id.code, not_id.body["outcome"].as_str(), not_id.body["param"].as_str()),
+            (400, Some("rejected"), Some("orderId")),
+            "{not_id:?}"
+        );
+        conforms("/api/v1/orders/{orderId}", "delete", &not_id);
+        let replace = rest(addr, "PUT", "/api/v1/client-orders/4506".into(), Some(json!({"price": "1.5", "qty": "1"}))).await;
+        assert_eq!((replace.code, replace.body["param"].as_str()), (400, Some("price")), "{replace:?}");
+        conforms("/api/v1/client-orders/{clOrdId}", "put", &replace);
         ws.send(r#"{"type":"newOrder","reqId":"2","clOrdId":"40","instrument":999999,"side":"buy","qty":"1","ordType":"limit","price":"1","tif":"gtc"}"#.to_owned()).await;
         let ws_venue = ws.until(|v| v["type"] == "orderRejected").await;
         let mut unknown = new_order(40, "limit", Some("1"), None, 1);
@@ -1088,13 +1127,19 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
         "{bad:?}"
     );
     assert_eq!(types(&bad), ["edgeReject"]);
+    assert_eq!(bad.body["param"], "side", "{bad:?}");
     conforms("/api/v1/orders", "delete", &bad);
     let bad = http(addr, "DELETE", "/api/v1/orders?expiry=1", None);
     assert_eq!(
-        (bad.code, bad.body["reason"].as_str()),
-        (400, Some("Unsupported")),
+        (
+            bad.code,
+            bad.body["reason"].as_str(),
+            bad.body["param"].as_str()
+        ),
+        (400, Some("Unsupported"), Some("expiry")),
         "{bad:?}"
     );
+    conforms("/api/v1/orders", "delete", &bad);
 
     // The sells: none. The buys: both orders, not the trigger.
     let m = http(addr, "DELETE", "/api/v1/orders?side=sell", None);
