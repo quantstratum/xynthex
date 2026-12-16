@@ -4412,12 +4412,8 @@ fn a_reduce_only_order_only_reduces_and_is_cancelled_when_uncovered() {
 fn a_reduce_only_trigger_is_cancelled_when_the_position_closes() {
     let mut r = flags_run();
     let position = |r: &Run| r.v.exchange().ledger().position(TAKER, PERP).q;
-    let open = |r: &Run| -> Vec<u64> {
-        r.v.triggers()
-            .open()
-            .map(|(_, p)| p.cl_ord_id.0)
-            .collect()
-    };
+    let open =
+        |r: &Run| -> Vec<u64> { r.v.triggers().open().map(|(_, p)| p.cl_ord_id.0).collect() };
     let disarmed = |out: &[VenueOutput]| -> Vec<u64> {
         trigger_events(out)
             .iter()
@@ -4454,7 +4450,10 @@ fn a_reduce_only_trigger_is_cancelled_when_the_position_closes() {
     let out = r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 3, Tif::Gtc));
     assert!(disarmed(&out).is_empty(), "{out:?}");
     // Long 2: the stop sell reduces it and stays.
-    let out = r.step(sec(1), order(TAKER, 2, PERP, Side::Buy, 10_000, 2, Tif::Ioc));
+    let out = r.step(
+        sec(1),
+        order(TAKER, 2, PERP, Side::Buy, 10_000, 2, Tif::Ioc),
+    );
     assert_eq!(position(&r), 2);
     assert!(disarmed(&out).is_empty(), "{out:?}");
     // A reduce-only buy against the long rests until the position moves,
@@ -4496,7 +4495,10 @@ fn a_reduce_only_trigger_is_cancelled_when_the_position_closes() {
 fn a_reduce_only_trigger_is_cancelled_when_the_position_flips() {
     let mut r = flags_run();
     r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 1, Tif::Gtc));
-    r.step(sec(1), order(TAKER, 2, PERP, Side::Buy, 10_000, 1, Tif::Ioc));
+    r.step(
+        sec(1),
+        order(TAKER, 2, PERP, Side::Buy, 10_000, 1, Tif::Ioc),
+    );
     let mut p = trigger(
         TAKER,
         50,
