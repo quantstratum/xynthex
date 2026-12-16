@@ -14,9 +14,11 @@ Status: accepted (user decision of 2026-12-16).
 - Every run is verified by replay (`status.previous.verification`): what
   a run starts from must be in what the verifier replays, its manifest and
   its recorded inputs.
-- Another change (runs that contain expiries) is made apart; until it
-  ships no expiry falls inside a run, so an instrument can expire between
-  two runs.
+- Another change (runs that contain expiries, ADR 0025) is made apart;
+  until it ships, a run that would contain the next expiry leaves that
+  series out of its listing, and the option chain is recentred on the
+  carried index at each run, so a held instrument can be missing from
+  the next run.
 
 ## Decision
 
