@@ -534,11 +534,19 @@
           "Account"
         ],
         "summary": "Mint the web app's short lived token",
-        "description": "An Ed25519 signed bearer token valid for 15 minutes, for the web app's REST and WebSocket calls. Scripts and bots use an API key instead.",
+        "description": "An Ed25519 signed bearer token valid for 15 minutes, for the web app's REST and WebSocket calls. Scripts and bots use an API key instead. A guest's answer sets the session cookie again with a fresh 24 hour life, as its session's own expiry moves on with each call.",
         "operationId": "gatewayToken",
         "responses": {
           "200": {
             "description": "The token.",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "A guest's session cookie `xynthex_session` again, its `Max-Age` 24 hours from now; none for a Google account."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
