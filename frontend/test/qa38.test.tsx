@@ -164,8 +164,8 @@ describe('N12: the Positions columns fit the account panel at 1054 x 771', () =>
     expect(at).toBeGreaterThan(-1);
     expect(p.slice(at)).toMatch(/^[^}]*max-height: 60vh;\s*overflow: auto;/);
     const before = p.slice(0, at);
-    const depth = [...before].reduce((d, c) => d + (c === '{' ? 1 : c === '}' ? -1 : 0), 0);
-    expect(depth).toBe(0);
+    // At the top level, in no @media block: as many braces closed as opened before it.
+    expect(before.split('{').length).toBe(before.split('}').length);
   });
 });
 
