@@ -8,6 +8,21 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-16
+
+### Added
+
+- `GET /api/v1/account`: the account view in one answer at one `seq`: collateral totals (cash, XYZ, equity, collateral, `im`, `mm`), the last liquidation, the last settlements and the number of open positions (#38).
+- `GET /api/v1/positions`: open positions with their economics (lots, basis, entry price, mark, unrealised and realised PnL, fees, funding, margin); filters by instrument, underlying and kind; a list of ids (`positionId` repeated or `ids=a,b`, at most 200, unknown ones in `missing`); keyset paging (`limit` up to 1,000, `cursor`); `includeGreeks=true` prices option Greeks with totals per underlying (#38).
+- `GET /api/v1/positions/{positionId}`: one position, with `includeGreeks`; an unknown or flat position is `404 UnknownPosition` (S1 34) (#38).
+- `GET /api/v1/fills?adl=true` adds the ADL closes (#38).
+- WebSocket collateral messages carry each position's economics (no Greeks) (#38).
+- Option Greeks: Black 76 at the mark's forward with the IV implied from the mark; delta in underlying units, vega per volatility point, theta per day (ADR 0024).
+
+### Fixed
+
+- Instruments a venue is built with now have specs in the hub, so their margins and economics are reported.
+
 ## [1.1.6] - 2026-12-15
 
 ### Changed
