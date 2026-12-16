@@ -8,6 +8,20 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-16
+
+### Changed
+
+- The "New run started" notice and the login page say what a new run does: prices carry on, and each account's balances are reset to its starting funds, with no positions or orders.
+
+### Fixed
+
+- The sealing summary's rPnL tile takes its colour from the rounded value, like the rows: a loss under half a cent no longer reads 0.00 in red (QA 40).
+
+### Documentation
+
+- Runs: a new "Runs" section in the web accounts guide: run length (a deployment setting), what carries over and what resets, no expiry falls inside a run (an expiry the schedule would contain is skipped and never settled), instrument ids are renumbered each run (match by symbol), and the run change signals (`/api/v1/status`, WebSocket `runStatus`/`runEnded`, REST `RunEnded`).
+
 ## [1.2.3] - 2026-12-16
 
 ### Fixed
