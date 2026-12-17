@@ -200,6 +200,11 @@ pub enum VenueOutput {
     /// A position carried from the previous run (ADR 0026), set at the
     /// grid listing of `t_0` after the instruments it lists.
     Carried(crate::ledger::CarriedPosition),
+    /// A carried position the run does not list, settled into the
+    /// account's carried cash before the run (ADR 0026), told at the grid
+    /// listing of `t_0` after the [`VenueOutput::Carried`] positions. No
+    /// ledger input: the cash is already in the account's balance.
+    CarrySettled(CarrySettled),
     /// A session opened with the next id.
     SessionOpened {
         /// Its id.
@@ -274,6 +279,9 @@ pub struct Venue {
     /// The positions carried from the previous run (ADR 0026), set at the
     /// grid listing of `t_0`: configuration, like `trigger_cap`.
     carried: Vec<CarryIn>,
+    /// The carried positions settled at the run change (ADR 0026), told
+    /// at the grid listing of `t_0`: configuration, like `carried`.
+    carry_settled: Vec<CarrySettled>,
 }
 
 /// A position carried from the previous run, by symbol (ADR 0026):
@@ -289,6 +297,24 @@ pub struct CarryIn {
     pub q: i64,
     /// The basis in quanta (ECON 10.3).
     pub basis: i128,
+}
+
+/// A carried position settled at the run change (ADR 0026): its instrument
+/// is not listed in this run (its expiry passed between the runs), so the
+/// host settled it into the account's carried cash at the index the
+/// previous run ended at. Configuration, like [`CarryIn`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CarrySettled {
+    /// The account, a declared external account.
+    pub account: AccountId,
+    /// The instrument's canonical symbol (ECON 3.1), from the previous run.
+    pub symbol: String,
+    /// The position settled, in signed lots, not zero.
+    pub q: i64,
+    /// The settlement price: the index the previous run ended at.
+    pub price: Decimal,
+    /// The cash it moved to the account, in quanta (negative when paid).
+    pub cash: i128,
 }
 
 /// The forward of one option expiry at a mark event (ECON 6.3): its rule
@@ -373,6 +399,7 @@ impl Venue {
             triggers: Triggers::default(),
             trigger_cap: DEFAULT_CASCADE_CAP,
             carried: Vec::new(),
+            carry_settled: Vec::new(),
         }
     }
 
@@ -776,10 +803,22 @@ impl Venue {
     /// when the chain, centred anew, leaves it out; a strike refresh then
     /// does not list it again. A symbol the listing does not list (its
     /// expiry is past) is skipped: the host settles such a position before
-    /// the run (`xynthex_scenarios::serve`), so none reaches the venue.
+    /// the run (`xynthex_scenarios::account_carry`) and tells it through
+    /// [`Self::with_carry_settled`], so none reaches the venue as a position.
     #[must_use]
     pub fn with_carried(mut self, carried: Vec<CarryIn>) -> Self {
         self.carried = carried;
+        self
+    }
+
+    /// The carried positions the host settled at the run change (ADR
+    /// 0026), each told as one [`VenueOutput::CarrySettled`] at the grid
+    /// listing of `t_0`, after the [`VenueOutput::Carried`] positions, in
+    /// this order. They move no cash: their cash is in the carried
+    /// balances.
+    #[must_use]
+    pub fn with_carry_settled(mut self, settled: Vec<CarrySettled>) -> Self {
+        self.carry_settled = settled;
         self
     }
 
@@ -944,7 +983,7 @@ impl Venue {
         from: usize,
         out: &mut Vec<VenueOutput>,
     ) -> Result<(), String> {
-        if self.carried.is_empty() {
+        if self.carried.is_empty() && self.carry_settled.is_empty() {
             return Ok(());
         }
         let ids: BTreeMap<String, InstrumentId> = out[from..]
@@ -970,6 +1009,11 @@ impl Venue {
                 .map_err(|e| e.to_string())?;
             out.push(VenueOutput::Carried(position));
         }
+        out.extend(
+            std::mem::take(&mut self.carry_settled)
+                .into_iter()
+                .map(VenueOutput::CarrySettled),
+        );
         Ok(())
     }
 

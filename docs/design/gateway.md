@@ -3421,7 +3421,14 @@ Building the client showed what the list above left open:
   money. They come from the expiry's settlement record, which the hub
   routes to each account with its own rows only. The account snapshot
   carries the last 64 as `settled` (oldest first, omitted when none),
-  so a reload shows them.
+  so a reload shows them. A position carried from the previous run whose
+  instrument expired between the runs (ADR 0026, point 5) is settled
+  before the run; the run tells it at its grid listing of `t_0`
+  (`VenueOutput::CarrySettled`, after the carried positions): one
+  `settled` row with `instrument` 0 (the run does not list it),
+  `atRunStart` its symbol, `price` the index the previous run ended at
+  and `cash` the amount already in the opening balance; no `position`
+  update follows. `atRunStart` is absent from every other row.
 - The account view is the state of open orders, positions, collateral
   and the liquidation status; a client orders each by its `seq` and
   ignores an older update. Reports, live or replayed, are events: they

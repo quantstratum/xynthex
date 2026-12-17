@@ -3,7 +3,9 @@
 //! REST in run N; run N+1, continued from the carry, shows the same
 //! position (lots, basis and entry price) on `GET /api/v1/positions` and
 //! the cash run N ended with on `GET /api/v1/account`, and its run files
-//! replay (the carried positions are in its manifest).
+//! replay (the carried positions are in its manifest). A carried option
+//! whose expiry passed between the runs is settled into that cash and
+//! listed among the account's settlements, marked `atRunStart`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -17,7 +19,9 @@ use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
 use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_driver::scheduler::{Speed, SystemWall};
 use xynthex_gateway::diag::Protocol;
-use xynthex_scenarios::account_carry::{ACCOUNT_CARRY_FILE, AccountCarry};
+use xynthex_scenarios::account_carry::{
+    ACCOUNT_CARRY_FILE, AccountCarry, HeldKind, HeldPosition, settlement_cash,
+};
 use xynthex_scenarios::rfull::{RFullConfig, initial_listing};
 use xynthex_scenarios::run_files::{fingerprint_input, replay_any};
 use xynthex_scenarios::serve::{
@@ -129,16 +133,15 @@ fn position(addr: SocketAddr, instrument: u32) -> Value {
     }
 }
 
-/// The account's cash on its last released collateral view, once there is
-/// one at or after `seq`.
-fn cash(addr: SocketAddr) -> Value {
+/// The account view, once it has a released collateral view.
+fn account(addr: SocketAddr) -> Value {
     let deadline = Instant::now() + BOUND;
     loop {
         assert!(Instant::now() < deadline, "no collateral view in time");
         let (code, body) = http(addr, "GET", "/api/v1/account", &Value::Null);
         assert_eq!(code, 200, "{body}");
         if !body["collateral"].is_null() {
-            return body["collateral"]["cash"].clone();
+            return body;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -242,6 +245,33 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
     assert_eq!(opened["basis"], p.basis.to_string(), "{opened}");
     assert!(held.cash < CASH, "the fee was paid: {}", held.cash);
 
+    // A call of an expiry long past, held too: no run lists it again, so
+    // the next run settles it at the carried index, in the money.
+    let mut carry = carry.clone();
+    let expired = HeldPosition {
+        symbol: "XYZ-20000107-500-C".to_owned(),
+        q: 3,
+        basis: 0,
+        lot: Decimal::ONE,
+        contract_size: Decimal::new(1, 1),
+        kind: HeldKind::Option {
+            strike: 500,
+            call: true,
+        },
+    };
+    let paid = settlement_cash(&expired, carry.index).expect("no overflow");
+    assert!(paid > 0, "in the money at {}", carry.index);
+    carry
+        .accounts
+        .iter_mut()
+        .find(|a| a.account == ACCOUNT)
+        .expect("the account is carried")
+        .positions
+        .push(expired);
+    carry
+        .write(&runs.join(ACCOUNT_CARRY_FILE))
+        .expect("account carry");
+
     // Run N+1, continued as the CLI does it.
     let mut second = config(&runs, "n1", true);
     let (_, warnings) = continue_from_carry(&mut second);
@@ -250,19 +280,35 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
     let warnings = restore_account_carry(&mut second);
     assert_eq!(
         second.scenario.external[0].cash,
-        CashQ(held.cash),
+        CashQ(held.cash + paid),
         "{warnings:?}"
     );
     assert_eq!(second.scenario.carried.len(), 1, "{warnings:?}");
+    assert_eq!(second.scenario.carry_settled.len(), 1, "{warnings:?}");
     let perp = perp_id(&second);
-    let (held_then, cash_then) = run(&second, move |addr| (position(addr, perp), cash(addr)));
+    let (held_then, view) = run(&second, move |addr| (position(addr, perp), account(addr)));
     for field in ["lots", "basis", "entryPrice"] {
         assert_eq!(held_then[field], opened[field], "{field}: {held_then}");
     }
     // Counters count this run: nothing realised, no fee yet.
     assert_eq!(held_then["realised"], "0", "{held_then}");
     assert_eq!(held_then["fees"], "0", "{held_then}");
-    assert_eq!(cash_then, held.cash.to_string());
+    assert_eq!(view["collateral"]["cash"], (held.cash + paid).to_string());
+    // The settled call is the account's settlement at the run's start.
+    let settled = view["settled"].as_array().expect("settled");
+    assert_eq!(settled.len(), 1, "{view}");
+    let row = &settled[0];
+    assert_eq!(row["atRunStart"], "XYZ-20000107-500-C", "{row}");
+    assert_eq!(row["instrument"], 0, "{row}");
+    assert_eq!(row["lots"], "3", "{row}");
+    assert_eq!(row["cash"], paid.to_string(), "{row}");
+    assert_eq!(
+        row["price"]
+            .as_str()
+            .and_then(|p| p.parse::<Decimal>().ok()),
+        Some(carry.index),
+        "{row}"
+    );
 
     // The carried position is part of run N+1's configuration: its run
     // files replay to the same hashes.

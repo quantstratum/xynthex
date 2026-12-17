@@ -74,7 +74,13 @@ Status: accepted (user decision of 2026-12-16).
    formulas (ECON 9): a future, or the perpetual, its value at that price
    less its basis; an option its exercise cash, strictly in the money. A
    spot position needs nothing: its XYZ is in the carried XYZ balance.
-   `serve` logs each such settlement.
+   `serve` logs each such settlement, and the run tells it at `t_0`
+   (`RFullConfig::carry_settled`, in the manifest's carry block, version
+   2; version 1 when there is none, so earlier manifests keep their
+   bytes): the account's `settled` rows (REST `GET /api/v1/account`, the
+   WS account view) list it with its lots, the price and the cash,
+   marked `atRunStart` with its symbol. It moves no cash in the run: the
+   cash is in the carried balance. The verifier replays it.
 6. **Not carried.** Resting orders and triggers end with their run (the
    run's end cancels them by ending it). Fills, reports, `seq` and
    `acctSeq` start afresh in each run: each run's are in its own run

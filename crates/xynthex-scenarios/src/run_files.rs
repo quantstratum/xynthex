@@ -4449,65 +4449,129 @@ pub fn is_rfull(manifest: &Manifest) -> bool {
 pub fn rfull_config_of(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
     let mut cfg = rfull_config_of_blocks(manifest)?;
     cfg.trigger_cap = trigger_cap_of(manifest)?;
-    cfg.carried = carried_of(manifest)?;
-    if !cfg.carried.is_empty() && cfg.validate().is_err() {
+    (cfg.carried, cfg.carry_settled) = carried_of(manifest)?;
+    if (!cfg.carried.is_empty() || !cfg.carry_settled.is_empty()) && cfg.validate().is_err() {
         return Err(RunFileError::InvalidConfig { field: "carried" });
     }
     Ok(cfg)
 }
 
-/// The version of the carry block (ADR 0026).
+/// The version of the carry block (ADR 0026): carried positions only.
 pub const CARRY_VERSION: u16 = 1;
 
-/// The carry block of `carried` (ADR 0026): schema id
-/// [`xynthex_tape::identity::SCHEMA_CARRY`], version [`CARRY_VERSION`],
-/// the `xenc` of `(account, symbol, q, basis)` per position, in the
-/// configuration's order; none when nothing is carried, so every other
-/// manifest keeps its bytes.
+/// The version of the carry block with positions settled at the run
+/// change (ADR 0026): the carried positions, then the settled ones.
+pub const CARRY_VERSION_SETTLED: u16 = 2;
+
+/// A carried position's row of the carry block: `(account, symbol, q,
+/// basis)`.
+type CarryRow = (u32, String, i64, i128);
+
+/// A settled position's row of the carry block: `(account, symbol, q,
+/// (price, cash))` (`xenc` tuples have at most four fields).
+type SettledRow = (u32, String, i64, (Decimal, i128));
+
+/// The carry block of `carried` and `settled` (ADR 0026): schema id
+/// [`xynthex_tape::identity::SCHEMA_CARRY`]. With nothing settled at the
+/// run change, version [`CARRY_VERSION`], the `xenc` of `(account,
+/// symbol, q, basis)` per position, in the configuration's order (the
+/// bytes of every run before the settled positions were told); with
+/// some, version [`CARRY_VERSION_SETTLED`], the `xenc` of those rows and
+/// then of `(account, symbol, q, price, cash)` per settled position. None
+/// when neither has a row, so every other manifest keeps its bytes.
 fn carry_block_of(
     carried: &[xynthex_core::venue::CarryIn],
+    settled: &[xynthex_core::venue::CarrySettled],
 ) -> Result<Option<xynthex_tape::manifest::Block>, xynthex_types::xenc::XencError> {
-    if carried.is_empty() {
+    if carried.is_empty() && settled.is_empty() {
         return Ok(None);
     }
-    let rows: Vec<(u32, String, i64, i128)> = carried
+    let rows: Vec<CarryRow> = carried
         .iter()
         .map(|c| (c.account.0, c.symbol.clone(), c.q, c.basis))
         .collect();
+    let (version, bytes) = if settled.is_empty() {
+        (CARRY_VERSION, xynthex_types::xenc::to_bytes(&rows)?)
+    } else {
+        let settled: Vec<SettledRow> = settled
+            .iter()
+            .map(|c| (c.account.0, c.symbol.clone(), c.q, (c.price, c.cash)))
+            .collect();
+        (
+            CARRY_VERSION_SETTLED,
+            xynthex_types::xenc::to_bytes(&(rows, settled))?,
+        )
+    };
     Ok(Some(xynthex_tape::manifest::Block {
         schema: xynthex_tape::identity::SCHEMA_CARRY,
-        version: CARRY_VERSION,
-        bytes: xynthex_types::xenc::to_bytes(&rows)?,
+        version,
+        bytes,
     }))
 }
 
-/// The carried positions of `manifest`'s carry block; none without one.
-/// An empty block is not canonical.
-fn carried_of(manifest: &Manifest) -> Result<Vec<xynthex_core::venue::CarryIn>, RunFileError> {
+/// The carried and the settled positions of `manifest`'s carry block;
+/// none without one. A block with no row is not canonical, nor a version
+/// [`CARRY_VERSION_SETTLED`] block with no settled row.
+fn carried_of(
+    manifest: &Manifest,
+) -> Result<
+    (
+        Vec<xynthex_core::venue::CarryIn>,
+        Vec<xynthex_core::venue::CarrySettled>,
+    ),
+    RunFileError,
+> {
     let Some(b) = &manifest.carry else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    if b.version != CARRY_VERSION {
-        return Err(RunFileError::ConfigSchema {
-            block: "carry",
-            schema: b.schema,
-            version: b.version,
-        });
-    }
-    let rows: Vec<(u32, String, i64, i128)> = xynthex_types::xenc::from_bytes(&b.bytes)
-        .map_err(|_| RunFileError::InvalidConfig { field: "carried" })?;
-    if rows.is_empty() {
-        return Err(RunFileError::InvalidConfig { field: "carried" });
-    }
-    Ok(rows
-        .into_iter()
-        .map(|(account, symbol, q, basis)| xynthex_core::venue::CarryIn {
-            account: AccountId(account),
-            symbol,
-            q,
-            basis,
-        })
-        .collect())
+    let invalid = || RunFileError::InvalidConfig { field: "carried" };
+    let (rows, settled): (Vec<CarryRow>, Vec<SettledRow>) = match b.version {
+        CARRY_VERSION => {
+            let rows: Vec<CarryRow> =
+                xynthex_types::xenc::from_bytes(&b.bytes).map_err(|_| invalid())?;
+            if rows.is_empty() {
+                return Err(invalid());
+            }
+            (rows, Vec::new())
+        }
+        CARRY_VERSION_SETTLED => {
+            let (rows, settled): (Vec<CarryRow>, Vec<SettledRow>) =
+                xynthex_types::xenc::from_bytes(&b.bytes).map_err(|_| invalid())?;
+            if settled.is_empty() {
+                return Err(invalid());
+            }
+            (rows, settled)
+        }
+        _ => {
+            return Err(RunFileError::ConfigSchema {
+                block: "carry",
+                schema: b.schema,
+                version: b.version,
+            });
+        }
+    };
+    Ok((
+        rows.into_iter()
+            .map(|(account, symbol, q, basis)| xynthex_core::venue::CarryIn {
+                account: AccountId(account),
+                symbol,
+                q,
+                basis,
+            })
+            .collect(),
+        settled
+            .into_iter()
+            .map(
+                |(account, symbol, q, (price, cash))| xynthex_core::venue::CarrySettled {
+                    account: AccountId(account),
+                    symbol,
+                    q,
+                    price,
+                    cash,
+                },
+            )
+            .collect(),
+    ))
 }
 
 /// [`rfull_config_of`] from the three configuration blocks.
@@ -4607,6 +4671,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
         // Set from the carry block by the caller.
         carried: Vec::new(),
+        carry_settled: Vec::new(),
         seed: manifest.run.seed,
         start: f.start,
         warm_up: i.warm_up,
@@ -4868,10 +4933,11 @@ fn rfull_manifest_without_run_id(
         })?;
     let mut m = manifest_without_run_id(&Rm2Config::short(cfg.seed), input)?;
     m.trigger_cap = trigger_block_of(cfg.trigger_cap);
-    m.carry = carry_block_of(&cfg.carried).map_err(|source| TapeError::Xenc {
-        file: run::MANIFEST,
-        source,
-    })?;
+    m.carry =
+        carry_block_of(&cfg.carried, &cfg.carry_settled).map_err(|source| TapeError::Xenc {
+            file: run::MANIFEST,
+            source,
+        })?;
     m.run.seed = cfg.seed;
     m.run.start = cfg.start;
     m.run.stop = StopCondition::AtTime(cfg.end());

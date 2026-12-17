@@ -504,6 +504,49 @@ describe('QA 46: a run change says what does not carry over', () => {
     expect(screen.queryByRole('status', { name: 'run changed' })).toBeNull();
   });
 
+  const settledAtStart = {
+    seq: '1',
+    t: E,
+    instrument: 0,
+    lots: '3',
+    price: '1010.3',
+    cash: '1030000',
+    atRunStart: 'XYZ-20270107-1000-C',
+  };
+
+  it('says how many held positions were settled at the run change (ADR 0026)', () => {
+    const { net, timers, orders } = ordersIn('aaaa1111-0000');
+    net.last().emit(
+      snapshot(
+        [],
+        [
+          { instrument: 42, lots: '3' },
+          { instrument: 43, lots: '2' },
+        ],
+      ),
+    );
+    render(<RunChangeNotice orders={orders} />);
+    act(() => {
+      orders.newRun('bbbb2222-0000');
+    });
+    net.last().drop();
+    timers.advance(60_000);
+    net.last().open();
+    act(() => {
+      net.last().emit(welcome('bbbb2222-0000'));
+    });
+    act(() => {
+      net.last().emit({
+        ...snapshot([], [{ instrument: 5, lots: '2' }]),
+        settled: [settledAtStart],
+      });
+    });
+    const notice = screen.getByRole('status', { name: 'run changed' });
+    expect(notice.textContent).toContain(
+      'Run aaaa·1111 ended: your balances and 1 position carry on into run bbbb·2222; 1 position settled at the run change',
+    );
+  });
+
   it('a run change seen first on this stream says nothing it did not know', () => {
     const { net, timers, orders } = ordersIn('aaaa1111');
     render(<RunChangeNotice orders={orders} />);
@@ -518,6 +561,24 @@ describe('QA 46: a run change says what does not carry over', () => {
     const notice = screen.getByRole('status', { name: 'run changed' });
     expect(notice.textContent).toBe(
       'New run started: your balances and positions carry on; open orders end with each runDismiss',
+    );
+  });
+
+  it('a run change seen first on this stream still says what was settled at it', () => {
+    const { net, timers, orders } = ordersIn('aaaa1111');
+    render(<RunChangeNotice orders={orders} />);
+    net.last().drop();
+    timers.advance(60_000);
+    net.last().open();
+    act(() => {
+      net.last().emit(welcome('cccc3333'));
+    });
+    act(() => {
+      net.last().emit({ ...snapshot([], []), settled: [settledAtStart] });
+    });
+    const notice = screen.getByRole('status', { name: 'run changed' });
+    expect(notice.textContent).toBe(
+      'New run started: your balances and positions carry on; open orders end with each run; 1 position settled at the run changeDismiss',
     );
   });
 

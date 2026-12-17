@@ -17,7 +17,10 @@
 //! previous run ended at, with the ledger's settlement formulas: a future
 //! (or a perpetual) is paid its value at that price less its basis, an
 //! option its exercise cash when strictly in the money. The amount goes
-//! into the carried cash. A spot position needs no settlement: its XYZ is
+//! into the carried cash, and the run tells each such position at its
+//! start (`RFullConfig::carry_settled`): the account's settlements list it
+//! with its lots, the price and the cash, marked as settled at the run
+//! change. A spot position needs no settlement: its XYZ is
 //! in the carried XYZ balance, so only its entry price is lost.
 //!
 //! Resting orders and triggers are not carried: they end with the run.
@@ -28,7 +31,7 @@ use std::path::Path;
 
 use xynthex_core::ledger::{Asset, Ledger, LedgerAccount};
 use xynthex_core::sessions::{ExternalAccount, MAX_EXTERNAL_ENDOWMENT};
-use xynthex_core::venue::CarryIn;
+use xynthex_core::venue::{CarryIn, CarrySettled};
 use xynthex_types::{
     AccountId, BaseQ, CashQ, CashQuantum, Decimal, Exact, Factor, InstrumentKind, OptionRight,
     round_flow,
@@ -349,7 +352,8 @@ pub fn settlement_cash(p: &HeldPosition, price: Decimal) -> Option<i128> {
 /// gained since the carry was taken) and its positions whose symbols the
 /// run lists at its start (a carried option strike is listed whenever its
 /// expiry is); every other position (its instrument expired between the
-/// runs) settles into its cash at the carry's index. An account the run does not declare is left out. The
+/// runs) settles into its cash at the carry's index, told in
+/// `cfg.carry_settled`. An account the run does not declare is left out. The
 /// balances are held within `0..=MAX_EXTERNAL_ENDOWMENT`: a debt left by
 /// the previous run is forgiven. Returns the warnings; if the scenario
 /// refuses the result, `cfg` is left as it was.
@@ -359,7 +363,11 @@ pub fn restore(
     kept: &BTreeMap<AccountId, ExternalAccount>,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
-    let (before, carried_before) = (cfg.external.clone(), cfg.carried.clone());
+    let (before, carried_before, settled_before) = (
+        cfg.external.clone(),
+        cfg.carried.clone(),
+        cfg.carry_settled.clone(),
+    );
     // The listing at the run's start, with every candidate position
     // declared: a listing that keeps the carried series (an option strike
     // a recentred chain would leave out) sees them.
@@ -387,6 +395,7 @@ pub fn restore(
         BTreeSet::new()
     };
     let mut carried = Vec::new();
+    let mut settled = Vec::new();
     let mut restored = 0usize;
     for held in &carry.accounts {
         let Some(e) = cfg.external.iter_mut().find(|e| e.account == held.account) else {
@@ -417,6 +426,17 @@ pub fn restore(
             match settlement_cash(p, carry.index) {
                 Some(c) => {
                     cash = cash.saturating_add(c);
+                    // Spot has nothing to settle: its XYZ is in the
+                    // balance.
+                    if p.kind != HeldKind::Spot {
+                        settled.push(CarrySettled {
+                            account: held.account,
+                            symbol: p.symbol.clone(),
+                            q: p.q,
+                            price: carry.index,
+                            cash: c,
+                        });
+                    }
                     warnings.push(format!(
                         "account {}: {} {} not listed in this run, settled at {}: cash {c}",
                         held.account.0, p.q, p.symbol, carry.index
@@ -442,15 +462,22 @@ pub fn restore(
     }
     carried.sort_by(|a, b| (a.account, &a.symbol).cmp(&(b.account, &b.symbol)));
     cfg.carried = carried;
+    settled.sort_by(|a, b| (a.account, &a.symbol).cmp(&(b.account, &b.symbol)));
+    cfg.carry_settled = settled;
     if let Err(field) = cfg.validate_serve() {
         warnings.push(format!(
             "the account carry was not applied: the scenario refused it ({field})"
         ));
         cfg.external = before;
         cfg.carried = carried_before;
+        cfg.carry_settled = settled_before;
     } else if restored > 0 {
+        let settled = match cfg.carry_settled.len() {
+            0 => String::new(),
+            n => format!("; {n} position(s) settled at the run change"),
+        };
         warnings.push(format!(
-            "{restored} account(s) continue from run {} with {} position(s)",
+            "{restored} account(s) continue from run {} with {} position(s){settled}",
             carry.run_id,
             cfg.carried.len()
         ));
@@ -560,6 +587,7 @@ mod tests {
     /// is added; an undeclared account is dropped.
     #[test]
     fn restore_maps_positions_by_symbol_and_settles_the_rest() {
+        use xynthex_core::venue::VenueOutput;
         let mut cfg = scenario();
         let listing = crate::rfull::initial_listing(&cfg);
         let perp = listing
@@ -612,6 +640,43 @@ mod tests {
             "not in the carry: unchanged"
         );
         assert!(warnings.iter().any(|w| w.contains("999")), "{warnings:?}");
+        // The settled future is told at the run's start, after the carried
+        // perpetual, with its lots, the price and the cash.
+        let settled = CarrySettled {
+            account: AccountId(100),
+            symbol: "XYZ-19991231".to_owned(),
+            q: 3,
+            price: Decimal::from(1010),
+            cash: 300_000,
+        };
+        assert_eq!(cfg.carry_settled, vec![settled.clone()]);
+        let (mut venue, mut clock) = crate::rfull::fresh_venue(&cfg);
+        clock.set(cfg.start).expect("clock");
+        let out = venue.apply(
+            xynthex_types::Seq(1),
+            cfg.start,
+            &xynthex_core::venue::VenueInput::Step(xynthex_core::venue::VenueStep::GridListing),
+        );
+        assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+        let tail: Vec<_> = out
+            .iter()
+            .filter(|o| matches!(o, VenueOutput::Carried(_) | VenueOutput::CarrySettled(_)))
+            .collect();
+        assert!(
+            matches!(tail.as_slice(), [VenueOutput::Carried(_), VenueOutput::CarrySettled(s)] if *s == settled),
+            "{tail:?}"
+        );
+        // It is part of the run's configuration: the manifest's carry
+        // block holds it and reads it back.
+        let m = crate::run_files::rfull_manifest(&cfg, crate::run_files::fingerprint_input())
+            .expect("a manifest");
+        assert_eq!(
+            m.carry.as_ref().map(|b| b.version),
+            Some(crate::run_files::CARRY_VERSION_SETTLED)
+        );
+        let back = crate::run_files::rfull_config_of(&m).expect("read back");
+        assert_eq!(back.carried, cfg.carried);
+        assert_eq!(back.carry_settled, cfg.carry_settled);
     }
 
     /// A carried call far from the chain the new run centres is not

@@ -108,6 +108,7 @@ impl BookReplica {
                 | VenueOutput::AccountOpened(_)
                 | VenueOutput::AccountOpenRejected(_)
                 | VenueOutput::Carried(_)
+                | VenueOutput::CarrySettled(_)
                 | VenueOutput::SessionOpened { .. }
                 | VenueOutput::SessionOpenRejected { .. }
                 | VenueOutput::SessionClosed { .. }
