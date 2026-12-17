@@ -240,6 +240,11 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
         (held, fills)
     });
     assert_eq!(opened["lots"], "2", "{opened}");
+    // What the client saved: run N's `latest` when it read its fills.
+    let live_latest: u64 = live_fills["latest"]
+        .as_str()
+        .and_then(|l| l.parse().ok())
+        .expect("latest");
     let live_fills = live_fills["fills"].as_array().expect("fills").clone();
     assert!(!live_fills.is_empty());
 
@@ -307,7 +312,7 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
     assert_eq!(second.scenario.carry_settled.len(), 1, "{warnings:?}");
     let perp = perp_id(&second);
     let probe_run = first_run.clone();
-    let (held_then, view, run_list, past, current, unknown) = run(&second, move |addr| {
+    let (held_then, view, run_list, past, current, unknown, saved) = run(&second, move |addr| {
         let held = position(addr, perp);
         let view = account(addr);
         let (code, run_list) = http(addr, "GET", "/api/v1/runs", &Value::Null);
@@ -317,19 +322,44 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
         assert_eq!(code, 200, "{past}");
         let (code, current) = http(addr, "GET", "/api/v1/fills", &Value::Null);
         assert_eq!(code, 200, "{current}");
-        let (code, unknown) = http(addr, "GET", "/api/v1/fills?runId=no-such-run", &Value::Null);
+        // QA 50: a well formed id the store does not know is 404, a
+        // malformed one 400 naming `runId`.
+        let (code, unknown) = http(
+            addr,
+            "GET",
+            "/api/v1/fills?runId=00000000-0000-4000-8000-000000000000",
+            &Value::Null,
+        );
         assert_eq!(code, 404, "{unknown}");
-        (held, view, run_list, past, current, unknown)
+        let (code, malformed) = http(addr, "GET", "/api/v1/fills?runId=nope", &Value::Null);
+        assert_eq!(code, 400, "{malformed}");
+        assert_eq!(malformed["param"], "runId", "{malformed}");
+        assert_eq!(malformed["reason"], "Unsupported", "{malformed}");
+        // QA 50: the client that saved run N's `through` pages on from it.
+        let saved = format!("/api/v1/fills?runId={probe_run}&from={}", live_latest + 1);
+        let (code, saved) = http(addr, "GET", &saved, &Value::Null);
+        assert_eq!(code, 200, "{saved}");
+        (held, view, run_list, past, current, unknown, saved)
     });
     // Run N's fills, as run N served them.
     assert_eq!(past["fills"].as_array(), Some(&live_fills), "{past}");
     assert_eq!(past["runId"], first_run.as_str(), "{past}");
-    assert_eq!(
-        past["latest"],
-        live_fills.last().expect("a fill")["acctSeq"],
-        "{past}"
-    );
+    // QA 50: `latest` is run N's last store position, a report that is
+    // not a fill included (the market order's `orderDone` follows its
+    // last fill), not the last fill's `acctSeq`.
+    let last_fill: u64 = live_fills.last().expect("a fill")["acctSeq"]
+        .as_str()
+        .and_then(|a| a.parse().ok())
+        .expect("acctSeq");
+    let past_latest: u64 = past["latest"]
+        .as_str()
+        .and_then(|l| l.parse().ok())
+        .expect("latest");
+    assert!(live_latest > last_fill, "{live_latest} {last_fill}");
+    assert!(past_latest >= live_latest, "{past} {live_latest}");
     assert_eq!(past["through"], past["latest"], "{past}");
+    assert_eq!(saved["fills"], json!([]), "{saved}");
+    assert_eq!(saved["latest"], past["latest"], "{saved}");
     // The current run's page is unchanged: its own fills, none yet.
     assert_eq!(current["fills"], json!([]), "{current}");
     assert!(current.get("runId").is_none(), "{current}");

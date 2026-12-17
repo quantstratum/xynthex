@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `GET /api/v1/fills?runId=` answers a `runId` that is not a UUID (`nope`) with 400 `Unsupported`, `param` `runId` and a `detail` saying what it takes, as the other parameters; a well formed id the history store does not know stays 404 `UnknownRun` (QA 50). Hex digits are taken in either case.
+- An earlier run's `latest` on `GET /api/v1/fills?runId=` is the account's last store position of that run as the run served it, not its last stored fill's (QA 50): the run's end writes each external account's last report `acctSeq` into the history store (`account_runs`), so a run whose last report was not a fill (live `through` and `latest` 10, last fill 9) answers 10, and a client that saved `through` 10 asking `from=11` gets an empty page with `latest` 10, as live. A run stopped without ending (`interrupted`) keeps its last stored fill's `acctSeq`.
+
 ## [1.2.12] - 2026-12-17
 
 ### Added
