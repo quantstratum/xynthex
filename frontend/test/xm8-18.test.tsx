@@ -193,6 +193,41 @@ describe('settlements at expiry', () => {
     expect(settledTotal(rows, 6)).toBe('2 positions expired and settled: +95.00 USDC in all');
   });
 
+  it('positions settled at the run change are kept apart by symbol and say so (ADR 0026)', () => {
+    const store = new AccountStore();
+    const atStart = (symbol: string, lots: string, cash: string) => ({
+      type: 'settled',
+      seq: '1',
+      t: '1',
+      instrument: 0,
+      lots,
+      price: '1010.3',
+      cash,
+      atRunStart: symbol,
+    });
+    const call = atStart('XYZ-20270107-1000-C', '3', '1030000');
+    // The call twice: a reload's snapshot repeats a live row.
+    for (const f of [call, atStart('XYZ-20270107-1100-P', '-2', '0'), call]) {
+      const m = decodeOrder(f);
+      if (m !== null) store.apply(m);
+    }
+    const rows = store.settlements();
+    expect(rows.map((s) => s.atRunStart).sort()).toEqual([
+      'XYZ-20270107-1000-C',
+      'XYZ-20270107-1100-P',
+    ]);
+    const kept = rows.find((s) => s.atRunStart === 'XYZ-20270107-1000-C');
+    expect(kept && settledText(market, kept, 6)).toBe(
+      'XYZ-20270107-1000-C expired between runs: settled long 3 lots at 1010.3 at the run change, +1.03 USDC',
+    );
+    expect(settledTotal(byExpiry(rows)[0] ?? [], 6)).toBe(
+      '2 positions settled at the run change: +1.03 USDC in all',
+    );
+    // An expiry's row has no `atRunStart`.
+    const plain = row(90, 7, '1');
+    expect(plain?.type === 'settled' && plain.atRunStart).toBeUndefined();
+  });
+
   it('the notice lists the expiry, and a dismissal holds across a reload of the same run', () => {
     window.localStorage.clear();
     const store = new AccountStore();

@@ -22,7 +22,7 @@ import { adlText, liquidationText } from './liquidation';
 import { noteText } from './OpenTriggers';
 import { rejectLine } from './rejects';
 import { HISTORY_NOT_LOADED } from './RunStates';
-import { settledText } from './settledText';
+import { settledKey, settledText } from './settledText';
 import styles from './Portfolio.module.css';
 import ui from './ui.module.css';
 
@@ -119,8 +119,9 @@ export function accountTimeline(
       t: s.t,
       kind: 'Settled',
       tone: 'neutral',
-      key: `st${s.seq.toString()}:${String(s.instrument)}`,
-      instrument: s.instrument,
+      key: `st${settledKey(s)}`,
+      // Settled at the run change: this run does not list it (ADR 0026).
+      instrument: s.atRunStart === undefined ? s.instrument : null,
       detail: settledText(market, s, d),
     });
   }

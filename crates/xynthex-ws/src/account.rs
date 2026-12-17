@@ -149,6 +149,7 @@ impl AccountView {
             lots: SignedLots(s.lots),
             price: Published::from(s.price),
             cash: Signed(s.cash),
+            at_run_start: s.at_run_start.clone(),
         }))
     }
 
@@ -314,6 +315,24 @@ impl AccountView {
             VenueOutput::Carried(c) => {
                 out.push(self.position(c.instrument.0, c.q, seq, t));
             }
+            // A carried position settled at the run change (ADR 0026): one
+            // `settled`; it held no position in this run.
+            VenueOutput::CarrySettled(c) => {
+                let settled = SettledRow {
+                    seq: Digits(seq),
+                    t: Digits(t),
+                    instrument: 0,
+                    lots: SignedLots(c.q),
+                    price: Published::from(c.price),
+                    cash: Signed(c.cash),
+                    at_run_start: Some(c.symbol.clone()),
+                };
+                if self.settled.len() == xynthex_gateway::reports::MAX_SETTLED {
+                    self.settled.pop_front();
+                }
+                self.settled.push_back(settled.clone());
+                out.push(OrderServer::Settled { row: settled });
+            }
             VenueOutput::Expiry(e) => {
                 // The record holds this account's rows only (the hub's
                 // routing): one `settled` each, then the position clears.
@@ -326,6 +345,7 @@ impl AccountView {
                             lots: SignedLots(row.q),
                             price: Published::from(s.price),
                             cash: Signed(row.transfer),
+                            at_run_start: None,
                         };
                         if self.settled.len() == xynthex_gateway::reports::MAX_SETTLED {
                             self.settled.pop_front();
@@ -596,5 +616,46 @@ mod tests {
             panic!("a snapshot")
         };
         assert_eq!(collateral.map(|c| c.cash.0), Some(100));
+    }
+
+    /// ADR 0026: a carried position settled at the run change is one
+    /// `settled` update marked `atRunStart` with its symbol, instrument 0,
+    /// and no position change; a snapshot keeps it with the same fields.
+    #[test]
+    fn a_position_settled_at_the_run_change_is_a_settled_row() {
+        use xynthex_core::venue::CarrySettled;
+        let settled = CarrySettled {
+            account: AccountId(100),
+            symbol: "XYZ-20270107-1000-C".to_owned(),
+            q: 3,
+            price: xynthex_types::Decimal::new(10_103, 1),
+            cash: 1_030_000,
+        };
+        let mut view = AccountView::default();
+        let frames = view.apply(&rec(1, VenueOutput::CarrySettled(settled), None));
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        let json = serde_json::to_value(&frames[0]).expect("json");
+        assert_eq!(json["type"], "settled", "{json}");
+        assert_eq!(json["atRunStart"], "XYZ-20270107-1000-C", "{json}");
+        assert_eq!(json["instrument"], 0, "{json}");
+        assert_eq!(json["lots"], "3", "{json}");
+        assert_eq!(json["cash"], "1030000", "{json}");
+        assert_eq!(json["price"], "1010.3", "{json}");
+        assert!(view.positions.is_empty());
+        let OrderServer::AccountSnapshot { settled, .. } = view.snapshot(0) else {
+            panic!("a snapshot")
+        };
+        assert_eq!(settled.len(), 1);
+        assert_eq!(
+            settled[0].at_run_start.as_deref(),
+            Some("XYZ-20270107-1000-C")
+        );
+        // An expiry's row has no `atRunStart` on the wire.
+        let plain = SettledRow {
+            at_run_start: None,
+            ..settled[0].clone()
+        };
+        let json = serde_json::to_value(&plain).expect("json");
+        assert!(json.get("atRunStart").is_none(), "{json}");
     }
 }

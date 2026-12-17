@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-17
+
+### Fixed
+
+- A carried position settled at the run change (its expiry passed between runs) is no longer silent: the new run's account `settled` rows (REST `GET /api/v1/account`, WebSocket account view) show it with lots, price and cash and a new `atRunStart` field naming the symbol, and the run change notice adds "N position(s) settled at the run change" (ADR 0026, QA 44).
+
 ## [1.2.8] - 2026-12-17
 
 ### Fixed

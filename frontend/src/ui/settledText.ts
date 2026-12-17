@@ -1,5 +1,8 @@
 // A position closed by its instrument's expiry (XM8-18), in plain words:
 // "XYZ-…-1000-C expired: settled long 10.00 at 1,010.00, +100.00 USDC".
+// One carried from the previous run and settled at the run change (ADR
+// 0026): "XYZ-…-1000-C expired between runs: settled long 3 lots at
+// 1010.3 at the run change, +1.03 USDC".
 import type { MarketStore } from '../store/market';
 import {
   priceDecimals,
@@ -20,6 +23,13 @@ export function settledText(
   /** The run's cash decimals; `null` before the session says them. */
   decimals: number | null,
 ): string {
+  if (s.atRunStart !== undefined) {
+    // This run does not list it: its symbol and lots as the wire gives them.
+    const lots: bigint = s.lots;
+    const side = lots < 0n ? 'short' : 'long';
+    const size = (lots < 0n ? -lots : lots).toString();
+    return `${s.atRunStart} expired between runs: settled ${side} ${size} lots at ${s.price} at the run change, ${money(s.cash, decimals)} USDC`;
+  }
   const i = market.instrument(s.instrument);
   const lots: bigint = s.lots;
   const size = (lots < 0n ? -lots : lots) as PositionLots;
@@ -44,5 +54,16 @@ export function byExpiry(list: readonly SettledRow[]): readonly (readonly Settle
 /** One line for an expiry that settled several positions: their count and the total cash. */
 export function settledTotal(rows: readonly SettledRow[], decimals: number | null): string {
   const total = rows.reduce((a, s) => a + s.cash, 0n);
-  return `${String(rows.length)} positions expired and settled: ${money(total, decimals)} USDC in all`;
+  const how = rows.every((s) => s.atRunStart !== undefined)
+    ? 'settled at the run change'
+    : 'expired and settled';
+  return `${String(rows.length)} positions ${how}: ${money(total, decimals)} USDC in all`;
 }
+
+/** The settlements made at the run change (ADR 0026), of the run's list. */
+export const settledAtRunStart = (list: readonly SettledRow[]): number =>
+  list.filter((s) => s.atRunStart !== undefined).length;
+
+/** The key of a settlement row: its expiry input and instrument, or its symbol at the run change. */
+export const settledKey = (s: SettledRow): string =>
+  `${s.seq.toString()}:${s.atRunStart ?? String(s.instrument)}`;

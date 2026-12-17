@@ -373,7 +373,11 @@ export interface OpenOrder {
 /**
  * A position closed by its instrument's expiry (XM8-18; gateway.md
  * 13.8.4): the position (signed), the settlement price, the cash moved to
- * the account (negative when paid).
+ * the account (negative when paid). A position carried from the previous
+ * run whose expiry passed between the runs is settled at the run change
+ * (ADR 0026): `atRunStart` is its symbol, `instrument` is 0 (this run
+ * does not list it), the price is the index the previous run ended at,
+ * and the cash is already in the run's opening balance.
  */
 export interface SettledRow {
   readonly seq: bigint;
@@ -382,6 +386,7 @@ export interface SettledRow {
   readonly lots: PositionLots;
   readonly price: PublishedDecimal;
   readonly cash: Quanta;
+  readonly atRunStart?: string;
 }
 
 export interface PositionView {
@@ -750,6 +755,7 @@ const settledRow = (o: Obj): SettledRow => ({
   lots: position(o, 'lots'),
   price: published(o, 'price'),
   cash: quanta(o, 'cash'),
+  ...('atRunStart' in o ? { atRunStart: str(o, 'atRunStart') } : {}),
 });
 
 const positionView = (o: Obj): PositionView => ({

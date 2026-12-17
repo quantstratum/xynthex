@@ -642,14 +642,22 @@ export class AccountStore {
     return this.adl;
   }
 
-  /** Positions closed by their instrument's expiry, newest first (XM8-18). */
+  /**
+   * Positions closed by their instrument's expiry, newest first (XM8-18),
+   * with those settled at the run change (`atRunStart`, ADR 0026).
+   */
   settlements(): readonly SettledRow[] {
     return this.settled;
   }
 
   /** Keeps a settlement once (a reload's snapshot repeats the live ones). */
   private takeSettled(s: SettledRow): void {
-    if (this.settled.some((x) => x.seq === s.seq && x.instrument === s.instrument)) return;
+    if (
+      this.settled.some(
+        (x) => x.seq === s.seq && x.instrument === s.instrument && x.atRunStart === s.atRunStart,
+      )
+    )
+      return;
     this.settled.unshift(s);
     this.settled.sort((x, y) => (x.seq === y.seq ? 0 : x.seq > y.seq ? -1 : 1));
     if (this.settled.length > SETTLED_KEPT) this.settled.length = SETTLED_KEPT;

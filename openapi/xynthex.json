@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.8"
+    "version": "1.2.9"
   },
   "servers": [
     {
@@ -6284,7 +6284,7 @@
       },
       "SettledRow": {
         "type": "object",
-        "description": "A position closed by its instrument's expiry.",
+        "description": "A position closed by its instrument's expiry, or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`).",
         "required": [
           "seq",
           "t",
@@ -6296,7 +6296,7 @@
         "properties": {
           "seq": {
             "$ref": "#/components/schemas/U64",
-            "description": "The input of the expiry."
+            "description": "The input of the expiry; at the run change, the run's first input."
           },
           "t": {
             "$ref": "#/components/schemas/U64",
@@ -6305,7 +6305,7 @@
           "instrument": {
             "type": "integer",
             "format": "int32",
-            "description": "The instrument id.",
+            "description": "The instrument id; `0` for a position settled at the run change\n(this run does not list its instrument: `atRunStart` names it).",
             "minimum": 0
           },
           "lots": {
@@ -6314,11 +6314,16 @@
           },
           "price": {
             "$ref": "#/components/schemas/Decimal",
-            "description": "The settlement price, as published."
+            "description": "The settlement price, as published; at the run change, the index\nthe previous run ended at."
           },
           "cash": {
             "$ref": "#/components/schemas/I128",
-            "description": "The cash it moved to the account, in quanta (negative when paid)."
+            "description": "The cash it moved to the account, in quanta (negative when paid).\nAt the run change it is already in the run's opening balance."
+          },
+          "atRunStart": {
+            "type": "string",
+            "description": "Present only for a position carried from the previous run and\nsettled at the run change (ADR 0026): its instrument's symbol in\nthat run. Absent for an expiry in this run.",
+            "example": "XYZ-20270107-1000-C"
           }
         }
       },

@@ -49,6 +49,7 @@ import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../stor
 import { kCash } from '../store/preview';
 import { shortRunId } from './Shell';
 import { waitingText } from './PreviousRun';
+import { settledAtRunStart } from './settledText';
 import styles from './RunStates.module.css';
 import ui from './ui.module.css';
 
@@ -833,29 +834,43 @@ export const runChangeReopens = (orders: OrdersClient): boolean =>
  * With nothing known held it says "New run started: your balances and
  * positions carry on; open orders end with each run" beside Reopen
  * alone, and goes once the session is open again
- * (docs/user/web-accounts.md, Runs).
+ * (docs/user/web-accounts.md, Runs). A held position whose expiry passed
+ * between the runs does not carry on: it is settled at the run change,
+ * and the notice says how many ("1 position settled at the run change";
+ * the settlement itself is in Account events).
  */
-export function carriedText(held: { positions: number; orders: number }): string {
+export function carriedText(held: { positions: number; orders: number }, settled = 0): string {
   const n = (count: number, word: string) => `${String(count)} ${word}${count === 1 ? '' : 's'}`;
   const cancelled =
     held.orders > 0
       ? `your ${n(held.orders, 'order')} ${held.orders === 1 ? 'was' : 'were'} cancelled; `
       : '';
-  const positions = held.positions > 0 ? ` and ${n(held.positions, 'position')}` : '';
+  const kept = Math.max(0, held.positions - settled);
+  const positions = kept > 0 ? ` and ${n(kept, 'position')}` : '';
   return `${cancelled}your balances${positions} carry on into run`;
+}
+
+/** "; 1 position settled at the run change", or nothing when none was (ADR 0026). */
+export function settledAtChangeText(settled: number): string {
+  if (settled === 0) return '';
+  return `; ${String(settled)} position${settled === 1 ? '' : 's'} settled at the run change`;
 }
 
 /** The run change notice: see {@link carriedText}. */
 export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   useOrdersVersion(orders);
   useAccountKey(orders, 'session');
+  useAccountKey(orders, 'events');
   const change = orders.runChange();
   if (change === null) return null;
   const held = heldText(change.held);
   const reopen = canReopen(orders);
-  // Nothing was closed and the session is open again (or there is none to
-  // reopen in this run): nothing left to say or do.
-  if (held === null && !reopen && orders.hadSession()) return null;
+  // The new run's settlements of carried positions whose expiry passed
+  // between the runs (ADR 0026).
+  const settled = settledAtRunStart(orders.account.settlements());
+  // Nothing was closed or settled and the session is open again (or there
+  // is none to reopen in this run): nothing left to say or do.
+  if (held === null && settled === 0 && !reopen && orders.hadSession()) return null;
   const st = orders.account.sessionState();
   return (
     <div className={styles.runChange} role="status" aria-label="run changed">
@@ -868,6 +883,7 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
             <span className={styles.runChangeLead}>New run started:</span>
             <span className={ui.secondary}>
               {' your balances and positions carry on; open orders end with each run'}
+              {settledAtChangeText(settled)}
             </span>
           </>
         ) : (
@@ -876,8 +892,9 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
               Run <span className={ui.num}>{shortRunId(change.from)}</span> ended:
             </span>
             <span className={ui.secondary}>
-              {` ${carriedText(change.held ?? { positions: 0, orders: 0 })} `}
+              {` ${carriedText(change.held ?? { positions: 0, orders: 0 }, settled)} `}
               <span className={ui.num}>{shortRunId(change.to)}</span>
+              {settledAtChangeText(settled)}
             </span>
           </>
         )}
@@ -895,7 +912,7 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
           {st === 'opening' || orders.reopening() ? 'Reopening…' : 'Reopen order session'}
         </button>
       )}
-      {(held !== null || !reopen) && (
+      {(held !== null || settled > 0 || !reopen) && (
         <button
           type="button"
           className={`${ui.button} ${ui.small} ${ui.ghostButton}`}

@@ -747,6 +747,14 @@ impl Encode for Stable<'_> {
                 tag(out, 24)?;
                 carried(c, out)
             }
+            VenueOutput::CarrySettled(c) => {
+                tag(out, 25)?;
+                c.account.encode(out)?;
+                c.symbol.encode(out)?;
+                c.q.encode(out)?;
+                c.price.encode(out)?;
+                c.cash.encode(out)
+            }
         }
     }
 }
