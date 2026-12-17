@@ -205,11 +205,9 @@ describe('settlements at expiry', () => {
       cash,
       atRunStart: symbol,
     });
-    const frames = [
-      atStart('XYZ-20270107-1000-C', '3', '1030000'),
-      atStart('XYZ-20270107-1100-P', '-2', '0'),
-    ];
-    for (const f of [...frames, frames[0]]) {
+    const call = atStart('XYZ-20270107-1000-C', '3', '1030000');
+    // The call twice: a reload's snapshot repeats a live row.
+    for (const f of [call, atStart('XYZ-20270107-1100-P', '-2', '0'), call]) {
       const m = decodeOrder(f);
       if (m !== null) store.apply(m);
     }
@@ -218,8 +216,8 @@ describe('settlements at expiry', () => {
       'XYZ-20270107-1000-C',
       'XYZ-20270107-1100-P',
     ]);
-    const call = rows.find((s) => s.atRunStart === 'XYZ-20270107-1000-C');
-    expect(call && settledText(market, call, 6)).toBe(
+    const kept = rows.find((s) => s.atRunStart === 'XYZ-20270107-1000-C');
+    expect(kept && settledText(market, kept, 6)).toBe(
       'XYZ-20270107-1000-C expired between runs: settled long 3 lots at 1010.3 at the run change, +1.03 USDC',
     );
     expect(settledTotal(byExpiry(rows)[0] ?? [], 6)).toBe(
