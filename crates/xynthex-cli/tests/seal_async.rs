@@ -136,6 +136,7 @@ fn config(runs: &Path, name: &str, seconds: u64, previous: Option<PathBuf>) -> S
     ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario,
         run_dir: runs.join(name),
         speed: Speed::new(Decimal::ONE).unwrap(),

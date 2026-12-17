@@ -68,6 +68,7 @@ fn config(name: &str, start: SimTime, db: &Path) -> ServeConfig {
             settings: Settings::at(db.to_owned()),
             feed: 1,
         }),
+        previous_run: None,
     }
 }
 
@@ -101,7 +102,8 @@ fn contents(db: &Path) -> (Series, Vec<String>) {
     (out, gaps)
 }
 
-/// Every row of every table but `meta`, as text, in key order: the
+/// Every row of every market table, as text, in key order (the accounts'
+/// fills are not rebuilt, design section 3.5): the
 /// rebuild's equality is row by row (design section 9).
 fn rows(db: &Path) -> Vec<(String, Vec<String>)> {
     let c = rusqlite::Connection::open(db).unwrap();

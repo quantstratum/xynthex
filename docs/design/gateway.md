@@ -3570,13 +3570,15 @@ synchronously. The decision and its alternatives are ADR 0022
 | `POST /api/v1/orders` | a limit (`tif` `gtc` by default, `ioc`, `fok`) or market order | `newOrder` |
 | `GET /api/v1/orders` | the account's open orders, every session's | `accountSnapshot` rows |
 | `GET /api/v1/orders/{orderId}` | one order: its open row (or `null`) and its kept reports | |
-| `PUT /api/v1/orders/{orderId}` | replace (price and quantity) | `replaceOrder` by `orderId` |
+| `PUT /api/v1/orders/{orderId}` | replace: `price` and `qty` both required, a full cancel and replace as FIX `35=G` | `replaceOrder` by `orderId` |
 | `DELETE /api/v1/orders/{orderId}` | cancel; also another session's order of the account (5.4) | `cancelOrder` by `orderId` |
 | `GET`, `PUT`, `DELETE /api/v1/client-orders/{clOrdId}` | the same by the REST session's `clOrdId` | by `clOrdId` |
 | `POST /api/v1/triggers` | stop, stop limit, take profit on `last`, `mark` or `index`, `reduceOnly`, `oco` | `placeTrigger` |
 | `GET /api/v1/triggers` | the account's open triggers (13.8.3) | |
 | `DELETE /api/v1/triggers/{clOrdId}` | cancel a trigger of the REST session | `cancelTrigger` |
 | `GET /api/v1/fills?from=&limit=&adl=` | the account's fills from the report store (S7), paged by `acctSeq`; a liquidation order's fill has `session` 0; `adl=true` adds the account's ADL closes in place (issue #38, ADR 0024). The WS units: `price` in ticks, `qty` in lots, `cumCash` and `fee` in cash quanta. A bad parameter is 400 `Unsupported` with `param` and `detail` | `fill`, `adlClose` |
+| `GET /api/v1/fills?runId=` | an earlier run's fills, from the history store (ADR 0026 addendum): the same fields, paging and `acctSeq`s as that run served, `latest` the account's last fill of the run, `oldest` where retention cut it; an unknown run 404 `UnknownRun` with `param` `runId`, no store 503 `Unsupported:history` | `fill`, `adlClose` |
+| `GET /api/v1/runs?before=&limit=` | the history store's runs, newest first: `runId`, `status` (`running`, `ended`, `interrupted`), `startWall`, `endWall` (Unix ns), `startT`, `endT` (simulated ns); `next` is the `before` of the older page | |
 | `GET`, `DELETE /api/v1/session` | the REST session; its close | `closeSession` |
 | `GET /api/v1/account` | balances, collateral and margin totals, liquidation, settlements and a position count (13.8.3; issue #38) | `accountSnapshot` |
 | `GET /api/v1/positions`, `GET /api/v1/positions/{positionId}` | open positions with their economics and margin, filtered and paged, Greeks on request (13.8.3; issue #38) | `collateral.positions` |

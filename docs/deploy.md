@@ -445,7 +445,17 @@ writes `"history": true` by default; `XYNTHEX_HISTORY=0` turns it off):
 `feed` (default the first external feed), `queue` (65,536 releases),
 `restart_warn` (3) and `retention` (`linear_1s_days` 30,
 `option_1s_days` 3, `linear_1m_days` null for ever,
-`option_1m_after_expiry_days` 90). It lives on the runs volume and
+`option_1m_after_expiry_days` 90, `account_rows` 100,000). It also
+keeps each external account's fills, auto-deleveraging closes, funding
+payments and settlements of every run, and the runs themselves (ADR
+0026 addendum; `GET /api/v1/runs` and `GET /api/v1/fills?runId=`), the
+hub writing them through the same bounded channel: `account_rows` is
+how many fill rows, and how many cash rows, it keeps per account across
+runs (1,000 to 100,000,000; null keeps all), the oldest going first, a
+fill row under 1 KB. Those rows are not in the tapes as the edge served
+them, so `xynthex history rebuild` does not recreate them: a rebuilt
+file starts with no fills of earlier runs (the run files still hold
+every fill as an output). It lives on the runs volume and
 outlives every run; at the B4 rate it grows about 6 MB a simulated
 hour, about 4.3 GB at 30 days of 1 s bars. It needs the carried start
 (XM9-M1a): without it each run goes back in time, starts a new segment

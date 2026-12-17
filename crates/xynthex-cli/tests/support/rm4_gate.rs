@@ -276,6 +276,7 @@ fn scripted_run(w0: xynthex_driver::scheduler::WallNanos, tag: &str) -> Scripted
     let cfg = ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario,
         run_dir: dir.clone(),
         speed: Speed::new(Decimal::from(GATE.k_scripted)).unwrap(),
@@ -736,6 +737,7 @@ fn rm4_live_fix_client_trades_and_replays() {
     let cfg = ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         // A duration the run cannot reach: it ends only by the operator's
         // stop, sent once the client's script is done (a lagging driver on
         // a loaded host delays the client, never ends its session).
@@ -922,6 +924,7 @@ fn observed_run(
     let cfg = ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario: RFullConfig::rm4_reduced(7, GATE.reduced_minutes),
         run_dir: dir.clone(),
         speed: Speed::new(Decimal::from(GATE.k_scripted)).unwrap(),

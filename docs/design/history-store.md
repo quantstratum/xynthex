@@ -230,6 +230,48 @@ listing. Funding and settlements carry `seg` and are written only: no
 route reads them yet; a route that does reads them with the rule above
 (`t < cut`).
 
+### 3.5 Accounts' fills, cash rows and runs (ADR 0026 addendum)
+
+Accounts carry their balance and positions across runs (ADR 0026), but
+an account's report store holds its current run only. The store keeps,
+beside the market rows:
+
+- `runs(n, run_id, status, start_wall, end_wall, start_t, end_t)`: one
+  row per run, `n` its order of arrival (the `before` cursor of
+  `GET /api/v1/runs`). `serve` marks it `running` before the hub starts
+  and `ended` after the hub joined (every fill written); a run still
+  `running` when another starts (a kill, a failure) becomes
+  `interrupted`.
+- `fills(account, run_id, seq, idx, acct_seq, t, kind, symbol, side,
+  liquidity, price, qty, fee, realised, report)`, unique on
+  `(account, run_id, seq, idx)` (the `execId`), indexed on
+  `(account, run_id, acct_seq)` for the pages: each fill (`kind`
+  `fill`) and auto-deleveraging close (`adlClose`) of an external
+  account, with its realised PnL (the ledger's own position functions,
+  ECON 10.3) and `report`, the frame `GET /api/v1/fills` served, so an
+  earlier run's page is the page that run gave.
+- `cash(account, run_id, seq, idx, kind, symbol, t, lots, price,
+  amount)`: each funding payment (`funding`), settlement at expiry
+  (`settlement`) and carried position settled at the run change
+  (`carrySettled`).
+- `account_runs(account, run_id, latest, pruned)`: an account's last
+  fill `acct_seq` of a run (a page's `latest`) and how far retention cut
+  that run (a page's `oldest`).
+
+The hub follows every committed output into its account log
+(`xynthex_gateway::account_log`) after the report stores took it, and
+hands the rows of each input to the writer's channel with a `try_send`
+(a full channel drops and counts them, `accountDropped` in the status):
+the same bounded path as the releases, outside the core, so no replay,
+manifest or hash changes. The tables are created with `CREATE TABLE IF
+NOT EXISTS` at open, so a file of schema version 2 written before them
+takes them without a new version. Retention (section 5) keeps the
+newest `account_rows` fill rows and cash rows of each account (100,000
+each by default), checked at a commit once an account wrote a sixteenth
+of the cap since its last check. A rebuild (section 9) does not
+recreate them: a fill's report (its `clOrdId`, `session`, `acctSeq` and
+order state) is the edge's routing of the run, not in its tapes.
+
 ## 4. Run boundaries
 
 With soft continuity, a run starts at the last one's final `t`, so its

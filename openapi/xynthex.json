@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.11"
+    "version": "1.2.12"
   },
   "servers": [
     {
@@ -3594,7 +3594,7 @@
           "Orders"
         ],
         "summary": "The account's fills",
-        "description": "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
+        "description": "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. With `runId` (an earlier run of `GET /api/v1/runs`) the page is of that run's fills, from the history store, with the same fields, paging and `acctSeq`s as that run served them; `latest` is then the `acctSeq` of the account's last fill of that run, and `oldest` says where retention (the newest 100,000 fills per account by default) cut it. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
         "operationId": "listFills",
         "parameters": [
           {
@@ -3627,6 +3627,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "runId",
+            "in": "query",
+            "description": "An earlier run's id (`GET /api/v1/runs`): its fills from the\nhistory store instead of the current run's. The current run's id\nreads the current run.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3641,7 +3650,7 @@
             }
           },
           "400": {
-            "description": "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`, with `param` the parameter and `detail` what it takes.",
+            "description": "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is empty or too long: `Unsupported`, with `param` the parameter and `detail` what it takes.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3670,6 +3679,148 @@
           },
           "403": {
             "description": "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`; or the history store knows no run `runId`: `UnknownRun`, with `param` `runId`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "no run with this id in the history store (GET /api/v1/runs lists them)",
+                  "param": "runId",
+                  "reason": "UnknownRun"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "With `runId` of an earlier run: the server keeps no history store, or it could not be read: `Unsupported:history`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported:history"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/runs": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "The runs whose fills the server keeps",
+        "description": "The runs of the history store, newest first, the current one included (`running`): the `runId`s `GET /api/v1/fills?runId=` reads. Accounts carry their balance and positions from run to run (`previousRun` of `GET /api/v1/account`); each run's fills, funding and settlements are kept per account in the history store, the newest 100,000 of each by default. Page with `before` = the previous answer's `next` until `next` is `null`. Times: `startWall` and `endWall` Unix ns, `startT` and `endT` simulated ns, digit strings. Unknown query parameters are ignored.",
+        "operationId": "listRuns",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The previous page's `next`: the runs before it.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most runs returned, 1 to 100 (also the default).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`before` or `limit` is not valid: `Unsupported`, with `param` and `detail`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "1 to 100",
+                  "param": "limit",
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3712,6 +3863,19 @@
                 },
                 "example": {
                   "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server keeps no history store, or it could not be read: `Unsupported:history`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported:history"
                 }
               }
             }
@@ -3999,6 +4163,10 @@
               "$ref": "#/components/schemas/SettledRow"
             },
             "description": "The account's last settlements at expiry, oldest first."
+          },
+          "previousRun": {
+            "$ref": "#/components/schemas/PreviousRun",
+            "description": "The totals of the run before this one, when the account was\ncarried from it (ADR 0026): what it realised, paid in fees and\nreceived in funding there. Absent otherwise."
           }
         }
       },
@@ -4482,6 +4650,10 @@
           "oldest": {
             "$ref": "#/components/schemas/U64",
             "description": "The oldest position kept, when `from` named an older one (those\nfills are gone)."
+          },
+          "runId": {
+            "type": "string",
+            "description": "The earlier run the page is of, with `runId` only."
           }
         }
       },
@@ -4704,6 +4876,7 @@
           "dropped",
           "skipped",
           "restartStreak",
+          "accountDropped",
           "failed"
         ],
         "properties": {
@@ -4726,6 +4899,10 @@
           "restartStreak": {
             "$ref": "#/components/schemas/U64",
             "description": "Restart gaps in a row (runs whose start went back in time)."
+          },
+          "accountDropped": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The accounts' fills, cash rows and run marks not written because\nthe writer's queue was full (missing from `GET /api/v1/fills?runId=`)."
           },
           "failed": {
             "type": [
@@ -5999,27 +6176,29 @@
       },
       "PreviousRun": {
         "type": "object",
-        "description": "The run before this one, in `runStatus` and `/api/v1/status`.",
+        "description": "The totals of an account's previous run (ADR 0026 addendum), recorded\nin the account carry when that run ended: the ledger's counters summed\nover the account's positions of that run, every one (closed and\nsettled ones too). Its fills are `GET /api/v1/fills?runId=`.",
         "required": [
           "runId",
-          "verification"
+          "realised",
+          "fees",
+          "funding"
         ],
         "properties": {
           "runId": {
             "type": "string",
-            "description": "Its run id."
+            "description": "The run's id."
           },
-          "verification": {
-            "$ref": "#/components/schemas/Verification",
-            "description": "`verifying`, `verified`, `mismatch` or `unverifiable`."
+          "realised": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its realised PnL, cash quanta: fills, auto-deleveraging closes and\nsettlements at expiry."
           },
-          "outputHash": {
-            "type": "string",
-            "description": "Its output hash (hex), once verified."
+          "fees": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its fees, cash quanta (negative: net rebates)."
           },
-          "reason": {
-            "type": "string",
-            "description": "Why it could not be verified, when `unverifiable`."
+          "funding": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Its funding, cash quanta (negative: paid)."
           }
         }
       },
@@ -6249,6 +6428,86 @@
           "releaseT": {
             "$ref": "#/components/schemas/U64",
             "description": "Simulated time of that release, ns."
+          }
+        }
+      },
+      "RunRow": {
+        "type": "object",
+        "description": "One run of `GET /api/v1/runs`.",
+        "required": [
+          "runId",
+          "status",
+          "startWall",
+          "endWall",
+          "startT",
+          "endT"
+        ],
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The run id: `runId` of `GET /api/v1/fills`."
+          },
+          "status": {
+            "type": "string",
+            "description": "`running`, `ended` (sealed), or `interrupted` (the server stopped\nwithout ending it: a failure or a kill)."
+          },
+          "startWall": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its start, wall clock, Unix ns."
+          },
+          "endWall": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U64",
+                "description": "Its end, wall clock, Unix ns; `null` while it runs."
+              }
+            ]
+          },
+          "startT": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its first instant, simulated ns."
+          },
+          "endT": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U64",
+                "description": "Its last instant, simulated ns; `null` while it runs."
+              }
+            ]
+          }
+        }
+      },
+      "RunsAnswer": {
+        "type": "object",
+        "description": "`GET /api/v1/runs`.",
+        "required": [
+          "runs",
+          "next"
+        ],
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunRow"
+            },
+            "description": "The runs, newest first."
+          },
+          "next": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/U64",
+                "description": "The cursor of the next (older) page, `before`; `null` on the last."
+              }
+            ]
           }
         }
       },

@@ -81,6 +81,7 @@ fn config(name: &str) -> (ServeConfig, SimTime) {
     let cfg = ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario: s,
         run_dir: fresh(name),
         speed: Speed::new(Decimal::from(2)).unwrap(),

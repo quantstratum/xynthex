@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.12] - 2026-12-17
+
+### Added
+
+- Fills of earlier runs stay readable (ADR 0026 addendum, QA 48): the history store now keeps each external account's fills and auto-deleveraging closes (symbol, side, liquidity, price, qty, fee, realised PnL, simulated time and the report as served), funding payments and settlements of every run, keyed by account, run and output. `GET /api/v1/fills?runId=<id>` serves an earlier run's fills with the same fields, paging and `acctSeq`s as that run served them (404 `UnknownRun` with `param` `runId` for an id the store does not know; without `runId` nothing changes), and `GET /api/v1/runs` lists the runs newest first with their status and wall clock and simulated start and end, paged with `before`. The hub writes the rows through the history writer's bounded channel, outside the core: no replay, manifest or hash changes. A rebuild does not recreate them.
+- `GET /api/v1/account` has `previousRun` for an account carried from the run before: that run's id and the account's realised PnL, fees and funding there, recorded in `account_carry.json` when the run ends (an optional `totals` per account, display only: it never reaches the next run's configuration or manifest).
+- `history.retention.account_rows` in the serve configuration: fill rows, and cash rows, kept per account across runs (100,000 each by default; null keeps all). `/api/v1/status` reports `history.accountDropped`.
+
+### Documentation
+
+- REST orders states that `PUT /api/v1/orders/{orderId}` and `PUT /api/v1/client-orders/{clOrdId}` take both `price` and `qty`: a replace is a full cancel and replace, as FIX `35=G` (QA 48).
+
 ## [1.2.11] - 2026-12-17
 
 ### Changed

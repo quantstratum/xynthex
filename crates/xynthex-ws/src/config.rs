@@ -250,6 +250,10 @@ pub struct WsConfig {
     pub candle_history_s: u64,
     /// The persistent history store (XM9-M1b), if any.
     pub history: Option<HistoryConfig>,
+    /// Per account carried from the previous run (ADR 0026), that run's
+    /// totals: `previousRun` of `GET /api/v1/account`.
+    pub previous_run:
+        std::sync::Arc<std::collections::BTreeMap<AccountId, crate::wire_orders::PreviousRun>>,
     /// The feeds REST answers for (the mirror per feed).
     pub feeds: Vec<u32>,
     /// The tokens.
@@ -284,6 +288,7 @@ impl Default for WsConfig {
             trades_kept: 1_000,
             candle_history_s: xynthex_gateway::candles::CANDLE_HISTORY_S,
             history: None,
+            previous_run: std::sync::Arc::default(),
             feeds: Vec::new(),
             tokens: Tokens::default(),
             cors_origin: None,

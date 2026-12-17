@@ -246,6 +246,68 @@ impl Reader {
         self.with(instruments)
     }
 
+    /// The newest `limit` runs the store knows before the run numbered
+    /// `before` (all when `None`), newest first, and whether older ones
+    /// exist.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn runs(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<crate::RunRow>, bool), HistoryError> {
+        self.with(|c| crate::account::runs(c, before, limit))
+    }
+
+    /// The run `run_id`, if the store knows it.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn run(&self, run_id: &str) -> Result<Option<crate::RunRow>, HistoryError> {
+        self.with(|c| crate::account::run(c, run_id))
+    }
+
+    /// Whether the store knows run `run_id`, or holds rows of `account`
+    /// of it.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn knows_run(&self, account: u32, run_id: &str) -> Result<bool, HistoryError> {
+        self.with(|c| crate::account::knows(c, account, run_id))
+    }
+
+    /// A page of `account`'s fills of run `run_id` from store position
+    /// (`acctSeq`) `from` on, at most `limit`, its ADL closes too when
+    /// `adl`.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn fills(
+        &self,
+        account: u32,
+        run_id: &str,
+        from: u64,
+        limit: usize,
+        adl: bool,
+    ) -> Result<crate::FillPage, HistoryError> {
+        self.with(|c| crate::account::fills(c, account, run_id, from, limit, adl))
+    }
+
+    /// `account`'s funding payments and settlements of run `run_id`,
+    /// oldest first.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn cash(&self, account: u32, run_id: &str) -> Result<Vec<crate::CashRow>, HistoryError> {
+        self.with(|c| crate::account::cash(c, account, run_id))
+    }
+
     /// The gaps that overlap `[from, to)`.
     ///
     /// # Errors

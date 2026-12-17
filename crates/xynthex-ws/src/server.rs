@@ -453,6 +453,7 @@ impl WsServer {
                             ),
                         )
                         .route("/api/v1/fills", get(rest_orders::rest_fills))
+                        .route("/api/v1/runs", get(rest_orders::rest_runs))
                         .route(
                             "/api/v1/session",
                             get(rest_orders::rest_session).delete(rest_orders::rest_close_session),
@@ -929,6 +930,7 @@ fn history_status(st: &xynthex_history::Status) -> Value {
         "dropped": Digits(st.dropped.load(Relaxed)),
         "skipped": Digits(st.skipped.load(Relaxed)),
         "restartStreak": Digits(st.restart_streak.load(Relaxed)),
+        "accountDropped": Digits(st.account_dropped.load(Relaxed)),
         "failed": st.failure(),
     })
 }
@@ -2926,7 +2928,9 @@ async fn rest_account(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respo
     }
     match ask(rx, s.cfg.hub_answer_timeout).await {
         Some(Some(snap)) => {
-            axum::Json(crate::account::AccountView::of_snapshot(&snap).answer()).into_response()
+            let mut answer = crate::account::AccountView::of_snapshot(&snap).answer();
+            answer.previous_run = s.cfg.previous_run.get(&account).cloned();
+            axum::Json(answer).into_response()
         }
         Some(None) => error(StatusCode::FORBIDDEN, S1::NotExternal.name()),
         None => error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal()),

@@ -17,6 +17,7 @@
 //! through the driver's handles (edge rule 2), and the hub reads committed
 //! outputs from the hub queue (edge rule 4).
 
+pub mod account_log;
 pub mod auth;
 pub mod candles;
 pub mod diag;

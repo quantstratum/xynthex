@@ -78,7 +78,7 @@ positions it ended the previous run with (ADR 0026):
 | an option whose strike the recentred chain no longer has | kept: the new run lists that strike again (call and put) in its expiry's chain, under the same `symbol`, until it expires or you close it |
 | a position whose instrument expired between the runs (the new run does not list it) | settled into the cash at the index the previous run ended at: a future its value at that price less its basis, an option its exercise cash when in the money; listed in the new run's settlements (`settled` of `GET /api/v1/account` and the WebSocket account view) with its lots, that price and the cash, marked `atRunStart` with its symbol |
 | open orders and triggers | cancelled when the run ends; place them again |
-| fills and reports | the new run's only: the previous run's are in its run files |
+| fills and reports | the new run's only in the web app and on the WebSocket; an earlier run's fills stay readable over REST (`GET /api/v1/runs`, then `GET /api/v1/fills?runId=`, [REST order entry](rest-orders.md)), the newest 100,000 per account by default, and the previous run's realised profit and loss, fees and funding are `previousRun` of `GET /api/v1/account` |
 | sequence numbers (`seq`, `acctSeq`) | start again from 0 |
 | order sessions (web, WebSocket, FIX, SBE, REST) | closed with the run; open a new one |
 | the account, its id, its API keys, the sign-in token, the browser session | kept |

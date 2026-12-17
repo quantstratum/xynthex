@@ -117,6 +117,7 @@ fn config(runs: &Path, name: &str) -> ServeConfig {
             ..Continuity::default()
         },
         history: None,
+        previous_run: None,
     }
 }
 
