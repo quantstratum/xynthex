@@ -729,6 +729,72 @@ mod tests {
         );
     }
 
+    /// A carried strike off the new chain's round lattice (836, listed by
+    /// a run whose step was 11, in a chain now at a round step) is kept:
+    /// the listing lists it, call and put, beside the round strikes.
+    #[test]
+    fn a_carried_strike_off_the_round_lattice_is_listed() {
+        use xynthex_types::{InstrumentKind, OptionRight};
+        let mut cfg = scenario();
+        let plain = crate::rfull::initial_listing(&cfg);
+        let calls: Vec<&xynthex_types::ValidatedSpec> = plain
+            .iter()
+            .map(|(s, _)| s)
+            .filter(|s| {
+                matches!(
+                    s.spec().kind,
+                    InstrumentKind::Option {
+                        right: OptionRight::Call,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        let strike = |s: &xynthex_types::ValidatedSpec| match s.spec().kind {
+            InstrumentKind::Option { strike, .. } => strike,
+            _ => 0,
+        };
+        assert!(
+            calls.iter().all(|s| strike(s) % 10 == 0),
+            "round strikes only"
+        );
+        let first = calls[0];
+        let k = strike(first);
+        let symbol = first
+            .spec()
+            .symbol
+            .replace(&format!("-{k}-C"), "-836-C");
+        assert!(plain.iter().all(|(s, _)| s.spec().symbol != symbol));
+        let carry = AccountCarry {
+            run_id: "r1".into(),
+            index: Decimal::from(1000),
+            accounts: vec![HeldAccount {
+                account: AccountId(100),
+                cash: 4_000_000_000,
+                base: 0,
+                kept: None,
+                positions: vec![HeldPosition {
+                    kind: HeldKind::Option {
+                        strike: 836,
+                        call: true,
+                    },
+                    contract_size: Decimal::new(1, 1),
+                    lot: Decimal::ONE,
+                    ..future(&symbol, 2, 1_000_000)
+                }],
+            }],
+        };
+        let warnings = restore(&mut cfg, &carry, &BTreeMap::new());
+        assert_eq!(cfg.carried.len(), 1, "{warnings:?}");
+        assert_eq!(cfg.external[0].cash, CashQ(4_000_000_000), "not settled");
+        let listing = crate::rfull::initial_listing(&cfg);
+        assert_eq!(listing.len(), plain.len() + 2);
+        let put = symbol.replace("-836-C", "-836-P");
+        for s in [&symbol, &put] {
+            assert!(listing.iter().any(|(l, _)| l.spec().symbol == *s), "{s}");
+        }
+    }
+
     #[test]
     fn a_debt_is_forgiven_and_the_carry_validates() {
         let mut cfg = scenario();

@@ -163,7 +163,10 @@ fn a_start_off_the_mark_grid_is_refused() {
 }
 
 /// The listed strikes bracket the carried index, and the chain keeps its
-/// width relative to it (`strikes.s0` follows the index).
+/// width relative to it (`strikes.s0` follows the index) up to the snap
+/// of its spacing to a round step (ECON 3.7): within a factor of
+/// `sqrt(2)`. At 1,500 the steps are 20, 50 and 100 (10, 25 and 50 at
+/// 1,000), so the widest chain is 4/3 as wide relatively.
 #[test]
 fn the_strikes_are_centred_on_the_carried_index() {
     let runs = runs_dir("strikes");
@@ -201,10 +204,20 @@ fn the_strikes_are_centred_on_the_carried_index() {
     let ratio = mid(lo, hi) / mid(lo0, hi0);
     assert!((ratio - 1.5).abs() < 0.05, "centre ratio {ratio}");
     assert!(lo as f64 / mid(lo0, hi0) < 1.5 && hi as f64 / mid(lo0, hi0) > 1.5);
-    // The relative width is kept.
+    // The relative width is kept, up to the round step.
     let width = |lo: u64, hi: u64| (hi - lo) as f64 / mid(lo, hi);
     let (w0, w) = (width(lo0, hi0), width(lo, hi));
-    assert!((w / w0 - 1.0).abs() < 0.05, "width {w} against {w0}");
+    let r = w / w0;
+    assert!(
+        r < std::f64::consts::SQRT_2 && r > 1.0 / std::f64::consts::SQRT_2,
+        "width {w} against {w0}"
+    );
+    // Every listed strike is on a round step.
+    for (v, _) in initial_listing(&cfg.scenario) {
+        if let InstrumentKind::Option { strike, .. } = v.spec().kind {
+            assert_eq!(strike % 10, 0, "{strike}");
+        }
+    }
 }
 
 /// The funding instants a run publishes.
