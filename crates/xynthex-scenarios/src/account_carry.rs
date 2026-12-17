@@ -754,16 +754,14 @@ mod tests {
             InstrumentKind::Option { strike, .. } => strike,
             _ => 0,
         };
+        // Round steps (10, 25, 50): every strike is a multiple of 5.
         assert!(
-            calls.iter().all(|s| strike(s) % 10 == 0),
+            calls.iter().all(|s| strike(s) % 5 == 0),
             "round strikes only"
         );
         let first = calls[0];
         let k = strike(first);
-        let symbol = first
-            .spec()
-            .symbol
-            .replace(&format!("-{k}-C"), "-836-C");
+        let symbol = first.spec().symbol.replace(&format!("-{k}-C"), "-836-C");
         assert!(plain.iter().all(|(s, _)| s.spec().symbol != symbol));
         let carry = AccountCarry {
             run_id: "r1".into(),
