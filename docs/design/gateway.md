@@ -1258,7 +1258,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 10 | `CollarOverflow` | core |
 | 11 | `OrderIdExhausted` | core |
 | 12 | `BookRefused` | core `RejectReason::Book(r)`, suffix the book's code `r` |
-| 13 | `PriceBand` | core `LeafRefusal::PriceBand` |
+| 13 | `PriceBand` | core `LeafRefusal::PriceBand` (an option leaf's band), and since ADR 0027 `RejectReason::PriceBand` and `ReplaceReject::PriceBand`: a linear order (spot, future, perpetual) priced beyond 5 % of the instrument's last mark on its aggressive side (a buy above, a sell below), or a market order, IOC or FOK that cannot trade inside that band; nothing traded |
 | 14 | `LeafRefused` | core `LeafRefusal::Other` |
 | 15 | `UnknownOrder` | core `CancelReject` and `ReplaceReject::UnknownOrder` |
 | 16 | `NotOwner` | core `CancelReject` and `ReplaceReject::NotOwner` (another owner, or another account for a cancel by `OrderId`) |
@@ -1882,7 +1882,7 @@ allows no instrument or side on `9`, so it carries none.
 | `Fill` | `8`, `ExecType = F`, `OrdStatus` `1` or `2`, `LastPx (31)`, `LastQty (32)`, `LastLiquidityInd (851)` `1` maker / `2` taker, `SecondaryExecID (527)` the `TradeId`, `Commission (12)` the fee the ledger charged this side in USDC (a decimal at most `CashDecimals` places; negative for a maker rebate) and `CommType (13)` `3` absolute (XM8-14) |
 | `Done { Filled }` | none (the last fill says `OrdStatus = 2`); its store position is skipped |
 | `Done { Cancelled(reason) }`, response to the session's `F` | `8`, `ExecType = 4`, `OrdStatus = 4`, the request's `ClOrdID` and `OrigClOrdID` (S6 item 1) |
-| `Done { Cancelled(reason) }`, otherwise | `8`, `ExecType = 4`, `OrdStatus = 4`, `Text` the `CancelReason` variant name (`Requested` for another session's cancel, `IocRemainder`, `SelfTradePrevention`, `MassCancel`, `Liquidation`, `AutoDeleverage`, `ReplaceRejected`, `EngineAbort`, `ResidualRefused`; `SessionClose` from XM4-07a; `ReduceOnly` from issue #21) |
+| `Done { Cancelled(reason) }`, otherwise | `8`, `ExecType = 4`, `OrdStatus = 4`, `Text` the `CancelReason` variant name (`Requested` for another session's cancel, `IocRemainder`, `SelfTradePrevention`, `MassCancel`, `Liquidation`, `AutoDeleverage`, `ReplaceRejected`, `EngineAbort`, `ResidualRefused`; `SessionClose` from XM4-07a; `ReduceOnly` from issue #21; `PriceBand` from ADR 0027) |
 | `Replaced` | `8`, `ExecType = 5`, `OrdStatus` `0` or `1`, `Price`, `LeavesQty` the new open quantity |
 | `ReplaceRejected`, `CancelRejected` | `9`, `CxlRejResponseTo` `2` or `1` |
 | `AdlClose` | `8`, `ExecType = F`, `OrdStatus = 2`, `OrderID = NONE`, `LeavesQty = CumQty = AvgPx = 0`, no `LastPx` (the core's `AdlFill` has no price, and dividing its cash is not exact, ECON 2.2 rule 4): `AdlLots (20010)` and `LastQty` the lots, `AdlPosition (20011)` the position after, `AdlCash (20012)` the gross cash in quanta (signed integer), `AdlAtMark (20013)` `Y` or `N` (`AdlFill.at_mark`), `Side (54)` the side of the position before the close (from the record's `as_of`, S7), `OwnerSession` 0, `Text` `AutoDeleverage` |
@@ -2171,7 +2171,10 @@ them. What SBE and WS add is only their carriage:
   covers) and `Expired` (11, ADR 0025: a resting order cancelled by the
   settlement of its instrument's expiry; the core records it as a
   `MassCancel` of the expiry input and the gateway's report store marks
-  it, `Record::expired`, so every edge names it; FIX tag 58 `Expired`).
+  it, `Record::expired`, so every edge names it; FIX tag 58 `Expired`)
+  and `PriceBand` (12, ADR 0027: the unfilled remainder of a market
+  order, an IOC or a FOK that the price band clipped; FIX tag 58
+  `PriceBand`, WS `priceBand`).
   Section 13.5
   states how these and every other enumerated field decode.
 - **S2, instruments.** SBE and WS name an instrument by its

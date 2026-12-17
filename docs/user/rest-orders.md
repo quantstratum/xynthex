@@ -167,6 +167,17 @@ A FOK fills whole or is rejected; it never trades in part. A market
 order is an IOC at the opposite side within the venue's collar: with an
 empty side it is 422 `NoOppositePrice`, otherwise as an IOC.
 
+Price band (ADR 0027). On the spot book, the futures and the perpetual
+no order trades more than 5 % away from the instrument's last mark: a
+buy may not be priced above `mark * 1.05`, a sell not below
+`mark * 0.95` (on the tick grid). A resting order (or a replace) priced
+beyond that is 422 `PriceBand` and nothing trades. A market order, an
+IOC or a FOK is clipped to the band instead: it trades what the band
+allows, the rest is cancelled (`orderDone` with `cancelReason`
+`priceBand`), and if nothing inside the band can trade it is 422
+`PriceBand`. A buy far below the mark (or a sell far above it) still
+rests: only the side that takes liquidity is banded.
+
 Post only and reduce only (ADR 0023). `postOnly` rests the order or
 rejects it: one that would trade at once is 422 `PostOnlyWouldCross`
 and nothing trades. `reduceOnly` lets the order only reduce your

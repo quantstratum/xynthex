@@ -65,6 +65,7 @@ pub const fn cancel_reason(r: CancelReason) -> &'static str {
         CancelReason::ReplaceRejected => "replaceRejected",
         CancelReason::SessionClose => "sessionClose",
         CancelReason::ReduceOnly => "reduceOnly",
+        CancelReason::PriceBand => "priceBand",
     }
 }
 
