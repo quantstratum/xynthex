@@ -301,6 +301,57 @@ fn rejections() {
     );
 }
 
+/// ECON 3.7: the spacing snaps `S_0 * bps / 10 000` to the nearest round
+/// step in ratio, so a chain listed at any `S_0` (a continued run's
+/// carried index) has round strikes; `S_0 = 1000` keeps 10, 25 and 50.
+#[test]
+fn the_spacing_snaps_to_a_round_step() {
+    use xynthex_core::calendar::nice_spacing;
+    for (raw, step) in [
+        (dec!(0.4), 1),
+        (dec!(1), 1),
+        (dec!(1.41), 1),
+        (dec!(1.42), 2),
+        (dec!(2.5), 2),
+        (dec!(3.17), 5),
+        (dec!(10), 10),
+        (dec!(10.5), 10),
+        (dec!(11), 10),
+        (dec!(14.14), 10),
+        (dec!(14.15), 20),
+        (dec!(15), 20),
+        (dec!(22.36), 20),
+        (dec!(22.37), 25),
+        (dec!(26.25), 25),
+        (dec!(27.5), 25),
+        (dec!(35.35), 25),
+        (dec!(35.36), 50),
+        (dec!(37.5), 50),
+        (dec!(55), 50),
+        (dec!(75), 100),
+        (dec!(240), 250),
+        (dec!(1000), 1000),
+    ] {
+        assert_eq!(nice_spacing(raw), Some(step), "{raw}");
+    }
+    assert_eq!(nice_spacing(dec!(1e27)), None, "overflows");
+    let at = |s0| StrikeParams {
+        s0,
+        ..StrikeParams::default()
+    };
+    let steps = |p: &StrikeParams| [7, 8, 36].map(|days| p.spacing(days).unwrap());
+    assert_eq!(steps(&at(dec!(1000))), [10, 25, 50]);
+    // An index of 1,100 used to give 11, 28 and 55.
+    assert_eq!(steps(&at(dec!(1100))), [10, 25, 50]);
+    assert_eq!(steps(&at(dec!(1500))), [20, 50, 100]);
+    assert_eq!(steps(&at(dec!(1050.3))), [10, 25, 50]);
+    assert_eq!(steps(&at(dec!(100))), [1, 2, 5]);
+    // The chain QA saw at step 11 (836 ... 1265) lists round strikes.
+    let g = at(dec!(1100)).listing_grid(dec!(1050), 10).unwrap();
+    assert_eq!((g[0], g[39], g.len()), (860, 1250, 40));
+    assert!(g.iter().all(|k| k % 10 == 0));
+}
+
 #[test]
 fn strike_examples() {
     let p = StrikeParams::default();

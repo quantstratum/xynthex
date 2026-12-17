@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.11] - 2026-12-17
+
+### Changed
+
+- Option strike spacing snaps to a round step (economics.md 3.7, QA 44): the spacing derived from the carried index (`S_0 * bps / 10000`, 100/250/500 bps by days to expiry) is rounded to the nearest of 1, 2, 5, then {1, 2, 2.5, 5} x 10^k, nearest in ratio. A run continued at 1,100 now lists strikes 10/25/50 apart instead of 11/28/55; at 1,500 they are 20/50/100. Fresh runs at 1,000 list the same strikes as before. Carried strikes off the round lattice stay listed (1.2.8).
+
 ## [1.2.10] - 2026-12-17
 
 ### Fixed

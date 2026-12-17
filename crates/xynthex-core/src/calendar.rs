@@ -443,6 +443,43 @@ impl Default for StrikeParams {
     }
 }
 
+/// The round step nearest `raw` (ECON 3.7): the steps are 1, 2 and 5, then
+/// `{1, 2, 2.5, 5} * 10^k` for `k >= 1` (10, 20, 25, 50, 100, 200, 250,
+/// 500, ...), whole USDC; `raw` at most 1 is 1. Nearest in ratio: between
+/// two consecutive steps `a < b`, `raw` takes `b` when `raw^2 > a * b`
+/// (above their geometric mean) and `a` otherwise, so a tie goes down
+/// (no step pair has a whole geometric mean, so none occurs). Exact
+/// decimal arithmetic, no floats. `None` if the step or `raw^2` overflows.
+#[must_use]
+pub fn nice_spacing(raw: Decimal) -> Option<u64> {
+    if raw <= Decimal::ONE {
+        return Some(1);
+    }
+    let mut below: u64 = 1;
+    let mut scale: u64 = 1;
+    loop {
+        let steps = if scale == 1 {
+            vec![2, 5, 10]
+        } else {
+            vec![
+                scale.checked_mul(2)?,
+                scale.checked_mul(5)? / 2,
+                scale.checked_mul(5)?,
+                scale.checked_mul(10)?,
+            ]
+        };
+        for step in steps {
+            if Decimal::from(step) >= raw {
+                let square = raw.checked_mul(raw)?;
+                let mean = Decimal::from(below).checked_mul(Decimal::from(step))?;
+                return Some(if square > mean { step } else { below });
+            }
+            below = step;
+        }
+        scale = scale.checked_mul(10)?;
+    }
+}
+
 impl StrikeParams {
     /// The checks of ECON 3.7 and 3.9 on the strike parameters.
     ///
@@ -498,7 +535,9 @@ impl StrikeParams {
     }
 
     /// The spacing `d` of a chain listed `days` calendar days before its
-    /// expiry: `max(1, round_half_even(S_0 * bps / 10 000))`.
+    /// expiry: `S_0 * bps / 10 000` snapped to the nearest round step
+    /// (ECON 3.7, [`nice_spacing`]), so a chain listed at any `S_0` has
+    /// round strikes.
     ///
     /// # Errors
     ///
@@ -514,14 +553,12 @@ impl StrikeParams {
             .get(bucket)
             .copied()
             .ok_or(CalendarError::Strikes("spacing bucket"))?;
-        let d = self
+        let raw = self
             .s0
             .checked_mul(Decimal::from(bps))
             .and_then(|v| v.checked_div(Decimal::from(10_000_u32)))
-            .ok_or(CalendarError::Strikes("spacing overflow"))?
-            .round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointNearestEven);
-        let d = u64::try_from(d).map_err(|_| CalendarError::Strikes("spacing overflow"))?;
-        Ok(d.max(1))
+            .ok_or(CalendarError::Strikes("spacing overflow"))?;
+        nice_spacing(raw).ok_or(CalendarError::Strikes("spacing overflow"))
     }
 
     /// The listing grid of a chain with spacing `d` around the centre `c`

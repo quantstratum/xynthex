@@ -960,7 +960,8 @@ pub fn continue_from_carry(cfg: &mut ServeConfig) -> (Continued, Vec<String>) {
         // kernel's steps after that publication, inside one index
         // interval, are not carried; the process is Markov in its value,
         // so this is a continuation in law. The strike spacing follows it
-        // (`strikes.s0`), so the chain keeps its width around the index.
+        // (`strikes.s0`), snapped to a round step (ECON 3.7), so the chain
+        // keeps its width around the index with round strikes.
         scenario.fundamental.s0 = carry.index;
         scenario.strikes.s0 = carry.index;
     }

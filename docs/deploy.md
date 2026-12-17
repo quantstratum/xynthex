@@ -105,8 +105,9 @@ The next run starts at the carried instant rounded up to the schedule
 grid (the premium sample's minute, a multiple of the index, mark and
 option mark interval of 1 s), so the system steps keep their phase and
 option marks are published. The carried index becomes its fundamental's
-initial value and the centre of its strike spacing, so its first index is
-the previous run's last one, the strike chain keeps its width around it,
+initial value and the base of its strike spacing, so its first index is
+the previous run's last one, the strike chain keeps its width around it
+(its spacing snapped to a round step: 10, 20, 25, 50, 100, ...; ECON 3.7),
 and the simulated clock runs on from run to run (the fundamental's steps
 after the last index publication, within one index interval, are not
 carried; nothing outside the core sees them). The start and the initial

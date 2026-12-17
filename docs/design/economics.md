@@ -584,11 +584,18 @@ example D).
 
 **Spacing.** For a chain of expiry `T` listed at `t`, the days to expiry
 are `n(T) - n(t)`, an integer. The bucket is the first whose bound is not
-exceeded, or the last. The spacing is
-`d = max(1, round_half_even(S_0 * bps / 10 000))`, an integer in USDC.
-With `S_0 = 1000`: 10 up to 7 days, 25 up to 35 days, 50 beyond. `d` is
-fixed for the life of the chain, and every strike of the chain is a
-multiple of `d`.
+exceeded, or the last. The spacing is `d = nice(S_0 * bps / 10 000)`, an
+integer in USDC, where `nice(x)` is the round step nearest `x` in ratio:
+the steps are 1, 2 and 5, then `{1, 2, 2.5, 5} * 10^k` for `k >= 1` (10,
+20, 25, 50, 100, 200, 250, 500, ...); `x <= 1` gives 1; between two
+consecutive steps `a < b`, `x` takes `b` when `x^2 > a * b` and `a`
+otherwise (a tie goes down; none occurs, since no pair has a whole
+geometric mean). Exact decimal arithmetic. With `S_0 = 1000`: 10 up to 7
+days, 25 up to 35 days, 50 beyond; with `S_0 = 1100` (a continued run's
+carried index) the same, where `round_half_even` gave 11, 28 and 55; with
+`S_0 = 1500`: 20, 50 and 100. The relative width of a chain is kept
+within a factor of `sqrt(2)` as `S_0` moves. `d` is fixed for the life of
+the chain, and every strike of the chain is a multiple of `d`.
 
 **Grid at listing.** The centre `c` is `F_model(t, T)` (section 6.4) as
 published at the forward decimals. It reads the index and the declared
