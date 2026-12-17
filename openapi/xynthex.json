@@ -4876,6 +4876,7 @@
           "dropped",
           "skipped",
           "restartStreak",
+          "accountDropped",
           "failed"
         ],
         "properties": {
@@ -4898,6 +4899,10 @@
           "restartStreak": {
             "$ref": "#/components/schemas/U64",
             "description": "Restart gaps in a row (runs whose start went back in time)."
+          },
+          "accountDropped": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The accounts' fills, cash rows and run marks not written because\nthe writer's queue was full (missing from `GET /api/v1/fills?runId=`)."
           },
           "failed": {
             "type": [

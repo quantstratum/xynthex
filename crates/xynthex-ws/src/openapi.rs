@@ -604,6 +604,9 @@ pub(crate) mod shapes {
         skipped: Digits,
         /// Restart gaps in a row (runs whose start went back in time).
         restart_streak: Digits,
+        /// The accounts' fills, cash rows and run marks not written because
+        /// the writer's queue was full (missing from `GET /api/v1/fills?runId=`).
+        account_dropped: Digits,
         /// The writer's error once it stopped.
         #[schema(required = true)]
         failed: Option<String>,

@@ -2819,6 +2819,10 @@ impl xynthex_ws::RunControl for ServeControl {
 /// The WS and REST edge with order entry and account views (`orders`:
 /// the registry and the per-account secrets, XM4-15) and the operator's
 /// run control (`control`, 13.8.3).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the edge's parts, each built by serve_with"
+)]
 fn start_ws(
     cfg: &ServeConfig,
     history: Option<OpenHistory>,
