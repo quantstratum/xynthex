@@ -108,3 +108,40 @@ Status: accepted (user decision of 2026-12-16).
   `docs/user/web-accounts.md`; the second is rare, since a run contains
   its expiries and lists every carried strike: only an instrument whose
   expiry passed between two runs settles that way.
+
+## Addendum: fills history (2026-12-17)
+
+Item 6 left an account's fills in its run's files only: once a run
+ended, a user could not audit the cash it moved over the API (QA 48
+needed a tape decode to explain a 162.76 USDC change).
+
+1. **Where fills are retained.** In the persistent history store
+   (`docs/design/history-store.md` section 3.5), beside the market
+   rows: per external account and run, each fill and auto-deleveraging
+   close (keyed by account, run id and `execId`, with symbol, side,
+   liquidity, price, qty, fee, realised PnL, simulated time, and the
+   report as `GET /api/v1/fills` served it), each funding payment and
+   settlement, and the runs themselves (start and end, wall clock and
+   simulated, and status). The report stores, `seq` and `acctSeq` still
+   start afresh in each run, as item 6 says; the store keeps each run's
+   `acctSeq`s, so `GET /api/v1/fills?runId=` pages an earlier run as that
+   run served it, and `GET /api/v1/runs` lists the runs.
+2. **Outside the core.** The edge's hub derives the rows from the
+   committed outputs after its report stores took them and hands them
+   to the history writer's bounded channel (a full channel drops and
+   counts them). Nothing reaches an ingress item, a record, a manifest
+   or a hash: runs replay as before and the goldens do not move. The
+   rows are not rebuilt from the tapes (`xynthex history rebuild`):
+   the report is the edge's routing, which the tapes do not hold; the
+   run files keep every fill as an output.
+3. **Retention.** The newest 100,000 fill rows and 100,000 cash rows per
+   account across runs by default (`history.retention.account_rows`);
+   a page cut by it says from where (`oldest`).
+4. **Previous run totals.** `account_carry.json` records, per account,
+   the ended run's realised PnL, fees and funding (the ledger's
+   counters summed over every position of the run); the next run serves
+   them as `previousRun` of `GET /api/v1/account`. The field is optional
+   in the file's version 1 (an older carry reads without it, an older
+   build ignores it) and display only: `restore` never reads it, so the
+   manifest's carry block and the run id are unchanged.
+

@@ -133,6 +133,7 @@ fn sbe_run(tag: &str) -> SbeRun {
     let cfg = ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario,
         run_dir: dir.clone(),
         speed: Speed::new(Decimal::from(GATE.k_scripted)).unwrap(),
@@ -469,6 +470,7 @@ fn rm4_live_sbe_client_trades_and_replays() {
     let cfg = ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario: RFullConfig::rm4_reduced(7, GATE.live_minutes),
         run_dir: dir.clone(),
         speed: Speed::new(Decimal::from(k_live)).unwrap(),

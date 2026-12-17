@@ -237,6 +237,10 @@ pub struct ServeConfig {
     pub continuity: Continuity,
     /// The persistent history store (XM9-M1b), off when `None`.
     pub history: Option<HistoryConfig>,
+    /// The previous run's totals of the accounts carried from it (ADR
+    /// 0026 addendum), set by [`restore_account_carry`]: `previousRun` of
+    /// `GET /api/v1/account`. Display only, never in the manifest.
+    pub previous_run: Option<crate::account_carry::PreviousRun>,
 }
 
 /// The soft continuity settings of a run.
@@ -664,6 +668,7 @@ pub fn restore_account_carry(cfg: &mut ServeConfig) -> Vec<String> {
         .as_deref()
         .map(read_kept)
         .unwrap_or_default();
+    cfg.previous_run = Some(carry.previous_run());
     crate::account_carry::restore(&mut cfg.scenario, &carry, &kept)
 }
 
@@ -1021,6 +1026,52 @@ fn first_listed_expiry(scenario: &RFullConfig) -> Option<SimTime> {
     let cal = &scenario.calendar;
     let grid = xynthex_core::calendar::initial_grid(cal, scenario.start, true).ok()?;
     cal.expiry(*grid.option_days().first()?).ok()
+}
+
+/// The history store opened for a run (XM9-M1b): what the hub and the
+/// WS edge write and read through, and its writer, which the WS edge
+/// closes at its stop.
+struct OpenHistory {
+    feed: u32,
+    sender: xynthex_history::HistorySender,
+    reader: Arc<xynthex_history::Reader>,
+    writer: Option<xynthex_history::WriterHandle>,
+}
+
+/// Opens the history store when it is configured and a WS or REST
+/// listener serves it. A store that does not open leaves the run without
+/// it, loudly: its status says `failed`, its routes 503.
+fn open_history(cfg: &ServeConfig) -> Option<OpenHistory> {
+    let h = cfg.history.as_ref()?;
+    if !cfg
+        .gateway
+        .listeners
+        .iter()
+        .any(|(p, _)| matches!(p, Protocol::Ws | Protocol::Rest))
+    {
+        return None;
+    }
+    let reader = Arc::new(xynthex_history::Reader::new(&h.settings.path));
+    let (sender, writer) = match xynthex_history::spawn(h.settings.clone()) {
+        Ok((sender, writer)) => (sender, Some(writer)),
+        Err(e) => {
+            eprintln!("serve: the history store did not open: {e}");
+            (xynthex_history::HistorySender::not_opened(&e), None)
+        }
+    };
+    Some(OpenHistory {
+        feed: h.feed,
+        sender,
+        reader,
+        writer,
+    })
+}
+
+/// Now, Unix ns (display only: the history store's run rows).
+fn unix_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
 /// The persistent history store's settings (XM9-M1b,
@@ -1430,6 +1481,12 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     // Before any edge: the FIX edge numbers its CompIDs by the interactive
     // sessions, which the REST slot leaves out.
     registry.set_rest_slot(rest_slot_on(cfg));
+    // The history store (XM9-M1b) opens before the hub, which writes the
+    // accounts' fills and cash rows into it (ADR 0026 addendum).
+    let history = open_history(cfg);
+    let account_sink = history.as_ref().map(|h| {
+        xynthex_ws::fills_history::HistorySink::new(h.sender.clone(), &manifest.run.run_id)
+    });
     let hub = Hub::new(Arc::clone(&registry))
         .with_feeds(
             &scenario.external_feeds,
@@ -1439,6 +1496,13 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         )
         .map_err(|_| ServeError::Config("external.feed"))?
         .with_margin(hub_margin(&scenario.margin_rule));
+    let hub = match &account_sink {
+        Some(sink) => {
+            sink.started(unix_ns(), scenario.start.0);
+            hub.with_account_log(Box::new(sink.clone()))
+        }
+        None => hub,
+    };
     let credentials =
         Credentials::new(gw.secrets.clone()).map_err(|_| ServeError::Config("secrets.empty"))?;
     // One origin for every reading: the copies share it.
@@ -1531,6 +1595,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     let guards = (shared_verifier.clone(), rate_limiter);
     let ws = match start_ws(
         cfg,
+        history,
         &manifest.run.run_id,
         Arc::clone(&run_state),
         requests.clone(),
@@ -1858,6 +1923,11 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         )
     });
     run_state.set_ended();
+    let end_t = live
+        .results
+        .as_ref()
+        .and_then(|r| r.final_t)
+        .unwrap_or_else(|| scenario.end());
     let stats = live
         .venue
         .exchange()
@@ -1869,6 +1939,11 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     // The hub ends at the seal notice; `diag/` when its senders are gone.
     if let Some(hub) = started.hub_thread.take() {
         let _ = hub.join();
+    }
+    // Every fill reached the history writer with the hub's end; the run's
+    // row ends before the edges stop (the WS edge closes the writer).
+    if let Some(sink) = &account_sink {
+        sink.ended(unix_ns(), end_t.0);
     }
     // The edges' sessions had the protocol's end message from the hub's
     // seal notice; now they stop, before the `diag/` writer is joined:
@@ -2555,6 +2630,7 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
                 .map(|r| PathBuf::from(r).join(ACCOUNTS_FILE)),
         },
         history,
+        previous_run: None,
     })
 }
 
@@ -2646,6 +2722,18 @@ fn history_config(
         "history.retention.option_1m_after_expiry_days",
         &mut ret.option_1m_after_expiry,
     )?;
+    // Rows per account, fills and cash rows each; `null` keeps all.
+    match r.get("account_rows") {
+        None => {}
+        Some(Value::Null) => ret.account_rows = None,
+        Some(n) => {
+            ret.account_rows = Some(
+                n.as_u64()
+                    .filter(|n| (1_000..=100_000_000).contains(n))
+                    .ok_or(bad("history.retention.account_rows"))?,
+            );
+        }
+    }
     Ok(Some(HistoryConfig { settings, feed }))
 }
 
@@ -2731,8 +2819,13 @@ impl xynthex_ws::RunControl for ServeControl {
 /// The WS and REST edge with order entry and account views (`orders`:
 /// the registry and the per-account secrets, XM4-15) and the operator's
 /// run control (`control`, 13.8.3).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the edge's parts, each built by serve_with"
+)]
 fn start_ws(
     cfg: &ServeConfig,
+    history: Option<OpenHistory>,
     run_id: &str,
     run_state: Arc<xynthex_ws::RunState>,
     requests: RequestSender<Out>,
@@ -2779,26 +2872,39 @@ fn start_ws(
     if let Some(verifier) = signed_verifier {
         tokens = tokens.with_signed_verifier(verifier, gw.signed_auth_feed);
     }
-    // The history store (XM9-M1b): a store that does not open leaves the
-    // run without it, loudly: its status says `failed`, its routes 503.
-    let (history, writer) = cfg.history.as_ref().map_or((None, None), |h| {
-        let reader = Arc::new(xynthex_history::Reader::new(&h.settings.path));
-        let (sender, writer) = match xynthex_history::spawn(h.settings.clone()) {
-            Ok((sender, writer)) => (sender, Some(writer)),
-            Err(e) => {
-                eprintln!("serve: the history store did not open: {e}");
-                (xynthex_history::HistorySender::not_opened(&e), None)
-            }
-        };
+    let (history, writer) = history.map_or((None, None), |h| {
         (
             Some(xynthex_ws::config::HistoryConfig {
                 feed: h.feed,
-                sender: sender.clone(),
-                reader,
+                sender: h.sender.clone(),
+                reader: h.reader,
             }),
-            writer.map(|w| (w, sender)),
+            h.writer.map(|w| (w, h.sender)),
         )
     });
+    // The previous run's totals of the carried accounts (ADR 0026
+    // addendum), for `previousRun` of `GET /api/v1/account`.
+    let previous_run = Arc::new(
+        cfg.previous_run
+            .as_ref()
+            .map(|p| {
+                p.totals
+                    .iter()
+                    .map(|(a, t)| {
+                        (
+                            *a,
+                            xynthex_ws::wire_orders::PreviousRun {
+                                run_id: p.run_id.clone(),
+                                realised: xynthex_ws::wire_orders::Signed(t.realised),
+                                fees: xynthex_ws::wire_orders::Signed(t.fees),
+                                funding: xynthex_ws::wire_orders::Signed(t.funding),
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
     let end_t = cfg.scenario.end().0;
     let server = WsServer::start_with_control(
         WsConfig {
@@ -2811,6 +2917,7 @@ fn start_ws(
             open_wait: gw.open_wait,
             candle_history_s: gw.candle_history_s,
             history,
+            previous_run,
             cors_origin: gw.cors_origin.clone(),
             rate_limiter,
             rest_orders: gw.rest_orders,
@@ -3598,6 +3705,45 @@ mod tests {
         ] {
             assert_eq!(with(bad).map(|_| ()), Err(BadConfigFile(field)), "{bad}");
         }
+    }
+
+    /// ADR 0026 addendum: `history.retention.account_rows` caps the
+    /// accounts' rows, 100,000 by default; `null` keeps all; a value out
+    /// of range names the field.
+    #[test]
+    fn parse_config_reads_the_account_rows() {
+        let with = |retention: &str| {
+            parse_config(&format!(
+                r#"{{ "scenario": {{ "preset": "continuous", "seed": 7 }},
+                      "run_dir": "target/tmp/serve-history-cfg", "speed": "1",
+                      "runs_dir": "target/tmp/serve-history-runs",
+                      "external_feeds": [ {{ "id": 1, "set": "listed",
+                                             "latency": {{ "fixed_ns": 1000000 }} }} ],
+                      "history": {{ "retention": {retention} }} }}"#
+            ))
+        };
+        let rows = |r: &str| {
+            with(r)
+                .expect("valid")
+                .history
+                .expect("history")
+                .settings
+                .retention
+                .account_rows
+        };
+        assert_eq!(rows("{}"), Some(xynthex_history::ACCOUNT_ROWS));
+        assert_eq!(rows(r#"{ "account_rows": 5000 }"#), Some(5_000));
+        assert_eq!(rows(r#"{ "account_rows": null }"#), None);
+        for bad in [r#"{ "account_rows": 10 }"#, r#"{ "account_rows": "x" }"#] {
+            assert_eq!(
+                with(bad).map(|_| ()),
+                Err(BadConfigFile("history.retention.account_rows")),
+                "{bad}"
+            );
+        }
+        // A fresh config has no previous run: only a continued run's
+        // account carry sets it.
+        assert!(with("{}").expect("valid").previous_run.is_none());
     }
 
     /// Issue #24: `gateway.rest_orders` is on by default, `false` turns it

@@ -94,6 +94,7 @@ seconds: wait that long before the next request.";
         crate::server::rest_orders::rest_place_trigger,
         crate::server::rest_orders::rest_cancel_trigger,
         crate::server::rest_orders::rest_fills,
+        crate::server::rest_orders::rest_runs,
         crate::server::rest_orders::rest_session,
         crate::server::rest_orders::rest_close_session,
         crate::server::rest_openapi,
@@ -603,6 +604,9 @@ pub(crate) mod shapes {
         skipped: Digits,
         /// Restart gaps in a row (runs whose start went back in time).
         restart_streak: Digits,
+        /// The accounts' fills, cash rows and run marks not written because
+        /// the writer's queue was full (missing from `GET /api/v1/fills?runId=`).
+        account_dropped: Digits,
         /// The writer's error once it stopped.
         #[schema(required = true)]
         failed: Option<String>,

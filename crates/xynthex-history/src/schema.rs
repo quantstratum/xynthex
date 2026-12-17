@@ -97,6 +97,7 @@ pub fn create(conn: &Connection) -> Result<(), HistoryError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.execute_batch(TABLES)?;
+    conn.execute_batch(crate::account::TABLES)?;
     if version(conn)?.is_none() {
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('version', ?1)",

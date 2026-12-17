@@ -58,8 +58,8 @@ and, for the account view, ADR 0024, the reference
 - **Runs.** The venue trades in runs of about 20 minutes. At each new
   run your account keeps its balances and open positions (under the new
   run's instrument ids: match them by `symbol`); its orders and triggers
-  are cancelled at the run's end, fills start afresh, and your API keys
-  keep working. Ids are per run: `GET /api/v1/instruments` answers the
+  are cancelled at the run's end, fills start afresh (an earlier run's
+  stay readable with `runId`, below), and your API keys keep working. Ids are per run: `GET /api/v1/instruments` answers the
   `runId` they belong to, and `POST /api/v1/orders` takes `symbol` in
   place of `instrument`, so an order never lands on the instrument an
   old id names in a new run. An expiry inside a run settles the futures
@@ -122,7 +122,12 @@ curl -s -H "$auth" "$BASE/api/v1/orders/$ORDER" | jq '.order'
 curl -s -H "$auth" "$BASE/api/v1/client-orders/1" | jq '.order'
 ```
 
-Replace it (a new price and quantity), by order id or by client id:
+Replace it (a new price and quantity), by order id or by client id.
+A replace is a full cancel and replace, as FIX `35=G`: the body must
+carry both `price` and `qty`, the order's whole new state (`qty` is its
+new total quantity, filled lots included); a body without either is a
+400 `Unsupported` naming the missing field. To change only the price,
+send the current `qty` again:
 
 ```sh
 curl -s -H "$auth" -H 'Content-Type: application/json' -X PUT "$BASE/api/v1/orders/$ORDER" \
@@ -228,6 +233,34 @@ WebSocket `adlClose` reports (`type` tells the two apart):
 curl -s -H "$auth" "$BASE/api/v1/fills?adl=true" | jq '.fills[] | select(.type == "adlClose")'
 ```
 
+Fills of an earlier run. The page above is the current run's; the
+server also keeps every run's fills per account in its history store,
+so you can audit cash that moved in a run that ended. `GET
+/api/v1/runs` lists the runs, newest first (the current one `running`,
+`ended` ones with their end, `interrupted` when the server stopped
+without ending it), with their wall clock (`startWall`, `endWall`, Unix
+ns) and simulated (`startT`, `endT`, ns) times; page with `before` =
+the previous answer's `next` until `next` is `null` (`limit` 1 to 100).
+`GET /api/v1/fills?runId=<id>` then reads that run's fills with the
+same fields, the same `from`, `limit` and `adl` and the same `acctSeq`s
+as that run served them; the answer names its `runId`, and its
+`latest` is the `acctSeq` of your last fill of that run. An id the
+server does not know is a 404 `UnknownRun` with `param` `runId`; a
+server without a history store answers 503 `Unsupported:history`.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/runs?limit=5" | jq '.runs[] | {runId, status, endWall}'
+PREV=$(curl -s -H "$auth" "$BASE/api/v1/runs" | jq -r '[.runs[] | select(.status != "running")][0].runId')
+curl -s -H "$auth" "$BASE/api/v1/fills?runId=$PREV&limit=100" | jq '{runId, through, latest, fills}'
+```
+
+The server keeps the newest 100,000 fills of each account across runs
+by default (its `history.retention.account_rows`): when older ones were
+dropped, a page that asked for them carries `oldest`, the first
+`acctSeq` still kept of that run. Your realised PnL, fees and funding of
+the run before this one are `previousRun` of `GET /api/v1/account`
+(below).
+
 Triggers. A stop (market sell when the mark falls to a level), a stop
 limit (limit buy when the last trade rises to a level) and a take profit
 pair on the index that cancel each other (`oco`, any id you choose for
@@ -267,8 +300,17 @@ the totals of your last collateral view, your last liquidation record,
 your last settlements at expiry and how many positions you hold.
 
 ```sh
-curl -s -H "$auth" "$BASE/api/v1/account" | jq '{seq, positionCount, collateral, liquidation, settled}'
+curl -s -H "$auth" "$BASE/api/v1/account" | jq '{seq, positionCount, collateral, liquidation, settled, previousRun}'
 ```
+
+- **The previous run.** When your account was carried from the run
+  before this one, `previousRun` holds that run's `runId` and what the
+  account realised (`realised`: fills, auto-deleveraging closes and
+  settlements at expiry), paid in fees (`fees`) and received in funding
+  (`funding`, negative when paid) over every position of that run, in
+  cash quanta: the cash it moved besides deposits. Its fills are
+  `GET /api/v1/fills?runId=` with that id. It is absent in a run that
+  did not continue from another.
 
 - **Liquidation risk.** `collateral.equity` against `collateral.mm`
   (cash quanta, `10^-cashDecimals` USDC; `GET /api/v1/run` gives

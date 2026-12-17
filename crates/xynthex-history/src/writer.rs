@@ -1,18 +1,28 @@
 //! The writer thread and the sender the REST view holds
 //! (`docs/design/history-store.md` sections 2 and 8).
 
-use crate::{HistoryError, Release, Settings, Status, Store};
+use crate::{AccountItem, HistoryError, Release, Settings, Status, Store};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// What the REST view holds: sends never wait.
+/// What the writer is handed: a release of the history feed, or the
+/// accounts' rows from the hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Item {
+    /// A release of the history feed.
+    Release(Release),
+    /// Accounts' fills, cash rows or a run mark.
+    Account(AccountItem),
+}
+
+/// What the REST view and the hub hold: sends never wait.
 #[derive(Debug, Clone)]
 pub struct HistorySender {
     /// `None` for a store that did not open.
-    tx: Option<SyncSender<Release>>,
+    tx: Option<SyncSender<Item>>,
     status: Arc<Status>,
 }
 
@@ -23,11 +33,31 @@ impl HistorySender {
         let Some(tx) = &self.tx else {
             return;
         };
-        match tx.try_send(r) {
+        match tx.try_send(Item::Release(r)) {
             Ok(()) => {}
-            Err(TrySendError::Full(r) | TrySendError::Disconnected(r)) => {
-                // Placed as a gap where it was (section 8).
-                self.status.drop_release(r.release_t);
+            Err(TrySendError::Full(i) | TrySendError::Disconnected(i)) => self.dropped(&i),
+        }
+    }
+
+    /// Hands the accounts' rows (or a run mark) to the writer; on a full
+    /// channel they are dropped and counted (`account_dropped`).
+    pub fn send_account(&self, a: AccountItem) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        if let Err(TrySendError::Full(i) | TrySendError::Disconnected(i)) =
+            tx.try_send(Item::Account(a))
+        {
+            self.dropped(&i);
+        }
+    }
+
+    fn dropped(&self, i: &Item) {
+        match i {
+            // Placed as a gap where it was (section 8).
+            Item::Release(r) => self.status.drop_release(r.release_t),
+            Item::Account(_) => {
+                self.status.account_dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -38,8 +68,8 @@ impl HistorySender {
         let Some(tx) = &self.tx else {
             return;
         };
-        if let Err(e) = tx.send(r) {
-            self.status.drop_release(e.0.release_t);
+        if let Err(e) = tx.send(Item::Release(r)) {
+            self.dropped(&e.0);
         }
     }
 
@@ -169,7 +199,14 @@ fn fail(status: &Status, e: &HistoryError) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e.to_string());
 }
 
-fn run(mut store: Store, rx: &Receiver<Release>, settings: &Settings, status: &Status) {
+fn apply(store: &mut Store, item: &Item) -> Result<(), HistoryError> {
+    match item {
+        Item::Release(r) => store.apply(r),
+        Item::Account(a) => store.apply_account(a),
+    }
+}
+
+fn run(mut store: Store, rx: &Receiver<Item>, settings: &Settings, status: &Status) {
     let every = Duration::from_millis(settings.commit_ms.max(1));
     let mut committed = Instant::now();
     let mut failed = false;
@@ -177,7 +214,7 @@ fn run(mut store: Store, rx: &Receiver<Release>, settings: &Settings, status: &S
         let next = rx.recv_timeout(every.saturating_sub(committed.elapsed()));
         match next {
             Ok(r) => {
-                if !failed && let Err(e) = store.apply(&r) {
+                if !failed && let Err(e) = apply(&mut store, &r) {
                     fail(status, &e);
                     failed = true;
                 }
@@ -187,7 +224,7 @@ fn run(mut store: Store, rx: &Receiver<Release>, settings: &Settings, status: &S
         }
         if status.stop.load(Ordering::Relaxed) {
             while let Ok(r) = rx.try_recv() {
-                if !failed && let Err(e) = store.apply(&r) {
+                if !failed && let Err(e) = apply(&mut store, &r) {
                     fail(status, &e);
                     failed = true;
                 }

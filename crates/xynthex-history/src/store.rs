@@ -3,7 +3,7 @@
 
 use crate::fold::{Bar, IndexBar, LEVELS, NS, bucket, fold, fold_index};
 use crate::reader::Sel;
-use crate::{Event, HistoryError, Listing, Release, Settings, Status, schema};
+use crate::{AccountItem, Event, HistoryError, Listing, Release, Settings, Status, schema};
 use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,6 +94,10 @@ pub struct Store {
     /// The last symbol the pending pass finished: the next step resumes
     /// after it.
     retain_cursor: Option<String>,
+    /// Account rows written per account since its last retention check;
+    /// an account first written since the open is checked at the next
+    /// commit.
+    account_since: BTreeMap<u32, u64>,
 }
 
 impl Store {
@@ -221,6 +225,7 @@ impl Store {
             retention_at,
             retention_left: false,
             retain_cursor: None,
+            account_since: BTreeMap::new(),
         })
     }
 
@@ -329,6 +334,59 @@ impl Store {
         if self.last_event_t >= self.retention_at.saturating_add(RETENTION_EVERY) {
             self.retention_at = self.last_event_t;
             self.retention_left = true;
+        }
+        Ok(())
+    }
+
+    /// Applies the accounts' rows or a run mark (no market row, no time).
+    ///
+    /// # Errors
+    ///
+    /// A write the file refused.
+    pub fn apply_account(&mut self, a: &AccountItem) -> Result<(), HistoryError> {
+        self.begin()?;
+        let mut written = Vec::new();
+        crate::account::apply(&self.conn, a, &mut written)?;
+        // Without a cap nothing is tracked.
+        if self.settings.retention.account_rows.is_some() {
+            let slack = self.account_slack();
+            for account in written {
+                let n = self.account_since.entry(account).or_insert(slack);
+                *n = n.saturating_add(1);
+            }
+        }
+        self.since_commit += 1;
+        Ok(())
+    }
+
+    /// Rows an account takes between two retention checks: a sixteenth of
+    /// the cap, so the store holds at most that many past it.
+    fn account_slack(&self) -> u64 {
+        self.settings
+            .retention
+            .account_rows
+            .map_or(u64::MAX, |cap| (cap / 16).max(1))
+    }
+
+    /// The account retention, inside the open transaction: each account
+    /// written past the slack since its last check keeps its newest rows.
+    fn retain_accounts(&mut self) -> Result<(), HistoryError> {
+        let Some(cap) = self.settings.retention.account_rows else {
+            self.account_since.clear();
+            return Ok(());
+        };
+        let slack = self.account_slack();
+        let due: Vec<u32> = self
+            .account_since
+            .iter_mut()
+            .filter(|(_, n)| **n >= slack)
+            .map(|(a, n)| {
+                *n = 0;
+                *a
+            })
+            .collect();
+        if !due.is_empty() {
+            crate::account::retain(&self.conn, &due, cap)?;
         }
         Ok(())
     }
@@ -682,6 +740,7 @@ impl Store {
             return Ok(());
         }
         self.flush_open()?;
+        self.retain_accounts()?;
         // A closed second's bar is final: only the open ones stay held.
         let folded = self.folded_t;
         self.open
