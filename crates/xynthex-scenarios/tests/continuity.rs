@@ -163,7 +163,10 @@ fn a_start_off_the_mark_grid_is_refused() {
 }
 
 /// The listed strikes bracket the carried index, and the chain keeps its
-/// width relative to it (`strikes.s0` follows the index).
+/// width relative to it (`strikes.s0` follows the index) up to the snap
+/// of its spacing to a round step (ECON 3.7): within a factor of
+/// `sqrt(2)`. At 1,500 the steps are 20, 50 and 100 (10, 25 and 50 at
+/// 1,000), so each chain is 4/3 as wide relatively.
 #[test]
 fn the_strikes_are_centred_on_the_carried_index() {
     let runs = runs_dir("strikes");
@@ -180,31 +183,49 @@ fn the_strikes_are_centred_on_the_carried_index() {
         Continued::Carried(..)
     ));
     assert_eq!(cfg.scenario.strikes.s0, index);
-    let span = |s: &RFullConfig| {
-        let strikes: Vec<u64> = initial_listing(s)
-            .iter()
-            .filter_map(|(v, _)| match v.spec().kind {
-                InstrumentKind::Option { strike, .. } => Some(strike),
-                _ => None,
-            })
-            .collect();
-        (
-            *strikes.iter().min().unwrap(),
-            *strikes.iter().max().unwrap(),
-        )
+    // Each expiry's chain: its lowest and highest strike, nearest expiry
+    // first.
+    let chains = |s: &RFullConfig| {
+        let mut by: std::collections::BTreeMap<SimTime, (u64, u64)> =
+            std::collections::BTreeMap::new();
+        for (v, _) in initial_listing(s) {
+            if let (InstrumentKind::Option { strike, .. }, Some(d)) =
+                (v.spec().kind, v.spec().dated)
+            {
+                let e = by.entry(d.expiry).or_insert((strike, strike));
+                e.0 = e.0.min(strike);
+                e.1 = e.1.max(strike);
+            }
+        }
+        by.into_values().collect::<Vec<_>>()
     };
-    let (lo0, hi0) = span(&base.scenario);
-    let (lo, hi) = span(&cfg.scenario);
-    // The base chain brackets 1,000 and the continued one 1,500, in the
-    // same units: the ratio of the centres is the ratio of the values.
-    let mid = |lo: u64, hi: u64| (lo + hi) as f64 / 2.0;
-    let ratio = mid(lo, hi) / mid(lo0, hi0);
+    let (base_chains, chains) = (chains(&base.scenario), chains(&cfg.scenario));
+    assert_eq!(base_chains.len(), chains.len());
+    // The nearest chain brackets 1,000 in the base run and 1,500 in the
+    // continued one: the ratio of the centres is the ratio of the values.
+    // (A wide chain is cut at its lowest positive strike, so its centre
+    // says nothing.)
+    let mid = |(lo, hi): (u64, u64)| (lo + hi) as f64 / 2.0;
+    let ratio = mid(chains[0]) / mid(base_chains[0]);
     assert!((ratio - 1.5).abs() < 0.05, "centre ratio {ratio}");
-    assert!(lo as f64 / mid(lo0, hi0) < 1.5 && hi as f64 / mid(lo0, hi0) > 1.5);
-    // The relative width is kept.
-    let width = |lo: u64, hi: u64| (hi - lo) as f64 / mid(lo, hi);
-    let (w0, w) = (width(lo0, hi0), width(lo, hi));
-    assert!((w / w0 - 1.0).abs() < 0.05, "width {w} against {w0}");
+    assert!(chains[0].0 < 1500 && chains[0].1 > 1500, "{:?}", chains[0]);
+    // Each chain keeps its spacing relative to the value, up to the round
+    // step: `d / S_0` within a factor of `sqrt(2)`.
+    let count = u64::from(cfg.scenario.strikes.count - 1);
+    for (b, c) in base_chains.iter().zip(&chains) {
+        let (d0, d) = ((b.1 - b.0) / count, (c.1 - c.0) / count);
+        let r = (d as f64 / 1500.0) / (d0 as f64 / 1000.0);
+        assert!(
+            r < std::f64::consts::SQRT_2 && r > 1.0 / std::f64::consts::SQRT_2,
+            "step {d} against {d0}"
+        );
+    }
+    // Every listed strike is on a round step.
+    for (v, _) in initial_listing(&cfg.scenario) {
+        if let InstrumentKind::Option { strike, .. } = v.spec().kind {
+            assert_eq!(strike % 10, 0, "{strike}");
+        }
+    }
 }
 
 /// The funding instants a run publishes.
