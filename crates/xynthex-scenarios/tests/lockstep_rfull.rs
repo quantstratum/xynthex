@@ -706,6 +706,7 @@ fn lifecycle_events_reach_only_the_named_account() {
             price: Decimal::ONE_THOUSAND,
             samples: 1,
             fixings: Vec::new(),
+            carried: None,
             stale_count: 0,
             settlements: vec![SettlementRecord {
                 seq: Seq(9),

@@ -335,7 +335,19 @@ pub struct RFullConfig {
     /// Empty everywhere else. Recorded in the manifest's carry block,
     /// version [`crate::run_files::CARRY_VERSION_SETTLED`].
     pub carry_settled: Vec<xynthex_core::venue::CarrySettled>,
+    /// The settlement windows that opened before the run's start, with
+    /// the samples earlier runs fixed in them (ADR 0025 addendum), by
+    /// ascending expiry: each is listed with its full window and settles
+    /// at the TWAP of every sample of it. Only in a run that rolls in the
+    /// run; empty everywhere else, so every other run is unchanged.
+    /// Recorded in the manifest's carry block, version
+    /// [`crate::run_files::CARRY_VERSION_WINDOWS`].
+    pub carried_fixings: Vec<xynthex_core::reference::CarriedFixings>,
 }
+
+/// The most carried settlement windows a run declares (ADR 0025
+/// addendum): one expiry a day settles, so a run holds one open window.
+pub const MAX_CARRIED_WINDOWS: usize = 64;
 
 /// The most carried positions a run declares (ADR 0026): far above an
 /// account's open positions, so a crafted manifest cannot make a replay
@@ -791,6 +803,7 @@ impl RFullConfig {
             trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
             carried: Vec::new(),
             carry_settled: Vec::new(),
+            carried_fixings: Vec::new(),
             external_feeds: Vec::new(),
             library: None,
             feedback: Feedback::Exogenous,
@@ -1016,8 +1029,9 @@ impl RFullConfig {
     /// True if the run is a `serve` preset run that holds its expiries
     /// (ADR 0025): `allow_roll` with [`RFullConfig::funding_on_grid`],
     /// outside a continuous run. Its listing at `t_0` has no lead (every
-    /// expiry after the start, a window that opened before the start cut
-    /// to `(t_0, T]`; [`GridListing::near_at_start`]) and its agents
+    /// expiry after the start, a window that opened before the start
+    /// carried from the runs before it ([`RFullConfig::carried_fixings`])
+    /// or else cut to `(t_0, T]`; [`GridListing::near_at_start`]) and its agents
     /// follow the grid ([`RFullConfig::follows_grid`]). A manifest records
     /// both fields (fundamental block version 14 and `allow_roll`), so a
     /// replay rebuilds the same run; every version 14 run recorded before
@@ -1206,6 +1220,31 @@ impl RFullConfig {
             })
         {
             return Err("carry_settled");
+        }
+        if !self.carried_fixings.is_empty() {
+            let delta = constants().reference.fixing_interval.0;
+            let ends_at_start = |c: &xynthex_core::reference::CarriedFixings| {
+                c.count
+                    .checked_mul(delta)
+                    .and_then(|d| c.start.0.checked_add(d))
+                    == Some(self.start.0)
+            };
+            if !self.rolls_in_run()
+                || self.carried_fixings.len() > MAX_CARRIED_WINDOWS
+                || !self
+                    .carried_fixings
+                    .windows(2)
+                    .all(|w| w[0].expiry < w[1].expiry)
+                || self.carried_fixings.iter().any(|c| {
+                    c.count == 0
+                        || c.sum <= Decimal::ZERO
+                        || c.expiry <= self.start
+                        || !ends_at_start(c)
+                        || c.expiry.since(c.start).is_none_or(|w| w > self.window)
+                })
+            {
+                return Err("carried_fixings");
+            }
         }
         if self.feedback.validate().is_err() {
             return Err("feedback");
@@ -1607,6 +1646,11 @@ fn grid_listing(cfg: &RFullConfig) -> GridListing {
         second_weekly: true,
         window: cfg.window,
         near_at_start: cfg.rolls_in_run(),
+        window_starts: cfg
+            .carried_fixings
+            .iter()
+            .map(|c| (c.expiry, c.start))
+            .collect(),
         underlying: AssetCode::new("XYZ").expect("code"),
         quote: AssetCode::new("USDC").expect("code"),
         spot: template(Decimal::ONE, Decimal::new(1, 3), k.linear_fees),
@@ -1698,7 +1742,9 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     if let Some(m) = cfg.market {
         reference.vol = m.vol;
     }
-    let refs = ReferenceEngine::new(reference).expect("references");
+    let refs = ReferenceEngine::new(reference)
+        .and_then(|r| r.with_carried_fixings(&cfg.carried_fixings))
+        .expect("references");
     let funding = FundingEngine::new(funding_params(cfg), &[PERP]).expect("funding");
     let mut venue = Venue::new(exchange, refs, funding, k.margin, k.decimals, accounts)
         .with_grid(grid_listing(cfg))

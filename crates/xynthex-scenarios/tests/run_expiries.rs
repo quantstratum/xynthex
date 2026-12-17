@@ -1,8 +1,10 @@
 //! ADR 0025: a `serve` preset run holds the expiries in its span.
 //!
-//! 1. A run continued to two minutes before a Friday's 08:00 UTC keeps its
-//!    carried start, lists that expiry at `t_0` with its settlement window
-//!    cut to `(t_0, T]`, settles the expiring weekly future and the daily
+//! 1. A run continued to two minutes before a Friday's 08:00 UTC, from a
+//!    carry that records no settlement window (an older build wrote it),
+//!    keeps its carried start, lists that expiry at `t_0` with its
+//!    settlement window cut to `(t_0, T]`, settles the expiring weekly
+//!    future and the daily
 //!    options at the TWAP of the 120 fixings taken inside the run, lists
 //!    the next expiry at `T` so trading continues, and its record replays
 //!    and re-simulates to its hashes (the verification of the previous
@@ -14,6 +16,13 @@
 //! 3. A run that ends before an expiry less than an hour ahead lists it
 //!    (with its full window when it fits) and does not reach it; any other
 //!    preset keeps the hour of listing lead.
+//! 4. ADR 0025 addendum: a settlement window that opens in one run and
+//!    closes two runs later keeps its full extent; each run carries the
+//!    samples fixed so far (`carry.json`, then the manifest's carry
+//!    block), the settlement is the TWAP of every sample of the window,
+//!    and each run replays, re-simulates and restores from a checkpoint
+//!    inside the window to its hashes. A start a stop left off the grid
+//!    fixes the samples between at the carried index.
 
 use std::path::{Path, PathBuf};
 
@@ -22,13 +31,17 @@ use xynthex_core::outputs::CoreOutput;
 use xynthex_core::router::InstrumentStatus;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::scheduler::{Afap, HubGone, HubSink, RunResults, Trace};
-use xynthex_scenarios::rfull::{HostOptions, RFullRun, initial_listing, run_with_hub};
+use xynthex_scenarios::rfull::{
+    HostOptions, RFullRun, initial_listing, replay_split, run_with_hub,
+};
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_GRID, fingerprint_input, replay_any, resim, write_rfull_run,
+    CARRY_VERSION_WINDOWS, RFULL_CONFIG_SCHEMA_MARKET_GRID, fingerprint_input,
+    read_unverified_inputs, replay_any, resim, rfull_config_of, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
-    CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config, scenario_identity,
+    CARRY_FILE, Carry, Continued, ServeConfig, carry_of, continue_from_carry, parse_config,
+    scenario_identity,
 };
 use xynthex_types::instrument::InstrumentKind;
 use xynthex_types::{Decimal, OptionRight, SimDuration, SimTime, ValidatedSpec};
@@ -146,6 +159,7 @@ fn continued(runs: &Path, cfg: &mut ServeConfig, carried: SimTime) {
         fundamental: Decimal::ONE_THOUSAND,
         preset: "seconds".to_owned(),
         identity: scenario_identity("seconds", &cfg.scenario),
+        windows: None,
     };
     carry.write(&runs.join(CARRY_FILE)).unwrap();
     let (how, warnings) = continue_from_carry(cfg);
@@ -327,5 +341,240 @@ fn a_run_before_an_expiry_lists_it_and_does_not_settle_it() {
         initial_listing(&plain)
             .iter()
             .all(|(v, _)| v.spec().dated.is_none_or(|d| d.expiry != expiry))
+    );
+}
+
+impl Outputs {
+    /// The fixings of `expiry`, `(k, value)`, in order.
+    fn fixings(&self, expiry: SimTime) -> Vec<(u64, Decimal)> {
+        self.0
+            .iter()
+            .flat_map(|(_, outs)| outs.iter())
+            .filter_map(|o| match o {
+                VenueOutput::Fixing(f) if f.expiry == expiry => Some((f.k, f.value)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Runs `cfg` to its end (AFAP), with every output; its record replays,
+/// re-simulates, and replays through a checkpoint at `cut`, to its hashes.
+fn run_recorded(runs: &Path, name: &str, cfg: &ServeConfig, cut: SimTime) -> (RFullRun, Outputs) {
+    let s = &cfg.scenario;
+    s.validate_serve().unwrap();
+    let mut hub = Outputs::default();
+    let live: RFullRun = run_with_hub(s, &mut Afap, true, HostOptions::CHECKED, &mut hub);
+    assert_eq!(live.cycles.fatal, None);
+    live.venue.exchange().ledger().check_zero_sum().unwrap();
+    let dir = runs.join(name);
+    let m = write_rfull_run(&dir, s, &live, fingerprint_input()).unwrap();
+    // The configuration, carried windows included, reads back from the
+    // manifest.
+    let back = rfull_config_of(&m).unwrap();
+    assert_eq!(back.carried_fixings, s.carried_fixings);
+    replay_any(&dir, &fingerprint_input(), false).unwrap();
+    let r = resim(&m, &fingerprint_input()).unwrap();
+    let results = m.results.clone().unwrap();
+    assert_eq!(r.input_hash, results.input_hash);
+    assert_eq!(r.output_hash, results.output_hash);
+    // A checkpoint inside the window restores the carried samples.
+    let recorded = read_unverified_inputs(&dir).unwrap();
+    let mut writer = xynthex_tape::TapeWriter::new(Vec::new(), None, Vec::new(), false);
+    let (_, cuts) = replay_split(s, &recorded, &[cut], &mut writer).unwrap();
+    assert_eq!(cuts.len(), 1);
+    assert_eq!(cuts[0].before, cuts[0].after);
+    assert_eq!(writer.seal().unwrap().output_hash, results.output_hash);
+    (live, hub)
+}
+
+/// Writes the carry `serve` writes at the end of `live` and continues a
+/// `length` second run of the same scenario from it.
+fn next_run(runs: &Path, prev: &ServeConfig, live: &RFullRun, length: u64) -> ServeConfig {
+    let carry = carry_of("seconds", &prev.scenario, live).unwrap();
+    carry.write(&runs.join(CARRY_FILE)).unwrap();
+    let mut cfg = config(runs, length);
+    cfg.scenario.window = prev.scenario.window;
+    let (how, warnings) = continue_from_carry(&mut cfg);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(matches!(how, Continued::Carried(..)), "{how:?}");
+    cfg
+}
+
+#[test]
+fn a_window_across_run_changes_settles_at_the_twap_of_all_of_it() {
+    let runs = runs_dir("across");
+    // A five minute window; three runs of two, two and three minutes,
+    // the first from a minute before the window opens.
+    let mut first = config(&runs, 2 * 60);
+    first.scenario.window = SimDuration(5 * MIN);
+    let window = first.scenario.window;
+    let expiry = friday(&first);
+    let open = SimTime(expiry.0 - window.0);
+    first.scenario.start = SimTime(open.0 - MIN);
+    let (live, one) = run_recorded(&runs, "one", &first, SimTime(open.0 + 30 * SEC));
+    // A run fixes from one second after its start to one second before
+    // its end: the first run fixed samples 1 to 59.
+    let fixed_one = one.fixings(expiry);
+    assert!(fixed_one.iter().map(|(k, _)| *k).eq(1..=59));
+    let index_one = live.venue.references().index();
+
+    // The second run carries them and its start's own sample, its initial
+    // index (the first run's last): 60. The expiry keeps its full window,
+    // its true start, and its listing time is that start.
+    let second = next_run(&runs, &first, &live, 2 * 60);
+    assert_eq!(second.scenario.start, SimTime(open.0 + MIN));
+    let carried = &second.scenario.carried_fixings;
+    assert_eq!(carried.len(), 1, "{carried:?}");
+    assert_eq!(
+        (carried[0].expiry, carried[0].start, carried[0].count),
+        (expiry, open, 60)
+    );
+    let sum_one: Decimal = fixed_one.iter().map(|(_, v)| *v).sum();
+    assert_eq!(carried[0].sum, sum_one + index_one);
+    for (v, _) in initial_listing(&second.scenario)
+        .iter()
+        .filter(|(v, _)| v.spec().dated.is_some_and(|d| d.expiry == expiry))
+    {
+        let d = v.spec().dated.unwrap();
+        assert_eq!(d.settlement_window, window, "{}", v.spec().symbol);
+        assert_eq!(d.listing_time, open, "{}", v.spec().symbol);
+    }
+    let m = xynthex_scenarios::run_files::rfull_manifest(&second.scenario, fingerprint_input())
+        .unwrap();
+    assert_eq!(m.carry.map(|b| b.version), Some(CARRY_VERSION_WINDOWS));
+    let (live, two) = run_recorded(&runs, "two", &second, SimTime(open.0 + 90 * SEC));
+    assert!(two.expiries().is_empty());
+    let fixed_two = two.fixings(expiry);
+    assert!(fixed_two.iter().map(|(k, _)| *k).eq(61..=179));
+    let index_two = live.venue.references().index();
+
+    // The third run carries both runs' samples, across two run changes,
+    // and settles.
+    let third = next_run(&runs, &second, &live, 3 * 60);
+    let carried = &third.scenario.carried_fixings;
+    assert_eq!(carried[0].count, 180);
+    let sum_two: Decimal = fixed_two.iter().map(|(_, v)| *v).sum();
+    assert_eq!(carried[0].sum, sum_one + index_one + sum_two + index_two);
+    let (_, three) = run_recorded(&runs, "three", &third, SimTime(open.0 + 210 * SEC));
+    let fixed_three = three.fixings(expiry);
+    assert!(fixed_three.iter().map(|(k, _)| *k).eq(181..=300));
+    let expiries = three.expiries();
+    assert_eq!(expiries.len(), 1);
+    let (at, record) = &expiries[0];
+    assert_eq!((*at, record.expiry), (expiry, expiry));
+    assert_eq!(record.samples, 300);
+    assert_eq!(record.fixings.len(), 120);
+    assert_eq!(record.carried, Some((180, carried[0].sum)));
+    // A_T: every sample of the window, the start samples at their run's
+    // initial index, the exact sum over 300, rounded once.
+    let mut all: Vec<Decimal> = fixed_one.iter().map(|(_, v)| *v).collect();
+    all.push(index_one);
+    all.extend(fixed_two.iter().map(|(_, v)| *v));
+    all.push(index_two);
+    all.extend(fixed_three.iter().map(|(_, v)| *v));
+    assert_eq!(all.len(), 300);
+    let terms: Vec<[xynthex_types::Factor; 1]> = all
+        .iter()
+        .map(|v| [xynthex_types::Factor::Dec(*v)])
+        .collect();
+    let refs: Vec<&[xynthex_types::Factor]> = terms.iter().map(|t| t.as_slice()).collect();
+    let sum = xynthex_types::Exact::sum_of_products(&refs, "A_T").unwrap();
+    let want = xynthex_types::publish_mean(
+        &sum,
+        300,
+        xynthex_types::PublishedValue::SettlementPrice,
+        &xynthex_scenarios::rm2::constants().decimals,
+    )
+    .unwrap();
+    assert_eq!(record.price, want);
+    for r in &record.settlements {
+        assert_eq!(r.price, record.price);
+    }
+}
+
+/// A run that stopped inside the window, off the schedule grid: the next
+/// one starts at the next grid instant, and the samples between the last
+/// fixing and that start are the index the run ended at. A carry that
+/// does not end where it says is cut, with a warning.
+#[test]
+fn a_stop_inside_the_window_fixes_the_gap_at_the_carried_index() {
+    use xynthex_core::reference::CarriedFixings;
+    let runs = runs_dir("gap");
+    let mut cfg = config(&runs, 2 * 60);
+    let expiry = friday(&cfg);
+    let open = SimTime(expiry.0 - cfg.scenario.window.0);
+    let grid = cfg.scenario.schedule_grid().0;
+    // Stopped 10 min and 20.5 s into the window, its last fixing 20 s
+    // before.
+    let stopped = SimTime(open.0 + 10 * MIN + 20 * SEC + 500_000_000);
+    let index = Decimal::new(1_012_345_678, 6);
+    let fixed = CarriedFixings {
+        expiry,
+        start: open,
+        count: 600,
+        sum: Decimal::from(600_000),
+    };
+    let carry = Carry {
+        t: stopped,
+        index,
+        fundamental: index,
+        preset: "seconds".to_owned(),
+        identity: scenario_identity("seconds", &cfg.scenario),
+        windows: Some(vec![fixed]),
+    };
+    carry.write(&runs.join(CARRY_FILE)).unwrap();
+    let (how, warnings) = continue_from_carry(&mut cfg);
+    let start = cfg.scenario.start;
+    assert_eq!(how, Continued::Carried(carry.clone(), start));
+    assert!(start.0 > stopped.0 && start.0.is_multiple_of(grid));
+    let gap = (start.0 - open.0) / SEC - 600;
+    assert!(gap > 0);
+    assert_eq!(
+        cfg.scenario.carried_fixings,
+        vec![CarriedFixings {
+            count: 600 + gap,
+            sum: Decimal::from(600_000) + Decimal::from(gap) * index,
+            ..fixed
+        }]
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("fixed at the carried index")),
+        "{warnings:?}"
+    );
+    // The definitions keep the full window.
+    assert!(
+        initial_listing(&cfg.scenario)
+            .iter()
+            .filter_map(|(v, _)| v.spec().dated)
+            .filter(|d| d.expiry == expiry)
+            .all(|d| d.settlement_window == SimDuration(30 * MIN) && d.listing_time == open)
+    );
+
+    // Carried samples that end after the start: cut to the run.
+    let mut cfg = config(&runs, 2 * 60);
+    let late = Carry {
+        windows: Some(vec![CarriedFixings {
+            count: 2_000,
+            ..fixed
+        }]),
+        ..carry
+    };
+    late.write(&runs.join(CARRY_FILE)).unwrap();
+    let (_, warnings) = continue_from_carry(&mut cfg);
+    assert!(cfg.scenario.carried_fixings.is_empty());
+    assert!(
+        warnings.iter().any(|w| w.contains("is cut to this run")),
+        "{warnings:?}"
+    );
+    let start = cfg.scenario.start;
+    assert!(
+        initial_listing(&cfg.scenario)
+            .iter()
+            .filter_map(|(v, _)| v.spec().dated)
+            .filter(|d| d.expiry == expiry)
+            .all(|d| d.settlement_window == SimDuration(expiry.0 - start.0))
     );
 }

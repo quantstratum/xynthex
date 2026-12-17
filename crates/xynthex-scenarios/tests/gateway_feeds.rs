@@ -1603,6 +1603,7 @@ fn rest_and_ws_read_one_account_snapshot() {
             price: Decimal::from(99),
             samples: 1,
             fixings: Vec::new(),
+            carried: None,
             stale_count: 0,
             settlements: vec![SettlementRecord {
                 seq: Seq(2),

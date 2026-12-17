@@ -111,3 +111,75 @@ An order sent to an expired instrument is rejected by the core with
   books carry the makers' quotes and the external accounts' orders only.
 - Runs that hold no expiry list the same instruments as before but for
   a date less than an hour ahead, now listed.
+
+## Addendum: the window is carried across runs (2026-12-17)
+
+Decision 2 cut a window that opened before `t_0` to `(t_0, T]`, so an
+expiry settled at the TWAP of the run that held it, not of its 30
+minutes (QA 49 N19: the 2027-01-07 1045-C settled at 1055.073951, the
+TWAP of 07:48 to 08:00, where the window's was 1058.437405). The cut was
+a replay artefact: a run can replay only its own inputs. The rejected
+alternative of decision 2, carrying the fixings, is taken now, with the
+fixings reduced to their count and exact sum.
+
+1. **What is carried.** At a run's end `carry.json` records, per expiry
+   after the run's last instant whose window opened before it, the
+   window's start, the samples fixed by then (this run's and those it
+   carried) and their exact sum (`windows`, optional in the file's
+   version 2: an older build ignores it, and a carry without it, from an
+   older build, cuts as before).
+2. **At the next start.** A run that continues and rolls in the run
+   (`continue_from_carry`) takes, per expiry it lists whose window
+   `(T - W, T]` opened before `t_0`, the carried window
+   (`RFullConfig::carried_fixings`: expiry, start, count, sum). One the
+   carry recorded goes on from its start; one that opened after the
+   previous run's last instant starts at `T - W` with no sample. The
+   samples after the previous run's last fixing, up to and with `t_0`,
+   are fixed at the index the previous run ended at. At every run change
+   that is the start's own sample: a run fixes from one second after its
+   start to one second before its end, and its index at `t_0` is the
+   carried one (`I_{t_0} = S_0`). After an operator stop or a deploy,
+   which ends a run off the schedule grid, its successor starts at the
+   next grid instant, up to a minute later, and the seconds between are
+   fixed the same way, logged: no run published another index there, and
+   a stale index is still a sample (ECON 7). So
+   `start + count * delta = t_0`, which the configuration checks, and a
+   window spanning several runs accumulates run by run.
+3. **The manifest.** The carried windows are in the manifest's carry
+   block (`SCHEMA_CARRY`), version 3: the carried positions, the settled
+   ones and `(expiry, start, count, sum)` per window. A run with no
+   carried window writes version 1 or 2 as before (or no block), so
+   every other manifest, scenario hash and run id keeps its bytes. The
+   verifier rebuilds the run from its manifest alone: replay stays self
+   contained.
+4. **The listing.** Such an expiry is listed with the window `(start, T]`,
+   `W` itself unless the first run that fixed it started inside it, and
+   `listingTime = start` (the series has been listed since at least then,
+   and the window fits between listing and expiry, ECON 3.1). Its
+   definitions publish that `settlementWindow`. The reference engine
+   starts the window from the carried count and sum: the next sample the
+   run fixes is `count + 1`, the forwards, marks and strike centre use
+   every sample of the window (ECON 6.4), and `A_T` is the exact sum of
+   the carried sum and the run's fixings over `N`, rounded once. The
+   settlement record carries the count and sum beside the run's own
+   fixings, and the `fixing` messages number the samples from `count + 1`.
+   The carried sum is configuration in the reference engine: checkpoints
+   keep their bytes and a restore sets it again.
+5. **Fallbacks.** A window the carry does not account for (inconsistent
+   with the start, an inexact sum) is cut to `(t_0, T]` as before, with
+   a warning; so is every window after a run that did not continue (a
+   fresh volume, a refused carry) or that declares its start or `s0`. A run interrupted or
+   failed before its commit writes no carry (the entrypoint sets aside the
+   carry of a continued run that failed), so the next run starts fresh
+   and cuts. A run whose verification fails or is unverifiable does not
+   change the next run's: the carried count and sum are an input of the
+   next run, recorded in its manifest and verified with it, like the
+   carried index; they are what the previous run's live state held,
+   which its own verification checks against its tape.
+6. **Between runs.** An expiry that passes between two runs (a start
+   aligned past it) is not listed: a position on it settles at the
+   previous run's last index (ADR 0026 item 5), and its carried window is
+   dropped.
+
+Fresh runs and every preset or scenario without a carried window are
+unchanged: no golden moves.

@@ -58,8 +58,12 @@ pub struct ExpiryRecord {
     pub price: Decimal,
     /// `N`.
     pub samples: u64,
-    /// The fixings, in order; the tape hashes them (XM2-18).
+    /// The fixings of this run, in order; the tape hashes them (XM2-18).
     pub fixings: Vec<Decimal>,
+    /// The samples earlier runs fixed (ADR 0025 addendum), before
+    /// `fixings`: their count and exact sum; `None` for a window the run
+    /// opened, so `fixings` holds all `N`.
+    pub carried: Option<(u64, Decimal)>,
     /// Stale index updates of the run when it settled.
     pub stale_count: u64,
     /// The ledger record of each instrument, in instrument id order.
@@ -144,6 +148,7 @@ pub fn expire<A: Admission>(
             price,
             samples: window.samples(),
             fixings: window.fixed().to_vec(),
+            carried: Some(window.carried()).filter(|c| c.0 > 0),
             stale_count: refs.stale_count(),
             settlements,
         },

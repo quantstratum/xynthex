@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An expiry whose 30 minute settlement window crosses a run change settles at the TWAP of the whole window, not of the run that holds the expiry (ADR 0025 addendum, QA 49 N19: the 2027-01-07 1045-C settled at 1055.073951, the TWAP of 07:48 to 08:00, where the window's was 1058.437405). `carry.json` records, per open window, its start and the count and exact sum of the fixings taken so far; the next run carries them in its manifest (carry block version 3, only when a window is carried: every other run keeps its manifest, run id and hashes) and starts the window from them, across as many runs as the window spans. The expiry's definitions show the full `settlementWindow` with `listingTime` at the window's start, the `fixing` messages number the samples on from the carried count, and forwards and marks use the whole window. The sample at a run's start is its initial index (the previous run's last); after a stop or a deploy inside the window, the seconds before the next run's start are fixed at that index too. A run that does not continue (or declares its start or `s0`), or a carry from an older build, cuts the window to the run as before.
+
 ## [1.2.12] - 2026-12-17
 
 ### Added
