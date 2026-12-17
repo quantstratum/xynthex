@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-17
+
+
+
 ## [1.2.8] - 2026-12-17
 
 ### Fixed
