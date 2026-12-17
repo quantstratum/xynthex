@@ -82,6 +82,25 @@ fn a_settlement_cancel_is_named_expired() {
     assert_eq!(field(&r, 58), Some("MassCancel"));
 }
 
+/// ADR 0027: the remainder of an order the price band clipped is
+/// unsolicited with tag 58 `PriceBand`.
+#[test]
+fn a_price_band_cancel_is_named_price_band() {
+    use xynthex_core::outputs::{CancelReason, Terminal};
+    let done = Record {
+        output: VenueOutput::Core(CoreOutput::Done {
+            order: OrderId(9),
+            terminal: Terminal::Cancelled(CancelReason::PriceBand),
+        }),
+        requesting_session: None,
+        request_ref: None,
+        expired: false,
+        ..replaced()
+    };
+    let r = render(&done, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    assert_eq!(field(&r, 58), Some("PriceBand"));
+}
+
 fn field(r: &xynthex_fix::outbound::Report, tag: u32) -> Option<&str> {
     r.fields
         .iter()

@@ -93,6 +93,7 @@ fn reject(r: &RejectReason, out: Out<'_>) -> R {
         RejectReason::SessionAccountMismatch => tag(out, 12),
         RejectReason::PostOnlyWouldCross => tag(out, 13),
         RejectReason::ReduceOnlyWouldIncrease => tag(out, 14),
+        RejectReason::PriceBand => tag(out, 15),
     }
 }
 
@@ -115,6 +116,7 @@ fn replace_reject(r: &ReplaceReject, out: Out<'_>) -> R {
         ReplaceReject::SessionNotOpen => tag(out, 8),
         ReplaceReject::PostOnlyWouldCross => tag(out, 9),
         ReplaceReject::ReduceOnlyWouldIncrease => tag(out, 10),
+        ReplaceReject::PriceBand => tag(out, 11),
     }
 }
 
@@ -137,6 +139,7 @@ fn terminal(t: Terminal, out: Out<'_>) -> R {
                     CancelReason::AutoDeleverage => 8,
                     CancelReason::SessionClose => 9,
                     CancelReason::ReduceOnly => 10,
+                    CancelReason::PriceBand => 11,
                 },
             )
         }

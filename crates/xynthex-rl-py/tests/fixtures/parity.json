@@ -16,6 +16,6 @@
     [1, 0, 0, 0, 0, 0, 0]
   ],
   "input_hash": "e881e9c717af65bc3097ecaa029e099bb6148d13abfdead8059a6c265742d04e",
-  "output_hash": "35ded58161fa6356aa39fe5409f0ae9b226fc8bbf63915730c706921eedd6a72",
+  "output_hash": "b5adfef5076b454f450bce986ef7303f09670c12db1b79c72456609522d4d385",
   "refusals": [[2, 1000000000], [2, 4000000000]]
 }

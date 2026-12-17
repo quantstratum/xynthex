@@ -646,7 +646,10 @@ fn under_the_scenario_rule_an_option_sell_pays_its_loss_and_the_short_floor() {
 /// with collateral -99.
 #[test]
 fn a_losing_fill_absorbed_by_long_option_credit_is_refused() {
-    let mut r = run_under(USDC, 0, None, pm_gate(true), &[(CALL, 10, 0)]);
+    // The buy at twice the mark is beyond the price band (ADR 0027): the
+    // admission is tested without it.
+    let gate = pm_gate(true).without_price_band();
+    let mut r = run_under(USDC, 0, None, gate, &[(CALL, 10, 0)]);
     r.call_mark = dec!(50);
     assert!(accepted(&r.limit(B, PERP, Side::Sell, 20_000, 1)));
     assert!(refused(
@@ -721,7 +724,10 @@ fn an_option_buy_at_its_mark_into_reduce_only_is_refused() {
 /// does not and is refused with `ReduceOnly` (XM6-20).
 #[test]
 fn a_plain_reduction_inside_the_scenario_range_passes_in_any_state() {
-    let mut r = run_pm(40 * USDC, &[(PERP, 20, 10_000)]);
+    // The sell at 85 is beyond the price band (ADR 0027): the admission is
+    // tested without it.
+    let gate = pm_gate(false).without_price_band();
+    let mut r = run_under(40 * USDC, 0, None, gate, &[(PERP, 20, 10_000)]);
     assert!(refused(
         &r.limit(A, PERP, Side::Sell, 8_500, 10),
         AdmissionReject::ReduceOnly

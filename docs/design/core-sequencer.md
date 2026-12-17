@@ -975,6 +975,18 @@ to 6 below).
   (`submit_market_order_with_user` has no `_with_committed` variant).
 - **Option leaves:** OCOB does not wrap market orders (OCOB.md, Market and
   special orders), so the same rule applies there.
+- **Price band (ADR 0027).** The collar is measured from the best opposite
+  price, so it gives no protection once a sweep has emptied the makers'
+  levels: the best price is then whatever rests far behind. On a linear
+  book (spot, future, perpetual) with a published mark, the venue's gate
+  gives the order flow the band `[mark * 0.95, mark * 1.05]` on the tick
+  grid (`exchange::PRICE_BAND`, rounded inwards). A buy above its high or
+  a sell below its low is beyond it: a resting (GTC) order or a replace
+  there is rejected `PriceBand`; a market order, an IOC or a FOK is
+  clipped to the band, trades only inside it, and its remainder is
+  cancelled `PriceBand` (rejected `PriceBand` when nothing inside the band
+  can trade). Liquidation orders and trigger children go through the same
+  check. Option leaves keep their own band.
 
 Outputs of one order input, in this order:
 

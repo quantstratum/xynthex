@@ -69,6 +69,10 @@ pub enum RejectReason {
     /// order's quantity with the open quantity of the account's other
     /// reduce-only orders on its side exceeds the position's size.
     ReduceOnlyWouldIncrease,
+    /// The order is beyond the instrument's price band around its mark
+    /// (ADR 0027): a resting order priced beyond it, or a market order, an
+    /// IOC or a FOK that cannot trade inside it. Nothing traded.
+    PriceBand,
 }
 
 /// Why an option leaf refused an order before the engine saw it.
@@ -112,6 +116,9 @@ pub enum ReplaceReject {
     /// account's other reduce-only orders on its side, exceeds the
     /// position's size (issue #21); the order stays as it was.
     ReduceOnlyWouldIncrease,
+    /// The new price is beyond the instrument's price band around its mark
+    /// (ADR 0027); the order stays as it was.
+    PriceBand,
 }
 
 /// A typed admission refusal (XM2-11 fills it in).
@@ -183,6 +190,9 @@ pub enum CancelReason {
     /// A resting reduce-only order the account's position no longer
     /// covers (issue #21): the position shrank, closed or flipped.
     ReduceOnly,
+    /// The unfilled remainder of a market order, an IOC or a FOK that the
+    /// price band clipped (ADR 0027): it traded what the band allows.
+    PriceBand,
 }
 
 /// The terminal state of an order.

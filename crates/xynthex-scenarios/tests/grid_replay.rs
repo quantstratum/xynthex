@@ -300,8 +300,9 @@ mod relation_host {
         /// Agent events waiting for delivery, in output order.
         pending: Vec<RelEvent>,
         /// Ids from here on were listed by a roll or a refresh: the maker
-        /// leans their quotes 10 % above the mark, so their edge is the
-        /// largest and the agent trades a replacement end to end.
+        /// leans their quotes 3 % above the mark (inside the 5 % price band
+        /// of ADR 0027), so their edge is the largest and the agent trades a
+        /// replacement end to end.
         lean_from: Option<u32>,
     }
 
@@ -358,7 +359,7 @@ mod relation_host {
             }
             let tick = d("0.01");
             let (lo, hi) = if self.lean_from.is_some_and(|f| id.0 >= f) {
-                (d("1.08"), d("1.12"))
+                (d("1.02"), d("1.04"))
             } else {
                 (d("0.98"), d("1.02"))
             };
@@ -524,7 +525,10 @@ mod relation_host {
         h.lean_from = Some(first_ids);
         for s in 1..=seconds {
             let t = SimTime(t0.0 + s * S);
-            let f = if s < 2 * 120 { d("1000") } else { d("1100") };
+            // The maker quotes each book once, around its first mark: a 3 %
+            // move keeps those quotes inside the price band (ADR 0027), so
+            // both sides of every book stay tradeable after it.
+            let f = if s < 2 * 120 { d("1000") } else { d("1030") };
             let mut list = vec![
                 VenueInput::Fundamental(f),
                 VenueInput::Step(VenueStep::Index),
