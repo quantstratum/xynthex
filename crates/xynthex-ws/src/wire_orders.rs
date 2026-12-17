@@ -451,6 +451,30 @@ pub struct AccountAnswer {
     pub liquidation: Option<Liquidation>,
     /// The account's last settlements at expiry, oldest first.
     pub settled: Vec<SettledRow>,
+    /// The totals of the run before this one, when the account was
+    /// carried from it (ADR 0026): what it realised, paid in fees and
+    /// received in funding there. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub previous_run: Option<PreviousRun>,
+}
+
+/// The totals of an account's previous run (ADR 0026 addendum), recorded
+/// in the account carry when that run ended: the ledger's counters summed
+/// over the account's positions of that run, every one (closed and
+/// settled ones too). Its fills are `GET /api/v1/fills?runId=`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviousRun {
+    /// The run's id.
+    pub run_id: String,
+    /// Its realised PnL, cash quanta: fills, auto-deleveraging closes and
+    /// settlements at expiry.
+    pub realised: Signed,
+    /// Its fees, cash quanta (negative: net rebates).
+    pub fees: Signed,
+    /// Its funding, cash quanta (negative: paid).
+    pub funding: Signed,
 }
 
 /// `GET /api/v1/positions` (ADR 0024): one page of the account's open

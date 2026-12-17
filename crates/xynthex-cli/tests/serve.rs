@@ -72,6 +72,7 @@ fn config(name: &str, k: i64) -> ServeConfig {
     ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario,
         run_dir: fresh(name),
         speed: Speed::new(Decimal::from(k)).unwrap(),

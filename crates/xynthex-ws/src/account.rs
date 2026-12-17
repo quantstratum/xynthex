@@ -177,6 +177,7 @@ impl AccountView {
             collateral: collateral.as_ref().map(CollateralTotals::from),
             liquidation,
             settled,
+            previous_run: None,
         }
     }
 

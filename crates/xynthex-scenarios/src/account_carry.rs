@@ -24,7 +24,10 @@
 //! in the carried XYZ balance, so only its entry price is lost.
 //!
 //! Resting orders and triggers are not carried: they end with the run.
-//! Fills, `seq` and the report stores start afresh in every run.
+//! Fills, `seq` and the report stores start afresh in every run; the
+//! history store keeps each run's fills (ADR 0026 addendum), and the carry
+//! records each account's totals of the run it ends ([`RunTotals`]), which
+//! the next run serves as `previousRun` of `GET /api/v1/account`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -80,6 +83,45 @@ pub struct HeldPosition {
     pub kind: HeldKind,
 }
 
+/// An account's totals of the run a carry ends (ADR 0026 addendum): the
+/// ledger's counters (ECON 10.3) summed over every position the account
+/// had in the run, closed and settled ones included. Display only: the
+/// next run's configuration, manifest and hashes never read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RunTotals {
+    /// Realised PnL, cash quanta: fills, ADL closes, settlements.
+    pub realised: i128,
+    /// Fees, cash quanta (negative: net rebates).
+    pub fees: i128,
+    /// Funding received, cash quanta (negative: paid).
+    pub funding: i128,
+}
+
+/// The previous run's totals per carried account, for the edge
+/// (`previousRun` of `GET /api/v1/account`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreviousRun {
+    /// That run's id.
+    pub run_id: String,
+    /// Its totals, per account the carry recorded them for.
+    pub totals: BTreeMap<AccountId, RunTotals>,
+}
+
+impl AccountCarry {
+    /// The totals this carry recorded, as the next run serves them.
+    #[must_use]
+    pub fn previous_run(&self) -> PreviousRun {
+        PreviousRun {
+            run_id: self.run_id.clone(),
+            totals: self
+                .accounts
+                .iter()
+                .filter_map(|a| a.totals.map(|t| (a.account, t)))
+                .collect(),
+        }
+    }
+}
+
 /// One external account at a run's end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldAccount {
@@ -95,6 +137,9 @@ pub struct HeldAccount {
     pub kept: Option<(i128, i128)>,
     /// Its open positions, by symbol.
     pub positions: Vec<HeldPosition>,
+    /// Its totals of the run; `None` in a carry written before they were
+    /// recorded.
+    pub totals: Option<RunTotals>,
 }
 
 /// The accounts of a run that ended.
@@ -144,6 +189,17 @@ impl AccountCarry {
                 cash: balance(account, Asset::Quote),
                 base: balance(account, Asset::Base),
                 kept: kept.get(&account).map(|k| (k.cash.0, k.base.0)),
+                totals: Some(
+                    ledger
+                        .positions()
+                        .range((account, xynthex_types::InstrumentId(0))..)
+                        .take_while(|((a, _), _)| *a == account)
+                        .fold(RunTotals::default(), |t, (_, p)| RunTotals {
+                            realised: t.realised.saturating_add(p.realised),
+                            fees: t.fees.saturating_add(p.fees),
+                            funding: t.funding.saturating_add(p.funding),
+                        }),
+                ),
                 positions: ledger
                     .positions()
                     .range((account, xynthex_types::InstrumentId(0))..)
@@ -198,14 +254,24 @@ impl AccountCarry {
             .accounts
             .iter()
             .map(|a| {
-                serde_json::json!({
+                let mut v = serde_json::json!({
                     "account": a.account.0,
                     "cash": a.cash.to_string(),
                     "base": a.base.to_string(),
                     "kept_cash": a.kept.map(|k| k.0.to_string()),
                     "kept_base": a.kept.map(|k| k.1.to_string()),
                     "positions": a.positions.iter().map(position).collect::<Vec<_>>(),
-                })
+                });
+                // Optional, so a carry of this version reads with or
+                // without it (an older build ignores it).
+                if let Some(t) = a.totals {
+                    v["totals"] = serde_json::json!({
+                        "realised": t.realised.to_string(),
+                        "fees": t.fees.to_string(),
+                        "funding": t.funding.to_string(),
+                    });
+                }
+                v
             })
             .collect();
         serde_json::json!({
@@ -257,11 +323,20 @@ impl AccountCarry {
                 (serde_json::Value::Null, serde_json::Value::Null) => None,
                 (c, b) => Some((int(c)?, int(b)?)),
             };
+            let totals = match &a["totals"] {
+                serde_json::Value::Null => None,
+                t => Some(RunTotals {
+                    realised: int(&t["realised"])?,
+                    fees: int(&t["fees"])?,
+                    funding: int(&t["funding"])?,
+                }),
+            };
             Some(HeldAccount {
                 account: AccountId(u32::try_from(a["account"].as_u64()?).ok()?),
                 cash: int(&a["cash"])?,
                 base: int(&a["base"])?,
                 kept,
+                totals,
                 positions: a["positions"]
                     .as_array()?
                     .iter()
@@ -543,6 +618,11 @@ mod tests {
                 cash: -3,
                 base: 7,
                 kept: Some((10, 0)),
+                totals: Some(RunTotals {
+                    realised: -162_760_000,
+                    fees: 1_234,
+                    funding: -56,
+                }),
                 positions: vec![
                     future("XYZ-PERP", -4, -40_000_000),
                     HeldPosition {
@@ -555,8 +635,29 @@ mod tests {
                 ],
             }],
         };
-        assert_eq!(AccountCarry::from_json(&carry.to_json()), Some(carry));
+        assert_eq!(
+            AccountCarry::from_json(&carry.to_json()),
+            Some(carry.clone())
+        );
         assert_eq!(AccountCarry::from_json("{\"version\":2}"), None);
+        // The totals are optional: a carry written before them reads, as
+        // the totals of no account.
+        let mut older = carry.clone();
+        older.accounts[0].totals = None;
+        assert!(!older.to_json().contains("totals"));
+        assert_eq!(
+            AccountCarry::from_json(&older.to_json()),
+            Some(older.clone())
+        );
+        assert!(older.previous_run().totals.is_empty());
+        let prev = carry.previous_run();
+        assert_eq!(prev.run_id, "r1");
+        assert_eq!(
+            prev.totals
+                .get(&AccountId(100))
+                .map(|t| (t.realised, t.fees, t.funding)),
+            Some((-162_760_000, 1_234, -56))
+        );
     }
 
     #[test]
@@ -604,6 +705,7 @@ mod tests {
                     cash: 4_000_000_000,
                     base: 0,
                     kept: Some((5_000_000_000, 0)),
+                    totals: None,
                     positions: vec![
                         future(&perp, -4, -40_000_000),
                         future("XYZ-19991231", 3, 30_000_000),
@@ -614,6 +716,7 @@ mod tests {
                     cash: 1,
                     base: 0,
                     kept: None,
+                    totals: None,
                     positions: Vec::new(),
                 },
             ],
@@ -731,6 +834,7 @@ mod tests {
                 cash: 4_000_000_000,
                 base: 0,
                 kept: None,
+                totals: None,
                 positions: vec![HeldPosition {
                     kind: HeldKind::Option {
                         strike: far,
@@ -836,6 +940,7 @@ mod tests {
                 cash: 4_000_000_000,
                 base: 0,
                 kept: None,
+                totals: None,
                 positions: vec![HeldPosition {
                     kind: HeldKind::Option {
                         strike: 836,
@@ -869,6 +974,7 @@ mod tests {
                 cash: -5,
                 base: 2,
                 kept: None,
+                totals: None,
                 positions: Vec::new(),
             }],
         };

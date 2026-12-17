@@ -78,6 +78,7 @@ fn config(runs: &Path, name: &str, seconds: u64, resume: bool) -> ServeConfig {
             ..Continuity::default()
         },
         history: None,
+        previous_run: None,
     }
 }
 

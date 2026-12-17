@@ -68,6 +68,12 @@ pub const REQUESTS_KEPT: usize = 10_000;
 /// Most fills in one `GET /api/v1/fills` page, also the default.
 pub const FILLS_PER_PAGE: usize = 1_000;
 
+/// Most runs in one `GET /api/v1/runs` page, also the default.
+pub const RUNS_PER_PAGE: usize = 100;
+
+/// The longest `runId` taken.
+const RUN_ID_MAX: usize = 128;
+
 /// Most reports `GET /api/v1/orders/{orderId}` returns, oldest first.
 pub const ORDER_REPORTS: usize = 1_000;
 
@@ -801,6 +807,42 @@ pub struct FillsAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub oldest: Option<Digits>,
+    /// The earlier run the page is of, with `runId` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub run_id: Option<String>,
+}
+
+/// One run of `GET /api/v1/runs`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRow {
+    /// The run id: `runId` of `GET /api/v1/fills`.
+    pub run_id: String,
+    /// `running`, `ended` (sealed), or `interrupted` (the server stopped
+    /// without ending it: a failure or a kill).
+    pub status: String,
+    /// Its start, wall clock, Unix ns.
+    pub start_wall: Digits,
+    /// Its end, wall clock, Unix ns; `null` while it runs.
+    #[schema(required = true)]
+    pub end_wall: Option<Digits>,
+    /// Its first instant, simulated ns.
+    pub start_t: Digits,
+    /// Its last instant, simulated ns; `null` while it runs.
+    #[schema(required = true)]
+    pub end_t: Option<Digits>,
+}
+
+/// `GET /api/v1/runs`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunsAnswer {
+    /// The runs, newest first.
+    pub runs: Vec<RunRow>,
+    /// The cursor of the next (older) page, `before`; `null` on the last.
+    #[schema(required = true)]
+    pub next: Option<Digits>,
 }
 
 /// `GET /api/v1/session` and `DELETE /api/v1/session`.
@@ -851,6 +893,22 @@ pub(crate) struct FillsQuery {
     /// WebSocket `adlClose` reports, in their place among the fills (ADR
     /// 0024); `false` (the default) lists fills only.
     adl: Option<bool>,
+    /// An earlier run's id (`GET /api/v1/runs`): its fills from the
+    /// history store instead of the current run's. The current run's id
+    /// reads the current run.
+    #[param(rename = "runId")]
+    run_id: Option<String>,
+}
+
+/// Query of `GET /api/v1/runs`.
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)] // documentation of the query
+pub(crate) struct RunsQuery {
+    /// The previous page's `next`: the runs before it.
+    before: Option<u64>,
+    /// Most runs returned, 1 to 100 (also the default).
+    limit: Option<u32>,
 }
 
 // ----- the session -----
@@ -2087,11 +2145,12 @@ pub(super) async fn rest_cancel_trigger(
 }
 
 /// A parsed `GET /api/v1/fills` query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FillsSelection {
     from: u64,
     limit: usize,
     adl: bool,
+    run_id: Option<String>,
 }
 
 /// Parses the query of `GET /api/v1/fills`, or names the parameter that
@@ -2117,7 +2176,102 @@ fn fills_query(q: &BTreeMap<String, String>) -> Result<FillsSelection, BadParam>
         Some("true") => true,
         Some(_) => return Err(BadParam::new("adl", "true or false")),
     };
-    Ok(FillsSelection { from, limit, adl })
+    let run_id = match q.get("runId") {
+        None => None,
+        Some(r)
+            if !r.is_empty()
+                && r.len() <= RUN_ID_MAX
+                && r.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            Some(r.clone())
+        }
+        Some(_) => {
+            return Err(BadParam::new(
+                "runId",
+                "a run id of GET /api/v1/runs, 1 to 128 printable ASCII characters",
+            ));
+        }
+    };
+    Ok(FillsSelection {
+        from,
+        limit,
+        adl,
+        run_id,
+    })
+}
+
+/// A parsed `GET /api/v1/runs` query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RunsSelection {
+    before: Option<u64>,
+    limit: usize,
+}
+
+fn runs_query(q: &BTreeMap<String, String>) -> Result<RunsSelection, BadParam> {
+    let before = match q.get("before").map(|v| v.parse::<u64>()) {
+        None => None,
+        Some(Ok(n)) => Some(n),
+        Some(Err(_)) => return Err(BadParam::new("before", "a `next` of the previous page")),
+    };
+    let limit = match q.get("limit").map(|v| v.parse::<usize>()) {
+        None => RUNS_PER_PAGE,
+        Some(Ok(n)) if (1..=RUNS_PER_PAGE).contains(&n) => n,
+        Some(_) => return Err(BadParam::new("limit", "1 to 100")),
+    };
+    Ok(RunsSelection { before, limit })
+}
+
+/// The history store, when it opened: its routes answer 503
+/// `Unsupported:history` otherwise.
+fn history(s: &Shared) -> Option<&crate::config::HistoryConfig> {
+    s.cfg.history.as_ref().filter(|h| h.sender.opened())
+}
+
+/// The fills of an earlier run, from the history store.
+async fn past_fills(s: &Shared, account: AccountId, sel: FillsSelection) -> Response {
+    let Some(h) = history(s) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
+    };
+    let reader = Arc::clone(&h.reader);
+    let run_id = sel.run_id.clone().unwrap_or_default();
+    let run = run_id.clone();
+    let got = tokio::task::spawn_blocking(move || {
+        if !reader.knows_run(account.0, &run)? {
+            return Ok(None);
+        }
+        reader
+            .fills(account.0, &run, sel.from, sel.limit, sel.adl)
+            .map(Some)
+    })
+    .await;
+    let page = match got {
+        Ok(Ok(Some(page))) => page,
+        Ok(Ok(None)) => {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "reason": "UnknownRun",
+                    "param": "runId",
+                    "detail": "no run with this id in the history store (GET /api/v1/runs lists them)",
+                })),
+            )
+                .into_response();
+        }
+        _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history"),
+    };
+    let fills = page
+        .rows
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(&r.report).ok())
+        .collect();
+    axum::Json(FillsAnswer {
+        fills,
+        through: Digits(page.through),
+        latest: Digits(page.latest),
+        oldest: page.oldest.map(Digits),
+        run_id: Some(run_id),
+    })
+    .into_response()
 }
 
 /// `GET /api/v1/fills`.
@@ -2127,15 +2281,16 @@ fn fills_query(q: &BTreeMap<String, String>) -> Result<FillsSelection, BadParam>
     tag = "Orders",
     operation_id = "listFills",
     summary = "The account's fills",
-    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
+    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. With `runId` (an earlier run of `GET /api/v1/runs`) the page is of that run's fills, from the history store, with the same fields, paging and `acctSeq`s as that run served them; `latest` is then the `acctSeq` of the account's last fill of that run, and `oldest` says where retention (the newest 100,000 fills per account by default) cut it. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
     params(FillsQuery),
     responses(
         (status = 200, description = "A page of fills.", body = FillsAnswer),
-        (status = 400, description = "`from` or `limit` is not in range, or `adl` is not `true` or `false`: `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
+        (status = 400, description = "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is empty or too long: `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
-        (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 404, description = "REST order entry is off on this server: `Unsupported`; or the history store knows no run `runId`: `UnknownRun`, with `param` `runId`.", body = ErrorBody, example = json!({"reason": "UnknownRun", "param": "runId", "detail": "no run with this id in the history store (GET /api/v1/runs lists them)"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
+        (status = 503, description = "With `runId` of an earlier run: the server keeps no history store, or it could not be read: `Unsupported:history`.", body = ErrorBody, example = json!({"reason": "Unsupported:history"})),
     ),
     security(("bearer" = [])),
 )]
@@ -2148,10 +2303,16 @@ pub(super) async fn rest_fills(
         Ok(c) => c,
         Err(e) => return *e,
     };
-    let FillsSelection { from, limit, adl } = match fills_query(&q) {
+    let sel = match fills_query(&q) {
         Ok(sel) => sel,
         Err(bad) => return bad.response(),
     };
+    if sel.run_id.as_ref().is_some_and(|r| *r != s.run.run_id) {
+        return past_fills(&s, caller.account, sel).await;
+    }
+    let FillsSelection {
+        from, limit, adl, ..
+    } = sel;
     let Some(store) = s
         .orders
         .as_ref()
@@ -2174,6 +2335,65 @@ pub(super) async fn rest_fills(
         through: Digits(page.through),
         latest: Digits(page.latest),
         oldest: page.gap.map(Digits),
+        run_id: None,
+    })
+    .into_response()
+}
+
+/// `GET /api/v1/runs`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/runs",
+    tag = "Orders",
+    operation_id = "listRuns",
+    summary = "The runs whose fills the server keeps",
+    description = "The runs of the history store, newest first, the current one included (`running`): the `runId`s `GET /api/v1/fills?runId=` reads. Accounts carry their balance and positions from run to run (`previousRun` of `GET /api/v1/account`); each run's fills, funding and settlements are kept per account in the history store, the newest 100,000 of each by default. Page with `before` = the previous answer's `next` until `next` is `null`. Times: `startWall` and `endWall` Unix ns, `startT` and `endT` simulated ns, digit strings. Unknown query parameters are ignored.",
+    params(RunsQuery),
+    responses(
+        (status = 200, description = "A page of runs.", body = RunsAnswer),
+        (status = 400, description = "`before` or `limit` is not valid: `Unsupported`, with `param` and `detail`.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 100"})),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
+        (status = 503, description = "The server keeps no history store, or it could not be read: `Unsupported:history`.", body = ErrorBody, example = json!({"reason": "Unsupported:history"})),
+    ),
+    security(("bearer" = [])),
+)]
+pub(super) async fn rest_runs(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    if let Err(e) = caller(&s, &headers, false) {
+        return *e;
+    }
+    let sel = match runs_query(&q) {
+        Ok(sel) => sel,
+        Err(bad) => return bad.response(),
+    };
+    let Some(h) = history(&s) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
+    };
+    let reader = Arc::clone(&h.reader);
+    let got = tokio::task::spawn_blocking(move || reader.runs(sel.before, sel.limit)).await;
+    let Ok(Ok((runs, more))) = got else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
+    };
+    let next = more.then(|| runs.last().map(|r| Digits(r.n))).flatten();
+    axum::Json(RunsAnswer {
+        runs: runs
+            .into_iter()
+            .map(|r| RunRow {
+                run_id: r.run_id,
+                status: r.status,
+                start_wall: Digits(r.start_wall),
+                end_wall: r.end_wall.map(Digits),
+                start_t: Digits(r.start_t),
+                end_t: r.end_t.map(Digits),
+            })
+            .collect(),
+        next,
     })
     .into_response()
 }
@@ -2280,7 +2500,8 @@ mod tests {
             Ok(FillsSelection {
                 from: 1,
                 limit: FILLS_PER_PAGE,
-                adl: false
+                adl: false,
+                run_id: None,
             })
         );
         assert_eq!(
@@ -2288,14 +2509,21 @@ mod tests {
             Ok(FillsSelection {
                 from: 5,
                 limit: 2,
-                adl: true
+                adl: true,
+                run_id: None,
             })
+        );
+        assert_eq!(
+            q(&[("runId", "r-2026")]).map(|s| s.run_id),
+            Ok(Some("r-2026".to_owned()))
         );
         for (bad, param) in [
             (("from", "x"), "from"),
             (("limit", "0"), "limit"),
             (("limit", "1001"), "limit"),
             (("adl", "yes"), "adl"),
+            (("runId", ""), "runId"),
+            (("runId", "a b"), "runId"),
         ] {
             assert_eq!(q(&[bad]).map_err(|b| b.param), Err(param), "{bad:?}");
         }
@@ -2303,6 +2531,40 @@ mod tests {
             q(&[("limit", "0")]),
             Err(BadParam::new("limit", "1 to 1000"))
         );
+    }
+
+    /// `GET /api/v1/runs`: `before` and `limit` are checked and named.
+    #[test]
+    fn a_bad_runs_parameter_is_named() {
+        let q = |pairs: &[(&str, &str)]| {
+            runs_query(
+                &pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            q(&[]),
+            Ok(RunsSelection {
+                before: None,
+                limit: RUNS_PER_PAGE
+            })
+        );
+        assert_eq!(
+            q(&[("before", "7"), ("limit", "3")]),
+            Ok(RunsSelection {
+                before: Some(7),
+                limit: 3
+            })
+        );
+        for (bad, param) in [
+            (("before", "x"), "before"),
+            (("limit", "0"), "limit"),
+            (("limit", "101"), "limit"),
+        ] {
+            assert_eq!(q(&[bad]).map_err(|b| b.param), Err(param), "{bad:?}");
+        }
     }
 
     #[test]

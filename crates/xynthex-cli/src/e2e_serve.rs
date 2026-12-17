@@ -171,6 +171,7 @@ fn main() -> ExitCode {
     let cfg = ServeConfig {
         continuity: xynthex_scenarios::serve::Continuity::default(),
         history: None,
+        previous_run: None,
         scenario: scenario.clone(),
         run_dir: dir.clone(),
         speed,

@@ -269,6 +269,8 @@ pub struct Hub {
     feeds: BTreeMap<u32, FeedView>,
     held: HeldViews,
     reports: Reports,
+    /// The accounts' fills and cash rows for the history store.
+    account_log: Option<crate::account_log::AccountLog>,
     sealed: Option<RunResults>,
     driver: Option<DriverStatus>,
     t: Option<SimTime>,
@@ -285,6 +287,7 @@ impl Hub {
             feeds: BTreeMap::new(),
             held: HeldViews::default(),
             reports: Reports::new(),
+            account_log: None,
             sealed: None,
             driver: None,
             t: None,
@@ -301,6 +304,7 @@ impl Hub {
             feeds: BTreeMap::new(),
             held: HeldViews::default(),
             reports: Reports::new(),
+            account_log: None,
             sealed: None,
             driver: None,
             t: None,
@@ -352,8 +356,24 @@ impl Hub {
         specs: impl IntoIterator<Item = xynthex_types::ValidatedSpec>,
     ) -> Self {
         for spec in specs {
+            if let Some(log) = &mut self.account_log {
+                log.define(spec.clone());
+            }
             self.held.define(spec);
         }
+        self
+    }
+
+    /// The accounts' fills, ADL closes, funding payments and settlements
+    /// go to `sink`, input by input (ADR 0026 addendum): the history
+    /// store's. Only a hub with sessions has accounts.
+    #[must_use]
+    pub fn with_account_log(mut self, sink: Box<dyn crate::account_log::AccountSink>) -> Self {
+        let mut log = crate::account_log::AccountLog::new(sink);
+        for spec in self.held.specs().values() {
+            log.define(spec.clone());
+        }
+        self.account_log = Some(log);
         self
     }
 
@@ -398,12 +418,23 @@ impl Hub {
                 HubNotice::Dispatched { trace, seq } => {
                     self.reports.on_dispatched(registry.as_ref(), *trace, *seq);
                 }
-                HubNotice::Committed { seq, t, outputs } => self.reports.on_committed(
-                    registry.as_ref(),
-                    *seq,
-                    *t,
-                    outputs.iter().map(VenueOutputs::venue_output),
-                ),
+                HubNotice::Committed { seq, t, outputs } => {
+                    self.reports.on_committed(
+                        registry.as_ref(),
+                        *seq,
+                        *t,
+                        outputs.iter().map(VenueOutputs::venue_output),
+                    );
+                    // After the stores: a fill's row carries its record.
+                    if let Some(log) = &mut self.account_log {
+                        log.on_committed(
+                            registry.as_ref(),
+                            *seq,
+                            *t,
+                            outputs.iter().map(VenueOutputs::venue_output),
+                        );
+                    }
+                }
                 _ => {}
             }
             registry.on_notice(notice);

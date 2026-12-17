@@ -8,12 +8,14 @@
 //! never waits on disk. It is outside the core and every hash: every row
 //! can be rebuilt from the run directories' tapes.
 
+mod account;
 mod fold;
 mod reader;
 mod schema;
 mod store;
 mod writer;
 
+pub use account::{ACCOUNT_ROWS, AccountItem, CashRow, FillPage, FillRow, RunRow};
 pub use fold::{Bar, IndexBar, LEVELS, NS, bucket, fold, fold_index};
 pub use reader::{Candles, Gap, InstrumentRow, Reader, Sel, base_of};
 pub use store::Store;
@@ -231,6 +233,9 @@ pub struct Retention {
     pub linear_1m: Option<u64>,
     /// 1 m bars of options, past their expiry.
     pub option_1m_after_expiry: Option<u64>,
+    /// Fill rows, and cash rows, kept per account across runs (a count,
+    /// not seconds): past it the oldest go.
+    pub account_rows: Option<u64>,
 }
 
 /// One day in seconds.
@@ -243,6 +248,7 @@ impl Default for Retention {
             option_1s: Some(3 * DAY_S),
             linear_1m: None,
             option_1m_after_expiry: Some(90 * DAY_S),
+            account_rows: Some(ACCOUNT_ROWS),
         }
     }
 }
@@ -317,6 +323,9 @@ pub struct Status {
     pub written: AtomicU64,
     /// Releases the view dropped on a full channel.
     pub dropped: AtomicU64,
+    /// Account items (fills, cash rows, run marks) dropped on a full
+    /// channel: those rows are missing from the store.
+    pub account_dropped: AtomicU64,
     /// Trades left out (out of order, or a price above `u64` ticks).
     pub skipped: AtomicU64,
     /// Restart gaps in a row.

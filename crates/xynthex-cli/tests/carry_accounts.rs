@@ -6,6 +6,11 @@
 //! replay (the carried positions are in its manifest). A carried option
 //! whose expiry passed between the runs is settled into that cash and
 //! listed among the account's settlements, marked `atRunStart`.
+//!
+//! The fills of run N stay readable in run N+1 (ADR 0026 addendum): the
+//! history store serves them on `GET /api/v1/fills?runId=` as run N served
+//! them, `GET /api/v1/runs` lists both runs, and `GET /api/v1/account`
+//! shows run N's totals as `previousRun`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -19,13 +24,14 @@ use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
 use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_driver::scheduler::{Speed, SystemWall};
 use xynthex_gateway::diag::Protocol;
+use xynthex_history::Settings;
 use xynthex_scenarios::account_carry::{
     ACCOUNT_CARRY_FILE, AccountCarry, HeldKind, HeldPosition, settlement_cash,
 };
 use xynthex_scenarios::rfull::{RFullConfig, initial_listing};
 use xynthex_scenarios::run_files::{fingerprint_input, replay_any};
 use xynthex_scenarios::serve::{
-    ACCOUNTS_FILE, CARRY_FILE, Continuity, Control, GatewayConfig, ServeConfig,
+    ACCOUNTS_FILE, CARRY_FILE, Continuity, Control, GatewayConfig, HistoryConfig, ServeConfig,
     continue_from_carry, restore_account_carry, restore_accounts, serve_with,
 };
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
@@ -89,7 +95,11 @@ fn config(runs: &Path, name: &str, resume: bool) -> ServeConfig {
             accounts: Some(runs.join(ACCOUNTS_FILE)),
             ..Continuity::default()
         },
-        history: None,
+        history: Some(HistoryConfig {
+            settings: Settings::at(runs.join("history.db")),
+            feed: 1,
+        }),
+        previous_run: None,
     }
 }
 
@@ -200,7 +210,7 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
     // Run N: a market buy of 2 lots of the perpetual over REST.
     let first = config(&runs, "n", false);
     let perp = perp_id(&first);
-    let opened = run(&first, move |addr| {
+    let (opened, live_fills) = run(&first, move |addr| {
         // The makers quote from the first marks on: until then a market
         // order finds no opposite price.
         let deadline = Instant::now() + BOUND;
@@ -224,9 +234,14 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
             );
             std::thread::sleep(Duration::from_millis(200));
         }
-        position(addr, perp)
+        let held = position(addr, perp);
+        let (code, fills) = http(addr, "GET", "/api/v1/fills", &Value::Null);
+        assert_eq!(code, 200, "{fills}");
+        (held, fills)
     });
     assert_eq!(opened["lots"], "2", "{opened}");
+    let live_fills = live_fills["fills"].as_array().expect("fills").clone();
+    assert!(!live_fills.is_empty());
 
     // What run N ended with: the perpetual position by symbol, its basis,
     // and the ledger's cash.
@@ -244,6 +259,11 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
     assert_eq!(p.q, 2);
     assert_eq!(opened["basis"], p.basis.to_string(), "{opened}");
     assert!(held.cash < CASH, "the fee was paid: {}", held.cash);
+    // Run N's totals: an opening buy realises nothing and pays its fee.
+    let totals = held.totals.expect("the run's totals are carried");
+    assert_eq!(totals.realised, 0);
+    assert!(totals.fees > 0, "{totals:?}");
+    let first_run = carry.run_id.clone();
 
     // A call of an expiry long past, held too: no run lists it again, so
     // the next run settles it at the carried index, in the money.
@@ -286,7 +306,49 @@ fn a_position_opened_in_one_run_is_held_in_the_next() {
     assert_eq!(second.scenario.carried.len(), 1, "{warnings:?}");
     assert_eq!(second.scenario.carry_settled.len(), 1, "{warnings:?}");
     let perp = perp_id(&second);
-    let (held_then, view) = run(&second, move |addr| (position(addr, perp), account(addr)));
+    let probe_run = first_run.clone();
+    let (held_then, view, run_list, past, current, unknown) = run(&second, move |addr| {
+        let held = position(addr, perp);
+        let view = account(addr);
+        let (code, run_list) = http(addr, "GET", "/api/v1/runs", &Value::Null);
+        assert_eq!(code, 200, "{run_list}");
+        let past = format!("/api/v1/fills?runId={probe_run}");
+        let (code, past) = http(addr, "GET", &past, &Value::Null);
+        assert_eq!(code, 200, "{past}");
+        let (code, current) = http(addr, "GET", "/api/v1/fills", &Value::Null);
+        assert_eq!(code, 200, "{current}");
+        let (code, unknown) = http(addr, "GET", "/api/v1/fills?runId=no-such-run", &Value::Null);
+        assert_eq!(code, 404, "{unknown}");
+        (held, view, run_list, past, current, unknown)
+    });
+    // Run N's fills, as run N served them.
+    assert_eq!(past["fills"].as_array(), Some(&live_fills), "{past}");
+    assert_eq!(past["runId"], first_run.as_str(), "{past}");
+    assert_eq!(
+        past["latest"],
+        live_fills.last().expect("a fill")["acctSeq"],
+        "{past}"
+    );
+    assert_eq!(past["through"], past["latest"], "{past}");
+    // The current run's page is unchanged: its own fills, none yet.
+    assert_eq!(current["fills"], json!([]), "{current}");
+    assert!(current.get("runId").is_none(), "{current}");
+    assert_eq!(unknown["param"], "runId", "{unknown}");
+    assert_eq!(unknown["reason"], "UnknownRun", "{unknown}");
+    // Both runs, newest first: run N+1 runs, run N ended.
+    let listed = run_list["runs"].as_array().expect("runs");
+    assert_eq!(listed.len(), 2, "{run_list}");
+    assert_eq!(listed[0]["status"], "running", "{run_list}");
+    assert_eq!(listed[1]["runId"], first_run.as_str(), "{run_list}");
+    assert_eq!(listed[1]["status"], "ended", "{run_list}");
+    assert!(listed[1]["endT"].is_string(), "{run_list}");
+    assert_eq!(run_list["next"], Value::Null, "{run_list}");
+    // Run N's totals on the account view.
+    let prev = &view["previousRun"];
+    assert_eq!(prev["runId"], first_run.as_str(), "{view}");
+    assert_eq!(prev["realised"], totals.realised.to_string(), "{view}");
+    assert_eq!(prev["fees"], totals.fees.to_string(), "{view}");
+    assert_eq!(prev["funding"], totals.funding.to_string(), "{view}");
     for field in ["lots", "basis", "entryPrice"] {
         assert_eq!(held_then[field], opened[field], "{field}: {held_then}");
     }
