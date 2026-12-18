@@ -347,7 +347,9 @@ pub struct RFullConfig {
     /// `short` ([`crate::takers::TakerProfile::live`]); `None` everywhere
     /// else, so every other run keeps B4's identical noise traders. Only in
     /// a run that [rolls in the run](RFullConfig::rolls_in_run), with
-    /// `noise_traders` the profile's. Recorded in the fundamental block
+    /// `noise_traders` at most the profile's (a run with fewer, as the
+    /// light test venues, has the profile's first ones; the other takers
+    /// are all there). Recorded in the fundamental block
     /// (schema [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_TAKERS`]).
     pub takers: Option<crate::takers::TakerProfile>,
 }
@@ -1340,7 +1342,8 @@ impl RFullConfig {
             // arbitrageurs), beside the live market profile only.
             if self.market.is_none()
                 || !self.rolls_in_run()
-                || usize::try_from(self.noise_traders).ok() != Some(t.noise.len())
+                || !(1..=t.noise.len())
+                    .contains(&usize::try_from(self.noise_traders).unwrap_or(usize::MAX))
                 || self.noise_focus.is_some()
                 || self.library.is_some()
                 || self.controlled.is_some()
@@ -2146,7 +2149,11 @@ impl RFullHooks {
         };
         let noise: Vec<_> = match &cfg.takers {
             // A taker profile: each noise trader with its own config.
-            Some(t) => (0..t.noise.len())
+            // Fewer noise traders than the profile has: its first ones.
+            Some(t) => (0..t
+                .noise
+                .len()
+                .min(usize::try_from(cfg.noise_traders).unwrap_or(usize::MAX)))
                 .map(|n| {
                     let id = AgentId(NOISE_FIRST + u32::try_from(n).unwrap_or(u32::MAX));
                     t.noise_config(n)

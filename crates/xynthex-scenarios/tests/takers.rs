@@ -191,9 +191,13 @@ fn a_bad_profile_or_run_is_refused() {
         .with_funding_on_grid()
         .with_takers(ok.clone());
     assert_eq!(no_roll.validate(), Err("takers"));
+    let mut more = live(60);
+    more.noise_traders = 50;
+    assert_eq!(more.validate(), Err("takers"));
+    // Fewer: the profile's first ones (the light test venues).
     let mut fewer = live(60);
-    fewer.noise_traders = 50;
-    assert_eq!(fewer.validate(), Err("takers"));
+    fewer.noise_traders = 1;
+    assert_eq!(fewer.validate(), Ok(()));
 }
 
 /// Every other preset and scenario keeps B4's population.

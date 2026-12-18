@@ -2367,6 +2367,9 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
                 .filter(|n| *n >= 1)
                 .ok_or(bad("scenario.bots.takers"))?;
             scenario.noise_traders = takers;
+            // A count of the operator's: B4's identical noise traders, in
+            // place of a preset's taker population.
+            scenario.takers = None;
         }
     }
     let empty = Vec::new();
