@@ -2225,14 +2225,19 @@ fn limit_notional(
         .map(|x| x.mantissa())
 }
 
-/// Every agent id of a run, in id order of kind: linear makers (the base
-/// maker of each book, then the extra makers of a roster), options
+/// Every agent id of a run, ascending: the base linear makers, options
 /// makers, the arbitrageur, the relation arbitrageur, the leveraged
 /// account, the controlled agents, the noise traders, the other takers of
-/// a taker profile ([`crate::takers`]).
+/// a taker profile ([`crate::takers`]), the extra linear makers of a
+/// roster ([`extra_makers`]).
+///
+/// Ascending is a rule, not a habit: the venue registers the accounts in
+/// this order and reports them in it (the collateral step's views), while
+/// a venue restored from a checkpoint lists them by id, so any other order
+/// would make a replay through a checkpoint differ from the run. A test
+/// holds it for the `serve` presets.
 pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
     let mut ids: Vec<u32> = (0..LINEAR_BOOKS).map(|k| LMM_FIRST + k).collect();
-    ids.extend(extra_maker_ids(cfg));
     ids.extend((0..cfg.options_mms).map(|k| OMM_FIRST + k));
     if cfg.arbitrageur {
         ids.push(ARB);
@@ -2250,6 +2255,7 @@ pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
     if let Some(t) = &cfg.takers {
         ids.extend(t.ids());
     }
+    ids.extend(extra_maker_ids(cfg));
     ids
 }
 

@@ -6493,11 +6493,10 @@ mod tests {
         assert_ne!(blocks[1], blocks[2]);
         assert_ne!(blocks[0], blocks[2]);
         // The makers and the takers of the two are in the agents block.
+        // Ascending, so no id twice, and a venue restored from a checkpoint
+        // lists the accounts as the run registered them.
         let ids = crate::rfull::agent_ids(&both);
-        let mut unique = ids.clone();
-        unique.sort_unstable();
-        unique.dedup();
-        assert_eq!(unique.len(), ids.len(), "no id twice");
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
         assert!(ids.contains(&crate::rfull::LMM_EXTRA_FIRST));
         assert!(ids.contains(&crate::takers::SIGNAL_FIRST));
         // Neither record at version 15: not the writer's block.

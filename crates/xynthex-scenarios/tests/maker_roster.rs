@@ -605,6 +605,43 @@ fn the_makers_of_a_future_follow_the_roll() {
     assert_eq!((settled, live_futures), (1, 5));
 }
 
+/// A run with the roster, and one with the roster and the taker
+/// population of the `serve` presets, replays through a checkpoint to its
+/// output hash: the venue restored at a cut lists the accounts by id, as
+/// the run registered them (the extra makers after every other agent).
+#[test]
+fn a_run_with_the_roster_replays_through_a_checkpoint() {
+    use xynthex_scenarios::rfull::{Counting, replay_split};
+    use xynthex_scenarios::takers::TakerProfile;
+    let mut roster = live(7, 6, MarketProfile::LAYERED);
+    roster.options_mms = 1;
+    let both = roster.clone().with_takers(TakerProfile::live());
+    for (name, cfg) in [("roster", &roster), ("roster and takers", &both)] {
+        cfg.validate().unwrap();
+        let run = run_with_mode(cfg, &mut Afap, true);
+        assert_eq!(run.cycles.fatal, None, "{name}");
+        let recorded = run.recorded.as_deref().unwrap();
+        let t0 = recorded[0].1.t.0;
+        // Between two marks, and just after one: the collateral step
+        // follows each.
+        let cuts = [SimTime(t0 + 2 * SEC + 400 * MS), SimTime(t0 + 4 * SEC)];
+        let mut writer = xynthex_tape::writer::TapeWriter::new(
+            Counting::default(),
+            None,
+            Counting::default(),
+            false,
+        );
+        let (_, done) = replay_split(cfg, recorded, &cuts, &mut writer).unwrap();
+        assert_eq!(done.len(), 2, "{name}");
+        for cut in &done {
+            assert_eq!(cut.before, cut.after, "{name}: digest at {:?}", cut.t_end);
+        }
+        let sealed = writer.seal().unwrap();
+        assert_eq!(sealed.input_hash, run.tape.input_hash, "{name}: inputs");
+        assert_eq!(sealed.output_hash, run.tape.output_hash, "{name}: outputs");
+    }
+}
+
 /// A run with the roster writes fundamental block version 15, reads back
 /// to its configuration, replays, and re-simulates to its input and
 /// output hashes: the record rebuilds every maker.
