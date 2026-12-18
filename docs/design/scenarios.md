@@ -395,8 +395,9 @@ come with a roster, all off without one, so no other run moves:
   level rests again at the next mark.
 - **Requote threshold.** A maker keeps its quotes around the mark of its
   last requote until a mark is at least its threshold away (below its
-  half spread, so a quote left behind never crosses the mark): a ladder
-  of 100 levels is not replaced every second.
+  half spread, so a quote left behind by a maker without inventory never
+  crosses the mark): a ladder of 100 levels is not replaced every
+  second.
 - **Two passes.** At a mark every maker of a book first moves the side
   that leads (the asks when its quotes rise) and then every maker the
   other side, so no maker's new quote trades with another's stale one.

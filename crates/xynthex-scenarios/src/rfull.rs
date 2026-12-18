@@ -494,8 +494,9 @@ pub struct MakerLayout {
     pub limit: u64,
     /// A mark moves its quotes only when it is at least this fraction
     /// away from the mark of its last requote; below `half_spread`, so a
-    /// quote left behind never crosses the mark. Zero moves them at every
-    /// mark.
+    /// quote left behind by a maker without inventory never crosses the
+    /// mark (an inventory skews its quotes through the mark with or
+    /// without a threshold). Zero moves them at every mark.
     pub requote_move: Decimal,
     /// How long after a fill it requotes the levels the fill emptied, in
     /// whole milliseconds up to one second; zero waits for the next mark.
@@ -1787,6 +1788,13 @@ impl RFullConfig {
             if m.has_roster() && (!self.funding_on_grid || self.continuous.is_some()) {
                 return Err("market.linear_makers");
             }
+            // Every extra maker's endowment has a value ([`maker_endowment`]).
+            if extra_makers(self)
+                .iter()
+                .any(|(_, book, m)| limit_notional(self, *book, m.limit).is_none())
+            {
+                return Err("market.linear_makers");
+            }
         }
         if self.extra_feeds > MAX_EXTRA_FEEDS {
             return Err("extra_feeds");
@@ -2102,20 +2110,33 @@ fn xyz_per_lot(book: xynthex_agents::linear_mm::LinearBook) -> Decimal {
 /// margin of a full inventory, so its orders are never refused for margin
 /// and, in a run with liquidation on, it is never liquidated short of the
 /// index moving by more than its whole value against a full inventory.
+///
+/// [`RFullConfig::validate`] refuses a roster whose notional has no value
+/// in cash quanta (an initial index out of any range), so a validated run
+/// never falls back to [`AGENT_CASH`] alone.
 #[must_use]
 pub fn maker_endowment(
     cfg: &RFullConfig,
     book: xynthex_agents::linear_mm::LinearBook,
     limit: u64,
 ) -> i128 {
-    let notional = Decimal::from(limit)
+    AGENT_CASH.saturating_add(limit_notional(cfg, book, limit).unwrap_or(0))
+}
+
+/// The notional of `limit` lots of `book` at the initial index, in cash
+/// quanta, rounded up; `None` if it has no value there.
+fn limit_notional(
+    cfg: &RFullConfig,
+    book: xynthex_agents::linear_mm::LinearBook,
+    limit: u64,
+) -> Option<i128> {
+    Decimal::from(limit)
         .checked_mul(xyz_per_lot(book))
         .and_then(|x| x.checked_mul(cfg.fundamental.s0))
         .and_then(|x| x.checked_mul(Decimal::from(1_000_000)))
         .map(|x| x.ceil())
         .filter(|x| x.scale() == 0 && x.mantissa() >= 0)
-        .map_or(0, |x| x.mantissa());
-    AGENT_CASH.saturating_add(notional)
+        .map(|x| x.mantissa())
 }
 
 /// Every agent id of a run, in id order of kind: linear makers (the base
