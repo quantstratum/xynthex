@@ -1231,6 +1231,420 @@ record!(FundamentalConfigMarket {
     market: MarketRecord,
 });
 
+/// A latency model of a taker profile's arbitrageur (feat/takers): kind 0
+/// is `Fixed(a)`, kind 1 `Exponential { floor: a, mean: b }` (`b` is 0 for
+/// a fixed one).
+struct LatencyRecord {
+    kind: u8,
+    a: SimDuration,
+    b: SimDuration,
+}
+record!(LatencyRecord {
+    kind: u8,
+    a: SimDuration,
+    b: SimDuration,
+});
+
+impl LatencyRecord {
+    const fn of(m: LatencyModel) -> Self {
+        match m {
+            LatencyModel::Fixed(a) => Self {
+                kind: 0,
+                a,
+                b: SimDuration(0),
+            },
+            LatencyModel::Exponential { floor, mean } => Self {
+                kind: 1,
+                a: floor,
+                b: mean,
+            },
+        }
+    }
+
+    fn model(&self) -> Result<LatencyModel, RunFileError> {
+        match self.kind {
+            0 if self.b.0 == 0 => Ok(LatencyModel::Fixed(self.a)),
+            1 => Ok(LatencyModel::Exponential {
+                floor: self.a,
+                mean: self.b,
+            }),
+            _ => Err(RunFileError::InvalidConfig {
+                field: "takers.latency",
+            }),
+        }
+    }
+}
+
+/// A noise trader of a taker profile, [`crate::takers::NoiseSpec`] field by
+/// field.
+struct TakerNoiseRecord {
+    mean_gap: SimDuration,
+    min_lots: u64,
+    max_lots: u64,
+    buy_per_mille: u16,
+    spot: u32,
+    future: u32,
+    perpetual: u32,
+    option: u32,
+}
+record!(TakerNoiseRecord {
+    mean_gap: SimDuration,
+    min_lots: u64,
+    max_lots: u64,
+    buy_per_mille: u16,
+    spot: u32,
+    future: u32,
+    perpetual: u32,
+    option: u32,
+});
+
+/// A signal taker of a taker profile,
+/// [`xynthex_agents::signal_taker::SignalConfig`] field by field; `reversion`
+/// is true for a mean reverting one.
+struct TakerSignalRecord {
+    reversion: bool,
+    instrument: InstrumentId,
+    lookback: u32,
+    threshold_bps: u32,
+    cooldown: SimDuration,
+    min_lots: u64,
+    max_lots: u64,
+    max_position: u64,
+}
+record!(TakerSignalRecord {
+    reversion: bool,
+    instrument: InstrumentId,
+    lookback: u32,
+    threshold_bps: u32,
+    cooldown: SimDuration,
+    min_lots: u64,
+    max_lots: u64,
+    max_position: u64,
+});
+
+/// A limit order taker of a taker profile,
+/// [`xynthex_agents::limit_taker::LimitConfig`] field by field.
+struct TakerLimitRecord {
+    instrument: InstrumentId,
+    tick: Decimal,
+    mean_gap: SimDuration,
+    buy_per_mille: u16,
+    min_lots: u64,
+    max_lots: u64,
+    gtc_per_mille: u16,
+    improve_ticks: u64,
+    timeout: SimDuration,
+    max_outstanding: u32,
+    max_position: u64,
+    band_bps: u32,
+}
+record!(TakerLimitRecord {
+    instrument: InstrumentId,
+    tick: Decimal,
+    mean_gap: SimDuration,
+    buy_per_mille: u16,
+    min_lots: u64,
+    max_lots: u64,
+    gtc_per_mille: u16,
+    improve_ticks: u64,
+    timeout: SimDuration,
+    max_outstanding: u32,
+    max_position: u64,
+    band_bps: u32,
+});
+
+/// A parity arbitrageur of a taker profile,
+/// [`crate::takers::ParitySpec`] field by field.
+struct TakerParityRecord {
+    rank: u8,
+    tau: Decimal,
+    package: Decimal,
+    deadline: SimDuration,
+    market_data: LatencyRecord,
+    orders: SimDuration,
+    reports: LatencyRecord,
+    scan: SimDuration,
+    max_packages: u64,
+}
+record!(TakerParityRecord {
+    rank: u8,
+    tau: Decimal,
+    package: Decimal,
+    deadline: SimDuration,
+    market_data: LatencyRecord,
+    orders: SimDuration,
+    reports: LatencyRecord,
+    scan: SimDuration,
+    max_packages: u64,
+});
+
+/// A relation arbitrageur of a taker profile,
+/// [`crate::takers::RelationSpec`] field by field; `relations` has bit 0
+/// for cash and carry, bit 1 for the perpetual basis, bit 2 for calendars.
+struct TakerRelationRecord {
+    relations: u8,
+    tau: Decimal,
+    package: Decimal,
+    deadline: SimDuration,
+    slippage: u32,
+    market_data: LatencyRecord,
+    orders: SimDuration,
+    reports: LatencyRecord,
+    scan: SimDuration,
+    basis_intervals: u32,
+    max_packages: u64,
+}
+record!(TakerRelationRecord {
+    relations: u8,
+    tau: Decimal,
+    package: Decimal,
+    deadline: SimDuration,
+    slippage: u32,
+    market_data: LatencyRecord,
+    orders: SimDuration,
+    reports: LatencyRecord,
+    scan: SimDuration,
+    basis_intervals: u32,
+    max_packages: u64,
+});
+
+/// A taker profile (feat/takers), [`crate::takers::TakerProfile`] field by
+/// field.
+struct TakersRecord {
+    noise: Vec<TakerNoiseRecord>,
+    signal: Vec<TakerSignalRecord>,
+    limit: Vec<TakerLimitRecord>,
+    parity: Vec<TakerParityRecord>,
+    relation: Vec<TakerRelationRecord>,
+}
+record!(TakersRecord {
+    noise: Vec<TakerNoiseRecord>,
+    signal: Vec<TakerSignalRecord>,
+    limit: Vec<TakerLimitRecord>,
+    parity: Vec<TakerParityRecord>,
+    relation: Vec<TakerRelationRecord>,
+});
+
+/// The relations of a relation record's bits, in bit order.
+const RELATION_BITS: [(u8, xynthex_agents::relation_arb::Relation); 3] = [
+    (1, xynthex_agents::relation_arb::Relation::CashAndCarry),
+    (2, xynthex_agents::relation_arb::Relation::PerpBasis),
+    (4, xynthex_agents::relation_arb::Relation::Calendar),
+];
+
+impl TakersRecord {
+    fn of(t: &crate::takers::TakerProfile) -> Self {
+        use xynthex_agents::signal_taker::Signal;
+        Self {
+            noise: t
+                .noise
+                .iter()
+                .map(|n| TakerNoiseRecord {
+                    mean_gap: n.mean_gap,
+                    min_lots: n.min_lots,
+                    max_lots: n.max_lots,
+                    buy_per_mille: n.buy_per_mille,
+                    spot: n.weights.spot,
+                    future: n.weights.future,
+                    perpetual: n.weights.perpetual,
+                    option: n.weights.option,
+                })
+                .collect(),
+            signal: t
+                .signal
+                .iter()
+                .map(|s| TakerSignalRecord {
+                    reversion: s.signal == Signal::MeanReversion,
+                    instrument: s.instrument,
+                    lookback: s.lookback,
+                    threshold_bps: s.threshold_bps,
+                    cooldown: s.cooldown,
+                    min_lots: s.min_lots.0,
+                    max_lots: s.max_lots.0,
+                    max_position: s.max_position,
+                })
+                .collect(),
+            limit: t
+                .limit
+                .iter()
+                .map(|l| TakerLimitRecord {
+                    instrument: l.instrument,
+                    tick: l.tick.normalize(),
+                    mean_gap: l.mean_gap,
+                    buy_per_mille: l.buy_per_mille,
+                    min_lots: l.min_lots.0,
+                    max_lots: l.max_lots.0,
+                    gtc_per_mille: l.gtc_per_mille,
+                    improve_ticks: l.improve_ticks,
+                    timeout: l.timeout,
+                    max_outstanding: l.max_outstanding,
+                    max_position: l.max_position,
+                    band_bps: l.band_bps,
+                })
+                .collect(),
+            parity: t
+                .parity
+                .iter()
+                .map(|p| TakerParityRecord {
+                    rank: p.rank,
+                    tau: p.tau.normalize(),
+                    package: p.package.normalize(),
+                    deadline: p.deadline,
+                    market_data: LatencyRecord::of(p.latency.market_data),
+                    orders: p.latency.orders,
+                    reports: LatencyRecord::of(p.latency.reports),
+                    scan: p.scan,
+                    max_packages: p.max_packages,
+                })
+                .collect(),
+            relation: t
+                .relation
+                .iter()
+                .map(|r| TakerRelationRecord {
+                    relations: RELATION_BITS
+                        .iter()
+                        .filter(|(_, x)| r.relations.contains(x))
+                        .map(|(b, _)| *b)
+                        .fold(0, |a, b| a | b),
+                    tau: r.tau.normalize(),
+                    package: r.package.normalize(),
+                    deadline: r.deadline,
+                    slippage: r.slippage,
+                    market_data: LatencyRecord::of(r.latency.market_data),
+                    orders: r.latency.orders,
+                    reports: LatencyRecord::of(r.latency.reports),
+                    scan: r.scan,
+                    basis_intervals: r.basis_intervals,
+                    max_packages: r.max_packages,
+                })
+                .collect(),
+        }
+    }
+
+    fn profile(&self) -> Result<crate::takers::TakerProfile, RunFileError> {
+        use crate::takers::{ArbLatency, KindWeights, NoiseSpec, ParitySpec, RelationSpec};
+        use xynthex_agents::signal_taker::{Signal, SignalConfig};
+        let relations = |bits: u8| {
+            if bits & !7 != 0 {
+                return Err(RunFileError::InvalidConfig {
+                    field: "takers.relation",
+                });
+            }
+            Ok(RELATION_BITS
+                .iter()
+                .filter(|(b, _)| bits & b != 0)
+                .map(|(_, r)| *r)
+                .collect())
+        };
+        Ok(crate::takers::TakerProfile {
+            noise: self
+                .noise
+                .iter()
+                .map(|n| NoiseSpec {
+                    mean_gap: n.mean_gap,
+                    min_lots: n.min_lots,
+                    max_lots: n.max_lots,
+                    buy_per_mille: n.buy_per_mille,
+                    weights: KindWeights {
+                        spot: n.spot,
+                        future: n.future,
+                        perpetual: n.perpetual,
+                        option: n.option,
+                    },
+                })
+                .collect(),
+            signal: self
+                .signal
+                .iter()
+                .map(|s| SignalConfig {
+                    signal: if s.reversion {
+                        Signal::MeanReversion
+                    } else {
+                        Signal::Momentum
+                    },
+                    instrument: s.instrument,
+                    lookback: s.lookback,
+                    threshold_bps: s.threshold_bps,
+                    cooldown: s.cooldown,
+                    min_lots: Lots(s.min_lots),
+                    max_lots: Lots(s.max_lots),
+                    max_position: s.max_position,
+                })
+                .collect(),
+            limit: self
+                .limit
+                .iter()
+                .map(|l| xynthex_agents::limit_taker::LimitConfig {
+                    instrument: l.instrument,
+                    tick: l.tick,
+                    mean_gap: l.mean_gap,
+                    buy_per_mille: l.buy_per_mille,
+                    min_lots: Lots(l.min_lots),
+                    max_lots: Lots(l.max_lots),
+                    gtc_per_mille: l.gtc_per_mille,
+                    improve_ticks: l.improve_ticks,
+                    timeout: l.timeout,
+                    max_outstanding: l.max_outstanding,
+                    max_position: l.max_position,
+                    band_bps: l.band_bps,
+                })
+                .collect(),
+            parity: self
+                .parity
+                .iter()
+                .map(|p| {
+                    Ok(ParitySpec {
+                        rank: p.rank,
+                        tau: p.tau,
+                        package: p.package,
+                        deadline: p.deadline,
+                        latency: ArbLatency {
+                            market_data: p.market_data.model()?,
+                            orders: p.orders,
+                            reports: p.reports.model()?,
+                        },
+                        scan: p.scan,
+                        max_packages: p.max_packages,
+                    })
+                })
+                .collect::<Result<_, RunFileError>>()?,
+            relation: self
+                .relation
+                .iter()
+                .map(|r| {
+                    Ok(RelationSpec {
+                        relations: relations(r.relations)?,
+                        tau: r.tau,
+                        package: r.package,
+                        deadline: r.deadline,
+                        slippage: r.slippage,
+                        latency: ArbLatency {
+                            market_data: r.market_data.model()?,
+                            orders: r.orders,
+                            reports: r.reports.model()?,
+                        },
+                        scan: r.scan,
+                        basis_intervals: r.basis_intervals,
+                        max_packages: r.max_packages,
+                    })
+                })
+                .collect::<Result<_, RunFileError>>()?,
+        })
+    }
+}
+
+/// The fundamental block of a run with a market profile and a taker
+/// profile, version [`RFULL_CONFIG_SCHEMA_MARKET_TAKERS`]: the block of
+/// version 14, then the taker profile.
+struct FundamentalConfigTakers {
+    market: FundamentalConfigMarket,
+    takers: TakersRecord,
+}
+record!(FundamentalConfigTakers {
+    market: FundamentalConfigMarket,
+    takers: TakersRecord,
+});
+
 /// The continuous market settings of a run (XM9-M4),
 /// [`crate::rfull::Continuous`] field by field.
 struct ContinuousRecord {
@@ -3353,6 +3767,35 @@ pub const RFULL_CONFIG_SCHEMA_CONTINUOUS: u16 = 13;
 /// as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_GRID: u16 = 14;
 
+/// The R-FULL fundamental block version of a run with a market profile
+/// that funds on the epoch grid and has a taker profile (feat/takers,
+/// [`crate::rfull::RFullConfig::takers`]): the block of
+/// [`RFULL_CONFIG_SCHEMA_MARKET_GRID`] field by field, then the taker
+/// profile (every noise trader, signal taker, limit taker, parity and
+/// relation arbitrageur with its parameters and latencies). Written by the
+/// `serve` presets `seconds` and `short`; every run recorded before keeps
+/// its version and replays with B4's noise traders.
+pub const RFULL_CONFIG_SCHEMA_MARKET_TAKERS: u16 = 15;
+
+/// The fundamental block version of a run of `cfg` with a market profile:
+/// [`RFULL_CONFIG_SCHEMA_MARKET_TAKERS`] with a taker profile, else as
+/// [`market_version`].
+fn market_version_of(cfg: &RFullConfig) -> u16 {
+    if cfg.takers.is_some() {
+        RFULL_CONFIG_SCHEMA_MARKET_TAKERS
+    } else {
+        market_version(cfg.funding_on_grid)
+    }
+}
+
+/// True for the fundamental block versions of a run with a market profile
+/// outside a continuous run: 12, 14 and 15.
+const fn is_market_version(v: u16) -> bool {
+    v == RFULL_CONFIG_SCHEMA_MARKET
+        || v == RFULL_CONFIG_SCHEMA_MARKET_GRID
+        || v == RFULL_CONFIG_SCHEMA_MARKET_TAKERS
+}
+
 /// The fundamental block version of a run with a market profile: `grid`
 /// is [`crate::rfull::RFullConfig::funding_on_grid`].
 const fn market_version(grid: bool) -> u16 {
@@ -4123,7 +4566,7 @@ fn rfull_fundamental_version(cfg: &RFullConfig) -> u16 {
         return RFULL_CONFIG_SCHEMA_CONTINUOUS;
     }
     match (cfg.market, cfg.feedback) {
-        (Some(_), _) => market_version(cfg.funding_on_grid),
+        (Some(_), _) => market_version_of(cfg),
         (None, Feedback::Exogenous) => rfull_base_version(cfg),
         (None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
     }
@@ -4157,6 +4600,11 @@ fn rfull_blocks_at(cfg: &RFullConfig, version: u16) -> Result<[Block; 3], XencEr
     if cfg.funding_on_grid && (cfg.market.is_none() || cfg.continuous.is_some()) {
         return Err(invalid());
     }
+    // A taker profile is recorded only beside a market profile that funds
+    // on the grid (version 15).
+    if cfg.takers.is_some() && (cfg.market.is_none() || !cfg.funding_on_grid) {
+        return Err(invalid());
+    }
     if let Some(c) = cfg.continuous {
         if version != RFULL_CONFIG_SCHEMA_CONTINUOUS {
             return Err(invalid());
@@ -4176,15 +4624,14 @@ fn rfull_blocks_at(cfg: &RFullConfig, version: u16) -> Result<[Block; 3], XencEr
         );
     }
     match (cfg.market, cfg.feedback, version) {
-        (Some(m), _, v) if v == market_version(cfg.funding_on_grid) => {
+        (Some(m), _, v) if v == market_version_of(cfg) => {
             let base = rfull_base_version(cfg);
             let feedback = feedback_record(cfg, base);
             rfull_blocks_base(cfg, base, feedback, Some(MarketRecord::of(&m)), None)
         }
         (None, Feedback::Exogenous, v)
             if v != RFULL_CONFIG_SCHEMA_FEEDBACK
-                && v != RFULL_CONFIG_SCHEMA_MARKET
-                && v != RFULL_CONFIG_SCHEMA_MARKET_GRID
+                && !is_market_version(v)
                 && v != RFULL_CONFIG_SCHEMA_CONTINUOUS =>
         {
             rfull_blocks_base(cfg, version, None, None, None)
@@ -4381,10 +4828,8 @@ fn rfull_blocks_base(
                 continuous,
             },
         )?,
-        (feedback, Some(market), None) => block(
-            SCHEMA_RFULL_FUNDAMENTAL,
-            market_version(cfg.funding_on_grid),
-            &FundamentalConfigMarket {
+        (feedback, Some(market), None) => {
+            let block_market = FundamentalConfigMarket {
                 v1: FundamentalConfig {
                     mode: if feedback.is_some() {
                         MODE_LINEAR_IMPACT
@@ -4396,8 +4841,23 @@ fn rfull_blocks_base(
                 base: version,
                 feedback,
                 market,
-            },
-        )?,
+            };
+            match &cfg.takers {
+                Some(t) => block(
+                    SCHEMA_RFULL_FUNDAMENTAL,
+                    RFULL_CONFIG_SCHEMA_MARKET_TAKERS,
+                    &FundamentalConfigTakers {
+                        market: block_market,
+                        takers: TakersRecord::of(t),
+                    },
+                )?,
+                None => block(
+                    SCHEMA_RFULL_FUNDAMENTAL,
+                    market_version(cfg.funding_on_grid),
+                    &block_market,
+                )?,
+            }
+        }
         (None, None, None) => block(SCHEMA_RFULL_FUNDAMENTAL, version, &fundamental)?,
         (Some(feedback), None, None) => block(
             SCHEMA_RFULL_FUNDAMENTAL,
@@ -4579,7 +5039,8 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
     let version = manifest.initial_config.version;
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
-    let (f, feedback, market, continuous) = rfull_fundamental_of(&manifest.fundamental, version)?;
+    let (f, feedback, market, continuous, takers) =
+        rfull_fundamental_of(&manifest.fundamental, version)?;
     for (b, name, schema) in [
         (
             &manifest.initial_config,
@@ -4749,8 +5210,11 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         baselines,
         market,
         continuous,
-        // Version 14 is version 12 with the funding on the epoch grid.
-        funding_on_grid: manifest.fundamental.version == RFULL_CONFIG_SCHEMA_MARKET_GRID,
+        // Version 14 is version 12 with the funding on the epoch grid, and
+        // version 15 version 14 with a taker profile.
+        funding_on_grid: manifest.fundamental.version == RFULL_CONFIG_SCHEMA_MARKET_GRID
+            || manifest.fundamental.version == RFULL_CONFIG_SCHEMA_MARKET_TAKERS,
+        takers,
     };
     cfg.validate()
         .map_err(|field| RunFileError::InvalidConfig { field })?;
@@ -4762,7 +5226,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
     }
     let at = match (cfg.continuous, cfg.market, cfg.feedback) {
         (Some(_), _, _) => RFULL_CONFIG_SCHEMA_CONTINUOUS,
-        (None, Some(_), _) => market_version(cfg.funding_on_grid),
+        (None, Some(_), _) => market_version_of(&cfg),
         (None, None, Feedback::Exogenous) => version,
         (None, None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
     };
@@ -4787,18 +5251,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
 /// [`RFULL_CONFIG_SCHEMA_FEEDBACK`] holds the feedback record, whose `base`
 /// must be `version`; any other block version must be `version` and reads
 /// as `exogenous`.
-fn rfull_fundamental_of(
-    b: &Block,
-    version: u16,
-) -> Result<
-    (
-        FundamentalConfig,
-        Feedback,
-        Option<MarketProfile>,
-        Option<crate::rfull::Continuous>,
-    ),
-    RunFileError,
-> {
+fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFileError> {
     let schema = || RunFileError::ConfigSchema {
         block: "fundamental",
         schema: b.schema,
@@ -4809,10 +5262,7 @@ fn rfull_fundamental_of(
     }
     if b.version == RFULL_CONFIG_SCHEMA_CONTINUOUS {
         // Version 13 is the fundamental block only, as version 12.
-        if version == RFULL_CONFIG_SCHEMA_CONTINUOUS
-            || version == RFULL_CONFIG_SCHEMA_MARKET
-            || version == RFULL_CONFIG_SCHEMA_MARKET_GRID
-        {
+        if version == RFULL_CONFIG_SCHEMA_CONTINUOUS || is_market_version(version) {
             return Err(schema());
         }
         let f: FundamentalConfigContinuous = decode_block(b, "fundamental")?;
@@ -4840,15 +5290,24 @@ fn rfull_fundamental_of(
                 top_up_cash: c.top_up_cash,
                 top_up_base: c.top_up_base,
             }),
+            None,
         ));
     }
-    if b.version == RFULL_CONFIG_SCHEMA_MARKET || b.version == RFULL_CONFIG_SCHEMA_MARKET_GRID {
-        // Versions 12 and 14 are the fundamental block only; the other
+    if is_market_version(b.version) {
+        // Versions 12, 14 and 15 are the fundamental block only; the other
         // blocks carry the base version.
-        if version == RFULL_CONFIG_SCHEMA_MARKET || version == RFULL_CONFIG_SCHEMA_MARKET_GRID {
+        if is_market_version(version) {
             return Err(schema());
         }
-        let f: FundamentalConfigMarket = decode_block(b, "fundamental")?;
+        let (f, takers) = if b.version == RFULL_CONFIG_SCHEMA_MARKET_TAKERS {
+            let t: FundamentalConfigTakers = decode_block(b, "fundamental")?;
+            (t.market, Some(t.takers.profile()?))
+        } else {
+            (
+                decode_block::<FundamentalConfigMarket>(b, "fundamental")?,
+                None,
+            )
+        };
         if f.base != version || !rfull_base(f.base) {
             return Err(RunFileError::InvalidConfig {
                 field: "market.base",
@@ -4863,7 +5322,7 @@ fn rfull_fundamental_of(
                 });
             }
         };
-        return Ok((f.v1, feedback, Some(f.market.profile()), None));
+        return Ok((f.v1, feedback, Some(f.market.profile()), None, takers));
     }
     if b.version != RFULL_CONFIG_SCHEMA_FEEDBACK {
         if b.version != version {
@@ -4875,7 +5334,7 @@ fn rfull_fundamental_of(
                 field: "fundamental.mode",
             });
         }
-        return Ok((f, Feedback::Exogenous, None, None));
+        return Ok((f, Feedback::Exogenous, None, None, None));
     }
     let f: FundamentalConfigFeedback = decode_block(b, "fundamental")?;
     if f.v1.mode != MODE_LINEAR_IMPACT {
@@ -4883,8 +5342,24 @@ fn rfull_fundamental_of(
             field: "fundamental.mode",
         });
     }
-    Ok((f.v1, feedback_record_of(&f.feedback, version)?, None, None))
+    Ok((
+        f.v1,
+        feedback_record_of(&f.feedback, version)?,
+        None,
+        None,
+        None,
+    ))
 }
+
+/// What a fundamental block declares: the block, the feedback, the market
+/// profile, the continuous settings and the taker profile.
+type FundamentalOf = (
+    FundamentalConfig,
+    Feedback,
+    Option<MarketProfile>,
+    Option<crate::rfull::Continuous>,
+    Option<crate::takers::TakerProfile>,
+);
 
 /// True for a base version a feedback or market record may name.
 fn rfull_base(base: u16) -> bool {

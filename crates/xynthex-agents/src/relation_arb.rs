@@ -476,6 +476,8 @@ pub struct RelationArbitrageur {
     adl_gaps: Vec<AdlGap>,
     /// The last evaluation of the candidates.
     last_scan: Option<SimTime>,
+    /// The most packages it starts; `None` has no bound.
+    max_packages: Option<usize>,
 }
 
 struct Candidate {
@@ -544,7 +546,18 @@ impl RelationArbitrageur {
             executed: BTreeMap::new(),
             adl_gaps: Vec::new(),
             last_scan: None,
+            max_packages: None,
         }
+    }
+
+    /// The same arbitrageur starting at most `max` packages (feat/takers):
+    /// once it has started `max`, it holds, unwinds and retries what it has
+    /// but starts nothing new, so its positions stay within `max`
+    /// packages. Without it there is no bound (R-M3).
+    #[must_use]
+    pub const fn with_max_packages(mut self, max: usize) -> Self {
+        self.max_packages = Some(max);
+        self
     }
 
     /// Every package started, in order.
@@ -1160,7 +1173,10 @@ impl RelationArbitrageur {
         }
         self.retry_owed(api);
         self.cleanup();
-        if self.is_working() || self.is_stuck() {
+        if self.is_working()
+            || self.is_stuck()
+            || self.max_packages.is_some_and(|m| self.records.len() >= m)
+        {
             return;
         }
         if self.params.scan_interval.0 > 0

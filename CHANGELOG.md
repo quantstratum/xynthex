@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The live market's takers are varied (`TakerProfile::live`, the `serve` presets `seconds` and `short` only): 46 noise traders each with its own mean gap (0.1 s to 120 s), order size (1 to 500 lots, most small, the large ones slow and on spot and the futures), buy bias (350 to 650 per mille) and books (perpetual, spot, futures, options or mixed), about B4's 49 orders a second in all; three momentum and three mean reverting takers (new `xynthex_agents::signal_taker`) and four limit order takers quoting at or inside the spread with GTC orders cancelled at a timeout (new `xynthex_agents::limit_taker`), each with a position bound; four more parity arbitrageurs on the chains of other futures and four relation arbitrageurs (cash and carry, the perpetual basis, calendars), each with its own threshold, package, package bound per run and its own market data feed, order latency and report latency, from about 0.1 ms to about 0.5 s. Agent and account ids 4,001 to 4,400 (signal, limit, parity, relation; 3,001 to 4,000 left free), internal accounts endowed at each run and never carried. Recorded in the R-FULL fundamental block at version 15, so a run replays and re-simulates with its population; B4, R-M3, the library, `continuous` and every run recorded before are unchanged. `Arbitrageur::with_max_packages` and `RelationArbitrageur::with_max_packages` bound the packages an arbitrageur starts; `examples/takers_probe.rs` measures the cost.
+
 ## [1.2.12] - 2026-12-17
 
 ### Added

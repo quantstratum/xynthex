@@ -376,6 +376,22 @@ which composes with every base, a library scenario's included, as
 version 7 does (`docs/design/core-sequencer.md`, R-FULL groups). No
 library scenario sets one.
 
+**As implemented (feat/takers).** A run may also carry a taker
+population (`RFullConfig::takers`, `crates/xynthex-scenarios/src/takers.rs`;
+the `serve` presets `seconds` and `short` set `TakerProfile::live`):
+noise traders each with its own config (in place of `noise_traders`
+identical ones), momentum and mean reverting takers
+(`xynthex_agents::signal_taker`) reading the perpetual's mark or the
+index each second, limit order takers (`xynthex_agents::limit_taker`)
+with GTC orders cancelled at a timeout, and parity and relation
+arbitrageurs, each on its own feed with its own order and report
+latency. It needs a run that rolls in the run with a market profile, and
+is recorded in the fundamental block at version 15 (version 14 followed by
+the population). Agent ids: signal takers from 4,001, limit takers from
+4,101, the population's parity arbitrageurs from 4,201 and its relation
+arbitrageurs from 4,301 (each kind at most 100); 3,001 to 4,000 are left
+free for more makers.
+
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in
 `RFullConfig::controlled`: `count` agents from id 41 (`CONTROLLED_FIRST`),

@@ -2304,14 +2304,17 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // next run (`RFullConfig::first_funding`). ADR 0025: the run holds
         // the expiries in its span and settles them, lists the next ones
         // and its agents follow the grid (`RFullConfig::rolls_in_run`).
+        // feat/takers: the live taker population (`TakerProfile::live`).
         "seconds" => RFullConfig::seconds(seed, length()?)
             .with_market(MarketProfile::LIQUID)
             .with_funding_on_grid()
-            .with_roll(),
+            .with_roll()
+            .with_takers(crate::takers::TakerProfile::live()),
         "short" => RFullConfig::short(seed, length()?)
             .with_market(MarketProfile::LIQUID)
             .with_funding_on_grid()
-            .with_roll(),
+            .with_roll()
+            .with_takers(crate::takers::TakerProfile::live()),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.
@@ -3537,8 +3540,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID,
-            "recorded, so a replay rebuilds the grid"
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_TAKERS,
+            "recorded, so a replay rebuilds the grid and the takers"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

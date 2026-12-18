@@ -9,7 +9,12 @@
 //!   ([`LinearMmConfig::per_book`] with five futures), `options_mms` options
 //!   market makers on every series, 50 Poisson noise traders on every
 //!   instrument listed at `t_0`, and one parity arbitrageur on the chain of
-//!   the second future.
+//!   the second future. The `serve` presets `seconds` and `short` replace
+//!   the noise traders with a taker population ([`RFullConfig::takers`],
+//!   [`crate::takers`]): 46 noise traders each with its own rate, sizes,
+//!   bias and books, momentum, mean reverting and limit order takers, and
+//!   parity and relation arbitrageurs with their own latencies, beside the
+//!   parity arbitrageur above.
 //! - **Host rules** (the coordinator's notes for XM3-18):
 //!   1. a step's marks reach the agents before its fundamental: one
 //!      delivery carries both, marks first;
@@ -335,6 +340,16 @@ pub struct RFullConfig {
     /// Empty everywhere else. Recorded in the manifest's carry block,
     /// version [`crate::run_files::CARRY_VERSION_SETTLED`].
     pub carry_settled: Vec<xynthex_core::venue::CarrySettled>,
+    /// The taker population (feat/takers): heterogeneous noise traders,
+    /// signal and limit order takers, parity arbitrageurs on several chains
+    /// and relation arbitrageurs, each with its own parameters
+    /// ([`crate::takers`]). Set by the `serve` presets `seconds` and
+    /// `short` ([`crate::takers::TakerProfile::live`]); `None` everywhere
+    /// else, so every other run keeps B4's identical noise traders. Only in
+    /// a run that [rolls in the run](RFullConfig::rolls_in_run), with
+    /// `noise_traders` the profile's. Recorded in the fundamental block
+    /// (schema [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_TAKERS`]).
+    pub takers: Option<crate::takers::TakerProfile>,
 }
 
 /// The most carried positions a run declares (ADR 0026): far above an
@@ -423,7 +438,9 @@ pub struct MarketProfile {
     /// The noise traders' weight of the spot book, the futures and the
     /// perpetual: each is that many times as likely to be chosen as an
     /// option. The order rate is unchanged, so this moves flow from the
-    /// options to the linear books.
+    /// options to the linear books. A run with a taker profile
+    /// ([`RFullConfig::takers`]) gives each noise trader its own weights
+    /// instead.
     pub noise_weights: NoiseWeights,
 }
 
@@ -799,6 +816,7 @@ impl RFullConfig {
             market: None,
             continuous: None,
             funding_on_grid: false,
+            takers: None,
         }
     }
 
@@ -988,6 +1006,17 @@ impl RFullConfig {
     pub fn with_market(self, profile: MarketProfile) -> Self {
         Self {
             market: Some(profile),
+            ..self
+        }
+    }
+
+    /// This run with the taker population `profile` (feat/takers), whose
+    /// noise traders replace the run's.
+    #[must_use]
+    pub fn with_takers(self, profile: crate::takers::TakerProfile) -> Self {
+        Self {
+            noise_traders: u32::try_from(profile.noise.len()).unwrap_or(u32::MAX),
+            takers: Some(profile),
             ..self
         }
     }
@@ -1305,6 +1334,21 @@ impl RFullConfig {
         if let Some(m) = &self.market {
             m.validate()?;
         }
+        if let Some(t) = &self.takers {
+            t.validate()?;
+            // The profile follows the grid (its noise traders, its parity
+            // arbitrageurs), beside the live market profile only.
+            if self.market.is_none()
+                || !self.rolls_in_run()
+                || usize::try_from(self.noise_traders).ok() != Some(t.noise.len())
+                || self.noise_focus.is_some()
+                || self.library.is_some()
+                || self.controlled.is_some()
+                || self.levered.is_some()
+            {
+                return Err("takers");
+            }
+        }
         if self.extra_feeds > MAX_EXTRA_FEEDS {
             return Err("extra_feeds");
         }
@@ -1484,7 +1528,7 @@ impl RFullConfig {
 /// The linear maker's book of a linear instrument of the listing at the
 /// start (ECON 3.1 ids): spot 0, the futures 1 to 5 by rank, the perpetual
 /// 6.
-fn linear_book(id: InstrumentId) -> Option<xynthex_agents::linear_mm::LinearBook> {
+pub(crate) fn linear_book(id: InstrumentId) -> Option<xynthex_agents::linear_mm::LinearBook> {
     use xynthex_agents::linear_mm::LinearBook;
     match id.0 {
         0 => Some(LinearBook::Spot),
@@ -1559,7 +1603,8 @@ impl RFullConfig {
 
 /// Every agent id of a run, in id order of kind: linear makers, options
 /// makers, the arbitrageur, the relation arbitrageur, the leveraged
-/// account, the controlled agents, the noise traders.
+/// account, the controlled agents, the noise traders, the other takers of
+/// a taker profile ([`crate::takers`]).
 pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
     let mut ids: Vec<u32> = (0..7).map(|k| LMM_FIRST + k).collect();
     ids.extend((0..cfg.options_mms).map(|k| OMM_FIRST + k));
@@ -1576,6 +1621,9 @@ pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
         ids.extend((0..c.count).map(|k| CONTROLLED_FIRST + k));
     }
     ids.extend((0..cfg.noise_traders).map(|k| NOISE_FIRST + k));
+    if let Some(t) = &cfg.takers {
+        ids.extend(t.ids());
+    }
     ids
 }
 
@@ -1832,8 +1880,12 @@ pub enum Delivery {
     ),
     /// An execution report.
     Report(AgentId, Order),
-    /// A noise trader's wakeup at its `next_arrival()`.
+    /// A noise trader's wakeup at its `next_arrival()`, or a limit
+    /// taker's at its `next_wake()` (feat/takers).
     Wake(AgentId),
+    /// A delivery of a taker profile arbitrageur's own feed, by agent
+    /// (feat/takers).
+    TakerFeed(AgentId, FeedMessage),
     /// An options maker's requote timer, by index (XM3-16b).
     Requote(usize),
     /// The host wake at an edge of an agent window (XM5-11, DES-SCEN 4):
@@ -1928,6 +1980,9 @@ pub struct RFullHooks {
     external: Vec<xynthex_driver::external::ExternalFeed>,
     /// A continuous run's state (XM9-M4); `None` in every other run.
     roll: Option<RollState>,
+    /// The taker profile's takers other than the noise traders
+    /// (feat/takers); `None` without a profile.
+    takers: Option<crate::takers::TakerHost>,
 }
 
 /// How long before an expiry the makers of a continuous run stop quoting
@@ -2021,8 +2076,12 @@ impl RFullHooks {
         }
         let report = params.report_latency;
         // Each agent trades for the account of the same number.
+        // A taker profile's arbitrageurs have their own report latency.
         let reports = ReportRouter::new(
-            agent_ids(cfg).into_iter().map(|a| (AgentId(a), report)),
+            agent_ids(cfg).into_iter().map(|a| {
+                let own = cfg.takers.as_ref().and_then(|t| t.report_latency(a));
+                (AgentId(a), own.unwrap_or(report))
+            }),
             cfg.seed,
         )
         .with_accounts(
@@ -2085,13 +2144,24 @@ impl RFullHooks {
         } else {
             focus_config.clone()
         };
-        let noise: Vec<_> = population(
-            cfg.seed,
-            AgentId(NOISE_FIRST),
-            cfg.noise_traders,
-            &noise_config,
-        )
-        .expect("noise traders")
+        let noise: Vec<_> = match &cfg.takers {
+            // A taker profile: each noise trader with its own config.
+            Some(t) => (0..t.noise.len())
+                .map(|n| {
+                    let id = AgentId(NOISE_FIRST + u32::try_from(n).unwrap_or(u32::MAX));
+                    t.noise_config(n)
+                        .and_then(|c| NoiseTrader::new(cfg.seed, id, c).ok())
+                        .expect("noise traders: validated with the profile")
+                })
+                .collect(),
+            None => population(
+                cfg.seed,
+                AgentId(NOISE_FIRST),
+                cfg.noise_traders,
+                &noise_config,
+            )
+            .expect("noise traders"),
+        }
         .into_iter()
         .map(|trader| {
             let windows: Vec<(SimTime, SimTime)> = cfg
@@ -2170,6 +2240,21 @@ impl RFullHooks {
                 .map(|f| xynthex_driver::external::ExternalFeed::new(f, cfg.seed))
                 .collect(),
             roll: cfg.follows_grid().then(RollState::default),
+            takers: cfg.takers.as_ref().map(|t| {
+                crate::takers::TakerHost::new(
+                    t,
+                    cfg.seed,
+                    cfg.funding,
+                    inbound,
+                    cfg.end(),
+                    crate::takers::ArbTerms {
+                        option_bps: params.arb_option_bps,
+                        future_bps: params.arb_future_bps,
+                        option_cap: params.arb_option_cap,
+                        linear_bps: k.linear_fees.taker_bps,
+                    },
+                )
+            }),
         }
     }
 
@@ -2255,6 +2340,28 @@ impl RFullHooks {
 
     /// Gives every noise trader the live set of a continuous run.
     fn follow_listings(&mut self) {
+        // A taker profile: each noise trader on the live books by its own
+        // weights.
+        if let (Some(t), Some(roll)) = (&self.cfg.takers, &self.roll) {
+            for (n, (trader, _)) in self.noise.iter_mut().enumerate() {
+                let Some(w) = t.noise.get(n).map(|s| s.weights) else {
+                    continue;
+                };
+                let set: Vec<InstrumentId> = roll
+                    .live
+                    .values()
+                    .filter(|s| {
+                        s.spec()
+                            .dated
+                            .is_none_or(|d| !roll.retired.contains(&d.expiry))
+                    })
+                    .flat_map(|s| std::iter::repeat_n(s.spec().id, w.of(s.spec().kind) as usize))
+                    .collect();
+                // Spot or the perpetual is weighted, so never empty.
+                let _ = trader.set_instruments(set);
+            }
+            return;
+        }
         let set = self.noise_instruments();
         if set.is_empty() {
             return;
@@ -2368,45 +2475,14 @@ impl RFullHooks {
             return;
         };
         let params = agent_params(self.cfg.requote_interval);
-        let leg = |s: &ValidatedSpec, bps: i64| LegTerms {
-            instrument: s.spec().id,
-            tick: s.spec().tick,
-            contract_size: s.spec().contract_size,
-            lot: s.spec().lot,
-            taker_bps: Decimal::from(bps),
-        };
-        let mut calls: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
-        let mut puts: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
-        for s in specs {
-            if s.spec().dated.map(|d| d.expiry) != Some(expiry) {
-                continue;
-            }
-            if let InstrumentKind::Option { strike, right } = s.spec().kind {
-                match right {
-                    OptionRight::Call => calls.insert(strike, s),
-                    OptionRight::Put => puts.insert(strike, s),
-                };
-            }
-        }
-        let strikes: Vec<StrikeTerms> = calls
-            .iter()
-            .filter_map(|(k, c)| {
-                let p = puts.get(k)?;
-                Some(StrikeTerms {
-                    strike: Decimal::from(*k),
-                    call: leg(c, params.arb_option_bps),
-                    put: leg(p, params.arb_option_bps),
-                    future: leg(fut, params.arb_future_bps),
-                    option_cap: params.arb_option_cap,
-                    expiry_ms: i64::try_from(expiry.0 / 1_000_000).unwrap_or(i64::MAX),
-                })
-            })
-            .collect();
-        self.arb_ids = strikes
-            .iter()
-            .flat_map(|s| [s.call.instrument, s.put.instrument])
-            .chain([fut.spec().id])
-            .collect();
+        let (strikes, ids) = chain_terms(
+            specs,
+            fut,
+            params.arb_option_bps,
+            params.arb_future_bps,
+            params.arb_option_cap,
+        );
+        self.arb_ids = ids;
         let p = agent_params(self.cfg.requote_interval);
         let a = Arbitrageur::new(ArbParams {
             tau: p.arb_tau,
@@ -2602,6 +2678,76 @@ fn arb_future<'a>(specs: impl Iterator<Item = &'a ValidatedSpec>) -> Option<&'a 
     futures.get(1).copied()
 }
 
+/// The parity terms of the chain of `fut` among `specs`: one strike entry
+/// per listed strike of its expiry with both a call and a put, at the
+/// option and future taker bps and the option fee cap; and the
+/// instruments they read (calls and puts by strike, then the future).
+pub(crate) fn chain_terms(
+    specs: &[ValidatedSpec],
+    fut: &ValidatedSpec,
+    option_bps: i64,
+    future_bps: i64,
+    option_cap: Decimal,
+) -> (Vec<StrikeTerms>, Vec<InstrumentId>) {
+    let Some(expiry) = fut.spec().dated.map(|d| d.expiry) else {
+        return (Vec::new(), Vec::new());
+    };
+    let leg = |s: &ValidatedSpec, bps: i64| LegTerms {
+        instrument: s.spec().id,
+        tick: s.spec().tick,
+        contract_size: s.spec().contract_size,
+        lot: s.spec().lot,
+        taker_bps: Decimal::from(bps),
+    };
+    let mut calls: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
+    let mut puts: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
+    for s in specs {
+        if s.spec().dated.map(|d| d.expiry) != Some(expiry) {
+            continue;
+        }
+        if let InstrumentKind::Option { strike, right } = s.spec().kind {
+            match right {
+                OptionRight::Call => calls.insert(strike, s),
+                OptionRight::Put => puts.insert(strike, s),
+            };
+        }
+    }
+    let strikes: Vec<StrikeTerms> = calls
+        .iter()
+        .filter_map(|(k, c)| {
+            let p = puts.get(k)?;
+            Some(StrikeTerms {
+                strike: Decimal::from(*k),
+                call: leg(c, option_bps),
+                put: leg(p, option_bps),
+                future: leg(fut, future_bps),
+                option_cap,
+                expiry_ms: i64::try_from(expiry.0 / 1_000_000).unwrap_or(i64::MAX),
+            })
+        })
+        .collect();
+    let ids = strikes
+        .iter()
+        .flat_map(|s| [s.call.instrument, s.put.instrument])
+        .chain([fut.spec().id])
+        .collect();
+    (strikes, ids)
+}
+
+/// Every live instrument of a run that follows the grid not retired for
+/// the takers, ascending by id.
+fn live_specs(roll: &RollState) -> Vec<ValidatedSpec> {
+    roll.live
+        .values()
+        .filter(|s| {
+            s.spec()
+                .dated
+                .is_none_or(|d| !roll.retired.contains(&d.expiry))
+        })
+        .cloned()
+        .collect()
+}
+
 /// The first multiple of `d` from the epoch strictly after `t`.
 fn next_on_grid(t: SimTime, d: SimDuration) -> Result<SimTime, ScheduleError> {
     t.0.checked_div(d.0)
@@ -2612,7 +2758,7 @@ fn next_on_grid(t: SimTime, d: SimDuration) -> Result<SimTime, ScheduleError> {
 }
 
 /// The discount factor `D(t, T)` at the run's rate, in `Decimal`.
-fn discount(t: SimTime, expiry: SimTime) -> Decimal {
+pub(crate) fn discount(t: SimTime, expiry: SimTime) -> Decimal {
     let r = constants().reference.r;
     let tau =
         Decimal::from(expiry.0.saturating_sub(t.0)) / Decimal::from(31_536_000_000_000_000_u64);
@@ -2711,7 +2857,10 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 VenueOutput::Expiry(e) => {
                     expired.extend(e.settlements.iter().map(|s| s.instrument));
                 }
-                VenueOutput::Funding(f) if self.rel.is_some() => {
+                VenueOutput::Funding(f)
+                    if self.rel.is_some()
+                        || self.takers.as_ref().is_some_and(|t| t.wants_funding()) =>
+                {
                     cx.push_delivery(at, Delivery::Funding(f.rate, f.mark))?;
                 }
                 VenueOutput::Collateral(view) => self.check_top_up(t, view),
@@ -2793,6 +2942,11 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 for id in &expired {
                     feed.unfollow(*id);
                 }
+            }
+        }
+        if let Some(takers) = &mut self.takers {
+            for (at, d) in takers.on_outputs(t, &orders, &listed, &expired)? {
+                cx.push_delivery(at, d)?;
             }
         }
         for (agent, at, report) in self
@@ -2986,6 +3140,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         cx.push_timer(at, Delivery::Wake(trader.agent()))?;
                     }
                 }
+                if let Some(t) = &mut self.takers {
+                    t.start(cx)?;
+                }
             }
             Delivery::Listed(specs) => {
                 if let Some(roll) = &mut self.roll {
@@ -2994,6 +3151,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                     self.follow_listings();
                     self.roll_arb();
+                    if let Some(t) = &mut self.takers {
+                        t.listed(
+                            cx,
+                            &specs,
+                            &self.roll.as_ref().map(live_specs).unwrap_or_default(),
+                        );
+                    }
                 } else {
                     self.build_arb(&specs);
                 }
@@ -3041,6 +3205,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     roll.retired.insert(expiry);
                     self.follow_listings();
                     self.roll_arb();
+                    if let Some(t) = &mut self.takers {
+                        t.follow(&self.roll.as_ref().map(live_specs).unwrap_or_default());
+                    }
                 } else {
                     let ids: Vec<InstrumentId> = roll
                         .live
@@ -3052,6 +3219,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         for id in &ids {
                             a.on_event(&mut AgentApi::new(slot, cx), &RelEvent::Expired(*id));
                         }
+                    }
+                    if let Some(t) = &mut self.takers {
+                        t.expired(cx, &ids);
                     }
                     for id in ids {
                         for (m, slot) in &mut self.linear {
@@ -3076,6 +3246,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     for id in &ids {
                         a.on_event(&mut AgentApi::new(slot, cx), &RelEvent::Expired(*id));
                     }
+                }
+                if let Some(t) = &mut self.takers {
+                    t.expired(cx, &ids);
                 }
                 for id in ids {
                     for (m, slot) in &mut self.linear {
@@ -3110,6 +3283,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 // Host rules 1 and 2: the index after the marks of its step.
                 for (omm, slot) in &mut self.options {
                     omm.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Fundamental(index));
+                }
+                if let Some(t) = &mut self.takers {
+                    t.marks(cx, &marks, index);
                 }
                 self.arm_requotes(cx)?;
             }
@@ -3225,8 +3401,18 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         trader.on_event(&mut AgentApi::new(slot, cx), &NoiseEvent::Report(report));
                     }
                 }
-                Some(Who::Levered) | None => {}
+                Some(Who::Levered) => {}
+                None => {
+                    if let Some(t) = &mut self.takers {
+                        t.report(cx, agent, report)?;
+                    }
+                }
             },
+            Delivery::TakerFeed(agent, msg) => {
+                if let Some(t) = &mut self.takers {
+                    t.feed(cx, agent, &msg, self.index);
+                }
+            }
             // Lockstep deliveries: the lockstep hooks take them; a
             // controlled agent is silent in an AFAP run.
             Delivery::Decide(_) | Delivery::AccountFunding(..) | Delivery::AccountLifecycle(..) => {
@@ -3237,6 +3423,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         &mut AgentApi::new(slot, cx),
                         &RelEvent::Funding { rate, mark },
                     );
+                }
+                if let Some(t) = &mut self.takers {
+                    t.funding(cx, rate, mark);
                 }
             }
             Delivery::Requote(n) => {
@@ -3315,6 +3504,8 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     {
                         cx.push_timer(at, Delivery::Wake(agent))?;
                     }
+                } else if let Some(t) = &mut self.takers {
+                    t.wake(cx, agent, &self.feeds[0])?;
                 }
             }
         }
@@ -3715,6 +3906,9 @@ pub struct RFullRun {
     /// A continuous run's top ups and arbitrageur rolls (XM9-M4); `None`
     /// in every other run.
     pub continuous: Option<ContinuousCounts>,
+    /// What a taker profile's takers did (feat/takers); `None` without
+    /// a profile.
+    pub takers: Option<crate::takers::TakerCounts>,
 }
 
 /// Runs R-FULL under `mode`; `record` keeps the inputs for a replay.
@@ -4021,6 +4215,7 @@ fn run_inner<'a>(
         cycles: core.cycles,
         ingress,
         continuous: hooks.continuous_counts(),
+        takers: hooks.takers.as_ref().map(crate::takers::TakerHost::counts),
     }
 }
 

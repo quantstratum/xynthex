@@ -50,10 +50,22 @@ prices, funding and option quotes read as real trading, and a run whose
 span holds an expiry settles it (ADR 0025). The `seconds` and `short` presets run with a market profile
 (`MarketProfile::LIQUID`, XM8-26): ten levels a side on every linear book
 with a spread of about 2 bps, sized by notional (about 500 USDC a level on
-spot, 2,500 on a future, 10,000 on the perpetual), noise flow weighted to
-the linear books (about 4 perpetual trades a second), and option marks at
+spot, 2,500 on a future, 10,000 on the perpetual), and option marks at
 the fundamental's volatility (80 % at 30 days) with a skew and a term
-structure. `cargo run --release -p xynthex-scenarios --example
+structure. Their takers are a mixed population (`TakerProfile::live`,
+`crates/xynthex-scenarios/src/takers.rs`) rather than B4's 50 identical
+noise traders: 46 noise traders, each with its own mean gap (0.1 s to
+120 s), order size (1 to 500 lots, most of them small; the large ones are
+slow and trade spot and the futures), buy bias (350 to 650 per mille) and
+books (perpetual, spot, futures, options or mixed), about 49 orders a
+second in all; three momentum and three mean reverting takers on the
+perpetual and spot; four limit order takers quoting at or inside the
+spread, GTC orders cancelled after 5 s to 60 s; four more parity
+arbitrageurs on other chains and four relation arbitrageurs (cash and
+carry, the perpetual basis, calendars), each with its own threshold, size
+and market data, order and report latencies from about 0.1 ms to about
+0.5 s. Each taker has its own internal account, endowed at every run's
+start and never carried. `cargo run --release -p xynthex-scenarios --example
 market_probe` prints the perpetual's book, the trade rates, the realized
 volatility and the implied volatility of each expiry for the `seconds`
 preset with the profile, run as fast as possible and without external

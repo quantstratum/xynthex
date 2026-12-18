@@ -4,7 +4,9 @@
 //! (`account`), the order bookkeeping both mappings share (`orders`) and
 //! the in process options mapping (`options`), moved here by XM6-17a so
 //! that re-simulated runs can call them; and the in process baselines of
-//! the reference benchmark (`baseline`, XM6-17b).
+//! the reference benchmark (`baseline`, XM6-17b); and the live market's
+//! signal takers (`signal_taker`: momentum and mean reversion) and limit
+//! order takers (`limit_taker`).
 //!
 //! Agent rules apply (CORE 2.4 rules 3 and 5, X-M2 plan section 5): no
 //! wall clock, threads, random sources outside the agent's stream, or
@@ -18,6 +20,7 @@
 pub mod account;
 pub mod arbitrageur;
 pub mod baseline;
+pub mod limit_taker;
 pub mod linear_mm;
 pub mod market_maker;
 pub mod noise_trader;
@@ -25,3 +28,4 @@ pub mod options;
 pub mod options_mm;
 pub mod orders;
 pub mod relation_arb;
+pub mod signal_taker;
