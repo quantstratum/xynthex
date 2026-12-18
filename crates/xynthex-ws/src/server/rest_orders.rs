@@ -71,8 +71,12 @@ pub const FILLS_PER_PAGE: usize = 1_000;
 /// Most runs in one `GET /api/v1/runs` page, also the default.
 pub const RUNS_PER_PAGE: usize = 100;
 
-/// The longest `runId` taken.
-const RUN_ID_MAX: usize = 128;
+/// A `runId`'s length: a UUID in its hyphenated form, as
+/// `GET /api/v1/runs` lists it.
+const RUN_ID_LEN: usize = 36;
+
+/// What `runId` takes (QA 50).
+const RUN_ID: &str = "a run id of GET /api/v1/runs: a UUID, 36 characters (hex digits in groups of 8, 4, 4, 4 and 12)";
 
 /// Most reports `GET /api/v1/orders/{orderId}` returns, oldest first.
 pub const ORDER_REPORTS: usize = 1_000;
@@ -893,9 +897,10 @@ pub(crate) struct FillsQuery {
     /// WebSocket `adlClose` reports, in their place among the fills (ADR
     /// 0024); `false` (the default) lists fills only.
     adl: Option<bool>,
-    /// An earlier run's id (`GET /api/v1/runs`): its fills from the
-    /// history store instead of the current run's. The current run's id
-    /// reads the current run.
+    /// An earlier run's id (`GET /api/v1/runs`), a UUID: its fills from
+    /// the history store instead of the current run's. The current run's
+    /// id reads the current run. Not a UUID: 400 `Unsupported`; a UUID the
+    /// store does not know: 404 `UnknownRun`.
     #[param(rename = "runId")]
     run_id: Option<String>,
 }
@@ -2144,6 +2149,16 @@ pub(super) async fn rest_cancel_trigger(
     cancel(s, &headers, ask).await
 }
 
+/// Whether `r` is a UUID in its hyphenated form, hex digits in groups of
+/// 8, 4, 4, 4 and 12, as run ids are.
+fn is_run_id(r: &str) -> bool {
+    r.len() == RUN_ID_LEN
+        && r.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 /// A parsed `GET /api/v1/fills` query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FillsSelection {
@@ -2176,21 +2191,13 @@ fn fills_query(q: &BTreeMap<String, String>) -> Result<FillsSelection, BadParam>
         Some("true") => true,
         Some(_) => return Err(BadParam::new("adl", "true or false")),
     };
+    // A run id is a UUID (QA 50): anything else is a malformed id, 400,
+    // not a run the store does not know (404 `UnknownRun`). Hex digits in
+    // either case; the store's ids are lower case.
     let run_id = match q.get("runId") {
         None => None,
-        Some(r)
-            if !r.is_empty()
-                && r.len() <= RUN_ID_MAX
-                && r.bytes().all(|b| b.is_ascii_graphic()) =>
-        {
-            Some(r.clone())
-        }
-        Some(_) => {
-            return Err(BadParam::new(
-                "runId",
-                "a run id of GET /api/v1/runs, 1 to 128 printable ASCII characters",
-            ));
-        }
+        Some(r) if is_run_id(r) => Some(r.to_ascii_lowercase()),
+        Some(_) => return Err(BadParam::new("runId", RUN_ID)),
     };
     Ok(FillsSelection {
         from,
@@ -2281,14 +2288,14 @@ async fn past_fills(s: &Shared, account: AccountId, sel: FillsSelection) -> Resp
     tag = "Orders",
     operation_id = "listFills",
     summary = "The account's fills",
-    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. With `runId` (an earlier run of `GET /api/v1/runs`) the page is of that run's fills, from the history store, with the same fields, paging and `acctSeq`s as that run served them; `latest` is then the `acctSeq` of the account's last fill of that run, and `oldest` says where retention (the newest 100,000 fills per account by default) cut it. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
+    description = "The fills of every session of the token's account, oldest first, from the account's report store (the last 100,000 reports of the run), as the WebSocket `fill` reports. With `runId` (an earlier run of `GET /api/v1/runs`) the page is of that run's fills, from the history store, with the same fields, paging and `acctSeq`s as that run served them; `latest` is then the account's last store position of that run as the run served it (its last report's `acctSeq`, a fill's or not, so a `through` saved during the run pages on unchanged; for an `interrupted` run, the last stored fill's), and `oldest` says where retention (the newest 100,000 fills per account by default) cut it. A fill of a liquidation order, which the venue sends for the account, has `session` 0. With `adl=true` the page also lists the positions closed by auto-deleveraging, as the WebSocket `adlClose` reports (`type` tells them apart): they are not fills of an order. Page with `from` = the previous answer's `through + 1` until `through` reaches `latest`. Units, as on the WebSocket: a fill's `price` is in ticks of the instrument (times `tick` is USDC per unit of the underlying; not the decimal `entryPrice` or `mark` of `GET /api/v1/positions`), `qty`, `cumQty` and `leaves` in lots, `cumCash` and `fee` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; a rebate negative); an `adlClose`'s `lots` and `position` in lots and `cash` in cash quanta; `seq`, `acctSeq` and `t` (ns) are digit strings. Unknown query parameters are ignored.",
     params(FillsQuery),
     responses(
         (status = 200, description = "A page of fills.", body = FillsAnswer),
-        (status = 400, description = "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is empty or too long: `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
+        (status = 400, description = "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is not a run id (a UUID, as `GET /api/v1/runs` lists it): `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
-        (status = 404, description = "REST order entry is off on this server: `Unsupported`; or the history store knows no run `runId`: `UnknownRun`, with `param` `runId`.", body = ErrorBody, example = json!({"reason": "UnknownRun", "param": "runId", "detail": "no run with this id in the history store (GET /api/v1/runs lists them)"})),
+        (status = 404, description = "REST order entry is off on this server: `Unsupported`; or `runId` is a well formed run id the history store does not know: `UnknownRun`, with `param` `runId`.", body = ErrorBody, example = json!({"reason": "UnknownRun", "param": "runId", "detail": "no run with this id in the history store (GET /api/v1/runs lists them)"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "With `runId` of an earlier run: the server keeps no history store, or it could not be read: `Unsupported:history`.", body = ErrorBody, example = json!({"reason": "Unsupported:history"})),
     ),
@@ -2513,9 +2520,15 @@ mod tests {
                 run_id: None,
             })
         );
+        let run = "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f";
         assert_eq!(
-            q(&[("runId", "r-2026")]).map(|s| s.run_id),
-            Ok(Some("r-2026".to_owned()))
+            q(&[("runId", run)]).map(|s| s.run_id),
+            Ok(Some(run.to_owned()))
+        );
+        // Upper case hex is the same run, read in the store's lower case.
+        assert_eq!(
+            q(&[("runId", &run.to_ascii_uppercase())]).map(|s| s.run_id),
+            Ok(Some(run.to_owned()))
         );
         for (bad, param) in [
             (("from", "x"), "from"),
@@ -2524,6 +2537,13 @@ mod tests {
             (("adl", "yes"), "adl"),
             (("runId", ""), "runId"),
             (("runId", "a b"), "runId"),
+            // QA 50: not a UUID is a malformed id, not an unknown run.
+            (("runId", "nope"), "runId"),
+            (("runId", "r-2026"), "runId"),
+            (("runId", "6f1c2d3e4b5a4c6d8e7f0a1b2c3d4e5f"), "runId"),
+            (("runId", "{6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f}"), "runId"),
+            (("runId", "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5g"), "runId"),
+            (("runId", "6f1c2d3e-4b5a4-c6d-8e7f-0a1b2c3d4e5f"), "runId"),
         ] {
             assert_eq!(q(&[bad]).map_err(|b| b.param), Err(param), "{bad:?}");
         }
@@ -2531,6 +2551,7 @@ mod tests {
             q(&[("limit", "0")]),
             Err(BadParam::new("limit", "1 to 1000"))
         );
+        assert_eq!(q(&[("runId", "nope")]), Err(BadParam::new("runId", RUN_ID)));
     }
 
     /// `GET /api/v1/runs`: `before` and `limit` are checked and named.

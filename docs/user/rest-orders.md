@@ -244,9 +244,18 @@ the previous answer's `next` until `next` is `null` (`limit` 1 to 100).
 `GET /api/v1/fills?runId=<id>` then reads that run's fills with the
 same fields, the same `from`, `limit` and `adl` and the same `acctSeq`s
 as that run served them; the answer names its `runId`, and its
-`latest` is the `acctSeq` of your last fill of that run. An id the
-server does not know is a 404 `UnknownRun` with `param` `runId`; a
-server without a history store answers 503 `Unsupported:history`.
+`latest` is your last store position of that run as the run served it:
+the `acctSeq` of your last report, a fill or not. So a `through` you
+saved during the run pages on unchanged: if the run's last report was
+an order cancel at `acctSeq` 10 after a fill at 9, the run served
+`through` and `latest` 10, and `from=11` on the history is an empty
+page with `latest` 10, as live. A run the server stopped without
+ending (`interrupted`) has no end mark: its `latest` is the `acctSeq`
+of its last stored fill. `runId` is a UUID, as `GET /api/v1/runs`
+lists it: anything else is a 400 `Unsupported` with `param` `runId`
+and `detail` saying what it takes; a well formed id the server does
+not know is a 404 `UnknownRun` with `param` `runId`; a server without
+a history store answers 503 `Unsupported:history`.
 
 ```sh
 curl -s -H "$auth" "$BASE/api/v1/runs?limit=5" | jq '.runs[] | {runId, status, endWall}'

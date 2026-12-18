@@ -68,6 +68,11 @@ pub enum AccountItem {
         end_t: u64,
         /// `ended` (sealed).
         status: String,
+        /// Each external account's last report store position of the run
+        /// (its `acctSeq`, a fill's or another report's): the `latest` an
+        /// earlier run's page reports, as the run served it. An account
+        /// with no report is left out.
+        latest: Vec<(u32, u64)>,
     },
     /// Rows of one input of a run.
     Rows {
@@ -164,7 +169,9 @@ pub struct FillPage {
     pub rows: Vec<FillRow>,
     /// The last position read: the next page is `through + 1`.
     pub through: u64,
-    /// The `acctSeq` of the account's last fill of the run.
+    /// The account's last report store position of the run: its last
+    /// report's `acctSeq` (a fill's or not), written at the run's end; for
+    /// a run that did not end (`interrupted`), its last stored fill's.
     pub latest: u64,
     /// The oldest position kept, when retention removed the rows the
     /// page asked for.
@@ -199,11 +206,19 @@ pub(crate) fn apply(
             wall_ns,
             end_t,
             status,
+            latest,
         } => {
             conn.execute(
                 "UPDATE runs SET status = ?2, end_wall = ?3, end_t = ?4 WHERE run_id = ?1",
                 params![run_id, status, int(*wall_ns)?, int(*end_t)?],
             )?;
+            for (account, last) in latest {
+                conn.prepare_cached(
+                    "INSERT INTO account_runs(account, run_id, latest) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(account, run_id) DO UPDATE SET latest = MAX(latest, excluded.latest)",
+                )?
+                .execute(params![account, run_id, int(*last)?])?;
+            }
         }
         AccountItem::Rows {
             run_id,

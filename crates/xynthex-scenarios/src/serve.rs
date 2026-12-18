@@ -1941,9 +1941,15 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         let _ = hub.join();
     }
     // Every fill reached the history writer with the hub's end; the run's
-    // row ends before the edges stop (the WS edge closes the writer).
+    // row ends before the edges stop (the WS edge closes the writer), with
+    // each account's last report store position (QA 50).
     if let Some(sink) = &account_sink {
-        sink.ended(unix_ns(), end_t.0);
+        sink.ended(
+            unix_ns(),
+            end_t.0,
+            registry.as_ref(),
+            scenario.external.iter().map(|e| e.account),
+        );
     }
     // The edges' sessions had the protocol's end message from the hub's
     // seal notice; now they stop, before the `diag/` writer is joined:
