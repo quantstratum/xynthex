@@ -2010,6 +2010,30 @@ in a continuous run (version 13, which funds on the grid anyway), and
 flag is not part of the soft continuity identity (`serve`), so the first
 run of a build with it continues the carry of a run without it.
 
+**As implemented (maker roster).** A run whose market profile has a
+roster of linear makers (`MarketProfile::has_roster`: extra makers on a
+linear book, or a refill delay of the base makers; the `serve` presets
+`seconds` and `short` with `MarketProfile::LAYERED`) writes the
+fundamental block at version 15 (`RFULL_CONFIG_SCHEMA_MARKET_MAKERS`):
+the bytes of version 14 followed by the roster, which is the base makers'
+refill delay and three lists (the spot book, each future, the perpetual)
+of makers, each with its levels (`u32`), step, size and size step
+(`u64`), half spread and skew (decimals), inventory limit (`u64`),
+requote threshold (decimal) and refill delay; decimals are normalised. It
+funds on the epoch grid as version 14. The extra makers' ids are in the
+agents block with every agent's (`ids`), so they enter the scenario hash
+there as well. A profile with no roster keeps version 12 or 14, so every
+run recorded before reads back with one maker a book and replays as it
+ran. The reader applies the refusals of version 12, and refuses more than
+eight makers on a book and a roster that `MarketProfile::validate`
+refuses (`market.linear_makers`, `market.linear_refill`); a version 15
+block with an empty roster is not what the writer records and is refused
+(`ConfigMismatch`). The writer and `RFullConfig::validate` refuse a
+roster without the funding grid or in a continuous run. The roster is not
+part of the soft continuity identity (`serve`), which keeps the text it
+hashed before, so the first run of a build with it continues the carry of
+a run without it.
+
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the
 initial config and the leveraged account of the liquidation variants
 (its endowment, lots per order, number of orders, first instant and

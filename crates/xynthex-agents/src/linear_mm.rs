@@ -25,8 +25,17 @@
 //!   inventory limit read, with no fill of its own. It applies to the
 //!   instrument it quotes now only; for any other instrument it is a
 //!   no-op, since that maker holds no book there.
+//! - **Requote threshold.** With [`LinearMarketMaker::with_requote_move`]
+//!   it keeps quoting around the mark of its last requote (its anchor)
+//!   until a mark is at least that fraction away from it, so a deep ladder
+//!   is not replaced at every mark. Zero by default: every mark moves it.
+//! - **Refill.** With [`LinearMarketMaker::with_refill`] a fill of its
+//!   instrument asks the host for a [`LmmEvent::Refill`]
+//!   ([`LinearMarketMaker::take_refill`]), which requotes around the
+//!   anchor: the filled levels rest again, at the skew of the new
+//!   position, without waiting for the next mark. Off by default.
 
-use crate::market_maker::{Ladder, MarketMaker, MmEvent, QuoteParams};
+use crate::market_maker::{Ladder, MarketMaker, MmEvent, Pass, QuoteParams};
 use std::collections::BTreeMap;
 use xynthex_core::outputs::CoreOutput;
 use xynthex_driver::agent::{Agent, AgentApi, AgentArrival, AgentDescriptor, ArrivalSink};
@@ -131,8 +140,23 @@ pub enum LmmEvent {
     },
     /// One of its execution reports, or an ADL close of its account.
     Report(CoreOutput),
+    /// One pass of a published mark, for a book with several makers
+    /// ([`MarketMaker::requote_pass`]): the host sends [`Pass::Lead`] to
+    /// every maker and then [`Pass::Follow`], in place of
+    /// [`LmmEvent::Mark`].
+    MarkPass {
+        /// The instrument.
+        instrument: InstrumentId,
+        /// The mark.
+        value: Decimal,
+        /// The pass.
+        pass: Pass,
+    },
     /// A withdraw window opens (`true`) or closes (XM5-11, DES-SCEN 4).
     Withdraw(bool),
+    /// The host's answer to [`LinearMarketMaker::take_refill`]: requote
+    /// around the anchor, so the levels its fills emptied rest again.
+    Refill,
 }
 
 /// A market maker on one linear book.
@@ -150,6 +174,15 @@ pub struct LinearMarketMaker {
     bound: bool,
     /// Listings refused (a future without dated terms).
     refused: u64,
+    /// A mark moves its quotes only when it is at least this fraction away
+    /// from the anchor; zero moves them at every mark.
+    requote_move: Decimal,
+    /// The mark its quotes are built around: the mark of its last requote.
+    anchor: Option<Decimal>,
+    /// A fill of its instrument asks for a refill.
+    refill: bool,
+    /// A fill arrived since the last refill or mark.
+    filled: bool,
     mm: MarketMaker,
 }
 
@@ -164,8 +197,75 @@ impl LinearMarketMaker {
             target: None,
             bound: false,
             refused: 0,
+            requote_move: Decimal::ZERO,
+            anchor: None,
+            refill: false,
+            filled: false,
             mm: MarketMaker::new([]),
         }
+    }
+
+    /// The same maker with level `i` resting `size + i * size_step` lots
+    /// (see [`MarketMaker::with_size_step`]); zero by default.
+    #[must_use]
+    pub fn with_size_step(mut self, size_step: u64) -> Self {
+        self.mm = self.mm.with_size_step(size_step);
+        self
+    }
+
+    /// The same maker moving its quotes only when a mark is at least
+    /// `requote_move` (a fraction of the anchor) away from the mark of its
+    /// last requote. Zero, the default, moves them at every mark.
+    #[must_use]
+    pub const fn with_requote_move(mut self, requote_move: Decimal) -> Self {
+        self.requote_move = requote_move;
+        self
+    }
+
+    /// The same maker asking for a [`LmmEvent::Refill`] after a fill of
+    /// its instrument ([`Self::take_refill`]). Off by default: a filled
+    /// level rests again at the next mark.
+    #[must_use]
+    pub const fn with_refill(mut self, refill: bool) -> Self {
+        self.refill = refill;
+        self
+    }
+
+    /// Whether a fill of its instrument arrived since the last call, the
+    /// last refill or the last mark, for a maker with refill on: the host
+    /// then sends it one [`LmmEvent::Refill`]. Always `false` with refill
+    /// off.
+    pub const fn take_refill(&mut self) -> bool {
+        let due = self.refill && self.filled;
+        self.filled = false;
+        due
+    }
+
+    /// The mark its quotes are built around, once it has one.
+    #[must_use]
+    pub const fn anchor(&self) -> Option<Decimal> {
+        self.anchor
+    }
+
+    /// The lots it rests at `level` of its ladder (0 is the nearest).
+    #[must_use]
+    pub fn lots_at(&self, level: usize) -> Lots {
+        self.mm.lots_at(self.config.size, level)
+    }
+
+    /// The mark to quote around at a published mark of `value`: the anchor
+    /// while `value` is within the requote threshold of it, else `value`,
+    /// the new anchor.
+    fn anchored(&mut self, value: Decimal) -> Decimal {
+        if let Some(a) = self.anchor
+            && self.requote_move > Decimal::ZERO
+            && a > Decimal::ZERO
+            && (value - a).abs() < self.requote_move * a
+        {
+            return a;
+        }
+        self.anchor = Some(value);
+        value
     }
 
     /// The same maker resting `ladder` on its instrument (XM3-16b, CORE 14
@@ -309,6 +409,9 @@ impl LinearMarketMaker {
             // here and no order can rest as an orphan.
             self.mm.forget_instrument(instrument);
             self.target = None;
+            // The next instrument of its book has its own mark.
+            self.anchor = None;
+            self.filled = false;
         }
     }
 }
@@ -337,17 +440,54 @@ impl Agent<LmmEvent> for LinearMarketMaker {
             LmmEvent::Mark { instrument, value } => {
                 if Some(*instrument) == self.target {
                     self.bound = true;
+                    let value = self.anchored(*value);
+                    // A mark requotes every level, the filled ones too.
+                    self.filled = false;
                     self.mm.on_event(
                         api,
                         &MmEvent::Mark {
                             instrument: *instrument,
-                            value: *value,
+                            value,
                         },
                     );
                 }
             }
-            LmmEvent::Report(report) => self.mm.on_event(api, &MmEvent::Report(report.clone())),
+            LmmEvent::MarkPass {
+                instrument,
+                value,
+                pass,
+            } => {
+                if Some(*instrument) == self.target {
+                    // The first pass takes the mark, as `Mark` does; the
+                    // second quotes around the anchor the first one set.
+                    let value = match pass {
+                        Pass::Lead => {
+                            self.bound = true;
+                            self.filled = false;
+                            Some(self.anchored(*value))
+                        }
+                        Pass::Follow => self.anchor,
+                    };
+                    if let Some(value) = value {
+                        self.mm.requote_pass(api, *instrument, value, *pass);
+                    }
+                }
+            }
+            LmmEvent::Report(report) => {
+                if let CoreOutput::Fill(fill) = report
+                    && Some(fill.instrument) == self.target
+                {
+                    self.filled = true;
+                }
+                self.mm.on_event(api, &MmEvent::Report(report.clone()));
+            }
             LmmEvent::Withdraw(on) => self.mm.withdraw(api, *on),
+            LmmEvent::Refill => {
+                self.filled = false;
+                if let (Some(instrument), Some(value)) = (self.target, self.anchor) {
+                    self.mm.on_event(api, &MmEvent::Mark { instrument, value });
+                }
+            }
         }
     }
 }

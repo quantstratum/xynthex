@@ -255,7 +255,7 @@ fn the_configuration_file_reads_and_names_a_wrong_field() {
     assert_eq!(cfg.scenario.external_feeds.len(), 1);
     // XM8-26: `seconds` and `short` carry the market profile, the other
     // presets none.
-    let profile = Some(xynthex_scenarios::rfull::MarketProfile::LIQUID);
+    let profile = Some(xynthex_scenarios::rfull::MarketProfile::LAYERED);
     assert_eq!(cfg.scenario.market, profile);
     let text = config_json(&dir, "1");
     assert!(text.contains(r#""preset": "seconds""#));

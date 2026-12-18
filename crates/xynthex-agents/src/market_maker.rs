@@ -18,6 +18,10 @@
 //!   each `step` ticks behind the one before (CORE 14 "resting depth").
 //!   Level `i` is quoted only while `i + 1` fills of it keep the position
 //!   within `limit`. The default ladder is one level, the X-M2 maker.
+//! - **Growing sizes.** With [`MarketMaker::with_size_step`] level `i` rests
+//!   `size + i * size_step` lots, so a ladder holds more away from the
+//!   mark; the inventory rule counts the lots of the levels up to `i`.
+//!   Zero by default: every level rests `size`.
 //! - **Refresh (XM3-16b).** [`MarketMaker::refresh`] requotes like a mark,
 //!   and also replaces a resting order whose shape did not change, so a
 //!   requote costs one replace a side whatever the move.
@@ -66,6 +70,16 @@ impl Default for Ladder {
     fn default() -> Self {
         Self::ONE
     }
+}
+
+/// One half of a requote in two passes ([`MarketMaker::requote_pass`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    /// The side that leads the move: the asks when the quotes rise, the
+    /// bids when they fall or stay.
+    Lead,
+    /// The other side.
+    Follow,
 }
 
 /// What the market maker receives.
@@ -136,6 +150,9 @@ pub struct MarketMaker {
     /// The instrument, side and level of each of its live orders.
     orders: BTreeMap<OrderId, (InstrumentId, Side, usize)>,
     ladder: Ladder,
+    /// Lots each level adds to the one before; zero rests `size` at every
+    /// level.
+    size_step: u64,
     /// Reports and rejections seen, by kind, for the plan's checks.
     rejected: u64,
     /// Withdrawn (XM5-11, DES-SCEN 4 `withdraw`): no level is targeted, so
@@ -174,6 +191,7 @@ impl MarketMaker {
             books,
             orders: BTreeMap::new(),
             ladder: Ladder::ONE,
+            size_step: 0,
             rejected: 0,
             withdrawn: false,
         }
@@ -200,6 +218,34 @@ impl MarketMaker {
         self.ladder
     }
 
+    /// The same maker with level `i` resting `size + i * size_step` lots:
+    /// more size away from the mark. Zero, the default, rests `size` at
+    /// every level.
+    #[must_use]
+    pub const fn with_size_step(mut self, size_step: u64) -> Self {
+        self.size_step = size_step;
+        self
+    }
+
+    /// The lots each level adds to the one before.
+    #[must_use]
+    pub const fn size_step(&self) -> u64 {
+        self.size_step
+    }
+
+    /// The lots of level `level` of a quote of `size`.
+    fn level_size(size: Lots, size_step: u64, level: usize) -> Lots {
+        let k = u64::try_from(level).unwrap_or(u64::MAX);
+        Lots(size.0.saturating_add(size_step.saturating_mul(k)))
+    }
+
+    /// The lots of its level `level` (0 is the nearest) for a quote of
+    /// `size`.
+    #[must_use]
+    pub fn lots_at(&self, size: Lots, level: usize) -> Lots {
+        Self::level_size(size, self.size_step, level)
+    }
+
     /// Whether it is withdrawn.
     #[must_use]
     pub const fn withdrawn(&self) -> bool {
@@ -217,7 +263,7 @@ impl MarketMaker {
         if on {
             let ids: Vec<InstrumentId> = self.books.keys().copied().collect();
             for id in ids {
-                self.requote(api, id, Decimal::ZERO, false);
+                self.requote(api, id, Decimal::ZERO, false, None);
             }
         }
     }
@@ -296,18 +342,22 @@ impl MarketMaker {
     fn ladder_targets(
         p: &QuoteParams,
         ladder: Ladder,
+        size_step: u64,
         position: i64,
         mark: Decimal,
     ) -> (Vec<Option<Ticks>>, Vec<Option<Ticks>>) {
         let (bid, ask) = Self::targets(p, position, mark);
-        let size = i64::try_from(p.size.0).unwrap_or(i64::MAX);
         let limit = i64::try_from(p.limit).unwrap_or(i64::MAX);
         let mut bids = Vec::new();
         let mut asks = Vec::new();
+        // The lots of the levels up to this one: `size * (i + 1)` with no
+        // size step.
+        let mut reach: i64 = 0;
         for i in 0..ladder.levels.max(1) {
             let k = u128::from(i);
-            let n = i64::from(i).saturating_add(1);
-            let reach = size.saturating_mul(n);
+            let lots =
+                Self::level_size(p.size, size_step, usize::try_from(i).unwrap_or(usize::MAX));
+            reach = reach.saturating_add(i64::try_from(lots.0).unwrap_or(i64::MAX));
             let offset = k.saturating_mul(u128::from(ladder.step));
             let can_buy = position.saturating_add(reach) <= limit;
             let can_sell = position.saturating_sub(reach) >= -limit;
@@ -354,7 +404,25 @@ impl MarketMaker {
         instrument: InstrumentId,
         mark: Decimal,
     ) {
-        self.requote(api, instrument, mark, true);
+        self.requote(api, instrument, mark, true, None);
+    }
+
+    /// One pass of a requote of `instrument` at `mark` as a mark's: the
+    /// side that leads the move, or the other one. A host with several
+    /// makers on a book runs [`Pass::Lead`] on every one of them and then
+    /// [`Pass::Follow`], both at the same mark, so every quote the mark
+    /// left behind steps away before any quote moves toward it and no
+    /// maker trades with another's stale order. The two passes together
+    /// send what one mark sends. A no-op for an instrument it does not
+    /// quote.
+    pub fn requote_pass<S: ArrivalSink<AgentArrival>>(
+        &mut self,
+        api: &mut AgentApi<'_, S>,
+        instrument: InstrumentId,
+        mark: Decimal,
+        pass: Pass,
+    ) {
+        self.requote(api, instrument, mark, false, Some(pass));
     }
 
     fn requote<S: ArrivalSink<AgentArrival>>(
@@ -363,11 +431,13 @@ impl MarketMaker {
         instrument: InstrumentId,
         mark: Decimal,
         force: bool,
+        pass: Option<Pass>,
     ) {
         let Some(p) = self.params.get(&instrument).copied() else {
             return;
         };
         let ladder = self.ladder;
+        let size_step = self.size_step;
         let Some(book) = self.books.get_mut(&instrument) else {
             return;
         };
@@ -375,7 +445,7 @@ impl MarketMaker {
             let n = book.bid.len();
             (vec![None; n], vec![None; n])
         } else {
-            Self::ladder_targets(&p, ladder, book.position, mark)
+            Self::ladder_targets(&p, ladder, size_step, book.position, mark)
         };
         // Move the side that leads first: up, the ask before the bid; down,
         // the bid before the ask; so a quote never crosses its other side.
@@ -390,12 +460,21 @@ impl MarketMaker {
         if rising {
             sides.reverse();
         }
-        for (side, targets) in sides {
+        // In passes, the leading side or the other one. The live prices
+        // the order reads are the confirmed ones, which no report changes
+        // between the two passes of one mark, so both see the same order.
+        let passes = match pass {
+            None => [true, true],
+            Some(Pass::Lead) => [true, false],
+            Some(Pass::Follow) => [false, true],
+        };
+        for ((side, targets), _) in sides.into_iter().zip(passes).filter(|(_, on)| *on) {
             for (level, target) in targets.into_iter().enumerate() {
                 let Some(slot) = book.slot(side, level) else {
                     continue;
                 };
-                Self::requote_slot(api, instrument, side, &p, slot, target, force);
+                let size = Self::level_size(p.size, size_step, level);
+                Self::requote_slot(api, instrument, side, size, slot, target, force);
             }
         }
     }
@@ -404,7 +483,7 @@ impl MarketMaker {
         api: &mut AgentApi<'_, S>,
         instrument: InstrumentId,
         side: Side,
-        p: &QuoteParams,
+        size: Lots,
         slot: &mut Option<Quote>,
         target: Option<Ticks>,
         force: bool,
@@ -414,7 +493,7 @@ impl MarketMaker {
                 let command = AgentCommand::New {
                     instrument,
                     side,
-                    qty: p.size,
+                    qty: size,
                     kind: OrderKind::Limit {
                         price,
                         tif: Tif::Gtc,
@@ -435,18 +514,18 @@ impl MarketMaker {
                     change: None,
                 }),
                 Some(price),
-            ) if force || old != price || qty != p.size => {
+            ) if force || old != price || qty != size => {
                 let command = AgentCommand::Replace {
                     order,
                     price,
-                    qty: p.size,
+                    qty: size,
                 };
                 if api.submit(command).is_ok() {
                     *slot = Some(Quote::Live {
                         order,
                         price: old,
                         qty,
-                        change: Some(Change::Replace(price, p.size)),
+                        change: Some(Change::Replace(price, size)),
                     });
                 }
             }
@@ -510,10 +589,12 @@ impl MarketMaker {
                 limit,
                 ..
             } => {
-                let qty = self.params.get(instrument).map_or(Lots(0), |p| p.size);
+                let size = self.params.get(instrument).map_or(Lots(0), |p| p.size);
+                let size_step = self.size_step;
                 if let Some(book) = self.books.get_mut(instrument) {
                     for (side, slots) in [(Side::Buy, &mut book.bid), (Side::Sell, &mut book.ask)] {
                         for (level, slot) in slots.iter_mut().enumerate() {
+                            let qty = Self::level_size(size, size_step, level);
                             if *slot == Some(Quote::Pending(*cl_ord_id)) {
                                 *slot = Some(Quote::Live {
                                     order: *order,
@@ -629,7 +710,7 @@ impl Agent<MmEvent> for MarketMaker {
     ) {
         match event {
             MmEvent::Mark { instrument, value } => {
-                self.requote(api, *instrument, *value, false);
+                self.requote(api, *instrument, *value, false, None);
             }
             MmEvent::Report(report) => {
                 self.on_report(report);
@@ -647,7 +728,7 @@ impl Agent<MmEvent> for MarketMaker {
                 {
                     let ids: Vec<InstrumentId> = self.books.keys().copied().collect();
                     for id in ids {
-                        self.requote(api, id, Decimal::ZERO, false);
+                        self.requote(api, id, Decimal::ZERO, false, None);
                     }
                 }
             }

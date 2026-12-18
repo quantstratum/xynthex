@@ -14,7 +14,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_GRID, fingerprint_input, replay_any, resim, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_MAKERS, fingerprint_input, replay_any, resim, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
     AFTER_EXPIRY, CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config,
@@ -257,11 +257,12 @@ fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
     (live, hub.0)
 }
 
-/// The run's record replays and re-simulates to its hashes, at version 14.
+/// The run's record replays and re-simulates to its hashes, at version 15
+/// (the preset has a roster of makers).
 fn replays(runs: &Path, name: &str, cfg: &RFullConfig, live: &RFullRun) {
     let dir = runs.join(name);
     let m = write_rfull_run(&dir, cfg, live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_GRID);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_MAKERS);
     assert!(
         replay_any(&dir, &fingerprint_input(), false).is_ok(),
         "{name}"
