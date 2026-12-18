@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The chart shows the whole stored history at every timeframe, not two hours: a timeframe above one second now reads its own bars from `GET /api/v1/candles/{id}?tf=<tf>` (earlier runs included, from the history store) instead of folding the 7,200 one second bars the client keeps, so 15m showed about 9 bars and EMA 20/50, Bollinger, RSI and MACD said "needs N bars". The newest 500 bars or more are read on opening the timeframe, older pages as the chart is scrolled back (up to 10,000 bars per timeframe); the live trades merge into the newest bar at the answer's cut (`instSeq`) as before. The timeframe selector adds 1h, 4h and 1d.
+
 ## [1.2.12] - 2026-12-17
 
 ### Added

@@ -2,11 +2,11 @@
 // The candle chart takes the theme's colours when it is first mounted, not
 // only on a theme change: the palette is applied once the chart exists.
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { CandleSeries } from '../src/store/candles';
+import { CandleSeries, FRAME_AUTO, FRAME_KEPT } from '../src/store/candles';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument, MarketStore } from '../src/store/market';
-import { publishedFromWire } from '../src/units';
+import { publishedFromWire, type Lots, type Ticks } from '../src/units';
 import {
   CandleChart,
   PRINT_CHART_H,
@@ -385,5 +385,99 @@ describe('QA: order lines, the time axis and the indicator chips', () => {
     expect(
       [...menu.querySelectorAll('[role="menuitemcheckbox"]')].map((b) => b.textContent),
     ).toEqual(['RSI 14', 'MACD']);
+  });
+});
+
+// The chart at 15m reads the timeframe's own history: the indicators have
+// their bars, not the nine 15m bars two hours of one second bars made.
+describe('a timeframe above one second reads its own history', () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      {} as unknown as CanvasRenderingContext2D,
+    );
+    localStorage.setItem('xynthex.chart.v1', JSON.stringify({ tf: 900 }));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.removeItem('xynthex.chart.v1');
+  });
+  const S = 1_000_000_000n;
+  const T0 = 1_806_019_200n * S;
+
+  /** Two hours of one second bars (nine 15m buckets), and a 15m series of `n` merged bars. */
+  function series(n: number) {
+    const base = new CandleSeries();
+    for (let i = 0n; i < 7_200n; i += 60n)
+      base.add(T0 + 2_000n * 900n * S + (450n + i) * S, 1_000n as Ticks, 1n as Lots);
+    const frame = new CandleSeries(900, FRAME_KEPT, FRAME_AUTO);
+    frame.restart(5n);
+    const live = new CandleSeries(900, FRAME_KEPT);
+    for (let i = 0n; i < BigInt(n); i++)
+      live.add(T0 + i * 900n * S, (1_000n + (i % 7n)) as Ticks, 1n as Lots);
+    return { base, frame, history: live.bars() };
+  }
+
+  function show(base: CandleSeries, frame: CandleSeries) {
+    const calls: string[] = [];
+    const s = {
+      ...(store as unknown as Record<string, unknown>),
+      candleSeries: (_id: number, tf = 1) => (tf === 900 ? frame : base),
+      candles: () => base.bars(),
+      wantCandleHistory: (id: number, on: boolean, tf?: number) => {
+        calls.push(`want ${String(id)} ${String(on)} ${String(tf)}`);
+      },
+      loadCandleHistory: (id: number, tf?: number) => {
+        calls.push(`load ${String(id)} ${String(tf)}`);
+        return Promise.resolve();
+      },
+    } as unknown as MarketStore;
+    const orders = new OrdersClient({
+      url: 'u',
+      token: 't',
+      socket: new FakeNet().factory,
+      timers: new FakeTimers(),
+    });
+    return { calls, view: render(<CandleChart store={s} orders={orders} id={42} />) };
+  }
+
+  it('offers 1h, 4h and 1d', () => {
+    const { base, frame } = series(0);
+    show(base, frame);
+    const group = screen.getByRole('group', { name: 'timeframe' });
+    expect([...group.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      '1s',
+      '5s',
+      '15s',
+      '1m',
+      '5m',
+      '15m',
+      '1h',
+      '4h',
+      '1d',
+    ]);
+  });
+
+  it('until the 15m history merges the one second bars stand in; then the indicators have their bars', () => {
+    const { base, frame, history } = series(600);
+    const first = show(base, frame);
+    expect(first.calls).toEqual(['want 42 true 900', 'load 42 900']);
+    // Nine 15m bars from two hours of one second bars: the indicators wait.
+    expect(screen.getAllByText('needs 20 bars (9)').length).toBeGreaterThan(0);
+    first.view.unmount();
+    expect(
+      frame.mergeHistory(frame.generation(), {
+        bars: history,
+        older: true,
+        cut: 9n,
+        viewSeq: 9n,
+        runId: 'r',
+        sinceT: T0,
+        volume: 0n as Lots,
+        pq: 0n,
+      }),
+    ).toBe('merged');
+    show(base, frame);
+    expect(screen.queryByText(/needs \d+ bars/)).toBeNull();
   });
 });

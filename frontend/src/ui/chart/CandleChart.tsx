@@ -433,26 +433,41 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
   };
   const instrument = store.instrument(id);
   const series = store.candleSeries(id);
-  const shape = series?.shape() ?? 0;
+  const baseShape = series?.shape() ?? 0;
+  // A timeframe above one second has its own series, read from the server
+  // at that timeframe: its history reaches back as far as the store
+  // holds, not only the one second bars kept (two hours). Until its first
+  // page merges, the one second bars stand in for it.
+  const frame = tf === 1 ? series : store.candleSeries(id, tf);
+  const framed = tf !== 1 && frame !== undefined && frame.hasHistory();
+  // The bars' change signal: of the series the bars come from (two ranges,
+  // so a switch between them is a change too).
+  const shape = framed ? frame.shape() * 2 + 1 : baseShape * 2;
   // The run's history before this client's trades (XM8-24): loaded for
   // each generation of the series (a new subscription or resnapshot).
   const generation = series?.generation() ?? -1;
-  const historyState = series?.historyState() ?? 'none';
+  const frameGeneration = frame?.generation() ?? -1;
+  const historyState = (tf === 1 ? series : frame)?.historyState() ?? 'none';
   useEffect(() => {
-    store.wantCandleHistory(id, true);
+    store.wantCandleHistory(id, true, tf);
     return () => {
-      store.wantCandleHistory(id, false);
+      store.wantCandleHistory(id, false, tf);
     };
-  }, [store, id]);
+  }, [store, id, tf]);
   useEffect(() => {
-    if (generation >= 0) void store.loadCandleHistory(id);
-  }, [store, id, generation]);
+    if (generation >= 0) void store.loadCandleHistory(id, tf);
+  }, [store, id, tf, generation, frameGeneration]);
   const bars = useMemo(
-    () => aggregate(store.candles(id), tf),
+    () => (framed ? frame.bars().slice() : aggregate(store.candles(id), tf)),
     // `version` and `shape` are the store's change signals.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [store, id, tf, version, shape],
+    [store, id, tf, version, shape, framed],
   );
+  // Scrolled back to the oldest bars: the next older page of the timeframe.
+  const older = () => {
+    const s = tf === 1 ? series : frame;
+    if (s?.hasOlder() === true) void store.loadOlderCandles(id, tf);
+  };
   const drawable = useMemo(() => canDraw(), []);
   const scale = useMemo(
     () => (instrument === undefined ? null : scaleOf(instrument.tick, instrument.lot)),
@@ -479,7 +494,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
     return sumsGeometry(pq > 0n ? pq : 0n, volume > 0n ? volume : 0n, scale);
     // `version` and `shape` are the store's change signals.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, id, scale, version, shape]);
+  }, [store, id, scale, version, baseShape]);
   const run = useMemo(() => {
     if (scale === null) return [];
     const own = new Map(
@@ -763,6 +778,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                   kind={kind}
                   tf={tf}
                   shape={shape}
+                  onOlder={older}
                   orders={orders}
                   store={store}
                   onHover={setHover}
@@ -796,6 +812,8 @@ interface CanvasProps {
   readonly kind: ChartKind;
   readonly tf: Timeframe;
   readonly shape: number;
+  /** The chart scrolled back to its oldest bars: older ones may be read. */
+  readonly onOlder: () => void;
   readonly orders: OrdersClient;
   readonly store: MarketStore;
   readonly onHover: (t: number | null) => void;
@@ -993,6 +1011,9 @@ function PositionLegend({
   );
 }
 
+/** Older bars are read once the view's left edge is this close to the oldest bar held. */
+export const OLDER_AT_BARS = 50;
+
 /** What the last data push covered: an update of the last bar is enough while these hold. */
 interface Pushed {
   readonly tf: Timeframe;
@@ -1012,6 +1033,7 @@ function Canvas({
   kind,
   tf,
   shape,
+  onOlder,
   orders,
   store,
   onHover,
@@ -1038,6 +1060,11 @@ function Canvas({
   const sessionVersion = useAccountVersion(orders, 'session');
   /** The bars pushed to the chart: the newest one's logical index is this less one. */
   const barCount = useRef(0);
+  /** The latest `onOlder`, for the range listener made once. */
+  const olderRef = useRef(onOlder);
+  useEffect(() => {
+    olderRef.current = onOlder;
+  });
   /** The newest bar is out of view (scrolled back): the scroll to real time button shows. */
   const [away, setAway] = useState(false);
 
@@ -1137,7 +1164,9 @@ function Canvas({
     const frame = macdFrame;
     const onRange = () => {
       scheduleMacdTicks(h, macdKey, frame);
-      setAway(lastBarOutOfView(chart.timeScale().getVisibleLogicalRange(), barCount.current));
+      const range = chart.timeScale().getVisibleLogicalRange();
+      setAway(lastBarOutOfView(range, barCount.current));
+      if (range !== null && range.from < OLDER_AT_BARS) olderRef.current();
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
     return () => {
