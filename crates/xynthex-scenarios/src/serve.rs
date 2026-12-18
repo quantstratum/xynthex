@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use std::collections::BTreeMap;
+use xynthex_core::reference::CarriedFixings;
 use xynthex_core::sessions::{
     ExternalAccount, MAX_EXTERNAL_ACCOUNTS, MAX_EXTERNAL_ENDOWMENT, MAX_INBOUND_LATENCY_NS,
     RESERVED_ACCOUNT,
@@ -760,22 +761,42 @@ pub struct Carry {
     /// The hash of the configuration a continuation must share
     /// ([`scenario_identity`]).
     pub identity: String,
+    /// The settlement windows open at the run's end (ADR 0025 addendum):
+    /// per expiry after `t` whose window opened before it, its start, the
+    /// samples fixed by then (this run's and the ones it carried) and
+    /// their exact sum. `None` in a carry written before they were
+    /// recorded: a window open at the next start is then cut to that run.
+    pub windows: Option<Vec<CarriedFixings>>,
 }
 
 impl Carry {
     /// The carry as `carry.json` holds it: integers and decimals as strings.
     #[must_use]
     pub fn to_json(&self) -> String {
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "version": 2,
             "t": self.t.0.to_string(),
             "index": self.index.to_string(),
             "fundamental": self.fundamental.to_string(),
             "preset": self.preset,
             "identity": self.identity,
-        })
-        .to_string()
-            + "\n"
+        });
+        // Optional, so a carry of this version reads with or without it
+        // (an older build ignores it).
+        if let Some(windows) = &self.windows {
+            v["windows"] = windows
+                .iter()
+                .map(|w| {
+                    serde_json::json!({
+                        "expiry": w.expiry.0.to_string(),
+                        "start": w.start.0.to_string(),
+                        "count": w.count.to_string(),
+                        "sum": w.sum.to_string(),
+                    })
+                })
+                .collect();
+        }
+        v.to_string() + "\n"
     }
 
     /// Reads `carry.json`; `None` if a field is missing or wrong.
@@ -786,12 +807,32 @@ impl Carry {
             return None;
         }
         let dec = |f: &str| v[f].as_str()?.parse::<Decimal>().ok();
+        let int = |x: &serde_json::Value| x.as_str()?.parse::<u64>().ok();
+        let window = |w: &serde_json::Value| -> Option<CarriedFixings> {
+            let w = CarriedFixings {
+                expiry: SimTime(int(&w["expiry"])?),
+                start: SimTime(int(&w["start"])?),
+                count: int(&w["count"])?,
+                sum: w["sum"].as_str()?.parse::<Decimal>().ok()?,
+            };
+            (w.start < w.expiry && w.sum >= Decimal::ZERO).then_some(w)
+        };
+        let windows = match &v["windows"] {
+            serde_json::Value::Null => None,
+            w => Some(
+                w.as_array()?
+                    .iter()
+                    .map(window)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+        };
         let carry = Self {
             t: SimTime(v["t"].as_str()?.parse().ok()?),
             index: dec("index")?,
             fundamental: dec("fundamental")?,
             preset: v["preset"].as_str()?.to_owned(),
             identity: v["identity"].as_str()?.to_owned(),
+            windows,
         };
         (carry.fundamental > Decimal::ZERO && carry.index > Decimal::ZERO).then_some(carry)
     }
@@ -1004,6 +1045,19 @@ pub fn continue_from_carry(cfg: &mut ServeConfig) -> (Continued, Vec<String>) {
             skipped = true;
         }
     }
+    // A declared start or value breaks the continuity the samples need:
+    // the windows are cut to the run, as without a carry.
+    if !c.explicit_start && !c.explicit_s0 && scenario.rolls_in_run() {
+        scenario.carried_fixings = carried_windows(&scenario, &carry, &mut warnings);
+    }
+    if !scenario.carried_fixings.is_empty()
+        && let Err(field) = scenario.validate_serve()
+    {
+        warnings.push(format!(
+            "the carried settlement windows are refused ({field}): an open window is cut to this run"
+        ));
+        scenario.carried_fixings.clear();
+    }
     if let Err(field) = scenario.validate_serve() {
         return (
             Continued::Fallback(format!("the carried start is refused: {field}")),
@@ -1018,6 +1072,125 @@ pub fn continue_from_carry(cfg: &mut ServeConfig) -> (Continued, Vec<String>) {
         Continued::Carried(carry, start)
     };
     (continued, warnings)
+}
+
+/// The settlement windows a run continued at `scenario.start` takes from
+/// `carry` (ADR 0025 addendum): per expiry it lists whose window `(T - W,
+/// T]` opened before its start, the samples fixed so far, so the window
+/// keeps its full extent and settles at the TWAP of all of it.
+///
+/// A window the carry recorded goes on from its start with its count and
+/// sum. One that opened after the previous run's last instant starts at
+/// `T - W` with none. The samples after the previous run's last fixing,
+/// up to and with the start, are the index the previous run ended at: a
+/// run fixes from one second after its start, its index at the start is
+/// that carried index (`I_{t_0} = S_0`), and no run published another in
+/// between (ECON 7: a stale index is still a sample). That is the
+/// start's own sample at every run change, and more after a stop or a
+/// deploy, which ends a run off the schedule grid (the start is aligned
+/// up to it); those are logged.
+/// A carry an older build wrote records no window: every open window is
+/// cut to the run's span, `(t_0, T]`, as that build did. A window the
+/// carry does not account for (one inconsistent with the start) is cut
+/// the same way, with a warning.
+fn carried_windows(
+    scenario: &RFullConfig,
+    carry: &Carry,
+    warnings: &mut Vec<String>,
+) -> Vec<CarriedFixings> {
+    let t0 = scenario.start;
+    let delta = crate::rm2::constants().reference.fixing_interval.0;
+    let cal = &scenario.calendar;
+    let Ok(grid) = xynthex_core::calendar::grid_at(cal, t0, true) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for n in grid.option_days() {
+        let Ok(expiry) = cal.expiry(n) else {
+            continue;
+        };
+        let Some(open) = expiry.0.checked_sub(scenario.window.0) else {
+            continue;
+        };
+        if open >= t0.0 || delta == 0 {
+            // Not open at the start: the run takes the whole window.
+            continue;
+        }
+        let cut = |why: &str| {
+            format!(
+                "the settlement window of expiry {} is cut to this run: {why}",
+                expiry.0
+            )
+        };
+        let recorded = carry
+            .windows
+            .as_ref()
+            .and_then(|ws| ws.iter().find(|w| w.expiry == expiry));
+        let (start, count, sum) = match (&carry.windows, recorded) {
+            // A carry an older build wrote: cut, as that build did.
+            (None, _) => continue,
+            (Some(_), Some(w)) => (w.start.0, w.count, w.sum),
+            (Some(_), None) if open >= carry.t.0 => (open, 0, Decimal::ZERO),
+            (Some(_), None) => {
+                warnings.push(cut("the carry does not record its fixings"));
+                continue;
+            }
+        };
+        let last = count.checked_mul(delta).and_then(|d| start.checked_add(d));
+        let Some(last) = last.filter(|l| {
+            start >= open
+                && *l <= t0.0
+                && (expiry.0 - start).is_multiple_of(delta)
+                && (t0.0 - l).is_multiple_of(delta)
+        }) else {
+            warnings.push(cut("its carried fixings do not end at the start"));
+            continue;
+        };
+        let gap = (t0.0 - last) / delta;
+        let filled = Decimal::from(gap)
+            .checked_mul(carry.index)
+            .and_then(|g| g.checked_add(sum));
+        let (Some(sum), Some(count)) = (filled, count.checked_add(gap)) else {
+            warnings.push(cut("its sum overflows"));
+            continue;
+        };
+        if count == 0 {
+            continue;
+        }
+        if gap > 1 {
+            warnings.push(format!(
+                "the settlement window of expiry {}: {gap} sample(s) between the previous run's last fixing and the start fixed at the carried index {}",
+                expiry.0, carry.index
+            ));
+        }
+        out.push(CarriedFixings {
+            expiry,
+            start: SimTime(start),
+            count,
+            sum,
+        });
+    }
+    out
+}
+
+/// The settlement windows open at a run's end (ADR 0025 addendum): each
+/// window of an expiry after `t` that opened before `t`, with the samples
+/// fixed by then. A window whose sum no `Decimal` holds exactly is left
+/// out: the next run cuts it to its own span.
+fn open_windows(live: &crate::rfull::RFullRun, t: SimTime) -> Vec<CarriedFixings> {
+    live.venue
+        .references()
+        .windows()
+        .filter(|w| w.start() < t && w.expiry() > t)
+        .filter_map(|w| {
+            Some(CarriedFixings {
+                expiry: w.expiry(),
+                start: w.start(),
+                count: w.fixed_count(),
+                sum: w.exact_sum().ok()?,
+            })
+        })
+        .collect()
 }
 
 /// The first option expiry listed at the scenario's start, the one
@@ -2010,9 +2183,14 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     })
 }
 
-/// The carry of a run that ended: `None` if it applied no fundamental
-/// step.
-fn carry_of(preset: &str, scenario: &RFullConfig, live: &crate::rfull::RFullRun) -> Option<Carry> {
+/// The carry of a run that ended (what `serve` writes to `carry.json`
+/// once the run is committed): `None` if it applied no fundamental step.
+#[must_use]
+pub fn carry_of(
+    preset: &str,
+    scenario: &RFullConfig,
+    live: &crate::rfull::RFullRun,
+) -> Option<Carry> {
     let t = live.results.as_ref().and_then(|r| r.final_t)?;
     let fundamental = live.venue.fundamental()?;
     Some(Carry {
@@ -2021,6 +2199,7 @@ fn carry_of(preset: &str, scenario: &RFullConfig, live: &crate::rfull::RFullRun)
         fundamental,
         preset: preset.to_owned(),
         identity: scenario_identity(preset, scenario),
+        windows: Some(open_windows(live, t)),
     })
 }
 
@@ -3562,6 +3741,7 @@ mod tests {
                 fundamental: Decimal::ONE_THOUSAND,
                 preset: "seconds".to_owned(),
                 identity: identity.clone(),
+                windows: None,
             }
             .write(&runs.join(CARRY_FILE))
             .expect("carry");

@@ -7,6 +7,8 @@
 //! come from the integer generator around its rule 3 forward
 //! `F_model(t_0, T)`, which the caller supplies, so the plan reads no book.
 
+use std::collections::BTreeMap;
+
 use crate::calendar::{
     Calendar, CalendarError, Grid, NS_PER_DAY, StrikeParams, grid_at, initial_grid, window,
 };
@@ -74,9 +76,17 @@ pub struct GridListing {
     /// `t_0` is listed, not only those past `t_0 + min_listing_lead`, so a
     /// run continued from another holds the expiries that run listed and
     /// settles them. An expiry whose window `(T - W, T]` opens before `t_0`
-    /// is listed with its window cut to `(t_0, T]`
-    /// ([`GridListing::window_at`]). `false` keeps the ECON 3.6 lead.
+    /// keeps the window carried from the runs before
+    /// ([`GridListing::window_starts`]), or else is listed with its window
+    /// cut to `(t_0, T]` ([`GridListing::window_at`]). `false` keeps the
+    /// ECON 3.6 lead.
     pub near_at_start: bool,
+    /// The windows that opened in earlier runs (ADR 0025 addendum), by
+    /// expiry: their start. Such an expiry listed at `t_0` keeps the
+    /// window `(start, T]`, `start` its true start `T - W` unless the first
+    /// run that fixed it started inside it; the reference engine starts it
+    /// from the samples those runs fixed. Empty everywhere else.
+    pub window_starts: BTreeMap<SimTime, SimTime>,
     /// Underlying (`XYZ`).
     pub underlying: AssetCode,
     /// Quote and settlement currency (`USDC`).
@@ -113,11 +123,28 @@ impl GridListing {
         self.strikes.validate_with(&self.calendar)?;
         let grid = self.start_grid(t0)?;
         // A cut window is a positive multiple of the fixing interval too.
-        for n in grid.option_days() {
-            let w = self.window_at(self.calendar.expiry(n)?, t0);
+        let listed: Vec<SimTime> = grid
+            .option_days()
+            .iter()
+            .map(|n| self.calendar.expiry(*n))
+            .collect::<Result<_, _>>()?;
+        for expiry in &listed {
+            let w = self.window_at(*expiry, t0);
             if w.0 == 0 || !w.0.is_multiple_of(delta.0) {
                 return Err(ListingPlanError::Calendar(CalendarError::Sampling(
                     "the window must be a positive multiple of the fixing interval",
+                )));
+            }
+        }
+        // A carried window opened before `t_0`, inside `W`, on a listed
+        // expiry.
+        for (expiry, start) in &self.window_starts {
+            if !listed.contains(expiry)
+                || *start >= t0
+                || expiry.since(*start).is_none_or(|w| w > self.window)
+            {
+                return Err(ListingPlanError::Calendar(CalendarError::Sampling(
+                    "a carried window must open before t_0, within W, on a listed expiry",
                 )));
             }
         }
@@ -143,9 +170,15 @@ impl GridListing {
     /// `min(W, T - t)`. It is `W` for every listing with the ECON 3.6 lead
     /// (`W <= min_listing_lead <= T - t`); only an expiry listed at `t_0`
     /// with [`GridListing::near_at_start`] inside its window gets the cut
-    /// window `(t, T]`.
+    /// window `(t, T]`, unless the window opened in an earlier run
+    /// ([`GridListing::window_starts`]): it keeps `(start, T]`.
     #[must_use]
     pub fn window_at(&self, expiry: SimTime, t: SimTime) -> SimDuration {
+        if let Some(start) = self.window_starts.get(&expiry)
+            && *start < t
+        {
+            return SimDuration(expiry.0.saturating_sub(start.0));
+        }
         SimDuration(self.window.0.min(expiry.0.saturating_sub(t.0)))
     }
 }
@@ -287,9 +320,17 @@ impl<'a> Builder<'a> {
     pub fn terms(&self, n: i64) -> Result<DatedTerms, ListingPlanError> {
         let cal = &self.params.calendar;
         let expiry = cal.expiry(n)?;
+        // A window that opened in an earlier run (ADR 0025 addendum) was
+        // listed by then: the listing time is its start, so the window
+        // fits between listing and expiry.
+        let listing_time = self
+            .params
+            .window_starts
+            .get(&expiry)
+            .map_or(self.t, |start| self.t.min(*start));
         Ok(DatedTerms {
             expiry,
-            listing_time: self.t,
+            listing_time,
             settlement_window: self.params.window_at(expiry, self.t),
             date_key: date_key(cal, n)?,
         })

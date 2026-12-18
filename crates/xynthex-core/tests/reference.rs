@@ -215,6 +215,109 @@ fn fixings_run_over_the_open_closed_window_and_give_a_t() {
     );
 }
 
+/// ADR 0025 addendum: a window carried across runs. Run one fixes the
+/// first sample (100) and ends; the engine of run two, started from it
+/// at the next instant, fixes the other two and settles at the TWAP of
+/// all three, as one run would; a third run started after the second
+/// sample does the same. A listing at an instant the carried samples do
+/// not end at is refused.
+#[test]
+fn a_window_carried_across_runs_settles_at_the_twap_of_all_of_it() {
+    use xynthex_core::reference::CarriedFixings;
+    let v = venue();
+    let router = v.ex.router();
+    let future = spec(FUT, InstrumentKind::Future);
+    let start = sec(EXPIRY_S - 3);
+    // Run one, from the window's start: the first sample.
+    let mut one = engine();
+    one.list(&future, start).unwrap();
+    one.update_index(sec(EXPIRY_S - 2), Some(dec!(100)), router)
+        .unwrap();
+    assert_eq!(one.fix(sec(EXPIRY_S - 2)).unwrap()[0].k, 1);
+    let open: Vec<_> = one.windows().collect();
+    assert_eq!(open.len(), 1);
+    let carried = CarriedFixings {
+        expiry: open[0].expiry(),
+        start: open[0].start(),
+        count: open[0].fixed_count(),
+        sum: open[0].exact_sum().unwrap(),
+    };
+    assert_eq!(
+        carried,
+        CarriedFixings {
+            expiry: sec(EXPIRY_S),
+            start,
+            count: 1,
+            sum: dec!(100),
+        }
+    );
+    // Run two, from that instant.
+    let mut two = engine().with_carried_fixings(&[carried]).unwrap();
+    two.list(&future, sec(EXPIRY_S - 2)).unwrap();
+    let window = two.fixings(sec(EXPIRY_S)).unwrap();
+    assert_eq!((window.fixed_count(), window.open_count()), (1, 2));
+    two.update_index(sec(EXPIRY_S - 1), Some(dec!(101)), router)
+        .unwrap();
+    // The run's first sample is the window's second.
+    assert_eq!(two.fix(sec(EXPIRY_S - 1)).unwrap()[0].k, 2);
+    let after_two = two.windows().next().unwrap();
+    let third = CarriedFixings {
+        count: after_two.fixed_count(),
+        sum: after_two.exact_sum().unwrap(),
+        ..carried
+    };
+    assert_eq!((third.count, third.sum), (2, dec!(201)));
+    two.update_index(sec(EXPIRY_S), Some(dec!(103)), router)
+        .unwrap();
+    assert_eq!(two.fix(sec(EXPIRY_S)).unwrap()[0].k, 3);
+    let decimals = PublicationDecimals::default();
+    let window = two.fixings(sec(EXPIRY_S)).unwrap();
+    assert_eq!(window.fixed(), &[dec!(101), dec!(103)]);
+    assert_eq!(window.carried(), (1, dec!(100)));
+    // (100 + 101 + 103) / 3, as one run settles it.
+    assert_eq!(
+        window.settlement(&decimals).unwrap(),
+        Some(dec!(101.333333))
+    );
+    let marks = two.marks(sec(EXPIRY_S), router).unwrap();
+    let mark = marks.iter().find(|m| m.instrument == FUT).unwrap();
+    assert_eq!(
+        (mark.value, mark.branch),
+        (dec!(101.333333), MarkBranch::Settled)
+    );
+    // Run three, after the second sample: across three runs.
+    let mut three = engine().with_carried_fixings(&[third]).unwrap();
+    three.list(&future, sec(EXPIRY_S - 1)).unwrap();
+    three
+        .update_index(sec(EXPIRY_S), Some(dec!(103)), router)
+        .unwrap();
+    assert_eq!(three.fix(sec(EXPIRY_S)).unwrap()[0].k, 3);
+    assert_eq!(
+        three
+            .fixings(sec(EXPIRY_S))
+            .unwrap()
+            .settlement(&decimals)
+            .unwrap(),
+        Some(dec!(101.333333))
+    );
+    // A listing the carried samples do not end at, and two entries of one
+    // expiry, are refused.
+    let mut off = engine().with_carried_fixings(&[carried]).unwrap();
+    assert!(matches!(
+        off.list(&future, sec(EXPIRY_S - 1)),
+        Err(ReferenceError::InvalidParam(_))
+    ));
+    assert!(engine().with_carried_fixings(&[carried, third]).is_err());
+    assert!(
+        engine()
+            .with_carried_fixings(&[CarriedFixings {
+                count: 0,
+                ..carried
+            }])
+            .is_err()
+    );
+}
+
 #[test]
 fn a_skipped_fixing_halts() {
     let v = venue();

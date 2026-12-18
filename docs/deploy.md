@@ -98,7 +98,9 @@ the simulated instant of the run's last input, its last published index,
 its last fundamental value, the preset and a hash of the configuration a
 continuation must share (the calendar, the fundamental's parameters, the
 strike rule, the fundamental step, the funding and premium intervals, the
-market profile). A run killed or failed before its commit leaves the
+market profile), and per expiry whose settlement window is open, the
+window's start and the count and exact sum of its fixings so far
+(`windows`, below). A run killed or failed before its commit leaves the
 previous carry.
 
 The next run starts at the carried instant rounded up to the schedule
@@ -137,9 +139,18 @@ Runs contain their expiries (ADR 0025): the `seconds` and `short`
 presets set `allow_roll`, so a continued run keeps its carried start
 whatever falls in its span. Its listing at the start has no lead: every
 expiry after the start is listed, so a date listed by one run stays
-listed in the next until it settles, and an expiry whose 30 minute
-settlement window opened before the start is listed with its window cut
-to the part inside the run. At 08:00 UTC the run settles the expiring
+listed in the next until it settles. An expiry whose 30 minute
+settlement window opened before the start keeps the whole window (ADR
+0025 addendum): the run carries the fixings the runs before it took
+there (their count and exact sum, from `carry.json` into its manifest),
+lists it with its full `settlementWindow` and settles at the average of
+all of them. The sample at a run's start is its initial index, the
+previous run's last. After a stop or a deploy inside the window, the
+seconds between the stopped run's last fixing and the next start (at
+most a minute) are fixed at that index too, and `serve` logs how many. A
+run that does not continue (no or a refused carry, one from an older
+build, a declared `start` or `s0`) lists such an expiry with its window
+cut to the part inside the run, as before. At 08:00 UTC the run settles the expiring
 instruments at the average of their fixings (resting orders and triggers
 cancelled, positions closed, books released), lists the next date and
 trading goes on; the bots drop an expiry when its window opens and the

@@ -63,6 +63,7 @@ fn write_carry(runs: &Path, cfg: &ServeConfig, t: SimTime, index: Decimal) -> Ca
         fundamental: index,
         preset: "seconds".to_owned(),
         identity: scenario_identity("seconds", &cfg.scenario),
+        windows: None,
     };
     carry.write(&runs.join(CARRY_FILE)).unwrap();
     carry

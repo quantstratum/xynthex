@@ -108,11 +108,16 @@ an expiry settles it at that instant:
 
 - The settlement price is the average of the index fixings, one a
   second, over the instrument's `settlementWindow` (30 minutes) before
-  the expiry. A run that starts inside that window lists the expiry
-  with its window cut to the part inside the run (from the start to the
-  expiry), and its instruments' `settlementWindow` says so. The
-  market data stream sends each `fixing` and then a `settlement` with
-  the price.
+  the expiry, whichever runs took them: a run that starts inside the
+  window carries the fixings the runs before it took, lists the expiry
+  with its full `settlementWindow` and a `listingTime` at the window's
+  start, and settles at the average of the whole window. Its `fixing`
+  messages go on from the previous run's count (`k` is the sample's
+  number in the window). Only a run that does not continue from the one
+  before (after a failure, for instance) lists the expiry with its window
+  cut to the part inside the run (from the start to the expiry), and its
+  instruments' `settlementWindow` says so. The market data stream sends
+  each `fixing` and then a `settlement` with the price.
 - Your resting orders on the expiring instruments are cancelled:
   `orderDone` with `cancelReason` `expired` (FIX tag 58 `Expired`, SBE
   `cancelReason` 11). Your triggers on them are cancelled with
