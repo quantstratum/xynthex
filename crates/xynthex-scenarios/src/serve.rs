@@ -827,8 +827,35 @@ impl Carry {
 /// the strike rule but its centre value, the funding and premium
 /// intervals, the market profile) and the preset's name. Seed, length and
 /// start may differ.
+///
+/// Of the market profile it takes the sizes, spreads and ladder of the
+/// base makers, the option surface and the noise weights, written as the
+/// profile was before it had a roster of linear makers
+/// ([`crate::rfull::LinearMakers`]): the makers start every run flat, so a
+/// run continues the index, the clock and the accounts of one with another
+/// roster, and the first run of a build with the roster continues the
+/// carry of the run before it. A test pins the identity of the `seconds`
+/// preset.
 #[must_use]
 pub fn scenario_identity(preset: &str, s: &RFullConfig) -> String {
+    /// The identity's part of a market profile, written as the derived
+    /// `Debug` of the profile before the roster: its name and those field
+    /// names are in the hashed text.
+    struct Market(crate::rfull::MarketProfile);
+    impl std::fmt::Debug for Market {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let m = &self.0;
+            f.debug_struct("MarketProfile")
+                .field("linear_size", &m.linear_size)
+                .field("linear_half_spread", &m.linear_half_spread)
+                .field("linear_ladder", &m.linear_ladder)
+                .field("options_half_spread", &m.options_half_spread)
+                .field("vol", &m.vol)
+                .field("noise_weights", &m.noise_weights)
+                .finish()
+        }
+    }
+    let market = s.market.map(Market);
     let c = &s.calendar;
     let f = &s.fundamental;
     let k = &s.strikes;
@@ -853,7 +880,7 @@ pub fn scenario_identity(preset: &str, s: &RFullConfig) -> String {
         k.refresh_interval.map(|d| d.0),
         s.funding.0,
         s.premium_interval.0,
-        s.market,
+        market,
     );
     xynthex_tape::manifest::hash_bytes(text.as_bytes())[..16]
         .iter()
@@ -2256,8 +2283,9 @@ pub struct BadConfigFile(pub &'static str);
 /// minutes), `rm3_days` (with `length` in days), `rm3`, `b4` and
 /// `continuous` (XM9-M4; an optional `length` in days, none for a run
 /// with no end in practice).
-/// `seconds` and `short` run with [`MarketProfile::LIQUID`] (XM8-26): a
-/// live market a trader can read, several levels a side and an option
+/// `seconds` and `short` run with [`MarketProfile::LAYERED`] (XM8-26): a
+/// live market a trader can read, several makers on every linear book
+/// resting depth at different distances from the mark, and an option
 /// surface at the fundamental's volatility. A feed's
 /// `set` is `"listed"`, `{ "fixed": [ids] }` or `{ "options_of": ns }`; its
 /// `latency` `{ "fixed_ns": n }` or `{ "floor_ns": n, "mean_ns": n }`. Every
@@ -2305,11 +2333,11 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // the expiries in its span and settles them, lists the next ones
         // and its agents follow the grid (`RFullConfig::rolls_in_run`).
         "seconds" => RFullConfig::seconds(seed, length()?)
-            .with_market(MarketProfile::LIQUID)
+            .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
             .with_roll(),
         "short" => RFullConfig::short(seed, length()?)
-            .with_market(MarketProfile::LIQUID)
+            .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
             .with_roll(),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
@@ -3495,11 +3523,55 @@ mod tests {
         assert_eq!(terms.first.0 - c.start.0, 20_640_000_000_000, "16:00");
     }
 
+    /// The identity of the `serve` presets is the one of the build before
+    /// the roster of linear makers (1.2.12, whose values are pinned here):
+    /// the first run after a deploy continues the carry (index, clock,
+    /// start) of the run before it, and a run with another roster does
+    /// too. Another surface, spread or size is another scenario.
+    #[test]
+    fn the_roster_of_makers_is_not_in_the_continuity_identity() {
+        use crate::rfull::MarketProfile;
+        let scenario = |preset: &str| {
+            let text = format!(
+                r#"{{ "scenario": {{ "preset": "{preset}", "seed": 7, "length": 20 }},
+                    "run_dir": "/tmp/x", "speed": "1", "gateway": {{}} }}"#
+            );
+            parse_config(&text).expect("valid config").scenario
+        };
+        let seconds = scenario("seconds");
+        assert_eq!(seconds.market, Some(MarketProfile::LAYERED));
+        assert_eq!(
+            scenario_identity("seconds", &seconds),
+            "eeb065984ff359c077447c81f3f0fc61"
+        );
+        assert_eq!(
+            scenario_identity("short", &scenario("short")),
+            "4c4c8e949cb1b9781bf94aaf85d3d019"
+        );
+        let with = |m: MarketProfile| RFullConfig {
+            market: Some(m),
+            ..seconds.clone()
+        };
+        assert_eq!(
+            scenario_identity("seconds", &with(MarketProfile::LIQUID)),
+            scenario_identity("seconds", &seconds)
+        );
+        let wider = MarketProfile {
+            linear_half_spread: Decimal::new(2, 4),
+            ..MarketProfile::LAYERED
+        };
+        assert_ne!(
+            scenario_identity("seconds", &with(wider)),
+            scenario_identity("seconds", &seconds)
+        );
+    }
+
     /// QA item 58: each run of the `seconds` preset continues the
     /// simulated clock of the one before (soft continuity), but its funding
     /// was armed `H` after its own start, so no run ever funded and the
     /// countdown restarted at every run. The preset funds on the epoch grid
-    /// of `H` (ECON 15.3) and records it (fundamental block version 14):
+    /// of `H` (ECON 15.3) and records it (fundamental block version 15,
+    /// which funds on the grid as version 14):
     /// over consecutive 20 minute runs continued from their carries, the
     /// next funding instant stays put and the countdown goes down from run
     /// to run. From 09:00 every 21st run ends on a grid instant, which it
@@ -3537,8 +3609,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID,
-            "recorded, so a replay rebuilds the grid"
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_MAKERS,
+            "recorded, so a replay rebuilds the grid and the makers"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

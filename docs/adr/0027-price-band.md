@@ -181,3 +181,37 @@ only constructor that no run uses.
   second a market order that cannot trade inside the band is rejected
   `PriceBand` rather than reaching the far orders. Refilling faster is a
   separate change to the makers, not needed for the fix.
+
+## Addendum: the maker roster (after 1.2.12)
+
+The limitation above no longer holds for the `serve` presets `seconds`
+and `short`. Their profile is now `MarketProfile::LAYERED`: beside the
+maker the context describes (ten levels of 10 lots on the perpetual),
+each linear book has a roster of further makers, each its own bot and
+account with its own ladder, sizes, half spread, skew and inventory limit
+(`rfull.rs`, `MarketProfile::LAYERED`; `docs/design/scenarios.md`, maker
+roster). On the perpetual seven makers rest about 4,050 lots a side
+between 0.5 bp and 2.2 % from the mark, all inside the band, and every
+maker requotes the levels a fill emptied 5 to 250 ms after the fill
+instead of at the next mark.
+
+Measured on the `seconds` preset as `serve` builds it (seed 7, 300 s, no
+external order; `market_probe --depth 1`, sampled every 20 s): with one
+maker a book the perpetual rested 0 to 76 lots a side at the samples and
+a side was empty after some input in every one of the fifteen intervals;
+with the roster it rested 4,043 to 4,055 lots a side at the samples and
+never fewer than 4,021 after any input from the first sample on. A market buy of 150 lots sent half a second after a mark
+fills whole and leaves over 3,700 lots on the side it took, which is back
+within 30 lots of its depth 300 ms later
+(`xynthex-scenarios/tests/maker_roster.rs`); with one maker a book the
+same order fills at most the ladder's 100 lots and the side stays empty
+until the next mark.
+
+The band itself is unchanged. It still decides what a sweep larger than
+the whole resting side may do (nothing rests beyond 2.2 % from the mark
+except users' own far orders), and it bounds a roster: a profile whose
+maker would rest a level beyond the band at the nominal price is refused
+(`MarketProfile::validate`), since no order could take that depth. The
+library scenarios, B4, R-M3 and the continuous preset keep one maker a
+book and the refill at the mark; `LIBRARY_DECISION_OFFSET` still describes
+them.

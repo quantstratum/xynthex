@@ -369,12 +369,44 @@ window.
 
 **As implemented (XM8-26).** A run may also carry a market profile
 (`RFullConfig::market`; the `serve` presets `seconds` and `short` set
-`MarketProfile::LIQUID`): the makers' sizes and spreads, the linear
+`MarketProfile::LAYERED`): the makers' sizes and spreads, the linear
 ladder, the `fundamental` mark surface and the noise traders' weights of
 the linear books. It is recorded in the fundamental block at version 12,
 which composes with every base, a library scenario's included, as
 version 7 does (`docs/design/core-sequencer.md`, R-FULL groups). No
 library scenario sets one.
+
+**As implemented (maker roster).** A profile may add a roster of linear
+makers (`MarketProfile::linear_makers`, at most eight on a book beside its
+base maker): each is its own agent and account (ids from 10,001, eight to
+a book: the spot book, the perpetual, then the futures by rank) with its
+own levels, step, size, size growth by level, half spread, skew, inventory
+limit (up to 1,000,000 lots, its account endowed with the limit's notional
+on top of every agent's cash), requote threshold and refill delay.
+`MarketProfile::LIQUID` has none (one maker a book, as XM8-26 shipped);
+`MarketProfile::LAYERED`, the `serve` presets' profile, has three on the
+spot book and on each future and six on the perpetual. Three behaviours
+come with a roster, all off without one, so no other run moves:
+
+- **Refill.** A maker whose order is filled requotes its ladder a refill
+  delay after the fill report (a host timer, one armed at a time, so one
+  refill answers every fill up to it), around the mark of its last
+  requote and at the skew of its new position. Without a roster a filled
+  level rests again at the next mark.
+- **Requote threshold.** A maker keeps its quotes around the mark of its
+  last requote until a mark is at least its threshold away (below its
+  half spread, so a quote left behind never crosses the mark): a ladder
+  of 100 levels is not replaced every second.
+- **Two passes.** At a mark every maker of a book first moves the side
+  that leads (the asks when its quotes rise) and then every maker the
+  other side, so no maker's new quote trades with another's stale one.
+  Makers still trade with each other when their inventory skews cross.
+
+A roster is recorded in the fundamental block at version 15 (version 14's
+bytes followed by the roster), needs the funding grid of the `serve`
+presets and is refused in a continuous run. It is not part of the soft
+continuity identity: a run continues the carry of one with another
+roster.
 
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in

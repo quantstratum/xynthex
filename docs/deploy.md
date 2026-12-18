@@ -48,16 +48,31 @@ over 20 minutes of simulated time at real time speed
 (`XYNTHEX_SPEED=1`). B4 is the full instrument set on a real calendar, so
 prices, funding and option quotes read as real trading, and a run whose
 span holds an expiry settles it (ADR 0025). The `seconds` and `short` presets run with a market profile
-(`MarketProfile::LIQUID`, XM8-26): ten levels a side on every linear book
-with a spread of about 2 bps, sized by notional (about 500 USDC a level on
-spot, 2,500 on a future, 10,000 on the perpetual), noise flow weighted to
-the linear books (about 4 perpetual trades a second), and option marks at
-the fundamental's volatility (80 % at 30 days) with a skew and a term
-structure. `cargo run --release -p xynthex-scenarios --example
-market_probe` prints the perpetual's book, the trade rates, the realized
-volatility and the implied volatility of each expiry for the `seconds`
-preset with the profile, run as fast as possible and without external
-participants. `XYNTHEX_PRESET=b4` (with `XYNTHEX_LENGTH` empty) gives the
+(`MarketProfile::LAYERED`, XM8-26): several market makers on every linear
+book, each its own bot and account and no two alike. The base maker of a
+book rests ten levels a side from a 1 bp half spread, sized by notional
+(about 500 USDC a level on spot, 2,500 on a future, 10,000 on the
+perpetual); the others add thin tight quotes inside it (from 0.5 bp, 1 lot
+a level on the perpetual, an inventory limit of 1,000 lots) and deep
+ladders behind it (up to 100 levels of 25 lots from 20 bp out, a limit of
+1,000,000 lots). The perpetual rests about 4,050 lots a side, 430 of them
+within 10 bp of the mark and all of them within 2.2 %, inside the 5 % price
+band (ADR 0027); a maker rests a filled level again 5 to 250 ms after the
+fill, without waiting for the next mark. The noise flow is weighted to the
+linear books (each order at most 10 lots), and option marks are at the
+fundamental's volatility (80 % at 30 days) with a skew and a term
+structure. The roster costs about 1.5 times the inputs and the tape of one
+maker a book: on the bench host a 120 s run of `serve` at speed 1 took
+203,089 inputs against 138,439, 13.5 MB of `inputs.xt` and 54.4 MB of
+`outputs.xt` against 9.1 MB and 36.1 MB (about 2.0 GB of tape an hour
+against 1.4 GB), 57.7 s of CPU against 44.7 s (under half a core) and 228
+MB of memory against 184 MB. Size the runs volume and its retention for
+it. `cargo run --release -p xynthex-scenarios
+--example market_probe` prints the perpetual's book, the trade rates, the
+realized volatility and the implied volatility of each expiry for the
+`seconds` preset as `serve` builds it, run as fast as possible and without
+external participants (`--depth 1` for the depth and load per interval,
+`--liquid 1` for one maker a book). `XYNTHEX_PRESET=b4` (with `XYNTHEX_LENGTH` empty) gives the
 full B4 run of 65 minutes, at the cost of a long verification (below).
 
 The `continuous` preset (XM9-M4) is the same market made to run for ever:

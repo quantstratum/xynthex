@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The live market (`serve` presets `seconds` and `short`) has several market makers on every linear book instead of one, so a book no longer empties on a large order. The new profile `MarketProfile::LAYERED` keeps the base maker of each book (ten levels, 1 bp half spread) and adds a roster of makers, each its own bot and account and no two alike in levels (10 to 100 a side), level spacing (1 to 20 ticks), size (1 to 25 lots on the perpetual, one ladder growing with distance), half spread (0.5 to 20 bp), inventory skew and inventory limit (1,000 to 1,000,000 lots; a maker's account is endowed for its limit): six more on the perpetual, three on the spot book and on each future. XYZ-PERP rests about 4,050 lots a side within 2.2 % of the mark (at most 100 before, and a side was empty at some instant of every 20 s interval of a measured run), inside the 5 % price band of ADR 0027. A maker rests a filled level again 5 to 250 ms after the fill instead of at the next mark, deep makers move their ladder only when the mark has moved past a threshold, and the makers of a book requote in two passes so none trades with another's stale quote. A market order of 150 lots now fills whole and leaves thousands of lots on the side it took.
+- A run with a roster records it in a new fundamental block version, 15 (`RFULL_CONFIG_SCHEMA_MARKET_MAKERS`: version 14's bytes followed by the roster), and lists the extra makers' ids (10,001 to 10,056) in the agents block. Runs recorded before read back with one maker a book and replay as they ran. Run ids and hashes of new `seconds` and `short` runs differ from 1.2.12's for the same seed; every other preset and scenario (B4, R-M3, the library, continuous, lockstep, `MarketProfile::LIQUID`) is unchanged. The first run after the upgrade continues `carry.json` and `account_carry.json` as before: the soft continuity identity does not include the roster.
+- Load of a live run, about 1.5 times that of one maker a book: on the bench host a 120 s run of `serve` at speed 1 takes 203,089 inputs against 138,439, 67.8 MB of tape against 45.2 MB (about 2.0 GB an hour against 1.4 GB), 57.7 s of CPU against 44.7 s and 228 MB of memory against 184 MB. The perpetual prints about three times as many, smaller trades, since an order now takes several thin levels. Size the runs volume and its retention accordingly.
+
 ## [1.2.12] - 2026-12-17
 
 ### Added
