@@ -1,7 +1,8 @@
 # ADR 0025: runs contain their expiries
 
 Status: accepted (user decision of 2026-12-16: runs may contain expiries
-so futures and options settle).
+so futures and options settle); amended by the addendum of 2026-12-17
+(the settlement window is carried across runs).
 
 ## Context
 
@@ -66,7 +67,8 @@ price is the TWAP of the fixings taken inside the run. The rule is
 `min(W, T - t)` at every listing; it equals `W` for every listing with
 the lead (`W <= lead <= T - t`), so no other run changes.
 `GridListing::validate` checks that each cut window is a positive
-multiple of the fixing interval.
+multiple of the fixing interval. (A continued run now carries the
+window instead of cutting it: see the addendum below.)
 
 Carrying the previous run's fixings instead would settle over the full
 window, but it adds an input (the fixings) to the carry and to the
@@ -165,17 +167,29 @@ fixings reduced to their count and exact sum.
    fixings, and the `fixing` messages number the samples from `count + 1`.
    The carried sum is configuration in the reference engine: checkpoints
    keep their bytes and a restore sets it again.
-5. **Fallbacks.** A window the carry does not account for (inconsistent
-   with the start, an inexact sum) is cut to `(t_0, T]` as before, with
-   a warning; so is every window after a run that did not continue (a
-   fresh volume, a refused carry) or that declares its start or `s0`. A run interrupted or
-   failed before its commit writes no carry (the entrypoint sets aside the
-   carry of a continued run that failed), so the next run starts fresh
-   and cuts. A run whose verification fails or is unverifiable does not
-   change the next run's: the carried count and sum are an input of the
-   next run, recorded in its manifest and verified with it, like the
-   carried index; they are what the previous run's live state held,
-   which its own verification checks against its tape.
+5. **Fallbacks.** The fallback is always the run's own fixings: the
+   window cut to `(t_0, T]`, as before the addendum, with a warning in
+   `serve`'s log when a carry was there.
+   - A window the carry does not account for (its samples do not end at
+     the start, an inexact sum, a configuration that refuses them) is cut.
+   - Every window of a run that does not continue is cut: a fresh volume,
+     a carry from an older build (no `windows`), a refused carry, or a
+     run that declares its `start` or `s0`.
+   - A continued run that fails before its commit writes no carry, and
+     the entrypoint sets aside the carry it continued from
+     (`carry.json.bad`): the next run starts as configured and cuts.
+   - A run killed before its commit (the container killed) writes no
+     carry either; the carry of the run before it stays, and the next run
+     continues from that run's end with that carry's windows, which end
+     at its start. The killed run's fixings go with the rest of its span,
+     as its prices and fills do.
+   - A previous run whose verification later fails or is unverifiable
+     changes nothing for the next one, which has already started: the
+     verifier seals asynchronously, so the next run cannot wait for it,
+     and the carried count and sum are, like the carried index and
+     accounts, what the previous run's live state held. They are an input
+     of the next run, recorded in its manifest and verified with it; the
+     previous run's own verification checks that state against its tape.
 6. **Between runs.** An expiry that passes between two runs (a start
    aligned past it) is not listed: a position on it settles at the
    previous run's last index (ADR 0026 item 5), and its carried window is

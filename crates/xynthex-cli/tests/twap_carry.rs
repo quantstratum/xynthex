@@ -5,7 +5,9 @@
 //! continues a run, lists the expiry with its full `settlementWindow` from
 //! its true start (REST `GET /api/v1/instruments`), carries those fixings
 //! in its manifest, and settles at the TWAP of every sample of the window,
-//! not of its own. Both runs replay to their hashes. The hosted 30 minute
+//! not of its own. Both runs replay to their hashes. A run stopped inside
+//! the window (an operator stop or a deploy) is continued the same way,
+//! the seconds its stop skipped fixed at its last index. The hosted 30 minute
 //! window (QA 49 N19: run N from 07:20 to 07:40 UTC, 1,800 samples) is
 //! the same path at a debug build's cost of about 25 minutes, so it runs
 //! by name; the gated case is a three minute window.
@@ -13,7 +15,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -29,7 +31,7 @@ use xynthex_scenarios::run_files::{
     CARRY_VERSION_WINDOWS, fingerprint_input, read_unverified_inputs, replay_any, rfull_config_of,
 };
 use xynthex_scenarios::serve::{
-    ACCOUNTS_FILE, CARRY_FILE, Carry, Continued, Continuity, GatewayConfig, ServeConfig,
+    ACCOUNTS_FILE, CARRY_FILE, Carry, Continued, Continuity, Control, GatewayConfig, ServeConfig,
     continue_from_carry, restore_account_carry, restore_accounts, serve_with,
 };
 use xynthex_tape::Manifest;
@@ -217,6 +219,70 @@ fn replayed(dir: &Path, expiry: SimTime) -> (Vec<(u64, Decimal)>, Option<ExpiryR
     (fixings, record)
 }
 
+/// The simulated instant the run's view has released, from a REST answer:
+/// `releaseT`, ns, a number or a digit string.
+fn release_t(v: &Value) -> Option<u64> {
+    let r = &v["releaseT"];
+    r.as_u64().or_else(|| r.as_str()?.parse().ok())
+}
+
+/// Serves `cfg` and stops it, as an operator stop or a deploy does, once
+/// its view has released an instant at or past `at`: the run ends off
+/// the schedule grid, before its configured end.
+fn run_stopped_at(cfg: &ServeConfig, at: SimTime) -> Manifest {
+    let (tx, rx) = channel();
+    let stop: Sender<Control> = tx.clone();
+    let (ready_tx, ready_rx) = channel::<Vec<(Protocol, SocketAddr)>>();
+    let prober = std::thread::spawn(move || {
+        let bound = ready_rx.recv_timeout(BOUND).expect("ready");
+        let addr = bound
+            .iter()
+            .find(|(p, _)| *p == Protocol::Ws)
+            .map(|(_, a)| *a)
+            .expect("ws");
+        let deadline = Instant::now() + BOUND;
+        loop {
+            assert!(Instant::now() < deadline, "the run did not reach {at:?}");
+            let (code, v) = get(addr, "/api/v1/instruments");
+            if code == 200 && release_t(&v).is_some_and(|t| t >= at.0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.send(Control::Stop).expect("stop");
+    });
+    let served = serve_with(
+        cfg,
+        SystemWall::new(),
+        &rx,
+        |_| Vec::new(),
+        |bound| {
+            ready_tx.send(bound.to_vec()).expect("ready");
+        },
+    );
+    drop(tx);
+    prober.join().expect("prober");
+    let served = served.expect("served");
+    let results = served.manifest.results.as_ref().expect("sealed");
+    assert_eq!(results.end, EndReason::Stopped);
+    assert!(results.final_t.is_some_and(|t| t < cfg.scenario.end()));
+    served.manifest
+}
+
+/// The TWAP of `values` as one run settles it: the exact sum over `N`,
+/// rounded once.
+fn twap(values: &[Decimal]) -> Decimal {
+    let terms: Vec<[Factor; 1]> = values.iter().map(|v| [Factor::Dec(*v)]).collect();
+    let refs: Vec<&[Factor]> = terms.iter().map(|t| t.as_slice()).collect();
+    publish_mean(
+        &Exact::sum_of_products(&refs, "A_T").unwrap(),
+        values.len() as u128,
+        PublishedValue::SettlementPrice,
+        &xynthex_scenarios::rm2::constants().decimals,
+    )
+    .unwrap()
+}
+
 /// A window of `w` minutes: run N from `before` minutes before it opens
 /// until `into` minutes into it, run N+1 from there to a minute past the
 /// expiry.
@@ -301,17 +367,6 @@ fn across(name: &str, w: u64, before: u64, into: u64) {
     all.extend(own.iter().map(|(_, v)| *v));
     assert_eq!(all.len() as u64, n);
     // A_T as one run settles it: the exact sum over N, rounded once.
-    let twap = |values: &[Decimal]| {
-        let terms: Vec<[Factor; 1]> = values.iter().map(|v| [Factor::Dec(*v)]).collect();
-        let refs: Vec<&[Factor]> = terms.iter().map(|t| t.as_slice()).collect();
-        publish_mean(
-            &Exact::sum_of_products(&refs, "A_T").unwrap(),
-            values.len() as u128,
-            PublishedValue::SettlementPrice,
-            &xynthex_scenarios::rm2::constants().decimals,
-        )
-        .unwrap()
-    };
     assert_eq!(record.price, twap(&all));
     // Not the TWAP of run N+1's own fixings alone, which the cut window
     // gave.
@@ -319,6 +374,94 @@ fn across(name: &str, w: u64, before: u64, into: u64) {
         record.price,
         twap(&all[usize::try_from(fixed + 1).unwrap()..])
     );
+    let _ = std::fs::remove_dir_all(&runs);
+}
+
+/// ADR 0025 addendum, a stop or a deploy inside the window: run N is
+/// stopped by the operator a minute and ten seconds into a three minute
+/// window, off the schedule grid. Run N+1 starts at the next grid
+/// instant; the samples between run N's last fixing and that start are
+/// run N's last index (logged when there is more than the start's own),
+/// the expiry keeps its full window, and the settlement is the TWAP of
+/// every sample of it. Both runs replay to their hashes.
+#[test]
+fn a_stop_inside_the_window_keeps_its_full_twap() {
+    let runs = runs_dir("stopped");
+    let window = SimDuration(3 * MIN);
+    let n = 3 * 60;
+    // Run N: configured to end past the expiry, stopped inside the window.
+    let mut first = config(&runs, "n", false, 6 * 60);
+    first.scenario.window = window;
+    let expiry = friday(&first);
+    let open = SimTime(expiry.0 - window.0);
+    first.scenario.start = SimTime(open.0 - MIN);
+    first.scenario.validate_serve().unwrap();
+    let _ = run_stopped_at(&first, SimTime(open.0 + 70 * SEC));
+    let carry =
+        Carry::from_json(&std::fs::read_to_string(runs.join(CARRY_FILE)).unwrap()).expect("carry");
+    let windows = carry.windows.clone().expect("the carry records windows");
+    assert_eq!(windows.len(), 1, "{windows:?}");
+    let (one, none) = replayed(&runs.join("n"), expiry);
+    assert!(none.is_none());
+    let fixed = one.len() as u64;
+    assert!(one.iter().map(|(k, _)| *k).eq(1..=fixed));
+    assert_eq!(
+        (windows[0].expiry, windows[0].start, windows[0].count),
+        (expiry, open, fixed)
+    );
+    let sum_one: Decimal = one.iter().map(|(_, v)| *v).sum();
+    assert_eq!(windows[0].sum, sum_one);
+
+    // Run N+1, continued as the CLI does after the stop.
+    let mut second = config(&runs, "n1", true, 3 * 60);
+    second.scenario.window = window;
+    let (how, warnings) = continue_from_carry(&mut second);
+    let start = second.scenario.start;
+    assert_eq!(how, Continued::Carried(carry.clone(), start));
+    assert!(start > carry.t && start < expiry);
+    let _ = restore_accounts(&mut second);
+    let _ = restore_account_carry(&mut second);
+    let gap = (start.0 - open.0) / SEC - fixed;
+    assert!(gap >= 1);
+    // Only the gap is logged, and only when it is more than the start's
+    // own sample.
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w.contains("fixed at the carried index")),
+        "{warnings:?}"
+    );
+    assert_eq!(gap > 1, !warnings.is_empty(), "{warnings:?}");
+    let carried = second.scenario.carried_fixings.clone();
+    assert_eq!(carried.len(), 1, "{carried:?}");
+    assert_eq!((carried[0].start, carried[0].count), (open, fixed + gap));
+    assert_eq!(carried[0].sum, sum_one + Decimal::from(gap) * carry.index);
+    let (manifest, defs) = run_to_end(&second, move |addr| definitions(addr, expiry));
+    for d in &defs {
+        assert_eq!(digits(&d["settlementWindow"]), window.0, "{d}");
+        assert_eq!(digits(&d["listingTime"]), open.0, "{d}");
+    }
+    assert_eq!(
+        manifest.carry.as_ref().map(|b| b.version),
+        Some(CARRY_VERSION_WINDOWS)
+    );
+    for name in ["n", "n1"] {
+        replay_any(&runs.join(name), &fingerprint_input(), false)
+            .unwrap_or_else(|e| panic!("run {name}: {e:?}"));
+    }
+    let (own, record) = replayed(&runs.join("n1"), expiry);
+    let record = record.expect("run N+1 settles the expiry");
+    assert!(own.iter().map(|(k, _)| *k).eq(fixed + gap + 1..=n));
+    assert_eq!(record.samples, n);
+    assert_eq!(record.carried, Some((fixed + gap, carried[0].sum)));
+    let mut all: Vec<Decimal> = one.iter().map(|(_, v)| *v).collect();
+    all.extend(std::iter::repeat_n(
+        carry.index,
+        usize::try_from(gap).unwrap(),
+    ));
+    all.extend(own.iter().map(|(_, v)| *v));
+    assert_eq!(all.len() as u64, n);
+    assert_eq!(record.price, twap(&all));
     let _ = std::fs::remove_dir_all(&runs);
 }
 

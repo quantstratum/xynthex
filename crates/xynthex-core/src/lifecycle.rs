@@ -50,7 +50,7 @@ pub enum LifecycleError {
 
 /// The settlement of one expiry (ECON 9 step 2): `T`, `A_T`, `N`, the fixings
 /// and the staleness counter, plus each instrument's ledger record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExpiryRecord {
     /// `T`.
     pub expiry: SimTime,
@@ -68,6 +68,25 @@ pub struct ExpiryRecord {
     pub stale_count: u64,
     /// The ledger record of each instrument, in instrument id order.
     pub settlements: Vec<SettlementRecord>,
+}
+
+// `carried` is printed only when set, so the debug text of a record of a
+// window the run opened, which test fingerprints hash, is the text before
+// it existed.
+impl std::fmt::Debug for ExpiryRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("ExpiryRecord");
+        d.field("expiry", &self.expiry)
+            .field("price", &self.price)
+            .field("samples", &self.samples)
+            .field("fixings", &self.fixings);
+        if let Some(carried) = self.carried {
+            d.field("carried", &carried);
+        }
+        d.field("stale_count", &self.stale_count)
+            .field("settlements", &self.settlements)
+            .finish()
+    }
 }
 
 /// What [`expire`] produced.
