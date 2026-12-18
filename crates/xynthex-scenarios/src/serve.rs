@@ -2517,14 +2517,17 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // next run (`RFullConfig::first_funding`). ADR 0025: the run holds
         // the expiries in its span and settles them, lists the next ones
         // and its agents follow the grid (`RFullConfig::rolls_in_run`).
+        // feat/takers: the live taker population (`TakerProfile::live`).
         "seconds" => RFullConfig::seconds(seed, length()?)
             .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
-            .with_roll(),
+            .with_roll()
+            .with_takers(crate::takers::TakerProfile::live()),
         "short" => RFullConfig::short(seed, length()?)
             .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
-            .with_roll(),
+            .with_roll()
+            .with_takers(crate::takers::TakerProfile::live()),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.
@@ -2577,6 +2580,9 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
                 .filter(|n| *n >= 1)
                 .ok_or(bad("scenario.bots.takers"))?;
             scenario.noise_traders = takers;
+            // A count of the operator's: B4's identical noise traders, in
+            // place of a preset's taker population.
+            scenario.takers = None;
         }
     }
     let empty = Vec::new();
@@ -3794,8 +3800,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_MAKERS,
-            "recorded, so a replay rebuilds the grid and the makers"
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION,
+            "recorded, so a replay rebuilds the grid, the makers and the takers"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

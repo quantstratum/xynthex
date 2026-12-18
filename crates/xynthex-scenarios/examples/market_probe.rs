@@ -4,12 +4,15 @@
 //! volatility of the fundamental so far, and the at the money implied
 //! volatility of each option expiry with its 25 delta wings. Run with
 //! `cargo run --release -p xynthex-scenarios --example market_probe --
-//! [--seed S] [--seconds L] [--every E] [--b4 1] [--liquid 1] [--depth 1]`.
+//! [--seed S] [--seconds L] [--every E] [--b4 1] [--liquid 1] [--takers 0]
+//! [--depth 1]`.
 //!
 //! By default the market is the `serve` presets' (`MarketProfile::LAYERED`
-//! on the funding grid, with the expiries in the run); `--liquid 1` runs
-//! `MarketProfile::LIQUID`, one maker a book, as before the roster, and
-//! `--b4 1` the pinned B4 values. `--depth 1` prints one line a sample:
+//! on the funding grid, with the expiries in the run, and the taker
+//! population `TakerProfile::live`); `--liquid 1` runs
+//! `MarketProfile::LIQUID`, one maker a book, as before the roster,
+//! `--takers 0` B4's identical noise traders in place of the population,
+//! and `--b4 1` the pinned B4 values. `--depth 1` prints one line a sample:
 //! the perpetual's lots a side now and at their lowest since the last
 //! sample, and the inputs, outputs and wall time per simulated second;
 //! the run's tape sizes are printed at the end either way.
@@ -115,6 +118,10 @@ fn account_kind(id: u32) -> &'static str {
         21..=30 => "options maker",
         31 | 32 => "arbitrageur",
         1_001..=3_000 => "noise",
+        4_001..=4_100 => "signal taker",
+        4_101..=4_200 => "limit taker",
+        4_201..=4_300 => "parity arb",
+        4_301..=4_400 => "relation arb",
         10_001..=10_056 => "extra maker",
         _ => "other",
     }
@@ -484,19 +491,24 @@ fn main() {
     let seed = arg(&args, "--seed").unwrap_or(7);
     let seconds = arg(&args, "--seconds").unwrap_or(1_200);
     let every = arg(&args, "--every").unwrap_or(300);
-    // `--b4 1`: the pinned B4 values; `--liquid 1`: one maker a book; by
-    // default the `serve` presets' market, as `serve` builds it.
+    // `--b4 1`: the pinned B4 values; `--liquid 1`: one maker a book;
+    // `--takers 0`: B4's noise traders; by default the `serve` presets'
+    // market and takers, as `serve` builds them.
     let cfg = RFullConfig::seconds(seed, seconds);
     let cfg = if arg(&args, "--b4") == Some(1) {
         cfg
-    } else if arg(&args, "--liquid") == Some(1) {
-        cfg.with_market(MarketProfile::LIQUID)
-            .with_funding_on_grid()
-            .with_roll()
     } else {
-        cfg.with_market(MarketProfile::LAYERED)
-            .with_funding_on_grid()
-            .with_roll()
+        let profile = if arg(&args, "--liquid") == Some(1) {
+            MarketProfile::LIQUID
+        } else {
+            MarketProfile::LAYERED
+        };
+        let cfg = cfg.with_market(profile).with_funding_on_grid().with_roll();
+        if arg(&args, "--takers") == Some(0) {
+            cfg
+        } else {
+            cfg.with_takers(xynthex_scenarios::takers::TakerProfile::live())
+        }
     };
     let mut probe = Probe {
         every,
@@ -530,4 +542,7 @@ fn main() {
         run.tape.output_bytes as f64 / s,
         wall / s
     );
+    if let Some(t) = run.takers {
+        println!("takers {t:?}");
+    }
 }

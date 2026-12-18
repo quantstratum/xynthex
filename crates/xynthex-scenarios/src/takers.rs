@@ -1,0 +1,1324 @@
+//! The live market's taker population (feat/takers): a heterogeneous
+//! set of noise traders, momentum and mean reverting takers, limit order
+//! takers, parity arbitrageurs on several chains and relation
+//! arbitrageurs, each with its own parameters, in place of B4's 50
+//! identical noise traders and one parity arbitrageur.
+//!
+//! [`TakerProfile`] is set by the `serve` presets `seconds` and `short`
+//! ([`TakerProfile::live`], [`crate::rfull::RFullConfig::with_takers`]); every
+//! other preset and scenario has none, so B4, R-M3, the library, the
+//! continuous preset and their goldens are unchanged. A run with a profile
+//! records it in its manifest (fundamental block version
+//! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`]), so a replay
+//! rebuilds the same population.
+//!
+//! ## Latencies of the arbitrageurs
+//!
+//! Each arbitrageur of a profile has its own three latencies, all distinct
+//! across the population, from about 100 us to about 500 ms, so the fast
+//! ones take most opportunities and the slow ones the leftovers:
+//!
+//! - **market data**: its own feed of the books it trades (every delta, a
+//!   [`LatencyModel`] on the feed's own `LAT_MD` stream, keyed by its agent
+//!   id), in place of feed 0 that the parity arbitrageur of B4 reads;
+//! - **orders**: the inbound latency of its slot, in place of the run's
+//!   1 ms;
+//! - **reports**: its report latency (a [`LatencyModel`] on its report
+//!   stream), in place of the run's 1 ms.
+//!
+//! The noise, signal and limit takers keep the run's latencies (orders and
+//! reports 1 ms; the limit takers read the tops of feed 0, 2 ms).
+//!
+//! ## Agent and account ids
+//!
+//! Each taker trades for the account of its own number, an internal agent
+//! account endowed as every agent (10,000,000 USDC and 100 XYZ) at each
+//! run's start and never carried to the next run (ADR 0026 carries only
+//! the declared external accounts). The ranges, with room left between
+//! them:
+//!
+//! | Ids | Who |
+//! |---|---|
+//! | 11 to 17 | linear makers ([`crate::rfull::LMM_FIRST`]) |
+//! | 21 to 30 | options makers ([`crate::rfull::OMM_FIRST`]) |
+//! | 31, 32, 33 | the parity arbitrageur, the R-M3 relation arbitrageur, the levered account |
+//! | 41 to 56 | controlled agents ([`crate::rfull::CONTROLLED_FIRST`]) |
+//! | 1,001 to 3,000 | noise traders ([`crate::rfull::NOISE_FIRST`], at most 2,000) |
+//! | 3,001 to 4,000 | free |
+//! | 4,001 to 4,100 | signal takers ([`SIGNAL_FIRST`]) |
+//! | 4,101 to 4,200 | limit order takers ([`LIMIT_FIRST`]) |
+//! | 4,201 to 4,300 | parity arbitrageurs of the profile ([`PARITY_FIRST`]) |
+//! | 4,301 to 4,400 | relation arbitrageurs of the profile ([`RELATION_FIRST`]) |
+//! | 4,401 to 10,000 | free |
+//! | 10,001 to 10,056 | extra linear makers of a roster ([`crate::rfull::LMM_EXTRA_FIRST`]; 10,057 to 10,999 kept for more) |
+//! | 11,000 to 99,999 | free |
+//! | from 100,000 | external (guest) accounts (`xynthex_auth::db::FIRST_PUBLIC_ACCOUNT_ID`) |
+//!
+//! Feed ids: 0 to 256 for the run's feeds, 1,000 to 1,999 for the latency
+//! agents of the B4 sweep (which have no agent id or account), and each
+//! profile arbitrageur's agent id for its own feed. An external feed's
+//! stream owner has its top bit set. [`crate::rfull::RFullConfig::validate`]
+//! refuses a run whose agent ids repeat.
+//!
+//! ## Liquidation and funding
+//!
+//! The live presets run without liquidation (`liquidation: None`): an
+//! account past its margin has its new orders refused by the margin gate,
+//! and nothing is closed. Every taker bounds its exposure on its own (the
+//! signal and limit takers by a position limit, the arbitrageurs by a
+//! number of packages per run), far inside its endowment; a spot sell past
+//! its 100 XYZ is refused by the gate.
+
+use crate::live::Arrival;
+use crate::rfull::Delivery;
+use crate::rm2::Control;
+use std::collections::{BTreeMap, BTreeSet};
+use xynthex_agents::arbitrageur::{ArbEvent, ArbParams, Arbitrageur, BookTop};
+use xynthex_agents::limit_taker::{LimitConfig, LimitCounts, LimitEvent, LimitTaker};
+use xynthex_agents::linear_mm::LinearBook;
+use xynthex_agents::noise_trader::NoiseConfig;
+use xynthex_agents::relation_arb::{
+    RelArbParams, RelEvent, Relation, RelationArbitrageur, Slippage,
+};
+use xynthex_agents::signal_taker::{Signal, SignalConfig, SignalEvent, SignalTaker};
+use xynthex_core::outputs::CoreOutput;
+use xynthex_core::reference::MarkEvent;
+use xynthex_driver::agent::{Agent, AgentApi, AgentSlot};
+use xynthex_driver::feed::{Conflation, Feed, FeedMessage, LatencyModel};
+use xynthex_driver::scheduler::{AgentCx, ScheduleError};
+use xynthex_types::{
+    AccountId, AgentId, Decimal, InstrumentId, InstrumentKind, Lots, SimDuration, SimTime,
+    ValidatedSpec,
+};
+
+/// First signal taker (momentum and mean reversion).
+pub const SIGNAL_FIRST: u32 = 4_001;
+/// First limit order taker.
+pub const LIMIT_FIRST: u32 = 4_101;
+/// First parity arbitrageur of a profile.
+pub const PARITY_FIRST: u32 = 4_201;
+/// First relation arbitrageur of a profile.
+pub const RELATION_FIRST: u32 = 4_301;
+/// The most takers of one kind (each kind has 100 ids).
+pub const MAX_PER_KIND: usize = 100;
+/// The largest weight of a book kind.
+const MAX_WEIGHT: u32 = 1_000;
+/// The spot book's id in the ECON 3.1 order.
+const SPOT: InstrumentId = InstrumentId(0);
+/// The futures listed at the start.
+const FUTURES: usize = 5;
+/// The longest latency a profile arbitrageur declares (each part of a
+/// model).
+const MAX_LATENCY: SimDuration = SimDuration(1_000_000_000);
+/// The most packages a profile arbitrageur starts per run.
+const MAX_PACKAGES: u64 = 1_000;
+
+const US: u64 = 1_000;
+const MS: u64 = 1_000_000;
+const SEC: u64 = 1_000_000_000;
+
+/// A noise trader's weight of each book kind: each listed book of that
+/// kind is that many times as likely to be chosen as a book of weight 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindWeights {
+    /// The spot book.
+    pub spot: u32,
+    /// Each future.
+    pub future: u32,
+    /// The perpetual.
+    pub perpetual: u32,
+    /// Each option.
+    pub option: u32,
+}
+
+impl KindWeights {
+    /// The weight of a book of `kind`.
+    #[must_use]
+    pub const fn of(&self, kind: InstrumentKind) -> u32 {
+        match kind {
+            InstrumentKind::Spot => self.spot,
+            InstrumentKind::Future => self.future,
+            InstrumentKind::Perpetual => self.perpetual,
+            InstrumentKind::Option { .. } => self.option,
+        }
+    }
+}
+
+/// One noise trader of a profile: Poisson market orders (the
+/// [`xynthex_agents::noise_trader`] agent) with its own rate, sizes, bias and
+/// books.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoiseSpec {
+    /// Mean time between two orders.
+    pub mean_gap: SimDuration,
+    /// Smallest order in lots.
+    pub min_lots: u64,
+    /// Largest order in lots.
+    pub max_lots: u64,
+    /// Buys per 1000 orders.
+    pub buy_per_mille: u16,
+    /// Its weights of the book kinds.
+    pub weights: KindWeights,
+}
+
+/// The three latencies of a profile arbitrageur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArbLatency {
+    /// Its feed's market data latency.
+    pub market_data: LatencyModel,
+    /// Its orders' inbound latency.
+    pub orders: SimDuration,
+    /// Its execution reports' latency.
+    pub reports: LatencyModel,
+}
+
+impl ArbLatency {
+    fn valid(&self) -> bool {
+        let model = |m: LatencyModel| match m {
+            LatencyModel::Fixed(d) => d <= MAX_LATENCY,
+            LatencyModel::Exponential { floor, mean } => {
+                floor <= MAX_LATENCY && mean.0 > 0 && mean <= MAX_LATENCY
+            }
+        };
+        model(self.market_data)
+            && model(self.reports)
+            && self.orders.0 > 0
+            && self.orders <= MAX_LATENCY
+    }
+}
+
+/// One parity arbitrageur of a profile ([`xynthex_agents::arbitrageur`]): the
+/// chain of the future of rank `rank` (0 the nearest live future), with its
+/// own threshold, package, deadline and latencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParitySpec {
+    /// The rank of its future among the live futures, by expiry.
+    pub rank: u8,
+    /// Least net edge of one package to act, in USDC.
+    pub tau: Decimal,
+    /// XYZ per package, a multiple of 0.1 (an option lot).
+    pub package: Decimal,
+    /// How long a package may work.
+    pub deadline: SimDuration,
+    /// Its latencies.
+    pub latency: ArbLatency,
+    /// The least time between two looks at the market while no package
+    /// works; zero looks at every delivery of its feed.
+    pub scan: SimDuration,
+    /// The most packages it starts per run.
+    pub max_packages: u64,
+}
+
+/// One relation arbitrageur of a profile
+/// ([`xynthex_agents::relation_arb`]) on the linear relations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationSpec {
+    /// The relations it trades: cash and carry, the perpetual basis,
+    /// calendars; no option relation.
+    pub relations: BTreeSet<Relation>,
+    /// Least net edge of one package to act, in USDC.
+    pub tau: Decimal,
+    /// XYZ per package.
+    pub package: Decimal,
+    /// How long a package may work.
+    pub deadline: SimDuration,
+    /// Ticks each leg's IOC may pay beyond the top it saw.
+    pub slippage: u32,
+    /// Its latencies.
+    pub latency: ArbLatency,
+    /// The least time between two evaluations while no package works.
+    pub scan: SimDuration,
+    /// Funding intervals a perpetual basis is held for.
+    pub basis_intervals: u32,
+    /// The most packages it starts per run.
+    pub max_packages: u64,
+}
+
+/// A taker population (feat/takers). See the module documentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakerProfile {
+    /// The noise traders, agent ids from [`crate::rfull::NOISE_FIRST`].
+    pub noise: Vec<NoiseSpec>,
+    /// The momentum and mean reverting takers, from [`SIGNAL_FIRST`].
+    pub signal: Vec<SignalConfig>,
+    /// The limit order takers, from [`LIMIT_FIRST`].
+    pub limit: Vec<LimitConfig>,
+    /// The parity arbitrageurs, from [`PARITY_FIRST`].
+    pub parity: Vec<ParitySpec>,
+    /// The relation arbitrageurs, from [`RELATION_FIRST`].
+    pub relation: Vec<RelationSpec>,
+}
+
+/// Where a noise trader of the live profile sends its orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /// Mostly the perpetual (90 %).
+    Perp,
+    /// Mostly spot (95 %).
+    Spot,
+    /// Mostly the futures (95 %).
+    Futures,
+    /// Mostly the options (about 99 %), the rest spot and the perpetual.
+    Options,
+    /// As the live weights before: spot 20, each future 10, the perpetual
+    /// 60.
+    Mixed,
+    /// Large orders: spot and the futures only, half each, so a 500 lot
+    /// order is at most 0.5 XYZ on spot and 5 XYZ on a future.
+    Large,
+}
+
+impl Focus {
+    const fn weights(self) -> KindWeights {
+        let (spot, future, perpetual, option) = match self {
+            Self::Perp => (5, 1, 90, 0),
+            Self::Spot => (95, 1, 0, 0),
+            Self::Futures => (5, 19, 0, 0),
+            Self::Options => (3, 0, 3, 1),
+            Self::Mixed => (20, 10, 60, 0),
+            Self::Large => (50, 10, 0, 0),
+        };
+        KindWeights {
+            spot,
+            future,
+            perpetual,
+            option,
+        }
+    }
+}
+
+/// The live noise traders: mean gap in ms, smallest and largest order in
+/// lots, buys per mille, books. No two share a gap and a size range.
+/// Sizes are in lots of the book they hit: 0.001 XYZ on spot, 0.01 XYZ on
+/// a future, 1 XYZ on the perpetual, 0.1 XYZ on an option; so the large
+/// orders go to spot and the futures, and the perpetual sees small ones.
+const LIVE_NOISE: [(u64, u64, u64, u16, Focus); 46] = [
+    // Very fast (0.1 to 0.5 s), small.
+    (100, 1, 2, 500, Focus::Spot),
+    (150, 1, 3, 500, Focus::Futures),
+    (200, 1, 1, 500, Focus::Perp),
+    (250, 2, 5, 520, Focus::Spot),
+    (300, 1, 4, 480, Focus::Futures),
+    (400, 1, 2, 500, Focus::Mixed),
+    (500, 3, 8, 500, Focus::Spot),
+    // Fast retail (0.6 to 2 s), 1 to 10 lots.
+    (600, 1, 5, 500, Focus::Mixed),
+    (700, 1, 3, 550, Focus::Perp),
+    (750, 1, 3, 450, Focus::Perp),
+    (800, 2, 6, 500, Focus::Futures),
+    (900, 1, 5, 600, Focus::Spot),
+    (1_000, 1, 10, 500, Focus::Mixed),
+    (1_100, 1, 5, 400, Focus::Spot),
+    (1_200, 1, 4, 500, Focus::Options),
+    (1_300, 2, 5, 500, Focus::Perp),
+    (1_500, 1, 3, 500, Focus::Options),
+    (1_700, 1, 2, 650, Focus::Futures),
+    (1_800, 1, 2, 350, Focus::Futures),
+    (2_000, 3, 10, 500, Focus::Mixed),
+    // Medium (2.5 to 10 s), 5 to 50 lots.
+    (2_500, 5, 20, 500, Focus::Spot),
+    (3_000, 5, 15, 550, Focus::Futures),
+    (3_500, 5, 15, 450, Focus::Futures),
+    (4_000, 5, 10, 500, Focus::Perp),
+    (5_000, 10, 30, 500, Focus::Spot),
+    (6_000, 5, 25, 600, Focus::Mixed),
+    (7_000, 5, 25, 400, Focus::Mixed),
+    (8_000, 10, 50, 500, Focus::Futures),
+    (9_000, 2, 8, 500, Focus::Options),
+    (10_000, 20, 50, 500, Focus::Spot),
+    // Slow (12 to 30 s).
+    (12_000, 5, 20, 650, Focus::Perp),
+    (13_000, 5, 20, 350, Focus::Perp),
+    (15_000, 20, 50, 500, Focus::Futures),
+    (18_000, 1, 5, 500, Focus::Options),
+    (20_000, 30, 50, 550, Focus::Spot),
+    (25_000, 30, 50, 450, Focus::Spot),
+    (30_000, 10, 20, 500, Focus::Perp),
+    // Very slow (35 to 120 s): a few large orders and two small ones.
+    (35_000, 1, 3, 500, Focus::Mixed),
+    (40_000, 50, 200, 500, Focus::Large),
+    (45_000, 50, 150, 600, Focus::Large),
+    (50_000, 50, 150, 400, Focus::Large),
+    (60_000, 100, 300, 500, Focus::Large),
+    (75_000, 100, 500, 550, Focus::Large),
+    (90_000, 100, 500, 450, Focus::Large),
+    (100_000, 1, 5, 500, Focus::Perp),
+    (120_000, 200, 500, 500, Focus::Large),
+];
+
+/// The tick of every linear book of R-FULL.
+const LINEAR_TICK: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
+
+const fn fixed(ns: u64) -> LatencyModel {
+    LatencyModel::Fixed(SimDuration(ns))
+}
+
+const fn exp(floor_ns: u64, mean_ns: u64) -> LatencyModel {
+    LatencyModel::Exponential {
+        floor: SimDuration(floor_ns),
+        mean: SimDuration(mean_ns),
+    }
+}
+
+const fn lat(market_data: LatencyModel, orders_ns: u64, reports: LatencyModel) -> ArbLatency {
+    ArbLatency {
+        market_data,
+        orders: SimDuration(orders_ns),
+        reports,
+    }
+}
+
+impl TakerProfile {
+    /// The live market's population (the `serve` presets `seconds` and
+    /// `short`):
+    ///
+    /// - 46 noise traders, from a 0.1 s to a 120 s mean gap and from 1 to
+    ///   500 lot orders (most of them small; the seven above 50 lots send
+    ///   at most one order every 40 s, on spot and the futures), buys from
+    ///   350 to 650 per mille (paired around 500 so the net flow is about
+    ///   balanced), focused on the perpetual, spot, the futures, the
+    ///   options, or mixed. About 49 orders a second in all, B4's rate.
+    /// - 3 momentum takers and 3 mean reverting takers on the perpetual and
+    ///   spot, from a 5 s to a 120 s lookback, with position limits.
+    /// - 4 limit order takers on the perpetual and spot, GTC or IOC at or
+    ///   inside the spread, the GTC orders cancelled after 5 s to 60 s.
+    /// - 4 parity arbitrageurs on the chains of the first, third, fourth
+    ///   and fifth futures (the fixed one, id 31, keeps the second), from a
+    ///   fast and tight one to a slow and wide one, each 0.1 XYZ a package
+    ///   (the options makers show one lot, 0.1 XYZ, at their top, and the
+    ///   parity evaluation needs the package at the top).
+    /// - 4 relation arbitrageurs on cash and carry, the perpetual basis and
+    ///   calendars, with distinct thresholds, packages, slippage and
+    ///   latencies.
+    ///
+    /// The eight arbitrageurs' latencies interleave, fastest first: parity
+    /// 1 (about 0.1 ms), relation 1 (0.2 to 0.3 ms), parity 2 (about 1 ms),
+    /// relation 2 (3 to 5 ms), parity 3 (10 to 30 ms), relation 3 (30 to
+    /// 90 ms), parity 4 (100 to 300 ms), relation 4 (200 to 750 ms).
+    #[must_use]
+    pub fn live() -> Self {
+        let noise = LIVE_NOISE
+            .iter()
+            .map(|&(gap, min, max, buy, focus)| NoiseSpec {
+                mean_gap: SimDuration(gap * MS),
+                min_lots: min,
+                max_lots: max,
+                buy_per_mille: buy,
+                weights: focus.weights(),
+            })
+            .collect();
+        let perp = crate::rfull::PERP;
+        let signal = |signal,
+                      instrument,
+                      lookback,
+                      threshold_bps,
+                      cooldown_s: u64,
+                      lots: (u64, u64),
+                      max_position| {
+            SignalConfig {
+                signal,
+                instrument,
+                lookback,
+                threshold_bps,
+                cooldown: SimDuration(cooldown_s * SEC),
+                min_lots: Lots(lots.0),
+                max_lots: Lots(lots.1),
+                max_position,
+            }
+        };
+        let signal = vec![
+            signal(Signal::Momentum, perp, 5, 5, 5, (1, 3), 20),
+            signal(Signal::Momentum, perp, 30, 10, 20, (3, 10), 50),
+            signal(Signal::Momentum, SPOT, 10, 6, 10, (50, 200), 2_000),
+            signal(Signal::MeanReversion, perp, 20, 6, 8, (1, 5), 30),
+            signal(Signal::MeanReversion, SPOT, 60, 10, 30, (100, 400), 3_000),
+            signal(Signal::MeanReversion, perp, 120, 15, 60, (5, 20), 60),
+        ];
+        let limit = |instrument,
+                     gap_ms: u64,
+                     lots: (u64, u64),
+                     buy,
+                     gtc,
+                     improve,
+                     timeout_s: u64,
+                     out,
+                     max_position| {
+            LimitConfig {
+                instrument,
+                tick: LINEAR_TICK,
+                mean_gap: SimDuration(gap_ms * MS),
+                buy_per_mille: buy,
+                min_lots: Lots(lots.0),
+                max_lots: Lots(lots.1),
+                gtc_per_mille: gtc,
+                improve_ticks: improve,
+                timeout: SimDuration(timeout_s * SEC),
+                max_outstanding: out,
+                max_position,
+                band_bps: 400,
+            }
+        };
+        let limit = vec![
+            limit(perp, 800, (1, 3), 500, 700, 3, 5, 4, 30),
+            limit(perp, 3_000, (2, 8), 550, 400, 0, 15, 3, 40),
+            limit(SPOT, 1_600, (20, 100), 450, 800, 5, 10, 6, 3_000),
+            limit(SPOT, 22_000, (200, 500), 500, 1_000, 2, 60, 2, 5_000),
+        ];
+        let parity =
+            |rank, tau, deadline_ms: u64, latency, scan_ms: u64, max_packages| ParitySpec {
+                rank,
+                tau,
+                package: Decimal::new(1, 1),
+                deadline: SimDuration(deadline_ms * MS),
+                latency,
+                scan: SimDuration(scan_ms * MS),
+                max_packages,
+            };
+        let parity = vec![
+            parity(
+                0,
+                Decimal::new(5, 3),
+                300,
+                lat(fixed(100 * US), 150 * US, fixed(120 * US)),
+                20,
+                50,
+            ),
+            parity(
+                2,
+                Decimal::new(5, 2),
+                1_000,
+                lat(exp(500 * US, 500 * US), 700 * US, exp(400 * US, 400 * US)),
+                500,
+                30,
+            ),
+            parity(
+                3,
+                Decimal::new(25, 2),
+                2_000,
+                lat(exp(10 * MS, 10 * MS), 15 * MS, fixed(12 * MS)),
+                2_000,
+                20,
+            ),
+            parity(
+                4,
+                Decimal::ONE,
+                5_000,
+                lat(exp(100 * MS, 100 * MS), 150 * MS, fixed(120 * MS)),
+                5_000,
+                10,
+            ),
+        ];
+        let relation = |relations: &[Relation],
+                        tau,
+                        package,
+                        deadline_ms: u64,
+                        slippage,
+                        latency,
+                        scan_ms: u64,
+                        max_packages| RelationSpec {
+            relations: relations.iter().copied().collect(),
+            tau,
+            package,
+            deadline: SimDuration(deadline_ms * MS),
+            slippage,
+            latency,
+            scan: SimDuration(scan_ms * MS),
+            basis_intervals: 3,
+            max_packages,
+        };
+        let relation = vec![
+            relation(
+                &[Relation::Calendar, Relation::PerpBasis],
+                Decimal::new(5, 2),
+                Decimal::ONE,
+                300,
+                2,
+                lat(exp(200 * US, 100 * US), 250 * US, fixed(200 * US)),
+                250,
+                20,
+            ),
+            relation(
+                &[Relation::CashAndCarry],
+                Decimal::new(10, 2),
+                Decimal::new(2, 1),
+                1_000,
+                5,
+                lat(fixed(5 * MS), 3 * MS, fixed(4 * MS)),
+                1_000,
+                20,
+            ),
+            relation(
+                &[Relation::CashAndCarry, Relation::Calendar],
+                Decimal::new(5, 1),
+                Decimal::new(5, 1),
+                2_000,
+                10,
+                lat(exp(30 * MS, 30 * MS), 50 * MS, exp(20 * MS, 20 * MS)),
+                3_000,
+                10,
+            ),
+            relation(
+                &[Relation::PerpBasis, Relation::Calendar],
+                Decimal::TWO,
+                Decimal::TWO,
+                5_000,
+                20,
+                lat(exp(250 * MS, 250 * MS), 400 * MS, exp(200 * MS, 100 * MS)),
+                10_000,
+                5,
+            ),
+        ];
+        Self {
+            noise,
+            signal,
+            limit,
+            parity,
+            relation,
+        }
+    }
+
+    /// The agent ids of its takers other than the noise traders,
+    /// ascending: signal, limit, parity, relation.
+    #[must_use]
+    pub fn ids(&self) -> Vec<u32> {
+        let block = |first: u32, n: usize| {
+            (0..n).map(move |k| first + u32::try_from(k).unwrap_or(u32::MAX))
+        };
+        block(SIGNAL_FIRST, self.signal.len())
+            .chain(block(LIMIT_FIRST, self.limit.len()))
+            .chain(block(PARITY_FIRST, self.parity.len()))
+            .chain(block(RELATION_FIRST, self.relation.len()))
+            .collect()
+    }
+
+    /// The report latency of agent `id` when it is one of its
+    /// arbitrageurs; `None` for every other agent, which keeps the run's.
+    #[must_use]
+    pub fn report_latency(&self, id: u32) -> Option<LatencyModel> {
+        let at = |first: u32| usize::try_from(id.checked_sub(first)?).ok();
+        if let Some(p) = at(PARITY_FIRST).and_then(|n| self.parity.get(n)) {
+            return Some(p.latency.reports);
+        }
+        at(RELATION_FIRST)
+            .and_then(|n| self.relation.get(n))
+            .map(|r| r.latency.reports)
+    }
+
+    /// The noise config of noise trader `n` at the start: every book of
+    /// the R-FULL listing at `t_0`, repeated by its weight.
+    #[must_use]
+    pub fn noise_config(&self, n: usize) -> Option<NoiseConfig> {
+        let s = self.noise.get(n)?;
+        let instruments = (0..crate::rfull::BOOKS)
+            .flat_map(|id| {
+                let w = match crate::rfull::linear_book(InstrumentId(id)) {
+                    Some(LinearBook::Spot) => s.weights.spot,
+                    Some(LinearBook::Future { .. }) => s.weights.future,
+                    Some(LinearBook::Perpetual) => s.weights.perpetual,
+                    None => s.weights.option,
+                };
+                std::iter::repeat_n(InstrumentId(id), w as usize)
+            })
+            .collect();
+        Some(NoiseConfig {
+            instruments,
+            mean_gap: s.mean_gap,
+            buy_per_mille: s.buy_per_mille,
+            min_lots: Lots(s.min_lots),
+            max_lots: Lots(s.max_lots),
+        })
+    }
+
+    /// Checks the profile: at least one noise trader (at most 2,000), at
+    /// most [`MAX_PER_KIND`] takers of each other kind; each noise trader's
+    /// config valid, its weights at most 1,000 with spot or the perpetual
+    /// weighted (books that never expire, so a roll never leaves it with
+    /// nothing); each signal and limit taker valid on spot or the
+    /// perpetual, a limit taker at the linear tick; each parity
+    /// arbitrageur on a rank below 5, with a package a multiple of 0.1 XYZ
+    /// up to 100; each relation arbitrageur on linear relations only, with
+    /// valid parameters; every latency of an arbitrageur at most 1 s (its
+    /// order latency positive) and its package bound in `1..=1000`.
+    ///
+    /// # Errors
+    ///
+    /// The name of the first field that breaks a rule.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.noise.is_empty() || self.noise.len() > 2_000 {
+            return Err("takers.noise");
+        }
+        if [
+            self.signal.len(),
+            self.limit.len(),
+            self.parity.len(),
+            self.relation.len(),
+        ]
+        .iter()
+        .any(|n| *n > MAX_PER_KIND)
+        {
+            return Err("takers.count");
+        }
+        for (n, s) in self.noise.iter().enumerate() {
+            let w = s.weights;
+            if [w.spot, w.future, w.perpetual, w.option]
+                .iter()
+                .any(|x| *x > MAX_WEIGHT)
+                || w.spot + w.perpetual == 0
+            {
+                return Err("takers.noise.weights");
+            }
+            if self.noise_config(n).is_none_or(|c| c.validate().is_err()) {
+                return Err("takers.noise");
+            }
+        }
+        let linear = |i: InstrumentId| i == SPOT || i == crate::rfull::PERP;
+        for s in &self.signal {
+            if !linear(s.instrument) || s.validate().is_err() {
+                return Err("takers.signal");
+            }
+        }
+        for l in &self.limit {
+            if !linear(l.instrument) || l.tick != LINEAR_TICK || l.validate().is_err() {
+                return Err("takers.limit");
+            }
+        }
+        let packages = |m: u64| (1..=MAX_PACKAGES).contains(&m);
+        let day = SimDuration(86_400 * SEC);
+        for p in &self.parity {
+            let tenths = p.package * Decimal::TEN;
+            if usize::from(p.rank) >= FUTURES
+                || p.tau < Decimal::ZERO
+                || p.tau > Decimal::from(1_000_000)
+                || p.package <= Decimal::ZERO
+                || p.package > Decimal::ONE_HUNDRED
+                || tenths.fract() != Decimal::ZERO
+                || p.deadline.0 == 0
+                || p.deadline > day
+                || p.scan > day
+                || !p.latency.valid()
+                || !packages(p.max_packages)
+            {
+                return Err("takers.parity");
+            }
+        }
+        for r in &self.relation {
+            let linear_only = r.relations.iter().all(|x| {
+                matches!(
+                    x,
+                    Relation::CashAndCarry | Relation::PerpBasis | Relation::Calendar
+                )
+            });
+            if !linear_only
+                || !r.latency.valid()
+                || !packages(r.max_packages)
+                || relation_params(r, SimDuration(8 * 3_600 * SEC))
+                    .validate()
+                    .is_err()
+            {
+                return Err("takers.relation");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The relation arbitrageur parameters of `r` in a run funding every
+/// `funding`.
+fn relation_params(r: &RelationSpec, funding: SimDuration) -> RelArbParams {
+    RelArbParams {
+        tau: r.tau,
+        package: r.package,
+        deadline: r.deadline,
+        option_cap: Decimal::new(125, 3),
+        funding_interval: funding,
+        basis_intervals: r.basis_intervals,
+        unwind_retries: 100,
+        scan_interval: r.scan,
+        slippage: Slippage {
+            spot: r.slippage,
+            perpetual: r.slippage,
+            future: r.slippage,
+            option: 0,
+        },
+        relations: r.relations.clone(),
+    }
+}
+
+/// What the profile's takers did over a run (the noise traders are in
+/// the run's `noise_sent`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TakerCounts {
+    /// Orders the signal takers sent.
+    pub signal_sent: u64,
+    /// Rejections of the signal takers' orders.
+    pub signal_rejected: u64,
+    /// The limit takers' counts, summed.
+    pub limit: LimitCounts,
+    /// Packages the profile's parity arbitrageurs started.
+    pub parity_started: u64,
+    /// Of them, executed (a fill on each leg).
+    pub parity_executed: u64,
+    /// Moves of a profile parity arbitrageur to a new chain.
+    pub parity_rolls: u64,
+    /// Packages the profile's relation arbitrageurs started.
+    pub relation_started: u64,
+    /// Of them, executed.
+    pub relation_executed: u64,
+    /// Market updates the profile's parity arbitrageurs evaluated.
+    pub parity_scans: u64,
+    /// Market updates the profile's relation arbitrageurs evaluated.
+    pub relation_scans: u64,
+}
+
+/// A parity arbitrageur of the profile: built at the first listing on the
+/// chain of its rank, moved to the chain of that rank when its own retires.
+struct ParityArb {
+    agent: AgentId,
+    spec: ParitySpec,
+    slot: AgentSlot,
+    /// Its feed: every dated book listed.
+    feed: Feed,
+    /// The agent, its chain's expiry and the instruments it reads.
+    arb: Option<(Arbitrageur, SimTime, Vec<InstrumentId>)>,
+    last: Option<SimTime>,
+    rolls: u64,
+    scans: u64,
+}
+
+/// A relation arbitrageur of the profile.
+struct RelArb {
+    agent: AgentId,
+    arb: RelationArbitrageur,
+    slot: AgentSlot,
+    /// Its feed: every linear book listed.
+    feed: Feed,
+    scan: SimDuration,
+    last: Option<SimTime>,
+    scans: u64,
+}
+
+/// Which taker an agent id is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Who {
+    Signal(usize),
+    Limit(usize),
+    Parity(usize),
+    Relation(usize),
+}
+
+type Cx<'a> = AgentCx<'a, Control, Arrival, Delivery>;
+
+/// The terms the host gives its parity arbitrageurs: the option and future
+/// taker bps and the option fee cap; and the linear taker bps of its
+/// relation arbitrageurs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ArbTerms {
+    pub(crate) option_bps: i64,
+    pub(crate) future_bps: i64,
+    pub(crate) option_cap: Decimal,
+    pub(crate) linear_bps: Decimal,
+}
+
+/// The host side of a profile's takers other than the noise traders,
+/// which the R-FULL host keeps with its own (`crate::rfull`).
+pub(crate) struct TakerHost {
+    signal: Vec<(SignalTaker, AgentSlot)>,
+    /// Each limit taker, its slot and its armed wakeup.
+    limit: Vec<(LimitTaker, AgentSlot, Option<SimTime>)>,
+    parity: Vec<ParityArb>,
+    relation: Vec<RelArb>,
+    who: BTreeMap<AgentId, Who>,
+    /// The latest reference price of spot (the index) and the perpetual
+    /// (its mark).
+    prices: BTreeMap<InstrumentId, Decimal>,
+    /// The expiries listed to the relation arbitrageurs.
+    expiries: BTreeSet<SimTime>,
+    terms: ArbTerms,
+    end: SimTime,
+}
+
+impl TakerHost {
+    /// The takers of `profile` in run `seed`: the signal and limit takers'
+    /// orders arrive at the run's inbound latency `inbound`, each
+    /// arbitrageur's at its own.
+    pub(crate) fn new(
+        profile: &TakerProfile,
+        seed: u64,
+        funding: SimDuration,
+        inbound: SimDuration,
+        end: SimTime,
+        terms: ArbTerms,
+    ) -> Self {
+        let mut who = BTreeMap::new();
+        let id = |first: u32, n: usize| AgentId(first + u32::try_from(n).unwrap_or(u32::MAX));
+        let slot = |a: AgentId, d: xynthex_driver::agent::AgentDescriptor, l: SimDuration| {
+            AgentSlot::new(a, AccountId(a.0), d, l)
+        };
+        let feed = |a: AgentId, l: LatencyModel| {
+            Feed::new(a.0, [], Conflation::EveryDelta, l, seed)
+                .expect("an every delta feed has no interval")
+        };
+        let signal = profile
+            .signal
+            .iter()
+            .enumerate()
+            .map(|(n, c)| {
+                let a = id(SIGNAL_FIRST, n);
+                who.insert(a, Who::Signal(n));
+                let t = SignalTaker::new(seed, a, *c)
+                    .expect("signal taker: validated with the profile");
+                let s = slot(a, t.descriptor(), inbound);
+                (t, s)
+            })
+            .collect();
+        let limit = profile
+            .limit
+            .iter()
+            .enumerate()
+            .map(|(n, c)| {
+                let a = id(LIMIT_FIRST, n);
+                who.insert(a, Who::Limit(n));
+                let t =
+                    LimitTaker::new(seed, a, *c).expect("limit taker: validated with the profile");
+                let s = slot(a, t.descriptor(), inbound);
+                (t, s, None)
+            })
+            .collect();
+        let parity = profile
+            .parity
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let a = id(PARITY_FIRST, n);
+                who.insert(a, Who::Parity(n));
+                let d = Arbitrageur::new(ArbParams {
+                    tau: p.tau,
+                    package: p.package,
+                    deadline: p.deadline,
+                    strikes: Vec::new(),
+                })
+                .descriptor();
+                ParityArb {
+                    agent: a,
+                    spec: *p,
+                    slot: slot(a, d, p.latency.orders),
+                    feed: feed(a, p.latency.market_data),
+                    arb: None,
+                    last: None,
+                    rolls: 0,
+                    scans: 0,
+                }
+            })
+            .collect();
+        let relation = profile
+            .relation
+            .iter()
+            .enumerate()
+            .map(|(n, r)| {
+                let a = id(RELATION_FIRST, n);
+                who.insert(a, Who::Relation(n));
+                let arb = RelationArbitrageur::new(relation_params(r, funding))
+                    .with_max_packages(usize::try_from(r.max_packages).unwrap_or(usize::MAX));
+                let d = arb.descriptor();
+                RelArb {
+                    agent: a,
+                    arb,
+                    slot: slot(a, d, r.latency.orders),
+                    feed: feed(a, r.latency.market_data),
+                    scan: r.scan,
+                    last: None,
+                    scans: 0,
+                }
+            })
+            .collect();
+        Self {
+            signal,
+            limit,
+            parity,
+            relation,
+            who,
+            prices: BTreeMap::new(),
+            expiries: BTreeSet::new(),
+            terms,
+            end,
+        }
+    }
+
+    /// True if it has a relation arbitrageur, which reads the funding
+    /// records.
+    pub(crate) fn wants_funding(&self) -> bool {
+        !self.relation.is_empty()
+    }
+
+    /// The outputs of one input at `t`: each arbitrageur's feed follows the
+    /// books just listed (the parity ones every dated book, the relation
+    /// ones every linear book), takes the deltas, then drops the books
+    /// just settled. Returns each feed delivery to push, at its own
+    /// latency.
+    pub(crate) fn on_outputs(
+        &mut self,
+        t: SimTime,
+        orders: &[CoreOutput],
+        listed: &[ValidatedSpec],
+        expired: &[InstrumentId],
+    ) -> Result<Vec<(SimTime, Delivery)>, ScheduleError> {
+        let overflow = || ScheduleError::TimeExhausted { now: t };
+        let mut out = Vec::new();
+        let feeds = self
+            .parity
+            .iter_mut()
+            .map(|p| (&mut p.feed, p.agent, true))
+            .chain(
+                self.relation
+                    .iter_mut()
+                    .map(|r| (&mut r.feed, r.agent, false)),
+            );
+        for (feed, agent, dated) in feeds {
+            for spec in listed {
+                let s = spec.spec();
+                let option = matches!(s.kind, InstrumentKind::Option { .. });
+                if (dated && s.dated.is_some()) || (!dated && !option) {
+                    feed.follow(s.id);
+                }
+            }
+            if let Some((at, msg)) = feed.on_outputs(t, orders).map_err(|_| overflow())? {
+                out.push((at, Delivery::TakerFeed(agent, msg)));
+            }
+            for id in expired {
+                feed.unfollow(*id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Arms limit taker `n`'s wakeup at its `next_wake()`, unless an
+    /// earlier one is armed.
+    fn arm(&mut self, cx: &mut Cx<'_>, n: usize) -> Result<(), ScheduleError> {
+        let end = self.end;
+        let Some((t, _, armed)) = self.limit.get_mut(n) else {
+            return Ok(());
+        };
+        let Some(at) = t.next_wake() else {
+            return Ok(());
+        };
+        let now = cx.now();
+        let at = SimTime(at.0.max(now.0));
+        if at <= end && armed.is_none_or(|a| at < a) {
+            cx.push_timer(at, Delivery::Wake(t.agent()))?;
+            *armed = Some(at);
+        }
+        Ok(())
+    }
+
+    /// At the run's start: the limit takers draw their first arrival.
+    pub(crate) fn start(&mut self, cx: &mut Cx<'_>) -> Result<(), ScheduleError> {
+        for n in 0..self.limit.len() {
+            if let Some((t, slot, _)) = self.limit.get_mut(n) {
+                t.on_start(&mut AgentApi::new(slot, cx));
+            }
+            self.arm(cx, n)?;
+        }
+        Ok(())
+    }
+
+    /// Instruments listed: the linear ones to the relation arbitrageurs;
+    /// then every parity arbitrageur checks its chain against `live`, the
+    /// listed instruments not retired for the takers.
+    pub(crate) fn listed(
+        &mut self,
+        cx: &mut Cx<'_>,
+        specs: &[ValidatedSpec],
+        live: &[ValidatedSpec],
+    ) {
+        for spec in specs {
+            if matches!(spec.spec().kind, InstrumentKind::Option { .. }) {
+                continue;
+            }
+            if let Some(d) = spec.spec().dated {
+                self.expiries.insert(d.expiry);
+            }
+            for r in &mut self.relation {
+                r.arb.on_event(
+                    &mut AgentApi::new(&mut r.slot, cx),
+                    &RelEvent::Listed {
+                        spec: spec.clone(),
+                        taker_bps: self.terms.linear_bps,
+                    },
+                );
+            }
+        }
+        self.follow(live);
+    }
+
+    /// Each parity arbitrageur on the chain of its rank among the live
+    /// futures: kept while its own chain is live, moved otherwise.
+    pub(crate) fn follow(&mut self, live: &[ValidatedSpec]) {
+        let mut futures: Vec<&ValidatedSpec> = live
+            .iter()
+            .filter(|s| s.spec().kind == InstrumentKind::Future)
+            .collect();
+        futures.sort_by_key(|s| s.spec().dated.map(|d| d.expiry));
+        for p in &mut self.parity {
+            if let Some((_, expiry, _)) = &p.arb
+                && futures
+                    .iter()
+                    .any(|f| f.spec().dated.is_some_and(|d| d.expiry == *expiry))
+            {
+                continue;
+            }
+            let Some(fut) = futures.get(usize::from(p.spec.rank)) else {
+                continue;
+            };
+            let Some(expiry) = fut.spec().dated.map(|d| d.expiry) else {
+                continue;
+            };
+            let (strikes, ids) = crate::rfull::chain_terms(
+                live,
+                fut,
+                self.terms.option_bps,
+                self.terms.future_bps,
+                self.terms.option_cap,
+            );
+            match p.arb.take() {
+                Some((mut a, _, _)) => {
+                    a.roll(strikes);
+                    p.rolls += 1;
+                    p.arb = Some((a, expiry, ids));
+                }
+                None => {
+                    let a = Arbitrageur::new(ArbParams {
+                        tau: p.spec.tau,
+                        package: p.spec.package,
+                        deadline: p.spec.deadline,
+                        strikes,
+                    })
+                    .with_max_packages(p.spec.max_packages);
+                    p.arb = Some((a, expiry, ids));
+                }
+            }
+        }
+    }
+
+    /// Settled (or retired for the makers) instruments, to the relation
+    /// arbitrageurs.
+    pub(crate) fn expired(&mut self, cx: &mut Cx<'_>, ids: &[InstrumentId]) {
+        let now = cx.now();
+        self.expiries.retain(|e| *e > now);
+        for id in ids {
+            for r in &mut self.relation {
+                r.arb
+                    .on_event(&mut AgentApi::new(&mut r.slot, cx), &RelEvent::Expired(*id));
+            }
+        }
+    }
+
+    /// One step's marks and index: the reference prices, then each signal
+    /// taker's price.
+    pub(crate) fn marks(&mut self, cx: &mut Cx<'_>, marks: &[MarkEvent], index: Decimal) {
+        self.prices.insert(SPOT, index);
+        for m in marks {
+            if m.instrument == crate::rfull::PERP {
+                self.prices.insert(m.instrument, m.value);
+            }
+        }
+        for (t, slot) in &mut self.signal {
+            if let Some(p) = self.prices.get(&t.config().instrument) {
+                t.on_event(&mut AgentApi::new(slot, cx), &SignalEvent::Price(*p));
+            }
+        }
+    }
+
+    /// A delivery of `agent`'s own feed: applied to its replica, then the
+    /// tops to the arbitrageur if it works a package or its scan is due.
+    pub(crate) fn feed(
+        &mut self,
+        cx: &mut Cx<'_>,
+        agent: AgentId,
+        msg: &FeedMessage,
+        index: Decimal,
+    ) {
+        let now = cx.now();
+        let due = |last: Option<SimTime>, scan: SimDuration| {
+            last.is_none_or(|l| l.checked_add(scan).is_ok_and(|next| now >= next))
+        };
+        let top = |feed: &Feed, i: InstrumentId| {
+            let t = feed.top(i);
+            BookTop {
+                bid: t.bid,
+                ask: t.ask,
+            }
+        };
+        match self.who.get(&agent).copied() {
+            Some(Who::Parity(n)) => {
+                let Some(p) = self.parity.get_mut(n) else {
+                    return;
+                };
+                p.feed.deliver(msg);
+                let Some((a, expiry, ids)) = &mut p.arb else {
+                    return;
+                };
+                if *expiry <= now || !(a.is_working() || due(p.last, p.spec.scan)) {
+                    return;
+                }
+                p.last = Some(now);
+                p.scans += 1;
+                let tops = ids.iter().map(|i| (*i, top(&p.feed, *i))).collect();
+                a.on_event(
+                    &mut AgentApi::new(&mut p.slot, cx),
+                    &ArbEvent::Market {
+                        t: now,
+                        tops,
+                        discount: crate::rfull::discount(now, *expiry),
+                        index,
+                    },
+                );
+            }
+            Some(Who::Relation(n)) => {
+                let Some(r) = self.relation.get_mut(n) else {
+                    return;
+                };
+                r.feed.deliver(msg);
+                if !(r.arb.is_working() || due(r.last, r.scan)) {
+                    return;
+                }
+                r.last = Some(now);
+                r.scans += 1;
+                let discounts = self
+                    .expiries
+                    .iter()
+                    .filter(|e| **e > now)
+                    .map(|e| (*e, crate::rfull::discount(now, *e)))
+                    .collect();
+                let tops = r
+                    .arb
+                    .universe()
+                    .into_iter()
+                    .map(|i| (i, top(&r.feed, i)))
+                    .collect();
+                r.arb.on_event(
+                    &mut AgentApi::new(&mut r.slot, cx),
+                    &RelEvent::Market {
+                        t: now,
+                        tops,
+                        discounts,
+                        index,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// A published funding record, to the relation arbitrageurs.
+    pub(crate) fn funding(&mut self, cx: &mut Cx<'_>, rate: Decimal, mark: Decimal) {
+        for r in &mut self.relation {
+            r.arb.on_event(
+                &mut AgentApi::new(&mut r.slot, cx),
+                &RelEvent::Funding { rate, mark },
+            );
+        }
+    }
+
+    /// An execution report of `agent`; false if it is not one of these
+    /// takers.
+    pub(crate) fn report(
+        &mut self,
+        cx: &mut Cx<'_>,
+        agent: AgentId,
+        report: CoreOutput,
+    ) -> Result<bool, ScheduleError> {
+        match self.who.get(&agent).copied() {
+            Some(Who::Signal(n)) => {
+                if let Some((t, slot)) = self.signal.get_mut(n) {
+                    t.on_event(&mut AgentApi::new(slot, cx), &SignalEvent::Report(report));
+                }
+            }
+            Some(Who::Limit(n)) => {
+                if let Some((t, slot, _)) = self.limit.get_mut(n) {
+                    t.on_event(&mut AgentApi::new(slot, cx), &LimitEvent::Report(report));
+                }
+                self.arm(cx, n)?;
+            }
+            Some(Who::Parity(n)) => {
+                if let Some(p) = self.parity.get_mut(n)
+                    && let Some((a, _, _)) = &mut p.arb
+                {
+                    a.on_event(
+                        &mut AgentApi::new(&mut p.slot, cx),
+                        &ArbEvent::Report(report),
+                    );
+                }
+            }
+            Some(Who::Relation(n)) => {
+                if let Some(r) = self.relation.get_mut(n) {
+                    r.arb.on_event(
+                        &mut AgentApi::new(&mut r.slot, cx),
+                        &RelEvent::Report(report),
+                    );
+                }
+            }
+            None => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// A wakeup of `agent`, a limit taker, with the top of its book on
+    /// `feed` (the run's feed 0); false if it is not one.
+    pub(crate) fn wake(
+        &mut self,
+        cx: &mut Cx<'_>,
+        agent: AgentId,
+        feed: &Feed,
+    ) -> Result<bool, ScheduleError> {
+        let Some(Who::Limit(n)) = self.who.get(&agent).copied() else {
+            return Ok(false);
+        };
+        if let Some((t, slot, armed)) = self.limit.get_mut(n) {
+            *armed = None;
+            let i = t.config().instrument;
+            let top = feed.top(i);
+            let event = LimitEvent::Wake {
+                top: BookTop {
+                    bid: top.bid,
+                    ask: top.ask,
+                },
+                reference: self.prices.get(&i).copied(),
+            };
+            t.on_event(&mut AgentApi::new(slot, cx), &event);
+        }
+        self.arm(cx, n)?;
+        Ok(true)
+    }
+
+    /// The counts of the run so far.
+    pub(crate) fn counts(&self) -> TakerCounts {
+        let mut c = TakerCounts::default();
+        for (t, _) in &self.signal {
+            c.signal_sent += t.sent();
+            c.signal_rejected += t.rejected();
+        }
+        for (t, _, _) in &self.limit {
+            let l = t.counts();
+            c.limit.gtc += l.gtc;
+            c.limit.ioc += l.ioc;
+            c.limit.skipped += l.skipped;
+            c.limit.timeouts += l.timeouts;
+            c.limit.rejected += l.rejected;
+            c.limit.filled += l.filled;
+        }
+        for p in &self.parity {
+            c.parity_rolls += p.rolls;
+            c.parity_scans += p.scans;
+            if let Some((a, _, _)) = &p.arb {
+                c.parity_started += a.started();
+                c.parity_executed += a.executed();
+            }
+        }
+        for r in &self.relation {
+            c.relation_scans += r.scans;
+            c.relation_started += u64::try_from(r.arb.records().len()).unwrap_or(u64::MAX);
+            c.relation_executed += r.arb.executed_by_relation().values().sum::<u64>();
+        }
+        c
+    }
+}

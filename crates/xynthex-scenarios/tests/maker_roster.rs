@@ -19,7 +19,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_MAKERS, fingerprint_input, replay_any, resim, rfull_config_of,
+    RFULL_CONFIG_SCHEMA_MARKET_POPULATION, fingerprint_input, replay_any, resim, rfull_config_of,
     write_rfull_run,
 };
 use xynthex_types::instrument::InstrumentKind;
@@ -616,7 +616,7 @@ fn a_run_with_the_roster_replays_and_resimulates() {
     let live = run_with_mode(&cfg, &mut Afap, true);
     let dir = support::RunDir::new("maker-roster-resim");
     let m = write_rfull_run(&dir, &cfg, &live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_MAKERS);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_POPULATION);
     assert_eq!(rfull_config_of(&m).unwrap(), cfg);
     assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
     let r = resim(&m, &fingerprint_input()).unwrap();

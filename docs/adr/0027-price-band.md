@@ -200,7 +200,10 @@ external order; `market_probe --depth 1`, sampled every 20 s): with one
 maker a book the perpetual rested 0 to 76 lots a side at the samples and
 a side was empty after some input in every one of the fifteen intervals;
 with the roster it rested 4,043 to 4,055 lots a side at the samples and
-never fewer than 4,021 after any input from the first sample on. A market buy of 150 lots sent half a second after a mark
+never fewer than 4,021 after any input from the first sample on. That
+was with B4's noise traders; with the taker population the same release
+gives the presets (`TakerProfile::live`) it rests 4,047 to 4,061 lots a
+side at the samples and never fewer than 4,025. A market buy of 150 lots sent half a second after a mark
 fills whole and leaves over 3,700 lots on the side it took, which is back
 within 30 lots of its depth 300 ms later
 (`xynthex-scenarios/tests/maker_roster.rs`); with one maker a book the

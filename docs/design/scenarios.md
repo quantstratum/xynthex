@@ -404,10 +404,30 @@ come with a roster, all off without one, so no other run moves:
   Makers still trade with each other when their inventory skews cross.
 
 A roster is recorded in the fundamental block at version 15 (version 14's
-bytes followed by the roster), needs the funding grid of the `serve`
+bytes followed by the roster and the taker population below, either
+empty when the run has none), needs the funding grid of the `serve`
 presets and is refused in a continuous run. It is not part of the soft
 continuity identity: a run continues the carry of one with another
 roster.
+
+**As implemented (feat/takers).** A run may also carry a taker
+population (`RFullConfig::takers`, `crates/xynthex-scenarios/src/takers.rs`;
+the `serve` presets `seconds` and `short` set `TakerProfile::live`):
+noise traders each with its own config (in place of `noise_traders`
+identical ones), momentum and mean reverting takers
+(`xynthex_agents::signal_taker`) reading the perpetual's mark or the
+index each second, limit order takers (`xynthex_agents::limit_taker`)
+with GTC orders cancelled at a timeout, and parity and relation
+arbitrageurs, each on its own feed with its own order and report
+latency. It needs a run that rolls in the run with a market profile, and
+is recorded in the fundamental block at version 15 with the roster of
+makers above (`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`: one version for a
+roster, a taker population or both). Agent ids: signal takers from 4,001,
+limit takers from 4,101, the population's parity arbitrageurs from 4,201
+and its relation arbitrageurs from 4,301 (each kind at most 100); 3,001
+to 4,000 are left free, and the extra makers of a roster are 10,001 to
+10,056. Like the roster, the population is not part of the soft
+continuity identity, and its accounts are internal: never carried.
 
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in
