@@ -24,7 +24,7 @@ import type {
   Unknown,
 } from '../wire/messages';
 import { Book, type BookLevel, type PlacedLevel } from './book';
-import { CandleSeries, type Candle, type HistoryPage } from './candles';
+import { CandleSeries, FRAME_AUTO, FRAME_KEPT, type Candle, type HistoryPage } from './candles';
 
 /** One read of a history page: the page, a failure worth a retry, or an unknown instrument. */
 export type HistoryRead =
@@ -33,10 +33,14 @@ export type HistoryRead =
   | { readonly kind: 'missing' };
 
 /**
- * One page of an instrument's candle history (one-second bars), the
- * newest of those before `to` (or of all, with `null`).
+ * One page of an instrument's candle history, bars of `tf` seconds (one
+ * by default), the newest of those before `to` (or of all, with `null`).
  */
-export type HistorySource = (id: InstrumentId, to: bigint | null) => Promise<HistoryRead>;
+export type HistorySource = (
+  id: InstrumentId,
+  to: bigint | null,
+  tf?: number,
+) => Promise<HistoryRead>;
 
 /** The first wait after a failed history read; doubled per failure up to the cap. */
 export const HISTORY_BACKOFF_MS = 500;
@@ -101,6 +105,11 @@ interface InstrumentState {
   trades: TradeView[];
   /** One-second OHLCV bars from the trades seen (XM8-02). */
   candles: CandleSeries;
+  /**
+   * The coarser timeframes a chart showed, by width in seconds: each read
+   * from the server at its own timeframe and fed the same live trades.
+   */
+  frames: Map<number, CandleSeries>;
   mark: PublishedDecimal | null;
   /** Open interest in lots at the last mark release (XM8-14), when the server sends it. */
   openInterest: bigint | null;
@@ -354,9 +363,14 @@ export class MarketStore {
     return this.state.get(id)?.candles.bars() ?? [];
   }
 
-  /** The candle series itself: its shape counter and running totals (notified as `trades:<id>`). */
-  candleSeries(id: InstrumentId): CandleSeries | undefined {
-    return this.state.get(id)?.candles;
+  /**
+   * The candle series itself: its shape counter and running totals
+   * (notified as `trades:<id>`). With `tf` above one second, that
+   * timeframe's own series, once a chart wanted it.
+   */
+  candleSeries(id: InstrumentId, tf = 1): CandleSeries | undefined {
+    const s = this.state.get(id);
+    return tf <= 1 ? s?.candles : s?.frames.get(tf);
   }
 
   /** Where candle history pages come from, and how to wait between tries (the market client sets them; XM8-24). */
@@ -365,27 +379,79 @@ export class MarketStore {
     if (wait) this.historyWait = wait;
   }
 
-  /** A chart shows `id` (or stops): its live trades are kept until the history merges. */
-  wantCandleHistory(id: InstrumentId, on: boolean): void {
-    const series = this.state.get(id)?.candles;
-    if (!series) return;
-    series.wantHistory(on);
+  /**
+   * A chart shows `id` (or stops): its live trades are kept until the
+   * history merges. With `tf` above one second, that timeframe's series
+   * too, made on first want: it starts from the instrument's current
+   * `instSeq` (a page from a view behind it is asked again), so the live
+   * trades it did not see are in its history.
+   */
+  wantCandleHistory(id: InstrumentId, on: boolean, tf = 1): void {
+    const s = this.state.get(id);
+    if (!s) return;
+    s.candles.wantHistory(on);
+    if (tf > 1) {
+      let frame = s.frames.get(tf);
+      if (frame === undefined && on) {
+        frame = new CandleSeries(tf, FRAME_KEPT, FRAME_AUTO);
+        if (s.instSeq !== null) frame.restart(s.instSeq);
+        s.frames.set(tf, frame);
+      }
+      frame?.wantHistory(on);
+    }
     this.notify(`trades:${id}`);
   }
 
   /**
-   * Loads `id`'s candle history for its series' current generation: the
-   * newest page first (merged at its cut and shown), then older pages in
-   * front while the series has room. A failed read is tried again with a
+   * Loads `id`'s candle history: the one second series', and with `tf`
+   * above one second that timeframe's series' too (`loadSeries`).
+   */
+  async loadCandleHistory(id: InstrumentId, tf = 1): Promise<void> {
+    const s = this.state.get(id);
+    if (s === undefined) return;
+    const frame = tf > 1 ? s.frames.get(tf) : undefined;
+    await Promise.all([
+      this.loadSeries(id, s.candles, 1),
+      frame === undefined ? undefined : this.loadSeries(id, frame, tf),
+    ]);
+  }
+
+  /**
+   * The chart scrolled back to the oldest bars of `tf`: one older page,
+   * if the server has one and the series has room. One at a time per
+   * series; a failed read is left for the next scroll.
+   */
+  async loadOlderCandles(id: InstrumentId, tf = 1): Promise<void> {
+    const source = this.historySource;
+    const series = this.candleSeries(id, tf);
+    if (source === null || series === undefined || !series.hasOlder()) return;
+    if (series.olderLoading) return;
+    const gen = series.generation();
+    const to = series.bars()[0]?.t;
+    if (to === undefined) return;
+    series.olderLoading = true;
+    try {
+      const r = await source(id, to, tf);
+      if (r.kind === 'page' && series.prependHistory(gen, r.page)) this.notify(`trades:${id}`);
+    } finally {
+      series.olderLoading = false;
+    }
+  }
+
+  /**
+   * Loads one of `id`'s candle series (bars of `tf` seconds) for its
+   * current generation: the newest page first (merged at its cut and
+   * shown), then older pages in front while the series reads them on its
+   * own (`wantsOlder`: the base series until full, a coarser one up to
+   * `FRAME_AUTO` bars; the chart asks for more as it scrolls). A failed read is tried again with a
    * capped backoff while the generation is current; an unknown instrument
    * (a listing the REST view has not applied yet) a few times, then the
    * series says `unavailable`. A page from a view behind the snapshot is
    * asked again. One load per series and generation.
    */
-  async loadCandleHistory(id: InstrumentId): Promise<void> {
+  private async loadSeries(id: InstrumentId, series: CandleSeries, tf: number): Promise<void> {
     const source = this.historySource;
-    const series = this.state.get(id)?.candles;
-    if (source === null || series === undefined || series.cut() !== null) return;
+    if (source === null || series.cut() !== null) return;
     const gen = series.generation();
     // Before the first snapshot the next one starts a new generation:
     // load at generation 0 only when none is coming (the run ended).
@@ -401,7 +467,7 @@ export class MarketStore {
       this.historyWait(Math.min(HISTORY_BACKOFF_MS * 2 ** tries++, HISTORY_BACKOFF_MAX_MS));
     try {
       for (;;) {
-        const r = await source(id, null);
+        const r = await source(id, null, tf);
         if (!current()) return;
         if (r.kind === 'page') {
           const merged = series.mergeHistory(gen, r.page);
@@ -420,7 +486,7 @@ export class MarketStore {
       while (series.wantsOlder() && current()) {
         const to = series.bars()[0]?.t;
         if (to === undefined) return;
-        const r = await source(id, to);
+        const r = await source(id, to, tf);
         if (!current()) return;
         if (r.kind === 'page') {
           if (!series.prependHistory(gen, r.page)) return;
@@ -607,6 +673,7 @@ export class MarketStore {
     s.book.clear();
     s.trades.length = 0;
     s.candles.clear();
+    s.frames.clear();
     s.mark = null;
     s.funding = null;
     s.predicted = null;
@@ -663,6 +730,7 @@ export class MarketStore {
         pending: null,
         trades: [],
         candles: new CandleSeries(),
+        frames: new Map(),
         mark: null,
         openInterest: null,
         funding: null,
@@ -878,6 +946,7 @@ export class MarketStore {
           // The live trades start again from this snapshot: trades may have
           // been missed, so the candle history is loaded again (XM8-24).
           s.candles.restart(m.instSeq);
+          for (const f of s.frames.values()) f.restart(m.instSeq);
           this.notify(`book:${m.instrument}`);
           this.notify(`trades:${m.instrument}`);
         }
@@ -904,6 +973,7 @@ export class MarketStore {
           });
           if (s.trades.length > TRADES_KEPT) s.trades.length = TRADES_KEPT;
           s.candles.add(m.eventT, m.price, m.qty, m.instSeq);
+          for (const f of s.frames.values()) f.add(m.eventT, m.price, m.qty, m.instSeq);
         }
         this.notify(`trades:${m.instrument}`);
         return;
