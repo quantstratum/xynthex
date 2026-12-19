@@ -144,7 +144,7 @@ const SCOPE_TEXT: Record<KeyScope, string> = { trade: 'Trade', account: 'Account
  * unless Account is picked too.
  */
 export const SCOPE_HELP =
-  'Trade: orders and market data over REST, WS, FIX and SBE. Account: this account over the API (read it, list, create and revoke keys, deposit, change the profile and COD). New keys are trade only unless Account is picked.';
+  'Trade: orders, market data and reading your own account (balances, positions, fills) over REST, WS, FIX and SBE. Account: managing this account over the API (list, create and revoke keys, deposit, change the profile and COD). New keys are trade only unless Account is picked.';
 
 /**
  * The scopes after a press on `scope`: it toggles, but the last one stays

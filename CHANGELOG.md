@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The API keys panel said the Account scope covers reading the account; a Trade key reads its own account (balances, positions, fills) as it always did, and Account is for managing the account (keys, deposits, profile, COD). The scope help now says so (QA N20).
+
 ## [1.2.17] - 2026-12-19
 
 ### Changed
