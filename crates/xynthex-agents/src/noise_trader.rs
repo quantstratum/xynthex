@@ -29,6 +29,13 @@
 //!   `now`, not at its due time, so the arrivals are no longer those of
 //!   the Poisson process. [`NoiseTrader::late`] counts such orders; a
 //!   correct host keeps it at 0.
+//! - **Activity.** A host may set a rate ([`NoiseTrader::set_rate`], in
+//!   thousandths of the base rate; feat/volume-activity): each gap drawn
+//!   after it is the exponential draw scaled by `1000 / rate`
+//!   ([`xynthex_kernels::activity::scaled_gap`]), so the trader's rate
+//!   follows the market's activity at each arrival. The draws are the
+//!   same in number and order; without a rate (the default) every gap is
+//!   the draw itself.
 //! - **Reports.** A rejection (for example a market order on an empty
 //!   book) is counted and changes nothing else: the arrival process does
 //!   not read the market.
@@ -42,6 +49,7 @@ use xynthex_core::outputs::CoreOutput;
 use xynthex_driver::agent::{
     Agent, AgentApi, AgentArrival, AgentCommand, AgentDescriptor, ArrivalSink, SubmitError,
 };
+use xynthex_kernels::activity::scaled_gap;
 use xynthex_kernels::latency::exponential_ns;
 use xynthex_kernels::rng::{Domain, Stream, StreamKey};
 use xynthex_tape::manifest::Tier;
@@ -190,6 +198,9 @@ pub struct NoiseTrader {
     /// and disjoint, with the order terms they apply.
     windows: Vec<(SimTime, SimTime)>,
     focus: Option<NoiseConfig>,
+    /// The rate in thousandths of the base rate for the next gaps
+    /// (feat/volume-activity); `None` keeps every gap as drawn.
+    rate: Option<u32>,
 }
 
 /// The high 64 bits of `x * n`: uniform in `[0, n)` for a uniform `x`, up
@@ -222,6 +233,7 @@ impl NoiseTrader {
             late: 0,
             windows: Vec::new(),
             focus: None,
+            rate: None,
         })
     }
 
@@ -321,9 +333,20 @@ impl NoiseTrader {
         self.late
     }
 
+    /// Sets the rate of the gaps it draws from now on, in thousandths of
+    /// its base rate (feat/volume-activity): 2000 halves its mean gap.
+    /// `None` (the default) keeps each gap as drawn; so does `Some(1000)`.
+    /// The draws are unchanged in number and order. A zero rate halts it
+    /// at its next gap.
+    pub const fn set_rate(&mut self, per_mille: Option<u32>) {
+        self.rate = per_mille;
+    }
+
     /// Draws one gap and sets the arrival after `from`.
     fn schedule(&mut self, from: SimTime) {
+        let rate = self.rate;
         let at = exponential_ns(&mut self.stream, self.config.mean_gap.0)
+            .and_then(|gap| rate.map_or(Some(gap), |r| scaled_gap(gap, r)))
             .and_then(|gap| from.checked_add(SimDuration(gap)).ok());
         self.next = at;
         if at.is_none() {

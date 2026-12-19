@@ -36,6 +36,9 @@
 //!   cancels every order past its timeout, then sends every arrival due.
 //!   A late wakeup sends the same orders, stamped at the wakeup
 //!   ([`LimitTaker::late`] counts them).
+//! - **Activity.** A host may set a rate ([`LimitTaker::set_rate`],
+//!   feat/volume-activity), as for the noise traders: each gap drawn after
+//!   it is scaled by `1000 / rate`, the draws unchanged.
 //! - **Tier.** Integers and `Decimal` only: `CrossPlatform`.
 
 use crate::arbitrageur::BookTop;
@@ -45,6 +48,7 @@ use xynthex_core::outputs::CoreOutput;
 use xynthex_driver::agent::{
     Agent, AgentApi, AgentArrival, AgentCommand, AgentDescriptor, ArrivalSink,
 };
+use xynthex_kernels::activity::scaled_gap;
 use xynthex_kernels::latency::exponential_ns;
 use xynthex_kernels::rng::{Domain, Stream, StreamKey};
 use xynthex_tape::manifest::Tier;
@@ -198,6 +202,8 @@ pub struct LimitTaker {
     position: i64,
     counts: LimitCounts,
     late: u64,
+    /// The rate in thousandths of the base rate (feat/volume-activity).
+    rate: Option<u32>,
 }
 
 impl LimitTaker {
@@ -222,6 +228,7 @@ impl LimitTaker {
             position: 0,
             counts: LimitCounts::default(),
             late: 0,
+            rate: None,
         })
     }
 
@@ -285,8 +292,17 @@ impl LimitTaker {
         }
     }
 
+    /// Sets the rate of the gaps it draws from now on, in thousandths of
+    /// its base rate (feat/volume-activity), as
+    /// [`crate::noise_trader::NoiseTrader::set_rate`].
+    pub const fn set_rate(&mut self, per_mille: Option<u32>) {
+        self.rate = per_mille;
+    }
+
     fn schedule(&mut self, from: SimTime) {
+        let rate = self.rate;
         self.next = exponential_ns(&mut self.stream, self.config.mean_gap.0)
+            .and_then(|gap| rate.map_or(Some(gap), |r| scaled_gap(gap, r)))
             .and_then(|gap| from.checked_add(SimDuration(gap)).ok());
     }
 

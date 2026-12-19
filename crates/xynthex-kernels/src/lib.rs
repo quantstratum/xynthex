@@ -17,6 +17,7 @@
 //! Built in X-M2 by XM2-10 (`b76`) and XM2-14 (fundamental); this crate is
 //! the skeleton added by the D3 amendment (`docs/plan/x-m2.md` section 7).
 
+pub mod activity;
 pub mod b76;
 pub mod fundamental;
 pub mod iv;
