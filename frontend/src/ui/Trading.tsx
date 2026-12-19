@@ -108,12 +108,7 @@ import { useCompact, usePrinting, useStoreKey } from './hooks';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
-import {
-  HISTORY_NOT_LOADED,
-  NOT_KNOWN,
-  OPEN_ONLY_TITLE,
-  runRealizedTotal,
-} from './RunStates';
+import { HISTORY_NOT_LOADED, NOT_KNOWN, OPEN_ONLY_TITLE, runRealizedTotal } from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
 import {
