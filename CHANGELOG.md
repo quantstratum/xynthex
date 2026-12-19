@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.19] - 2026-12-19
+
 ### Added
 
 - A tab left open after a deploy kept the old web app until it was reloaded. It now reads the page the server serves every five minutes, and when the tab is shown again, and when that page loads another release than the one the tab runs (the name of its entry script, which carries a content hash), a small notice in the bottom right corner says "A new version is available" with a Reload button and a Dismiss button. The page is never reloaded by itself, so an order being typed is not lost; a dismissed notice comes back only for a later release. No server change.
