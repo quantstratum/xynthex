@@ -105,7 +105,7 @@ function server(all: readonly T[], limit = 400) {
 }
 
 /** A market client in run `r` watching instrument 42, its history read from `get`. */
-function open(get: CandleGet) {
+function open(get: CandleGet, watch = true) {
   const net = new FakeNet();
   const client = new MarketClient({
     url: 'u',
@@ -126,7 +126,7 @@ function open(get: CandleGet) {
     cashDecimals: 6,
     xyzQuantum: '0.001',
   });
-  client.watchInstrument(42);
+  if (watch) client.watchInstrument(42);
   client.store.setHistorySource(
     candleSource('tok', get, () => 'r'),
     () => Promise.resolve(),
@@ -156,7 +156,14 @@ function open(get: CandleGet) {
       takerSide: 'bid',
     });
   };
-  return { store: client.store, snapshot, trade };
+  return {
+    store: client.store,
+    snapshot,
+    trade,
+    watch: () => {
+      client.watchInstrument(42);
+    },
+  };
 }
 
 describe('the timeframes offered', () => {
@@ -269,6 +276,33 @@ describe('the store reads a timeframe from the server', () => {
     // Far more than two hours: ten days of 15m bars, every one whole.
     const span = (frame?.bars().at(-1)?.t ?? 0n) - (frame?.bars()[0]?.t ?? 0n);
     expect(span / S).toBeGreaterThan(9n * 86_400n);
+  });
+
+  it('a chart that switches to an instrument before its first message still reads its timeframe', async () => {
+    const srv = server(ALL);
+    const { store, snapshot, trade, watch } = open(srv.get, false);
+    // The chart's effect runs before the app's watch (a child's effects
+    // run first): no state for the instrument yet.
+    store.wantCandleHistory(42, true, 900);
+    expect(store.candleSeries(42, 900)).toBeUndefined();
+    watch();
+    snapshot(2_990n);
+    for (const t of ALL.slice(2_990, 2_996)) trade(t);
+    srv.state.cut = 2_995n;
+    srv.state.viewSeq = 2_995n;
+    await store.loadCandleHistory(42, 900);
+    expect(srv.state.asked.filter((u) => u.includes('tf=15m'))).toHaveLength(2);
+    expect(store.candleSeries(42, 900)?.bars()).toHaveLength(800);
+  });
+
+  it('a want withdrawn before the first message is not applied', () => {
+    const srv = server(ALL);
+    const { store, snapshot, watch } = open(srv.get, false);
+    store.wantCandleHistory(42, true, 900);
+    store.wantCandleHistory(42, false, 900);
+    watch();
+    snapshot(2_990n);
+    expect(store.candleSeries(42, 900)).toBeUndefined();
   });
 
   it('a series made after the snapshot starts from the current instSeq: a view behind it is asked again', async () => {

@@ -195,6 +195,8 @@ type Listener = () => void;
 
 export class MarketStore {
   private historySource: HistorySource | null = null;
+  /** Timeframes a chart wants for an instrument the store has no state for yet (`wantCandleHistory`). */
+  private readonly earlyWants = new Map<InstrumentId, Set<number>>();
   private historyWait: (ms: number) => Promise<void> = (ms) =>
     new Promise((resolve) => {
       setTimeout(resolve, ms);
@@ -388,7 +390,17 @@ export class MarketStore {
    */
   wantCandleHistory(id: InstrumentId, on: boolean, tf = 1): void {
     const s = this.state.get(id);
-    if (!s) return;
+    if (!s) {
+      // Asked before the instrument's first message (a chart switched to
+      // it): kept, and applied when its state is made, so the timeframe
+      // gets its own series and history rather than the one second bars'.
+      const early = this.earlyWants.get(id) ?? new Set<number>();
+      if (on) early.add(tf);
+      else early.delete(tf);
+      if (early.size > 0) this.earlyWants.set(id, early);
+      else this.earlyWants.delete(id);
+      return;
+    }
     s.candles.wantHistory(on);
     if (tf > 1) {
       let frame = s.frames.get(tf);
@@ -739,6 +751,11 @@ export class MarketStore {
         fundingSeries: [],
       };
       this.state.set(id, s);
+      const early = this.earlyWants.get(id);
+      if (early !== undefined) {
+        this.earlyWants.delete(id);
+        for (const tf of early) this.wantCandleHistory(id, true, tf);
+      }
     }
     return s;
   }
