@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-// QA 54 to 56 (round 9): one run change notice instead of three banners,
+// QA 54 to 56 (round 9): one run change notice instead of three banners
+// (it now only informs: the session goes on into the next run, and the
+// ticket has the Reopen when it cannot),
 // past runs' verification as a mark on the run pill, chain charts that
 // size to their panels, and order tags clear of the chart's legend.
 import { readFileSync } from 'node:fs';
@@ -17,7 +19,7 @@ import { RunStatePill } from '../src/ui/RunPill';
 import { ReconnectBanner, RunChangeNotice } from '../src/ui/RunStates';
 import { TokenGate } from '../src/ui/TokenGate';
 import { TicketPanel } from '../src/ui/Trading';
-import { FakeNet, FakeTimers } from './fake';
+import { FakeNet, FakeTimers, SEND } from './fake';
 
 afterEach(cleanup);
 
@@ -82,8 +84,17 @@ const instrument = {
   status: 'Active',
 } as unknown as Instrument;
 
-/** Clients in run aaaa·1111 with an open session, holding what `held` says; then run bbbb·2222 starts. */
-function runChanged(held: { positions: number; orders: number } | null) {
+/**
+ * Clients in run aaaa·1111 with an open session (cancel on disconnect
+ * `cod`), holding what `held` says; then run bbbb·2222 starts and this
+ * stream is welcomed into it (not yet live: nothing reopens before
+ * `runLive`).
+ */
+function runChanged(
+  held: { positions: number; orders: number } | null,
+  cod: 'on' | 'off' = 'on',
+  before: (orders: OrdersClient) => void = () => undefined,
+) {
   const net = new FakeNet();
   const timers = new FakeTimers();
   const options = { url: 'u', token: 't', socket: net.factory, timers };
@@ -98,8 +109,9 @@ function runChanged(held: { positions: number; orders: number } | null) {
   os.open();
   os.emit(welcome('aaaa1111-0000'));
   if (held !== null) os.emit(snapshot(held.positions, held.orders));
-  orders.openSession('on');
-  os.emit(sessionInfo);
+  orders.openSession(cod);
+  os.emit({ ...sessionInfo, cod });
+  before(orders);
   render(
     <>
       <ReconnectBanner market={market} orders={orders} />
@@ -116,14 +128,16 @@ function runChanged(held: { positions: number; orders: number } | null) {
     next.open();
     next.emit(welcome('bbbb2222-0000'));
   });
-  return { orders, next };
+  return { orders, next, net, timers };
 }
 
 const reopenButtons = () => screen.queryAllByRole('button', { name: 'Reopen order session' });
 const notice = () => screen.queryByRole('status', { name: 'run changed' });
+const opens = (s: { sent: unknown[] }) =>
+  s.sent.filter((m) => (m as { type: string }).type === 'openSession');
 
 describe('QA 54: one run change notice', () => {
-  it('says what carried on and what was cancelled in one notice, with one Reopen on the screen and Dismiss', () => {
+  it('says what carried on and what was cancelled in one notice that only informs; the ticket has the Reopen', () => {
     const { orders, next } = runChanged({ positions: 1, orders: 1 });
     const n = notice();
     expect(n?.textContent).toContain(
@@ -133,10 +147,10 @@ describe('QA 54: one run change notice', () => {
     expect(document.body.textContent).not.toContain('A new run started');
     // (The ticket's status line is kept when empty, QA 59: it says nothing here.)
     expect(screen.getAllByRole('status').filter((s) => s.textContent !== '')).toHaveLength(1);
-    // One Reopen: the notice's; the ticket points to it.
+    // One Reopen, in the ticket where the user trades; the notice points nowhere.
     expect(reopenButtons()).toHaveLength(1);
-    expect(n?.contains(reopenButtons()[0] as HTMLElement)).toBe(true);
-    expect(document.body.textContent).toContain('Reopen the order session from the notice above');
+    expect(n?.contains(reopenButtons()[0] as HTMLElement)).toBe(false);
+    expect(document.body.textContent).not.toContain('from the notice above');
     fireEvent.click(reopenButtons()[0] as HTMLElement);
     expect(next.sent.at(-1)).toMatchObject({ type: 'openSession', cod: 'on' });
     act(() => {
@@ -165,12 +179,11 @@ describe('QA 54: one run change notice', () => {
     expect(notice()?.textContent).not.toMatch(/cancelled/);
   });
 
-  it('nothing held: "New run started" (balances and positions carry on) with Reopen and no Dismiss; gone once the session is open', () => {
+  it('nothing held: "New run started" (balances and positions carry on) with Dismiss; gone once the session is open', () => {
     const { next } = runChanged({ positions: 0, orders: 0 });
     expect(notice()?.textContent).toBe(
-      'New run started: your balances and positions carry on; open orders end with each runReopen order session',
+      'New run started: your balances and positions carry on; open orders end with each runDismiss',
     );
-    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     expect(reopenButtons()).toHaveLength(1);
     fireEvent.click(reopenButtons()[0] as HTMLElement);
     act(() => {
@@ -179,10 +192,10 @@ describe('QA 54: one run change notice', () => {
     expect(notice()).toBeNull();
   });
 
-  it('a reopen in flight reads "Reopening…" and is disabled', () => {
+  it('a reopen in flight reads "Opening the order session…" and is disabled', () => {
     runChanged({ positions: 2, orders: 3 });
     fireEvent.click(reopenButtons()[0] as HTMLElement);
-    const b = screen.getByRole('button', { name: 'Reopening…' });
+    const b = screen.getByRole('button', { name: 'Opening the order session…' });
     expect((b as HTMLButtonElement).disabled).toBe(true);
     expect(notice()?.textContent).toContain(
       'your 3 orders were cancelled; your balances and 2 positions carry on',
@@ -196,6 +209,95 @@ describe('QA 54: one run change notice', () => {
     expect(rule).toMatch(/background: var\(--accent-subtle\);/);
     expect(rule).toMatch(/border-bottom: 1px solid var\(--border-subtle\);/);
     expect(ruleOf(css('RunStates.module.css'), '.runChangeText')).toMatch(/-webkit-line-clamp: 2;/);
+  });
+});
+
+describe('the order session goes on into the next run', () => {
+  it('a session open at the run end reopens by itself with the same COD once the new run is live', () => {
+    const { orders, next } = runChanged({ positions: 1, orders: 0 }, 'off');
+    // Welcomed while the run starts: no logon yet (a starting run takes none).
+    expect(orders.resumePending()).toBe(true);
+    expect(opens(next)).toHaveLength(0);
+    act(() => {
+      orders.runLive('bbbb2222-0000');
+    });
+    expect(opens(next)).toEqual([expect.objectContaining({ type: 'openSession', cod: 'off' })]);
+    expect(screen.getByRole('button', { name: 'Opening the order session…' })).toBeTruthy();
+    act(() => {
+      next.emit({ ...sessionInfo, cod: 'off' });
+    });
+    // Open: the ticket trades, nothing to reopen, and the notice only informs.
+    expect(screen.getByRole('button', { name: SEND })).toBeTruthy();
+    expect(reopenButtons()).toHaveLength(0);
+    expect(notice()?.textContent).toContain('your balances and 1 position carry on');
+    // Once: the same run live again sends nothing more.
+    act(() => {
+      orders.runLive('bbbb2222-0000');
+    });
+    expect(opens(next)).toHaveLength(1);
+  });
+
+  it('a run seen live before this stream is welcomed into it reopens at the welcome', () => {
+    const net = new FakeNet();
+    const timers = new FakeTimers();
+    const orders = new OrdersClient({ url: 'u', token: 't', socket: net.factory, timers });
+    orders.start();
+    const os = net.last();
+    os.open();
+    os.emit(welcome('aaaa1111-0000'));
+    orders.openSession('on');
+    os.emit(sessionInfo);
+    // The run ends under the open session; the server goes.
+    os.emit({ type: 'runEnded', feedSeq: '9' });
+    os.drop();
+    orders.runLive('bbbb2222-0000');
+    timers.advance(60_000);
+    const next = net.last();
+    next.open();
+    next.emit(welcome('bbbb2222-0000'));
+    expect(opens(next)).toEqual([expect.objectContaining({ type: 'openSession', cod: 'on' })]);
+  });
+
+  it('a session the user closed before the run ended is not reopened', () => {
+    const { orders, next } = runChanged({ positions: 1, orders: 0 }, 'on', (o) => {
+      o.closeSession();
+    });
+    expect(orders.resumePending()).toBe(false);
+    act(() => {
+      orders.runLive('bbbb2222-0000');
+    });
+    expect(opens(next)).toHaveLength(0);
+    // The ticket offers the open, as for any closed session.
+    expect(screen.getByRole('button', { name: 'Open order session' })).toBeTruthy();
+  });
+
+  it('a refused reopen is not tried again: the ticket shows Reopen order session', () => {
+    const { orders, next, net, timers } = runChanged({ positions: 1, orders: 0 });
+    act(() => {
+      orders.runLive('bbbb2222-0000');
+    });
+    const [open] = opens(next) as { id: number }[];
+    expect(open).toBeDefined();
+    act(() => {
+      next.emit({ type: 'error', id: open?.id, reason: 'NotAuthorized' });
+      timers.advance(60_000);
+    });
+    // The refusal drops the socket; the next one is welcomed into the same run.
+    const again = net.last();
+    expect(again).not.toBe(next);
+    act(() => {
+      again.open();
+      again.emit(welcome('bbbb2222-0000'));
+      orders.runLive('bbbb2222-0000');
+      timers.advance(60_000);
+    });
+    expect(opens(again)).toHaveLength(0);
+    expect(orders.resumePending()).toBe(false);
+    // The ticket has the one Reopen; the notice has none.
+    expect(reopenButtons()).toHaveLength(1);
+    expect(notice()?.contains(reopenButtons()[0] as HTMLElement)).toBe(false);
+    fireEvent.click(reopenButtons()[0] as HTMLElement);
+    expect(again.sent.at(-1)).toMatchObject({ type: 'openSession', cod: 'on' });
   });
 });
 

@@ -232,6 +232,11 @@ export function App({
     if (reached === 'live') market.noteLive();
     notifyIfLive(phase);
   }, [market, reached, phase]);
+  // The order session the last run ended with reopens once this run is live.
+  const liveRunId = phase === 'live' ? (market.welcomeMessage()?.runId ?? null) : null;
+  useEffect(() => {
+    if (liveRunId !== null) orders.runLive(liveRunId);
+  }, [orders, liveRunId]);
   const stale = store.connectionState() !== 'open';
   const instrument = selected === null ? undefined : store.instrument(selected);
   const closed = entryClosed(phase, instrument?.status);

@@ -5,6 +5,9 @@
 // Nothing here sends an order, a cancel or a session open on its own: each
 // is a method the UI calls on an explicit user action (ADR 0015 decision 11:
 // `SessionOpen` is taped and a closed tab cancels the session's orders).
+// One exception: a session the user had open when a run ended goes on into
+// the next run, reopened once with the same cancel on disconnect choice
+// (`runLive`); the user opened it and never closed it.
 // What the client does by itself sends no core input: the account view
 // subscription (13.8.4, D6) and report recovery after a session opens (S7).
 // No order and no token is logged or stored.
@@ -258,6 +261,52 @@ export class OrdersClient {
   private runChanged = false;
   /** The last run change of the account, until dismissed (QA 46). */
   private lastRunChange: RunChange | null = null;
+  /**
+   * The order session was open when run `from` ended (or its socket was
+   * lost), not closed by the user: it is reopened once in the next run,
+   * with the same cancel on disconnect choice, when that run is live. A
+   * welcome of the same run again (a reconnect inside the run) drops it.
+   */
+  private resumeSession: { readonly from: string; readonly cod: Cod } | null = null;
+  /** The run the app saw go live (`runLive`), or `null` before one. */
+  private liveRun: string | null = null;
+
+  /** The session is open now: keep it to reopen in the next run if this run ends under it. */
+  private noteOpenAtEnd(): void {
+    if (this.welcome === null || this.account.sessionState() !== 'open') return;
+    this.resumeSession = { from: this.welcome.runId, cod: this.lastCod };
+  }
+
+  /**
+   * Reopen the session the last run ended with (above), once: on a welcome
+   * of another run that names the account, once that run is live (a run
+   * in `starting` takes no logon). One try: a refusal is handled as any
+   * open's (a busy one retried by itself, QA 52), and the ticket offers
+   * Reopen after it; nothing here tries again.
+   */
+  private resume(): void {
+    const r = this.resumeSession;
+    const w = this.welcome;
+    if (r === null || w === null || w.account === null || w.runId === r.from) return;
+    if (this.liveRun !== w.runId || this.state !== 'open') return;
+    this.resumeSession = null;
+    this.openSession(r.cod);
+  }
+
+  /**
+   * The app saw run `runId` live: a session the last run ended with is
+   * reopened now, or at this stream's welcome of that run.
+   */
+  runLive(runId: string): void {
+    if (this.liveRun === runId) return;
+    this.liveRun = runId;
+    this.resume();
+  }
+
+  /** A session of the last run waits to be reopened in this one (`resume`). */
+  resumePending(): boolean {
+    return this.resumeSession !== null;
+  }
 
   /**
    * Keep what the account held at the end of `from` before the reset drops
@@ -298,6 +347,8 @@ export class OrdersClient {
     if (this.welcome === null || this.welcome.runId === runId) return;
     if (this.account.awaitingRun()) return;
     this.noteRunChange(this.welcome.runId, runId);
+    // Before the reset drops the session: it was open when its run ended.
+    this.noteOpenAtEnd();
     this.requests.clear();
     this.ended.clear();
     // The last run's refusal, wait and "Connection closed" are not this run's.
@@ -323,6 +374,9 @@ export class OrdersClient {
           this.ended.clear();
           this.clearRefusal();
         }
+        // The same run again (a reconnect inside it): no session reopens by
+        // itself (ADR 0015); the reconnect banner offers it.
+        if (this.resumeSession?.from === w.runId) this.resumeSession = null;
         this.welcome = w;
         this.account.setCashDecimals(w.cashDecimals);
         this.account.setEconomics(w.economics ?? null);
@@ -333,6 +387,7 @@ export class OrdersClient {
         const intent = this.openOnWelcome;
         this.openOnWelcome = null;
         if (intent !== null && w.account !== null) this.openSession(intent);
+        this.resume();
         this.changed();
       },
       onMessage: (m) => {
@@ -348,7 +403,9 @@ export class OrdersClient {
           this.logonSpent = false;
           // A lost connection ends the order session (the server pushes its
           // close); a new one is opened only by the user again. Pending
-          // requests are not confirmed, and never resent.
+          // requests are not confirmed, and never resent. A session lost
+          // open is reopened only if the next welcome is another run's.
+          this.noteOpenAtEnd();
           if (this.account.sessionState() !== 'none') this.account.closed();
           this.openRequest = null;
           this.clearOpenTimer();
@@ -361,6 +418,7 @@ export class OrdersClient {
       onFatal: (reason) => {
         this.fatalReason = reason;
         this.openOnWelcome = null;
+        this.resumeSession = null;
         this.account.stopAwaiting();
         this.changed();
       },
@@ -538,6 +596,8 @@ export class OrdersClient {
     ) {
       return false;
     }
+    // This open is the session the next run would reopen: not twice.
+    this.resumeSession = null;
     if (this.logonSpent) {
       // A reopen after a close (QA 29): this socket's one logon is spent
       // and the edge would answer `SessionLimit`. The open goes on a new
@@ -666,6 +726,8 @@ export class OrdersClient {
    * closed" are about a session this run can no longer have.
    */
   private runOver(): void {
+    // The session the run ends with goes on in the next run.
+    this.noteOpenAtEnd();
     this.account.endRun();
     this.clearRefusal();
     this.changed();
@@ -689,8 +751,9 @@ export class OrdersClient {
   closeSession(): boolean {
     if (this.account.sessionState() !== 'open') return false;
     if (!this.send({ type: 'closeSession' })) return false;
-    // Closed on purpose: nothing to offer as a reopen.
+    // Closed on purpose: nothing to offer as a reopen, nor to reopen in the next run.
     this.opened = false;
+    this.resumeSession = null;
     this.account.closing();
     this.changed();
     return true;
