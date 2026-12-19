@@ -71,6 +71,7 @@ fn ended(run: &str, wall: u64, t: u64) -> AccountItem {
         wall_ns: wall,
         end_t: t,
         status: "ended".into(),
+        latest: Vec::new(),
     }
 }
 
@@ -134,6 +135,63 @@ fn fills_of_a_run_page_by_acct_seq() {
     assert_eq!((p.through, p.latest), (39, 18));
     assert_eq!(r.cash(7, "r1").expect("read"), [cash(7, 9, "funding")]);
     assert!(r.cash(8, "r1").expect("read").is_empty());
+}
+
+/// QA 50: the run's end writes each account's last report store position,
+/// so an earlier run's `latest` is the run's own (a last report that is
+/// not a fill included), not its last stored fill's.
+#[test]
+fn the_run_end_sets_latest_past_the_last_fill() {
+    let db = path("latest");
+    write(
+        &db,
+        |_| {},
+        vec![
+            started("r1", 10, 100),
+            rows(
+                "r1",
+                vec![fill(7, 1, 4, "fill"), fill(7, 2, 9, "fill")],
+                Vec::new(),
+            ),
+            AccountItem::RunEnded {
+                run_id: "r1".into(),
+                wall_ns: 20,
+                end_t: 200,
+                status: "ended".into(),
+                // Account 7's last report (10) is not a fill; account 8
+                // has reports and no fill; an end below a stored fill
+                // never lowers it.
+                latest: vec![(7, 10), (8, 3)],
+            },
+            started("r2", 30, 300),
+            rows("r2", vec![fill(9, 1, 5, "fill")], Vec::new()),
+            AccountItem::RunEnded {
+                run_id: "r2".into(),
+                wall_ns: 40,
+                end_t: 400,
+                status: "ended".into(),
+                latest: vec![(9, 2)],
+            },
+        ],
+    );
+    let r = Reader::new(&db);
+    let p = r.fills(7, "r1", 1, 1_000, false).expect("read");
+    assert_eq!(
+        p.rows.iter().map(|f| f.acct_seq).collect::<Vec<_>>(),
+        [4, 9]
+    );
+    assert_eq!((p.through, p.latest), (10, 10));
+    // A client that saved `through` 10 asks from 11: empty, `latest` 10.
+    let p = r.fills(7, "r1", 11, 1_000, false).expect("read");
+    assert!(p.rows.is_empty());
+    assert_eq!((p.through, p.latest), (10, 10));
+    // A full page still ends at its last row.
+    let p = r.fills(7, "r1", 1, 1, false).expect("read");
+    assert_eq!((p.through, p.latest), (4, 10));
+    let p = r.fills(8, "r1", 1, 1_000, false).expect("read");
+    assert!(p.rows.is_empty());
+    assert_eq!((p.through, p.latest), (3, 3));
+    assert_eq!(r.fills(9, "r2", 1, 1_000, false).expect("read").latest, 5);
 }
 
 #[test]

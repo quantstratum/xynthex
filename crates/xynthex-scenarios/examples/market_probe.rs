@@ -4,7 +4,18 @@
 //! volatility of the fundamental so far, and the at the money implied
 //! volatility of each option expiry with its 25 delta wings. Run with
 //! `cargo run --release -p xynthex-scenarios --example market_probe --
-//! [--seed S] [--seconds L] [--every E] [--b4 1]`.
+//! [--seed S] [--seconds L] [--every E] [--b4 1] [--liquid 1] [--takers 0]
+//! [--depth 1]`.
+//!
+//! By default the market is the `serve` presets' (`MarketProfile::LAYERED`
+//! on the funding grid, with the expiries in the run, and the taker
+//! population `TakerProfile::live`); `--liquid 1` runs
+//! `MarketProfile::LIQUID`, one maker a book, as before the roster,
+//! `--takers 0` B4's identical noise traders in place of the population,
+//! and `--b4 1` the pinned B4 values. `--depth 1` prints one line a sample:
+//! the perpetual's lots a side now and at their lowest since the last
+//! sample, and the inputs, outputs and wall time per simulated second;
+//! the run's tape sizes are printed at the end either way.
 //!
 //! The implied volatility is inverted here, in `f64`, from the published
 //! option mark and its published forward, as the web client does; nothing
@@ -86,9 +97,75 @@ struct Probe {
     trades: BTreeMap<InstrumentId, u64>,
     last_sample: u64,
     wall: Option<std::time::Instant>,
+    /// One line a sample.
+    depth_only: bool,
+    /// The perpetual's lots a side, bids then asks.
+    lots: [u64; 2],
+    /// Their lowest since the last sample, once the book has both sides.
+    low: [Option<u64>; 2],
+    /// Inputs and outputs since the last sample.
+    inputs: u64,
+    outputs: u64,
+    /// Rejections by reason, and fill legs by book, account kind and
+    /// liquidity, over the run.
+    tally: BTreeMap<String, u64>,
+}
+
+/// The kind of the agent of account `id` (the ids of `rfull.rs`).
+fn account_kind(id: u32) -> &'static str {
+    match id {
+        11..=17 => "base maker",
+        21..=30 => "options maker",
+        31 | 32 => "arbitrageur",
+        1_001..=3_000 => "noise",
+        4_001..=4_100 => "signal taker",
+        4_101..=4_200 => "limit taker",
+        4_201..=4_300 => "parity arb",
+        4_301..=4_400 => "relation arb",
+        10_001..=10_056 => "extra maker",
+        _ => "other",
+    }
 }
 
 impl Probe {
+    /// One line: the perpetual's depth and the load since the last sample.
+    fn depth_line(&mut self, t: SimTime) {
+        let span = t.0.saturating_sub(self.last_sample.max(self.start)) as f64 / 1e9;
+        let wall = std::time::Instant::now();
+        let per = |n: u64| if span > 0.0 { n as f64 / span } else { 0.0 };
+        let ws = self.wall.map_or(f64::NAN, |w| {
+            if span > 0.0 {
+                (wall - w).as_secs_f64() / span
+            } else {
+                f64::NAN
+            }
+        });
+        let levels = |side: u8| {
+            self.perp
+                .iter()
+                .filter(|((s, _), q)| *s == side && **q > 0)
+                .count()
+        };
+        println!(
+            "t={}s perp lots {}b/{}a levels {}b/{}a lowest {}b/{}a inputs/s {:.0} outputs/s {:.0} wall {:.3} s per sim s",
+            (t.0 - self.start) / 1_000_000_000,
+            self.lots[0],
+            self.lots[1],
+            levels(0),
+            levels(1),
+            self.low[0].unwrap_or(0),
+            self.low[1].unwrap_or(0),
+            per(self.inputs),
+            per(self.outputs),
+            ws
+        );
+        self.low = [None, None];
+        self.inputs = 0;
+        self.outputs = 0;
+        self.last_sample = t.0;
+        self.wall = Some(wall);
+    }
+
     fn sample(&self, t: SimTime) {
         let tick = self.tick.get(&PERP).copied().unwrap_or(0.01);
         let bids: Vec<(f64, u64)> = self
@@ -310,6 +387,9 @@ impl HubSink<Out> for Probe {
             self.start = t.0;
             self.next = t.0;
         }
+        self.inputs += 1;
+        self.outputs += outputs.len() as u64;
+        let mut moved = false;
         for Out(o) in outputs {
             match o {
                 VenueOutput::Listed(spec, _, _) => {
@@ -340,16 +420,66 @@ impl HubSink<Out> for Probe {
                 VenueOutput::Core(CoreOutput::Trade(tr)) => {
                     *self.trades.entry(tr.instrument).or_default() += 1;
                 }
+                VenueOutput::Core(CoreOutput::Fill(fill)) if fill.instrument.0 <= PERP.0 => {
+                    let book = match fill.instrument.0 {
+                        0 => "spot",
+                        6 => "perp",
+                        _ => "future",
+                    };
+                    let key = format!(
+                        "fill {book} {} {:?}",
+                        account_kind(fill.account.0),
+                        fill.liquidity
+                    );
+                    *self.tally.entry(key).or_default() += 1;
+                }
+                VenueOutput::Core(CoreOutput::Rejected { reason, .. }) => {
+                    *self
+                        .tally
+                        .entry(format!("rejected {reason:?}"))
+                        .or_default() += 1;
+                }
+                VenueOutput::Core(CoreOutput::ReplaceRejected { owner, reason, .. }) => {
+                    let who = match owner {
+                        xynthex_core::orders::Owner::Agent(a) => a.0,
+                        _ => 0,
+                    };
+                    *self
+                        .tally
+                        .entry(format!("replace rejected {reason:?} agent {who}"))
+                        .or_default() += 1;
+                }
+                VenueOutput::Core(CoreOutput::CancelRejected { reason, .. }) => {
+                    *self
+                        .tally
+                        .entry(format!("cancel rejected {reason:?}"))
+                        .or_default() += 1;
+                }
                 VenueOutput::Core(CoreOutput::Level(l)) if l.instrument == PERP => {
                     let side = u8::from(l.side != Side::Buy);
-                    self.perp.insert((side, l.price.0), l.qty.0);
+                    let old = self.perp.insert((side, l.price.0), l.qty.0).unwrap_or(0);
+                    let lots = &mut self.lots[usize::from(side)];
+                    *lots = lots.saturating_sub(old).saturating_add(l.qty.0);
+                    moved = true;
                 }
                 _ => {}
             }
         }
+        // The lowest depth at the end of an input, from the first instant
+        // both sides rest something (the makers' first quotes).
+        if moved && (self.lots[0] > 0 && self.lots[1] > 0 || self.low[0].is_some()) {
+            for side in 0..2 {
+                let lots = self.lots[side];
+                self.low[side] = Some(self.low[side].map_or(lots, |l| l.min(lots)));
+            }
+        }
         if t.0 >= self.next {
-            self.sample(t);
-            self.rates(t);
+            if self.depth_only {
+                self.depth_line(t);
+            } else {
+                self.sample(t);
+                self.rates(t);
+            }
             self.next = t.0 + self.every * 1_000_000_000;
         }
         Ok(())
@@ -361,19 +491,58 @@ fn main() {
     let seed = arg(&args, "--seed").unwrap_or(7);
     let seconds = arg(&args, "--seconds").unwrap_or(1_200);
     let every = arg(&args, "--every").unwrap_or(300);
-    // `--b4 1`: the pinned B4 values; by default the `serve` preset's
-    // market profile.
+    // `--b4 1`: the pinned B4 values; `--liquid 1`: one maker a book;
+    // `--takers 0`: B4's noise traders; by default the `serve` presets'
+    // market and takers, as `serve` builds them.
     let cfg = RFullConfig::seconds(seed, seconds);
     let cfg = if arg(&args, "--b4") == Some(1) {
         cfg
     } else {
-        cfg.with_market(MarketProfile::LIQUID)
+        let profile = if arg(&args, "--liquid") == Some(1) {
+            MarketProfile::LIQUID
+        } else {
+            MarketProfile::LAYERED
+        };
+        let cfg = cfg.with_market(profile).with_funding_on_grid().with_roll();
+        if arg(&args, "--takers") == Some(0) {
+            cfg
+        } else {
+            cfg.with_takers(xynthex_scenarios::takers::TakerProfile::live())
+        }
     };
     let mut probe = Probe {
         every,
+        depth_only: arg(&args, "--depth") == Some(1),
         ..Probe::default()
     };
+    let wall = std::time::Instant::now();
     let run = run_with_hub(&cfg, &mut Afap, false, HostOptions::BENCH, &mut probe);
-    probe.sample(SimTime(cfg.end().0));
-    println!("done, {} requotes", run.requotes);
+    let wall = wall.elapsed().as_secs_f64();
+    if probe.depth_only {
+        probe.depth_line(SimTime(cfg.end().0));
+    } else {
+        probe.sample(SimTime(cfg.end().0));
+    }
+    let s = seconds.max(1) as f64;
+    for (what, n) in &probe.tally {
+        println!("  {what}: {n} ({:.2}/s)", *n as f64 / s);
+    }
+    println!(
+        "done, {} requotes; {} inputs ({:.0}/s), {} outputs ({:.0}/s), {} rejected, {} fills; tape {} input bytes ({:.0}/s), {} output bytes ({:.0}/s); wall {:.3} s per sim s",
+        run.requotes,
+        run.counts.inputs,
+        run.counts.inputs as f64 / s,
+        run.counts.outputs,
+        run.counts.outputs as f64 / s,
+        run.counts.rejected,
+        run.counts.fills,
+        run.tape.input_bytes,
+        run.tape.input_bytes as f64 / s,
+        run.tape.output_bytes,
+        run.tape.output_bytes as f64 / s,
+        wall / s
+    );
+    if let Some(t) = run.takers {
+        println!("takers {t:?}");
+    }
 }

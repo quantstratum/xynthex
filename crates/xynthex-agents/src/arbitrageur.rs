@@ -142,6 +142,8 @@ pub struct Arbitrageur {
     working: Option<Working>,
     started: u64,
     executed: BTreeMap<Decimal, u64>,
+    /// The most packages it starts; `None` has no bound.
+    max_packages: Option<u64>,
 }
 
 fn ms(t: SimTime) -> Timestamp {
@@ -175,7 +177,18 @@ impl Arbitrageur {
             working: None,
             started: 0,
             executed: BTreeMap::new(),
+            max_packages: None,
         }
+    }
+
+    /// The same arbitrageur starting at most `max` packages (feat/takers):
+    /// once it has started `max`, it only works the last one to its end,
+    /// so its positions stay within `max` packages. Without it there is no
+    /// bound (B4, R-M3).
+    #[must_use]
+    pub const fn with_max_packages(mut self, max: u64) -> Self {
+        self.max_packages = Some(max);
+        self
     }
 
     /// Moves to the chain of `strikes` after a roll (XM9-M4): the chain it
@@ -361,6 +374,9 @@ impl Arbitrageur {
         if self.working.is_some() {
             self.feed(api, &PackageEvent::Tick { at: ms(t) });
             self.retry_unwinds(api);
+            return;
+        }
+        if self.max_packages.is_some_and(|m| self.started >= m) {
             return;
         }
         let at = ms(t);

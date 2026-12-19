@@ -278,6 +278,7 @@ fn a_run_on_the_funding_grid_funds_inside_it_and_replays() {
     assert!(at < cfg.end(), "inside the run");
     let counted = RFullConfig {
         funding_on_grid: false,
+        takers: None,
         ..cfg.clone()
     };
     assert!(counted.first_funding(cfg.start).expect("an instant") > cfg.end());

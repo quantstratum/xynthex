@@ -298,6 +298,25 @@ fn interpolate(knots: &[Knot], u: Decimal) -> Result<Decimal> {
     ))
 }
 
+/// The samples of a settlement window fixed by earlier runs (ADR 0025
+/// addendum): a window that opened before the run's start keeps its full
+/// extent, and the run starts it from what the runs before it fixed,
+/// recorded in its manifest. `start + count * delta` is the run's start,
+/// so the run fixes sample `count + 1` first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CarriedFixings {
+    /// The expiry `T`.
+    pub expiry: SimTime,
+    /// The window's start, `T - W`, or later when the first run that fixed
+    /// it started inside it.
+    pub start: SimTime,
+    /// The samples fixed before the run, positive in a run's
+    /// configuration.
+    pub count: u64,
+    /// Their exact sum.
+    pub sum: Decimal,
+}
+
 /// The TWAP window of one expiry and its fixed samples (ECON 6.1, 7).
 #[derive(Debug, Clone)]
 pub struct Fixings {
@@ -306,6 +325,10 @@ pub struct Fixings {
     delta: SimDuration,
     n: u64,
     fixed: Vec<Decimal>,
+    /// The samples fixed by earlier runs, `(count, exact sum)`, before
+    /// `fixed`: configuration (the run's [`CarriedFixings`]), so the
+    /// checkpoint leaves them out and a restore sets them again.
+    carried: (u64, Decimal),
 }
 
 impl Fixings {
@@ -335,13 +358,73 @@ impl Fixings {
             delta,
             n: window.0 / delta.0,
             fixed: Vec::new(),
+            carried: (0, Decimal::ZERO),
         })
     }
 
-    /// The fixed samples, in order.
+    /// Starts the window from the samples earlier runs fixed: `carried`
+    /// must have this window's expiry and start, and leave at least one
+    /// sample open.
+    fn with_carried(mut self, carried: &CarriedFixings) -> Result<Self> {
+        if carried.expiry != self.expiry
+            || carried.start != self.start
+            || carried.count == 0
+            || carried.count >= self.n
+            || !self.fixed.is_empty()
+        {
+            return Err(ReferenceError::InvalidParam("carried fixings"));
+        }
+        self.carried = (carried.count, carried.sum);
+        Ok(self)
+    }
+
+    /// The fixed samples of this run, in order; the samples fixed by
+    /// earlier runs are [`Fixings::carried`].
     #[must_use]
     pub fn fixed(&self) -> &[Decimal] {
         &self.fixed
+    }
+
+    /// The samples fixed by earlier runs (ADR 0025 addendum): their count
+    /// and exact sum; `(0, 0)` for a window the run opened.
+    #[must_use]
+    pub const fn carried(&self) -> (u64, Decimal) {
+        self.carried
+    }
+
+    /// The expiry `T`.
+    #[must_use]
+    pub const fn expiry(&self) -> SimTime {
+        self.expiry
+    }
+
+    /// The window's start: `T - W`, the first sample one `delta` after it.
+    #[must_use]
+    pub const fn start(&self) -> SimTime {
+        self.start
+    }
+
+    /// The exact sum of every fixed sample, carried ones included: what
+    /// the next run carries (ADR 0025 addendum).
+    ///
+    /// # Errors
+    ///
+    /// [`ReferenceError::Arithmetic`] when no `Decimal` holds it exactly.
+    pub fn exact_sum(&self) -> Result<Decimal> {
+        self.exact()?
+            .to_decimal("sum of fixings")
+            .map_err(|_| ReferenceError::Arithmetic("sum of fixings"))
+    }
+
+    /// The exact sum of the fixed samples, the carried sum as one term.
+    fn exact(&self) -> Result<Exact> {
+        let mut terms: Vec<[Factor; 1]> = Vec::with_capacity(self.fixed.len() + 1);
+        if self.carried.0 > 0 {
+            terms.push([Factor::Dec(self.carried.1)]);
+        }
+        terms.extend(self.fixed.iter().map(|v| [Factor::Dec(*v)]));
+        let refs: Vec<&[Factor]> = terms.iter().map(<[Factor; 1]>::as_slice).collect();
+        Exact::sum_of_products(&refs, "A_T").map_err(|_| ReferenceError::Arithmetic("A_T"))
     }
 
     /// `N`.
@@ -350,10 +433,12 @@ impl Fixings {
         self.n
     }
 
-    /// `j`, the samples fixed so far.
+    /// `j`, the samples fixed so far, by this run and the runs before it.
     #[must_use]
     pub fn fixed_count(&self) -> u64 {
-        u64::try_from(self.fixed.len()).unwrap_or(u64::MAX)
+        u64::try_from(self.fixed.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.carried.0)
     }
 
     /// `m = N - j`.
@@ -370,7 +455,7 @@ impl Fixings {
     }
 
     fn sum_fixed(&self) -> Result<Decimal> {
-        self.fixed.iter().try_fold(Decimal::ZERO, |sum, value| {
+        self.fixed.iter().try_fold(self.carried.1, |sum, value| {
             checked(sum.checked_add(*value), "sum of fixings")
         })
     }
@@ -384,10 +469,7 @@ impl Fixings {
         if self.open_count() > 0 {
             return Ok(None);
         }
-        let terms: Vec<[Factor; 1]> = self.fixed.iter().map(|v| [Factor::Dec(*v)]).collect();
-        let refs: Vec<&[Factor]> = terms.iter().map(<[Factor; 1]>::as_slice).collect();
-        let sum =
-            Exact::sum_of_products(&refs, "A_T").map_err(|_| ReferenceError::Arithmetic("A_T"))?;
+        let sum = self.exact()?;
         publish_mean(
             &sum,
             u128::from(self.n),
@@ -577,6 +659,9 @@ pub struct ReferenceEngine {
     vol_events: Vec<VolEvent>,
     /// `alpha_v` (ECON 6.6.2), at load.
     alpha_v: Decimal,
+    /// The samples earlier runs fixed, by expiry (ADR 0025 addendum):
+    /// configuration, set before the listing of `t_0`.
+    carried: BTreeMap<SimTime, CarriedFixings>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -594,13 +679,28 @@ struct Knot {
     expiry: SimTime,
 }
 
-crate::checkpoint::codec::ck_struct!(Fixings {
-    expiry,
-    start,
-    delta,
-    n,
-    fixed
-});
+// The carried samples are configuration: left out, as before they existed,
+// and set again from the engine's carried fixings on a restore.
+impl crate::checkpoint::codec::Ck for Fixings {
+    fn put(&self, out: &mut Vec<u8>) -> crate::checkpoint::codec::R<()> {
+        self.expiry.put(out)?;
+        self.start.put(out)?;
+        self.delta.put(out)?;
+        self.n.put(out)?;
+        self.fixed.put(out)
+    }
+    fn get(d: &mut xynthex_types::xenc::Decoder<'_>) -> crate::checkpoint::codec::R<Self> {
+        use crate::checkpoint::codec::Ck;
+        Ok(Self {
+            expiry: Ck::get(d)?,
+            start: Ck::get(d)?,
+            delta: Ck::get(d)?,
+            n: Ck::get(d)?,
+            fixed: Ck::get(d)?,
+            carried: (0, Decimal::ZERO),
+        })
+    }
+}
 crate::checkpoint::codec::ck_struct!(Basis { value, sampled });
 crate::checkpoint::codec::ck_struct!(FutureState { expiry, basis });
 crate::checkpoint::codec::ck_struct!(OptionState {
@@ -646,6 +746,7 @@ impl ReferenceEngine {
             book_sigmas,
             vol_events,
             alpha_v: _,
+            carried: _,
         } = self;
         index.put(out)?;
         stale_count.put(out)?;
@@ -671,6 +772,11 @@ impl ReferenceEngine {
         self.index = Ck::get(d)?;
         self.stale_count = Ck::get(d)?;
         self.fixings = Ck::get(d)?;
+        for (expiry, window) in &mut self.fixings {
+            if let Some(c) = self.carried.get(expiry) {
+                window.carried = (c.count, c.sum);
+            }
+        }
         self.spot = Ck::get(d)?;
         self.futures = Ck::get(d)?;
         self.perps = Ck::get(d)?;
@@ -750,7 +856,53 @@ impl ReferenceEngine {
             perps: BTreeMap::new(),
             future_marks: BTreeMap::new(),
             options: BTreeMap::new(),
+            carried: BTreeMap::new(),
         })
+    }
+
+    /// The samples earlier runs fixed in the windows of expiries the run
+    /// lists at `t_0` (ADR 0025 addendum): each window is listed with its
+    /// start and starts from them. Configuration, set before any input.
+    ///
+    /// # Errors
+    ///
+    /// [`ReferenceError::InvalidParam`] for two entries of one expiry, a
+    /// count of zero, or a start not before the expiry on the sample grid.
+    pub fn with_carried_fixings(mut self, carried: &[CarriedFixings]) -> Result<Self> {
+        for c in carried {
+            let span = c.expiry.since(c.start).map_or(0, |d| d.0);
+            let delta = self.params.fixing_interval.0;
+            if c.count == 0
+                || span == 0
+                || delta == 0
+                || !span.is_multiple_of(delta)
+                || self.carried.insert(c.expiry, *c).is_some()
+            {
+                return Err(ReferenceError::InvalidParam("carried fixings"));
+            }
+        }
+        Ok(self)
+    }
+
+    /// The window of `expiry` and width `w` as the run lists it: started
+    /// from the carried samples when it has some.
+    fn window_of(&self, expiry: SimTime, w: SimDuration) -> Result<Fixings> {
+        let window = Fixings::new(
+            expiry,
+            w,
+            self.params.fixing_interval,
+            self.params.index_interval,
+        )?;
+        match self.carried.get(&expiry) {
+            Some(c) => window.with_carried(c),
+            None => Ok(window),
+        }
+    }
+
+    /// Every open window, by expiry: what the next run carries (ADR 0025
+    /// addendum).
+    pub fn windows(&self) -> impl Iterator<Item = &Fixings> + '_ {
+        self.fixings.values()
     }
 
     /// The published index.
@@ -1056,12 +1208,7 @@ impl ReferenceEngine {
     /// [`ReferenceError::InvalidParam`] for a window that does not fit the
     /// intervals, and [`ReferenceError::Arithmetic`].
     pub fn listing_centre(&self, t: SimTime, expiry: SimTime, w: SimDuration) -> Result<Decimal> {
-        let window = Fixings::new(
-            expiry,
-            w,
-            self.params.fixing_interval,
-            self.params.index_interval,
-        )?;
+        let window = self.window_of(expiry, w)?;
         let value = window.f_model(t, self.index, self.carry()?)?;
         Ok(round(value, self.params.decimals.forward))
     }
@@ -1551,12 +1698,14 @@ impl ReferenceEngine {
         if let Some(dated) = spec.spec().dated
             && !self.fixings.contains_key(&dated.expiry)
         {
-            let window = Fixings::new(
-                dated.expiry,
-                dated.settlement_window,
-                self.params.fixing_interval,
-                self.params.index_interval,
-            )?;
+            let window = self.window_of(dated.expiry, dated.settlement_window)?;
+            // A carried window goes on at `t`: its next sample is the
+            // run's first.
+            if window.carried.0 > 0 && window.sample_instant(window.carried.0)? != t {
+                return Err(ReferenceError::InvalidParam(
+                    "carried fixings end before the listing",
+                ));
+            }
             self.fixings.insert(dated.expiry, window);
         }
         let event = |value, branch| MarkEvent {
@@ -1793,5 +1942,100 @@ mod tests {
         let second = SimDuration::from_millis(1_000).unwrap();
         let alpha = ema_alpha(second, second).unwrap();
         assert_eq!(round(alpha, 15).to_string(), "0.500000000000000");
+    }
+
+    /// A window started from carried samples (ADR 0025 addendum) is the
+    /// window that fixed them: the same `j`, sum, `tau_eff`, open part,
+    /// forward and `A_T`; and its checkpoint bytes are those of a window
+    /// without them (the carried samples are configuration).
+    #[test]
+    fn carried_samples_stand_for_the_fixings_they_sum() {
+        use crate::checkpoint::codec::Ck;
+        let second = SimDuration(1_000_000_000);
+        let expiry = SimTime(100 * second.0);
+        let window = SimDuration(10 * second.0);
+        let values: Vec<Decimal> = (1..=10_i64)
+            .map(|k| Decimal::new(1_000_000_000 + k * 123_457, 6))
+            .collect();
+        let carried = CarriedFixings {
+            expiry,
+            start: SimTime(90 * second.0),
+            count: 4,
+            sum: values[..4].iter().copied().sum(),
+        };
+        let mut full = Fixings::new(expiry, window, second, second).unwrap();
+        full.fixed.extend_from_slice(&values[..4]);
+        let mut split = Fixings::new(expiry, window, second, second)
+            .unwrap()
+            .with_carried(&carried)
+            .unwrap();
+        assert_eq!(split.carried(), (4, carried.sum));
+        let (index, carry) = (Decimal::new(10_015, 1), Decimal::new(5, 2));
+        for ms in [94_000, 94_500, 95_000] {
+            let t = SimTime(ms * 1_000_000);
+            assert_eq!(split.fixed_count(), full.fixed_count());
+            assert_eq!(split.open_count(), full.open_count());
+            assert_eq!(split.tau_eff(t).unwrap(), full.tau_eff(t).unwrap());
+            assert_eq!(
+                split.f_model(t, index, carry).unwrap(),
+                full.f_model(t, index, carry).unwrap()
+            );
+            assert_eq!(
+                split.open_part(index).unwrap(),
+                full.open_part(index).unwrap()
+            );
+        }
+        assert_eq!(split.exact_sum().unwrap(), full.exact_sum().unwrap());
+        // The next sample is `j + 1`, one `delta` after the carried ones.
+        assert_eq!(split.sample_at(SimTime(95 * second.0)), Some(5));
+        assert_eq!(split.sample_instant(4).unwrap(), SimTime(94 * second.0));
+        full.fixed.extend_from_slice(&values[4..]);
+        split.fixed.extend_from_slice(&values[4..]);
+        let decimals = PublicationDecimals::default();
+        let a_t = full.settlement(&decimals).unwrap();
+        assert!(a_t.is_some());
+        assert_eq!(split.settlement(&decimals).unwrap(), a_t);
+        assert_eq!(split.fixed(), &values[4..]);
+
+        // The checkpoint leaves the carried samples out.
+        let mut plain = Fixings::new(expiry, window, second, second).unwrap();
+        plain.fixed = split.fixed.clone();
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        split.put(&mut a).unwrap();
+        plain.put(&mut b).unwrap();
+        assert_eq!(a, b);
+        let back = Fixings::get(&mut xynthex_types::xenc::Decoder::new(&a)).unwrap();
+        assert_eq!(back.carried(), (0, Decimal::ZERO));
+        assert_eq!(back.fixed(), split.fixed());
+    }
+
+    /// Carried samples must belong to the window and leave one open.
+    #[test]
+    fn carried_samples_must_fit_their_window() {
+        let second = SimDuration(1_000_000_000);
+        let expiry = SimTime(100 * second.0);
+        let window = SimDuration(10 * second.0);
+        let fresh = || Fixings::new(expiry, window, second, second).unwrap();
+        let good = CarriedFixings {
+            expiry,
+            start: SimTime(90 * second.0),
+            count: 3,
+            sum: Decimal::from(300),
+        };
+        assert!(fresh().with_carried(&good).is_ok());
+        for bad in [
+            CarriedFixings { count: 0, ..good },
+            CarriedFixings { count: 10, ..good },
+            CarriedFixings {
+                start: SimTime(91 * second.0),
+                ..good
+            },
+            CarriedFixings {
+                expiry: SimTime(101 * second.0),
+                ..good
+            },
+        ] {
+            assert!(fresh().with_carried(&bad).is_err(), "{bad:?}");
+        }
     }
 }

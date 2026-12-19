@@ -369,12 +369,65 @@ window.
 
 **As implemented (XM8-26).** A run may also carry a market profile
 (`RFullConfig::market`; the `serve` presets `seconds` and `short` set
-`MarketProfile::LIQUID`): the makers' sizes and spreads, the linear
+`MarketProfile::LAYERED`): the makers' sizes and spreads, the linear
 ladder, the `fundamental` mark surface and the noise traders' weights of
 the linear books. It is recorded in the fundamental block at version 12,
 which composes with every base, a library scenario's included, as
 version 7 does (`docs/design/core-sequencer.md`, R-FULL groups). No
 library scenario sets one.
+
+**As implemented (maker roster).** A profile may add a roster of linear
+makers (`MarketProfile::linear_makers`, at most eight on a book beside its
+base maker): each is its own agent and account (ids from 10,001, eight to
+a book: the spot book, the perpetual, then the futures by rank) with its
+own levels, step, size, size growth by level, half spread, skew, inventory
+limit (up to 1,000,000 lots, its account endowed with the limit's notional
+on top of every agent's cash), requote threshold and refill delay.
+`MarketProfile::LIQUID` has none (one maker a book, as XM8-26 shipped);
+`MarketProfile::LAYERED`, the `serve` presets' profile, has three on the
+spot book and on each future and six on the perpetual. Three behaviours
+come with a roster, all off without one, so no other run moves:
+
+- **Refill.** A maker whose order is filled requotes its ladder a refill
+  delay after the fill report (a host timer, one armed at a time, so one
+  refill answers every fill up to it), around the mark of its last
+  requote and at the skew of its new position. Without a roster a filled
+  level rests again at the next mark.
+- **Requote threshold.** A maker keeps its quotes around the mark of its
+  last requote until a mark is at least its threshold away (below its
+  half spread, so a quote left behind by a maker without inventory never
+  crosses the mark): a ladder of 100 levels is not replaced every
+  second.
+- **Two passes.** At a mark every maker of a book first moves the side
+  that leads (the asks when its quotes rise) and then every maker the
+  other side, so no maker's new quote trades with another's stale one.
+  Makers still trade with each other when their inventory skews cross.
+
+A roster is recorded in the fundamental block at version 15 (version 14's
+bytes followed by the roster and the taker population below, either
+empty when the run has none), needs the funding grid of the `serve`
+presets and is refused in a continuous run. It is not part of the soft
+continuity identity: a run continues the carry of one with another
+roster.
+
+**As implemented (feat/takers).** A run may also carry a taker
+population (`RFullConfig::takers`, `crates/xynthex-scenarios/src/takers.rs`;
+the `serve` presets `seconds` and `short` set `TakerProfile::live`):
+noise traders each with its own config (in place of `noise_traders`
+identical ones), momentum and mean reverting takers
+(`xynthex_agents::signal_taker`) reading the perpetual's mark or the
+index each second, limit order takers (`xynthex_agents::limit_taker`)
+with GTC orders cancelled at a timeout, and parity and relation
+arbitrageurs, each on its own feed with its own order and report
+latency. It needs a run that rolls in the run with a market profile, and
+is recorded in the fundamental block at version 15 with the roster of
+makers above (`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`: one version for a
+roster, a taker population or both). Agent ids: signal takers from 4,001,
+limit takers from 4,101, the population's parity arbitrageurs from 4,201
+and its relation arbitrageurs from 4,301 (each kind at most 100); 3,001
+to 4,000 are left free, and the extra makers of a roster are 10,001 to
+10,056. Like the roster, the population is not part of the soft
+continuity identity, and its accounts are internal: never carried.
 
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in

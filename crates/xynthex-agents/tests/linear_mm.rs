@@ -1,12 +1,14 @@
 //! The linear market makers (XM3-15): one per linear book, quote presence,
 //! a roll, venue cancels and position changes, and a golden command
-//! sequence on both CI targets.
+//! sequence on both CI targets; and what a book with several makers adds:
+//! sizes growing with the level, a requote threshold, the refill after a
+//! fill and the requote in two passes.
 
 use xynthex_agents::linear_mm::{
     LinearBook, LinearMarketMaker, LinearMmConfig, LinearMmConfigError, LmmEvent,
 };
-use xynthex_agents::market_maker::Ladder;
-use xynthex_core::orders::{OrderCommand, OrderKind, Owner};
+use xynthex_agents::market_maker::{Ladder, Pass};
+use xynthex_core::orders::{OrderCommand, OrderKind, Owner, Side};
 use xynthex_core::outputs::{CancelReason, CoreOutput, RejectReason, Terminal};
 use xynthex_driver::agent::{Agent, AgentApi, AgentArrival, AgentSlot, ArrivalSink};
 use xynthex_driver::scheduler::{EventQueue, OrderKey, ScheduleError};
@@ -514,4 +516,191 @@ fn adl(instrument: u32, position: i64) -> CoreOutput {
         cash: 0,
         at_mark: false,
     })
+}
+
+/// A fill of the whole of order `order` of the maker's account, then its
+/// `Done`.
+fn filled(r: &mut Run, order: u64, instrument: u32, side: Side, qty: u64) -> Vec<OrderCommand> {
+    let mut sent = r.send(&LmmEvent::Report(CoreOutput::Fill(
+        xynthex_core::outputs::Fill {
+            exec: xynthex_types::ExecId {
+                seq: xynthex_types::Seq(1),
+                index: 0,
+            },
+            trade: xynthex_types::TradeId(order),
+            order: OrderId(order),
+            account: AccountId(1),
+            instrument: InstrumentId(instrument),
+            side,
+            liquidity: xynthex_core::outputs::Liquidity::Maker,
+            price: xynthex_types::Ticks(1),
+            qty: Lots(qty),
+            leaves: Lots(0),
+            fee: 0,
+        },
+    )));
+    sent.extend(r.send(&LmmEvent::Report(CoreOutput::Done {
+        order: OrderId(order),
+        terminal: Terminal::Filled,
+    })));
+    sent
+}
+
+/// With a size step each level rests more than the one before, and the
+/// inventory limit counts the lots of the levels up to it: at a position
+/// that leaves room for the first level only, the others are cancelled.
+#[test]
+fn a_size_step_grows_the_levels_away_from_the_mark() {
+    let mut r = run(LinearBook::Spot);
+    r.mm = LinearMarketMaker::new(LinearMmConfig {
+        limit: 20,
+        ..config(LinearBook::Spot)
+    })
+    .with_ladder(Ladder {
+        levels: 3,
+        step: 10,
+    })
+    .with_size_step(3);
+    assert_eq!(
+        [r.mm.lots_at(0), r.mm.lots_at(1), r.mm.lots_at(2)],
+        [Lots(2), Lots(5), Lots(8)]
+    );
+    r.list(&listing());
+    let mut next = 0;
+    let sent = r.mark(SPOT, "100");
+    assert_eq!(
+        sent.iter().map(shape).collect::<Vec<_>>(),
+        [
+            "new 0 Buy 2x9900",
+            "new 0 Buy 5x9890",
+            "new 0 Buy 8x9880",
+            "new 0 Sell 2x10100",
+            "new 0 Sell 5x10110",
+            "new 0 Sell 8x10120"
+        ]
+    );
+    r.accept_all(&sent, &mut next);
+    // Long 14 of a limit of 20: one more level of 2 fits (16), the second
+    // (2 + 5) does not. The skew moves both sides down by 0.7 %.
+    r.send(&LmmEvent::Report(adl(SPOT, 14)));
+    assert_eq!(
+        r.mark(SPOT, "100").iter().map(shape).collect::<Vec<_>>(),
+        [
+            "replace 1 2x9830",
+            "cancel 2",
+            "cancel 3",
+            "replace 4 2x10030",
+            "replace 5 5x10040",
+            "replace 6 8x10050"
+        ]
+    );
+}
+
+/// With a requote threshold the quotes stay around the mark of the last
+/// requote (the anchor) until a mark is that fraction away from it.
+#[test]
+fn a_requote_threshold_keeps_the_quotes_until_the_mark_moves_past_it() {
+    let mut r = run(LinearBook::Spot);
+    r.mm = LinearMarketMaker::new(config(LinearBook::Spot)).with_requote_move(Decimal::new(5, 3));
+    r.list(&listing());
+    let mut next = 0;
+    let sent = r.mark(SPOT, "100");
+    r.accept_all(&sent, &mut next);
+    assert_eq!(r.mm.anchor(), Some(Decimal::from(100)));
+    // 0.4 % away: below the threshold of 0.5 %, nothing moves.
+    assert!(r.mark(SPOT, "100.4").is_empty());
+    assert!(r.mark(SPOT, "99.6").is_empty());
+    assert_eq!(r.mm.anchor(), Some(Decimal::from(100)));
+    // 0.5 % away: the quotes move there, the leading side first.
+    assert_eq!(
+        r.mark(SPOT, "100.5").iter().map(shape).collect::<Vec<_>>(),
+        ["replace 2 2x10151", "replace 1 2x9949"]
+    );
+    assert_eq!(r.mm.anchor(), Some("100.5".parse().unwrap()));
+}
+
+/// With refill on, a fill of its instrument asks the host for one refill,
+/// and the refill rests the filled level again around the anchor, at the
+/// skew of the new position, with no mark.
+#[test]
+fn a_fill_asks_for_a_refill_and_the_refill_rests_the_level_again() {
+    let mut r = run(LinearBook::Spot);
+    r.mm = LinearMarketMaker::new(config(LinearBook::Spot)).with_refill(true);
+    r.list(&listing());
+    // No anchor yet: a refill has nothing to quote around.
+    assert!(r.send(&LmmEvent::Refill).is_empty());
+    let mut next = 0;
+    let sent = r.mark(SPOT, "100");
+    r.accept_all(&sent, &mut next);
+    assert!(!r.mm.take_refill());
+    // The fill itself sends nothing: the host arms the refill.
+    assert!(filled(&mut r, 1, SPOT, Side::Buy, 2).is_empty());
+    assert_eq!(r.mm.sides(), (false, true));
+    assert!(r.mm.take_refill());
+    assert!(!r.mm.take_refill(), "asked once");
+    // Long 2 of a limit of 4: the skew is 0.5 %, both sides step down.
+    assert_eq!(
+        r.send(&LmmEvent::Refill)
+            .iter()
+            .map(shape)
+            .collect::<Vec<_>>(),
+        ["new 0 Buy 2x9850", "replace 2 2x10050"]
+    );
+    assert_eq!(r.mm.sides(), (true, true));
+    // A fill elsewhere is not its instrument's.
+    filled(&mut r, 9, PERP, Side::Buy, 2);
+    assert!(!r.mm.take_refill());
+}
+
+/// Without refill a fill asks for nothing: the level waits for the mark,
+/// as every maker before the roster.
+#[test]
+fn without_refill_a_fill_waits_for_the_mark() {
+    let mut r = run(LinearBook::Spot);
+    r.list(&listing());
+    let mut next = 0;
+    let sent = r.mark(SPOT, "100");
+    r.accept_all(&sent, &mut next);
+    filled(&mut r, 1, SPOT, Side::Buy, 2);
+    assert!(!r.mm.take_refill());
+    assert_eq!(
+        r.mark(SPOT, "100").iter().map(shape).collect::<Vec<_>>(),
+        ["new 0 Buy 2x9850", "replace 2 2x10050"]
+    );
+}
+
+/// The two passes of a mark send together what the mark sends, the leading
+/// side in the first: the asks when the quotes rise, the bids when they
+/// fall.
+#[test]
+fn the_two_passes_of_a_mark_send_what_the_mark_sends() {
+    for (value, lead, follow) in [
+        ("101", "replace 2 2x10201", "replace 1 2x9999"),
+        ("99", "replace 1 2x9801", "replace 2 2x9999"),
+    ] {
+        let mut one = run(LinearBook::Spot);
+        let mut two = run(LinearBook::Spot);
+        for r in [&mut one, &mut two] {
+            r.list(&listing());
+            let mut next = 0;
+            let sent = r.mark(SPOT, "100");
+            r.accept_all(&sent, &mut next);
+        }
+        let pass = |r: &mut Run, pass| {
+            r.send(&LmmEvent::MarkPass {
+                instrument: InstrumentId(SPOT),
+                value: value.parse().unwrap(),
+                pass,
+            })
+            .iter()
+            .map(shape)
+            .collect::<Vec<_>>()
+        };
+        let first = pass(&mut two, Pass::Lead);
+        let second = pass(&mut two, Pass::Follow);
+        assert_eq!(first, [lead], "{value}");
+        assert_eq!(second, [follow], "{value}");
+        let whole: Vec<String> = one.mark(SPOT, value).iter().map(shape).collect();
+        assert_eq!(whole, [first, second].concat(), "{value}");
+    }
 }

@@ -1290,6 +1290,7 @@ mod oi_tests {
             price: Decimal::ONE,
             samples: 1,
             fixings: vec![],
+            carried: None,
             stale_count: 0,
             settlements: vec![SettlementRecord {
                 seq: Seq(9),

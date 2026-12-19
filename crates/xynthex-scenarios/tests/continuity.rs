@@ -14,7 +14,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_GRID, fingerprint_input, replay_any, resim, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_POPULATION, fingerprint_input, replay_any, resim, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
     AFTER_EXPIRY, CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config,
@@ -63,6 +63,7 @@ fn write_carry(runs: &Path, cfg: &ServeConfig, t: SimTime, index: Decimal) -> Ca
         fundamental: index,
         preset: "seconds".to_owned(),
         identity: scenario_identity("seconds", &cfg.scenario),
+        windows: None,
     };
     carry.write(&runs.join(CARRY_FILE)).unwrap();
     carry
@@ -121,6 +122,8 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     let carry = write_carry(&runs, &probe, carried, Decimal::new(10_123, 1));
     let mut cfg = config(&runs, 7200);
     cfg.scenario.allow_roll = false;
+    // As the presets that do not roll: no taker profile.
+    cfg.scenario.takers = None;
     let (continued, _) = continue_from_carry(&mut cfg);
     let start = SimTime(expiry.0 + MIN);
     const { assert!(AFTER_EXPIRY.0 < MIN) };
@@ -145,6 +148,8 @@ fn an_unlisted_expiry_does_not_move_the_start() {
     let carry = write_carry(&runs, &probe, carried, Decimal::ONE_THOUSAND);
     let mut cfg = config(&runs, 1200);
     cfg.scenario.allow_roll = false;
+    // As the presets that do not roll: no taker profile.
+    cfg.scenario.takers = None;
     assert_eq!(
         continue_from_carry(&mut cfg).0,
         Continued::Carried(carry, carried)
@@ -256,11 +261,12 @@ fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
     (live, hub.0)
 }
 
-/// The run's record replays and re-simulates to its hashes, at version 14.
+/// The run's record replays and re-simulates to its hashes, at version 15
+/// (the preset has a roster of makers and a taker population).
 fn replays(runs: &Path, name: &str, cfg: &RFullConfig, live: &RFullRun) {
     let dir = runs.join(name);
     let m = write_rfull_run(&dir, cfg, live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_GRID);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_POPULATION);
     assert!(
         replay_any(&dir, &fingerprint_input(), false).is_ok(),
         "{name}"

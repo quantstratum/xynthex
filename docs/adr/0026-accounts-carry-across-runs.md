@@ -125,7 +125,9 @@ needed a tape decode to explain a 162.76 USDC change).
    simulated, and status). The report stores, `seq` and `acctSeq` still
    start afresh in each run, as item 6 says; the store keeps each run's
    `acctSeq`s, so `GET /api/v1/fills?runId=` pages an earlier run as that
-   run served it, and `GET /api/v1/runs` lists the runs.
+   run served it, and `GET /api/v1/runs` lists the runs. The run's end
+   also writes each account's last store position (QA 50), the `latest`
+   of that run's pages, a report that is not a fill included.
 2. **Outside the core.** The edge's hub derives the rows from the
    committed outputs after its report stores took them and hands them
    to the history writer's bounded channel (a full channel drops and

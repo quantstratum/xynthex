@@ -1,6 +1,6 @@
 // `GET /api/v1/candles/{symbol|id}` (XM8-24, gateway.md 13.8.3): one page
-// of an instrument's one-second bars and the cut at which live trades
-// continue. Figures are decimal strings on the wire, bigints here.
+// of an instrument's bars of one timeframe and the cut at which live
+// trades continue. Figures are decimal strings on the wire, bigints here.
 import type { Candle, HistoryPage } from '../store/candles';
 import { lotsFromWire, pqFromWire, ticksFromWire, u64FromWire } from '../units';
 
@@ -46,9 +46,13 @@ function bar(v: unknown): Candle | null {
   return { t, open, high, low, close, volume, pq, trades };
 }
 
-/** A candles answer for instrument `id`, or `null` when it is not one. */
-export function decodeCandlePage(v: unknown, id: number): HistoryPage | null {
+/**
+ * A candles answer for instrument `id` (of timeframe `tf` when given, as
+ * the server names it), or `null` when it is not one.
+ */
+export function decodeCandlePage(v: unknown, id: number, tf?: string): HistoryPage | null {
   if (!isObj(v) || v['instrument'] !== id) return null;
+  if (tf !== undefined && v['tf'] !== undefined && v['tf'] !== tf) return null;
   const raw = v['bars'];
   const cut = digits(v, 'instSeq', u64FromWire);
   const viewSeq = digits(v, 'viewSeq', u64FromWire);
