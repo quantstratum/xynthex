@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.19] - 2026-12-19
+
+### Added
+
+- A tab left open after a deploy kept the old web app until it was reloaded. It now reads the page the server serves every five minutes, and when the tab is shown again, and when that page loads another release than the one the tab runs (the name of its entry script, which carries a content hash), a small notice in the bottom right corner says "A new version is available" with a Reload button and a Dismiss button. The page is never reloaded by itself, so an order being typed is not lost; a dismissed notice comes back only for a later release. No server change.
+
+### Fixed
+
+- The chart switched to a timeframe with few bars (XYZ-PERP from 15m to 1d: six daily bars) kept the spacing it had, so the bars stood 1 or 2 px wide against the right edge and most of the width was empty. When the timeframe changes, and on the chart's first bars, the bars are now fitted to the width: few bars are drawn wider (at most 48 px a bar), many keep the default spacing with the newest bar at the right. Within a timeframe the fit follows new bars, a page of history and a resize only while the user has not zoomed; a zoom of the user's is kept until the timeframe changes (QA N22).
+
 ## [1.2.18] - 2026-12-19
 
 ### Fixed
