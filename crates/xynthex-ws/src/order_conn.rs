@@ -40,6 +40,11 @@ use crate::render;
 use crate::wire::{Digits, Server as Frame};
 use crate::wire_orders::{OrderClient, OrderServer};
 
+/// The `closeReason` of the `sessionClosed` a connection hears when another
+/// connection of its account took its session over (gateway.md 5.2 step
+/// 2a, 13.8.4). An edge name: the core's reason is `Logout`.
+pub const TAKEN_OVER: &str = "takenOver";
+
 /// Records per recovery step (S7 replay cap).
 pub const REPLAY_STEP: usize = 1_000;
 
@@ -55,6 +60,9 @@ pub enum OrderAction {
         id: u32,
         /// The client's cancel on disconnect choice (`None`: the account's).
         cod: Option<bool>,
+        /// Take the account's session over at its limit (gateway.md 5.2
+        /// step 2a).
+        takeover: bool,
     },
     /// Ask the hub for the account snapshot, then call
     /// [`OrderConn::snapshot`].
@@ -209,7 +217,7 @@ impl OrderConn {
         drain: std::time::Duration,
     ) -> OrderAction {
         match req {
-            OrderClient::OpenSession { id, cod } => {
+            OrderClient::OpenSession { id, cod, takeover } => {
                 if self.account.is_none() {
                     return OrderAction::Send(vec![error(
                         Some(id),
@@ -235,7 +243,11 @@ impl OrderConn {
                     }
                 };
                 self.cod = name;
-                OrderAction::Open { id, cod: flag }
+                OrderAction::Open {
+                    id,
+                    cod: flag,
+                    takeover,
+                }
             }
             OrderClient::Subscribe { id, scope } => {
                 if scope != "account" {
@@ -451,11 +463,19 @@ impl OrderConn {
             let k = scale(market);
             for r in reported {
                 self.book.learn(sid, &r);
-                if let Some(f) = render::record(&r, false, &k) {
+                let own_close = matches!(r.output, VenueOutput::SessionClosed { session, .. } if session == sid);
+                if let Some(mut f) = render::record(&r, false, &k) {
+                    // A takeover closed it (gateway.md 5.2 step 2a): the core's
+                    // reason is `Logout`, the client hears why.
+                    if own_close
+                        && s.taken_over()
+                        && let OrderServer::SessionClosed { close_reason, .. } = &mut f
+                    {
+                        TAKEN_OVER.clone_into(close_reason);
+                    }
                     out.push(json(&f));
                 }
-                if matches!(r.output, VenueOutput::SessionClosed { session, .. } if session == sid)
-                {
+                if own_close {
                     // Its own close: the session is over (13.8.4); the
                     // connection stays for market data.
                     self.session = None;

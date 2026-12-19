@@ -923,9 +923,14 @@ impl OrderServer {
 )]
 #[allow(missing_docs)]
 pub enum OrderClient {
+    /// `takeover` (gateway.md 5.2 step 2a): over the account's limit,
+    /// close the account's other session and open this one; false when
+    /// absent and left out when false.
     OpenSession {
         id: u32,
         cod: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        takeover: bool,
     },
     CloseSession {},
     /// `postOnly` (issue #20) and `reduceOnly` (issue #21): optional,
@@ -1038,12 +1043,15 @@ pub mod names {
         "closedByAdl",
     ];
     /// `closeReason`.
-    pub const CLOSE_REASONS: [&str; 5] = [
+    /// `closeReason`: the core's reasons, then the edge's `takenOver`
+    /// (gateway.md 5.2 step 2a).
+    pub const CLOSE_REASONS: [&str; 6] = [
         "logout",
         "disconnect",
         "heartbeatTimeout",
         "slowConsumer",
         "operator",
+        "takenOver",
     ];
     /// `source` of a trigger.
     pub const TRIGGER_SOURCES: [&str; 3] = ["last", "mark", "index"];

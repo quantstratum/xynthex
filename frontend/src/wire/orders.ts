@@ -40,8 +40,9 @@ export type Liquidity = 'maker' | 'taker';
 export type LiquidationState = 'started' | 'ended';
 export type Outcome =
   'none' | 'recovered' | 'open' | 'uncovered' | 'planUnavailable' | 'closedCovered' | 'closedByAdl';
+/** `takenOver`: another tab or device of the account took the session over (gateway.md 5.2 step 2a). */
 export type CloseReason =
-  'logout' | 'disconnect' | 'heartbeatTimeout' | 'slowConsumer' | 'operator';
+  'logout' | 'disconnect' | 'heartbeatTimeout' | 'slowConsumer' | 'operator' | 'takenOver';
 export type CancelReason =
   | 'requested'
   | 'iocRemainder'
@@ -118,7 +119,13 @@ export type Reason = (typeof S1_REASONS)[number];
 // ----- client to server (13.6.3, 13.8.4) -----
 
 export type OrderRequest =
-  | { readonly type: 'openSession'; readonly id: number; readonly cod: Cod }
+  | {
+      readonly type: 'openSession';
+      readonly id: number;
+      readonly cod: Cod;
+      /** Close the account's other session at its limit and open this one; left out when false. */
+      readonly takeover?: true;
+    }
   | { readonly type: 'closeSession' }
   | {
       readonly type: 'newOrder';
@@ -578,6 +585,7 @@ const CLOSE_REASONS: readonly CloseReason[] = [
   'heartbeatTimeout',
   'slowConsumer',
   'operator',
+  'takenOver',
 ];
 const CANCEL_REASONS: readonly CancelReason[] = [
   'requested',

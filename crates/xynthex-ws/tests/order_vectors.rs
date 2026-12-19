@@ -216,7 +216,11 @@ fn every_core_variant_has_a_wire_name_and_a_vector() {
     // `MassCancel` of an expiry input (ADR 0025).
     assert!(names::CANCEL_REASONS.contains(&"expired"));
     assert_eq!(cancels.len() + 1, names::CANCEL_REASONS.len());
-    assert_eq!(closes.len(), names::CLOSE_REASONS.len());
+    // Plus `takenOver`: the edge's name of a takeover's close, a core
+    // `Logout` (gateway.md 5.2 step 2a).
+    assert!(names::CLOSE_REASONS.contains(&xynthex_ws::order_conn::TAKEN_OVER));
+    assert!(text.contains("\"takenOver\""), "a vector uses takenOver");
+    assert_eq!(closes.len() + 1, names::CLOSE_REASONS.len());
     assert_eq!(
         outcomes.len() + 1,
         names::OUTCOMES.len(),

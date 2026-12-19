@@ -981,3 +981,171 @@ fn ws_order_entry_over_the_limit_is_rate_limited() {
         "the order over the limit never reached the core"
     );
 }
+
+/// Session takeover over WS (gateway.md 5.2 step 2a, 13.8.4): the account
+/// has one session and another tab holds it, with a resting order and
+/// cancel on disconnect on. A plain `openSession` is `SessionLimit`;
+/// `openSession` with `takeover` on a new connection opens, and the other
+/// tab hears `sessionClosed` with `takenOver` and its order cancelled.
+#[test]
+#[allow(clippy::too_many_lines)] // one live scenario
+fn a_takeover_closes_the_other_tabs_session() {
+    let mut cfg = Rm2Config::short(7);
+    cfg.duration = SimDuration::from_millis(NEVER).expect("ms");
+    cfg.external = vec![ExternalAccount {
+        max_sessions: 1,
+        ..external()
+    }];
+    cfg.external_feeds = vec![feed()];
+    let (ingress, registry) =
+        Registry::with_ingress(IngressLimits::default(), START, (), cfg.external.clone());
+    let (sender, req_tx, notices) = inbox::<xynthex_scenarios::rm2::Out>(64, 64);
+    let hub = spawn(
+        notices,
+        Hub::new(Arc::clone(&registry))
+            .with_feeds(
+                &cfg.external_feeds,
+                [(EXT, 1)],
+                TRADES_KEPT,
+                COLLATERAL_HELD,
+            )
+            .expect("the feed is declared"),
+    );
+    let tokens = Tokens::new([(
+        TOKEN.to_owned(),
+        Role::Account {
+            account: EXT,
+            feed: 1,
+        },
+    )])
+    .expect("tokens");
+    let credentials =
+        Arc::new(Credentials::new([(EXT, TOKEN.as_bytes().to_vec())]).expect("credentials"));
+    let server = WsServer::start_with_orders(
+        WsConfig {
+            tokens,
+            feeds: vec![1],
+            heartbeat_ms: HEARTBEAT_MS,
+            heartbeat_timeout: None,
+            ..loaded(WsConfig::default())
+        },
+        RunInfo {
+            run_id: "ws-takeover".to_owned(),
+            cash_decimals: 6,
+            xyz_quantum: Published::new("0.001").expect("decimal"),
+            clock: None,
+            economics: None,
+            funding: None,
+        },
+        Arc::new(req_tx),
+        Some(OrderPort {
+            registry: Arc::clone(&registry),
+            credentials,
+        }),
+    )
+    .expect("server");
+    let addr = server.addr();
+    let stop = Arc::new(AtomicBool::new(false));
+    let gate = GatedWall::default();
+    let driver = {
+        let stop = Arc::clone(&stop);
+        let wall = gate.clone();
+        let cfg = cfg.clone();
+        std::thread::spawn(move || {
+            let mut ingress = ingress;
+            let paced = Paced::new(wall, Speed::new(Decimal::from(1)).expect("k"), START)
+                .with_signal(ingress.signal());
+            let mut mode = Stoppable {
+                inner: paced,
+                stop,
+                operator: ingress.handles().operator(),
+                sent: false,
+            };
+            let mut hub = sender;
+            run_with_ingress_and_hub(&cfg, &mut mode, &mut ingress, &mut hub)
+        })
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("rt");
+    let hello = format!(r#"{{"type":"hello","protocol":1,"token":"{TOKEN}"}}"#);
+    rt.block_on(async {
+        // The first tab: a session with cancel on disconnect and a resting order.
+        let (mut first, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .expect("connect");
+        send(&mut first, &gate, hello.clone()).await;
+        let _ = until(&mut first, &gate, "welcome").await;
+        send(&mut first, &gate, r#"{"type":"openSession","id":1,"cod":"on"}"#).await;
+        let held = until(&mut first, &gate, "sessionInfo").await;
+        let order = format!(
+            r#"{{"type":"newOrder","reqId":"1","clOrdId":"1","instrument":{},"side":"buy","qty":"1","ordType":"limit","price":"1","tif":"gtc"}}"#,
+            SPOT_ID.0
+        );
+        send(&mut first, &gate, order).await;
+        let accepted = until(&mut first, &gate, "orderAccepted").await;
+        assert_eq!(accepted["reqRef"], "1");
+
+        // The second tab, without the flag: refused as before.
+        let (mut second, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .expect("connect");
+        send(&mut second, &gate, hello.clone()).await;
+        let _ = until(&mut second, &gate, "welcome").await;
+        send(&mut second, &gate, r#"{"type":"openSession","id":1,"cod":"on"}"#).await;
+        let refused = until(&mut second, &gate, "error").await;
+        assert_eq!((refused["id"].as_u64(), refused["reason"].as_str()), (Some(1), Some("SessionLimit")));
+        drop(second);
+
+        // A new connection takes the session over.
+        let (mut third, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .expect("connect");
+        send(&mut third, &gate, hello.clone()).await;
+        let _ = until(&mut third, &gate, "welcome").await;
+        send(
+            &mut third,
+            &gate,
+            r#"{"type":"openSession","id":1,"cod":"on","takeover":true}"#,
+        )
+        .await;
+        let info = until(&mut third, &gate, "sessionInfo").await;
+        assert_ne!(info["session"], held["session"]);
+
+        // The first tab hears why its session ended; its order went with it.
+        let frames = order_frames(&mut first, &gate, |v| v["type"] == "sessionClosed").await;
+        let closed = frames.last().expect("sessionClosed");
+        assert_eq!(closed["session"], held["session"]);
+        assert_eq!(closed["closeReason"], "takenOver");
+        assert_eq!(closed["cancelled"], 1);
+        // The connection stays for market data.
+        assert!(until(&mut first, &gate, "heartbeat").await["feedSeq"].is_string());
+    });
+    stop.store(true, Ordering::SeqCst);
+    gate.open();
+    let run = driver.join().expect("driver");
+    let _ = hub.join();
+    server.stop();
+    // The core saw a Logout, then the open: no reason of its own.
+    let close = run
+        .tape
+        .inputs
+        .iter()
+        .position(|l| l.contains("SessionClose") && l.contains("Logout"))
+        .expect("the takeover's close is taped as a Logout");
+    let reopen = run
+        .tape
+        .inputs
+        .iter()
+        .rposition(|l| l.contains("SessionOpen"))
+        .expect("the open");
+    assert!(close < reopen);
+    assert!(
+        !run.tape
+            .outputs
+            .iter()
+            .any(|l| l.contains("SessionOpenRejected"))
+    );
+}

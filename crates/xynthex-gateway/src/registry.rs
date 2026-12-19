@@ -27,6 +27,14 @@
 //! - **Dead pending open (I12).** If the logon that pushed an open is gone
 //!   when its `SessionOpened` arrives, the registry pushes `SessionClose {
 //!   Disconnect }` for the new session at once.
+//! - **Takeover (gateway.md 5.2 step 2a).** A logon over the limit that
+//!   asks for it ([`Registry::logon_takeover`]) closes the oldest open
+//!   interactive sessions of its own account, as a `Logout` of theirs
+//!   (their cancel on disconnect applies), and waits here, its slot
+//!   reserved for no one else, until the hub has seen their
+//!   `SessionClosed`: only then is its `SessionOpen` pushed. The core sees
+//!   a close followed by an open, as if the other client had logged out
+//!   and this one logged on.
 //!
 //! The hub calls [`Registry::on_notice`] with every notice, in order.
 
@@ -84,6 +92,27 @@ pub enum LogonKind {
     Rest,
 }
 
+/// A takeover logon waiting for the sessions it closed (gateway.md 5.2 step
+/// 2a): its open is pushed once the account has a slot for it again.
+struct Takeover {
+    account: AccountId,
+    limit: u32,
+    latency: SimDuration,
+    cancel_on_disconnect: bool,
+    answer: Sender<LogonOutcome>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// The logon is still waited for: dropped with its [`PendingLogon`].
+    alive: std::sync::Weak<()>,
+}
+
+impl std::fmt::Debug for Takeover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Takeover")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What became of a pushed open.
 #[derive(Debug)]
 pub enum LogonOutcome {
@@ -101,10 +130,14 @@ pub enum LogonOutcome {
 pub struct PendingLogon {
     trace: Trace,
     answer: Receiver<LogonOutcome>,
+    /// Held while the logon is waited for: a takeover whose logon is gone
+    /// pushes no open.
+    _alive: Arc<()>,
 }
 
 impl PendingLogon {
-    /// The open's trace.
+    /// The open's trace; 0 (traces start at 1) for a takeover logon whose
+    /// open waits for the sessions it closed (gateway.md 5.2 step 2a).
     #[must_use]
     pub const fn trace(&self) -> Trace {
         self.trace
@@ -154,6 +187,8 @@ struct SessionGuard {
     /// A close was asked for (by the edge, or by this guard): the one
     /// close of the session.
     requested: std::sync::atomic::AtomicBool,
+    /// Its close was a takeover's (gateway.md 5.2 step 2a).
+    taken_over: std::sync::atomic::AtomicBool,
     session: SessionId,
     account: AccountId,
     handle: SessionHandle<IngressSession>,
@@ -238,6 +273,38 @@ impl GatewaySession {
     #[must_use]
     pub fn account(&self) -> AccountId {
         self.inner.account
+    }
+
+    /// The session was closed by another logon of its account that took it
+    /// over (gateway.md 5.2 step 2a): its `SessionClosed` says `Logout`, and
+    /// the edge tells its client the close was a takeover.
+    #[must_use]
+    pub fn taken_over(&self) -> bool {
+        self.inner
+            .taken_over
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A takeover's close of this session: its one close, `Logout`, pushed
+    /// now or deferred as [`Self::try_close`]. False when its close was
+    /// taken already (it is closing anyway).
+    fn take_over(&self) -> bool {
+        if !self.inner.take_close() {
+            return false;
+        }
+        self.inner
+            .taken_over
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let record = IngressSession::Close(CloseReason::Logout);
+        if matches!(self.inner.handle.try_close(record), Err(PushError::Full)) {
+            self.inner.registry.lock().deferred_closes.push((
+                self.inner.session,
+                self.inner.handle.clone(),
+                CloseReason::Logout,
+                false,
+            ));
+        }
+        true
     }
 
     /// The session's commands in flight: pushed, and not yet answered,
@@ -426,6 +493,11 @@ struct State {
     /// Sessions the core opened and has not closed, with their account and
     /// live report queue.
     sessions: BTreeMap<SessionId, (AccountId, Option<ReportQueue>)>,
+    /// The edges' hold on the open sessions, for a takeover's close.
+    guards: BTreeMap<SessionId, std::sync::Weak<SessionGuard>>,
+    /// Takeover logons waiting for the sessions they closed, in arrival
+    /// order; each one's slot is reserved for it.
+    takeovers: Vec<Takeover>,
     /// Every session's account, closed ones included (S6).
     accounts_of: BTreeMap<SessionId, AccountId>,
     /// Sessions whose close is taken and not yet `SessionClosed`: not live
@@ -723,29 +795,217 @@ impl Registry {
         if !self.admits(kind, limit, count, rest) {
             return Err(LogonRefused::SessionLimit);
         }
+        let (tx, rx) = channel();
+        let trace = self
+            .push_open(&mut state, account, latency, flag, kind, tx, Arc::new(wake))
+            .map_err(|(e, _)| e)?;
+        Ok(PendingLogon {
+            trace,
+            answer: rx,
+            _alive: Arc::new(()),
+        })
+    }
+
+    /// Pushes an admitted logon's `SessionOpen` and counts its slot, under
+    /// the lock (so the hub cannot see its `Dispatched` before it is
+    /// pending). On a refusal the answer comes back.
+    #[allow(clippy::too_many_arguments)] // one open's fields
+    fn push_open(
+        &self,
+        state: &mut State,
+        account: AccountId,
+        latency: SimDuration,
+        cancel_on_disconnect: bool,
+        kind: LogonKind,
+        answer: Sender<LogonOutcome>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Trace, (LogonRefused, Sender<LogonOutcome>)> {
         let open = IngressSession::Open {
-            cancel_on_disconnect: flag,
+            cancel_on_disconnect,
         };
         let trace = match self.handles.pending(account, latency).open(open) {
             Ok(trace) => trace,
-            Err((PushError::Closed, _)) => return Err(LogonRefused::Closed),
-            Err(_) => return Err(LogonRefused::IngressFull),
+            Err((PushError::Closed, _)) => return Err((LogonRefused::Closed, answer)),
+            Err(_) => return Err((LogonRefused::IngressFull, answer)),
         };
-        let (tx, rx) = channel();
-        state.counts.insert(account, count + 1);
+        *state.counts.entry(account).or_insert(0) += 1;
         if kind == LogonKind::Rest {
-            state.rest_counts.insert(account, rest + 1);
+            *state.rest_counts.entry(account).or_insert(0) += 1;
             state.rest_pending.insert(trace);
         }
         state.pending.insert(
             trace,
             Pending {
                 account,
-                answer: tx,
-                wake: Arc::new(wake),
+                answer,
+                wake,
             },
         );
-        Ok(PendingLogon { trace, answer: rx })
+        Ok(trace)
+    }
+
+    /// As [`Self::logon_with`] (an interactive logon), taking the account's
+    /// session over when it is at its limit (gateway.md 5.2 step 2a): the
+    /// oldest open interactive sessions of the account `auth` proved, as
+    /// many as free one slot, are closed with `Logout` (their cancel on
+    /// disconnect applies; [`GatewaySession::taken_over`] says why to their
+    /// edges), and this logon's open is pushed once the hub has seen their
+    /// `SessionClosed`, its slot held for it meanwhile. Below the limit it is
+    /// a plain logon. Only sessions of the proved account are ever closed,
+    /// never a REST session; the answer comes as for any logon, within the
+    /// edge's open wait.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::logon`]; `SessionLimit` also when the slots are held by
+    /// sessions it cannot close (pending opens, the REST session) or when
+    /// another takeover of the account is waiting.
+    pub fn logon_takeover(
+        self: &Arc<Self>,
+        auth: Authenticated,
+        cancel_on_disconnect: Option<bool>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<PendingLogon, LogonRefused> {
+        let account = auth.account();
+        let declared = self.account(account);
+        let limit = declared.map_or(1, |a| a.max_sessions);
+        let latency = declared.as_ref().map_or(SimDuration(0), latency_of);
+        let flag = cancel_on_disconnect
+            .or_else(|| declared.map(|a| a.cancel_on_disconnect))
+            .unwrap_or(true);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let (tx, rx) = channel();
+        let alive = Arc::new(());
+        let victims = {
+            let mut state = self.lock();
+            if state.sealed {
+                return Err(LogonRefused::Closed);
+            }
+            let count = state.counts.get(&account).copied().unwrap_or(0);
+            let rest = state.rest_counts.get(&account).copied().unwrap_or(0);
+            if self.admits(LogonKind::Interactive, limit, count, rest) {
+                let trace = self
+                    .push_open(
+                        &mut state,
+                        account,
+                        latency,
+                        flag,
+                        LogonKind::Interactive,
+                        tx,
+                        wake,
+                    )
+                    .map_err(|(e, _)| e)?;
+                return Ok(PendingLogon {
+                    trace,
+                    answer: rx,
+                    _alive: alive,
+                });
+            }
+            if state.takeovers.iter().any(|t| t.account == account) {
+                return Err(LogonRefused::SessionLimit);
+            }
+            // The slots to free: the interactive ones over the cap, or any
+            // over the limit when the kinds share them; a session already
+            // closing frees its own.
+            let apart = self.rest_slot() && limit >= 2;
+            let (taken, cap) = if apart {
+                (count.saturating_sub(rest), self.interactive_cap(limit))
+            } else {
+                (count, limit)
+            };
+            let mine = |s: &SessionId| {
+                state.accounts_of.get(s) == Some(&account)
+                    && state.sessions.contains_key(s)
+                    && (!apart || !state.rest_sessions.contains(s))
+            };
+            let closing = state.closing.iter().filter(|s| mine(s)).count();
+            let need = usize::try_from((taken + 1).saturating_sub(cap))
+                .unwrap_or(usize::MAX)
+                .saturating_sub(closing);
+            let open: Vec<Arc<SessionGuard>> = state
+                .guards
+                .iter()
+                .filter(|(s, _)| {
+                    mine(s) && !state.closing.contains(s) && !state.rest_sessions.contains(s)
+                })
+                .filter_map(|(_, g)| g.upgrade())
+                .take(need)
+                .collect();
+            if open.len() < need || (need == 0 && closing == 0) {
+                return Err(LogonRefused::SessionLimit);
+            }
+            state.takeovers.push(Takeover {
+                account,
+                limit,
+                latency,
+                cancel_on_disconnect: flag,
+                answer: tx,
+                wake,
+                alive: Arc::downgrade(&alive),
+            });
+            open
+        };
+        // Outside the lock: a close takes it.
+        for inner in victims {
+            GatewaySession { inner }.take_over();
+        }
+        Ok(PendingLogon {
+            trace: 0,
+            answer: rx,
+            _alive: alive,
+        })
+    }
+
+    /// Pushes the opens of the waiting takeovers whose account has a slot
+    /// again (the hub saw the closed sessions' `SessionClosed`); a takeover
+    /// whose logon is gone is dropped, one the full queue refused waits for
+    /// the next notice.
+    fn admit_takeovers(
+        &self,
+        state: &mut State,
+        answers: &mut Vec<(Sender<LogonOutcome>, LogonOutcome)>,
+    ) {
+        for t in std::mem::take(&mut state.takeovers) {
+            if t.alive.upgrade().is_none() {
+                continue;
+            }
+            let count = state.counts.get(&t.account).copied().unwrap_or(0);
+            let rest = state.rest_counts.get(&t.account).copied().unwrap_or(0);
+            if !self.admits(LogonKind::Interactive, t.limit, count, rest) {
+                state.takeovers.push(t);
+                continue;
+            }
+            let Takeover {
+                account,
+                limit,
+                latency,
+                cancel_on_disconnect,
+                answer,
+                wake,
+                alive,
+            } = t;
+            match self.push_open(
+                state,
+                account,
+                latency,
+                cancel_on_disconnect,
+                LogonKind::Interactive,
+                answer,
+                Arc::clone(&wake),
+            ) {
+                Ok(_) => {}
+                Err((LogonRefused::IngressFull, answer)) => state.takeovers.push(Takeover {
+                    account,
+                    limit,
+                    latency,
+                    cancel_on_disconnect,
+                    answer,
+                    wake,
+                    alive,
+                }),
+                Err((_, answer)) => answers.push((answer, LogonOutcome::RunEnded)),
+            }
+        }
     }
 
     /// One hub notice, in the order the driver sent them. The registry's
@@ -768,6 +1028,9 @@ impl Registry {
                 HubNotice::Committed { seq, outputs, .. } => {
                     for out in outputs {
                         self.on_output(&mut state, *seq, out.venue_output(), &mut answers);
+                    }
+                    if !state.takeovers.is_empty() {
+                        self.admit_takeovers(&mut state, &mut answers);
                     }
                     // The hub routed this input's records before telling the
                     // registry: the response is on the requester's queue.
@@ -811,6 +1074,9 @@ impl Registry {
         state.closing.clear();
         for (_, pending) in std::mem::take(&mut state.pending) {
             answers.push((pending.answer, LogonOutcome::RunEnded));
+        }
+        for t in std::mem::take(&mut state.takeovers) {
+            answers.push((t.answer, LogonOutcome::RunEnded));
         }
     }
 
@@ -891,6 +1157,7 @@ impl Registry {
                 let live = GatewaySession {
                     inner: Arc::new(SessionGuard {
                         requested: std::sync::atomic::AtomicBool::new(false),
+                        taken_over: std::sync::atomic::AtomicBool::new(false),
                         session,
                         account,
                         handle,
@@ -898,6 +1165,7 @@ impl Registry {
                         registry: Arc::clone(self),
                     }),
                 };
+                state.guards.insert(session, Arc::downgrade(&live.inner));
                 answers.push((pending.answer, LogonOutcome::Opened(live)));
             }
             VenueOutput::SessionOpenRejected { account, reason } => {
@@ -913,6 +1181,7 @@ impl Registry {
             }
             VenueOutput::SessionClosed { session, .. } => {
                 state.closing.remove(&session);
+                state.guards.remove(&session);
                 if let Some((account, _)) = state.sessions.remove(&session) {
                     Self::release(state, account);
                     if state.rest_sessions.remove(&session) {

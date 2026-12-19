@@ -2874,3 +2874,345 @@ mod slow_consumer_recheck {
         assert_eq!(session.in_flight(), 0, "released at the seal");
     }
 }
+
+/// Session takeover (gateway.md 5.2 step 2a) against the real core: a logon
+/// over the account's limit that asks for it closes the account's other
+/// session as a `Logout` (its cancel on disconnect cancels its orders) and
+/// opens once the hub has seen that close; the core sees a close, then an
+/// open, and never refuses it. Only the proved account's sessions are
+/// closed; without the flag the logon is refused as before.
+mod takeover {
+    use super::*;
+    use xynthex_core::orders::{NewOrder, OrderCommand, OrderKind, Owner, Side, Tif};
+    use xynthex_core::outputs::{CancelReason, CoreOutput, Terminal};
+    use xynthex_scenarios::rm2::{ARB, MM, SPOT_ID};
+    use xynthex_types::{ClOrdId, Lots, OrderId, Ticks};
+
+    /// `MM` and `ARB`, one session each, cancel on disconnect on.
+    fn accounts() -> [ExternalAccount; 2] {
+        [MM, ARB].map(|account| ExternalAccount {
+            account,
+            inbound_latency_ns: MS,
+            max_sessions: 1,
+            cancel_on_disconnect: true,
+            feed: FeedId(0),
+            cash: CashQ(0),
+            base: BaseQ(0),
+        })
+    }
+
+    fn sell(s: &GatewaySession) -> OrderCommand {
+        OrderCommand::New(NewOrder {
+            flags: xynthex_core::orders::OrderFlags::NONE,
+            owner: Owner::Session(s.id()),
+            account: s.account(),
+            cl_ord_id: ClOrdId(1),
+            instrument: SPOT_ID,
+            side: Side::Sell,
+            qty: Lots(5),
+            kind: OrderKind::Limit {
+                price: Ticks(10_000),
+                tif: Tif::Gtc,
+            },
+        })
+    }
+
+    fn take(p: &mut Option<PendingLogon>) -> Option<GatewaySession> {
+        match p.as_ref()?.try_answer()? {
+            LogonOutcome::Opened(s) => {
+                *p = None;
+                Some(s)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn resting(s: &GatewaySession) -> Option<OrderId> {
+        s.store()?
+            .replay(1, 1_000)
+            .records
+            .iter()
+            .find_map(|r| match r.output {
+                VenueOutput::Core(CoreOutput::Accepted { order, .. }) => Some(order),
+                _ => None,
+            })
+    }
+
+    #[derive(Default)]
+    struct E {
+        first: Option<PendingLogon>,
+        a: Option<GatewaySession>,
+        refused: Option<LogonRefused>,
+        second: Option<PendingLogon>,
+        b: Option<GatewaySession>,
+        phase: u32,
+    }
+
+    fn closes(tape: &Tape) -> Vec<(usize, SessionClose)> {
+        tape.inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(n, (_, _, i))| match i {
+                VenueInput::SessionClose(c) => Some((n, *c)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn opens(tape: &Tape) -> Vec<usize> {
+        tape.inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, i))| matches!(i, VenueInput::SessionOpen(_)))
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    fn no_core_session_limit(tape: &Tape) {
+        let out = outputs(tape);
+        assert!(
+            !out.iter().any(|o| matches!(
+                o,
+                VenueOutput::SessionOpenRejected {
+                    reason: OpenReject::SessionLimit,
+                    ..
+                }
+            )),
+            "the core's SessionLimit backstop was hit: {out:?}"
+        );
+    }
+
+    /// The same account from another connection: a plain logon is refused
+    /// at the edge (untaped, nothing closed); the takeover closes the old
+    /// session with `Logout`, its cancel on disconnect cancels its resting
+    /// order, and the new session opens after the close.
+    #[test]
+    fn a_takeover_closes_the_accounts_other_session_and_opens() {
+        let (ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), START, (), accounts());
+        let edge = Arc::new(std::sync::Mutex::new(E::default()));
+        let e = Arc::clone(&edge);
+        let r = Arc::clone(&registry);
+        let step: Box<dyn FnMut()> = Box::new(move || {
+            let mut e = e.lock().unwrap();
+            match e.phase {
+                0 => {
+                    e.first = Some(r.logon(auth(MM), None).unwrap());
+                    e.phase = 1;
+                }
+                1 => {
+                    if let Some(s) = take(&mut e.first) {
+                        s.command(sell(&s), RequestRef::default()).unwrap();
+                        e.a = Some(s);
+                        e.phase = 2;
+                    }
+                }
+                2 if resting(e.a.as_ref().unwrap()).is_some() => {
+                    // Without the flag: refused as before, nothing pushed.
+                    e.refused = r.logon(auth(MM), None).err();
+                    e.second = Some(r.logon_takeover(auth(MM), None, || {}).unwrap());
+                    e.phase = 3;
+                }
+                3 => {
+                    if let Some(s) = take(&mut e.second) {
+                        e.b = Some(s);
+                        e.phase = 4;
+                    }
+                }
+                _ => {}
+            }
+        });
+        let tape = run_on_accounts(
+            ingress,
+            &[(MM, 1), (ARB, 1)],
+            60_000,
+            step,
+            InlineHub::new(Arc::clone(&registry)),
+        );
+        let e = edge.lock().unwrap();
+        assert_eq!(e.phase, 4, "the takeover opened");
+        assert_eq!(e.refused, Some(LogonRefused::SessionLimit));
+        let (a, b) = (e.a.as_ref().unwrap(), e.b.as_ref().unwrap());
+        assert!(a.taken_over());
+        assert!(!b.taken_over());
+        assert_ne!(a.id(), b.id());
+        // The core saw the old session's close (a Logout), then the open.
+        let closes = closes(&tape);
+        assert_eq!(
+            closes.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+            [SessionClose {
+                session: a.id(),
+                reason: CloseReason::Logout
+            }]
+        );
+        let opens = opens(&tape);
+        assert_eq!(opens.len(), 2);
+        assert!(closes[0].0 < opens[1]);
+        no_core_session_limit(&tape);
+        // Cancel on disconnect: the old session's resting order is cancelled
+        // by its close, and its `SessionClosed` counts it.
+        let order = resting(a).unwrap();
+        let out = outputs(&tape);
+        assert!(
+            out.iter().any(|o| matches!(
+                o,
+                VenueOutput::Core(CoreOutput::Done {
+                    order: id,
+                    terminal: Terminal::Cancelled(CancelReason::SessionClose),
+                    ..
+                }) if *id == order
+            )),
+            "{out:?}"
+        );
+        assert!(out.iter().any(|o| matches!(
+            o,
+            VenueOutput::SessionClosed { session, cancelled: 1, .. } if *session == a.id()
+        )));
+        // The old session hears its own close; the slot is the new one's.
+        assert!(a.reports().drain().iter().any(|r| matches!(
+            r.output,
+            VenueOutput::SessionClosed { session, reason: CloseReason::Logout, .. } if session == a.id()
+        )));
+        assert_eq!(registry.sessions_of(MM), 1);
+    }
+
+    /// Another account's session is never closed: a takeover proved for
+    /// `ARB` opens `ARB`'s own session and leaves `MM`'s open; at `ARB`'s
+    /// own limit with nothing it can close (its open is pending) it is
+    /// refused.
+    #[test]
+    fn a_takeover_never_closes_another_accounts_session() {
+        let (ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), START, (), accounts());
+        let edge = Arc::new(std::sync::Mutex::new(E::default()));
+        let e = Arc::clone(&edge);
+        let r = Arc::clone(&registry);
+        let step: Box<dyn FnMut()> = Box::new(move || {
+            let mut e = e.lock().unwrap();
+            match e.phase {
+                0 => {
+                    e.first = Some(r.logon(auth(MM), None).unwrap());
+                    e.phase = 1;
+                }
+                1 => {
+                    if let Some(s) = take(&mut e.first) {
+                        e.a = Some(s);
+                        e.second = Some(r.logon_takeover(auth(ARB), None, || {}).unwrap());
+                        // ARB's one slot is its pending open: nothing to take.
+                        e.refused = r.logon_takeover(auth(ARB), None, || {}).err();
+                        e.phase = 2;
+                    }
+                }
+                2 => {
+                    if let Some(s) = take(&mut e.second) {
+                        e.b = Some(s);
+                        e.phase = 3;
+                    }
+                }
+                _ => {}
+            }
+        });
+        let tape = run_on_accounts(
+            ingress,
+            &[(MM, 1), (ARB, 1)],
+            60_000,
+            step,
+            InlineHub::new(Arc::clone(&registry)),
+        );
+        let e = edge.lock().unwrap();
+        assert_eq!(e.phase, 3);
+        assert_eq!(e.refused, Some(LogonRefused::SessionLimit));
+        let (a, b) = (e.a.as_ref().unwrap(), e.b.as_ref().unwrap());
+        assert_eq!((a.account(), b.account()), (MM, ARB));
+        assert!(!a.taken_over());
+        assert!(closes(&tape).is_empty(), "no session was closed");
+        assert_eq!(
+            (registry.sessions_of(MM), registry.sessions_of(ARB)),
+            (1, 1)
+        );
+        no_core_session_limit(&tape);
+    }
+
+    /// Without the flag nothing changes: a second logon of the account is
+    /// refused at the edge, untaped, and the session it would have taken
+    /// stays open.
+    #[test]
+    fn without_the_flag_the_logon_is_refused_as_before() {
+        let (ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), START, (), accounts());
+        let edge = Arc::new(std::sync::Mutex::new(E::default()));
+        let e = Arc::clone(&edge);
+        let r = Arc::clone(&registry);
+        let step: Box<dyn FnMut()> = Box::new(move || {
+            let mut e = e.lock().unwrap();
+            match e.phase {
+                0 => {
+                    e.first = Some(r.logon(auth(MM), None).unwrap());
+                    e.phase = 1;
+                }
+                1 => {
+                    if let Some(s) = take(&mut e.first) {
+                        e.a = Some(s);
+                        e.refused = r.logon(auth(MM), None).err();
+                        e.phase = 2;
+                    }
+                }
+                _ => {}
+            }
+        });
+        let tape = run_on_accounts(
+            ingress,
+            &[(MM, 1), (ARB, 1)],
+            60_000,
+            step,
+            InlineHub::new(Arc::clone(&registry)),
+        );
+        let e = edge.lock().unwrap();
+        assert_eq!(e.refused, Some(LogonRefused::SessionLimit));
+        assert!(!e.a.as_ref().unwrap().taken_over());
+        assert!(closes(&tape).is_empty());
+        assert_eq!(opens(&tape).len(), 1, "the refusal is untaped");
+        assert_eq!(registry.sessions_of(MM), 1);
+    }
+
+    /// A takeover whose logon is gone before the close is seen (the
+    /// client's open wait ended) pushes no open: the slot it waited for is
+    /// left free.
+    #[test]
+    fn a_takeover_given_up_pushes_no_open() {
+        let (ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), START, (), accounts());
+        let edge = Arc::new(std::sync::Mutex::new(E::default()));
+        let e = Arc::clone(&edge);
+        let r = Arc::clone(&registry);
+        let step: Box<dyn FnMut()> = Box::new(move || {
+            let mut e = e.lock().unwrap();
+            match e.phase {
+                0 => {
+                    e.first = Some(r.logon(auth(MM), None).unwrap());
+                    e.phase = 1;
+                }
+                1 => {
+                    if let Some(s) = take(&mut e.first) {
+                        e.a = Some(s);
+                        drop(r.logon_takeover(auth(MM), None, || {}).unwrap());
+                        e.phase = 2;
+                    }
+                }
+                _ => {}
+            }
+        });
+        let tape = run_on_accounts(
+            ingress,
+            &[(MM, 1), (ARB, 1)],
+            60_000,
+            step,
+            InlineHub::new(Arc::clone(&registry)),
+        );
+        let e = edge.lock().unwrap();
+        assert!(e.a.as_ref().unwrap().taken_over());
+        assert_eq!(closes(&tape).len(), 1);
+        assert_eq!(opens(&tape).len(), 1, "no open for a logon that is gone");
+        assert_eq!(registry.sessions_of(MM), 0);
+    }
+}
