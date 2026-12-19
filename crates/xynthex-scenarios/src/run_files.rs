@@ -1732,6 +1732,8 @@ impl TakersRecord {
                     })
                 })
                 .collect::<Result<_, RunFileError>>()?,
+            // Version 16 adds the activity after the profile.
+            activity: None,
         })
     }
 }
@@ -1783,6 +1785,107 @@ record!(FundamentalConfigPopulation {
     market: FundamentalConfigMarket,
     makers: MakersRecord,
     takers: TakersRecord,
+});
+
+/// The market activity of a taker profile (feat/volume-activity),
+/// [`crate::activity::ActivitySpec`] field by field: the process (its grid
+/// step, half life, standard deviation, excitation half life and cap,
+/// normaliser, floor, cap and the 24 hourly values), then the triggers.
+struct ActivityRecord {
+    step: SimDuration,
+    half_life: SimDuration,
+    sd_milli: u32,
+    excite_half_life: SimDuration,
+    excite_cap_milli: u32,
+    norm_milli: u32,
+    floor_milli: u32,
+    cap_milli: u32,
+    hourly_milli: Vec<u16>,
+    move_threshold: u32,
+    move_jump: u32,
+    perp_lots: u64,
+    spot_lots: u64,
+    trade_jump: u32,
+    max_jump: u32,
+}
+record!(ActivityRecord {
+    step: SimDuration,
+    half_life: SimDuration,
+    sd_milli: u32,
+    excite_half_life: SimDuration,
+    excite_cap_milli: u32,
+    norm_milli: u32,
+    floor_milli: u32,
+    cap_milli: u32,
+    hourly_milli: Vec<u16>,
+    move_threshold: u32,
+    move_jump: u32,
+    perp_lots: u64,
+    spot_lots: u64,
+    trade_jump: u32,
+    max_jump: u32,
+});
+
+impl ActivityRecord {
+    fn of(a: &crate::activity::ActivitySpec) -> Self {
+        let p = &a.process;
+        Self {
+            step: SimDuration(p.step_ns),
+            half_life: SimDuration(p.half_life_ns),
+            sd_milli: p.sd_milli,
+            excite_half_life: SimDuration(p.excite_half_life_ns),
+            excite_cap_milli: p.excite_cap_milli,
+            norm_milli: p.norm_milli,
+            floor_milli: p.floor_milli,
+            cap_milli: p.cap_milli,
+            hourly_milli: p.hourly_milli.to_vec(),
+            move_threshold: a.move_threshold,
+            move_jump: a.move_jump,
+            perp_lots: a.perp_lots,
+            spot_lots: a.spot_lots,
+            trade_jump: a.trade_jump,
+            max_jump: a.max_jump,
+        }
+    }
+
+    fn spec(&self) -> Result<crate::activity::ActivitySpec, RunFileError> {
+        let hourly_milli = <[u16; 24]>::try_from(self.hourly_milli.as_slice()).map_err(|_| {
+            RunFileError::InvalidConfig {
+                field: "takers.activity",
+            }
+        })?;
+        Ok(crate::activity::ActivitySpec {
+            process: xynthex_kernels::activity::ActivityParams {
+                step_ns: self.step.0,
+                half_life_ns: self.half_life.0,
+                sd_milli: self.sd_milli,
+                excite_half_life_ns: self.excite_half_life.0,
+                excite_cap_milli: self.excite_cap_milli,
+                norm_milli: self.norm_milli,
+                floor_milli: self.floor_milli,
+                cap_milli: self.cap_milli,
+                hourly_milli,
+            },
+            move_threshold: self.move_threshold,
+            move_jump: self.move_jump,
+            perp_lots: self.perp_lots,
+            spot_lots: self.spot_lots,
+            trade_jump: self.trade_jump,
+            max_jump: self.max_jump,
+        })
+    }
+}
+
+/// The fundamental block of a run whose taker profile has a market
+/// activity, version [`RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY`]: the block of
+/// version 15, then the activity.
+struct FundamentalConfigActivity {
+    population: FundamentalConfigPopulation,
+    activity: ActivityRecord,
+}
+record!(FundamentalConfigActivity {
+    population: FundamentalConfigPopulation,
+    activity: ActivityRecord,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -3928,6 +4031,21 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_GRID: u16 = 14;
 /// of the takers are in the agents block with every agent's.
 pub const RFULL_CONFIG_SCHEMA_MARKET_POPULATION: u16 = 15;
 
+/// The R-FULL fundamental block version of a run whose taker profile has a
+/// market activity (feat/volume-activity,
+/// [`crate::takers::TakerProfile::activity`]): the block of
+/// [`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] field by field, then the
+/// activity (the process: its grid step, half life and standard deviation
+/// in thousandths, the excitation's half life and cap, the normaliser,
+/// floor and cap in thousandths and the 24 hourly values; then the
+/// triggers: the index move threshold in hundredths of a basis point and
+/// its jump, the perpetual's and spot's lot thresholds, the trade jump and
+/// the largest jump). Written by the `serve` presets `seconds` and `short`
+/// ([`crate::takers::TakerProfile::live`]); a profile without an activity
+/// keeps version 15 byte for byte, so every run recorded before replays
+/// and re-simulates with the base rates, as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY: u16 = 16;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -3939,16 +4057,20 @@ const fn fundamental_only(version: u16) -> bool {
 /// [`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a roster of makers or a
 /// taker profile, else as [`market_version`] without one.
 fn market_version_of(cfg: &RFullConfig) -> u16 {
+    if cfg.takers.as_ref().is_some_and(|t| t.activity.is_some()) {
+        return RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY;
+    }
     let population = cfg.takers.is_some() || cfg.market.is_some_and(|m| m.has_roster());
     market_version(cfg.funding_on_grid, population)
 }
 
 /// True for the fundamental block versions of a run with a market profile
-/// outside a continuous run: 12, 14 and 15.
+/// outside a continuous run: 12, 14, 15 and 16.
 const fn is_market_version(v: u16) -> bool {
     v == RFULL_CONFIG_SCHEMA_MARKET
         || v == RFULL_CONFIG_SCHEMA_MARKET_GRID
         || v == RFULL_CONFIG_SCHEMA_MARKET_POPULATION
+        || v == RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
 }
 
 /// The fundamental block version of a run with a market profile: `grid`
@@ -5011,19 +5133,36 @@ fn rfull_blocks_base(
                 market,
             };
             let takers = cfg.takers.as_ref().map(TakersRecord::of);
-            match (makers, takers) {
-                (None, None) => block(
+            let activity = cfg
+                .takers
+                .as_ref()
+                .and_then(|t| t.activity.as_ref())
+                .map(ActivityRecord::of);
+            match (makers, takers, activity) {
+                (None, None, None) => block(
                     SCHEMA_RFULL_FUNDAMENTAL,
                     market_version(cfg.funding_on_grid, false),
                     &block_market,
                 )?,
-                (makers, takers) => block(
+                (makers, takers, None) => block(
                     SCHEMA_RFULL_FUNDAMENTAL,
                     RFULL_CONFIG_SCHEMA_MARKET_POPULATION,
                     &FundamentalConfigPopulation {
                         market: block_market,
                         makers: makers.unwrap_or_else(MakersRecord::none),
                         takers: takers.unwrap_or_else(TakersRecord::none),
+                    },
+                )?,
+                (makers, takers, Some(activity)) => block(
+                    SCHEMA_RFULL_FUNDAMENTAL,
+                    RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY,
+                    &FundamentalConfigActivity {
+                        population: FundamentalConfigPopulation {
+                            market: block_market,
+                            makers: makers.unwrap_or_else(MakersRecord::none),
+                            takers: takers.unwrap_or_else(TakersRecord::none),
+                        },
+                        activity,
                     },
                 )?,
             }
@@ -5436,10 +5575,13 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         continuous,
         // Version 14 is version 12 with the funding on the epoch grid;
         // version 15 is version 14 with the roster of linear makers and
-        // the taker profile.
+        // the taker profile; version 16 is version 15 with the profile's
+        // activity.
         funding_on_grid: matches!(
             manifest.fundamental.version,
-            RFULL_CONFIG_SCHEMA_MARKET_GRID | RFULL_CONFIG_SCHEMA_MARKET_POPULATION
+            RFULL_CONFIG_SCHEMA_MARKET_GRID
+                | RFULL_CONFIG_SCHEMA_MARKET_POPULATION
+                | RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
         ),
         takers,
     };
@@ -5526,14 +5668,29 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
         if is_market_version(version) {
             return Err(schema());
         }
-        let (f, makers, takers) = if b.version == RFULL_CONFIG_SCHEMA_MARKET_POPULATION {
-            let t: FundamentalConfigPopulation = decode_block(b, "fundamental")?;
+        let population = |t: FundamentalConfigPopulation| -> Result<_, RunFileError> {
             let takers = if t.takers.is_none() {
                 None
             } else {
                 Some(t.takers.profile()?)
             };
-            (t.market, Some(t.makers), takers)
+            Ok((t.market, Some(t.makers), takers))
+        };
+        let (f, makers, takers) = if b.version == RFULL_CONFIG_SCHEMA_MARKET_POPULATION {
+            population(decode_block(b, "fundamental")?)?
+        } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY {
+            // Version 16: version 15 with the profile's activity; a block
+            // without a taker profile is refused.
+            let a: FundamentalConfigActivity = decode_block(b, "fundamental")?;
+            let activity = a.activity.spec()?;
+            let (f, makers, takers) = population(a.population)?;
+            let Some(mut takers) = takers else {
+                return Err(RunFileError::InvalidConfig {
+                    field: "takers.activity",
+                });
+            };
+            takers.activity = Some(activity);
+            (f, makers, Some(takers))
         } else {
             (
                 decode_block::<FundamentalConfigMarket>(b, "fundamental")?,
@@ -6471,7 +6628,12 @@ mod tests {
             .with_roll();
         let plain = rfull_manifest(&grid, fingerprint_input()).unwrap();
         assert_eq!(plain.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_GRID);
-        let takers = grid.clone().with_takers(TakerProfile::live());
+        // The profile without its activity (feat/volume-activity), which
+        // is recorded at version 16.
+        let takers = grid.clone().with_takers(TakerProfile {
+            activity: None,
+            ..TakerProfile::live()
+        });
         let roster = RFullConfig {
             market: Some(MarketProfile::LAYERED),
             ..grid.clone()
@@ -6513,6 +6675,69 @@ mod tests {
         )
         .unwrap();
         assert!(rfull_config_of(&m2).is_err());
+    }
+
+    /// A taker profile with its market activity writes version 16: the
+    /// block of version 15 of the same profile without it, then the
+    /// activity; it reads back to the configuration. A version 16 block
+    /// without a taker profile, with an activity out of range or with
+    /// another number of hours is refused; one read as version 15 is not
+    /// the writer's block.
+    #[test]
+    fn a_taker_activity_is_recorded_at_version_16() {
+        use crate::rfull::MarketProfile;
+        use crate::takers::TakerProfile;
+        let grid = RFullConfig::seconds(7, 1)
+            .with_market(MarketProfile::LAYERED)
+            .with_funding_on_grid()
+            .with_roll();
+        let cfg = grid.clone().with_takers(TakerProfile::live());
+        let flat = grid.with_takers(TakerProfile {
+            activity: None,
+            ..TakerProfile::live()
+        });
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        let f = rfull_manifest(&flat, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY);
+        assert_eq!(f.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_POPULATION);
+        assert!(m.fundamental.bytes.starts_with(&f.fundamental.bytes));
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        assert_eq!(rfull_config_of(&f).unwrap(), flat);
+        assert!(rfull_config_of(&m).unwrap().funds_on_epoch_grid());
+        let rewrite = |alter: &dyn Fn(&mut FundamentalConfigActivity)| {
+            let mut b: FundamentalConfigActivity =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            alter(&mut b);
+            let mut m2 = m.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY,
+                &b,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        assert!(rewrite(&|_| {}).is_ok());
+        type Alter<'a> = &'a dyn Fn(&mut FundamentalConfigActivity);
+        let refused: [Alter; 4] = [
+            &|b| b.population.takers = TakersRecord::none(),
+            &|b| b.activity.hourly_milli.push(1_000),
+            &|b| b.activity.hourly_milli[0] = 1_001,
+            &|b| b.activity.norm_milli = 999,
+        ];
+        for alter in refused {
+            assert!(matches!(
+                rewrite(alter),
+                Err(RunFileError::InvalidConfig {
+                    field: "takers.activity"
+                })
+            ));
+        }
+        // The same bytes declared as version 15 do not decode to the
+        // writer's block.
+        let mut m15 = m.clone();
+        m15.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_POPULATION;
+        assert!(rfull_config_of(&m15).is_err());
     }
 
     /// QA item 58: a profile that funds on the epoch grid writes the same

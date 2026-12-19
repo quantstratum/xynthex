@@ -9,8 +9,10 @@
 //! other preset and scenario has none, so B4, R-M3, the library, the
 //! continuous preset and their goldens are unchanged. A run with a profile
 //! records it in its manifest (fundamental block version
-//! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`]), so a replay
-//! rebuilds the same population.
+//! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`], or
+//! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY`] with its
+//! market activity, [`crate::activity`]), so a replay rebuilds the same
+//! population.
 //!
 //! ## Latencies of the arbitrageurs
 //!
@@ -247,6 +249,10 @@ pub struct TakerProfile {
     pub parity: Vec<ParitySpec>,
     /// The relation arbitrageurs, from [`RELATION_FIRST`].
     pub relation: Vec<RelationSpec>,
+    /// The market activity that scales the noise and limit takers' order
+    /// rates (feat/volume-activity, [`crate::activity`]); `None` keeps
+    /// their base rates, as before it.
+    pub activity: Option<crate::activity::ActivitySpec>,
 }
 
 /// Where a noise trader of the live profile sends its orders.
@@ -395,6 +401,11 @@ impl TakerProfile {
     /// 1 (about 0.1 ms), relation 1 (0.2 to 0.3 ms), parity 2 (about 1 ms),
     /// relation 2 (3 to 5 ms), parity 3 (10 to 30 ms), relation 3 (30 to
     /// 90 ms), parity 4 (100 to 300 ms), relation 4 (200 to 750 ms).
+    ///
+    /// The noise and limit takers' rates follow the market's activity
+    /// ([`crate::activity::ActivitySpec::live`], feat/volume-activity), so
+    /// the volume varies in regimes, bursts and over the day; the order
+    /// rate quoted above is its average.
     #[must_use]
     pub fn live() -> Self {
         let noise = LIVE_NOISE
@@ -574,6 +585,7 @@ impl TakerProfile {
             limit,
             parity,
             relation,
+            activity: Some(crate::activity::ActivitySpec::live()),
         }
     }
 
@@ -717,6 +729,9 @@ impl TakerProfile {
             {
                 return Err("takers.relation");
             }
+        }
+        if let Some(a) = &self.activity {
+            a.validate()?;
         }
         Ok(())
     }
@@ -1010,10 +1025,17 @@ impl TakerHost {
         Ok(())
     }
 
-    /// At the run's start: the limit takers draw their first arrival.
-    pub(crate) fn start(&mut self, cx: &mut Cx<'_>) -> Result<(), ScheduleError> {
+    /// At the run's start: the limit takers draw their first arrival, at
+    /// `rate` (the market's activity, thousandths of their base rate;
+    /// `None` without one).
+    pub(crate) fn start(
+        &mut self,
+        cx: &mut Cx<'_>,
+        rate: Option<u32>,
+    ) -> Result<(), ScheduleError> {
         for n in 0..self.limit.len() {
             if let Some((t, slot, _)) = self.limit.get_mut(n) {
+                t.set_rate(rate);
                 t.on_start(&mut AgentApi::new(slot, cx));
             }
             self.arm(cx, n)?;
@@ -1263,18 +1285,21 @@ impl TakerHost {
     }
 
     /// A wakeup of `agent`, a limit taker, with the top of its book on
-    /// `feed` (the run's feed 0); false if it is not one.
+    /// `feed` (the run's feed 0) and the market's activity `rate` its next
+    /// gap is drawn at; false if it is not one.
     pub(crate) fn wake(
         &mut self,
         cx: &mut Cx<'_>,
         agent: AgentId,
         feed: &Feed,
+        rate: Option<u32>,
     ) -> Result<bool, ScheduleError> {
         let Some(Who::Limit(n)) = self.who.get(&agent).copied() else {
             return Ok(false);
         };
         if let Some((t, slot, armed)) = self.limit.get_mut(n) {
             *armed = None;
+            t.set_rate(rate);
             let i = t.config().instrument;
             let top = feed.top(i);
             let event = LimitEvent::Wake {

@@ -429,6 +429,44 @@ to 4,000 are left free, and the extra makers of a roster are 10,001 to
 10,056. Like the roster, the population is not part of the soft
 continuity identity, and its accounts are internal: never carried.
 
+**As implemented (feat/volume-activity).** The population may carry a
+market activity (`TakerProfile::activity`,
+`crates/xynthex-scenarios/src/activity.rs`; `TakerProfile::live` sets
+`ActivitySpec::live`), so the traded volume varies over time instead of
+averaging out to a near constant per bar: one factor, about 1 on
+average, scales the order rate of every Poisson taker (the noise traders
+and the limit order takers; the signal takers and the arbitrageurs react
+to the market as before). At each wakeup the host reads the factor and
+the taker draws its next gap as before, scaled by the inverse of the
+factor (`NoiseTrader::set_rate`, `LimitTaker::set_rate`), so the draws
+are the same in number and order. The factor
+(`xynthex_kernels::activity::Activity`, on `libm`) is the product of:
+
+- a regime: `exp(x - sd^2 / 2)` with `x` an Ornstein-Uhlenbeck process
+  in log space, stepped every second by its exact discretisation, half
+  life 10 minutes, stationary standard deviation 0.55, started at a
+  stationary draw; mean 1, about 0.3 to 2.5 for 95 % of the time;
+- a season by UTC hour, linear between 24 hourly values of mean 1: 0.76
+  at 03:00 and 04:00, 1.25 at 08:00 (the settlement), 1.2 at 14:00 and
+  1.15 at 20:00;
+- a Hawkes like excitation `1 + e`, `e` decaying with a 60 s half life
+  and capped at 3: an index move of more than 3.5 bp in one index step
+  adds 2 for each 3.5 bp beyond it, and an input that trades at least 25
+  lots of the perpetual or 450 lots of spot adds 0.15 for each such size
+  over the factor at that instant (so a busy regime does not excite
+  itself without bound), each trigger at most 1.5;
+
+over a normaliser, the mean of `1 + e` measured on the live population,
+and held in `[0.15, 6]`. The process draws on its own stream (domain
+`SCENARIO`, owner 0, index 1): one standard normal at the start and one
+per second of the grid up to the instant read, whatever the instants
+read, and the excitation reads only the run's outputs, so a
+re-simulation gives the same inputs; replays read the tape. A profile
+with an activity is recorded in the fundamental block at version 16
+(`RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY`: version 15's bytes followed by
+the activity record); a profile without one keeps version 15 byte for
+byte. The activity is not part of the soft continuity identity.
+
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in
 `RFullConfig::controlled`: `count` agents from id 41 (`CONTROLLED_FIRST`),

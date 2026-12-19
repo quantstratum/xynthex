@@ -2638,6 +2638,9 @@ pub struct RFullHooks {
     /// The taker profile's takers other than the noise traders
     /// (feat/takers); `None` without a profile.
     takers: Option<crate::takers::TakerHost>,
+    /// The market activity of a taker profile that has one
+    /// (feat/volume-activity); `None` otherwise.
+    activity: Option<crate::activity::ActivityHost>,
 }
 
 /// How long before an expiry the makers of a continuous run stop quoting
@@ -2943,6 +2946,10 @@ impl RFullHooks {
                         linear_bps: k.linear_fees.taker_bps,
                     },
                 )
+            }),
+            activity: cfg.takers.as_ref().and_then(|t| t.activity).map(|a| {
+                crate::activity::ActivityHost::new(a, cfg.seed, cfg.start)
+                    .expect("activity: validated with the profile")
             }),
         }
     }
@@ -3536,6 +3543,11 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 VenueOutput::Core(Order::Trade(trade)) => Some((t, *trade)),
                 _ => None,
             }));
+        // Large moves and large trades excite the market's activity
+        // (feat/volume-activity).
+        if let Some(a) = &mut self.activity {
+            a.observe(t, outputs);
+        }
         for o in outputs {
             match &o.0 {
                 VenueOutput::Core(c) => orders.push(c.clone()),
@@ -3821,7 +3833,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         }
                     }
                 }
+                let rate = self.activity.as_mut().map(|a| a.rate(cx.now()));
                 for (trader, slot) in &mut self.noise {
+                    trader.set_rate(rate);
                     trader.on_start(&mut AgentApi::new(slot, cx));
                     if let Some(at) = trader.next_arrival()
                         && at <= self.end
@@ -3830,7 +3844,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                 }
                 if let Some(t) = &mut self.takers {
-                    t.start(cx)?;
+                    t.start(cx, rate)?;
                 }
             }
             Delivery::Listed(specs) => {
@@ -4222,9 +4236,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 }
             }
             Delivery::Wake(agent) => {
+                // The market's activity at this wakeup sets the next gap
+                // (feat/volume-activity).
+                let rate = self.activity.as_mut().map(|a| a.rate(cx.now()));
                 if let Some(Who::Noise(n)) = self.who.get(&agent).copied()
                     && let Some((trader, slot)) = self.noise.get_mut(n)
                 {
+                    trader.set_rate(rate);
                     trader.on_event(&mut AgentApi::new(slot, cx), &NoiseEvent::Wake);
                     // Host rule 5: the next wakeup exactly at its arrival.
                     if let Some(at) = trader.next_arrival()
@@ -4233,7 +4251,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         cx.push_timer(at, Delivery::Wake(agent))?;
                     }
                 } else if let Some(t) = &mut self.takers {
-                    t.wake(cx, agent, &self.feeds[0])?;
+                    t.wake(cx, agent, &self.feeds[0], rate)?;
                 }
             }
         }
@@ -4637,6 +4655,9 @@ pub struct RFullRun {
     /// What a taker profile's takers did (feat/takers); `None` without
     /// a profile.
     pub takers: Option<crate::takers::TakerCounts>,
+    /// What the market's activity did (feat/volume-activity); `None`
+    /// without one.
+    pub activity: Option<crate::activity::ActivityCounts>,
 }
 
 /// Runs R-FULL under `mode`; `record` keeps the inputs for a replay.
@@ -4944,6 +4965,10 @@ fn run_inner<'a>(
         ingress,
         continuous: hooks.continuous_counts(),
         takers: hooks.takers.as_ref().map(crate::takers::TakerHost::counts),
+        activity: hooks
+            .activity
+            .as_ref()
+            .map(crate::activity::ActivityHost::counts),
     }
 }
 
