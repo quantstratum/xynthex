@@ -856,6 +856,31 @@
       }
     },
     {
+      "name": "session_closed_taken_over",
+      "frame": {
+        "type": "sessionClosed",
+        "acctSeq": "18",
+        "seq": "121",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "closeReason": "takenOver",
+        "cancelled": 1
+      },
+      "expect": {
+        "type": "sessionClosed",
+        "acctSeq": "18",
+        "seq": "121",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "closeReason": "takenOver",
+        "cancelled": 1
+      }
+    },
+    {
       "name": "adl_close",
       "frame": {
         "type": "adlClose",
@@ -1558,6 +1583,15 @@
         "type": "openSession",
         "id": 1,
         "cod": "off"
+      }
+    },
+    {
+      "name": "open_session_takeover",
+      "message": {
+        "type": "openSession",
+        "id": 2,
+        "cod": "on",
+        "takeover": true
       }
     },
     {

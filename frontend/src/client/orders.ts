@@ -245,6 +245,15 @@ export class OrdersClient {
    * never reopens a session by itself (ADR 0015, gateway.md 13.8.4).
    */
   private openOnWelcome: Cod | null = null;
+  /** The open waiting for the welcome is a takeover (the user's "Take over session"). */
+  private openTakeover = false;
+  /**
+   * Another tab or device of the account took this tab's order session over
+   * (gateway.md 5.2 step 2a): nothing reopens it by itself, not now and not
+   * at a run change, until the user opens it here again. Two tabs never
+   * fight over the account's one session.
+   */
+  private takenOverFlag = false;
   /**
    * This socket sent its `openSession` (QA 29). The hello is the
    * connection's one authentication and a logon consumes it, so a second
@@ -287,10 +296,15 @@ export class OrdersClient {
   private resume(): void {
     const r = this.resumeSession;
     const w = this.welcome;
+    if (this.takenOverFlag) {
+      this.resumeSession = null;
+      return;
+    }
     if (r === null || w === null || w.account === null || w.runId === r.from) return;
     if (this.liveRun !== w.runId || this.state !== 'open') return;
     this.resumeSession = null;
-    this.openSession(r.cod);
+    // Never a takeover: on `SessionLimit` the ticket offers it to the user.
+    this.open(r.cod, false);
   }
 
   /**
@@ -385,8 +399,11 @@ export class OrdersClient {
           this.send({ type: 'subscribe', id: this.nextId++, scope: 'account' });
         }
         const intent = this.openOnWelcome;
+        const takeover = this.openTakeover;
         this.openOnWelcome = null;
-        if (intent !== null && w.account !== null) this.openSession(intent);
+        this.openTakeover = false;
+        // The user's own click (Connect, a reopen, Take over), carried over.
+        if (intent !== null && w.account !== null) this.open(intent, takeover);
         this.resume();
         this.changed();
       },
@@ -396,7 +413,10 @@ export class OrdersClient {
       onState: (s) => {
         // The Connect intent belongs to the first attempt: a loss before the
         // welcome drops it, so a later reconnect opens no session by itself.
-        if (s === 'disconnected') this.openOnWelcome = null;
+        if (s === 'disconnected') {
+          this.openOnWelcome = null;
+          this.openTakeover = false;
+        }
         this.state = s;
         if (s !== 'open') {
           // The next socket says hello again: its logon is unused.
@@ -418,6 +438,7 @@ export class OrdersClient {
       onFatal: (reason) => {
         this.fatalReason = reason;
         this.openOnWelcome = null;
+        this.openTakeover = false;
         this.resumeSession = null;
         this.account.stopAwaiting();
         this.changed();
@@ -501,6 +522,8 @@ export class OrdersClient {
    */
   openSessionOnWelcome(cod: Cod): void {
     this.openOnWelcome = cod;
+    this.openTakeover = false;
+    this.takenOverFlag = false;
     this.lastCod = cod;
   }
 
@@ -581,8 +604,51 @@ export class OrdersClient {
 
   // ----- explicit user actions -----
 
-  /** Open the order session, with the cancel on disconnect choice; one at a time (O7). */
+  /**
+   * The user's Open: the order session, with the cancel on disconnect
+   * choice; one at a time (O7). After a takeover it is the user's say that
+   * this tab trades again.
+   */
   openSession(cod: Cod): boolean {
+    const sent = this.open(cod, false);
+    if (sent && this.takenOverFlag) {
+      this.takenOverFlag = false;
+      this.changed();
+    }
+    return sent;
+  }
+
+  /**
+   * The user's "Take over session" after a `SessionLimit` (gateway.md 5.2
+   * step 2a): the open asks the gateway to close the account's session held
+   * by another tab or device (its cancel on disconnect applies) and to open
+   * this one. Never sent by the client itself. The busy wait does not hold
+   * it back: the click is the answer to the busy note.
+   */
+  takeOverSession(cod: Cod): boolean {
+    if (this.accountId() === null || this.account.runEnded()) return false;
+    this.clearRefusal();
+    this.takenOverFlag = false;
+    if (this.state !== 'open' || this.welcome === null) {
+      // The refusal reset the socket: the takeover goes once it is welcomed.
+      if (this.openRequest !== null) return false;
+      this.lastCod = cod;
+      this.openOnWelcome = cod;
+      this.openTakeover = true;
+      this.changed();
+      return true;
+    }
+    const sent = this.open(cod, true);
+    this.changed();
+    return sent;
+  }
+
+  /** Another tab or device took this tab's order session over, and the user has not opened it here since. */
+  takenOver(): boolean {
+    return this.takenOverFlag;
+  }
+
+  private open(cod: Cod, takeover: boolean): boolean {
     const st = this.account.sessionState();
     if (
       this.accountId() === null ||
@@ -610,11 +676,15 @@ export class OrdersClient {
       this.connection.reset();
       // After the reset: the old socket's loss clears any open intent.
       this.openOnWelcome = cod;
+      this.openTakeover = takeover;
       this.changed();
       return true;
     }
     const id = this.nextId++;
-    if (!this.send({ type: 'openSession', id, cod })) return false;
+    if (
+      !this.send({ type: 'openSession', id, cod, ...(takeover ? { takeover: true as const } : {}) })
+    )
+      return false;
     this.logonSpent = true;
     this.lastCod = cod;
     this.runChanged = false;
@@ -668,8 +738,12 @@ export class OrdersClient {
    */
   private autoOpen(): void {
     this.autoRetry = false;
-    if (this.state === 'open' && this.welcome !== null) this.openSession(this.lastCod);
-    else this.openOnWelcome = this.lastCod;
+    // Never a takeover: that is the user's click only.
+    if (this.state === 'open' && this.welcome !== null) this.open(this.lastCod, false);
+    else {
+      this.openOnWelcome = this.lastCod;
+      this.openTakeover = false;
+    }
   }
 
   /**
@@ -707,9 +781,9 @@ export class OrdersClient {
     return this.busyUntil !== null && this.busyUntil > this.timers.now() ? this.busyUntil : null;
   }
 
-  /** The user's "Close connection": drop the orders socket (and any session it holds) and connect again. */
   /**
-   * The busy note's "Close connection": the refusal note goes (the click
+   * The busy note's "Close connection" (drop the orders socket, and any
+   * session it holds, and connect again): the refusal note goes (the click
    * did something), a neutral confirmation shows, and any backoff stays.
    */
   resetConnection(): void {
@@ -1366,11 +1440,26 @@ export class OrdersClient {
       case 'sessionClosed':
         // The session ended: its pending requests are unconfirmed (P1).
         if (!order.replayed) this.unconfirm(order.session);
+        if (!order.replayed && order.closeReason === 'takenOver') this.wasTakenOver();
         this.changed();
         break;
       default:
         break;
     }
+  }
+
+  /**
+   * Another tab or device took the session over: nothing here opens it again
+   * by itself (no resume at the next run, no automatic retry, no pending
+   * open), so the two tabs do not take it from each other in turn.
+   */
+  private wasTakenOver(): void {
+    this.takenOverFlag = true;
+    this.resumeSession = null;
+    this.openOnWelcome = null;
+    this.openTakeover = false;
+    this.autoRetry = false;
+    this.clearBusyTimer();
   }
 
   private changes = 0;

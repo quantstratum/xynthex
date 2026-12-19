@@ -1351,8 +1351,8 @@ where
                                     OrderAction::Snapshot { id, .. } if snapping.is_some() => {
                                         out = vec![wait_refused(id, S1::Unsupported.name())];
                                     }
-                                    OrderAction::Open { id, cod } => {
-                                        *opening = Some(open_session(shared, orders, id, cod, notify.clone()));
+                                    OrderAction::Open { id, cod, takeover } => {
+                                        *opening = Some(open_session(shared, orders, (id, cod, takeover), notify.clone()));
                                     }
                                     OrderAction::Snapshot { id, proof } => {
                                         *snapping = Some(account_snapshot(shared, id, proof, notify.clone()));
@@ -1460,20 +1460,26 @@ where
     }
 }
 
-/// Pushes the logon; the wait for its answer (at most `open_wait`) is a
-/// future the connection polls in its select.
+/// Pushes the logon (`id`, the cancel on disconnect choice, and whether it
+/// takes the account's session over, gateway.md 5.2 step 2a); the wait for
+/// its answer (at most `open_wait`) is a future the connection polls in its
+/// select.
 fn open_session(
     shared: &Arc<Shared>,
     orders: &mut OrderConn,
-    id: u32,
-    cod: Option<bool>,
+    (id, cod, takeover): (u32, Option<bool>, bool),
     notify: impl Fn() + Send + Sync + 'static,
 ) -> Wait {
     let (Some(port), Some(auth)) = (&shared.orders, orders.take_auth()) else {
         let frames = orders.refused(id, LogonRefused::SessionLimit);
         return Box::pin(async move { Waited::Now(frames) });
     };
-    let pending = match port.registry.logon_with(auth, cod, notify) {
+    let logon = if takeover {
+        port.registry.logon_takeover(auth, cod, notify)
+    } else {
+        port.registry.logon_with(auth, cod, notify)
+    };
+    let pending = match logon {
         Ok(p) => p,
         Err(r) => {
             let frames = orders.refused(id, r);

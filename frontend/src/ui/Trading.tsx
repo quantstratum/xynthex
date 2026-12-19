@@ -1129,8 +1129,8 @@ export function TicketPanel({
               button does not move when it goes. */}
               <div className={`${ui.stickySubmit} ${styles.sendBar}`}>
                 {/* A busy or refused session says why over the button that answers
-                it (Open, Retry, Close connection), so both stay in view. */}
-                <SessionNotes orders={orders} phase={phase} />
+                it (Open, Retry, Take over session), so both stay in view. */}
+                <SessionNotes orders={orders} phase={phase} cod={cod} />
                 {closed !== null ? (
                   <button
                     type="button"
@@ -1317,11 +1317,6 @@ export function TicketPanel({
   );
 }
 
-/**
- * A refused logon: a busy reason reads neutral, with the wait before Open
- * comes back; a final one stays red. The orders socket was reset already;
- * "Close connection" does it again on demand (any held slot is freed).
- */
 /** Why a busy refusal happened, in words, per reason. */
 export function busyCause(reason: string): string {
   if (reason === 'SessionLimit')
@@ -1362,8 +1357,30 @@ function ConnectionClosed({ orders }: { orders: OrdersClient }) {
   );
 }
 
-function SessionRefusal({ orders, reason }: { orders: OrdersClient; reason: string }) {
+/** What "Take over session" does to the other tab or device, said beside the button. */
+export const TAKE_OVER_NOTE =
+  'Take over ends the order session of your other tab or device; if its cancel on disconnect is on, its open orders are cancelled.';
+
+/**
+ * A refused logon: a busy reason reads neutral, with the wait before Open
+ * comes back; a final one stays red. The orders socket was reset already.
+ * `SessionLimit` offers "Take over session" (gateway.md 5.2 step 2a): the
+ * slot is held by another tab or device of the account, which closing this
+ * tab's own connection does not free. Another busy reason offers "Close
+ * connection", which resets the socket again on demand (any slot this
+ * connection still holds is freed).
+ */
+function SessionRefusal({
+  orders,
+  reason,
+  cod,
+}: {
+  orders: OrdersClient;
+  reason: string;
+  cod: Cod;
+}) {
   const left = useRetryLeft(orders);
+  const st = orders.account.sessionState();
   if (refusalKind(reason) === 'final') {
     return (
       <p className={ui.sell} role="alert">
@@ -1404,21 +1421,51 @@ function SessionRefusal({ orders, reason }: { orders: OrdersClient; reason: stri
           Retry
         </button>
       )}{' '}
-      <button
-        type="button"
-        className={styles.linkButton}
-        onClick={() => {
-          orders.resetConnection();
-        }}
-      >
-        Close connection
-      </button>
+      {reason === 'SessionLimit' ? (
+        <>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.small}`}
+            disabled={st === 'opening' || orders.reopening()}
+            title={TAKE_OVER_NOTE}
+            aria-describedby="take-over-note"
+            onClick={() => {
+              orders.takeOverSession(cod);
+            }}
+          >
+            Take over session
+          </button>
+          <span id="take-over-note" className={`${ui.caption} ${ui.muted}`}>
+            {' '}
+            {TAKE_OVER_NOTE}
+          </span>
+        </>
+      ) : (
+        <button
+          type="button"
+          className={styles.linkButton}
+          onClick={() => {
+            orders.resetConnection();
+          }}
+        >
+          Close connection
+        </button>
+      )}
     </p>
   );
 }
 
 /** The order session's refusal, the run's end and a replay gap, beside the ticket (the panel the design does not have). */
-function SessionNotes({ orders, phase }: { orders: OrdersClient; phase: RunPhase }) {
+function SessionNotes({
+  orders,
+  phase,
+  cod,
+}: {
+  orders: OrdersClient;
+  phase: RunPhase;
+  /** The ticket's cancel on disconnect choice, for a takeover's open. */
+  cod: Cod;
+}) {
   const account = orders.account;
   useAccount(account, 'session');
   useOrders(orders);
@@ -1430,7 +1477,11 @@ function SessionNotes({ orders, phase }: { orders: OrdersClient; phase: RunPhase
   const gap = account.replayGap();
   const next = account.awaitingRun();
   const closed = !over && refusal === null && orders.connectionClosed();
-  if (refusal === null && fatal === null && gap === null && !over && !next && !closed) return null;
+  const st = account.sessionState();
+  // Taken over by another tab or device: said until this tab opens again.
+  const takenOver = !over && refusal === null && orders.takenOver() && st !== 'open';
+  if (refusal === null && fatal === null && gap === null && !over && !next && !closed && !takenOver)
+    return null;
   return (
     <div className={styles.sessionNotes}>
       {next && <p role="status">A new run is live: reconnecting the orders stream to it.</p>}
@@ -1440,7 +1491,13 @@ function SessionNotes({ orders, phase }: { orders: OrdersClient; phase: RunPhase
           Orders connection refused: {fatal}
         </p>
       )}
-      {refusal !== null && <SessionRefusal orders={orders} reason={refusal} />}
+      {refusal !== null && <SessionRefusal orders={orders} reason={refusal} cod={cod} />}
+      {takenOver && (
+        <p role="status" aria-label="session taken over">
+          Your order session was taken over by another tab or device. Open it here again to trade
+          from this tab.
+        </p>
+      )}
       {closed && <ConnectionClosed orders={orders} />}
       {gap !== null && (
         <p className={styles.note}>
