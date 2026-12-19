@@ -2047,6 +2047,24 @@ continuity identity (`serve`), which keeps the text it hashed before, so
 the first run of a build with them continues the carry of a run without
 them.
 
+**As implemented (market activity, feat/volume-activity).** A taker
+population with a market activity (`TakerProfile::activity`, set by
+`TakerProfile::live` for the `serve` presets `seconds` and `short`)
+writes the fundamental block at version 16
+(`RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY`): the bytes of version 15 followed
+by the activity record: the process (grid step, half life, excitation
+half life as durations; standard deviation, excitation cap, normaliser,
+floor and cap in thousandths as `u32`; the 24 hourly values as `u16`)
+and the triggers (the index move threshold in hundredths of a basis point
+and its jump, the perpetual's and spot's lot thresholds as `u64`, the
+trade jump and the largest jump). It funds on the epoch grid as versions
+14 and 15. The reader refuses a version 16 block without a taker
+population, with another number of hours, or with an activity that
+`ActivitySpec::validate` refuses (`takers.activity`). A population
+without an activity keeps version 15, byte for byte, so every run
+recorded before replays and re-simulates at the base rates; the activity
+is not part of the soft continuity identity.
+
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the
 initial config and the leveraged account of the liquidation variants
 (its endowment, lots per order, number of orders, first instant and

@@ -7,6 +7,7 @@
 //! of slice XM2-01.
 
 pub mod account_carry;
+pub mod activity;
 pub mod baseline_run;
 pub mod library;
 pub mod live;

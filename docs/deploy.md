@@ -72,7 +72,21 @@ spread, GTC orders cancelled after 5 s to 60 s; four more parity
 arbitrageurs on other chains and four relation arbitrageurs (cash and
 carry, the perpetual basis, calendars), each with its own threshold, size
 and market data, order and report latencies from about 0.1 ms to about
-0.5 s. Each maker and each taker has its own internal account, endowed at
+0.5 s. The noise and limit takers' order rates follow one market activity
+factor (`ActivitySpec::live`, `crates/xynthex-scenarios/src/activity.rs`),
+so the volume per bar varies instead of being nearly flat: a regime with a
+10 minute half life (about 0.3 to 2.5 times the average rate), bursts after
+an index move of more than 3.5 bp in a second or a large trade on the
+perpetual or spot (decaying with a 60 s half life), and a modest season by
+UTC hour (busiest around the 08:00 settlement, quietest at 03:00 and
+04:00); the average over hours stays about 49 orders a second, and the
+rate is at most 6 times it. The coefficient of variation of the
+perpetual's volume per 1 minute bar is about 0.5 (0.06 before), per 15
+minute bar about 0.4 (0.015 before). The load is about the same on
+average and higher while the factor is high: at its cap about 1.4 times
+the inputs and CPU and 1.9 times the output tape of the average, for as
+long as it lasts; size the runs volume for the average and the CPU for
+the bursts. Each maker and each taker has its own internal account, endowed at
 every run's start and never carried. The roster and the population together cost
 about 1.35 times the inputs and 1.3 times the tape of one maker a book
 with B4's noise traders: on the bench host a 120 s run of `serve` at speed
