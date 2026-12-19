@@ -9,8 +9,9 @@
 use serde_json::json;
 use xynthex_core::outputs::Liquidity;
 use xynthex_gateway::account_log::{AccountRows, AccountSink, FillEntry};
+use xynthex_gateway::reports::SessionDirectory;
 use xynthex_history::{AccountItem, CashRow, FillRow, HistorySender};
-use xynthex_types::InstrumentId;
+use xynthex_types::{AccountId, InstrumentId};
 
 use crate::wire::{Digits, Digits128};
 use crate::wire_orders::Signed;
@@ -42,14 +43,28 @@ impl HistorySink {
     }
 
     /// The run sealed at Unix ns `wall_ns`, its last instant simulated
-    /// `end_t`: `ended`. A run that does not end so stays `running` until
-    /// the next run's start marks it `interrupted`.
-    pub fn ended(&self, wall_ns: u64, end_t: u64) {
+    /// `end_t`: `ended`, with the last report store position of each of
+    /// `accounts` in `dir` (QA 50: an earlier run's `latest`, as the run
+    /// served it). A run that does not end so stays `running` until the
+    /// next run's start marks it `interrupted`.
+    pub fn ended(
+        &self,
+        wall_ns: u64,
+        end_t: u64,
+        dir: &impl SessionDirectory,
+        accounts: impl IntoIterator<Item = AccountId>,
+    ) {
+        let latest = accounts
+            .into_iter()
+            .filter_map(|a| dir.store(a).map(|s| (a.0, s.latest())))
+            .filter(|(_, l)| *l > 0)
+            .collect();
         self.sender.send_account(AccountItem::RunEnded {
             run_id: self.run_id.clone(),
             wall_ns,
             end_t,
             status: "ended".to_owned(),
+            latest,
         });
     }
 }

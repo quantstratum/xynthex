@@ -53,9 +53,36 @@ export type CandleGet = (
   init: { headers: Record<string, string> },
 ) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
+/** The server's name of a timeframe in seconds (`tf=`), or `null` for one it does not serve. */
+export function tfParam(seconds: number): string | null {
+  switch (seconds) {
+    case 1:
+      return '1s';
+    case 5:
+      return '5s';
+    case 15:
+      return '15s';
+    case 60:
+      return '1m';
+    case 300:
+      return '5m';
+    case 900:
+      return '15m';
+    case 3_600:
+      return '1h';
+    case 14_400:
+      return '4h';
+    case 86_400:
+      return '1d';
+    default:
+      return null;
+  }
+}
+
 /**
  * One read of a candle history page from `GET /api/v1/candles/{id}` with
- * the bearer token (XM8-24): one-second bars, up to 2,000 per page. A 404
+ * the bearer token (XM8-24): bars of the asked timeframe (one second by
+ * default), up to 2,000 per page. A 404
  * is `missing` (an instrument the REST view does not list yet); any other
  * failure, or a page of another run than `runId()`, is `retry`. The store
  * paces the retries.
@@ -66,14 +93,16 @@ export function candleSource(
   get: CandleGet,
   runId: () => string | null = () => null,
 ): HistorySource {
-  return async (id, to) => {
-    const url = `/api/v1/candles/${String(id)}?tf=1s${to === null ? '' : `&to=${to.toString()}`}`;
+  return async (id, to, tf = 1) => {
+    const name = tfParam(tf);
+    if (name === null) return { kind: 'missing' };
+    const url = `/api/v1/candles/${String(id)}?tf=${name}${to === null ? '' : `&to=${to.toString()}`}`;
     try {
       const bearer = typeof token === 'string' ? token : token();
       const r = await get(url, { headers: { Authorization: `Bearer ${bearer}` } });
       if (r.status === 404) return { kind: 'missing' };
       if (!r.ok) return { kind: 'retry' };
-      const page = decodeCandlePage(await r.json(), id);
+      const page = decodeCandlePage(await r.json(), id, name);
       if (page === null) return { kind: 'retry' };
       const run = runId();
       if (run !== null && page.runId !== run) return { kind: 'retry' };

@@ -48,16 +48,44 @@ over 20 minutes of simulated time at real time speed
 (`XYNTHEX_SPEED=1`). B4 is the full instrument set on a real calendar, so
 prices, funding and option quotes read as real trading, and a run whose
 span holds an expiry settles it (ADR 0025). The `seconds` and `short` presets run with a market profile
-(`MarketProfile::LIQUID`, XM8-26): ten levels a side on every linear book
-with a spread of about 2 bps, sized by notional (about 500 USDC a level on
-spot, 2,500 on a future, 10,000 on the perpetual), noise flow weighted to
-the linear books (about 4 perpetual trades a second), and option marks at
-the fundamental's volatility (80 % at 30 days) with a skew and a term
-structure. `cargo run --release -p xynthex-scenarios --example
-market_probe` prints the perpetual's book, the trade rates, the realized
-volatility and the implied volatility of each expiry for the `seconds`
-preset with the profile, run as fast as possible and without external
-participants. `XYNTHEX_PRESET=b4` (with `XYNTHEX_LENGTH` empty) gives the
+(`MarketProfile::LAYERED`, XM8-26): several market makers on every linear
+book, each its own bot and account and no two alike. The base maker of a
+book rests ten levels a side from a 1 bp half spread, sized by notional
+(about 500 USDC a level on spot, 2,500 on a future, 10,000 on the
+perpetual); the others add thin tight quotes inside it (from 0.5 bp, 1 lot
+a level on the perpetual, an inventory limit of 1,000 lots) and deep
+ladders behind it (up to 100 levels of 25 lots from 20 bp out, a limit of
+1,000,000 lots). The perpetual rests about 4,050 lots a side, 430 of them
+within 10 bp of the mark and all of them within 2.2 %, inside the 5 % price
+band (ADR 0027); a maker rests a filled level again 5 to 250 ms after the
+fill, without waiting for the next mark. Option marks are at the
+fundamental's volatility (80 % at 30 days) with a skew and a term
+structure. Their takers are a mixed population (`TakerProfile::live`,
+`crates/xynthex-scenarios/src/takers.rs`) rather than B4's 50 identical
+noise traders: 46 noise traders, each with its own mean gap (0.1 s to
+120 s), order size (1 to 500 lots, most of them small; the large ones are
+slow and trade spot and the futures), buy bias (350 to 650 per mille) and
+books (perpetual, spot, futures, options or mixed), about 49 orders a
+second in all; three momentum and three mean reverting takers on the
+perpetual and spot; four limit order takers quoting at or inside the
+spread, GTC orders cancelled after 5 s to 60 s; four more parity
+arbitrageurs on other chains and four relation arbitrageurs (cash and
+carry, the perpetual basis, calendars), each with its own threshold, size
+and market data, order and report latencies from about 0.1 ms to about
+0.5 s. Each maker and each taker has its own internal account, endowed at
+every run's start and never carried. The roster and the population together cost
+about 1.35 times the inputs and 1.3 times the tape of one maker a book
+with B4's noise traders: on the bench host a 120 s run of `serve` at speed
+1 took 187,817 inputs against 138,439, 12.4 MB of `inputs.xt` and 45.5 MB
+of `outputs.xt` against 9.1 MB and 36.1 MB (about 1.7 GB of tape an hour
+against 1.4 GB), 68.6 s of CPU against 44.7 s (about half a core) and 231
+MB of memory against 184 MB. Size the runs volume and its retention for
+it. `cargo run --release -p xynthex-scenarios
+--example market_probe` prints the perpetual's book, the trade rates, the
+realized volatility and the implied volatility of each expiry for the
+`seconds` preset as `serve` builds it, run as fast as possible and without
+external participants (`--depth 1` for the depth and load per interval,
+`--liquid 1` for one maker a book and B4's noise traders). `XYNTHEX_PRESET=b4` (with `XYNTHEX_LENGTH` empty) gives the
 full B4 run of 65 minutes, at the cost of a long verification (below).
 
 The `continuous` preset (XM9-M4) is the same market made to run for ever:
@@ -98,7 +126,9 @@ the simulated instant of the run's last input, its last published index,
 its last fundamental value, the preset and a hash of the configuration a
 continuation must share (the calendar, the fundamental's parameters, the
 strike rule, the fundamental step, the funding and premium intervals, the
-market profile). A run killed or failed before its commit leaves the
+market profile), and per expiry whose settlement window is open, the
+window's start and the count and exact sum of its fixings so far
+(`windows`, below). A run killed or failed before its commit leaves the
 previous carry.
 
 The next run starts at the carried instant rounded up to the schedule
@@ -137,9 +167,18 @@ Runs contain their expiries (ADR 0025): the `seconds` and `short`
 presets set `allow_roll`, so a continued run keeps its carried start
 whatever falls in its span. Its listing at the start has no lead: every
 expiry after the start is listed, so a date listed by one run stays
-listed in the next until it settles, and an expiry whose 30 minute
-settlement window opened before the start is listed with its window cut
-to the part inside the run. At 08:00 UTC the run settles the expiring
+listed in the next until it settles. An expiry whose 30 minute
+settlement window opened before the start keeps the whole window (ADR
+0025 addendum): the run carries the fixings the runs before it took
+there (their count and exact sum, from `carry.json` into its manifest),
+lists it with its full `settlementWindow` and settles at the average of
+all of them. The sample at a run's start is its initial index, the
+previous run's last. After a stop or a deploy inside the window, the
+seconds between the stopped run's last fixing and the next start (at
+most a minute) are fixed at that index too, and `serve` logs how many. A
+run that does not continue (no or a refused carry, one from an older
+build, a declared `start` or `s0`) lists such an expiry with its window
+cut to the part inside the run, as before. At 08:00 UTC the run settles the expiring
 instruments at the average of their fixings (resting orders and triggers
 cancelled, positions closed, books released), lists the next date and
 trading goes on; the bots drop an expiry when its window opens and the

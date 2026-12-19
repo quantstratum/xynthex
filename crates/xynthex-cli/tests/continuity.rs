@@ -141,6 +141,7 @@ fn a_declared_start_or_s0_wins_over_the_carry() {
         fundamental: Decimal::from(1100),
         preset: "seconds".to_owned(),
         identity: scenario_identity("seconds", &configured),
+        windows: None,
     };
     carried.write(&runs.join(CARRY_FILE)).unwrap();
     let mut cfg = config(&runs, "a", 8, true);
@@ -208,6 +209,7 @@ fn without_a_usable_carry_the_run_starts_as_configured() {
         fundamental: Decimal::ONE_THOUSAND,
         preset: "seconds".to_owned(),
         identity: id,
+        windows: None,
     };
     good.write(&runs.join(CARRY_FILE)).unwrap();
     let mut cfg = config(&runs, "a", 8, false);
@@ -229,6 +231,7 @@ fn the_carry_round_trips() {
         fundamental: Decimal::new(987_654_321, 6),
         preset: "seconds".to_owned(),
         identity: "0123456789abcdef".to_owned(),
+        windows: None,
     };
     c.write(&runs.join(CARRY_FILE)).unwrap();
     assert_eq!(carry_of(&runs), c);

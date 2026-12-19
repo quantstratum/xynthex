@@ -6,10 +6,17 @@
 //!   (ECON 3.6, 3.9). The start is chosen so that no expiry falls in the
 //!   warm-up or the measured hour: B4 has no roll (CORE 14).
 //! - **Agents:** one linear market maker per linear book
-//!   ([`LinearMmConfig::per_book`] with five futures), `options_mms` options
+//!   ([`LinearMmConfig::per_book`] with five futures) and, with a market
+//!   profile that has a roster ([`MarketProfile::LAYERED`], the `serve`
+//!   presets), several more on each ([`extra_makers`]), `options_mms` options
 //!   market makers on every series, 50 Poisson noise traders on every
 //!   instrument listed at `t_0`, and one parity arbitrageur on the chain of
-//!   the second future.
+//!   the second future. The `serve` presets `seconds` and `short` replace
+//!   the noise traders with a taker population ([`RFullConfig::takers`],
+//!   [`crate::takers`]): 46 noise traders each with its own rate, sizes,
+//!   bias and books, momentum, mean reverting and limit order takers, and
+//!   parity and relation arbitrageurs with their own latencies, beside the
+//!   parity arbitrageur above.
 //! - **Host rules** (the coordinator's notes for XM3-18):
 //!   1. a step's marks reach the agents before its fundamental: one
 //!      delivery carries both, marks first;
@@ -99,7 +106,8 @@ pub const PERP: InstrumentId = InstrumentId(6);
 
 /// The decision offset of the library rows (XM6-27), the value of
 /// [`RFullControlled::decision_offset`] for every benchmark slot. The marks
-/// fall on the whole seconds and the linear makers refill a side only on a
+/// fall on the whole seconds and the linear makers of a library row (one a
+/// book, no roster) refill a side only on a
 /// mark, 2 ms after it (the report latency and one more); on the mark
 /// instant a decision saw the side a sweep had emptied (on jump crash, the
 /// levered account's 10 lot buys at `t_0 + k + 501 ms`) as still empty. A
@@ -110,6 +118,19 @@ pub const LIBRARY_DECISION_OFFSET: SimDuration = SimDuration(250_000_000);
 pub const NEAR_FUTURE: InstrumentId = InstrumentId(1);
 /// First linear maker's account and agent id.
 pub const LMM_FIRST: u32 = 11;
+/// The linear books of the listing at the start: the spot book, the
+/// perpetual and five futures, one base maker each.
+const LINEAR_BOOKS: u32 = 7;
+/// First extra linear maker's account and agent id, when the market
+/// profile has a roster ([`LinearMakers`]). Book `b` (the spot book 0, the
+/// perpetual 1, the future of rank `r` at `2 + r`) holds the ids
+/// `LMM_EXTRA_FIRST + b * MAX_BOOK_MAKERS + k` of its `k`th extra maker.
+/// The range (10,001 to 10,056) is above the noise traders (1,001 up to
+/// 3,000) and apart from the declared external accounts of a deployment
+/// (100 to 999) and the accounts opened during runs (100,000 onwards).
+pub const LMM_EXTRA_FIRST: u32 = 10_001;
+/// The most extra makers of one linear book.
+pub const MAX_BOOK_MAKERS: usize = 8;
 /// First options maker's account and agent id.
 pub const OMM_FIRST: u32 = 21;
 /// The arbitrageur.
@@ -142,6 +163,21 @@ const MIN_REQUOTE: SimDuration = SimDuration(10_000_000);
 const MAX_LADDER_LEVELS: u32 = 64;
 /// The most ticks between two levels.
 const MAX_LADDER_STEP: u64 = 10_000;
+/// The most resting levels a side of an extra linear maker
+/// ([`MakerLayout`]): the deep makers of [`MarketProfile::LAYERED`] rest
+/// 100. Apart from [`MAX_LADDER_LEVELS`], which bounds the run's ladder
+/// and the base makers' as before.
+const MAX_MAKER_LEVELS: u32 = 128;
+/// The largest inventory limit of an extra linear maker, in lots.
+const MAX_MAKER_LIMIT: u64 = 1_000_000;
+/// The most lots a level of an extra maker adds to the one before.
+const MAX_MAKER_SIZE_STEP: u64 = 1_000;
+/// The longest refill delay of a linear maker.
+const MAX_REFILL: SimDuration = SEC;
+/// The ticks of the nominal price, 1,000.00 at a tick of 0.01 (the tick of
+/// every linear book and `S_0` of every preset), that
+/// [`MarketProfile::validate`] measures a ladder's span against.
+const NOMINAL_PRICE_TICKS: u64 = 100_000;
 /// The most extra feeds (B4's sweep uses 16).
 const MAX_EXTRA_FEEDS: u32 = 256;
 /// The most latency agents (B4's sweep uses 50).
@@ -299,10 +335,13 @@ pub struct RFullConfig {
     pub baselines: Option<RFullBaselines>,
     /// The market profile (XM8-26): the linear makers' depth and spread,
     /// the options makers' spread and the option mark surface, in place of
-    /// the pinned B4 values. Set by the `serve` presets `seconds` and
-    /// `short` ([`MarketProfile::LIQUID`]); `None` everywhere else, so
-    /// every other run is unchanged. Recorded in the fundamental block
-    /// (schema [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET`]).
+    /// the pinned B4 values, and the roster of extra linear makers. Set by
+    /// the `serve` presets `seconds` and `short`
+    /// ([`MarketProfile::LAYERED`]); `None` everywhere else, so every
+    /// other run is unchanged. Recorded in the fundamental block (schema
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET`], or
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a
+    /// roster).
     pub market: Option<MarketProfile>,
     /// The continuous market (XM9-M4; continuous market design 5, 6 and
     /// 9.3): roll aware agents, funding and premium samples on the epoch
@@ -335,7 +374,31 @@ pub struct RFullConfig {
     /// Empty everywhere else. Recorded in the manifest's carry block,
     /// version [`crate::run_files::CARRY_VERSION_SETTLED`].
     pub carry_settled: Vec<xynthex_core::venue::CarrySettled>,
+    /// The settlement windows that opened before the run's start, with
+    /// the samples earlier runs fixed in them (ADR 0025 addendum), by
+    /// ascending expiry: each is listed with its full window and settles
+    /// at the TWAP of every sample of it. Only in a run that rolls in the
+    /// run; empty everywhere else, so every other run is unchanged.
+    /// Recorded in the manifest's carry block, version
+    /// [`crate::run_files::CARRY_VERSION_WINDOWS`].
+    pub carried_fixings: Vec<xynthex_core::reference::CarriedFixings>,
+    /// The taker population (feat/takers): heterogeneous noise traders,
+    /// signal and limit order takers, parity arbitrageurs on several chains
+    /// and relation arbitrageurs, each with its own parameters
+    /// ([`crate::takers`]). Set by the `serve` presets `seconds` and
+    /// `short` ([`crate::takers::TakerProfile::live`]); `None` everywhere
+    /// else, so every other run keeps B4's identical noise traders. Only in
+    /// a run that [rolls in the run](RFullConfig::rolls_in_run), with
+    /// `noise_traders` at most the profile's (a run with fewer, as the
+    /// light test venues, has the profile's first ones; the other takers
+    /// are all there). Recorded in the fundamental block
+    /// (schema [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`]).
+    pub takers: Option<crate::takers::TakerProfile>,
 }
+
+/// The most carried settlement windows a run declares (ADR 0025
+/// addendum): one expiry a day settles, so a run holds one open window.
+pub const MAX_CARRIED_WINDOWS: usize = 64;
 
 /// The most carried positions a run declares (ADR 0026): far above an
 /// account's open positions, so a crafted manifest cannot make a replay
@@ -423,8 +486,203 @@ pub struct MarketProfile {
     /// The noise traders' weight of the spot book, the futures and the
     /// perpetual: each is that many times as likely to be chosen as an
     /// option. The order rate is unchanged, so this moves flow from the
-    /// options to the linear books.
+    /// options to the linear books. A run with a taker profile
+    /// ([`RFullConfig::takers`]) gives each noise trader its own weights
+    /// instead.
     pub noise_weights: NoiseWeights,
+    /// The extra linear makers of each book, beside its base maker (the
+    /// one `linear_size`, `linear_half_spread` and `linear_ladder`
+    /// describe); none in [`MarketProfile::LIQUID`].
+    pub linear_makers: LinearMakers,
+    /// How long after a fill the base linear makers requote the levels it
+    /// emptied; zero waits for the next mark, as
+    /// [`MarketProfile::LIQUID`]. Each extra maker has its own
+    /// ([`MakerLayout::refill`]).
+    pub linear_refill: SimDuration,
+}
+
+/// One extra linear maker of a market profile: its own agent and account,
+/// with its own ladder, sizes, spread, skew and inventory limit, so the
+/// makers of a book rest at different distances from the mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MakerLayout {
+    /// Resting levels a side, `1..=128`.
+    pub levels: u32,
+    /// Ticks between two levels.
+    pub step: u64,
+    /// Lots of the nearest level.
+    pub size: Lots,
+    /// Lots each level adds to the one before: level `i` rests
+    /// `size + i * size_step`. Zero rests `size` at every level.
+    pub size_step: u64,
+    /// Half spread, as a fraction of the mark.
+    pub half_spread: Decimal,
+    /// Skew at the inventory limit, as a fraction of the mark.
+    pub skew: Decimal,
+    /// Inventory limit in lots, at least the lots of one whole side and at
+    /// most 1,000,000. Its account is endowed for it
+    /// ([`maker_endowment`]).
+    pub limit: u64,
+    /// A mark moves its quotes only when it is at least this fraction
+    /// away from the mark of its last requote; below `half_spread`, so a
+    /// quote left behind by a maker without inventory never crosses the
+    /// mark (an inventory skews its quotes through the mark with or
+    /// without a threshold). Zero moves them at every mark.
+    pub requote_move: Decimal,
+    /// How long after a fill it requotes the levels the fill emptied, in
+    /// whole milliseconds up to one second; zero waits for the next mark.
+    pub refill: SimDuration,
+}
+
+impl MakerLayout {
+    /// The padding of a [`MakerSet`].
+    const EMPTY: Self = Self {
+        levels: 0,
+        step: 0,
+        size: Lots(0),
+        size_step: 0,
+        half_spread: Decimal::ZERO,
+        skew: Decimal::ZERO,
+        limit: 0,
+        requote_move: Decimal::ZERO,
+        refill: SimDuration(0),
+    };
+
+    /// The lots of one whole side of its ladder, `None` on overflow.
+    #[must_use]
+    pub fn side_lots(&self) -> Option<u64> {
+        let n = u64::from(self.levels);
+        // sum of `size + i * size_step` for `i` in `0..n`.
+        let steps = n.checked_mul(n.checked_sub(1)?)? / 2;
+        self.size
+            .0
+            .checked_mul(n)?
+            .checked_add(self.size_step.checked_mul(steps)?)
+    }
+
+    /// The ticks from its nearest level to its farthest.
+    #[must_use]
+    pub fn span_ticks(&self) -> u64 {
+        u64::from(self.levels.saturating_sub(1)).saturating_mul(self.step)
+    }
+
+    /// Its own rules (see [`MarketProfile::validate`]).
+    fn valid(&self) -> bool {
+        let unit = |d: Decimal| d > Decimal::ZERO && d < Decimal::ONE;
+        let ms = 1_000_000;
+        // The fractions first: the sums below then stay far from an
+        // overflow, whatever a manifest holds.
+        if !unit(self.half_spread) || self.skew < Decimal::ZERO || self.skew >= Decimal::ONE {
+            return false;
+        }
+        // The farthest level at the nominal price stays inside the venue's
+        // price band (ADR 0027) with the maker at its inventory limit:
+        // depth beyond the band is depth no order can take.
+        let reach = self.half_spread
+            + self.skew
+            + Decimal::from(self.span_ticks()) / Decimal::from(NOMINAL_PRICE_TICKS);
+        (1..=MAX_MAKER_LEVELS).contains(&self.levels)
+            && (1..=MAX_LADDER_STEP).contains(&self.step)
+            && self.size.0 > 0
+            && self.size_step <= MAX_MAKER_SIZE_STEP
+            && self.limit <= MAX_MAKER_LIMIT
+            && self.side_lots().is_some_and(|lots| lots <= self.limit)
+            && self.half_spread + self.skew < Decimal::ONE
+            && self.requote_move >= Decimal::ZERO
+            && self.requote_move < self.half_spread
+            && self.refill <= MAX_REFILL
+            && self.refill.0.is_multiple_of(ms)
+            && reach <= xynthex_core::exchange::PRICE_BAND
+    }
+}
+
+/// The extra makers of one linear book: at most [`MAX_BOOK_MAKERS`], in
+/// the order of their ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MakerSet {
+    makers: [MakerLayout; MAX_BOOK_MAKERS],
+    count: usize,
+}
+
+impl MakerSet {
+    /// No extra maker.
+    pub const NONE: Self = Self {
+        makers: [MakerLayout::EMPTY; MAX_BOOK_MAKERS],
+        count: 0,
+    };
+
+    /// The set of `makers`, `None` for more than [`MAX_BOOK_MAKERS`].
+    #[must_use]
+    pub const fn try_of(makers: &[MakerLayout]) -> Option<Self> {
+        if makers.len() > MAX_BOOK_MAKERS {
+            return None;
+        }
+        let mut set = Self::NONE;
+        let mut k = 0;
+        while k < makers.len() {
+            set.makers[k] = makers[k];
+            k += 1;
+        }
+        set.count = makers.len();
+        Some(set)
+    }
+
+    /// The set of `makers`.
+    ///
+    /// # Panics
+    ///
+    /// For more than [`MAX_BOOK_MAKERS`]; in a constant, at compile time.
+    #[must_use]
+    pub const fn of(makers: &[MakerLayout]) -> Self {
+        match Self::try_of(makers) {
+            Some(set) => set,
+            None => panic!("more than MAX_BOOK_MAKERS makers"),
+        }
+    }
+
+    /// Its makers.
+    #[must_use]
+    pub fn as_slice(&self) -> &[MakerLayout] {
+        self.makers.get(..self.count).unwrap_or(&[])
+    }
+}
+
+/// The extra linear makers of a market profile, per book kind: each of the
+/// five futures has the `future` set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinearMakers {
+    /// The spot book.
+    pub spot: MakerSet,
+    /// Each future.
+    pub future: MakerSet,
+    /// The perpetual.
+    pub perpetual: MakerSet,
+}
+
+impl LinearMakers {
+    /// No extra maker on any book: one maker a book.
+    pub const NONE: Self = Self {
+        spot: MakerSet::NONE,
+        future: MakerSet::NONE,
+        perpetual: MakerSet::NONE,
+    };
+
+    /// The extra makers of `book`.
+    #[must_use]
+    pub fn of(&self, book: xynthex_agents::linear_mm::LinearBook) -> &[MakerLayout] {
+        use xynthex_agents::linear_mm::LinearBook;
+        match book {
+            LinearBook::Spot => self.spot.as_slice(),
+            LinearBook::Future { .. } => self.future.as_slice(),
+            LinearBook::Perpetual => self.perpetual.as_slice(),
+        }
+    }
+
+    /// True with no extra maker.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.spot.count == 0 && self.future.count == 0 && self.perpetual.count == 0
+    }
 }
 
 /// The linear makers' lots per resting order, per book kind (XM8-26). A
@@ -468,6 +726,16 @@ pub struct NoiseWeights {
 
 /// The largest noise weight of a book.
 const MAX_NOISE_WEIGHT: u32 = 1_000;
+
+/// `n / 10^scale` basis points, as a fraction.
+const fn bp(n: u32, scale: u32) -> Decimal {
+    Decimal::from_parts(n, 0, 0, false, 4 + scale)
+}
+
+/// `n` milliseconds.
+const fn ms(n: u64) -> SimDuration {
+    SimDuration(n * 1_000_000)
+}
 
 impl MarketProfile {
     /// A liquid market around B4's fundamental (`sigma` 0.8 with jumps,
@@ -519,7 +787,219 @@ impl MarketProfile {
             future: 10,
             perpetual: 60,
         },
+        linear_makers: LinearMakers::NONE,
+        linear_refill: SimDuration(0),
     };
+
+    /// [`MarketProfile::LIQUID`] with a roster of linear makers on every
+    /// linear book, the market of the `serve` presets `seconds` and
+    /// `short`. One maker a book rests about 100 lots a side on the
+    /// perpetual within 1.00 USDC of the mark, which one large market
+    /// order sweeps, and it rests again only at the next mark, a second
+    /// later (ADR 0027). Here each book has several makers, each its own
+    /// agent and account, no two alike: thin tight quotes near the mark
+    /// from makers with a small inventory limit, which skew and step back
+    /// early, and deep ladders further out from makers that hold up to
+    /// 1,000,000 lots, which absorb a large sweep. All of them requote the
+    /// levels a fill emptied a few milliseconds after it (`refill`),
+    /// without waiting for the mark.
+    ///
+    /// The perpetual (a tick is 0.1 bp at 1,000; sizes in lots of 1 XYZ),
+    /// the base maker first:
+    ///
+    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
+    /// | 10 | 10 | 10 | 0 | 1 bp | 10 bp | 10,000 | every mark | 15 ms |
+    /// | 10 | 1 | 1 | 0 | 0.5 bp | 5 bp | 1,000 | every mark | 5 ms |
+    /// | 20 | 3 | 3 | 0 | 2 bp | 8 bp | 2,500 | every mark | 10 ms |
+    /// | 30 | 5 | 5 | 1 | 3 bp | 15 bp | 25,000 | 1.5 bp | 20 ms |
+    /// | 50 | 8 | 8 | 0 | 5 bp | 20 bp | 100,000 | 2.5 bp | 50 ms |
+    /// | 100 | 4 | 4 | 0 | 8 bp | 30 bp | 250,000 | 4 bp | 100 ms |
+    /// | 100 | 20 | 25 | 0 | 20 bp | 50 bp | 1,000,000 | 10 bp | 250 ms |
+    ///
+    /// About 4,050 lots a side, 430 of them within 10 bp of the mark and
+    /// the farthest level 2.2 % away, inside the 5 % price band.
+    ///
+    /// The spot book (lots of 0.001 XYZ), the base maker first:
+    ///
+    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
+    /// | 10 | 10 | 500 | 0 | 1 bp | 10 bp | 10,000 | every mark | 15 ms |
+    /// | 10 | 2 | 100 | 0 | 0.5 bp | 5 bp | 5,000 | every mark | 5 ms |
+    /// | 30 | 6 | 300 | 20 | 3 bp | 15 bp | 100,000 | 1.5 bp | 25 ms |
+    /// | 100 | 15 | 800 | 0 | 10 bp | 40 bp | 1,000,000 | 5 bp | 100 ms |
+    ///
+    /// Each of the five futures (lots of 0.01 XYZ), the base maker first:
+    ///
+    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
+    /// | 10 | 10 | 250 | 0 | 1 bp | 10 bp | 10,000 | every mark | 15 ms |
+    /// | 10 | 3 | 40 | 0 | 2 bp | 8 bp | 2,000 | 1 bp | 10 ms |
+    /// | 30 | 8 | 120 | 10 | 5 bp | 20 bp | 50,000 | 2.5 bp | 40 ms |
+    /// | 60 | 12 | 300 | 0 | 12 bp | 40 bp | 500,000 | 6 bp | 150 ms |
+    ///
+    /// `grows` is the lots a level adds to the one before, `requote` the
+    /// move of the mark that moves the ladder: half the half spread for
+    /// every maker but the tightest ones, so a ladder of 100 levels is
+    /// replaced every few seconds at most and not at every mark, and its
+    /// quotes sit between half and one and a half times its half spread
+    /// from the mark. An extra maker's account is
+    /// endowed for its limit ([`maker_endowment`]); the base makers keep
+    /// the pinned skew and limit of B4. The noise traders' orders are at
+    /// most 10 lots, so on the perpetual one takes several of the thin
+    /// levels and prints more, smaller trades than against one maker.
+    pub const LAYERED: Self = Self {
+        linear_makers: LinearMakers {
+            spot: MakerSet::of(&[
+                MakerLayout {
+                    levels: 10,
+                    step: 2,
+                    size: Lots(100),
+                    size_step: 0,
+                    half_spread: bp(5, 1),
+                    skew: bp(5, 0),
+                    limit: 5_000,
+                    requote_move: Decimal::ZERO,
+                    refill: ms(5),
+                },
+                MakerLayout {
+                    levels: 30,
+                    step: 6,
+                    size: Lots(300),
+                    size_step: 20,
+                    half_spread: bp(3, 0),
+                    skew: bp(15, 0),
+                    limit: 100_000,
+                    requote_move: bp(15, 1),
+                    refill: ms(25),
+                },
+                MakerLayout {
+                    levels: 100,
+                    step: 15,
+                    size: Lots(800),
+                    size_step: 0,
+                    half_spread: bp(10, 0),
+                    skew: bp(40, 0),
+                    limit: 1_000_000,
+                    requote_move: bp(5, 0),
+                    refill: ms(100),
+                },
+            ]),
+            future: MakerSet::of(&[
+                MakerLayout {
+                    levels: 10,
+                    step: 3,
+                    size: Lots(40),
+                    size_step: 0,
+                    half_spread: bp(2, 0),
+                    skew: bp(8, 0),
+                    limit: 2_000,
+                    requote_move: bp(1, 0),
+                    refill: ms(10),
+                },
+                MakerLayout {
+                    levels: 30,
+                    step: 8,
+                    size: Lots(120),
+                    size_step: 10,
+                    half_spread: bp(5, 0),
+                    skew: bp(20, 0),
+                    limit: 50_000,
+                    requote_move: bp(25, 1),
+                    refill: ms(40),
+                },
+                MakerLayout {
+                    levels: 60,
+                    step: 12,
+                    size: Lots(300),
+                    size_step: 0,
+                    half_spread: bp(12, 0),
+                    skew: bp(40, 0),
+                    limit: 500_000,
+                    requote_move: bp(6, 0),
+                    refill: ms(150),
+                },
+            ]),
+            perpetual: MakerSet::of(&[
+                MakerLayout {
+                    levels: 10,
+                    step: 1,
+                    size: Lots(1),
+                    size_step: 0,
+                    half_spread: bp(5, 1),
+                    skew: bp(5, 0),
+                    limit: 1_000,
+                    requote_move: Decimal::ZERO,
+                    refill: ms(5),
+                },
+                MakerLayout {
+                    levels: 20,
+                    step: 3,
+                    size: Lots(3),
+                    size_step: 0,
+                    half_spread: bp(2, 0),
+                    skew: bp(8, 0),
+                    limit: 2_500,
+                    requote_move: Decimal::ZERO,
+                    refill: ms(10),
+                },
+                MakerLayout {
+                    levels: 30,
+                    step: 5,
+                    size: Lots(5),
+                    size_step: 1,
+                    half_spread: bp(3, 0),
+                    skew: bp(15, 0),
+                    limit: 25_000,
+                    requote_move: bp(15, 1),
+                    refill: ms(20),
+                },
+                MakerLayout {
+                    levels: 50,
+                    step: 8,
+                    size: Lots(8),
+                    size_step: 0,
+                    half_spread: bp(5, 0),
+                    skew: bp(20, 0),
+                    limit: 100_000,
+                    requote_move: bp(25, 1),
+                    refill: ms(50),
+                },
+                MakerLayout {
+                    levels: 100,
+                    step: 4,
+                    size: Lots(4),
+                    size_step: 0,
+                    half_spread: bp(8, 0),
+                    skew: bp(30, 0),
+                    limit: 250_000,
+                    requote_move: bp(4, 0),
+                    refill: ms(100),
+                },
+                MakerLayout {
+                    levels: 100,
+                    step: 20,
+                    size: Lots(25),
+                    size_step: 0,
+                    half_spread: bp(20, 0),
+                    skew: bp(50, 0),
+                    limit: 1_000_000,
+                    requote_move: bp(10, 0),
+                    refill: ms(250),
+                },
+            ]),
+        },
+        linear_refill: ms(15),
+        ..Self::LIQUID
+    };
+
+    /// True with a roster of extra makers or a refill delay: a run whose
+    /// manifest records them
+    /// ([`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`]).
+    #[must_use]
+    pub const fn has_roster(&self) -> bool {
+        !self.linear_makers.is_empty() || self.linear_refill.0 != 0
+    }
 
     /// Checks the profile, at least as strictly as the makers and the
     /// reference engine would: each size positive and, over the whole
@@ -529,6 +1009,18 @@ impl MarketProfile {
     /// `1..=1000`; and a surface with `0 <= sigma_base <= 10`,
     /// `|a|, |c| <= 10`, `|beta| <= 1`, a positive `tau_ref` and
     /// `0 < f_min <= f_max <= 100`.
+    ///
+    /// Each extra maker ([`MakerLayout`]): `1..=128` levels, a step in the
+    /// ladder's bounds, a positive size growing by at most 1,000 lots a
+    /// level, a limit of at most 1,000,000 lots that holds one whole side
+    /// of its ladder, a half spread in `(0, 1)` with its skew below 1, a
+    /// requote threshold below its half spread, a refill delay of whole
+    /// milliseconds up to one second, and a farthest level inside the 5 %
+    /// price band (ADR 0027) at the nominal price of 1,000 with the maker
+    /// at its limit (`half_spread + skew + span <= 5 %`). No two makers of
+    /// a book, its base maker included, share a half spread, so no two
+    /// quote the same prices. The base makers' refill delay has the same
+    /// bounds.
     ///
     /// # Errors
     ///
@@ -554,6 +1046,23 @@ impl MarketProfile {
             || self.linear_half_spread + pinned.linear.skew >= Decimal::ONE
         {
             return Err("market.linear_half_spread");
+        }
+        if self.linear_refill > MAX_REFILL || !self.linear_refill.0.is_multiple_of(1_000_000) {
+            return Err("market.linear_refill");
+        }
+        let r = &self.linear_makers;
+        for set in [&r.spot, &r.future, &r.perpetual] {
+            let makers = set.as_slice();
+            let distinct = makers.iter().enumerate().all(|(k, m)| {
+                m.half_spread != self.linear_half_spread
+                    && makers
+                        .iter()
+                        .skip(k + 1)
+                        .all(|o| o.half_spread != m.half_spread)
+            });
+            if !distinct || !makers.iter().all(MakerLayout::valid) {
+                return Err("market.linear_makers");
+            }
         }
         if !unit(self.options_half_spread)
             || self.options_half_spread + pinned.options.skew >= Decimal::ONE
@@ -791,6 +1300,7 @@ impl RFullConfig {
             trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
             carried: Vec::new(),
             carry_settled: Vec::new(),
+            carried_fixings: Vec::new(),
             external_feeds: Vec::new(),
             library: None,
             feedback: Feedback::Exogenous,
@@ -799,6 +1309,7 @@ impl RFullConfig {
             market: None,
             continuous: None,
             funding_on_grid: false,
+            takers: None,
         }
     }
 
@@ -992,6 +1503,17 @@ impl RFullConfig {
         }
     }
 
+    /// This run with the taker population `profile` (feat/takers), whose
+    /// noise traders replace the run's.
+    #[must_use]
+    pub fn with_takers(self, profile: crate::takers::TakerProfile) -> Self {
+        Self {
+            noise_traders: u32::try_from(profile.noise.len()).unwrap_or(u32::MAX),
+            takers: Some(profile),
+            ..self
+        }
+    }
+
     /// A shortened R-FULL over `seconds` of simulated time, no warm-up.
     #[must_use]
     pub fn seconds(seed: u64, seconds: u64) -> Self {
@@ -1016,8 +1538,9 @@ impl RFullConfig {
     /// True if the run is a `serve` preset run that holds its expiries
     /// (ADR 0025): `allow_roll` with [`RFullConfig::funding_on_grid`],
     /// outside a continuous run. Its listing at `t_0` has no lead (every
-    /// expiry after the start, a window that opened before the start cut
-    /// to `(t_0, T]`; [`GridListing::near_at_start`]) and its agents
+    /// expiry after the start, a window that opened before the start
+    /// carried from the runs before it ([`RFullConfig::carried_fixings`])
+    /// or else cut to `(t_0, T]`; [`GridListing::near_at_start`]) and its agents
     /// follow the grid ([`RFullConfig::follows_grid`]). A manifest records
     /// both fields (fundamental block version 14 and `allow_roll`), so a
     /// replay rebuilds the same run; every version 14 run recorded before
@@ -1207,6 +1730,31 @@ impl RFullConfig {
         {
             return Err("carry_settled");
         }
+        if !self.carried_fixings.is_empty() {
+            let delta = constants().reference.fixing_interval.0;
+            let ends_at_start = |c: &xynthex_core::reference::CarriedFixings| {
+                c.count
+                    .checked_mul(delta)
+                    .and_then(|d| c.start.0.checked_add(d))
+                    == Some(self.start.0)
+            };
+            if !self.rolls_in_run()
+                || self.carried_fixings.len() > MAX_CARRIED_WINDOWS
+                || !self
+                    .carried_fixings
+                    .windows(2)
+                    .all(|w| w[0].expiry < w[1].expiry)
+                || self.carried_fixings.iter().any(|c| {
+                    c.count == 0
+                        || c.sum <= Decimal::ZERO
+                        || c.expiry <= self.start
+                        || !ends_at_start(c)
+                        || c.expiry.since(c.start).is_none_or(|w| w > self.window)
+                })
+            {
+                return Err("carried_fixings");
+            }
+        }
         if self.feedback.validate().is_err() {
             return Err("feedback");
         }
@@ -1304,6 +1852,35 @@ impl RFullConfig {
         }
         if let Some(m) = &self.market {
             m.validate()?;
+            // A roster is recorded in fundamental block version 15 only,
+            // which funds on the grid; a continuous run's block (version
+            // 13) records none.
+            if m.has_roster() && (!self.funding_on_grid || self.continuous.is_some()) {
+                return Err("market.linear_makers");
+            }
+            // Every extra maker's endowment has a value ([`maker_endowment`]).
+            if extra_makers(self)
+                .iter()
+                .any(|(_, book, m)| limit_notional(self, *book, m.limit).is_none())
+            {
+                return Err("market.linear_makers");
+            }
+        }
+        if let Some(t) = &self.takers {
+            t.validate()?;
+            // The profile follows the grid (its noise traders, its parity
+            // arbitrageurs), beside the live market profile only.
+            if self.market.is_none()
+                || !self.rolls_in_run()
+                || !(1..=t.noise.len())
+                    .contains(&usize::try_from(self.noise_traders).unwrap_or(usize::MAX))
+                || self.noise_focus.is_some()
+                || self.library.is_some()
+                || self.controlled.is_some()
+                || self.levered.is_some()
+            {
+                return Err("takers");
+            }
         }
         if self.extra_feeds > MAX_EXTRA_FEEDS {
             return Err("extra_feeds");
@@ -1484,7 +2061,7 @@ impl RFullConfig {
 /// The linear maker's book of a linear instrument of the listing at the
 /// start (ECON 3.1 ids): spot 0, the futures 1 to 5 by rank, the perpetual
 /// 6.
-fn linear_book(id: InstrumentId) -> Option<xynthex_agents::linear_mm::LinearBook> {
+pub(crate) fn linear_book(id: InstrumentId) -> Option<xynthex_agents::linear_mm::LinearBook> {
     use xynthex_agents::linear_mm::LinearBook;
     match id.0 {
         0 => Some(LinearBook::Spot),
@@ -1521,7 +2098,8 @@ impl RFullConfig {
                 return Err("library.agents.span");
             }
             let noise = w.agent >= NOISE_FIRST && w.agent - NOISE_FIRST < self.noise_traders;
-            let maker = (LMM_FIRST..LMM_FIRST + 7).contains(&w.agent)
+            let maker = (LMM_FIRST..LMM_FIRST + LINEAR_BOOKS).contains(&w.agent)
+                || extra_maker_ids(self).contains(&w.agent)
                 || (w.agent >= OMM_FIRST && w.agent - OMM_FIRST < self.options_mms);
             match w.behaviour {
                 Behaviour::Focus if noise && self.noise_focus.is_some() => {}
@@ -1557,11 +2135,109 @@ impl RFullConfig {
     }
 }
 
-/// Every agent id of a run, in id order of kind: linear makers, options
+/// The linear books in the order of their base makers' ids: the spot
+/// book, the perpetual, then the futures by rank.
+fn linear_books() -> Vec<xynthex_agents::linear_mm::LinearBook> {
+    use xynthex_agents::linear_mm::LinearBook;
+    [LinearBook::Spot, LinearBook::Perpetual]
+        .into_iter()
+        .chain((0..5).map(|rank| LinearBook::Future { rank }))
+        .collect()
+}
+
+/// The extra linear makers of a run, by id: each with its book and its
+/// layout. Empty without a roster in the market profile.
+#[must_use]
+pub fn extra_makers(
+    cfg: &RFullConfig,
+) -> Vec<(u32, xynthex_agents::linear_mm::LinearBook, MakerLayout)> {
+    let Some(m) = &cfg.market else {
+        return Vec::new();
+    };
+    let per_book = u32::try_from(MAX_BOOK_MAKERS).unwrap_or(u32::MAX);
+    linear_books()
+        .into_iter()
+        .zip(0u32..)
+        .flat_map(|(book, b)| {
+            m.linear_makers
+                .of(book)
+                .iter()
+                .zip(0u32..)
+                .map(move |(layout, k)| (LMM_EXTRA_FIRST + b * per_book + k, book, *layout))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The ids of [`extra_makers`].
+fn extra_maker_ids(cfg: &RFullConfig) -> Vec<u32> {
+    extra_makers(cfg).into_iter().map(|(id, _, _)| id).collect()
+}
+
+/// XYZ per lot of a linear book of the grid listing: 0.001 on the spot
+/// book, 0.01 on a future, 1 on the perpetual.
+fn xyz_per_lot(book: xynthex_agents::linear_mm::LinearBook) -> Decimal {
+    use xynthex_agents::linear_mm::LinearBook;
+    match book {
+        LinearBook::Spot => Decimal::new(1, 3),
+        LinearBook::Future { .. } => Decimal::new(1, 2),
+        LinearBook::Perpetual => Decimal::ONE,
+    }
+}
+
+/// The USDC an extra maker's account is endowed with, in cash quanta:
+/// every agent's [`AGENT_CASH`] plus the whole notional of its inventory
+/// limit at the run's initial index (`limit * XYZ per lot * S_0`). The
+/// gate checks the makers' orders against their collateral like anyone's
+/// (initial margin 10 %), and [`AGENT_CASH`] (10,000,000 USDC) covers only
+/// about 100,000 lots of the perpetual: a maker with a limit of 1,000,000
+/// lots there holds up to 1,000,000,000 USDC of notional. With its limit's
+/// notional in cash its collateral stays above ten times the initial
+/// margin of a full inventory, so its orders are never refused for margin
+/// and, in a run with liquidation on, it is never liquidated short of the
+/// index moving by more than its whole value against a full inventory.
+///
+/// [`RFullConfig::validate`] refuses a roster whose notional has no value
+/// in cash quanta (an initial index out of any range), so a validated run
+/// never falls back to [`AGENT_CASH`] alone.
+#[must_use]
+pub fn maker_endowment(
+    cfg: &RFullConfig,
+    book: xynthex_agents::linear_mm::LinearBook,
+    limit: u64,
+) -> i128 {
+    AGENT_CASH.saturating_add(limit_notional(cfg, book, limit).unwrap_or(0))
+}
+
+/// The notional of `limit` lots of `book` at the initial index, in cash
+/// quanta, rounded up; `None` if it has no value there.
+fn limit_notional(
+    cfg: &RFullConfig,
+    book: xynthex_agents::linear_mm::LinearBook,
+    limit: u64,
+) -> Option<i128> {
+    Decimal::from(limit)
+        .checked_mul(xyz_per_lot(book))
+        .and_then(|x| x.checked_mul(cfg.fundamental.s0))
+        .and_then(|x| x.checked_mul(Decimal::from(1_000_000)))
+        .map(|x| x.ceil())
+        .filter(|x| x.scale() == 0 && x.mantissa() >= 0)
+        .map(|x| x.mantissa())
+}
+
+/// Every agent id of a run, ascending: the base linear makers, options
 /// makers, the arbitrageur, the relation arbitrageur, the leveraged
-/// account, the controlled agents, the noise traders.
+/// account, the controlled agents, the noise traders, the other takers of
+/// a taker profile ([`crate::takers`]), the extra linear makers of a
+/// roster ([`extra_makers`]).
+///
+/// Ascending is a rule, not a habit: the venue registers the accounts in
+/// this order and reports them in it (the collateral step's views), while
+/// a venue restored from a checkpoint lists them by id, so any other order
+/// would make a replay through a checkpoint differ from the run. A test
+/// holds it for the `serve` presets.
 pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
-    let mut ids: Vec<u32> = (0..7).map(|k| LMM_FIRST + k).collect();
+    let mut ids: Vec<u32> = (0..LINEAR_BOOKS).map(|k| LMM_FIRST + k).collect();
     ids.extend((0..cfg.options_mms).map(|k| OMM_FIRST + k));
     if cfg.arbitrageur {
         ids.push(ARB);
@@ -1576,6 +2252,10 @@ pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
         ids.extend((0..c.count).map(|k| CONTROLLED_FIRST + k));
     }
     ids.extend((0..cfg.noise_traders).map(|k| NOISE_FIRST + k));
+    if let Some(t) = &cfg.takers {
+        ids.extend(t.ids());
+    }
+    ids.extend(extra_maker_ids(cfg));
     ids
 }
 
@@ -1607,6 +2287,11 @@ fn grid_listing(cfg: &RFullConfig) -> GridListing {
         second_weekly: true,
         window: cfg.window,
         near_at_start: cfg.rolls_in_run(),
+        window_starts: cfg
+            .carried_fixings
+            .iter()
+            .map(|c| (c.expiry, c.start))
+            .collect(),
         underlying: AssetCode::new("XYZ").expect("code"),
         quote: AssetCode::new("USDC").expect("code"),
         spot: template(Decimal::ONE, Decimal::new(1, 3), k.linear_fees),
@@ -1663,11 +2348,21 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     let accounts: Vec<AccountId> = agent_ids(cfg).into_iter().map(AccountId).collect();
     let (clock, setter) = SimBookClock::pair();
     let router = Router::new(clock, Uuid::from_u64_pair(k.namespace, cfg.seed), false);
+    let extra = extra_makers(cfg);
     let mut grants: Vec<(AccountId, CashQ, BaseQ)> = accounts
         .iter()
         .map(|a| match cfg.levered {
             Some(l) if a.0 == LEVERED => (*a, CashQ(l.endowment), BaseQ(0)),
-            _ => (*a, CashQ(10_000_000_000_000), BaseQ(100_000_000)),
+            _ => {
+                // An extra maker is endowed for its inventory limit.
+                let cash = extra
+                    .iter()
+                    .find(|(id, _, _)| *id == a.0)
+                    .map_or(10_000_000_000_000, |(_, book, layout)| {
+                        maker_endowment(cfg, *book, layout.limit)
+                    });
+                (*a, CashQ(cash), BaseQ(100_000_000))
+            }
         })
         .collect();
     grants.extend(cfg.external.iter().map(|e| (e.account, e.cash, e.base)));
@@ -1698,7 +2393,9 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     if let Some(m) = cfg.market {
         reference.vol = m.vol;
     }
-    let refs = ReferenceEngine::new(reference).expect("references");
+    let refs = ReferenceEngine::new(reference)
+        .and_then(|r| r.with_carried_fixings(&cfg.carried_fixings))
+        .expect("references");
     let funding = FundingEngine::new(funding_params(cfg), &[PERP]).expect("funding");
     let mut venue = Venue::new(exchange, refs, funding, k.margin, k.decimals, accounts)
         .with_grid(grid_listing(cfg))
@@ -1832,10 +2529,17 @@ pub enum Delivery {
     ),
     /// An execution report.
     Report(AgentId, Order),
-    /// A noise trader's wakeup at its `next_arrival()`.
+    /// A noise trader's wakeup at its `next_arrival()`, or a limit
+    /// taker's at its `next_wake()` (feat/takers).
     Wake(AgentId),
+    /// A delivery of a taker profile arbitrageur's own feed, by agent
+    /// (feat/takers).
+    TakerFeed(AgentId, FeedMessage),
     /// An options maker's requote timer, by index (XM3-16b).
     Requote(usize),
+    /// A linear maker's refill timer, by index: its refill delay after the
+    /// first of the fills it answers (a market profile with a roster).
+    Refill(usize),
     /// The host wake at an edge of an agent window (XM5-11, DES-SCEN 4):
     /// `true` at `from`, `false` at `to`.
     Window(AgentId, bool),
@@ -1898,6 +2602,9 @@ pub struct RFullHooks {
     feeds: Vec<Feed>,
     reports: ReportRouter,
     linear: Vec<(LinearMarketMaker, AgentSlot)>,
+    /// Each linear maker's refill delay, `None` for one that waits for the
+    /// next mark, and whether its refill timer is armed.
+    refills: Vec<(Option<SimDuration>, bool)>,
     options: Vec<(OptionsMarketMaker, AgentSlot)>,
     /// The instant of each options maker's armed requote timer.
     requote_timers: Vec<Option<SimTime>>,
@@ -1928,6 +2635,9 @@ pub struct RFullHooks {
     external: Vec<xynthex_driver::external::ExternalFeed>,
     /// A continuous run's state (XM9-M4); `None` in every other run.
     roll: Option<RollState>,
+    /// The taker profile's takers other than the noise traders
+    /// (feat/takers); `None` without a profile.
+    takers: Option<crate::takers::TakerHost>,
 }
 
 /// How long before an expiry the makers of a continuous run stop quoting
@@ -2021,8 +2731,12 @@ impl RFullHooks {
         }
         let report = params.report_latency;
         // Each agent trades for the account of the same number.
+        // A taker profile's arbitrageurs have their own report latency.
         let reports = ReportRouter::new(
-            agent_ids(cfg).into_iter().map(|a| (AgentId(a), report)),
+            agent_ids(cfg).into_iter().map(|a| {
+                let own = cfg.takers.as_ref().and_then(|t| t.report_latency(a));
+                (AgentId(a), own.unwrap_or(report))
+            }),
             cfg.seed,
         )
         .with_accounts(
@@ -2032,7 +2746,10 @@ impl RFullHooks {
         );
         let mut who = BTreeMap::new();
         let lmm = params.linear;
-        let linear: Vec<_> = lmm
+        let delay = |d: SimDuration| (d.0 != 0).then_some(d);
+        let base_refill = cfg.market.and_then(|m| delay(m.linear_refill));
+        let mut refills = Vec::new();
+        let mut linear: Vec<_> = lmm
             .per_book(5)
             .into_iter()
             .enumerate()
@@ -2049,12 +2766,38 @@ impl RFullHooks {
                     c.size = m.linear_size.of(c.book);
                 }
                 let ladder = cfg.market.map_or(cfg.ladder, |m| m.linear_ladder);
-                let m = LinearMarketMaker::new(c).with_ladder(ladder);
+                let m = LinearMarketMaker::new(c)
+                    .with_ladder(ladder)
+                    .with_refill(base_refill.is_some());
                 who.insert(AgentId(id), Who::Linear(n));
+                refills.push((base_refill, false));
                 let slot = AgentSlot::new(AgentId(id), AccountId(id), m.descriptor(), inbound);
                 (m, slot)
             })
             .collect();
+        // The roster's extra makers, after the base makers: each its own
+        // agent and account, with its own layout.
+        for (id, book, layout) in extra_makers(cfg) {
+            let refill = delay(layout.refill);
+            let m = LinearMarketMaker::new(LinearMmConfig {
+                book,
+                size: layout.size,
+                half_spread: layout.half_spread,
+                skew: layout.skew,
+                limit: layout.limit,
+            })
+            .with_ladder(Ladder {
+                levels: layout.levels,
+                step: layout.step,
+            })
+            .with_size_step(layout.size_step)
+            .with_requote_move(layout.requote_move)
+            .with_refill(refill.is_some());
+            who.insert(AgentId(id), Who::Linear(linear.len()));
+            refills.push((refill, false));
+            let slot = AgentSlot::new(AgentId(id), AccountId(id), m.descriptor(), inbound);
+            linear.push((m, slot));
+        }
         let omm = params.options;
         let options: Vec<_> = (0..cfg.options_mms)
             .map(|n| {
@@ -2085,13 +2828,28 @@ impl RFullHooks {
         } else {
             focus_config.clone()
         };
-        let noise: Vec<_> = population(
-            cfg.seed,
-            AgentId(NOISE_FIRST),
-            cfg.noise_traders,
-            &noise_config,
-        )
-        .expect("noise traders")
+        let noise: Vec<_> = match &cfg.takers {
+            // A taker profile: each noise trader with its own config.
+            // Fewer noise traders than the profile has: its first ones.
+            Some(t) => (0..t
+                .noise
+                .len()
+                .min(usize::try_from(cfg.noise_traders).unwrap_or(usize::MAX)))
+                .map(|n| {
+                    let id = AgentId(NOISE_FIRST + u32::try_from(n).unwrap_or(u32::MAX));
+                    t.noise_config(n)
+                        .and_then(|c| NoiseTrader::new(cfg.seed, id, c).ok())
+                        .expect("noise traders: validated with the profile")
+                })
+                .collect(),
+            None => population(
+                cfg.seed,
+                AgentId(NOISE_FIRST),
+                cfg.noise_traders,
+                &noise_config,
+            )
+            .expect("noise traders"),
+        }
         .into_iter()
         .map(|trader| {
             let windows: Vec<(SimTime, SimTime)> = cfg
@@ -2147,6 +2905,7 @@ impl RFullHooks {
             feeds,
             reports,
             linear,
+            refills,
             requote_timers: vec![None; options.len()],
             options,
             arb: None,
@@ -2170,6 +2929,21 @@ impl RFullHooks {
                 .map(|f| xynthex_driver::external::ExternalFeed::new(f, cfg.seed))
                 .collect(),
             roll: cfg.follows_grid().then(RollState::default),
+            takers: cfg.takers.as_ref().map(|t| {
+                crate::takers::TakerHost::new(
+                    t,
+                    cfg.seed,
+                    cfg.funding,
+                    inbound,
+                    cfg.end(),
+                    crate::takers::ArbTerms {
+                        option_bps: params.arb_option_bps,
+                        future_bps: params.arb_future_bps,
+                        option_cap: params.arb_option_cap,
+                        linear_bps: k.linear_fees.taker_bps,
+                    },
+                )
+            }),
         }
     }
 
@@ -2255,6 +3029,28 @@ impl RFullHooks {
 
     /// Gives every noise trader the live set of a continuous run.
     fn follow_listings(&mut self) {
+        // A taker profile: each noise trader on the live books by its own
+        // weights.
+        if let (Some(t), Some(roll)) = (&self.cfg.takers, &self.roll) {
+            for (n, (trader, _)) in self.noise.iter_mut().enumerate() {
+                let Some(w) = t.noise.get(n).map(|s| s.weights) else {
+                    continue;
+                };
+                let set: Vec<InstrumentId> = roll
+                    .live
+                    .values()
+                    .filter(|s| {
+                        s.spec()
+                            .dated
+                            .is_none_or(|d| !roll.retired.contains(&d.expiry))
+                    })
+                    .flat_map(|s| std::iter::repeat_n(s.spec().id, w.of(s.spec().kind) as usize))
+                    .collect();
+                // Spot or the perpetual is weighted, so never empty.
+                let _ = trader.set_instruments(set);
+            }
+            return;
+        }
         let set = self.noise_instruments();
         if set.is_empty() {
             return;
@@ -2368,45 +3164,14 @@ impl RFullHooks {
             return;
         };
         let params = agent_params(self.cfg.requote_interval);
-        let leg = |s: &ValidatedSpec, bps: i64| LegTerms {
-            instrument: s.spec().id,
-            tick: s.spec().tick,
-            contract_size: s.spec().contract_size,
-            lot: s.spec().lot,
-            taker_bps: Decimal::from(bps),
-        };
-        let mut calls: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
-        let mut puts: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
-        for s in specs {
-            if s.spec().dated.map(|d| d.expiry) != Some(expiry) {
-                continue;
-            }
-            if let InstrumentKind::Option { strike, right } = s.spec().kind {
-                match right {
-                    OptionRight::Call => calls.insert(strike, s),
-                    OptionRight::Put => puts.insert(strike, s),
-                };
-            }
-        }
-        let strikes: Vec<StrikeTerms> = calls
-            .iter()
-            .filter_map(|(k, c)| {
-                let p = puts.get(k)?;
-                Some(StrikeTerms {
-                    strike: Decimal::from(*k),
-                    call: leg(c, params.arb_option_bps),
-                    put: leg(p, params.arb_option_bps),
-                    future: leg(fut, params.arb_future_bps),
-                    option_cap: params.arb_option_cap,
-                    expiry_ms: i64::try_from(expiry.0 / 1_000_000).unwrap_or(i64::MAX),
-                })
-            })
-            .collect();
-        self.arb_ids = strikes
-            .iter()
-            .flat_map(|s| [s.call.instrument, s.put.instrument])
-            .chain([fut.spec().id])
-            .collect();
+        let (strikes, ids) = chain_terms(
+            specs,
+            fut,
+            params.arb_option_bps,
+            params.arb_future_bps,
+            params.arb_option_cap,
+        );
+        self.arb_ids = ids;
         let p = agent_params(self.cfg.requote_interval);
         let a = Arbitrageur::new(ArbParams {
             tau: p.arb_tau,
@@ -2602,6 +3367,76 @@ fn arb_future<'a>(specs: impl Iterator<Item = &'a ValidatedSpec>) -> Option<&'a 
     futures.get(1).copied()
 }
 
+/// The parity terms of the chain of `fut` among `specs`: one strike entry
+/// per listed strike of its expiry with both a call and a put, at the
+/// option and future taker bps and the option fee cap; and the
+/// instruments they read (calls and puts by strike, then the future).
+pub(crate) fn chain_terms(
+    specs: &[ValidatedSpec],
+    fut: &ValidatedSpec,
+    option_bps: i64,
+    future_bps: i64,
+    option_cap: Decimal,
+) -> (Vec<StrikeTerms>, Vec<InstrumentId>) {
+    let Some(expiry) = fut.spec().dated.map(|d| d.expiry) else {
+        return (Vec::new(), Vec::new());
+    };
+    let leg = |s: &ValidatedSpec, bps: i64| LegTerms {
+        instrument: s.spec().id,
+        tick: s.spec().tick,
+        contract_size: s.spec().contract_size,
+        lot: s.spec().lot,
+        taker_bps: Decimal::from(bps),
+    };
+    let mut calls: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
+    let mut puts: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
+    for s in specs {
+        if s.spec().dated.map(|d| d.expiry) != Some(expiry) {
+            continue;
+        }
+        if let InstrumentKind::Option { strike, right } = s.spec().kind {
+            match right {
+                OptionRight::Call => calls.insert(strike, s),
+                OptionRight::Put => puts.insert(strike, s),
+            };
+        }
+    }
+    let strikes: Vec<StrikeTerms> = calls
+        .iter()
+        .filter_map(|(k, c)| {
+            let p = puts.get(k)?;
+            Some(StrikeTerms {
+                strike: Decimal::from(*k),
+                call: leg(c, option_bps),
+                put: leg(p, option_bps),
+                future: leg(fut, future_bps),
+                option_cap,
+                expiry_ms: i64::try_from(expiry.0 / 1_000_000).unwrap_or(i64::MAX),
+            })
+        })
+        .collect();
+    let ids = strikes
+        .iter()
+        .flat_map(|s| [s.call.instrument, s.put.instrument])
+        .chain([fut.spec().id])
+        .collect();
+    (strikes, ids)
+}
+
+/// Every live instrument of a run that follows the grid not retired for
+/// the takers, ascending by id.
+fn live_specs(roll: &RollState) -> Vec<ValidatedSpec> {
+    roll.live
+        .values()
+        .filter(|s| {
+            s.spec()
+                .dated
+                .is_none_or(|d| !roll.retired.contains(&d.expiry))
+        })
+        .cloned()
+        .collect()
+}
+
 /// The first multiple of `d` from the epoch strictly after `t`.
 fn next_on_grid(t: SimTime, d: SimDuration) -> Result<SimTime, ScheduleError> {
     t.0.checked_div(d.0)
@@ -2612,7 +3447,7 @@ fn next_on_grid(t: SimTime, d: SimDuration) -> Result<SimTime, ScheduleError> {
 }
 
 /// The discount factor `D(t, T)` at the run's rate, in `Decimal`.
-fn discount(t: SimTime, expiry: SimTime) -> Decimal {
+pub(crate) fn discount(t: SimTime, expiry: SimTime) -> Decimal {
     let r = constants().reference.r;
     let tau =
         Decimal::from(expiry.0.saturating_sub(t.0)) / Decimal::from(31_536_000_000_000_000_u64);
@@ -2711,7 +3546,10 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 VenueOutput::Expiry(e) => {
                     expired.extend(e.settlements.iter().map(|s| s.instrument));
                 }
-                VenueOutput::Funding(f) if self.rel.is_some() => {
+                VenueOutput::Funding(f)
+                    if self.rel.is_some()
+                        || self.takers.as_ref().is_some_and(|t| t.wants_funding()) =>
+                {
                     cx.push_delivery(at, Delivery::Funding(f.rate, f.mark))?;
                 }
                 VenueOutput::Collateral(view) => self.check_top_up(t, view),
@@ -2793,6 +3631,11 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 for id in &expired {
                     feed.unfollow(*id);
                 }
+            }
+        }
+        if let Some(takers) = &mut self.takers {
+            for (at, d) in takers.on_outputs(t, &orders, &listed, &expired)? {
+                cx.push_delivery(at, d)?;
             }
         }
         for (agent, at, report) in self
@@ -2986,6 +3829,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         cx.push_timer(at, Delivery::Wake(trader.agent()))?;
                     }
                 }
+                if let Some(t) = &mut self.takers {
+                    t.start(cx)?;
+                }
             }
             Delivery::Listed(specs) => {
                 if let Some(roll) = &mut self.roll {
@@ -2994,6 +3840,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                     self.follow_listings();
                     self.roll_arb();
+                    if let Some(t) = &mut self.takers {
+                        t.listed(
+                            cx,
+                            &specs,
+                            &self.roll.as_ref().map(live_specs).unwrap_or_default(),
+                        );
+                    }
                 } else {
                     self.build_arb(&specs);
                 }
@@ -3041,6 +3894,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     roll.retired.insert(expiry);
                     self.follow_listings();
                     self.roll_arb();
+                    if let Some(t) = &mut self.takers {
+                        t.follow(&self.roll.as_ref().map(live_specs).unwrap_or_default());
+                    }
                 } else {
                     let ids: Vec<InstrumentId> = roll
                         .live
@@ -3052,6 +3908,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         for id in &ids {
                             a.on_event(&mut AgentApi::new(slot, cx), &RelEvent::Expired(*id));
                         }
+                    }
+                    if let Some(t) = &mut self.takers {
+                        t.expired(cx, &ids);
                     }
                     for id in ids {
                         for (m, slot) in &mut self.linear {
@@ -3077,6 +3936,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         a.on_event(&mut AgentApi::new(slot, cx), &RelEvent::Expired(*id));
                     }
                 }
+                if let Some(t) = &mut self.takers {
+                    t.expired(cx, &ids);
+                }
                 for id in ids {
                     for (m, slot) in &mut self.linear {
                         m.on_event(&mut AgentApi::new(slot, cx), &LmmEvent::Expired(id));
@@ -3087,15 +3949,35 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 }
             }
             Delivery::Marks(marks, index) => {
+                // With a roster a book has several makers: each moves the
+                // side that leads first, then each the other side, so no
+                // maker's new quote trades with another's stale one.
+                let passes = self.cfg.market.is_some_and(|m| m.has_roster());
                 for m in &marks {
-                    for (lmm, slot) in &mut self.linear {
-                        lmm.on_event(
-                            &mut AgentApi::new(slot, cx),
-                            &LmmEvent::Mark {
-                                instrument: m.instrument,
-                                value: m.value,
-                            },
-                        );
+                    if passes {
+                        use xynthex_agents::market_maker::Pass;
+                        for pass in [Pass::Lead, Pass::Follow] {
+                            for (lmm, slot) in &mut self.linear {
+                                lmm.on_event(
+                                    &mut AgentApi::new(slot, cx),
+                                    &LmmEvent::MarkPass {
+                                        instrument: m.instrument,
+                                        value: m.value,
+                                        pass,
+                                    },
+                                );
+                            }
+                        }
+                    } else {
+                        for (lmm, slot) in &mut self.linear {
+                            lmm.on_event(
+                                &mut AgentApi::new(slot, cx),
+                                &LmmEvent::Mark {
+                                    instrument: m.instrument,
+                                    value: m.value,
+                                },
+                            );
+                        }
                     }
                     for (omm, slot) in &mut self.options {
                         omm.on_event(
@@ -3110,6 +3992,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 // Host rules 1 and 2: the index after the marks of its step.
                 for (omm, slot) in &mut self.options {
                     omm.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Fundamental(index));
+                }
+                if let Some(t) = &mut self.takers {
+                    t.marks(cx, &marks, index);
                 }
                 self.arm_requotes(cx)?;
             }
@@ -3197,6 +4082,17 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 Some(Who::Linear(n)) => {
                     if let Some((m, slot)) = self.linear.get_mut(*n) {
                         m.on_event(&mut AgentApi::new(slot, cx), &LmmEvent::Report(report));
+                        // A fill arms its refill timer, one at a time: the
+                        // refill answers every fill up to its instant.
+                        if m.take_refill()
+                            && let Some((Some(delay), armed)) = self.refills.get_mut(*n)
+                            && !*armed
+                            && let Ok(at) = cx.now().checked_add(*delay)
+                            && at <= self.end
+                        {
+                            cx.push_timer(at, Delivery::Refill(*n))?;
+                            *armed = true;
+                        }
                     }
                 }
                 Some(Who::Options(n)) => {
@@ -3225,8 +4121,18 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         trader.on_event(&mut AgentApi::new(slot, cx), &NoiseEvent::Report(report));
                     }
                 }
-                Some(Who::Levered) | None => {}
+                Some(Who::Levered) => {}
+                None => {
+                    if let Some(t) = &mut self.takers {
+                        t.report(cx, agent, report)?;
+                    }
+                }
             },
+            Delivery::TakerFeed(agent, msg) => {
+                if let Some(t) = &mut self.takers {
+                    t.feed(cx, agent, &msg, self.index);
+                }
+            }
             // Lockstep deliveries: the lockstep hooks take them; a
             // controlled agent is silent in an AFAP run.
             Delivery::Decide(_) | Delivery::AccountFunding(..) | Delivery::AccountLifecycle(..) => {
@@ -3238,6 +4144,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         &RelEvent::Funding { rate, mark },
                     );
                 }
+                if let Some(t) = &mut self.takers {
+                    t.funding(cx, rate, mark);
+                }
             }
             Delivery::Requote(n) => {
                 if let Some(armed) = self.requote_timers.get_mut(n) {
@@ -3247,6 +4156,14 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     omm.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Timer);
                 }
                 self.arm_requotes(cx)?;
+            }
+            Delivery::Refill(n) => {
+                if let Some((_, armed)) = self.refills.get_mut(n) {
+                    *armed = false;
+                }
+                if let Some((m, slot)) = self.linear.get_mut(n) {
+                    m.on_event(&mut AgentApi::new(slot, cx), &LmmEvent::Refill);
+                }
             }
             Delivery::Window(agent, on) => match self.who.get(&agent).copied() {
                 // A withdraw window: the only behaviour of a maker.
@@ -3315,6 +4232,8 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     {
                         cx.push_timer(at, Delivery::Wake(agent))?;
                     }
+                } else if let Some(t) = &mut self.takers {
+                    t.wake(cx, agent, &self.feeds[0])?;
                 }
             }
         }
@@ -3715,6 +4634,9 @@ pub struct RFullRun {
     /// A continuous run's top ups and arbitrageur rolls (XM9-M4); `None`
     /// in every other run.
     pub continuous: Option<ContinuousCounts>,
+    /// What a taker profile's takers did (feat/takers); `None` without
+    /// a profile.
+    pub takers: Option<crate::takers::TakerCounts>,
 }
 
 /// Runs R-FULL under `mode`; `record` keeps the inputs for a replay.
@@ -4021,6 +4943,7 @@ fn run_inner<'a>(
         cycles: core.cycles,
         ingress,
         continuous: hooks.continuous_counts(),
+        takers: hooks.takers.as_ref().map(crate::takers::TakerHost::counts),
     }
 }
 

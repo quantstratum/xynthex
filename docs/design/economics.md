@@ -260,9 +260,13 @@ calendar date, so symbols are unique on every calendar.
   Exception (ADR 0025): a `serve` run of the `seconds` and `short`
   presets, which continues the run before it, lists with no lead
   (`u = t_0`), so a date listed by one run is listed by the next until it
-  settles; an expiry whose window `(T - W, T]` opens before `t_0` is
-  listed with the window `(t_0, T]`, and settles at the TWAP of the
-  fixings taken in the run.
+  settles. An expiry whose window `(T - W, T]` opened before `t_0` keeps
+  it (ADR 0025 addendum): the run carries the samples the runs before it
+  fixed (their count and exact sum, in its manifest), lists it with
+  `listing_time = T - W` and settles at the TWAP of every sample of the
+  window. Without a carry that accounts for them (a run that does not
+  continue) it is listed with the window `(t_0, T]` and settles at the
+  TWAP of the fixings taken in the run.
 - **Constraint `E_fut ⊆ E_opt`** (ADR 0004). It holds for every cut-off by
   construction and is still checked when the config is validated and after
   every roll; a violation halts the run. A future and the options of the
@@ -1399,6 +1403,12 @@ follows:
 - A stale index (section 4) is still a sample: the published value at
   `s_k` is used as is. The staleness counters in the settlement record make a
   manipulated or frozen window visible.
+- Across runs (ADR 0025 addendum): a `serve` run continued inside a
+  window starts it from the count and exact sum of the samples the runs
+  before it fixed, recorded in its manifest. The samples no run fixed
+  (the run's start, and the seconds a stop skipped) are the index the
+  previous run ended at, the run's initial index. `A_T` is then the exact
+  sum of the carried sum and the run's fixings over `N`, rounded once.
 
 ## 8. Black-76 and the f64 determinism requirement
 

@@ -1596,6 +1596,7 @@ mod tests {
             price: Decimal::ZERO,
             samples: 1,
             fixings: Vec::new(),
+            carried: None,
             stale_count: 0,
             settlements: vec![
                 settlement(3, vec![row(1, 2), row(9, -2)]),
@@ -1643,6 +1644,7 @@ mod tests {
                 price,
                 samples: 1,
                 fixings: Vec::new(),
+                carried: None,
                 stale_count: 0,
                 settlements: vec![SettlementRecord {
                     seq: Seq(seq),
@@ -2095,6 +2097,7 @@ mod tests {
             price: Decimal::ZERO,
             samples: 1,
             fixings: Vec::new(),
+            carried: None,
             stale_count: 0,
             settlements: vec![SettlementRecord {
                 seq: Seq(2),

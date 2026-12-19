@@ -258,9 +258,22 @@ again after a short wait.
 - Seconds with no trade are filled as the chart fills them today, the
   same way for the history's bars and the live ones: the server sends
   only seconds with trades, and the client's drawing is unchanged.
-- The history is always read at `1s` and feeds the `CandleSeries`; a
-  timeframe is the client's `aggregate` of it, so a timeframe change
-  asks nothing.
+- The one second history feeds the base `CandleSeries` (the live edge,
+  the run's totals and the `1s` chart). A coarser timeframe the chart
+  shows (`5s` to `1d`) has a `CandleSeries` of its own, of bars that
+  wide, read at that `tf` from the server with the same rules: its first
+  page merged at its own cut with the live trades kept since its start
+  (the instrument's `instSeq` when it was made, or the snapshot's; a page
+  from a view behind it is asked again), older pages read on their own
+  up to `FRAME_AUTO` (500) bars, then one page each time the chart is
+  scrolled back to its oldest bars, up to `FRAME_KEPT` (10,000) bars.
+  So its history reaches back across earlier runs as far as the history
+  store holds, not only the two hours of one second bars kept. Every
+  series of the instrument takes the same live trades and starts a new
+  generation on each snapshot; until a timeframe's first page merges,
+  the client's `aggregate` of the one second bars stands in for it. A
+  series once read is kept while the instrument is, so going back to its
+  timeframe asks nothing.
 - The indicators recompute over the bars held, which now start at the
   run's start (or the kept window): EMA, Bollinger, RSI and MACD are warm
   from the first visible bar of a late joiner.

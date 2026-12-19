@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use std::collections::BTreeMap;
+use xynthex_core::reference::CarriedFixings;
 use xynthex_core::sessions::{
     ExternalAccount, MAX_EXTERNAL_ACCOUNTS, MAX_EXTERNAL_ENDOWMENT, MAX_INBOUND_LATENCY_NS,
     RESERVED_ACCOUNT,
@@ -760,22 +761,42 @@ pub struct Carry {
     /// The hash of the configuration a continuation must share
     /// ([`scenario_identity`]).
     pub identity: String,
+    /// The settlement windows open at the run's end (ADR 0025 addendum):
+    /// per expiry after `t` whose window opened before it, its start, the
+    /// samples fixed by then (this run's and the ones it carried) and
+    /// their exact sum. `None` in a carry written before they were
+    /// recorded: a window open at the next start is then cut to that run.
+    pub windows: Option<Vec<CarriedFixings>>,
 }
 
 impl Carry {
     /// The carry as `carry.json` holds it: integers and decimals as strings.
     #[must_use]
     pub fn to_json(&self) -> String {
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "version": 2,
             "t": self.t.0.to_string(),
             "index": self.index.to_string(),
             "fundamental": self.fundamental.to_string(),
             "preset": self.preset,
             "identity": self.identity,
-        })
-        .to_string()
-            + "\n"
+        });
+        // Optional, so a carry of this version reads with or without it
+        // (an older build ignores it).
+        if let Some(windows) = &self.windows {
+            v["windows"] = windows
+                .iter()
+                .map(|w| {
+                    serde_json::json!({
+                        "expiry": w.expiry.0.to_string(),
+                        "start": w.start.0.to_string(),
+                        "count": w.count.to_string(),
+                        "sum": w.sum.to_string(),
+                    })
+                })
+                .collect();
+        }
+        v.to_string() + "\n"
     }
 
     /// Reads `carry.json`; `None` if a field is missing or wrong.
@@ -786,12 +807,32 @@ impl Carry {
             return None;
         }
         let dec = |f: &str| v[f].as_str()?.parse::<Decimal>().ok();
+        let int = |x: &serde_json::Value| x.as_str()?.parse::<u64>().ok();
+        let window = |w: &serde_json::Value| -> Option<CarriedFixings> {
+            let w = CarriedFixings {
+                expiry: SimTime(int(&w["expiry"])?),
+                start: SimTime(int(&w["start"])?),
+                count: int(&w["count"])?,
+                sum: w["sum"].as_str()?.parse::<Decimal>().ok()?,
+            };
+            (w.start < w.expiry && w.sum >= Decimal::ZERO).then_some(w)
+        };
+        let windows = match &v["windows"] {
+            serde_json::Value::Null => None,
+            w => Some(
+                w.as_array()?
+                    .iter()
+                    .map(window)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+        };
         let carry = Self {
             t: SimTime(v["t"].as_str()?.parse().ok()?),
             index: dec("index")?,
             fundamental: dec("fundamental")?,
             preset: v["preset"].as_str()?.to_owned(),
             identity: v["identity"].as_str()?.to_owned(),
+            windows,
         };
         (carry.fundamental > Decimal::ZERO && carry.index > Decimal::ZERO).then_some(carry)
     }
@@ -827,8 +868,35 @@ impl Carry {
 /// the strike rule but its centre value, the funding and premium
 /// intervals, the market profile) and the preset's name. Seed, length and
 /// start may differ.
+///
+/// Of the market profile it takes the sizes, spreads and ladder of the
+/// base makers, the option surface and the noise weights, written as the
+/// profile was before it had a roster of linear makers
+/// ([`crate::rfull::LinearMakers`]): the makers start every run flat, so a
+/// run continues the index, the clock and the accounts of one with another
+/// roster, and the first run of a build with the roster continues the
+/// carry of the run before it. A test pins the identity of the `seconds`
+/// preset.
 #[must_use]
 pub fn scenario_identity(preset: &str, s: &RFullConfig) -> String {
+    /// The identity's part of a market profile, written as the derived
+    /// `Debug` of the profile before the roster: its name and those field
+    /// names are in the hashed text.
+    struct Market(crate::rfull::MarketProfile);
+    impl std::fmt::Debug for Market {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let m = &self.0;
+            f.debug_struct("MarketProfile")
+                .field("linear_size", &m.linear_size)
+                .field("linear_half_spread", &m.linear_half_spread)
+                .field("linear_ladder", &m.linear_ladder)
+                .field("options_half_spread", &m.options_half_spread)
+                .field("vol", &m.vol)
+                .field("noise_weights", &m.noise_weights)
+                .finish()
+        }
+    }
+    let market = s.market.map(Market);
     let c = &s.calendar;
     let f = &s.fundamental;
     let k = &s.strikes;
@@ -853,7 +921,7 @@ pub fn scenario_identity(preset: &str, s: &RFullConfig) -> String {
         k.refresh_interval.map(|d| d.0),
         s.funding.0,
         s.premium_interval.0,
-        s.market,
+        market,
     );
     xynthex_tape::manifest::hash_bytes(text.as_bytes())[..16]
         .iter()
@@ -1004,6 +1072,19 @@ pub fn continue_from_carry(cfg: &mut ServeConfig) -> (Continued, Vec<String>) {
             skipped = true;
         }
     }
+    // A declared start or value breaks the continuity the samples need:
+    // the windows are cut to the run, as without a carry.
+    if !c.explicit_start && !c.explicit_s0 && scenario.rolls_in_run() {
+        scenario.carried_fixings = carried_windows(&scenario, &carry, &mut warnings);
+    }
+    if !scenario.carried_fixings.is_empty()
+        && let Err(field) = scenario.validate_serve()
+    {
+        warnings.push(format!(
+            "the carried settlement windows are refused ({field}): an open window is cut to this run"
+        ));
+        scenario.carried_fixings.clear();
+    }
     if let Err(field) = scenario.validate_serve() {
         return (
             Continued::Fallback(format!("the carried start is refused: {field}")),
@@ -1018,6 +1099,125 @@ pub fn continue_from_carry(cfg: &mut ServeConfig) -> (Continued, Vec<String>) {
         Continued::Carried(carry, start)
     };
     (continued, warnings)
+}
+
+/// The settlement windows a run continued at `scenario.start` takes from
+/// `carry` (ADR 0025 addendum): per expiry it lists whose window `(T - W,
+/// T]` opened before its start, the samples fixed so far, so the window
+/// keeps its full extent and settles at the TWAP of all of it.
+///
+/// A window the carry recorded goes on from its start with its count and
+/// sum. One that opened after the previous run's last instant starts at
+/// `T - W` with none. The samples after the previous run's last fixing,
+/// up to and with the start, are the index the previous run ended at: a
+/// run fixes from one second after its start, its index at the start is
+/// that carried index (`I_{t_0} = S_0`), and no run published another in
+/// between (ECON 7: a stale index is still a sample). That is the
+/// start's own sample at every run change, and more after a stop or a
+/// deploy, which ends a run off the schedule grid (the start is aligned
+/// up to it); those are logged.
+/// A carry an older build wrote records no window: every open window is
+/// cut to the run's span, `(t_0, T]`, as that build did. A window the
+/// carry does not account for (one inconsistent with the start) is cut
+/// the same way, with a warning.
+fn carried_windows(
+    scenario: &RFullConfig,
+    carry: &Carry,
+    warnings: &mut Vec<String>,
+) -> Vec<CarriedFixings> {
+    let t0 = scenario.start;
+    let delta = crate::rm2::constants().reference.fixing_interval.0;
+    let cal = &scenario.calendar;
+    let Ok(grid) = xynthex_core::calendar::grid_at(cal, t0, true) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for n in grid.option_days() {
+        let Ok(expiry) = cal.expiry(n) else {
+            continue;
+        };
+        let Some(open) = expiry.0.checked_sub(scenario.window.0) else {
+            continue;
+        };
+        if open >= t0.0 || delta == 0 {
+            // Not open at the start: the run takes the whole window.
+            continue;
+        }
+        let cut = |why: &str| {
+            format!(
+                "the settlement window of expiry {} is cut to this run: {why}",
+                expiry.0
+            )
+        };
+        let recorded = carry
+            .windows
+            .as_ref()
+            .and_then(|ws| ws.iter().find(|w| w.expiry == expiry));
+        let (start, count, sum) = match (&carry.windows, recorded) {
+            // A carry an older build wrote: cut, as that build did.
+            (None, _) => continue,
+            (Some(_), Some(w)) => (w.start.0, w.count, w.sum),
+            (Some(_), None) if open >= carry.t.0 => (open, 0, Decimal::ZERO),
+            (Some(_), None) => {
+                warnings.push(cut("the carry does not record its fixings"));
+                continue;
+            }
+        };
+        let last = count.checked_mul(delta).and_then(|d| start.checked_add(d));
+        let Some(last) = last.filter(|l| {
+            start >= open
+                && *l <= t0.0
+                && (expiry.0 - start).is_multiple_of(delta)
+                && (t0.0 - l).is_multiple_of(delta)
+        }) else {
+            warnings.push(cut("its carried fixings do not end at the start"));
+            continue;
+        };
+        let gap = (t0.0 - last) / delta;
+        let filled = Decimal::from(gap)
+            .checked_mul(carry.index)
+            .and_then(|g| g.checked_add(sum));
+        let (Some(sum), Some(count)) = (filled, count.checked_add(gap)) else {
+            warnings.push(cut("its sum overflows"));
+            continue;
+        };
+        if count == 0 {
+            continue;
+        }
+        if gap > 1 {
+            warnings.push(format!(
+                "the settlement window of expiry {}: {gap} sample(s) between the previous run's last fixing and the start fixed at the carried index {}",
+                expiry.0, carry.index
+            ));
+        }
+        out.push(CarriedFixings {
+            expiry,
+            start: SimTime(start),
+            count,
+            sum,
+        });
+    }
+    out
+}
+
+/// The settlement windows open at a run's end (ADR 0025 addendum): each
+/// window of an expiry after `t` that opened before `t`, with the samples
+/// fixed by then. A window whose sum no `Decimal` holds exactly is left
+/// out: the next run cuts it to its own span.
+fn open_windows(live: &crate::rfull::RFullRun, t: SimTime) -> Vec<CarriedFixings> {
+    live.venue
+        .references()
+        .windows()
+        .filter(|w| w.start() < t && w.expiry() > t)
+        .filter_map(|w| {
+            Some(CarriedFixings {
+                expiry: w.expiry(),
+                start: w.start(),
+                count: w.fixed_count(),
+                sum: w.exact_sum().ok()?,
+            })
+        })
+        .collect()
 }
 
 /// The first option expiry listed at the scenario's start, the one
@@ -1941,9 +2141,15 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         let _ = hub.join();
     }
     // Every fill reached the history writer with the hub's end; the run's
-    // row ends before the edges stop (the WS edge closes the writer).
+    // row ends before the edges stop (the WS edge closes the writer), with
+    // each account's last report store position (QA 50).
     if let Some(sink) = &account_sink {
-        sink.ended(unix_ns(), end_t.0);
+        sink.ended(
+            unix_ns(),
+            end_t.0,
+            registry.as_ref(),
+            scenario.external.iter().map(|e| e.account),
+        );
     }
     // The edges' sessions had the protocol's end message from the hub's
     // seal notice; now they stop, before the `diag/` writer is joined:
@@ -2004,9 +2210,14 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     })
 }
 
-/// The carry of a run that ended: `None` if it applied no fundamental
-/// step.
-fn carry_of(preset: &str, scenario: &RFullConfig, live: &crate::rfull::RFullRun) -> Option<Carry> {
+/// The carry of a run that ended (what `serve` writes to `carry.json`
+/// once the run is committed): `None` if it applied no fundamental step.
+#[must_use]
+pub fn carry_of(
+    preset: &str,
+    scenario: &RFullConfig,
+    live: &crate::rfull::RFullRun,
+) -> Option<Carry> {
     let t = live.results.as_ref().and_then(|r| r.final_t)?;
     let fundamental = live.venue.fundamental()?;
     Some(Carry {
@@ -2015,6 +2226,7 @@ fn carry_of(preset: &str, scenario: &RFullConfig, live: &crate::rfull::RFullRun)
         fundamental,
         preset: preset.to_owned(),
         identity: scenario_identity(preset, scenario),
+        windows: Some(open_windows(live, t)),
     })
 }
 
@@ -2256,8 +2468,9 @@ pub struct BadConfigFile(pub &'static str);
 /// minutes), `rm3_days` (with `length` in days), `rm3`, `b4` and
 /// `continuous` (XM9-M4; an optional `length` in days, none for a run
 /// with no end in practice).
-/// `seconds` and `short` run with [`MarketProfile::LIQUID`] (XM8-26): a
-/// live market a trader can read, several levels a side and an option
+/// `seconds` and `short` run with [`MarketProfile::LAYERED`] (XM8-26): a
+/// live market a trader can read, several makers on every linear book
+/// resting depth at different distances from the mark, and an option
 /// surface at the fundamental's volatility. A feed's
 /// `set` is `"listed"`, `{ "fixed": [ids] }` or `{ "options_of": ns }`; its
 /// `latency` `{ "fixed_ns": n }` or `{ "floor_ns": n, "mean_ns": n }`. Every
@@ -2304,14 +2517,17 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // next run (`RFullConfig::first_funding`). ADR 0025: the run holds
         // the expiries in its span and settles them, lists the next ones
         // and its agents follow the grid (`RFullConfig::rolls_in_run`).
+        // feat/takers: the live taker population (`TakerProfile::live`).
         "seconds" => RFullConfig::seconds(seed, length()?)
-            .with_market(MarketProfile::LIQUID)
+            .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
-            .with_roll(),
+            .with_roll()
+            .with_takers(crate::takers::TakerProfile::live()),
         "short" => RFullConfig::short(seed, length()?)
-            .with_market(MarketProfile::LIQUID)
+            .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
-            .with_roll(),
+            .with_roll()
+            .with_takers(crate::takers::TakerProfile::live()),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.
@@ -2364,6 +2580,9 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
                 .filter(|n| *n >= 1)
                 .ok_or(bad("scenario.bots.takers"))?;
             scenario.noise_traders = takers;
+            // A count of the operator's: B4's identical noise traders, in
+            // place of a preset's taker population.
+            scenario.takers = None;
         }
     }
     let empty = Vec::new();
@@ -3495,11 +3714,55 @@ mod tests {
         assert_eq!(terms.first.0 - c.start.0, 20_640_000_000_000, "16:00");
     }
 
+    /// The identity of the `serve` presets is the one of the build before
+    /// the roster of linear makers (1.2.12, whose values are pinned here):
+    /// the first run after a deploy continues the carry (index, clock,
+    /// start) of the run before it, and a run with another roster does
+    /// too. Another surface, spread or size is another scenario.
+    #[test]
+    fn the_roster_of_makers_is_not_in_the_continuity_identity() {
+        use crate::rfull::MarketProfile;
+        let scenario = |preset: &str| {
+            let text = format!(
+                r#"{{ "scenario": {{ "preset": "{preset}", "seed": 7, "length": 20 }},
+                    "run_dir": "/tmp/x", "speed": "1", "gateway": {{}} }}"#
+            );
+            parse_config(&text).expect("valid config").scenario
+        };
+        let seconds = scenario("seconds");
+        assert_eq!(seconds.market, Some(MarketProfile::LAYERED));
+        assert_eq!(
+            scenario_identity("seconds", &seconds),
+            "eeb065984ff359c077447c81f3f0fc61"
+        );
+        assert_eq!(
+            scenario_identity("short", &scenario("short")),
+            "4c4c8e949cb1b9781bf94aaf85d3d019"
+        );
+        let with = |m: MarketProfile| RFullConfig {
+            market: Some(m),
+            ..seconds.clone()
+        };
+        assert_eq!(
+            scenario_identity("seconds", &with(MarketProfile::LIQUID)),
+            scenario_identity("seconds", &seconds)
+        );
+        let wider = MarketProfile {
+            linear_half_spread: Decimal::new(2, 4),
+            ..MarketProfile::LAYERED
+        };
+        assert_ne!(
+            scenario_identity("seconds", &with(wider)),
+            scenario_identity("seconds", &seconds)
+        );
+    }
+
     /// QA item 58: each run of the `seconds` preset continues the
     /// simulated clock of the one before (soft continuity), but its funding
     /// was armed `H` after its own start, so no run ever funded and the
     /// countdown restarted at every run. The preset funds on the epoch grid
-    /// of `H` (ECON 15.3) and records it (fundamental block version 14):
+    /// of `H` (ECON 15.3) and records it (fundamental block version 15,
+    /// which funds on the grid as version 14):
     /// over consecutive 20 minute runs continued from their carries, the
     /// next funding instant stays put and the countdown goes down from run
     /// to run. From 09:00 every 21st run ends on a grid instant, which it
@@ -3537,8 +3800,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_GRID,
-            "recorded, so a replay rebuilds the grid"
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION,
+            "recorded, so a replay rebuilds the grid, the makers and the takers"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.
@@ -3556,6 +3819,7 @@ mod tests {
                 fundamental: Decimal::ONE_THOUSAND,
                 preset: "seconds".to_owned(),
                 identity: identity.clone(),
+                windows: None,
             }
             .write(&runs.join(CARRY_FILE))
             .expect("carry");

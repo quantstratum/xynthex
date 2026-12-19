@@ -593,7 +593,16 @@ fn expiry(e: &ExpiryRecord, out: Out<'_>) -> R {
     e.fixings.encode(out)?;
     e.stale_count.encode(out)?;
     (e.settlements.len() as u64).encode(out)?;
-    e.settlements.iter().try_for_each(|s| settlement(s, out))
+    e.settlements.iter().try_for_each(|s| settlement(s, out))?;
+    // The samples earlier runs fixed (ADR 0025 addendum), only when there
+    // are some: every other record keeps its bytes.
+    match e.carried {
+        Some((count, sum)) => {
+            count.encode(out)?;
+            sum.encode(out)
+        }
+        None => Ok(()),
+    }
 }
 
 fn collateral(c: &CollateralView, out: Out<'_>) -> R {

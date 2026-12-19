@@ -2,8 +2,11 @@
 // simulated event time. Prices stay ticks and quantities lots (`bigint`):
 // the chart turns them into geometry, never into shown text.
 //
-// The store keeps one-second bars per instrument, bounded; a timeframe is
-// an aggregation of them (`aggregate`). The history before the client
+// The store keeps one-second bars per instrument, bounded (the live edge,
+// the run's totals and the 1s chart). A coarser timeframe the chart shows
+// has a series of its own, of bars that wide (`CandleSeries` with
+// `seconds`), read from the server at that timeframe so its history is
+// not bounded by the one-second bars kept. The history before the client
 // connected comes from `GET /api/v1/candles` (XM8-24): its first page is
 // merged at its cut (`instSeq`), older pages go in front.
 
@@ -25,12 +28,25 @@ export interface Candle {
 export const NS_PER_SECOND = 1_000_000_000n;
 /** One-second bars kept per instrument: two hours of simulated time. */
 export const BASE_KEPT = 7_200;
+/**
+ * Bars kept per coarser timeframe series (five pages of the server's
+ * 2,000): older pages are read as the chart scrolls back, up to this.
+ */
+export const FRAME_KEPT = 10_000;
+/**
+ * Bars a coarser timeframe series reads on its own before the chart
+ * scrolls back: enough for the chart and the indicators' warm up.
+ */
+export const FRAME_AUTO = 500;
 /** The timeframes offered, in seconds. */
-export const TIMEFRAMES = [1, 5, 15, 60, 300, 900] as const;
+export const TIMEFRAMES = [1, 5, 15, 60, 300, 900, 3_600, 14_400, 86_400] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
 export function timeframeLabel(s: Timeframe): string {
-  return s < 60 ? `${s}s` : `${s / 60}m`;
+  if (s < 60) return `${s}s`;
+  if (s < 3_600) return `${s / 60}m`;
+  if (s < 86_400) return `${s / 3_600}h`;
+  return `${s / 86_400}d`;
 }
 
 function bucket(t: bigint, width: bigint): bigint {
@@ -65,7 +81,7 @@ function first(t: bigint, price: Ticks, qty: Lots): Candle {
 
 /** A history page in the store's units (`GET /api/v1/candles`, XM8-24). */
 export interface HistoryPage {
-  /** One-second bars, oldest first. */
+  /** Bars of the series' timeframe (one second for the base series), oldest first. */
   readonly bars: readonly Candle[];
   /** Bars before the first one exist. */
   readonly older: boolean;
@@ -100,8 +116,17 @@ interface Early {
   readonly qty: Lots;
 }
 
-/** One instrument's one-second bars, appended in place. */
+/**
+ * One instrument's bars of one timeframe, appended in place: one second
+ * by default (the base series), or `seconds` wide.
+ */
 export class CandleSeries {
+  /** The bar width, ns. */
+  private readonly width: bigint;
+  /** Bars kept at most: the oldest go past it. */
+  private readonly kept: number;
+  /** Older pages are read on their own while fewer bars than this are held. */
+  private readonly auto: number;
   private list: Candle[] = [];
   private shapeN = 0;
   private sum: Totals | null = null;
@@ -120,6 +145,21 @@ export class CandleSeries {
   private state: HistoryState = 'none';
   /** The generation a history load is running for, if any. */
   loadingGen: number | null = null;
+  /** An older page asked for by the chart is on its way. */
+  olderLoading = false;
+  /** A history page has been merged since the last `clear` (the bars are the server's). */
+  private merged = false;
+
+  constructor(seconds = 1, kept = BASE_KEPT, auto = kept) {
+    this.width = secondsToNs(seconds);
+    this.kept = kept;
+    this.auto = Math.min(auto, kept);
+  }
+
+  /** History was merged once (it may be loading again after a restart). */
+  hasHistory(): boolean {
+    return this.merged;
+  }
 
   /** Where the history stands. */
   historyState(): HistoryState {
@@ -162,9 +202,14 @@ export class CandleSeries {
     return this.cutSeq;
   }
 
-  /** Older history exists and the bars kept have room for it. */
+  /** Older history exists and is read without being asked: fewer bars than `auto` are held. */
   wantsOlder(): boolean {
-    return this.cutSeq !== null && this.olderLeft && this.list.length < BASE_KEPT;
+    return this.hasOlder() && this.list.length < this.auto;
+  }
+
+  /** Older history exists and the bars kept have room for it (the chart scrolled back). */
+  hasOlder(): boolean {
+    return this.cutSeq !== null && this.olderLeft && this.list.length < this.kept;
   }
 
   /**
@@ -193,9 +238,10 @@ export class CandleSeries {
     if (this.snapshotSeq !== null && page.viewSeq < this.snapshotSeq) return 'behind';
     const early = this.early;
     this.early = [];
-    this.list = page.bars.slice(-BASE_KEPT);
+    this.list = page.bars.slice(-this.kept);
     this.cutSeq = page.cut;
-    this.olderLeft = page.older || page.bars.length > BASE_KEPT;
+    this.merged = true;
+    this.olderLeft = page.older || page.bars.length > this.kept;
     const head = this.list[0];
     this.sum =
       head === undefined || page.volume === 0n
@@ -221,7 +267,7 @@ export class CandleSeries {
     if (gen !== this.gen || this.cutSeq === null) return false;
     const firstT = this.list[0]?.t;
     const before = page.bars.filter((b) => firstT === undefined || b.t < firstT);
-    const room = BASE_KEPT - this.list.length;
+    const room = this.kept - this.list.length;
     const taken = room <= 0 ? [] : before.slice(-room);
     this.list = [...taken, ...this.list];
     this.olderLeft = page.older && taken.length === before.length;
@@ -245,13 +291,17 @@ export class CandleSeries {
     return this.shapeN;
   }
 
-  /** Every trade seen since connecting (or the last clear), independent of the bars kept. */
+  /**
+   * Every trade seen since connecting (or the last clear), independent of
+   * the bars kept. The run's figures read the base (one second) series'.
+   */
   totals(): Totals | null {
     return this.sum;
   }
 
   clear(): void {
     this.list = [];
+    this.merged = false;
     this.sum = null;
     this.gen += 1;
     this.cutSeq = null;
@@ -295,7 +345,7 @@ export class CandleSeries {
 
   private fold(t: bigint, price: Ticks, qty: Lots): void {
     this.count(t, price, qty);
-    const b = bucket(t, NS_PER_SECOND);
+    const b = bucket(t, this.width);
     const last = this.list.at(-1);
     if (last === undefined || b > last.t) {
       this.list.push(first(b, price, qty));
@@ -322,16 +372,16 @@ export class CandleSeries {
       else hi = mid - 1;
     }
     // Older than every bar kept, with the list full: it would be dropped at once.
-    if (lo === 0 && this.list.length >= BASE_KEPT) return;
+    if (lo === 0 && this.list.length >= this.kept) return;
     this.list.splice(lo, 0, first(b, price, qty));
     this.shapeN += 1;
     this.trim();
   }
 
-  /** Keep at most `BASE_KEPT` bars, dropping the oldest. */
+  /** Keep at most `kept` bars, dropping the oldest. */
   private trim(): void {
-    if (this.list.length <= BASE_KEPT) return;
-    this.list.splice(0, this.list.length - BASE_KEPT);
+    if (this.list.length <= this.kept) return;
+    this.list.splice(0, this.list.length - this.kept);
     this.shapeN += 1;
   }
 }
