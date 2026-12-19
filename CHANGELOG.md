@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The chart, switched to another instrument at a timeframe above one second, showed only the bars folded from the one second history (two hours: about eight bars at 15m) until a reload. The chart asked for the timeframe's history before the instrument's first message, when the store had no state for it, and the ask was dropped; it is now kept and applied when the state is made, so the timeframe reads its own history from the server.
+
 ## [1.2.13] - 2026-12-19
 
 ### Changed
