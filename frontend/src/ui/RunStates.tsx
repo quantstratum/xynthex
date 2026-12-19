@@ -817,25 +817,19 @@ export function canReopen(orders: OrdersClient): boolean {
 }
 
 /**
- * The run change notice offers "Reopen order session" (QA 54): the ticket
- * then leaves its own out, so the screen has one such button, not two.
- */
-export const runChangeReopens = (orders: OrdersClient): boolean =>
-  orders.runChange() !== null && canReopen(orders);
-
-/**
  * The run changed while signed in (QA 46, QA 54): one notice under the top
  * bar, in place of a reopen banner and a run change banner that said the
  * same twice. Balances and open positions carry on from one run to the
  * next; open orders and triggers end with their run (ADR 0026). With what
  * the client knew the account held: "Run d404·494f ended: your 1 order
  * was cancelled; your balances and 1 position carry on into run
- * 7e1c·0a2b", Reopen while there is a session to reopen, and Dismiss.
- * With nothing known held it says "New run started: your balances and
- * positions carry on; open orders end with each run" beside Reopen
- * alone, and goes once the session is open again
- * (docs/user/web-accounts.md, Runs). A held position whose expiry passed
- * between the runs does not carry on: it is settled at the run change,
+ * 7e1c·0a2b", and Dismiss. With nothing known held it says "New run
+ * started: your balances and positions carry on; open orders end with
+ * each run", and goes once the session is open again
+ * (docs/user/web-accounts.md, Runs). It only informs: a session open at
+ * the run's end reopens by itself in the new run, and when it does not
+ * the order ticket offers "Reopen order session", where the user trades.
+ * A held position whose expiry passed between the runs does not carry on: it is settled at the run change,
  * and the notice says how many ("1 position settled at the run change";
  * the settlement itself is in Account events).
  */
@@ -864,14 +858,12 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   const change = orders.runChange();
   if (change === null) return null;
   const held = heldText(change.held);
-  const reopen = canReopen(orders);
   // The new run's settlements of carried positions whose expiry passed
   // between the runs (ADR 0026).
   const settled = settledAtRunStart(orders.account.settlements());
   // Nothing was closed or settled and the session is open again (or there
   // is none to reopen in this run): nothing left to say or do.
-  if (held === null && settled === 0 && !reopen && orders.hadSession()) return null;
-  const st = orders.account.sessionState();
+  if (held === null && settled === 0 && !canReopen(orders) && orders.hadSession()) return null;
   return (
     <div className={styles.runChange} role="status" aria-label="run changed">
       <span className={styles.runChangeIcon} aria-hidden="true">
@@ -899,30 +891,15 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
           </>
         )}
       </span>
-      {reopen && (
-        <button
-          type="button"
-          className={`${ui.button} ${ui.small}`}
-          disabled={st === 'opening' || orders.reopening()}
-          title={`Reopen the order session to trade${codOnReopen(orders.preferredCod())}`}
-          onClick={() => {
-            orders.openSession(orders.preferredCod());
-          }}
-        >
-          {st === 'opening' || orders.reopening() ? 'Reopening…' : 'Reopen order session'}
-        </button>
-      )}
-      {(held !== null || settled > 0 || !reopen) && (
-        <button
-          type="button"
-          className={`${ui.button} ${ui.small} ${ui.ghostButton}`}
-          onClick={() => {
-            orders.dismissRunChange();
-          }}
-        >
-          Dismiss
-        </button>
-      )}
+      <button
+        type="button"
+        className={`${ui.button} ${ui.small} ${ui.ghostButton}`}
+        onClick={() => {
+          orders.dismissRunChange();
+        }}
+      >
+        Dismiss
+      </button>
     </div>
   );
 }
@@ -946,7 +923,8 @@ export function ReconnectBanner({
   if (!marketLost && !ordersLost) {
     // Back after a reconnect: the session is not reopened by itself (ADR
     // 0015 decision 11, gateway.md 13.8.4); offer it here too. After a run
-    // change the run change notice offers it instead (QA 54): one notice.
+    // change the order ticket offers it (the session reopens by itself
+    // when it was open at the run's end); the run change notice informs.
     const st = orders.account.sessionState();
     if (!canReopen(orders) || orders.newRunSinceSession() || orders.runChange() !== null) {
       return null;
