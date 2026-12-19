@@ -23,6 +23,7 @@ import {
   themeStorage,
 } from './ui/theme';
 import { clearRoute } from './ui/selection';
+import { NewVersionNotice } from './ui/newVersion';
 import { browserReloadEnv, importOrReload, StaleBuildBoundary } from './ui/staleBuild';
 import { connectingProps, TokenGate, type LoginChoice } from './ui/TokenGate';
 import { tokenAction } from './ui/tokenStore';
@@ -370,6 +371,7 @@ if (root) {
   createRoot(root).render(
     <StrictMode>
       <Root />
+      <NewVersionNotice />
     </StrictMode>,
   );
 }
