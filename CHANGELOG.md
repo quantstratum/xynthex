@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The chart switched to a timeframe with few bars (XYZ-PERP from 15m to 1d: six daily bars) kept the spacing it had, so the bars stood 1 or 2 px wide against the right edge and most of the width was empty. When the timeframe changes, and on the chart's first bars, the bars are now fitted to the width: few bars are drawn wider (at most 48 px a bar), many keep the default spacing with the newest bar at the right. Within a timeframe the fit follows new bars, a page of history and a resize only while the user has not zoomed; a zoom of the user's is kept until the timeframe changes (QA N22).
+
 ## [1.2.18] - 2026-12-19
 
 ### Fixed

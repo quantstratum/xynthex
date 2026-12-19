@@ -86,6 +86,9 @@ vi.mock('lightweight-charts', () => {
       seen.onRange.push(f);
     },
     getVisibleLogicalRange: () => seen.range,
+    // Not laid out: no fit of the bars to the width (QA N22).
+    subscribeSizeChange: () => undefined,
+    width: () => 0,
     options: () => ({ rightOffset: 6.5 }),
     scrollToPosition: (at: number, animated: boolean) => {
       seen.realtime += 1;

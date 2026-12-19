@@ -12,7 +12,9 @@
 // last bar of each series; the data is set again only when the timeframe
 // changes, a pane is added, or a bar other than the last one changed (the
 // series' shape). Overlays are shown and hidden in place, so the zoom and
-// scroll survive; colours are read once per theme.
+// scroll survive; colours are read once per theme. A timeframe's first
+// bars are fitted to the width (QA N22, `barFit.ts`): few bars drawn wider,
+// many at the default spacing with the newest at the right.
 
 import {
   CandlestickSeries,
@@ -80,6 +82,13 @@ import { Icon } from '../Icon';
 import { signTone } from '../tone';
 import { Dropdown } from '../popover';
 import { themeStorage, useThemeName } from '../theme';
+import {
+  BAR_SPACING_PX,
+  fitBarSpacing,
+  shouldFit,
+  TIME_LABEL_ROOM_PX,
+  type BarFit,
+} from './barFit';
 import {
   OVERLAY_IDS,
   readChartPrefs,
@@ -1024,6 +1033,23 @@ interface Pushed {
   readonly panes: string;
 }
 
+/**
+ * QA N22: the bars fitted to the time scale's width (`fitBarSpacing`) when
+ * `shouldFit` says so, scrolled to the newest bar with the time label's
+ * room right of it, kept in bars as the chart opens it.
+ */
+function fitBars(x: Handles, tf: Timeframe, n: number, last: { current: BarFit | null }) {
+  const t = x.chart.timeScale();
+  const width = t.width();
+  if (!shouldFit(last.current, tf, n, t.options().barSpacing, width)) return;
+  const barSpacing = fitBarSpacing(n, width);
+  const rightOffset = TIME_LABEL_ROOM_PX / barSpacing;
+  t.applyOptions({ barSpacing, rightOffset });
+  t.scrollToPosition(rightOffset, false);
+  // As the library keeps it (it clamps to its own bounds).
+  last.current = { tf, spacing: t.options().barSpacing };
+}
+
 /** The lightweight-charts canvas, built once per instrument and run. */
 function Canvas({
   instrument,
@@ -1061,6 +1087,8 @@ function Canvas({
   const sessionVersion = useAccountVersion(orders, 'session');
   /** The bars pushed to the chart: the newest one's logical index is this less one. */
   const barCount = useRef(0);
+  /** The last fit of the bars to the width (QA N22). */
+  const lastFit = useRef<BarFit | null>(null);
   /** The latest `onOlder`, for the range listener made once. */
   const olderRef = useRef(onOlder);
   useEffect(() => {
@@ -1170,6 +1198,13 @@ function Canvas({
       if (range !== null && range.from < OLDER_AT_BARS) olderRef.current();
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    // The width known (`autoSize` lays the chart out after it is made) or
+    // changed: the bars fitted again unless the user zoomed (QA N22).
+    chart.timeScale().subscribeSizeChange(() => {
+      const x = h.current;
+      const at = pushed.current;
+      if (x !== null && at !== null) fitBars(x, at.tf, at.n, lastFit);
+    });
     return () => {
       if (frame.current !== 0) cancelAnimationFrame(frame.current);
       h.current = null;
@@ -1449,6 +1484,7 @@ function Canvas({
           color: q.value >= 0 ? p.buyDepth : p.sellDepth,
         })),
       );
+      fitBars(x, tf, g.length, lastFit);
       return;
     }
     // The bar that was last (it may have changed since), then a new one.
@@ -1471,6 +1507,7 @@ function Canvas({
         });
       }
     }
+    fitBars(x, tf, g.length, lastFit);
   }, [g, lines, tf, shape, on, palette]);
 
   // Your open orders as price lines.
@@ -1895,18 +1932,7 @@ export function orderTagSpot(
   return { y: at, edge: null };
 }
 
-/**
- * Room right of the newest bar, in px: half the widest time label
- * ("09:33:15", 8 digits at the axis's 11 px) and a margin, so a label on
- * the newest bar is drawn whole.
- */
-export const TIME_LABEL_ROOM_PX = 40;
-/**
- * The bars' spacing as the chart opens (the library's default), which the
- * room is counted against: the room is given in bars (`rightOffset`), as
- * `rightOffsetPixels` hung the page in lightweight-charts 5.3.
- */
-const BAR_SPACING_PX = 6;
+export { TIME_LABEL_ROOM_PX };
 
 /** Each oscillator pane's height (RSI, MACD), as the design draws them. */
 export const OSCILLATOR_PANE_PX = 110;
