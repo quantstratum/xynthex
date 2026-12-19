@@ -108,13 +108,7 @@ import { useCompact, usePrinting, useStoreKey } from './hooks';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
-import {
-  HISTORY_NOT_LOADED,
-  NOT_KNOWN,
-  OPEN_ONLY_TITLE,
-  runChangeReopens,
-  runRealizedTotal,
-} from './RunStates';
+import { HISTORY_NOT_LOADED, NOT_KNOWN, OPEN_ONLY_TITLE, runRealizedTotal } from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
 import {
@@ -1162,34 +1156,28 @@ export function TicketPanel({
                   <>
                     {/* The chain's ticket: the choice is taped with the session, so it stays in view here. */}
                     {trim && codBox}
-                    {runChangeReopens(orders) ? (
-                      // The run change notice over the screen has the button (QA 54): one, not two.
-                      <p className={`${ui.caption} ${ui.secondary} ${styles.reopenHint}`}>
-                        Reopen the order session from the notice above to trade.
-                      </p>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`${ui.button} ${ui.block} ${ui.large}`}
-                        disabled={
-                          session === 'opening' ||
-                          reopening ||
-                          session === 'closing' ||
-                          orders.account.runEnded() ||
-                          orders.openRetryAt() !== null
-                        }
-                        title="Open order session: one per connection"
-                        onClick={() => {
-                          if (orders.openSession(cod)) holdFocus('field');
-                        }}
-                      >
-                        {session === 'opening' || reopening
-                          ? 'Opening the order session…'
-                          : orders.hadSession()
-                            ? 'Reopen order session'
-                            : 'Open order session'}
-                      </button>
-                    )}
+                    {/* Its own Reopen, after a run change too: the ticket is where the user trades. */}
+                    <button
+                      type="button"
+                      className={`${ui.button} ${ui.block} ${ui.large}`}
+                      disabled={
+                        session === 'opening' ||
+                        reopening ||
+                        session === 'closing' ||
+                        orders.account.runEnded() ||
+                        orders.openRetryAt() !== null
+                      }
+                      title="Open order session: one per connection"
+                      onClick={() => {
+                        if (orders.openSession(cod)) holdFocus('field');
+                      }}
+                    >
+                      {session === 'opening' || reopening
+                        ? 'Opening the order session…'
+                        : orders.hadSession()
+                          ? 'Reopen order session'
+                          : 'Open order session'}
+                    </button>
                   </>
                 ) : (
                   <button

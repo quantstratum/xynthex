@@ -818,14 +818,3 @@ table td.sideCell {
     display: none;
   }
 }
-
-/* Where the run change notice has the Reopen button (QA 54): the ticket
-   says where it is, in the button's place and height. */
-.reopenHint {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 40px;
-  margin: 0;
-  text-align: center;
-}

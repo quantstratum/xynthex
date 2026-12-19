@@ -80,7 +80,7 @@ positions it ended the previous run with (ADR 0026):
 | open orders and triggers | cancelled when the run ends; place them again |
 | fills and reports | the new run's only in the web app and on the WebSocket; an earlier run's fills stay readable over REST (`GET /api/v1/runs`, then `GET /api/v1/fills?runId=`, [REST order entry](rest-orders.md)), the newest 100,000 per account by default, and the previous run's realised profit and loss, fees and funding are `previousRun` of `GET /api/v1/account` |
 | sequence numbers (`seq`, `acctSeq`) | start again from 0 |
-| order sessions (web, WebSocket, FIX, SBE, REST) | closed with the run; open a new one |
+| order sessions (web, WebSocket, FIX, SBE, REST) | closed with the run; open a new one (the web app reopens its own, below) |
 | the account, its id, its API keys, the sign-in token, the browser session | kept |
 | candles and market history | kept, by symbol (`GET /api/v1/candles` reaches back before the run) |
 
@@ -97,7 +97,16 @@ In the web app a notice under the top bar says the run changed and that
 the balances and positions carry on; when the account had open orders it
 also counts those that were cancelled, and when a position was settled
 at the run change it counts those too ("1 position settled at the run
-change"); each is in Account events.
+change"); each is in Account events. The notice only informs, and
+Dismiss closes it.
+
+The web app's order session goes on into the next run: a session that
+was open when the run ended is opened again in the new run, with the
+same Cancel on disconnect choice, as soon as that run is live (a run in
+`starting` takes no session). A session you closed yourself stays
+closed. When the new run refuses the reopen (a busy venue is retried by
+itself for a while), the order ticket shows **Reopen order session** in
+place of Buy or Sell; one click opens it.
 
 **Expiries settle inside a run.** Dated instruments expire at 08:00 UTC
 of the simulated calendar: daily options every day, the weekly future

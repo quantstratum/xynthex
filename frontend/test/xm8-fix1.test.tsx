@@ -1796,6 +1796,11 @@ describe('reopen after a reconnect, never by itself', () => {
         <TicketPanel orders={orders} instrument={instrument} />
       </>,
     );
+    // The same run, live: a reconnect inside a run reopens nothing by itself.
+    act(() => {
+      orders.runLive('r');
+    });
+    expect(orders.resumePending()).toBe(false);
     expect(again.sent.some((m) => (m as { type: string }).type === 'openSession')).toBe(false);
     const buttons = screen.getAllByRole('button', { name: 'Reopen order session' });
     expect(buttons.length).toBe(2);
@@ -3864,7 +3869,7 @@ describe('money on screen is rounded half to even, on every panel', () => {
 });
 
 describe('a new run says so in the run change notice, not the reopen banner (QA 54)', () => {
-  it('one notice with Reopen and the COD of the reopen; the reconnect banner says nothing', () => {
+  it('one notice that only informs; the session reopens with its COD once the run is live', () => {
     const { net, timers, market, orders, ms, os } = clients();
     ms.open();
     ms.emit(welcome());
@@ -3892,8 +3897,15 @@ describe('a new run says so in the run change notice, not the reopen banner (QA 
     expect(banner.getAttribute('aria-label')).toBe('run changed');
     expect(document.body.textContent).not.toContain('A new run started');
     expect(document.body.textContent).not.toContain('closed by the reconnect');
-    const reopen = screen.getByRole('button', { name: 'Reopen order session' });
-    expect(reopen.title).toContain('Cancel on disconnect off');
+    // The notice has no Reopen: the session reopens by itself, else the ticket offers it.
+    expect(screen.queryByRole('button', { name: 'Reopen order session' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy();
+    const next = net.last();
+    expect(next.sent.some((m) => (m as { type: string }).type === 'openSession')).toBe(false);
+    act(() => {
+      orders.runLive('r2');
+    });
+    expect(next.sent.at(-1)).toMatchObject({ type: 'openSession', cod: 'off' });
   });
 });
 

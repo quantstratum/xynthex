@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.16] - 2026-12-19
+
+### Fixed
+
+- After a run change the order ticket could lose its Buy and Sell button for good: it said "Reopen the order session from the notice above to trade", and that notice, under the top bar, was easy to miss, so a user could not trade again in the new run. The web app now reopens the order session by itself in the new run when it was open at the end of the previous one (not closed by the user), with the same Cancel on disconnect choice, once the new run is live (a run in `starting` takes no session). The reopen is tried once: a busy refusal is retried as any open's, and after any other refusal the order ticket shows its own **Reopen order session** button. The ticket now always has that button when the session can be reopened, and the run change notice only informs (balances and positions carry on, open orders were cancelled) with Dismiss; it has no Reopen button any more.
+
 ## [1.2.15] - 2026-12-19
 
 ### Changed
