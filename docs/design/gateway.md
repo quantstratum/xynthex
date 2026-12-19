@@ -448,6 +448,30 @@ session (section 8.4, D6).
    class 0 at `t_adm`, so the open would be dispatched first and the
    core would refuse it (review B2). The core's `SessionLimit` check
    stays as a backstop (I18).
+
+   2a. **Takeover.** A logon over the limit may ask to take the
+   account's session over (WS `openSession` with `takeover`, section
+   13.8.4; `Registry::logon_takeover`). The registry then closes the
+   oldest open interactive sessions of the account the logon proved, as
+   many as free one slot, each with its one close `SessionClose {
+   Logout }` (the close a client's own logout pushes: its cancel on
+   disconnect applies to its orders, and its edge hears its
+   `SessionClosed`), and holds the logon, with the freed slot reserved
+   for it, until the hub has seen those `SessionClosed`; only then does
+   it push the logon's `SessionOpen` (step 3). So the core sees what a
+   logout of the other client followed by this logon would give it: a
+   class 3 close, then a class 0 open admitted after the close was
+   dispatched; the open is never refused with the core's `SessionLimit`,
+   and nothing in the tape says takeover. A session of another account,
+   a REST session (ADR 0022) and a pending open are never closed: when
+   the slots are held only by those, or another takeover of the account
+   is waiting, the logon is refused `SessionLimit` as without the flag.
+   A takeover whose logon is gone before its slot frees (the edge's
+   `open_wait` ended) pushes no open. The edge of a taken over session
+   learns it from its `GatewaySession::taken_over`; the WS edge sends
+   that session `sessionClosed` with `closeReason` `takenOver` (section
+   13.8.4), while the report in the store and a later recovery say
+   `logout`, the core's reason. Without the flag nothing changes.
 3. The edge pushes `SessionOpen { account, cancel_on_disconnect }` with
    `from = PendingSession { account }` and a registry `trace`.
 4. The driver admits it as a class 0 input at `t_adm`, with no latency
@@ -3247,7 +3271,12 @@ which the feed answers 503 for the rest of the run.
 On a `welcome` with an account, the client may open **one** order
 session per WS connection:
 
-- `{"type":"openSession","id":n,"cod":"accountDefault"|"on"|"off"}`:
+- `{"type":"openSession","id":n,"cod":"accountDefault"|"on"|"off"}`,
+  with an optional `"takeover":true` (false when absent; section 5.2
+  step 2a: over the account's limit, the account's session held by
+  another connection is closed as a `Logout`, with its cancel on
+  disconnect, and this one opens once that close is seen; that session's
+  connection gets `sessionClosed` with `closeReason` `takenOver`):
   the edge follows section 5.2 (registry limit, `SessionOpen`, wait for
   the pairing) and answers `sessionInfo {session, account, cod,
   cashDecimals, xyzQuantum}` or `error {id, reason}` (`SessionLimit` at

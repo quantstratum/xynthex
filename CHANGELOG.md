@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- An order session can be taken over. An account has one order session at a time, and another browser tab or device of the same account may hold it; a new open was then refused with `SessionLimit`. WS `openSession` takes an optional `"takeover":true`: when the account is at its session limit, the gateway closes the account's session held by the other connection (as that client's logout, so its cancel on disconnect cancels its open orders) and opens the new one once that close is seen. The core sees a close followed by an open, as before, and nothing new is taped; the open is never refused by the core. Only sessions of the account the token proves are closed, never a REST session; without the flag nothing changes. The connection whose session was taken over receives `sessionClosed` with `closeReason` `takenOver` (`logout` in the stored reports). In the web app, a `SessionLimit` refusal in the order ticket now offers **Take over session**, which says that the other tab or device loses its session and that its orders are cancelled when its cancel on disconnect is on (gateway.md 5.2 step 2a, 13.8.4).
+
+### Fixed
+
+- In production 1.2.19 a user could not trade while another tab with the same account held the order session: since 1.2.16 a tab reopens its session by itself at each run change, and the ticket showed "Session busy (SessionLimit)" with **Close connection**, which only closed the user's own connection, so the next **Open order session** was refused again. The ticket offers **Take over session** instead (above). A tab whose session was taken over says "Your order session was taken over by another tab or device" and does not reopen it by itself, neither at once nor at the next run change, until the user opens it there again, so two tabs no longer take the session from each other. The reopen at a run change never takes over: on `SessionLimit` it leaves the choice to the ticket's button.
+
 ## [1.2.19] - 2026-12-19
 
 ### Added

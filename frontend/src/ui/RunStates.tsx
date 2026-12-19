@@ -926,7 +926,14 @@ export function ReconnectBanner({
     // change the order ticket offers it (the session reopens by itself
     // when it was open at the run's end); the run change notice informs.
     const st = orders.account.sessionState();
-    if (!canReopen(orders) || orders.newRunSinceSession() || orders.runChange() !== null) {
+    // A session taken over by another tab or device was not closed by a
+    // reconnect: the ticket says what happened.
+    if (
+      !canReopen(orders) ||
+      orders.newRunSinceSession() ||
+      orders.runChange() !== null ||
+      orders.takenOver()
+    ) {
       return null;
     }
     return (

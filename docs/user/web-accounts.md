@@ -108,6 +108,16 @@ closed. When the new run refuses the reopen (a busy venue is retried by
 itself for a while), the order ticket shows **Reopen order session** in
 place of Buy or Sell; one click opens it.
 
+An account has one order session at a time. When another tab or device
+of the same account holds it, an open is refused as busy
+(`SessionLimit`) and the ticket offers **Take over session**: it ends
+the other tab's or device's session (with Cancel on disconnect on, its
+open orders are cancelled) and opens it here. The reopen at a run change
+never takes over by itself. A tab whose session was taken over says
+"Your order session was taken over by another tab or device" and does
+not reopen it by itself, not even at the next run change, until you
+open it there again.
+
 **Expiries settle inside a run.** Dated instruments expire at 08:00 UTC
 of the simulated calendar: daily options every day, the weekly future
 and options on Fridays, the monthly and quarterly dates on theirs. A run

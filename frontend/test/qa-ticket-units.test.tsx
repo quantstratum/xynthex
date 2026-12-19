@@ -272,7 +272,7 @@ describe('23: the submit never moves and stays in view', () => {
     const bar = button.parentElement as HTMLElement;
     expect(bar.className).toContain(ui.stickySubmit);
     expect(bar.contains(busy)).toBe(true);
-    expect(within(bar).getByRole('button', { name: 'Close connection' })).toBeTruthy();
+    expect(within(bar).getByRole('button', { name: 'Take over session' })).toBeTruthy();
   });
 
   it('35: the open button says what it does, without "taped"', () => {

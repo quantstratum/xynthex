@@ -449,8 +449,8 @@ describe('a busy logon refusal is neutral, waits, and frees the socket', () => {
     os.open();
     os.emit(quiet());
     orders.openSession('on');
-    os.emit({ type: 'error', id: 2, reason: 'SessionLimit' });
-    timers.advance(0);
+    // An unanswered logon (busy): `SessionLimit` offers the takeover instead.
+    timers.advance(15_000);
     render(<TicketPanel orders={orders} instrument={instrument} />);
     fireEvent.click(screen.getByRole('button', { name: 'Close connection' }));
     expect(screen.queryByRole('status', { name: 'session busy' })).toBeNull();
@@ -487,7 +487,9 @@ describe('a busy logon refusal is neutral, waits, and frees the socket', () => {
     );
     expect(note.textContent).not.toContain('Try again');
     expect(note.parentElement?.textContent).toContain('Try again in 30 s.');
-    expect(screen.getByRole('button', { name: 'Close connection' })).toBeTruthy();
+    // The slot is another tab's: closing this connection would not free it.
+    expect(screen.getByRole('button', { name: 'Take over session' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Close connection' })).toBeNull();
     // Nothing reopens by itself; Open is refused until the backoff passes.
     const again = net.last();
     again.open();
