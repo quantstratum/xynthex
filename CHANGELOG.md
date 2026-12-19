@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.13] - 2026-12-19
+
 ### Changed
 
 - The live market (`serve` presets `seconds` and `short`) has several market makers on every linear book instead of one, so a book no longer empties on a large order. The new profile `MarketProfile::LAYERED` keeps the base maker of each book (ten levels, 1 bp half spread) and adds a roster of makers, each its own bot and account and no two alike in levels (10 to 100 a side), level spacing (1 to 20 ticks), size (1 to 25 lots on the perpetual, one ladder growing with distance), half spread (0.5 to 20 bp), inventory skew and inventory limit (1,000 to 1,000,000 lots; a maker's account is endowed for its limit): six more on the perpetual, three on the spot book and on each future. XYZ-PERP rests about 4,050 lots a side within 2.2 % of the mark (at most 100 before, and a side was empty at some instant of every 20 s interval of a measured run), inside the 5 % price band of ADR 0027. A maker rests a filled level again 5 to 250 ms after the fill instead of at the next mark, deep makers move their ladder only when the mark has moved past a threshold, and the makers of a book requote in two passes so none trades with another's stale quote. A market order of 150 lots now fills whole and leaves thousands of lots on the side it took.
