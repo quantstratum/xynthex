@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Your fills on the chart are one marker per bar and side, an arrow with B or S and the quantity filled on that side in that bar (for example `B 1,000`), instead of one arrow per fill stacked up the bar.
+
 ## [1.2.14] - 2026-12-19
 
 ### Fixed

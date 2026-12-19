@@ -41,6 +41,7 @@ import {
   type RefObject,
 } from 'react';
 import type { OrdersClient } from '../../client/orders';
+import type { FillEvent } from '../../store/account';
 import {
   aggregate,
   bucketOf,
@@ -1528,21 +1529,9 @@ function Canvas({
     const x = h.current;
     if (x === null) return;
     const times = new Set(g.map((b) => b.time));
-    const markers: SeriesMarker<Time>[] = [];
-    for (const f of orders.account.runFills(instrument.id)) {
-      const at = toSeconds(bucketOf(f.t, tf));
-      if (!times.has(at)) continue;
-      const buy = f.side === 'buy';
-      markers.push({
-        time: ts(at),
-        position: buy ? 'belowBar' : 'aboveBar',
-        shape: buy ? 'arrowUp' : 'arrowDown',
-        color: buy ? palette.buy : palette.sell,
-        text: buy ? 'B' : 'S',
-      });
-    }
-    markers.sort((a, b) => (a.time as number) - (b.time as number));
-    x.markers.setMarkers(markers);
+    x.markers.setMarkers(
+      fillMarkers(orders.account.runFills(instrument.id), tf, times, instrument.lot, palette),
+    );
     // Not on every trade: only when a bar is added or the first one goes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instrument, orders, eventsVersion, tf, first, count, palette]);
@@ -2164,4 +2153,38 @@ function sizePanes(chart: IChartApi, total: number): void {
 function formatSimClock(time: Time): string {
   if (typeof time !== 'number') return '';
   return formatSimTime(secondsToNs(time)).slice(11, 19);
+}
+
+/**
+ * Your fills as chart markers: one per bar and side, an arrow with B or S
+ * and the quantity filled on that side in that bar (many fills of one
+ * order, or several orders, in one bar would otherwise stack one arrow
+ * each). Bars not drawn (`times`) get none.
+ */
+export function fillMarkers(
+  fills: readonly FillEvent[],
+  tf: Timeframe,
+  times: ReadonlySet<number>,
+  lot: Instrument['lot'],
+  colors: { readonly buy: string; readonly sell: string },
+): SeriesMarker<Time>[] {
+  const sums = new Map<string, { at: number; buy: boolean; qty: Lots }>();
+  for (const f of fills) {
+    const at = toSeconds(bucketOf(f.t, tf));
+    if (!times.has(at)) continue;
+    const buy = f.side === 'buy';
+    const key = `${String(at)}:${buy ? 'b' : 's'}`;
+    const s = sums.get(key);
+    if (s === undefined) sums.set(key, { at, buy, qty: f.qty });
+    else s.qty = (s.qty + f.qty) as Lots;
+  }
+  return [...sums.values()]
+    .sort((a, b) => a.at - b.at || (a.buy ? 1 : 0) - (b.buy ? 1 : 0))
+    .map(({ at, buy, qty }) => ({
+      time: ts(at),
+      position: buy ? 'belowBar' : 'aboveBar',
+      shape: buy ? 'arrowUp' : 'arrowDown',
+      color: buy ? colors.buy : colors.sell,
+      text: `${buy ? 'B' : 'S'} ${showQuantity(qty, lot)}`,
+    }));
 }
