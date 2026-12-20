@@ -1024,13 +1024,15 @@
             }
           },
           "400": {
-            "description": "A parameter out of bounds or not a number, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`.",
+            "description": "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. For `tf`, `from`, `to` and `limit`, `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
+                  "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d",
+                  "param": "tf",
                   "reason": "Unsupported"
                 }
               }
@@ -1194,13 +1196,15 @@
             }
           },
           "400": {
-            "description": "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`.",
+            "description": "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`; for `tf`, `from`, `to` and `limit` with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
+                  "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d",
+                  "param": "tf",
                   "reason": "Unsupported"
                 }
               }
@@ -2133,7 +2137,7 @@
           "Orders"
         ],
         "summary": "Place a limit or market order",
-        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
         "operationId": "placeOrder",
         "requestBody": {
           "content": {
@@ -2167,7 +2171,7 @@
             }
           },
           "400": {
-            "description": "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`). `param` names the field (`tif`, `price`, `side`; `body` for a body that is not a JSON object) and `detail` says what it takes.",
+            "description": "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`, a `tif` on a market order). `param` names the field (`tif`, `price`, `side`; `body` for a body that is not a JSON object) and `detail` says what it takes.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4559,7 +4563,7 @@
           },
           "param": {
             "type": "string",
-            "description": "With a 400 `Unsupported` for a query or path parameter that is\nnot valid (`GET /api/v1/positions`, `/positions/{positionId}`,\n`/fills`, `/orders/{orderId}`, `/client-orders/{clOrdId}`): the\nparameter, as written in the request (`limit`, `includeGreeks`,\n`positionId`, `orderId`). Absent otherwise.",
+            "description": "With a 400 `Unsupported` for a query or path parameter that is\nnot valid (`GET /api/v1/positions`, `/positions/{positionId}`,\n`/fills`, `/orders/{orderId}`, `/client-orders/{clOrdId}`,\n`/candles/{key}`, `/index`): the parameter, as written in the\nrequest (`limit`, `includeGreeks`, `positionId`, `orderId`,\n`tf`). Absent otherwise.",
             "example": "limit"
           },
           "detail": {
@@ -5526,7 +5530,7 @@
               },
               {
                 "$ref": "#/components/schemas/Tif",
-                "description": "A limit order's time in force: `gtc` (the default), `ioc` or `fok`.\nA market order has none."
+                "description": "A limit order's time in force: `gtc` (the default), `ioc` or `fok`.\nA market order has none: absent, else 400 `Unsupported` naming\n`tif`."
               }
             ]
           },

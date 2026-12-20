@@ -149,7 +149,9 @@ from the token's feed's REST view under its read lock.
   view's read lock, which the mirror's writer takes once per release; an
   answer holds it for at most that bounded fold (at `1s`, a copy of the
   page only). A request out of range (`tf` unknown, `limit` 0 or above
-  2,000, `from >= to`, a figure that is not a number) is a 400.
+  2,000, `from >= to`, a figure that is not a number) is a 400
+  `Unsupported` naming the parameter in `param`, with what it takes in
+  `detail` (for `tf`, the supported timeframes).
 - Past the window, a coarse bucket the window cut into (its first
   seconds dropped) is not answered: its open, volume and trades would be
   partial.
