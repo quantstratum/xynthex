@@ -24,13 +24,18 @@ const MS: u64 = 1_000_000;
 const SEC: u64 = 1_000 * MS;
 
 /// The `seconds` preset as `serve` builds it, over `seconds`, with two
-/// strikes a chain (fewer option books, the linear books unchanged).
+/// strikes a chain (fewer option books, the linear books unchanged), and
+/// its arbitrageurs without the desks' terms (feat/arb-packages, version
+/// 17, `tests/arb_packages.rs`): the activity alone, at version 16.
 fn live(seed: u64, seconds: u64) -> RFullConfig {
     let mut cfg = RFullConfig::seconds(seed, seconds)
         .with_market(MarketProfile::LAYERED)
         .with_funding_on_grid()
         .with_roll()
-        .with_takers(TakerProfile::live());
+        .with_takers(TakerProfile {
+            arbitrage: None,
+            ..TakerProfile::live()
+        });
     cfg.strikes.count = 2;
     cfg
 }

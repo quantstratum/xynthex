@@ -2065,6 +2065,18 @@ without an activity keeps version 15, byte for byte, so every run
 recorded before replays and re-simulates at the base rates; the activity
 is not part of the soft continuity identity.
 
+**As implemented (arbitrage desks, feat/arb-packages).** A taker
+population with the arbitrage desks' terms (`TakerProfile::arbitrage`,
+set by `TakerProfile::live`) writes the fundamental block at version 17
+(`RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE`): the bytes of version 16
+followed by the desks' taker rate in basis points (`Decimal`). It funds
+on the epoch grid as versions 14 to 16. The reader refuses a version 17
+block without a taker population, or with a rate outside `[0, 10000]`
+(`takers.arbitrage`); a population with the terms needs the activity. A
+population without the terms keeps version 15 or 16, byte for byte, so
+every run recorded before replays and re-simulates with its arbitrageurs
+as they ran; the terms are not part of the soft continuity identity.
+
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the
 initial config and the leveraged account of the liquidation variants
 (its endowment, lots per order, number of orders, first instant and

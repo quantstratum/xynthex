@@ -478,6 +478,8 @@ pub struct RelationArbitrageur {
     last_scan: Option<SimTime>,
     /// The most packages it starts; `None` has no bound.
     max_packages: Option<usize>,
+    /// One contract a lot ([`RelationArbitrageur::with_lot_contracts`]).
+    lot_contracts: bool,
 }
 
 struct Candidate {
@@ -547,7 +549,22 @@ impl RelationArbitrageur {
             adl_gaps: Vec::new(),
             last_scan: None,
             max_packages: None,
+            lot_contracts: false,
         }
+    }
+
+    /// The same arbitrageur counting one contract a lot on every leg
+    /// (feat/arb-packages): arbitrage-rs counts a package in whole
+    /// contracts, and spot's contract (1 XYZ) trades in lots of 0.001 XYZ,
+    /// so without it a package that is not a whole XYZ is refused on its
+    /// spot leg, and every cash and carry and perpetual basis of such a
+    /// package with it. A lot of `lot` contracts of `M` is one contract of
+    /// `lot * M`, the same size, price and fee. Off by default (R-M3 and
+    /// the runs before it).
+    #[must_use]
+    pub const fn with_lot_contracts(mut self) -> Self {
+        self.lot_contracts = true;
+        self
     }
 
     /// The same arbitrageur starting at most `max` packages (feat/takers):
@@ -615,17 +632,36 @@ impl RelationArbitrageur {
         self.listings.keys().copied().collect()
     }
 
+    /// The lots of `instrument` one package trades, rounded up; `None` for
+    /// an instrument it does not list.
+    #[must_use]
+    pub fn package_lots(&self, instrument: InstrumentId) -> Option<u64> {
+        let l = self.listings.get(&instrument)?;
+        let unit = l.terms.contract_size.checked_mul(l.terms.lot)?;
+        u64::try_from(self.params.package.checked_div(unit)?.ceil()).ok()
+    }
+
     fn on_listed(&mut self, spec: &ValidatedSpec, taker_bps: Decimal) {
         let s = spec.spec();
         self.listings.insert(
             s.id,
             Listing {
-                terms: LegTerms {
-                    instrument: s.id,
-                    tick: s.tick,
-                    contract_size: s.contract_size,
-                    lot: s.lot,
-                    taker_bps,
+                terms: if self.lot_contracts {
+                    LegTerms {
+                        instrument: s.id,
+                        tick: s.tick,
+                        contract_size: s.contract_size * s.lot,
+                        lot: Decimal::ONE,
+                        taker_bps,
+                    }
+                } else {
+                    LegTerms {
+                        instrument: s.id,
+                        tick: s.tick,
+                        contract_size: s.contract_size,
+                        lot: s.lot,
+                        taker_bps,
+                    }
                 },
                 kind: s.kind,
                 expiry: s.dated.map(|d| d.expiry),

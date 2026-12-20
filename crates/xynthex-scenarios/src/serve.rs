@@ -3800,8 +3800,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY,
-            "recorded, so a replay rebuilds the grid, the makers, the takers and their activity"
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
+            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity and the desks' terms"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

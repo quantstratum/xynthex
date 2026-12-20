@@ -3,8 +3,9 @@
 //! biases, books, behaviours, arbitrageurs with distinct latencies), its
 //! ids collide with nothing, a bad profile is refused, every other preset
 //! has none, and a run with it trades, records the profile (fundamental
-//! block version 16 with its activity, feat/volume-activity), replays and
-//! re-simulates to its hashes.
+//! block version 17 with its activity, feat/volume-activity, and its
+//! arbitrage desks' terms, feat/arb-packages), replays and re-simulates to
+//! its hashes.
 
 use std::collections::BTreeSet;
 use xynthex_agents::relation_arb::Relation;
@@ -13,8 +14,9 @@ use xynthex_driver::feed::LatencyModel;
 use xynthex_driver::scheduler::Afap;
 use xynthex_scenarios::rfull::{MarketProfile, NOISE_FIRST, RFullConfig, run_with_mode};
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY, RFULL_CONFIG_SCHEMA_MARKET_POPULATION, fingerprint_input,
-    replay_any, resim, rfull_config_of, rfull_manifest, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
+    RFULL_CONFIG_SCHEMA_MARKET_POPULATION, fingerprint_input, replay_any, resim, rfull_config_of,
+    rfull_manifest, write_rfull_run,
 };
 use xynthex_scenarios::takers::{
     LIMIT_FIRST, PARITY_FIRST, RELATION_FIRST, SIGNAL_FIRST, TakerProfile,
@@ -218,6 +220,7 @@ fn only_the_live_presets_have_takers() {
             .version;
         assert_ne!(version, RFULL_CONFIG_SCHEMA_MARKET_POPULATION);
         assert_ne!(version, RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY);
+        assert_ne!(version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
     }
 }
 
@@ -245,7 +248,7 @@ fn a_live_run_with_the_takers_trades_replays_and_resimulates() {
     assert!(c.parity_scans > 0 && c.relation_scans > 0, "{c:?}");
     let dir = support::RunDir::new("takers-live");
     let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
     assert_eq!(rfull_config_of(&m).unwrap(), cfg);
     assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
     let r = resim(&m, &fingerprint_input()).unwrap();

@@ -1223,3 +1223,79 @@ fn a_bid_within_the_slippage_is_not_tradable() {
     );
     assert!(r.market().is_empty());
 }
+
+// ------------------------------------------------------- fractional lots
+
+/// Spot as the R-FULL grid lists it: a contract of 1 XYZ traded in lots of
+/// 0.001 XYZ.
+fn fine_spot() -> RelEvent {
+    let RelEvent::Listed { spec: s, taker_bps } = listed(SPOT) else {
+        unreachable!()
+    };
+    let mut spec = s.spec().clone();
+    spec.lot = d("0.001");
+    RelEvent::Listed {
+        spec: spec.validate(CashQuantum::MICRO).unwrap(),
+        taker_bps,
+    }
+}
+
+/// A run of `arb` with spot in lots of 0.001 XYZ and the rest of the
+/// fixture.
+fn run_fine(arb: RelationArbitrageur) -> Run {
+    let slot = AgentSlot::new(AgentId(4), ME, arb.descriptor(), SimDuration(1));
+    let mut r = Run {
+        arb,
+        slot,
+        sink: Sink {
+            now: SimTime::from_millis(5_000).unwrap(),
+            queue: EventQueue::new(),
+            sent: Vec::new(),
+        },
+        tops: BTreeMap::new(),
+        next_order: 100,
+    };
+    r.send(fine_spot());
+    for id in ALL.into_iter().filter(|i| *i != SPOT) {
+        r.send(listed(id));
+    }
+    r
+}
+
+/// feat/arb-packages: a package of 0.5 XYZ is 500 spot lots and 50 future
+/// lots. arbitrage-rs counts a package in whole contracts, and half a spot
+/// contract is none, so without `with_lot_contracts` the cash and carry
+/// is never sent; with it the arbitrageur counts one contract a lot and
+/// sends both legs at the same size.
+#[test]
+fn a_fractional_package_trades_spot_in_its_lots() {
+    let mut p = params(&[Relation::CashAndCarry]);
+    p.package = d("0.5");
+    let tops = |r: &mut Run| {
+        r.tops.insert(
+            SPOT,
+            BookTop {
+                bid: Some((Ticks(10_000), Lots(1_000_000))),
+                ask: Some((Ticks(10_010), Lots(1_000_000))),
+            },
+        );
+        r.tops.insert(F1, top(10_300, 10_310));
+    };
+    let mut before = run_fine(RelationArbitrageur::new(p.clone()));
+    tops(&mut before);
+    assert!(before.market().is_empty());
+    assert!(before.arb.records().is_empty());
+    let mut r = run_fine(RelationArbitrageur::new(p).with_lot_contracts());
+    tops(&mut r);
+    assert_eq!(r.arb.package_lots(SPOT), Some(500));
+    assert_eq!(r.arb.package_lots(F1), Some(50));
+    assert_eq!(r.arb.package_lots(InstrumentId(99)), None);
+    assert_eq!(
+        shape(&r.market()),
+        [
+            (SPOT, Side::Buy, 500, Some(10_010)),
+            (F1, Side::Sell, 50, Some(10_300))
+        ]
+    );
+    assert_eq!(r.arb.records()[0].relation, Relation::CashAndCarry);
+}
