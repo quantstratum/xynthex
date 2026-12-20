@@ -1677,7 +1677,19 @@ Per instrument, a fee schedule `(maker_bps, taker_bps, basis)`:
 - A negative `maker_bps` is a rebate, paid from `FEES`.
 - Defaults: spot and futures `(-1, 5)`; perp `(-1, 5)`; options
   `(3, 3)` bps of underlying notional with `cap` = 12.5 % of premium.
-  Per-account fee tiers are a later extension.
+- Taker tiers (feat/arb-packages): an account may be put on a taker tier
+  of `t` bps (`Ledger::set_taker_tier`). When it takes and `t` is below
+  the instrument's `taker_bps`, its fee is the formula above with `t` in
+  place of `taker_bps`, on the same basis (an option's cap included); as
+  maker it pays the schedule. The tiers are configuration, as the
+  participants: the host sets them on the genesis ledger and on the one a
+  checkpoint is restored over, and the checkpoint does not carry them.
+  The maximum taker fee of admission and of the liquidation sale stays
+  the schedule's, an upper bound for a tiered account. Only the live
+  taker population's arbitrage desks have one (1 bp,
+  `TakerProfile::arbitrage`, `docs/design/scenarios.md`); the published
+  schedules and every external account are unchanged. Other per-account
+  tiers are a later extension.
 
 Publication (XM8-14): the run's schedules are on the wire (the WS
 `welcome` and `GET /api/v1/run` `economics`, gateway 13.8.1), and every

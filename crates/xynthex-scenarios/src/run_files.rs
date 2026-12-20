@@ -1732,8 +1732,10 @@ impl TakersRecord {
                     })
                 })
                 .collect::<Result<_, RunFileError>>()?,
-            // Version 16 adds the activity after the profile.
+            // Version 16 adds the activity after the profile, version 17
+            // the arbitrage desks' terms.
             activity: None,
+            arbitrage: None,
         })
     }
 }
@@ -1886,6 +1888,26 @@ struct FundamentalConfigActivity {
 record!(FundamentalConfigActivity {
     population: FundamentalConfigPopulation,
     activity: ActivityRecord,
+});
+
+/// The arbitrage desks' terms of a taker profile (feat/arb-packages),
+/// [`crate::takers::ArbitrageSpec`] field by field.
+struct ArbitrageRecord {
+    taker_bps: Decimal,
+}
+record!(ArbitrageRecord { taker_bps: Decimal });
+
+/// The fundamental block of a run whose taker profile has an activity and
+/// the arbitrage desks' terms, version
+/// [`RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE`]: the block of version 16,
+/// then the terms.
+struct FundamentalConfigArbitrage {
+    activity: FundamentalConfigActivity,
+    arbitrage: ArbitrageRecord,
+}
+record!(FundamentalConfigArbitrage {
+    activity: FundamentalConfigActivity,
+    arbitrage: ArbitrageRecord,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4046,6 +4068,19 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_POPULATION: u16 = 15;
 /// and re-simulates with the base rates, as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY: u16 = 16;
 
+/// The R-FULL fundamental block version of a run whose taker profile has a
+/// market activity and the arbitrage desks' terms (feat/arb-packages,
+/// [`crate::takers::TakerProfile::arbitrage`]): the block of
+/// [`RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY`] field by field, then the desks'
+/// taker rate in basis points. With it the profile's arbitrageurs pay that
+/// tier when they take, and its relation arbitrageurs count one contract a
+/// lot, read the tops a package sweeps and the funding rate before the
+/// first record. Written by the `serve` presets `seconds` and `short`
+/// ([`crate::takers::TakerProfile::live`]); a profile without the terms
+/// keeps version 15 or 16 byte for byte, so every run recorded before
+/// replays and re-simulates with its arbitrageurs as they ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE: u16 = 17;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -4057,6 +4092,9 @@ const fn fundamental_only(version: u16) -> bool {
 /// [`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a roster of makers or a
 /// taker profile, else as [`market_version`] without one.
 fn market_version_of(cfg: &RFullConfig) -> u16 {
+    if cfg.takers.as_ref().is_some_and(|t| t.arbitrage.is_some()) {
+        return RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE;
+    }
     if cfg.takers.as_ref().is_some_and(|t| t.activity.is_some()) {
         return RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY;
     }
@@ -4065,12 +4103,13 @@ fn market_version_of(cfg: &RFullConfig) -> u16 {
 }
 
 /// True for the fundamental block versions of a run with a market profile
-/// outside a continuous run: 12, 14, 15 and 16.
+/// outside a continuous run: 12, 14, 15, 16 and 17.
 const fn is_market_version(v: u16) -> bool {
     v == RFULL_CONFIG_SCHEMA_MARKET
         || v == RFULL_CONFIG_SCHEMA_MARKET_GRID
         || v == RFULL_CONFIG_SCHEMA_MARKET_POPULATION
         || v == RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
+        || v == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
 }
 
 /// The fundamental block version of a run with a market profile: `grid`
@@ -5138,7 +5177,31 @@ fn rfull_blocks_base(
                 .as_ref()
                 .and_then(|t| t.activity.as_ref())
                 .map(ActivityRecord::of);
+            let arbitrage =
+                cfg.takers
+                    .as_ref()
+                    .and_then(|t| t.arbitrage)
+                    .map(|a| ArbitrageRecord {
+                        taker_bps: a.taker_bps.normalize(),
+                    });
             match (makers, takers, activity) {
+                (makers, takers, Some(activity)) if arbitrage.is_some() => block(
+                    SCHEMA_RFULL_FUNDAMENTAL,
+                    RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
+                    &FundamentalConfigArbitrage {
+                        activity: FundamentalConfigActivity {
+                            population: FundamentalConfigPopulation {
+                                market: block_market,
+                                makers: makers.unwrap_or_else(MakersRecord::none),
+                                takers: takers.unwrap_or_else(TakersRecord::none),
+                            },
+                            activity,
+                        },
+                        arbitrage: arbitrage.unwrap_or(ArbitrageRecord {
+                            taker_bps: Decimal::ZERO,
+                        }),
+                    },
+                )?,
                 (None, None, None) => block(
                     SCHEMA_RFULL_FUNDAMENTAL,
                     market_version(cfg.funding_on_grid, false),
@@ -5576,12 +5639,14 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         // Version 14 is version 12 with the funding on the epoch grid;
         // version 15 is version 14 with the roster of linear makers and
         // the taker profile; version 16 is version 15 with the profile's
-        // activity.
+        // activity; version 17 is version 16 with the arbitrage desks'
+        // terms.
         funding_on_grid: matches!(
             manifest.fundamental.version,
             RFULL_CONFIG_SCHEMA_MARKET_GRID
                 | RFULL_CONFIG_SCHEMA_MARKET_POPULATION
                 | RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
+                | RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
         ),
         takers,
     };
@@ -5690,6 +5755,21 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
                 });
             };
             takers.activity = Some(activity);
+            (f, makers, Some(takers))
+        } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE {
+            // Version 17: version 16 with the arbitrage desks' terms.
+            let a: FundamentalConfigArbitrage = decode_block(b, "fundamental")?;
+            let activity = a.activity.activity.spec()?;
+            let (f, makers, takers) = population(a.activity.population)?;
+            let Some(mut takers) = takers else {
+                return Err(RunFileError::InvalidConfig {
+                    field: "takers.arbitrage",
+                });
+            };
+            takers.activity = Some(activity);
+            takers.arbitrage = Some(crate::takers::ArbitrageSpec {
+                taker_bps: a.arbitrage.taker_bps,
+            });
             (f, makers, Some(takers))
         } else {
             (
@@ -6632,6 +6712,7 @@ mod tests {
         // is recorded at version 16.
         let takers = grid.clone().with_takers(TakerProfile {
             activity: None,
+            arbitrage: None,
             ..TakerProfile::live()
         });
         let roster = RFullConfig {
@@ -6691,9 +6772,15 @@ mod tests {
             .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
             .with_roll();
-        let cfg = grid.clone().with_takers(TakerProfile::live());
+        // The profile without the desks' terms (feat/arb-packages), which
+        // are recorded at version 17.
+        let cfg = grid.clone().with_takers(TakerProfile {
+            arbitrage: None,
+            ..TakerProfile::live()
+        });
         let flat = grid.with_takers(TakerProfile {
             activity: None,
+            arbitrage: None,
             ..TakerProfile::live()
         });
         let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
@@ -6738,6 +6825,65 @@ mod tests {
         let mut m15 = m.clone();
         m15.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_POPULATION;
         assert!(rfull_config_of(&m15).is_err());
+    }
+
+    /// The live profile, with the arbitrage desks' terms
+    /// (feat/arb-packages), writes version 17: the block of version 16 of
+    /// the same profile without them, then the tier; it reads back to the
+    /// configuration and keeps the run's identity. A tier out of range is
+    /// refused; the same bytes read as version 16 are not the writer's
+    /// block, and a version 16 block read back has no terms.
+    #[test]
+    fn the_arbitrage_terms_are_recorded_at_version_17() {
+        use crate::rfull::MarketProfile;
+        use crate::takers::TakerProfile;
+        let grid = RFullConfig::seconds(7, 1)
+            .with_market(MarketProfile::LAYERED)
+            .with_funding_on_grid()
+            .with_roll();
+        let cfg = grid.clone().with_takers(TakerProfile::live());
+        let before = grid.with_takers(TakerProfile {
+            arbitrage: None,
+            ..TakerProfile::live()
+        });
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        let b = rfull_manifest(&before, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
+        assert_eq!(b.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY);
+        assert!(m.fundamental.bytes.starts_with(&b.fundamental.bytes));
+        assert!(m.fundamental.bytes.len() > b.fundamental.bytes.len());
+        assert_eq!(m.initial_config, b.initial_config);
+        assert_eq!(m.agents, b.agents);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        let read = rfull_config_of(&b).unwrap();
+        assert_eq!(read, before);
+        assert!(read.takers.is_some_and(|t| t.arbitrage.is_none()));
+        assert!(rfull_config_of(&m).unwrap().funds_on_epoch_grid());
+        let rewrite = |bps: Decimal| {
+            let mut f: FundamentalConfigArbitrage =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            f.arbitrage.taker_bps = bps;
+            let mut m2 = m.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
+                &f,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        assert!(rewrite(Decimal::ZERO).is_ok());
+        for bad in [Decimal::NEGATIVE_ONE, Decimal::from(10_001)] {
+            assert!(matches!(
+                rewrite(bad),
+                Err(RunFileError::InvalidConfig {
+                    field: "takers.arbitrage"
+                })
+            ));
+        }
+        let mut m16 = m.clone();
+        m16.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY;
+        assert!(rfull_config_of(&m16).is_err());
     }
 
     /// QA item 58: a profile that funds on the epoch grid writes the same

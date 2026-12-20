@@ -9,11 +9,13 @@
 //! variation (standard deviation over mean) on the perpetual, spot, the
 //! futures and all the linear books. `--activity 0` runs the live
 //! population without its activity factor (the flat volume before
-//! feat/volume-activity). Run with `cargo run --release -p
-//! xynthex-scenarios --example takers_probe -- [--seed S] [--seconds L]
-//! [--takers 0|1] [--activity 0|1] [--signal N] [--limit N] [--parity N]
-//! [--relation N]` (the last four keep at most that many takers of the
-//! kind).
+//! feat/volume-activity), and `--arbitrage 0` its arbitrageurs without the
+//! desks' terms (as before feat/arb-packages). Run with `cargo run
+//! --release -p xynthex-scenarios --example takers_probe -- [--seed S]
+//! [--seconds L] [--strikes K] [--takers 0|1] [--activity 0|1]
+//! [--arbitrage 0|1] [--signal N] [--limit N] [--parity N] [--relation N]`
+//! (`--strikes` sets the strikes a chain; the last four keep at most that
+//! many takers of the kind).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -97,8 +99,15 @@ fn main() {
         .with_market(MarketProfile::LAYERED)
         .with_funding_on_grid()
         .with_roll();
+    if let Some(n) = arg(&args, "--strikes") {
+        cfg.strikes.count = u32::try_from(n).unwrap_or(u32::MAX);
+    }
     if takers {
         let mut p = TakerProfile::live();
+        // The desks' terms are recorded with the activity (version 17).
+        if !activity || arg(&args, "--arbitrage") == Some(0) {
+            p.arbitrage = None;
+        }
         if !activity {
             p.activity = None;
         }

@@ -72,7 +72,12 @@ spread, GTC orders cancelled after 5 s to 60 s; four more parity
 arbitrageurs on other chains and four relation arbitrageurs (cash and
 carry, the perpetual basis, calendars), each with its own threshold, size
 and market data, order and report latencies from about 0.1 ms to about
-0.5 s. The noise and limit takers' order rates follow one market activity
+0.5 s. The arbitrageurs take at a 1 bp taker tier of their own (every
+other account pays the published schedule) and size their legs from the
+depth a package sweeps: a 20 minute run starts some 15 to 20 relation
+packages, from about its fifth to twelfth minute, most by the fastest
+calendar and perpetual basis desk (`TakerProfile::arbitrage`,
+`docs/design/scenarios.md`). The noise and limit takers' order rates follow one market activity
 factor (`ActivitySpec::live`, `crates/xynthex-scenarios/src/activity.rs`),
 so the volume per bar varies instead of being nearly flat: a regime with a
 10 minute half life (about 0.3 to 2.5 times the average rate), bursts after

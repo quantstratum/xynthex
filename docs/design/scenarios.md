@@ -467,6 +467,50 @@ with an activity is recorded in the fundamental block at version 16
 the activity record); a profile without one keeps version 15 byte for
 byte. The activity is not part of the soft continuity identity.
 
+**As implemented (feat/arb-packages).** Until 1.2.20 no arbitrageur of
+the population ever started a package in production. The relation
+arbitrageurs refused every cash and carry and perpetual basis of a
+package that is not a whole XYZ: arbitrage-rs counts a package in whole
+contracts, and spot's contract (1 XYZ) trades in lots of 0.001 XYZ. They
+read the best level of each book alone, which holds fewer lots than most
+packages (`InsufficientLiquidity`), and evaluated the perpetual only
+after the first funding record, which one 20 minute run in 24 sees. Past
+those, the market is quoted around consistent marks: in 20 minute runs
+of 16 seeds the best gross edge of a calendar, a perpetual basis or a
+cash and carry was about 4 to 8 bp, a parity's negative, and two taker
+legs at 5 bp cost 10 bp. The population may carry the arbitrage desks'
+terms (`TakerProfile::arbitrage`, an `ArbitrageSpec`;
+`TakerProfile::live` sets a 1 bp tier). With them:
+
+- every parity and relation arbitrageur of the population takes at the
+  desks' taker tier (`Ledger::set_taker_tier`, `docs/design/economics.md`
+  10.4) and evaluates its edges at that rate;
+- a relation arbitrageur counts one contract a lot
+  (`RelationArbitrageur::with_lot_contracts`): a lot of `lot` contracts of
+  `M` is one contract of `lot * M`, the same size, price and fee;
+- it reads, for each book, the levels a package sweeps from the best one
+  (the worst of their prices and the sum of their lots) instead of the
+  best level alone;
+- until the first funding record it reads the venue's rate of a zero
+  premium (the interest rate's share, ECON 15), as the gateway predicts
+  the next funding (`docs/design/gateway.md` 13.8.2).
+
+Measured with `examples/takers_probe.rs` (two strikes a chain), 20
+minute runs of seeds 1 to 16 start 15 to 20 relation packages each, both
+legs filled in all but one or two, from about the fifth to the twelfth
+minute on, at most about two a minute against some 6,000 evaluations;
+the same runs without the terms start none. The first desk (calendars
+and the perpetual basis, `tau` 0.05 USDC on 1 XYZ, the fastest) takes
+them and reaches its 20 packages a run; the others, with thresholds of 5
+to 10 bp, wait for a larger dislocation, and the parity desks find no
+positive edge in a market whose options are quoted around one surface.
+The terms are recorded in the fundamental block at version 17
+(`RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE`: version 16's bytes followed by
+the tier); a population without them keeps version 15 or 16 byte for
+byte, so every run recorded before replays and re-simulates with its
+arbitrageurs as they ran. They are not part of the soft continuity
+identity.
+
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in
 `RFullConfig::controlled`: `count` agents from id 41 (`CONTROLLED_FIRST`),
