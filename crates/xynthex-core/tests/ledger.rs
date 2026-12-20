@@ -352,6 +352,60 @@ fn option_premium_and_capped_fee() {
     l.check_zero_sum().unwrap();
 }
 
+/// feat/arb-packages: an account on a taker tier pays the tier's rate
+/// when it takes and the rate is lower, on the instrument's own basis (an
+/// option's cap included); as maker, and every other account, it pays the
+/// schedule. A tier above the schedule changes nothing. An unknown account
+/// or a rate out of range is refused.
+#[test]
+fn a_taker_tier_lowers_only_its_accounts_taker_fees() {
+    let mut l = ledger();
+    l.set_taker_tier(A, dec!(1)).unwrap();
+    l.set_taker_tier(C, dec!(9)).unwrap();
+    assert_eq!(l.taker_tier(A), Some(dec!(1)));
+    assert_eq!(l.taker_tier(B), None);
+    // A takes 2 XYZ of spot at 100.00: 1 bp of 200 USDC is 0.02 USDC; B's
+    // rebate is the schedule's.
+    let r = l
+        .apply(&fill(1, SPOT, B, A, Side::Buy, 10_000, 2_000))
+        .unwrap()
+        .fill
+        .unwrap();
+    assert_eq!((r.taker_fee, r.maker_fee), (20_000, -20_000));
+    // B takes from A: 5 bps, and A's maker rebate.
+    let r = l
+        .apply(&fill(2, SPOT, A, B, Side::Sell, 10_000, 2_000))
+        .unwrap()
+        .fill
+        .unwrap();
+    assert_eq!((r.taker_fee, r.maker_fee), (100_000, -20_000));
+    // C's tier is above the schedule: 5 bps.
+    let r = l
+        .apply(&fill(3, SPOT, B, C, Side::Buy, 10_000, 2_000))
+        .unwrap()
+        .fill
+        .unwrap();
+    assert_eq!(r.taker_fee, 100_000);
+    // An option: 1 bp of the underlying (101.4037 * 1 XYZ), truncated, and
+    // the cap still binds on a deep out-of-the-money premium.
+    let r = l
+        .apply(&fill(4, CALL, B, A, Side::Buy, 610, 10))
+        .unwrap()
+        .fill
+        .unwrap();
+    assert_eq!((r.taker_fee, r.maker_fee), (10_140, 30_421));
+    let r = l
+        .apply(&fill(5, CALL, B, A, Side::Buy, 1, 10))
+        .unwrap()
+        .fill
+        .unwrap();
+    assert_eq!(r.taker_fee, 1_250);
+    l.check_zero_sum().unwrap();
+    assert!(l.set_taker_tier(AccountId(99), dec!(1)).is_err());
+    assert!(l.set_taker_tier(A, dec!(-1)).is_err());
+    assert!(l.set_taker_tier(A, dec!(10_001)).is_err());
+}
+
 #[test]
 fn upnl_uses_contracts_with_a_lot_of_ten() {
     // ECON 10.3 required test: lot 10, Q = 1, M = 1, mark 100: Qc = 10 and

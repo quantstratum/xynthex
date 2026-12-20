@@ -2368,6 +2368,19 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     grants.extend(cfg.external.iter().map(|e| (e.account, e.cash, e.base)));
     let accounts: Vec<AccountId> = grants.iter().map(|(a, _, _)| *a).collect();
     let mut ledger = Ledger::new(CashQuantum::MICRO, &accounts, Vec::new()).expect("ledger");
+    // The arbitrage desks' fee tier (feat/arb-packages): configuration, so
+    // a restored venue has it too.
+    if let Some((t, a)) = cfg
+        .takers
+        .as_ref()
+        .and_then(|t| t.arbitrage.map(|a| (t, a)))
+    {
+        for id in t.arbitrageur_ids() {
+            ledger
+                .set_taker_tier(AccountId(id), a.taker_bps)
+                .expect("fee tier: an agent account, validated with the profile");
+        }
+    }
     ledger
         .apply(&LedgerInput::Endowment {
             seq: Seq(0),
@@ -2933,19 +2946,22 @@ impl RFullHooks {
                 .collect(),
             roll: cfg.follows_grid().then(RollState::default),
             takers: cfg.takers.as_ref().map(|t| {
-                crate::takers::TakerHost::new(
-                    t,
-                    cfg.seed,
-                    cfg.funding,
-                    inbound,
-                    cfg.end(),
+                crate::takers::TakerHost::new(t, cfg.seed, cfg.funding, inbound, cfg.end(), {
+                    // The desks' tier where it is lower (feat/arb-packages).
+                    let tier = |bps: Decimal| t.arbitrage.map_or(bps, |a| bps.min(a.taker_bps));
                     crate::takers::ArbTerms {
-                        option_bps: params.arb_option_bps,
-                        future_bps: params.arb_future_bps,
+                        option_bps: tier(Decimal::from(params.arb_option_bps)),
+                        future_bps: tier(Decimal::from(params.arb_future_bps)),
                         option_cap: params.arb_option_cap,
-                        linear_bps: k.linear_fees.taker_bps,
-                    },
-                )
+                        linear_bps: tier(k.linear_fees.taker_bps),
+                        funding_prior: xynthex_core::funding::rate_of(
+                            &funding_params(cfg),
+                            Decimal::ZERO,
+                        )
+                        .ok()
+                        .map(|(_, rate)| rate),
+                    }
+                })
             }),
             activity: cfg.takers.as_ref().and_then(|t| t.activity).map(|a| {
                 crate::activity::ActivityHost::new(a, cfg.seed, cfg.start)
@@ -3174,8 +3190,8 @@ impl RFullHooks {
         let (strikes, ids) = chain_terms(
             specs,
             fut,
-            params.arb_option_bps,
-            params.arb_future_bps,
+            Decimal::from(params.arb_option_bps),
+            Decimal::from(params.arb_future_bps),
             params.arb_option_cap,
         );
         self.arb_ids = ids;
@@ -3381,19 +3397,19 @@ fn arb_future<'a>(specs: impl Iterator<Item = &'a ValidatedSpec>) -> Option<&'a 
 pub(crate) fn chain_terms(
     specs: &[ValidatedSpec],
     fut: &ValidatedSpec,
-    option_bps: i64,
-    future_bps: i64,
+    option_bps: Decimal,
+    future_bps: Decimal,
     option_cap: Decimal,
 ) -> (Vec<StrikeTerms>, Vec<InstrumentId>) {
     let Some(expiry) = fut.spec().dated.map(|d| d.expiry) else {
         return (Vec::new(), Vec::new());
     };
-    let leg = |s: &ValidatedSpec, bps: i64| LegTerms {
+    let leg = |s: &ValidatedSpec, bps: Decimal| LegTerms {
         instrument: s.spec().id,
         tick: s.spec().tick,
         contract_size: s.spec().contract_size,
         lot: s.spec().lot,
-        taker_bps: Decimal::from(bps),
+        taker_bps: bps,
     };
     let mut calls: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();
     let mut puts: BTreeMap<u64, &ValidatedSpec> = BTreeMap::new();

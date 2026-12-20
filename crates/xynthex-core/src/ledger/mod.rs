@@ -587,6 +587,9 @@ pub struct Ledger {
     /// Entries taken by [`Ledger::take_journal`] since the ledger was
     /// built or restored: `journal[i]` is entry `journal_base + i`.
     journal_base: u64,
+    /// The taker rate, in basis points, of each account on a fee tier
+    /// ([`Ledger::set_taker_tier`]); configuration, not state.
+    taker_tiers: BTreeMap<AccountId, Decimal>,
 }
 
 const SYSTEM: [LedgerAccount; 4] = [
@@ -646,7 +649,40 @@ impl Ledger {
             settle_prices: BTreeMap::new(),
             journal: Vec::new(),
             journal_base: 0,
+            taker_tiers: BTreeMap::new(),
         })
+    }
+
+    /// Puts `account` on a taker fee tier (feat/arb-packages): when it
+    /// takes, it pays `bps` basis points in place of the instrument's
+    /// taker rate if that is lower, on the instrument's own basis (an
+    /// option's cap included). Its maker fees, and every other account's,
+    /// are the schedule's. Configuration, as the participants: a host sets
+    /// it on the genesis ledger and on the one a checkpoint is restored
+    /// over.
+    ///
+    /// # Errors
+    ///
+    /// [`LedgerError::UnknownAccount`] for an account the ledger does not
+    /// hold, and [`LedgerError::InvalidFeeSchedule`] for a rate outside
+    /// `[0, 10_000]`.
+    pub fn set_taker_tier(&mut self, account: AccountId, bps: Decimal) -> Result<()> {
+        if !self.slots.contains_key(&account) {
+            return Err(LedgerError::UnknownAccount(account));
+        }
+        if bps < Decimal::ZERO || bps > Decimal::from(10_000) {
+            return Err(LedgerError::InvalidFeeSchedule {
+                reason: "a tier's taker rate is outside [0, 10000] bps",
+            });
+        }
+        self.taker_tiers.insert(account, bps);
+        Ok(())
+    }
+
+    /// The taker rate of `account`'s fee tier, if it has one.
+    #[must_use]
+    pub fn taker_tier(&self, account: AccountId) -> Option<Decimal> {
+        self.taker_tiers.get(&account).copied()
     }
 
     /// The positions written since the last call, `(account, instrument)`
@@ -819,6 +855,7 @@ impl Ledger {
             settle_prices,
             journal: _,
             journal_base: _,
+            taker_tiers: _,
         } = self;
         c_q.put(out)?;
         slots.put(out)?;
@@ -1371,7 +1408,14 @@ impl Ledger {
         let cash = inst.spec.cash(fill.price, fill.quantity)?.get();
         let (p, n) = (fill.price, fill.quantity);
         let maker_fee = inst.fees.fee(true, &inst.spec, p, n, fill.index)?;
-        let taker_fee = inst.fees.fee(false, &inst.spec, p, n, fill.index)?;
+        let taker_fee = match self.taker_tiers.get(&fill.taker) {
+            Some(bps) if *bps < inst.fees.taker_bps => FeeSchedule {
+                taker_bps: *bps,
+                ..inst.fees
+            }
+            .fee(false, &inst.spec, p, n, fill.index)?,
+            _ => inst.fees.fee(false, &inst.spec, p, n, fill.index)?,
+        };
         let taker_side = fill.aggressor;
         let maker_side = taker_side.opposite();
         let (buyer, seller, buyer_exec, seller_exec) = match taker_side {

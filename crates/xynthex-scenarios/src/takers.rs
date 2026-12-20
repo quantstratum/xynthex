@@ -9,10 +9,11 @@
 //! other preset and scenario has none, so B4, R-M3, the library, the
 //! continuous preset and their goldens are unchanged. A run with a profile
 //! records it in its manifest (fundamental block version
-//! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`], or
+//! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`],
 //! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY`] with its
-//! market activity, [`crate::activity`]), so a replay rebuilds the same
-//! population.
+//! market activity, [`crate::activity`], or
+//! [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE`] with the
+//! arbitrage desks' terms too), so a replay rebuilds the same population.
 //!
 //! ## Latencies of the arbitrageurs
 //!
@@ -30,6 +31,33 @@
 //!
 //! The noise, signal and limit takers keep the run's latencies (orders and
 //! reports 1 ms; the limit takers read the tops of feed 0, 2 ms).
+//!
+//! ## Arbitrage desks
+//!
+//! Without the desks' terms ([`TakerProfile::arbitrage`] `None`, every
+//! run recorded before feat/arb-packages) the arbitrageurs never started
+//! a package in a live run: a cash and carry or perpetual basis of a
+//! package that is not a whole XYZ was refused on its spot leg, the best
+//! levels held fewer lots than a package, the perpetual waited for a
+//! funding record that one run in 24 sees, and the edges left, a few
+//! basis points, were below two taker fees of 5 bp. With the terms
+//! ([`ArbitrageSpec`], 1 bp in [`TakerProfile::live`]):
+//!
+//! - each parity and relation arbitrageur's account is on the desks' taker
+//!   tier (`Ledger::set_taker_tier`, set by the R-FULL venue), and each
+//!   evaluates its legs at that rate;
+//! - each relation arbitrageur counts one contract a lot
+//!   ([`RelationArbitrageur::with_lot_contracts`]) and reads, for each
+//!   book, the levels its package sweeps (the worst of their prices, the
+//!   sum of their lots) rather than the best level;
+//! - until the first funding record, the relation arbitrageurs read the
+//!   venue's rate of a zero premium (the interest rate's share).
+//!
+//! Each keeps its threshold, size, deadline, slippage, latencies, scan
+//! interval and number of packages a run. In 20 minute runs the first
+//! relation desk (calendars and the perpetual basis, the lowest threshold
+//! and the fastest) starts 15 to 20 packages from about the fifth to the
+//! twelfth minute; the others wait for a larger dislocation.
 //!
 //! ## Agent and account ids
 //!
@@ -114,6 +142,9 @@ const FUTURES: usize = 5;
 const MAX_LATENCY: SimDuration = SimDuration(1_000_000_000);
 /// The most packages a profile arbitrageur starts per run.
 const MAX_PACKAGES: u64 = 1_000;
+/// The taker rate of the live desks' fee tier, in basis points
+/// (feat/arb-packages).
+pub const LIVE_ARB_TAKER_BPS: Decimal = Decimal::from_parts(1, 0, 0, false, 0);
 
 const US: u64 = 1_000;
 const MS: u64 = 1_000_000;
@@ -236,6 +267,18 @@ pub struct RelationSpec {
     pub max_packages: u64,
 }
 
+/// The terms of a profile's arbitrage desks (feat/arb-packages; fundamental
+/// block version
+/// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE`]). See the
+/// module documentation, section "Arbitrage desks".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArbitrageSpec {
+    /// The taker rate of the desks' fee tier, in basis points: every
+    /// parity and relation arbitrageur of the profile pays it when it
+    /// takes, in place of an instrument's taker rate that is higher.
+    pub taker_bps: Decimal,
+}
+
 /// A taker population (feat/takers). See the module documentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakerProfile {
@@ -253,6 +296,9 @@ pub struct TakerProfile {
     /// rates (feat/volume-activity, [`crate::activity`]); `None` keeps
     /// their base rates, as before it.
     pub activity: Option<crate::activity::ActivitySpec>,
+    /// The arbitrage desks' terms (feat/arb-packages); `None` runs the
+    /// arbitrageurs as before it (versions 15 and 16).
+    pub arbitrage: Option<ArbitrageSpec>,
 }
 
 /// Where a noise trader of the live profile sends its orders.
@@ -586,6 +632,9 @@ impl TakerProfile {
             parity,
             relation,
             activity: Some(crate::activity::ActivitySpec::live()),
+            arbitrage: Some(ArbitrageSpec {
+                taker_bps: LIVE_ARB_TAKER_BPS,
+            }),
         }
     }
 
@@ -599,6 +648,17 @@ impl TakerProfile {
         block(SIGNAL_FIRST, self.signal.len())
             .chain(block(LIMIT_FIRST, self.limit.len()))
             .chain(block(PARITY_FIRST, self.parity.len()))
+            .chain(block(RELATION_FIRST, self.relation.len()))
+            .collect()
+    }
+
+    /// The agent ids of its parity and relation arbitrageurs, ascending.
+    #[must_use]
+    pub fn arbitrageur_ids(&self) -> Vec<u32> {
+        let block = |first: u32, n: usize| {
+            (0..n).map(move |k| first + u32::try_from(k).unwrap_or(u32::MAX))
+        };
+        block(PARITY_FIRST, self.parity.len())
             .chain(block(RELATION_FIRST, self.relation.len()))
             .collect()
     }
@@ -733,6 +793,14 @@ impl TakerProfile {
         if let Some(a) = &self.activity {
             a.validate()?;
         }
+        // The desks' terms are recorded after the activity (version 17).
+        if let Some(a) = &self.arbitrage
+            && (self.activity.is_none()
+                || a.taker_bps < Decimal::ZERO
+                || a.taker_bps > Decimal::from(10_000))
+        {
+            return Err("takers.arbitrage");
+        }
         Ok(())
     }
 }
@@ -756,6 +824,50 @@ fn relation_params(r: &RelationSpec, funding: SimDuration) -> RelArbParams {
             option: 0,
         },
         relations: r.relations.clone(),
+    }
+}
+
+/// The tops of `instrument` on `feed` as one package of `need` lots
+/// trades them: each side at the worst price of the levels that hold
+/// `need` lots from the best one, with the lots of those levels; a side
+/// that holds fewer is its best level alone.
+fn sweep(feed: &Feed, instrument: InstrumentId, need: u64) -> BookTop {
+    let side = |s| swept(&feed.levels(instrument, s), need);
+    BookTop {
+        bid: side(xynthex_core::orders::Side::Buy),
+        ask: side(xynthex_core::orders::Side::Sell),
+    }
+}
+
+/// One side of [`sweep`]: `levels` best first.
+fn swept<P: Copy>(levels: &[(P, Lots)], need: u64) -> Option<(P, Lots)> {
+    let mut cum = 0_u64;
+    for (price, lots) in levels {
+        cum = cum.saturating_add(lots.0);
+        if cum >= need {
+            return Some((*price, Lots(cum)));
+        }
+    }
+    levels.first().copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swept;
+    use xynthex_types::Lots;
+
+    /// A package reads the worst price of the levels it needs, with their
+    /// lots; a side too thin for it reads its best level alone, and an
+    /// empty side none.
+    #[test]
+    fn a_sweep_reads_the_levels_a_package_takes() {
+        let asks = [(100_u32, Lots(100)), (101, Lots(300)), (103, Lots(1_000))];
+        assert_eq!(swept(&asks, 1), Some((100, Lots(100))));
+        assert_eq!(swept(&asks, 100), Some((100, Lots(100))));
+        assert_eq!(swept(&asks, 101), Some((101, Lots(400))));
+        assert_eq!(swept(&asks, 500), Some((103, Lots(1_400))));
+        assert_eq!(swept(&asks, 1_401), Some((100, Lots(100))));
+        assert_eq!(swept::<u32>(&[], 1), None);
     }
 }
 
@@ -824,14 +936,17 @@ enum Who {
 type Cx<'a> = AgentCx<'a, Control, Arrival, Delivery>;
 
 /// The terms the host gives its parity arbitrageurs: the option and future
-/// taker bps and the option fee cap; and the linear taker bps of its
-/// relation arbitrageurs.
+/// taker bps and the option fee cap; the linear taker bps of its relation
+/// arbitrageurs (each the desks' tier when lower, feat/arb-packages); and
+/// the funding rate before the first record (the venue's rate of a zero
+/// premium, its interest).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ArbTerms {
-    pub(crate) option_bps: i64,
-    pub(crate) future_bps: i64,
+    pub(crate) option_bps: Decimal,
+    pub(crate) future_bps: Decimal,
     pub(crate) option_cap: Decimal,
     pub(crate) linear_bps: Decimal,
+    pub(crate) funding_prior: Option<Decimal>,
 }
 
 /// The host side of a profile's takers other than the noise traders,
@@ -850,6 +965,13 @@ pub(crate) struct TakerHost {
     expiries: BTreeSet<SimTime>,
     terms: ArbTerms,
     end: SimTime,
+    /// The funding rate the relation arbitrageurs read until the first
+    /// funding record (feat/arb-packages); `None` once given or without
+    /// the desks' terms.
+    funding_prior: Option<Decimal>,
+    /// The relation arbitrageurs read the tops a package sweeps
+    /// (feat/arb-packages), not the best levels alone.
+    sweep: bool,
 }
 
 impl TakerHost {
@@ -934,6 +1056,11 @@ impl TakerHost {
                 who.insert(a, Who::Relation(n));
                 let arb = RelationArbitrageur::new(relation_params(r, funding))
                     .with_max_packages(usize::try_from(r.max_packages).unwrap_or(usize::MAX));
+                let arb = if profile.arbitrage.is_some() {
+                    arb.with_lot_contracts()
+                } else {
+                    arb
+                };
                 let d = arb.descriptor();
                 RelArb {
                     agent: a,
@@ -956,6 +1083,8 @@ impl TakerHost {
             expiries: BTreeSet::new(),
             terms,
             end,
+            funding_prior: terms.funding_prior.filter(|_| profile.arbitrage.is_some()),
+            sweep: profile.arbitrage.is_some(),
         }
     }
 
@@ -1141,6 +1270,17 @@ impl TakerHost {
         for m in marks {
             if m.instrument == crate::rfull::PERP {
                 self.prices.insert(m.instrument, m.value);
+                if let Some(rate) = self.funding_prior.take() {
+                    for r in &mut self.relation {
+                        r.arb.on_event(
+                            &mut AgentApi::new(&mut r.slot, cx),
+                            &RelEvent::Funding {
+                                rate,
+                                mark: m.value,
+                            },
+                        );
+                    }
+                }
             }
         }
         for (t, slot) in &mut self.signal {
@@ -1215,7 +1355,14 @@ impl TakerHost {
                     .arb
                     .universe()
                     .into_iter()
-                    .map(|i| (i, top(&r.feed, i)))
+                    .map(|i| {
+                        let book = if self.sweep {
+                            sweep(&r.feed, i, r.arb.package_lots(i).unwrap_or(1))
+                        } else {
+                            top(&r.feed, i)
+                        };
+                        (i, book)
+                    })
                     .collect();
                 r.arb.on_event(
                     &mut AgentApi::new(&mut r.slot, cx),
@@ -1233,6 +1380,7 @@ impl TakerHost {
 
     /// A published funding record, to the relation arbitrageurs.
     pub(crate) fn funding(&mut self, cx: &mut Cx<'_>, rate: Decimal, mark: Decimal) {
+        self.funding_prior = None;
         for r in &mut self.relation {
             r.arb.on_event(
                 &mut AgentApi::new(&mut r.slot, cx),

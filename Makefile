@@ -155,6 +155,7 @@ gate:
 	cargo test --release --locked -p xynthex-rl --test options_env -- --ignored
 	cargo test --release --locked -p xynthex-scenarios --test baseline_run -- --ignored
 	cargo test --release --locked -p xynthex-scenarios --test checkpoint -- --ignored --nocapture
+	cargo test --release --locked -p xynthex-scenarios --test arb_packages -- --ignored --nocapture
 	cargo test --release --locked -p xynthex-bench --test e2e -- --ignored --exact a_slot_that_never_trades_scores_zero trading_net_on_the_endowment_lane
 
 # X-M4 gate item 1 (c) on the full R-M4 listing (XM4-20): nightly only,
