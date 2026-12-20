@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.21] - 2026-12-20
+
 ### Fixed
 
 - `POST /api/v1/orders` took a market order with a `tif` (`ioc`, `gtc`...) and ignored it, though a market order has no time in force and one with a `price` is refused. A `tif` on a market order is now 400 `Unsupported` with `param` `tif` and `detail` "absent for a market order, which has no time in force", as the trigger route answers a `tif` on a market child. The WebSocket `newOrder`, SBE `NewOrder` and FIX `D` always carry a time in force and keep ignoring it on a market order (the web app sends its ticket's `ioc` with a market close); the design document now says so (QA N24).
