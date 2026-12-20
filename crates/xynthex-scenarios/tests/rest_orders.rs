@@ -585,6 +585,10 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
             (new_order(4502, "limit", Some("1"), Some("XYZ"), 1), "Unsupported", "tif", true),
             (new_order(4503, "limit", Some("100000.5"), None, 1), "Unsupported", "price", false),
             (new_order(4504, "limit", Some("1"), None, 0), "InvalidQuantity", "qty", true),
+            // QA N24: a market order has no time in force; one given is
+            // refused, as a price is, never ignored.
+            (new_order(4506, "market", None, Some("ioc"), 1), "Unsupported", "tif", false),
+            (new_order(4507, "market", Some("5"), None, 1), "InvalidPrice", "price", true),
             (json!({"clOrdId": "4505", "instrument": SPOT_ID.0, "side": "buy", "qty": "1", "ordType": "limit", "expiry": "1"}), "Unsupported", "expiry", false),
         ] {
             let r = rest(addr, "POST", "/api/v1/orders".into(), Some(order)).await;

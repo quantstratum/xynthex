@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.21] - 2026-12-20
+
+### Fixed
+
+- `POST /api/v1/orders` took a market order with a `tif` (`ioc`, `gtc`...) and ignored it, though a market order has no time in force and one with a `price` is refused. A `tif` on a market order is now 400 `Unsupported` with `param` `tif` and `detail` "absent for a market order, which has no time in force", as the trigger route answers a `tif` on a market child. The WebSocket `newOrder`, SBE `NewOrder` and FIX `D` always carry a time in force and keep ignoring it on a market order (the web app sends its ticket's `ioc` with a market close); the design document now says so (QA N24).
+- `GET /api/v1/candles/{key}` and `GET /api/v1/index` answered an unsupported timeframe (`tf=2h`) with a bare 400 `Unsupported`. The 400 now names the parameter in `param` with what it takes in `detail`, as the other routes do: for `tf` the supported timeframes (`1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`), and likewise for `from`, `to` and `limit`.
+- The "A new version is available" notice missed a deploy that changed only the CSS: it compared only the name of the served page's entry script with the running one. It now also compares the entry stylesheet (`/assets/index-*.css`), and a change of either shows the notice (QA N23).
+
 ## [1.2.20] - 2026-12-19
 
 ### Added

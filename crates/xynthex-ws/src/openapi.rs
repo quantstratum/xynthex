@@ -578,9 +578,10 @@ pub(crate) mod shapes {
         reason: String,
         /// With a 400 `Unsupported` for a query or path parameter that is
         /// not valid (`GET /api/v1/positions`, `/positions/{positionId}`,
-        /// `/fills`, `/orders/{orderId}`, `/client-orders/{clOrdId}`): the
-        /// parameter, as written in the request (`limit`, `includeGreeks`,
-        /// `positionId`, `orderId`). Absent otherwise.
+        /// `/fills`, `/orders/{orderId}`, `/client-orders/{clOrdId}`,
+        /// `/candles/{key}`, `/index`): the parameter, as written in the
+        /// request (`limit`, `includeGreeks`, `positionId`, `orderId`,
+        /// `tf`). Absent otherwise.
         #[schema(nullable = false, example = "limit")]
         param: Option<String>,
         /// With `param`: what the parameter takes, or why it was refused

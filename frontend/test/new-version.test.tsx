@@ -1,24 +1,28 @@
 // @vitest-environment jsdom
-// A tab left open after a deploy: the served page's entry script differs
-// from the one the tab runs, and a notice offers a Reload; never a reload
-// by itself.
+// A tab left open after a deploy: the served page's entry script or entry
+// stylesheet differs from the one the tab runs, and a notice offers a
+// Reload; never a reload by itself.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   entryScript,
+  entryStylesheet,
   NewVersionNotice,
   newVersion,
+  releaseOf,
   VERSION_CHECK_MS,
   type VersionEnv,
 } from '../src/ui/newVersion';
 
-const page = (entry: string) => `<!doctype html>
+const CSS = '/assets/index-CCCC.css';
+
+const page = (entry: string, style: string = CSS) => `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <script type="module" crossorigin src="${entry}"></script>
     <link rel="modulepreload" crossorigin href="/assets/vendor-AAAA.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-CCCC.css">
+    <link rel="stylesheet" crossorigin href="${style}">
   </head>
   <body><div id="root"></div></body>
 </html>`;
@@ -26,8 +30,12 @@ const page = (entry: string) => `<!doctype html>
 const OLD = '/assets/index-Bx1old.js';
 const NEW = '/assets/index-Dk9new.js';
 
-function env(running: string | null, served: () => Promise<string | null>): VersionEnv {
-  return { running: () => running, served };
+function env(
+  running: string | null,
+  served: () => Promise<string | null>,
+  style: string | null = CSS,
+): VersionEnv {
+  return { running: () => (running === null ? null : { script: running, style }), served };
 }
 
 describe('entryScript', () => {
@@ -46,9 +54,44 @@ describe('entryScript', () => {
   });
 });
 
+describe('entryStylesheet', () => {
+  it("reads the built page's index stylesheet, not another one", () => {
+    expect(entryStylesheet(page(OLD))).toBe(CSS);
+    const html = `<link rel="stylesheet" href="/fonts.css"><link href='/x/assets/index-Q1.css' rel='stylesheet'>`;
+    expect(entryStylesheet(html)).toBe('/x/assets/index-Q1.css');
+  });
+
+  it('skips preloads and is null for a page without one', () => {
+    expect(entryStylesheet('<link rel="preload" href="/assets/index-Q1.css">')).toBeNull();
+    expect(entryStylesheet('<html><body>502 Bad Gateway</body></html>')).toBeNull();
+  });
+
+  it('is part of the release a page names', () => {
+    expect(releaseOf(page(OLD))).toEqual({ script: OLD, style: CSS });
+    expect(releaseOf('<link rel="stylesheet" href="/assets/index-Q1.css">')).toBeNull();
+  });
+});
+
 describe('newVersion', () => {
-  it('is the served entry when it differs from the running one', async () => {
-    await expect(newVersion(env(OLD, () => Promise.resolve(page(NEW))))).resolves.toBe(NEW);
+  it('is the served release when its entry differs from the running one', async () => {
+    await expect(newVersion(env(OLD, () => Promise.resolve(page(NEW))))).resolves.toBe(
+      `${NEW} ${CSS}`,
+    );
+  });
+
+  it('is the served release when only its stylesheet differs (a CSS only deploy)', async () => {
+    const css = '/assets/index-DDDD.css';
+    await expect(newVersion(env(OLD, () => Promise.resolve(page(OLD, css))))).resolves.toBe(
+      `${OLD} ${css}`,
+    );
+  });
+
+  it('does not compare stylesheets when either page has none', async () => {
+    const bare = page(OLD).replace(/<link rel="stylesheet"[^>]*>/, '');
+    await expect(newVersion(env(OLD, () => Promise.resolve(bare)))).resolves.toBeNull();
+    await expect(
+      newVersion(env(OLD, () => Promise.resolve(page(OLD, '/assets/index-DDDD.css')), null)),
+    ).resolves.toBeNull();
   });
 
   it('is null for the same release', async () => {
@@ -131,6 +174,23 @@ describe('the new version notice', () => {
     await tick(VERSION_CHECK_MS);
     expect(screen.queryByRole('status')).toBeNull();
     entry = '/assets/index-Zz3later.js';
+    await tick(VERSION_CHECK_MS);
+    expect(screen.getByRole('status')).toBeTruthy();
+  });
+
+  it('shows for a deploy that changes only the stylesheet', async () => {
+    let style = CSS;
+    const served = vi.fn(() => Promise.resolve(page(OLD, style)));
+    render(<NewVersionNotice env={env(OLD, served)} onReload={vi.fn()} />);
+    await tick(VERSION_CHECK_MS);
+    expect(screen.queryByRole('status')).toBeNull();
+    style = '/assets/index-DDDD.css';
+    await tick(VERSION_CHECK_MS);
+    expect(screen.getByRole('status').textContent).toContain('A new version is available');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    await tick(VERSION_CHECK_MS);
+    expect(screen.queryByRole('status')).toBeNull();
+    style = '/assets/index-EEEE.css';
     await tick(VERSION_CHECK_MS);
     expect(screen.getByRole('status')).toBeTruthy();
   });
