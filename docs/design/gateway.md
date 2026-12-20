@@ -1706,7 +1706,7 @@ account id, else `SessionAccountMismatch` at the edge.
 | `Side (54)` `1`, `2` | `Buy`, `Sell`; other values `Unsupported` |
 | `OrderQty (38)` | lots (S4) |
 | `OrdType (40)` `2` Limit, `Price (44)` | `OrderKind::Limit` at the price in ticks, with the time in force below |
-| `OrdType (40)` `1` Market, no `Price` | `OrderKind::Market` (the core applies the instrument's collar) |
+| `OrdType (40)` `1` Market, no `Price` | `OrderKind::Market` (the core applies the instrument's collar); a `TimeInForce` `1`, `3` or `4` is taken and ignored (a market IOC is common FIX), any other `Unsupported` |
 | `TimeInForce (59)` `1` GTC (default), `3` IOC, `4` FOK | the core's `Tif` |
 | `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99` |
 | `ExecInst (18)` `E` (do not increase) | `OrderFlags::reduce_only` (issue #21): rejected `ReduceOnlyWouldIncrease` (`103` `99`) unless it only reduces the position; a resting one is cancelled with `Text` `ReduceOnly` when the position no longer covers it. `6` and `E` may be sent together (space separated); other `ExecInst` values are ignored, as before |
@@ -3212,7 +3212,7 @@ ignored on every route:
 | `/api/v1/positions/{positionId}?includeGreeks=` | one row as above, `{seq, t, position}`; 400 `Unsupported` with `param` `positionId` for an id that is not a position id's shape, 404 `UnknownPosition` for a well formed id with no open position (a flat one). A `positionId` is the instrument id today, opaque and stable for the run; a hedge mode adds a side (`"9:long"`, ADR 0024) |
 | `/api/v1/triggers` | the token's account: its sessions' open triggers as `{"triggers":[rows]}`, the rows of 13.8.4 (XM8-15b); an operator token is refused (403) |
 | `/api/v1/equity` | the token's account: its equity curve as `{"equity":[{t, equity}]}`, the snapshot's `equityHistory` (13.8.4, XM8-16); an operator token, or an account with no collateral views, is refused (403) |
-| `/api/v1/candles/{symbol\|id}?tf=&from=&to=&limit=` | the instrument's candle history in the token's feed (XM8-24, `docs/design/candle-history.md`): bars of `tf` (`1s`, `5s`, `15s`, `1m`, `5m`, `15m`; default `1s`) starting in `[from, to)` (simulated ns), the newest `limit` (at most 2,000, the default), oldest first, as `{t, open, high, low, close, volume, pq, trades}`; with `older` (bars before them exist), the cut `instSeq` and `tradeId` of the last trade in the store, the run totals `sinceT`, `totalVolume` and `totalPq`, `viewSeq` (the REST view's `instSeq` of the instrument), `complete` (false once the view subscribed again and trades may be missing), `dropped` (trades the store left out) and `runId`. Empty bars are not sent; past the window, a coarse bar the window cut into is not sent. A query out of range is 400 `Unsupported`, an unknown instrument 404 `UnknownInstrument`. Kept for `gateway.candle_history_s` seconds (default 7,200, at most one year) and answered after the seal; a client merges live trades with `instSeq` above the cut. With the history store (XM9-M1b, `docs/design/history-store.md`): `tf` adds `1h`, `4h`, `1d`; bars before the run's start come from the store, the bucket holding the start folds both; a symbol the run does not list is answered from the store (`instrument` null, `symbol`) up to the latest event the token's feed released, and 404 when the store does not know it either; seconds the view's window trimmed are answered from the store; the answer adds `runStart` and `gaps` (`{from, to, reason, releases}`); `?segment=<n>` reads an earlier segment of the store as written (a timeline a run that went back abandoned), 400 for one not earlier; 503 `Unsupported:history` when a store read fails or the store did not open |
+| `/api/v1/candles/{symbol\|id}?tf=&from=&to=&limit=` | the instrument's candle history in the token's feed (XM8-24, `docs/design/candle-history.md`): bars of `tf` (`1s`, `5s`, `15s`, `1m`, `5m`, `15m`; default `1s`) starting in `[from, to)` (simulated ns), the newest `limit` (at most 2,000, the default), oldest first, as `{t, open, high, low, close, volume, pq, trades}`; with `older` (bars before them exist), the cut `instSeq` and `tradeId` of the last trade in the store, the run totals `sinceT`, `totalVolume` and `totalPq`, `viewSeq` (the REST view's `instSeq` of the instrument), `complete` (false once the view subscribed again and trades may be missing), `dropped` (trades the store left out) and `runId`. Empty bars are not sent; past the window, a coarse bar the window cut into is not sent. A query out of range is 400 `Unsupported`, with `param` and `detail` for `tf` (the supported timeframes), `from`, `to` and `limit`; an unknown instrument 404 `UnknownInstrument`. Kept for `gateway.candle_history_s` seconds (default 7,200, at most one year) and answered after the seal; a client merges live trades with `instSeq` above the cut. With the history store (XM9-M1b, `docs/design/history-store.md`): `tf` adds `1h`, `4h`, `1d`; bars before the run's start come from the store, the bucket holding the start folds both; a symbol the run does not list is answered from the store (`instrument` null, `symbol`) up to the latest event the token's feed released, and 404 when the store does not know it either; seconds the view's window trimmed are answered from the store; the answer adds `runStart` and `gaps` (`{from, to, reason, releases}`); `?segment=<n>` reads an earlier segment of the store as written (a timeline a run that went back abandoned), 400 for one not earlier; 503 `Unsupported:history` when a store read fails or the store did not open |
 | `/api/v1/index?tf=&from=&to=&limit=` | the index's candles from the history store (XM9-M1b), paged as candles, as decimal strings `{t, open, high, low, close}` with `older` and `gaps`, up to the latest event the token's feed released (whole buckets); `?segment=<n>` as for candles; 503 `Unsupported:history` without a store or when it did not open |
 
 **As built (XM4-14).** REST reads one mirror of each feed in
@@ -3355,7 +3355,10 @@ Building the client showed what the list above left open:
   welcome drops it, as for Connect.
 - Requests: `newOrder {reqId, clOrdId, instrument, side, qty, ordType,
   price, tif, postOnly?, reduceOnly?}` (`price` in ticks, `"0"` for a
-  market order; `postOnly` (issue #20) and `reduceOnly` (issue #21)
+  market order; `tif` always sent and ignored for a market order, as SBE's
+  and FIX's are: the order type decides, and clients send the ticket's
+  time in force with a market order (REST, whose `tif` may be left out,
+  refuses one on a market order instead: QA N24); `postOnly` (issue #20) and `reduceOnly` (issue #21)
   booleans, false when absent and left out when false),
   `cancelOrder {reqId, by, orderId, clOrdId}` (`"0"` for the field `by`
   does not name), `replaceOrder {reqId, by, orderId, clOrdId, price,
@@ -3596,7 +3599,7 @@ synchronously. The decision and its alternatives are ADR 0022
 
 | Method and path | Action | WS frame |
 |---|---|---|
-| `POST /api/v1/orders` | a limit (`tif` `gtc` by default, `ioc`, `fok`) or market order | `newOrder` |
+| `POST /api/v1/orders` | a limit (`tif` `gtc` by default, `ioc`, `fok`) or market order (no `price`, no `tif`: a `tif` on it is 400 `Unsupported` naming `tif`, QA N24) | `newOrder` |
 | `GET /api/v1/orders` | the account's open orders, every session's | `accountSnapshot` rows |
 | `GET /api/v1/orders/{orderId}` | one order: its open row (or `null`) and its kept reports | |
 | `PUT /api/v1/orders/{orderId}` | replace: `price` and `qty` both required, a full cancel and replace as FIX `35=G` | `replaceOrder` by `orderId` |

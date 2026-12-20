@@ -888,6 +888,18 @@ fn a_late_client_reads_the_candle_history() {
     let (code, _) = http_as(addr, &format!("/api/v1/candles/{id}"), "no-such-token");
     assert_eq!(code, 401);
     assert_eq!(http(addr, &format!("/api/v1/candles/{id}?tf=2m")).0, 400);
+    // An unsupported timeframe is named, with the supported ones.
+    let (code, bad_tf) = http(addr, &format!("/api/v1/candles/{id}?tf=2h"));
+    assert_eq!(
+        (code, &bad_tf["reason"], &bad_tf["param"], &bad_tf["detail"]),
+        (
+            400,
+            &json!("Unsupported"),
+            &json!("tf"),
+            &json!("1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d")
+        ),
+        "{bad_tf}"
+    );
     assert_eq!(
         http(addr, &format!("/api/v1/candles/{id}?limit=2001")).0,
         400

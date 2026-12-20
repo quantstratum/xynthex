@@ -146,7 +146,9 @@ curl -s -H "$auth" -X DELETE "$BASE/api/v1/orders/$ORDER" | jq '{outcome, reason
 ```
 
 A market order (no price, no `tif`) trades at once against the book,
-or is rejected with `NoOppositePrice` when the book has no ask:
+or is rejected with `NoOppositePrice` when the book has no ask. A
+`price` on it is 400 `InvalidPrice` and a `tif` 400 `Unsupported`,
+each naming its field in `param`; neither is ignored:
 
 ```sh
 curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \

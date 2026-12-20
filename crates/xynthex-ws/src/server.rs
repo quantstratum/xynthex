@@ -37,7 +37,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, oneshot};
-use xynthex_gateway::candles::{CANDLES_PER_PAGE, CandlePage, CandleQuery, CandleStore, Cut};
+use xynthex_gateway::candles::{
+    CANDLES_PER_PAGE, CandlePage, CandleQuery, CandleStore, Cut, QueryError,
+};
 use xynthex_gateway::feeds::{MdMessage, SubscribeRefused, ViewState};
 use xynthex_gateway::hub::{HubRequest, RequestRefused, RequestSender, Subscription};
 use xynthex_gateway::outbound::{ConnectionKind, Outbound, OutboundState};
@@ -1989,7 +1991,7 @@ fn past_json(r: &xynthex_history::InstrumentRow) -> Value {
     params(shapes::CandlesQuery),
     responses(
         (status = 200, description = "The index candles.", body = shapes::IndexAnswer),
-        (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`; for `tf`, `from`, `to` and `limit` with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported:history"})),
@@ -2005,8 +2007,9 @@ async fn rest_index(
         Ok(r) => r,
         Err(e) => return *e,
     };
-    let Some(mut query) = candle_query(&q) else {
-        return error(StatusCode::BAD_REQUEST, "Unsupported");
+    let mut query = match candle_query(&q) {
+        Ok(query) => query,
+        Err(bad) => return bad.response(),
     };
     let Some(h) = store(&s) else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history");
@@ -2184,11 +2187,20 @@ async fn rest_trades(
     })
 }
 
+/// What a candle query's `tf` takes: the supported timeframes.
+const TF_DETAIL: &str = "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d";
+/// What a candle query's `from` and `to` take.
+const NS_DETAIL: &str = "simulated ns, a decimal integer";
+/// What a candle query's `limit` takes.
+const LIMIT_DETAIL: &str = "1 to 2000";
+
 /// A candle query's parameters (XM8-24): `tf` one of `1s`, `5s`, `15s`,
 /// `1m`, `5m`, `15m`, and with the history store (XM9-M1b) `1h`, `4h`,
 /// `1d` (default `1s`); `from` and `to` simulated ns (default the whole
-/// series); `limit` 1 to 2,000 (default 2,000).
-fn candle_query(q: &BTreeMap<String, String>) -> Option<CandleQuery> {
+/// series); `limit` 1 to 2,000 (default 2,000). The first one that is not
+/// valid is named, with what it takes (a 400 `Unsupported` with `param`
+/// and `detail`, as the other routes' parameters).
+fn candle_query(q: &BTreeMap<String, String>) -> Result<CandleQuery, BadParam> {
     let tf_s = match q.get("tf").map(String::as_str) {
         None | Some("1s") => 1,
         Some("5s") => 5,
@@ -2199,19 +2211,24 @@ fn candle_query(q: &BTreeMap<String, String>) -> Option<CandleQuery> {
         Some("1h") => 3_600,
         Some("4h") => 14_400,
         Some("1d") => 86_400,
-        Some(_) => return None,
+        Some(_) => return Err(BadParam::new("tf", TF_DETAIL)),
     };
-    let num = |k: &str, default: u64| match q.get(k) {
-        None => Some(default),
-        Some(v) => v.parse::<u64>().ok(),
+    let num = |k: &'static str, default: u64, detail: &'static str| match q.get(k) {
+        None => Ok(default),
+        Some(v) => v.parse::<u64>().map_err(|_| BadParam::new(k, detail)),
     };
     let query = CandleQuery {
         tf_s,
-        from: num("from", 0)?,
-        to: num("to", u64::MAX)?,
-        limit: usize::try_from(num("limit", CANDLES_PER_PAGE as u64)?).ok()?,
+        from: num("from", 0, NS_DETAIL)?,
+        to: num("to", u64::MAX, NS_DETAIL)?,
+        limit: usize::try_from(num("limit", CANDLES_PER_PAGE as u64, LIMIT_DETAIL)?)
+            .map_err(|_| BadParam::new("limit", LIMIT_DETAIL))?,
     };
-    query.check().ok().map(|()| query)
+    query.check().map(|()| query).map_err(|e| match e {
+        QueryError::Timeframe => BadParam::new("tf", TF_DETAIL),
+        QueryError::Limit => BadParam::new("limit", LIMIT_DETAIL),
+        QueryError::Range => BadParam::new("from", "below `to`, simulated ns"),
+    })
 }
 
 /// `GET /api/v1/candles/{symbol|id}` (XM8-24,
@@ -2229,7 +2246,7 @@ fn candle_query(q: &BTreeMap<String, String>) -> Option<CandleQuery> {
     params(shapes::CandlesPath, shapes::CandlesQuery),
     responses(
         (status = 200, description = "The candles.", body = shapes::CandlesAnswer),
-        (status = 400, description = "A parameter out of bounds or not a number, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 400, description = "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. For `tf`, `from`, `to` and `limit`, `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "An id not in your feed, or a symbol neither the run nor the history store knows: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2247,8 +2264,9 @@ async fn rest_candles(
         Ok(r) => r,
         Err(e) => return *e,
     };
-    let Some(query) = candle_query(&q) else {
-        return error(StatusCode::BAD_REQUEST, "Unsupported");
+    let query = match candle_query(&q) {
+        Ok(query) => query,
+        Err(bad) => return bad.response(),
     };
     if let Some(seg) = q.get("segment") {
         return segment_candles(&s, key, query, seg).await;
@@ -3134,6 +3152,35 @@ async fn cors_middleware(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A candle query's parameter that is not valid is named, with what it
+    /// takes: for `tf` the supported timeframes.
+    #[test]
+    fn a_bad_candle_parameter_is_named() {
+        let q = |pairs: &[(&str, &str)]| {
+            let q: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            candle_query(&q)
+                .map(|c| c.tf_s)
+                .map_err(|b| (b.param, b.detail))
+        };
+        assert_eq!(q(&[]), Ok(1));
+        assert_eq!(q(&[("tf", "4h")]), Ok(14_400));
+        for tf in ["2h", "2m", "", "1H"] {
+            assert_eq!(q(&[("tf", tf)]), Err(("tf", TF_DETAIL)), "{tf}");
+        }
+        assert!(TF_DETAIL.contains("1d"));
+        assert_eq!(q(&[("limit", "0")]), Err(("limit", LIMIT_DETAIL)));
+        assert_eq!(q(&[("limit", "x")]), Err(("limit", LIMIT_DETAIL)));
+        assert_eq!(q(&[("from", "abc")]), Err(("from", NS_DETAIL)));
+        assert_eq!(q(&[("to", "-1")]), Err(("to", NS_DETAIL)));
+        assert_eq!(
+            q(&[("from", "5"), ("to", "5")]).map_err(|e| e.0),
+            Err("from")
+        );
+    }
 
     /// A sink that never accepts: a client that stopped reading.
     struct Stuck;
