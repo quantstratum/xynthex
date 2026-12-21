@@ -185,18 +185,23 @@ fn the_continuous_configuration_is_checked() {
 
 #[test]
 fn the_serve_preset_continuous_has_no_end() {
+    // QA N25: `serve` admits under `xynthex-m2/3` unless told otherwise.
+    let served = |mut c: RFullConfig| {
+        c.margin_rule = xynthex_core::scenario_margin::MarginRule::M2V3;
+        c
+    };
     let cfg = xynthex_scenarios::serve::parse_config(
         r#"{ "run_dir": "r", "speed": "1",
              "scenario": { "preset": "continuous", "seed": 3 },
              "gateway": { "secrets": {} } }"#,
     )
     .unwrap();
-    assert_eq!(cfg.scenario, RFullConfig::continuous(3, None));
+    assert_eq!(cfg.scenario, served(RFullConfig::continuous(3, None)));
     let cfg = xynthex_scenarios::serve::parse_config(
         r#"{ "run_dir": "r", "speed": "1",
              "scenario": { "preset": "continuous", "seed": 3, "length": 2 },
              "gateway": { "secrets": {} } }"#,
     )
     .unwrap();
-    assert_eq!(cfg.scenario, RFullConfig::continuous(3, Some(2)));
+    assert_eq!(cfg.scenario, served(RFullConfig::continuous(3, Some(2))));
 }
