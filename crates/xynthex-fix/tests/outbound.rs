@@ -231,6 +231,18 @@ fn fix_r_answers_a_mass_cancel() {
         [Some("7"), Some("0"), Some("99"), Some("NotOwner")]
     );
     validate(&r);
+    // QA N27: the venue's refusal of an unknown instrument reads as the
+    // edge's own: `532` `1`.
+    let unknown = record(CoreOutput::MassCancelRejected {
+        command,
+        reason: CancelReject::UnknownInstrument,
+    });
+    let r = render(&unknown, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    assert_eq!(
+        [530, 531, 532, 58].map(|t| field(&r, t)),
+        [Some("1"), Some("0"), Some("1"), Some("UnknownInstrument")]
+    );
+    validate(&r);
     // An edge refusal of a `q` is an `r` too, naming its type.
     let mut e = rejected("q", &[(530, "1"), (48, "9"), (22, "8")]);
     e.cl_ord_id = Some("91".into());

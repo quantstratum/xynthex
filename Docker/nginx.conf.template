@@ -5,6 +5,30 @@
 # The security headers are in one file (nginx-security-headers.conf),
 # included in every location that has its own add_header: nginx inherits
 # add_header only into a location with none.
+
+# The CSP's ws: entry for the page's own host, on a local development host
+# only (localhost, 127.0.0.1, [::1], *.localhost: `docker compose up` over
+# plain HTTP). A public host gets wss: alone, never ws: (QA). 'self'
+# covers a same origin socket in current browsers; the explicit entries
+# are for the ones that do not count it.
+map $host $xynthex_connect_ws {
+    default "";
+    localhost "ws://$http_host";
+    127.0.0.1 "ws://$http_host";
+    "[::1]" "ws://$http_host";
+    "~\.localhost$" "ws://$http_host";
+}
+
+# A path that names a file: a segment that starts with a dot (/.env,
+# /.git/HEAD) or an extension in its last segment (/robots.txt,
+# /wp-login.php). One the build does not hold is 404, never the app's
+# index.html (QA N29); the app's routes have neither (it routes by hash).
+map $uri $xynthex_file_like {
+    default 0;
+    "~(^|/)\." 1;
+    "~\.[^/]*$" 1;
+}
+
 server {
     listen 8080;
     server_name _;
@@ -95,7 +119,18 @@ server {
     }
 
     location / {
-        try_files $uri /index.html;
+        try_files $uri @app;
+        add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # The app: index.html for any path that does not name a file, 404 for
+    # one that does (it is not in the build).
+    location @app {
+        if ($xynthex_file_like) {
+            return 404;
+        }
+        rewrite ^ /index.html break;
         add_header Cache-Control "no-cache";
         include /etc/nginx/snippets/security-headers.conf;
     }

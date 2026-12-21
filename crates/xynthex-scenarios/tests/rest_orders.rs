@@ -44,7 +44,7 @@ use xynthex_gateway::feeds::{COLLATERAL_HELD, TRADES_KEPT};
 use xynthex_gateway::hub::{Hub, inbox, spawn};
 use xynthex_gateway::rate_limit::RateLimitPolicy;
 use xynthex_gateway::{Credentials, Registry};
-use xynthex_scenarios::rm2::{Rm2Config, SPOT_ID, START, run_with_ingress_and_hub};
+use xynthex_scenarios::rm2::{PERP_ID, Rm2Config, SPOT_ID, START, run_with_ingress_and_hub};
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration, SimTime};
 use xynthex_ws::wire::Published;
 use xynthex_ws::{OrderPort, RestOrders, Role, RunInfo, Tokens, WsConfig, WsServer};
@@ -640,8 +640,9 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         let ws_trigger = ws.until(|v| v["type"] == "triggerRejected").await;
         let t = rest(addr, "POST", "/api/v1/triggers".into(), Some(oversize(41))).await;
         assert_eq!(t.code, 422, "{t:?}");
-        // The WS name in the report, PascalCase in the answer (QA 92).
-        assert_eq!(t.body["reports"][0]["reason"], ws_trigger["reason"]);
+        // PascalCase in the answer (QA 92) and in its report (QA N28);
+        // the WS frame keeps its camelCase name.
+        assert_eq!(t.body["reports"][0]["reason"], "QuantityOutOfRange");
         assert_eq!(ws_trigger["reason"], "quantityOutOfRange");
         assert_eq!(t.body["reason"], "QuantityOutOfRange");
         conforms("/api/v1/triggers", "post", &t);
@@ -899,6 +900,9 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         let twice = rest(addr, "DELETE", "/api/v1/triggers/61".into(), None).await;
         assert_eq!(twice.code, 422, "{twice:?}");
         assert_eq!(twice.body["reason"], "UnknownTrigger");
+        // QA N28: the report in `reports` names it as the answer does.
+        assert_eq!(twice.body["reports"][0]["type"], "triggerRejected", "{twice:?}");
+        assert_eq!(twice.body["reports"][0]["reason"], "UnknownTrigger", "{twice:?}");
 
         // The REST session closes: its cancel on disconnect cancels its
         // resting order; the WS session's order stays. The next request
@@ -1091,8 +1095,10 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
     assert_eq!(types(&r), ["orderRejected"]);
     conforms("/api/v1/orders", "post", &r);
 
-    // Reduce only with no position: any order would increase it.
+    // Reduce only with no position on the perpetual: any order would
+    // increase it.
     let mut reduce = new_order(3, "limit", Some("1"), None, 1);
+    reduce["instrument"] = json!(PERP_ID.0);
     reduce["reduceOnly"] = json!(true);
     let r = http(addr, "POST", "/api/v1/orders", Some(&reduce));
     assert_eq!(
@@ -1144,6 +1150,22 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
         "{bad:?}"
     );
     conforms("/api/v1/orders", "delete", &bad);
+
+    // An instrument the run does not list (QA N27): 422
+    // `UnknownInstrument`, as a new order on it, and nothing cancelled.
+    let m = http(addr, "DELETE", "/api/v1/orders?instrument=9999", None);
+    assert_eq!(
+        (
+            m.code,
+            m.body["outcome"].as_str(),
+            m.body["reason"].as_str()
+        ),
+        (422, Some("rejected"), Some("UnknownInstrument")),
+        "{m:?}"
+    );
+    assert_eq!(types(&m), ["massCancelRejected"]);
+    assert_eq!(m.body["reports"][0]["reason"], "UnknownInstrument", "{m:?}");
+    conforms("/api/v1/orders", "delete", &m);
 
     // The sells: none. The buys: both orders, not the trigger.
     let m = http(addr, "DELETE", "/api/v1/orders?side=sell", None);

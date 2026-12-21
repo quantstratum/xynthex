@@ -51,7 +51,7 @@ use xynthex_gateway::outbound::OutboundState;
 use xynthex_gateway::registry::{GatewaySession, LogonKind, LogonOutcome, LogonRefused, Registry};
 use xynthex_gateway::reports::{Record, SessionDirectory};
 use xynthex_gateway::s1::S1;
-use xynthex_types::{AccountId, InstrumentId, OrderId, SessionId};
+use xynthex_types::{AccountId, InstrumentId, InstrumentKind, OrderId, SessionId};
 
 use super::{BadParam, Rejection, Shared, ask, error, role};
 use crate::config::Role;
@@ -240,6 +240,8 @@ const LEVEL: &str = "ticks, a digit string: an integer number of ticks (price / 
 const CHILD_PRICE: &str = "ticks, a digit string: an integer number of ticks (price / tick); not 0 for a limit child, absent or \"0\" for a market child";
 const CHILD_TIF: &str = "gtc, ioc or fok for a limit child; absent for a market child";
 const MARKET_TIF: &str = "absent for a market order, which has no time in force";
+const REDUCE_ONLY_SPOT: &str =
+    "false or absent on the spot book, which holds balances and no position to reduce";
 const OCO: &str = "a group id, a digit string; absent or \"0\" for none";
 const ORDER_ID: &str = "the venue's order id, a decimal integer 0 to 18446744073709551615";
 const CLIENT_ID: &str = "your client id, a decimal integer 0 to 18446744073709551615";
@@ -324,6 +326,8 @@ pub struct NewOrderBody {
     /// the instrument; one that would increase it is rejected
     /// `ReduceOnlyWouldIncrease`, and a resting one the position no longer
     /// covers is cancelled with reason `reduceOnly`. False when absent.
+    /// Not on the spot book, which holds balances and no position: `true`
+    /// there is 400 `Unsupported` naming `reduceOnly`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reduce_only: bool,
 }
@@ -367,6 +371,20 @@ impl NewOrderBody {
                 Ok(())
             }
         }
+    }
+
+    /// `reduceOnly` on the spot book (QA): spot holds
+    /// balances, not a position, so nothing could ever be reduced and the
+    /// venue would answer `ReduceOnlyWouldIncrease` whatever the side. It
+    /// is a field that does not apply, refused as a `tif` on a market
+    /// order is. `spot` tells whether an instrument id is the spot book;
+    /// run after [`Self::resolve`]. The WS, FIX and SBE edges keep the
+    /// venue's answer.
+    fn reduce_only_off_spot(&self, spot: impl FnOnce(u32) -> bool) -> Result<(), Bad> {
+        if self.reduce_only && self.instrument.is_some_and(spot) {
+            return Err(Bad::new("reduceOnly", REDUCE_ONLY_SPOT));
+        }
+        Ok(())
     }
 
     /// A market order has no time in force (QA N24): a `tif` on one is
@@ -1262,6 +1280,22 @@ impl Shared {
             .map(|(id, _)| id.0)
     }
 
+    /// Whether `instrument` is the spot book in `feed`'s view of this
+    /// run (false for an id the run does not list: the venue names it).
+    fn is_spot(&self, feed: u32, instrument: u32) -> bool {
+        let Some(slot) = self.rest.get(&feed) else {
+            return false;
+        };
+        let slot = slot.read().unwrap_or_else(PoisonError::into_inner);
+        Option::as_ref(&*slot).is_some_and(|view| {
+            view.mirror()
+                .state()
+                .instruments
+                .get(&InstrumentId(instrument))
+                .is_some_and(|d| d.spec.spec().kind == InstrumentKind::Spot)
+        })
+    }
+
     /// Renders `records` as the WS reports, with the cash scale of the
     /// caller's feed.
     fn render(&self, feed: u32, records: &[Arc<Record>]) -> Vec<Option<Value>> {
@@ -1440,6 +1474,7 @@ fn order_answer(
     response: Option<usize>,
     done: bool,
 ) -> (StatusCode, OrderAnswer) {
+    let frames: Vec<Option<Value>> = frames.into_iter().map(|f| f.map(rest_reasons)).collect();
     let answer_frame = response.and_then(|i| frames.get(i).cloned().flatten());
     let reports: Vec<Value> = frames.into_iter().flatten().collect();
     let last = |key: &str| reports.iter().rev().find(|f| f.get(key).is_some());
@@ -1476,23 +1511,32 @@ fn order_answer(
     (code, answer)
 }
 
-/// The answer's `reason` from its reject frame: the frame's own, but for a
-/// `triggerRejected`, whose WS reasons are camelCase (a published wire,
-/// gateway.md 13.8.4), in the PascalCase every other REST reason has
-/// (`unknownTrigger` is `UnknownTrigger`, as FIX names it); the frame in
-/// `reports` keeps the WS name.
+/// The answer's `reason` from its reject frame (already through
+/// [`rest_reasons`]).
 fn answer_reason(frame: &Value) -> Option<String> {
-    let reason = frame["reason"].as_str()?;
-    if frame["type"] != "triggerRejected" {
-        return Some(reason.to_owned());
-    }
-    let mut chars = reason.chars();
-    Some(
-        chars
+    frame["reason"].as_str().map(str::to_owned)
+}
+
+/// A report as REST serves it: the WS frame, but a `triggerRejected`'s
+/// `reason` in the PascalCase of every other reject reason
+/// (`unknownTrigger` is `UnknownTrigger`, as FIX names it; QA 92 for the
+/// answer's own `reason`, QA N28 for the report in `reports`). The WS
+/// frame keeps its camelCase name (a published wire, gateway.md 13.8.4)
+/// and stored reports hold the core's enum, not the string, so nothing
+/// recorded changes. Cancel reasons (`cancelReason`, a
+/// `triggerCancelled`'s `reason`) stay lower camel everywhere.
+fn rest_reasons(mut frame: Value) -> Value {
+    if frame["type"] == "triggerRejected"
+        && let Some(reason) = frame["reason"].as_str()
+    {
+        let mut chars = reason.chars();
+        let pascal = chars
             .next()
             .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
-            .unwrap_or_default(),
-    )
+            .unwrap_or_default();
+        frame["reason"] = Value::String(pascal);
+    }
+    frame
 }
 
 /// What a request asks for.
@@ -1679,12 +1723,12 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
     tag = "Orders",
     operation_id = "placeOrder",
     summary = "Place a limit or market order",
-    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
     request_body = NewOrderBody,
     responses(
         (status = 200, description = "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`. Retry with the same `clOrdId`, or read the order.", body = OrderAnswer),
-        (status = 400, description = "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`, a `tif` on a market order). `param` names the field (`tif`, `price`, `side`; `body` for a body that is not a JSON object) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "tif", "detail": "gtc, ioc or fok", "reports": [{"type": "edgeReject", "refTemplate": "newOrder", "reqRef": "1", "clOrdId": "7", "orderId": "0", "reason": "Unsupported", "text": ""}]})),
+        (status = 400, description = "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`, a `tif` on a market order, `reduceOnly` on the spot book). `param` names the field (`tif`, `price`, `side`, `reduceOnly`; `body` for a body that is not a JSON object) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "tif", "detail": "gtc, ioc or fok", "reports": [{"type": "edgeReject", "refTemplate": "newOrder", "reqRef": "1", "clOrdId": "7", "orderId": "0", "reason": "Unsupported", "text": ""}]})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1711,6 +1755,9 @@ pub(super) async fn rest_place_order(
                 return bad.answer();
             }
             if let Err(bad) = b.resolve(|symbol| s.instrument_of(caller.feed, symbol)) {
+                return bad.answer();
+            }
+            if let Err(bad) = b.reduce_only_off_spot(|id| s.is_spot(caller.feed, id)) {
                 return bad.answer();
             }
             submit(s, caller, Ask::New(b)).await
@@ -2109,7 +2156,7 @@ pub(super) async fn rest_cancel_client_order(
         (status = 403, description = "The token is not an account's (`NotExternal`), or cannot open an order session (`NotAuthorized`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`DuplicateClOrdId`, `SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "DuplicateClOrdId"})),
-        (status = 422, description = "Rejected by the venue: `triggerRejected`; the answer's `reason` is PascalCase (`UnknownInstrument`, `Invalid`, `DuplicateClOrdId`, `QuantityOutOfRange`, ...) while the report keeps the WebSocket's camelCase name.", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `triggerRejected`; its `reason` is PascalCase (`UnknownInstrument`, `Invalid`, `DuplicateClOrdId`, `QuantityOutOfRange`, ...) in the answer and in the report in `reports`, as every REST reject reason is; the WebSocket's `triggerRejected` keeps its camelCase name.", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -2140,7 +2187,7 @@ pub(super) async fn rest_place_trigger(
     tag = "Orders",
     operation_id = "cancelTrigger",
     summary = "Cancel a trigger of your REST session",
-    description = "Cancels an open trigger of your REST session by its `clOrdId`. A trigger of another session of the account is `NotOwner`, one that is not open `UnknownTrigger` (the answer's `reason`; the `triggerRejected` report keeps the WebSocket's camelCase name).",
+    description = "Cancels an open trigger of your REST session by its `clOrdId`. A trigger of another session of the account is `NotOwner`, one that is not open `UnknownTrigger`, in the answer's `reason` and in the `triggerRejected` report in `reports` (every REST reject reason is PascalCase; the WebSocket's `triggerRejected` keeps its camelCase name).",
     params(ClOrdIdPath),
     responses(
         (status = 200, description = "Cancelled: `triggerCancelled` with `reason` `requested`.", body = OrderAnswer),
@@ -2785,12 +2832,18 @@ mod tests {
         let trig = json!({"type":"triggerRejected","clOrdId":"9","reason":"duplicateClOrdId","reqRef":"3"});
         let (code, a) = order_answer(vec![frame(trig)], Some(0), true);
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
-        // The answer's reason PascalCase (QA 92), the report's the WS name.
+        // The answer's reason PascalCase (QA 92), and the report's too
+        // (QA N28): every REST reject reason is PascalCase.
         assert_eq!(
             (a.reason.as_deref(), a.cl_ord_id),
             (Some("DuplicateClOrdId"), Some(Digits(9)))
         );
-        assert_eq!(a.reports[0]["reason"], "duplicateClOrdId");
+        assert_eq!(a.reports[0]["reason"], "DuplicateClOrdId");
+        // A cancel reason stays lower camel, as `cancelReason` is.
+        let cancelled =
+            json!({"type":"triggerCancelled","clOrdId":"9","reason":"requested","reqRef":"4"});
+        let (_, a) = order_answer(vec![frame(cancelled)], Some(0), true);
+        assert_eq!(a.reports[0]["reason"], "requested");
         let (code, a) = order_answer(vec![frame(accepted)], Some(0), false);
         assert_eq!(
             (code, a.outcome.as_str()),
@@ -3062,6 +3115,31 @@ mod tests {
             "ordType": "limit", "price": "5", "tif": "ioc"
         });
         assert!(body(limit).market_without_tif().is_ok());
+    }
+
+    /// `reduceOnly` on the spot book is a field that does not apply: 400
+    /// naming it, before the venue (which would answer
+    /// `ReduceOnlyWouldIncrease`). Elsewhere, or false, it goes on.
+    #[test]
+    fn reduce_only_is_refused_on_the_spot_book() {
+        let order = |instrument: u32, reduce: bool| {
+            let b: NewOrderBody = serde_json::from_value(json!({
+                "clOrdId": "7", "instrument": instrument, "side": "sell", "qty": "1",
+                "ordType": "market", "reduceOnly": reduce
+            }))
+            .expect("body");
+            b
+        };
+        let spot = |id: u32| id == 0;
+        let bad = order(0, true)
+            .reduce_only_off_spot(spot)
+            .expect_err("refused");
+        assert_eq!(
+            (bad.param.as_str(), bad.detail.as_str()),
+            ("reduceOnly", REDUCE_ONLY_SPOT)
+        );
+        assert!(order(0, false).reduce_only_off_spot(spot).is_ok());
+        assert!(order(1, true).reduce_only_off_spot(spot).is_ok());
     }
 
     /// The trigger's edge refusals name their field in the edge's order.

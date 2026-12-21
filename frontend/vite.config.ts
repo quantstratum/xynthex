@@ -119,7 +119,9 @@ export default defineConfig({
     },
   },
   build: {
-    sourcemap: true,
+    // No source maps in the build (QA N26): served, they published every
+    // source file in `sourcesContent`. The web image drops any `.map` too.
+    sourcemap: false,
     rolldownOptions: {
       output: {
         postBanner: `/*! Third-party licences: /${NOTICES} */`,

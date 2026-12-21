@@ -458,3 +458,83 @@ fn rest_and_the_web_trade_at_once_on_every_account_path() {
     });
     let _ = std::fs::remove_dir_all(&runs);
 }
+
+/// Against `serve`, whose run lists its instruments: the REST edge refuses
+/// `reduceOnly` on the spot book as a field that does not apply (it reads
+/// the kind from its mirror of the listing, as it resolves a `symbol`),
+/// keeps the venue's answer elsewhere, and a mass cancel on an instrument
+/// the run does not list is 422 `UnknownInstrument` (QA N27).
+#[test]
+fn rest_refuses_reduce_only_on_spot_and_an_unlisted_mass_cancel() {
+    let runs = runs_dir("qa");
+    run(&config(&runs, "a"), |addr| {
+        let deadline = Instant::now() + BOUND;
+        while http(
+            addr,
+            "GET",
+            "/api/v1/instruments",
+            STATIC_TOKEN,
+            &Value::Null,
+        )
+        .1["instruments"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        {
+            assert!(Instant::now() < deadline, "the REST mirror's listing");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let spot = xynthex_scenarios::rm2::SPOT_ID.0;
+        let (code, body) = http(
+            addr,
+            "POST",
+            "/api/v1/orders",
+            STATIC_TOKEN,
+            &json!({
+                "clOrdId": "1", "instrument": spot, "side": "sell",
+                "qty": "1", "ordType": "market", "reduceOnly": true,
+            }),
+        );
+        assert_eq!(
+            (code, body["reason"].as_str(), body["param"].as_str()),
+            (400, Some("Unsupported"), Some("reduceOnly")),
+            "{body}"
+        );
+        assert!(body["detail"].as_str().is_some(), "{body}");
+        assert!(
+            body["reports"].as_array().is_none_or(Vec::is_empty),
+            "{body}"
+        );
+        // Off the spot book the venue decides: no position, so any reduce
+        // only order would increase it.
+        let (code, body) = http(
+            addr,
+            "POST",
+            "/api/v1/orders",
+            STATIC_TOKEN,
+            &json!({
+                "clOrdId": "2", "symbol": "XYZ-PERP", "side": "buy",
+                "qty": "1", "ordType": "limit", "price": "1", "reduceOnly": true,
+            }),
+        );
+        assert_eq!(
+            (code, body["reason"].as_str()),
+            (422, Some("ReduceOnlyWouldIncrease")),
+            "{body}"
+        );
+        let (code, body) = http(
+            addr,
+            "DELETE",
+            "/api/v1/orders?instrument=9999",
+            STATIC_TOKEN,
+            &Value::Null,
+        );
+        assert_eq!(
+            (code, body["outcome"].as_str(), body["reason"].as_str()),
+            (422, Some("rejected"), Some("UnknownInstrument")),
+            "{body}"
+        );
+        assert_eq!(body["reports"][0]["type"], "massCancelRejected", "{body}");
+        assert_eq!(body["reports"][0]["reason"], "UnknownInstrument", "{body}");
+    });
+    let _ = std::fs::remove_dir_all(&runs);
+}

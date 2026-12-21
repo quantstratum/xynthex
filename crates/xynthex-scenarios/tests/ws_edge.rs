@@ -977,6 +977,74 @@ fn conforms(doc: &Value, path: &str, code: u16, body: &Value) {
     }
 }
 
+/// The CORS headers name every method the API routes take (the order
+/// writes use PUT and DELETE beside GET and POST), for the one origin
+/// configured, on a preflight and on an answer; with no origin
+/// configured there is none.
+#[test]
+fn cors_allows_every_method_the_api_uses() {
+    use std::io::{Read, Write};
+    let head = |addr: std::net::SocketAddr, method: &str| {
+        let mut s = std::net::TcpStream::connect(addr).expect("connect");
+        write!(
+            s,
+            "{method} /api/v1/orders HTTP/1.1\r\nHost: x\r\nOrigin: https://app.example\r\n\
+             Access-Control-Request-Method: DELETE\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write");
+        let mut buf = String::new();
+        s.read_to_string(&mut buf).expect("read");
+        let head = buf.split_once("\r\n\r\n").map_or(buf.as_str(), |(h, _)| h);
+        head.lines()
+            .filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                Some((k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    for origin in [Some("https://app.example"), None] {
+        let (sender, req_tx, notices) = inbox::<Out>(64, 64);
+        let hub = spawn(notices, Hub::without_sessions());
+        let server = WsServer::start(
+            WsConfig {
+                tokens: tokens(),
+                feeds: vec![1],
+                cors_origin: origin.map(str::to_owned),
+                ..WsConfig::default()
+            },
+            run_info(),
+            Arc::new(req_tx),
+        )
+        .expect("server");
+        for method in ["OPTIONS", "GET"] {
+            let h = head(server.addr(), method);
+            let methods = h.get("access-control-allow-methods");
+            if origin.is_none() {
+                assert!(methods.is_none(), "{method}: {h:?}");
+                continue;
+            }
+            let methods: std::collections::BTreeSet<&str> = methods
+                .unwrap_or_else(|| panic!("{method}: {h:?}"))
+                .split(',')
+                .map(str::trim)
+                .collect();
+            assert_eq!(
+                methods,
+                ["DELETE", "GET", "OPTIONS", "POST", "PUT"].into(),
+                "{method}"
+            );
+            assert_eq!(
+                h.get("access-control-allow-origin").map(String::as_str),
+                Some("https://app.example"),
+                "{method}"
+            );
+        }
+        server.stop();
+        drop(sender);
+        let _ = hub.join();
+    }
+}
+
 /// One GET: the status, the `Content-Type` and the raw body.
 fn http_raw(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> (u16, String, String) {
     use std::io::{Read, Write};
