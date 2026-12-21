@@ -40,12 +40,7 @@
         "qty": "3",
         "side": "sell"
       },
-      "positions": [
-        [
-          1,
-          "2"
-        ]
-      ],
+      "positions": [[1, "2"]],
       "resting": [
         {
           "instrument": 1,
@@ -75,12 +70,7 @@
         "qty": "2",
         "side": "buy"
       },
-      "positions": [
-        [
-          2,
-          "-3"
-        ]
-      ],
+      "positions": [[2, "-3"]],
       "resting": [],
       "rule": "m2",
       "verdict": "admitted",
@@ -107,14 +97,8 @@
         "side": "buy"
       },
       "positions": [
-        [
-          1,
-          "1"
-        ],
-        [
-          2,
-          "-1"
-        ]
+        [1, "1"],
+        [2, "-1"]
       ],
       "resting": [
         {
@@ -246,12 +230,7 @@
         "qty": "4",
         "side": "sell"
       },
-      "positions": [
-        [
-          4,
-          "-2"
-        ]
-      ],
+      "positions": [[4, "-2"]],
       "resting": [],
       "rule": "m2",
       "verdict": "admitted",
@@ -277,12 +256,7 @@
         "qty": "1",
         "side": "sell"
       },
-      "positions": [
-        [
-          3,
-          "-2"
-        ]
-      ],
+      "positions": [[3, "-2"]],
       "resting": [
         {
           "instrument": 1,
@@ -342,14 +316,8 @@
         "side": "buy"
       },
       "positions": [
-        [
-          1,
-          "2"
-        ],
-        [
-          2,
-          "-1"
-        ]
+        [1, "2"],
+        [2, "-1"]
       ],
       "resting": [
         {
@@ -380,12 +348,7 @@
         "qty": "2",
         "side": "sell"
       },
-      "positions": [
-        [
-          1,
-          "3"
-        ]
-      ],
+      "positions": [[1, "3"]],
       "resting": [
         {
           "instrument": 1,
@@ -493,12 +456,7 @@
         "qty": "1",
         "side": "buy"
       },
-      "positions": [
-        [
-          1,
-          "1"
-        ]
-      ],
+      "positions": [[1, "1"]],
       "resting": [],
       "rule": "m2",
       "verdict": "reduceOnly",
@@ -521,12 +479,7 @@
         "qty": "1",
         "side": "sell"
       },
-      "positions": [
-        [
-          1,
-          "1"
-        ]
-      ],
+      "positions": [[1, "1"]],
       "resting": [],
       "rule": "m2",
       "verdict": "admitted",
@@ -549,12 +502,7 @@
         "qty": "1",
         "side": "buy"
       },
-      "positions": [
-        [
-          1,
-          "1"
-        ]
-      ],
+      "positions": [[1, "1"]],
       "resting": [],
       "rule": "pm",
       "verdict": "reduceOnly",
@@ -577,12 +525,7 @@
         "qty": "1",
         "side": "sell"
       },
-      "positions": [
-        [
-          1,
-          "-1"
-        ]
-      ],
+      "positions": [[1, "-1"]],
       "resting": [],
       "rule": "pm",
       "verdict": "reduceOnly",
@@ -884,29 +827,13 @@
         "optFloor": "0.10",
         "optIm": "0.15",
         "pm": {
-          "imPriceMoves": [
-            "-0.10",
-            "-0.05",
-            "0",
-            "0.05",
-            "0.10"
-          ],
+          "imPriceMoves": ["-0.10", "-0.05", "0", "0.05", "0.10"],
           "linearSpreadFloorIm": "0.01",
           "linearSpreadFloorMm": "0.005",
-          "mmPriceMoves": [
-            "-0.05",
-            "-0.025",
-            "0",
-            "0.025",
-            "0.05"
-          ],
+          "mmPriceMoves": ["-0.05", "-0.025", "0", "0.025", "0.05"],
           "shortOptionFloorIm": "0.01",
           "shortOptionFloorMm": "0.005",
-          "volMoves": [
-            "-0.25",
-            "0",
-            "0.25"
-          ]
+          "volMoves": ["-0.25", "0", "0.25"]
         },
         "rule": "xynthex-scenario-pm/1"
       }
@@ -1132,30 +1059,12 @@
     }
   ],
   "marks": [
-    [
-      0,
-      "100"
-    ],
-    [
-      1,
-      "100"
-    ],
-    [
-      2,
-      "98"
-    ],
-    [
-      3,
-      "5"
-    ],
-    [
-      4,
-      "1.5"
-    ],
-    [
-      5,
-      "10"
-    ]
+    [0, "100"],
+    [1, "100"],
+    [2, "98"],
+    [3, "5"],
+    [4, "1.5"],
+    [5, "10"]
   ],
   "maxQty": "1000000",
   "realised": {
