@@ -198,11 +198,37 @@ fn hold(ledger: &mut Ledger, n: u64, id: InstrumentId, q: i64, price: u128) -> l
 struct Case {
     name: &'static str,
     pm: bool,
+    /// Under `xynthex-m2/3`, the `serve` default (QA N25), rather than
+    /// `xynthex-m2/1`; ignored with `pm`.
+    live: bool,
     usdc: i128,
     xyz: i128,
     holds: Vec<(InstrumentId, i64, u128)>,
     resting: Vec<(InstrumentId, Side, u128, u64)>,
     order: (InstrumentId, Side, u128, u64),
+}
+
+impl Case {
+    fn rule(&self) -> MarginRule {
+        if self.pm {
+            MarginRule::ScenarioPm(PmParams::default())
+        } else if self.live {
+            MarginRule::M2V3
+        } else {
+            MarginRule::M2
+        }
+    }
+
+    /// The case's economics in the file.
+    const fn key(&self) -> &'static str {
+        if self.pm {
+            "pm"
+        } else if self.live {
+            "m2v3"
+        } else {
+            "m2"
+        }
+    }
 }
 
 struct Venue {
@@ -213,10 +239,7 @@ struct Venue {
 
 impl Venue {
     fn new(c: &Case) -> Self {
-        let mut gate = Gate::new(MarginParams::default(), None);
-        if c.pm {
-            gate = gate.with_rule(MarginRule::ScenarioPm(PmParams::default()));
-        }
+        let gate = Gate::new(MarginParams::default(), None).with_rule(c.rule());
         let (clock, _setter) = SimBookClock::pair();
         let router = Router::new(clock, Uuid::from_u128(1), false);
         let mut l = ledger();
@@ -351,9 +374,20 @@ fn side_name(s: Side) -> &'static str {
 
 fn cases() -> Vec<Case> {
     use Side::{Buy, Sell};
+    let live = |name, usdc, resting, order| Case {
+        name,
+        pm: false,
+        live: true,
+        usdc,
+        xyz: 0,
+        holds: vec![],
+        resting,
+        order,
+    };
     let case = |name, pm, usdc, holds, resting, order| Case {
         name,
         pm,
+        live: false,
         usdc,
         xyz: 0,
         holds,
@@ -396,6 +430,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "m2 spot buy with a resting buy",
             pm: false,
+            live: false,
             usdc: 500 * USDC,
             xyz: 0,
             holds: vec![],
@@ -405,6 +440,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "m2 spot sell needs the xyz",
             pm: false,
+            live: false,
             usdc: 0,
             xyz: 3_000,
             holds: vec![],
@@ -514,6 +550,60 @@ fn cases() -> Vec<Case> {
             vec![(PERP, -1, 9_700)],
             vec![],
             (PERP, Sell, 10_000, 1),
+        ),
+        // QA N25: a limit far from the mark pays for itself under
+        // `xynthex-m2/1`, and never under `xynthex-m2/3`.
+        case(
+            "m2 perp bid at half the mark",
+            false,
+            100 * USDC,
+            vec![],
+            vec![],
+            (PERP, Buy, 5_000, 10),
+        ),
+        case(
+            "m2 short call far over its mark",
+            false,
+            10 * USDC,
+            vec![],
+            vec![],
+            (CALL, Sell, 2_000, 10),
+        ),
+        live(
+            "m2/3 perp bid at half the mark",
+            100 * USDC,
+            vec![],
+            (PERP, Buy, 5_000, 10),
+        ),
+        live(
+            "m2/3 perp offer at 120 % of the mark",
+            100 * USDC,
+            vec![],
+            (PERP, Sell, 12_000, 10),
+        ),
+        live(
+            "m2/3 far bids rest one after another",
+            100 * USDC,
+            vec![(PERP, Buy, 5_000, 5)],
+            (PERP, Buy, 5_000, 5),
+        ),
+        live(
+            "m2/3 perp bid over the mark",
+            200 * USDC,
+            vec![(PERP, Sell, 12_000, 3)],
+            (PERP, Buy, 10_100, 10),
+        ),
+        live(
+            "m2/3 short call far over its mark",
+            10 * USDC,
+            vec![],
+            (CALL, Sell, 2_000, 10),
+        ),
+        live(
+            "m2/3 future bid under the mark",
+            50 * USDC,
+            vec![],
+            (FUT, Buy, 8_000, 5),
         ),
     ]
 }
@@ -629,11 +719,7 @@ fn generate() -> Value {
     let mut admission = Vec::new();
     for c in cases() {
         let mut v = Venue::new(&c);
-        let rule = if c.pm {
-            MarginRule::ScenarioPm(PmParams::default())
-        } else {
-            MarginRule::M2
-        };
+        let rule = c.rule();
         let view = xynthex_core::scenario_margin::collateral_view(
             v.venue.ledger(),
             A,
@@ -658,7 +744,7 @@ fn generate() -> Value {
             .collect();
         admission.push(json!({
             "name": c.name,
-            "rule": if c.pm { "pm" } else { "m2" },
+            "rule": c.key(),
             "view": {
                 "cash": view.cash_usdc.to_string(),
                 "xyz": view.xyz.to_string(),
@@ -685,7 +771,11 @@ fn generate() -> Value {
         "maxQty": MAX_QTY.to_string(),
         "index": marks.index.to_string(),
         "marks": marks.marks.iter().map(|(i, m)| json!([i.0, m.to_string()])).collect::<Vec<_>>(),
-        "economics": { "m2": economics(&MarginRule::M2), "pm": economics(&MarginRule::ScenarioPm(PmParams::default())) },
+        "economics": {
+            "m2": economics(&MarginRule::M2),
+            "m2v3": economics(&MarginRule::M2V3),
+            "pm": economics(&MarginRule::ScenarioPm(PmParams::default())),
+        },
         "instruments": instruments,
         "fees": fees(),
         "admission": admission,

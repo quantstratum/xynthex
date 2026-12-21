@@ -12,6 +12,7 @@ import {
   ledgerRealised,
   liquidationPrice,
   M2_V2_RULE,
+  M2_V3_RULE,
   maxSize,
   scheduleOf,
   type PreviewAccount,
@@ -27,7 +28,7 @@ interface Vectors {
   maxQty: string;
   index: string;
   marks: [number, string][];
-  economics: { m2: unknown; pm: unknown };
+  economics: { m2: unknown; m2v3: unknown; pm: unknown };
   instruments: {
     id: number;
     kind: string;
@@ -47,7 +48,7 @@ interface Vectors {
   }[];
   admission: {
     name: string;
-    rule: 'm2' | 'pm';
+    rule: 'm2' | 'm2v3' | 'pm';
     view: { cash: string; xyz: string; collateral: string; equity: string; mm: string };
     positions: [number, string][];
     resting: { instrument: number; side: PreviewSide; price: string; leaves: string }[];
@@ -102,7 +103,7 @@ const specs = new Map<number, PreviewSpec>(
 );
 const marks = new Map(v.marks.map(([id, m]) => [id, exact(m as PublishedDecimal)]));
 
-function env(rule: 'm2' | 'pm'): PreviewEnv {
+function env(rule: 'm2' | 'm2v3' | 'pm'): PreviewEnv {
   return {
     economics: economics(v.economics[rule]),
     cashDecimals: v.cashDecimals,
@@ -121,6 +122,23 @@ describe('the preview matches the venue', () => {
     expect(e.fees.option.basis).toBe('underlyingCapped');
     expect(e.margin.rule).toBe('xynthex-scenario-pm/1');
     expect(env('m2').economics.margin.pm).toBeNull();
+    expect(env('m2v3').economics.margin.rule).toBe(M2_V3_RULE);
+  });
+
+  // QA N25: under the `serve` default a far limit never pays its own
+  // initial margin; under the replayed `xynthex-m2/1` it does.
+  it('charges a bid at half the mark its initial margin under xynthex-m2/3', () => {
+    const byName = (name: string) => {
+      const c = v.admission.find((a) => a.name === name);
+      if (c === undefined) throw new Error(name);
+      return c;
+    };
+    expect(byName('m2 perp bid at half the mark').admitted).toBe(true);
+    expect(byName('m2/3 perp bid at half the mark').admitted).toBe(false);
+    expect(byName('m2/3 perp bid at half the mark').figures?.required).toBe('100000000');
+    expect(byName('m2/3 perp offer at 120 % of the mark').admitted).toBe(false);
+    expect(byName('m2 short call far over its mark').admitted).toBe(true);
+    expect(byName('m2/3 short call far over its mark').admitted).toBe(false);
   });
 
   it('computes every fee as the ledger charges it', () => {

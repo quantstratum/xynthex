@@ -40,7 +40,12 @@
         "qty": "3",
         "side": "sell"
       },
-      "positions": [[1, "2"]],
+      "positions": [
+        [
+          1,
+          "2"
+        ]
+      ],
       "resting": [
         {
           "instrument": 1,
@@ -70,7 +75,12 @@
         "qty": "2",
         "side": "buy"
       },
-      "positions": [[2, "-3"]],
+      "positions": [
+        [
+          2,
+          "-3"
+        ]
+      ],
       "resting": [],
       "rule": "m2",
       "verdict": "admitted",
@@ -97,8 +107,14 @@
         "side": "buy"
       },
       "positions": [
-        [1, "1"],
-        [2, "-1"]
+        [
+          1,
+          "1"
+        ],
+        [
+          2,
+          "-1"
+        ]
       ],
       "resting": [
         {
@@ -230,7 +246,12 @@
         "qty": "4",
         "side": "sell"
       },
-      "positions": [[4, "-2"]],
+      "positions": [
+        [
+          4,
+          "-2"
+        ]
+      ],
       "resting": [],
       "rule": "m2",
       "verdict": "admitted",
@@ -256,7 +277,12 @@
         "qty": "1",
         "side": "sell"
       },
-      "positions": [[3, "-2"]],
+      "positions": [
+        [
+          3,
+          "-2"
+        ]
+      ],
       "resting": [
         {
           "instrument": 1,
@@ -316,8 +342,14 @@
         "side": "buy"
       },
       "positions": [
-        [1, "2"],
-        [2, "-1"]
+        [
+          1,
+          "2"
+        ],
+        [
+          2,
+          "-1"
+        ]
       ],
       "resting": [
         {
@@ -348,7 +380,12 @@
         "qty": "2",
         "side": "sell"
       },
-      "positions": [[1, "3"]],
+      "positions": [
+        [
+          1,
+          "3"
+        ]
+      ],
       "resting": [
         {
           "instrument": 1,
@@ -456,7 +493,12 @@
         "qty": "1",
         "side": "buy"
       },
-      "positions": [[1, "1"]],
+      "positions": [
+        [
+          1,
+          "1"
+        ]
+      ],
       "resting": [],
       "rule": "m2",
       "verdict": "reduceOnly",
@@ -479,7 +521,12 @@
         "qty": "1",
         "side": "sell"
       },
-      "positions": [[1, "1"]],
+      "positions": [
+        [
+          1,
+          "1"
+        ]
+      ],
       "resting": [],
       "rule": "m2",
       "verdict": "admitted",
@@ -502,7 +549,12 @@
         "qty": "1",
         "side": "buy"
       },
-      "positions": [[1, "1"]],
+      "positions": [
+        [
+          1,
+          "1"
+        ]
+      ],
       "resting": [],
       "rule": "pm",
       "verdict": "reduceOnly",
@@ -525,7 +577,12 @@
         "qty": "1",
         "side": "sell"
       },
-      "positions": [[1, "-1"]],
+      "positions": [
+        [
+          1,
+          "-1"
+        ]
+      ],
       "resting": [],
       "rule": "pm",
       "verdict": "reduceOnly",
@@ -534,6 +591,228 @@
         "collateral": "4951500",
         "equity": "4951500",
         "mm": "5000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "599750000",
+        "required": "100000000"
+      },
+      "maxSize": "1000000",
+      "name": "m2 perp bid at half the mark",
+      "order": {
+        "instrument": 1,
+        "price": "5000",
+        "qty": "10",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "100000000",
+        "collateral": "100000000",
+        "equity": "100000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "24970000",
+        "required": "15000000"
+      },
+      "maxSize": "3333",
+      "name": "m2 short call far over its mark",
+      "order": {
+        "instrument": 3,
+        "price": "2000",
+        "qty": "10",
+        "side": "sell"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2",
+      "verdict": "admitted",
+      "view": {
+        "cash": "10000000",
+        "collateral": "10000000",
+        "equity": "10000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "99750000",
+        "required": "100000000"
+      },
+      "maxSize": "9",
+      "name": "m2/3 perp bid at half the mark",
+      "order": {
+        "instrument": 1,
+        "price": "5000",
+        "qty": "10",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2v3",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "100000000",
+        "collateral": "100000000",
+        "equity": "100000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "99400000",
+        "required": "100000000"
+      },
+      "maxSize": "9",
+      "name": "m2/3 perp offer at 120 % of the mark",
+      "order": {
+        "instrument": 1,
+        "price": "12000",
+        "qty": "10",
+        "side": "sell"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2v3",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "100000000",
+        "collateral": "100000000",
+        "equity": "100000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "99875000",
+        "required": "100000000"
+      },
+      "maxSize": "4",
+      "name": "m2/3 far bids rest one after another",
+      "order": {
+        "instrument": 1,
+        "price": "5000",
+        "qty": "5",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [
+        {
+          "instrument": 1,
+          "leaves": "5",
+          "price": "5000",
+          "side": "buy"
+        }
+      ],
+      "rule": "m2v3",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "100000000",
+        "collateral": "100000000",
+        "equity": "100000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "189495000",
+        "required": "100000000"
+      },
+      "maxSize": "18",
+      "name": "m2/3 perp bid over the mark",
+      "order": {
+        "instrument": 1,
+        "price": "10100",
+        "qty": "10",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [
+        {
+          "instrument": 1,
+          "leaves": "3",
+          "price": "12000",
+          "side": "sell"
+        }
+      ],
+      "rule": "m2v3",
+      "verdict": "admitted",
+      "view": {
+        "cash": "200000000",
+        "collateral": "200000000",
+        "equity": "200000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "9970000",
+        "required": "15000000"
+      },
+      "maxSize": "6",
+      "name": "m2/3 short call far over its mark",
+      "order": {
+        "instrument": 3,
+        "price": "2000",
+        "qty": "10",
+        "side": "sell"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2v3",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "10000000",
+        "collateral": "10000000",
+        "equity": "10000000",
+        "mm": "0",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "49800000",
+        "required": "49000000"
+      },
+      "maxSize": "5",
+      "name": "m2/3 future bid under the mark",
+      "order": {
+        "instrument": 2,
+        "price": "8000",
+        "qty": "5",
+        "side": "buy"
+      },
+      "positions": [],
+      "resting": [],
+      "rule": "m2v3",
+      "verdict": "admitted",
+      "view": {
+        "cash": "50000000",
+        "collateral": "50000000",
+        "equity": "50000000",
+        "mm": "0",
         "xyz": "0"
       }
     }
@@ -563,6 +842,28 @@
         "rule": "xynthex-m2/1"
       }
     },
+    "m2v3": {
+      "fees": {
+        "linear": {
+          "basis": "notional",
+          "makerBps": "-1",
+          "takerBps": "5"
+        },
+        "option": {
+          "basis": "underlyingCapped",
+          "cap": "0.125",
+          "makerBps": "3",
+          "takerBps": "3"
+        }
+      },
+      "margin": {
+        "imRate": "0.10",
+        "mmRate": "0.05",
+        "optFloor": "0.10",
+        "optIm": "0.15",
+        "rule": "xynthex-m2/3"
+      }
+    },
     "pm": {
       "fees": {
         "linear": {
@@ -583,13 +884,29 @@
         "optFloor": "0.10",
         "optIm": "0.15",
         "pm": {
-          "imPriceMoves": ["-0.10", "-0.05", "0", "0.05", "0.10"],
+          "imPriceMoves": [
+            "-0.10",
+            "-0.05",
+            "0",
+            "0.05",
+            "0.10"
+          ],
           "linearSpreadFloorIm": "0.01",
           "linearSpreadFloorMm": "0.005",
-          "mmPriceMoves": ["-0.05", "-0.025", "0", "0.025", "0.05"],
+          "mmPriceMoves": [
+            "-0.05",
+            "-0.025",
+            "0",
+            "0.025",
+            "0.05"
+          ],
           "shortOptionFloorIm": "0.01",
           "shortOptionFloorMm": "0.005",
-          "volMoves": ["-0.25", "0", "0.25"]
+          "volMoves": [
+            "-0.25",
+            "0",
+            "0.25"
+          ]
         },
         "rule": "xynthex-scenario-pm/1"
       }
@@ -815,12 +1132,30 @@
     }
   ],
   "marks": [
-    [0, "100"],
-    [1, "100"],
-    [2, "98"],
-    [3, "5"],
-    [4, "1.5"],
-    [5, "10"]
+    [
+      0,
+      "100"
+    ],
+    [
+      1,
+      "100"
+    ],
+    [
+      2,
+      "98"
+    ],
+    [
+      3,
+      "5"
+    ],
+    [
+      4,
+      "1.5"
+    ],
+    [
+      5,
+      "10"
+    ]
   ],
   "maxQty": "1000000",
   "realised": {

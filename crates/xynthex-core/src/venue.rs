@@ -1525,6 +1525,7 @@ impl Venue {
                         }
                         out.push(VenueOutput::Collateral(view));
                     }
+                    self.cancel_stressed(seq, &stressed, out)?;
                     self.schedule_liquidation(&stressed, out);
                 }
                 VenueStep::Liquidation => self.liquidate(seq, t, out)?,
@@ -1568,6 +1569,85 @@ impl Venue {
             .is_ok_and(|c| c < 0)
             && self.fund_for(account).is_ok_and(|f| f > 0);
         positions || orders || base || debt
+    }
+
+    /// QA N25, under `xynthex-m2/3`: after the views of 2.8, every resting
+    /// order of a `stressed` account (not `Healthy`) that is not
+    /// risk-reducing is cancelled (`CancelReason::ReduceOnly`), as the gate
+    /// would now refuse it. A fill of a resting order is never checked
+    /// again (the maker's fill is the taker's too), so an order the account
+    /// could afford at its admission would otherwise still fill after the
+    /// marks moved against it, and deepen the loss of an account that may
+    /// only reduce risk (with liquidation off, as in the `serve` presets,
+    /// nothing else would cancel it). Kept, in `OrderId` order: a spot
+    /// sell (covered by the XYZ held) and an order that passes the ECON 11.2
+    /// per-instrument test against the position and the account's reducing
+    /// orders kept before it. The cancels go by account, instrument and
+    /// `OrderId`, then the L2 deltas; nothing is read under another rule.
+    fn cancel_stressed(
+        &mut self,
+        seq: Seq,
+        stressed: &[AccountId],
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        if stressed.is_empty()
+            || !self
+                .exchange
+                .exchange()
+                .admission()
+                .rule()
+                .cancels_when_stressed()
+        {
+            return Ok(());
+        }
+        let ledger = self.exchange.ledger();
+        let mut used: BTreeMap<(AccountId, InstrumentId), u64> = BTreeMap::new();
+        let mut cancel: Vec<(AccountId, InstrumentId, xynthex_types::OrderId)> = Vec::new();
+        for e in self.exchange.exchange().table().iter() {
+            if !stressed.contains(&e.account) {
+                continue;
+            }
+            let kind = ledger
+                .instrument_spec(e.instrument)
+                .ok_or_else(|| format!("a resting order on an unknown instrument {}", e.id))?
+                .spec()
+                .kind;
+            if kind == InstrumentKind::Spot && e.side == Side::Sell {
+                continue;
+            }
+            let reducing = used.entry((e.account, e.instrument)).or_insert(0);
+            let risk = crate::ledger::collateral::OrderRisk {
+                instrument: e.instrument,
+                side: match e.side {
+                    Side::Buy => crate::ledger::Side::Buy,
+                    Side::Sell => crate::ledger::Side::Sell,
+                },
+                qty: e.leaves.0,
+                price: e.limit,
+            };
+            if ledger
+                .is_risk_reducing(e.account, &risk, *reducing)
+                .map_err(|err| err.to_string())?
+            {
+                *reducing += e.leaves.0;
+            } else {
+                cancel.push((e.account, e.instrument, e.id));
+            }
+        }
+        if cancel.is_empty() {
+            return Ok(());
+        }
+        cancel.sort_unstable();
+        let ids: Vec<_> = cancel.into_iter().map(|(_, _, id)| id).collect();
+        let cancels =
+            self.exchange
+                .exchange_mut()
+                .cancel_orders(seq, &ids, CancelReason::ReduceOnly);
+        if let Some(o) = cancels.iter().find(|o| o.is_fatal()) {
+            return Err(format!("a stressed account's cancel failed: {o:?}"));
+        }
+        out.extend(cancels.into_iter().map(VenueOutput::Core));
+        Ok(())
     }
 
     /// The trigger, after the views of 2.8: every account whose view is not
@@ -2134,15 +2214,17 @@ impl Venue {
             index: self.refs.index(),
             marks: &self.marks,
         };
-        // The plan's target is the 2.8 view's: under `xynthex-m2/1` or `xynthex-m2/2` the
-        // ledger's own position margins, under `xynthex-scenario-pm/1` the
-        // scenario figures (margin-rs `scenario-pm/2`) with the scenario
-        // values of the marks of `t`.
+        // The plan's target is the 2.8 view's: under `xynthex-m2/1`, `/2` or
+        // `/3` the ledger's own position margins, under
+        // `xynthex-scenario-pm/1` the scenario figures (margin-rs
+        // `scenario-pm/2`) with the scenario values of the marks of `t`.
         let gate = self.exchange.exchange().admission();
         let rule_id = gate.rule().id();
         let planned = match gate.rule() {
-            crate::scenario_margin::MarginRule::M2 | crate::scenario_margin::MarginRule::M2V2 => {
-                let version = if gate.rule().is_m2_v2() { 2 } else { 1 };
+            crate::scenario_margin::MarginRule::M2
+            | crate::scenario_margin::MarginRule::M2V2
+            | crate::scenario_margin::MarginRule::M2V3 => {
+                let version = gate.rule().m2_version().unwrap_or(1);
                 let rule = crate::plan_margin::CoreMargin::new(
                     ledger,
                     &prices,
