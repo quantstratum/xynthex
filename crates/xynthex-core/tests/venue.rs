@@ -4147,6 +4147,11 @@ fn a_session_mass_cancel_takes_its_own_orders_and_triggers() {
     };
     let out = r.step(sec(3), mass_cancel(owner, MM, None, None, true));
     assert!(refused(&out, CancelReject::NotOwner), "{out:?}");
+    // QA N27: an instrument the venue does not list is refused as a new
+    // order on it is, with nothing cancelled, not applied as zero orders.
+    let unlisted = Some(InstrumentId(9_999));
+    let out = r.step(sec(3), mass_cancel(owner, TAKER, unlisted, None, true));
+    assert!(refused(&out, CancelReject::UnknownInstrument), "{out:?}");
     let out = r.step(sec(3), mass_cancel(owner, TAKER, None, None, true));
     assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![own]);
     assert!(matches!(

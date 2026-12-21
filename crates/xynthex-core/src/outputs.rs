@@ -145,6 +145,9 @@ pub enum CancelReject {
     NotOwner,
     /// The sending session is not open (XM4-07b).
     SessionNotOpen,
+    /// A mass cancel's instrument is not listed (QA N27): refused as a
+    /// new order on it is, never applied as a cancel of nothing.
+    UnknownInstrument,
 }
 
 /// The answer to a mass cancel (issue #22).

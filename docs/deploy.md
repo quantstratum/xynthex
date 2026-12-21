@@ -12,7 +12,13 @@ isolated container network (`${XYNTHEX_NETWORK:-xynthex}`):
 - `web`: the built frontend (`frontend/`) served by nginx, which proxies
   `/ws` (WebSocket upgrade) and `/api` to `${XYNTHEX_GATEWAY:-serve:8080}`,
   so the page and the gateway share one origin unless a dedicated API
-  port is exposed separately. Image `Docker/Dockerfile.web`.
+  port is exposed separately. Image `Docker/Dockerfile.web`. It ships no
+  source map, serves `robots.txt` and `favicon.ico`, answers the app's
+  `index.html` only for paths that do not name a file (a missing path
+  with an extension, or with a segment that starts with a dot such as
+  `/.env`, is 404), and its CSP allows a plain `ws://` socket only on a
+  local development host (`localhost`, `127.0.0.1`, `[::1]`,
+  `*.localhost`); a public host gets `wss://` alone.
 
 ## Stack environment
 

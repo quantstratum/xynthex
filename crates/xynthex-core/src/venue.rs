@@ -760,6 +760,13 @@ impl Venue {
         m: &crate::orders::MassCancel,
         out: &mut Vec<VenueOutput>,
     ) -> Result<(), String> {
+        if !self.exchange.exchange().mass_cancel_listed(m) {
+            out.push(VenueOutput::Core(CoreOutput::MassCancelRejected {
+                command: *m,
+                reason: CancelReject::UnknownInstrument,
+            }));
+            return Ok(());
+        }
         let ids = self.exchange.exchange().mass_cancel_ids(m);
         if !ids.is_empty() {
             let cancels =

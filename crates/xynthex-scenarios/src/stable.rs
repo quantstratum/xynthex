@@ -291,6 +291,7 @@ fn core(o: &CoreOutput, out: Out<'_>) -> R {
                     CancelReject::UnknownOrder => 0,
                     CancelReject::NotOwner => 1,
                     CancelReject::SessionNotOpen => 2,
+                    CancelReject::UnknownInstrument => 3,
                 },
             )
         }
@@ -342,6 +343,7 @@ fn core(o: &CoreOutput, out: Out<'_>) -> R {
                     CancelReject::UnknownOrder => 0,
                     CancelReject::NotOwner => 1,
                     CancelReject::SessionNotOpen => 2,
+                    CancelReject::UnknownInstrument => 3,
                 },
             )
         }

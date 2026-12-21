@@ -11,7 +11,9 @@ ENV npm_config_cache=/npm-cache
 RUN --mount=type=cache,id=xynthex-npm,target=/npm-cache,sharing=locked \
     npm ci --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+# No source map is shipped (QA N26): the build makes none
+# (frontend/vite.config.ts), and any left would be dropped here.
+RUN npm run build && find dist -name '*.map' -delete
 
 FROM nginxinc/nginx-unprivileged:1.30.0-alpine@sha256:808f7846d21a9c94cf53833e8807a00a33fd0b65cc47fb05b79efe366c2d201f
 ARG REVISION=unknown

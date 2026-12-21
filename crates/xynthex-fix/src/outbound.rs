@@ -524,9 +524,16 @@ fn mass_cancel_report(
             f.push((531, request_type.into()));
             f.push((533, n.to_string()));
         }
-        Err(_) => {
+        Err(reason) => {
             f.push((531, "0".into()));
-            f.push((532, "99".into()));
+            // `1` (unknown security) as the edge's own refusal of an
+            // unknown instrument (QA N27), else `99`.
+            let why = if reason.name == S1::UnknownInstrument {
+                "1"
+            } else {
+                "99"
+            };
+            f.push((532, why.into()));
         }
     }
     if let Some(id) = m.instrument {

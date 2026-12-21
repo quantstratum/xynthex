@@ -3139,7 +3139,9 @@ async fn cors_middleware(
         h.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
         h.insert(
             axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
-            axum::http::HeaderValue::from_static("GET, POST, OPTIONS"),
+            // Every method a route takes: the order writes use PUT and
+            // DELETE (QA). The origin stays the one configured.
+            axum::http::HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
         );
         h.insert(
             axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,

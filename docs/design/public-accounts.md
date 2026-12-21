@@ -81,7 +81,7 @@ Exact public port numbers are supplied per environment (staging vs. production) 
 Because REST and WS live on `XYNTHEX_API_ORIGIN` (a different port from `XYNTHEX_PUBLIC_URL` on `:443`), browser requests and WebSocket handshakes are cross-origin:
 
 1. **CSP (`Docker/nginx-security-headers.conf`):** Update `connect-src` from `'self' ws://$http_host wss://$http_host` to include the configured `XYNTHEX_API_ORIGIN` (both `https://` and `wss://` schemes), rendered at container startup via `envsubst` alongside `Docker/nginx.conf.template`.
-2. **CORS (`crates/xynthex-ws/src/server.rs`):** Add configurable allowed origin (`XYNTHEX_CORS_ORIGIN` / `GatewayConfig::cors_origins`) returning `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, and `Access-Control-Allow-Headers: Authorization, Content-Type` on `/api/v1/*`.
+2. **CORS (`crates/xynthex-ws/src/server.rs`):** Add configurable allowed origin (`XYNTHEX_CORS_ORIGIN` / `GatewayConfig::cors_origins`) returning `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS` (PUT and DELETE for the order writes), and `Access-Control-Allow-Headers: Authorization, Content-Type` on `/api/v1/*`.
 3. **DNS note:** Any CDN/proxy sitting in front of the trading hostname must allow raw TCP TLS on `XYNTHEX_FIX_TLS_PORT`, `XYNTHEX_SBE_OE_TLS_PORT`, `XYNTHEX_SBE_MD_TLS_PORT`, and custom HTTPS/WSS on `XYNTHEX_API_TLS_PORT` (DNS-only A/AAAA records rather than HTTP-only edge proxying).
 
 ---
