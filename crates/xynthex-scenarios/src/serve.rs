@@ -2558,14 +2558,17 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             .ok_or(bad("scenario.s0"))?;
         scenario.fundamental.s0 = s0;
     }
-    if !sc["margin_rule"].is_null() {
-        let rule = match sc["margin_rule"].as_str() {
-            Some("m2" | "xynthex-m2/1") => xynthex_core::scenario_margin::MarginRule::M2,
-            Some("m2_v2" | "xynthex-m2/2") => xynthex_core::scenario_margin::MarginRule::M2V2,
-            _ => return Err(bad("scenario.margin_rule")),
-        };
-        scenario.margin_rule = rule;
-    }
+    // QA N25: a live run is admitted under `xynthex-m2/3` unless it names
+    // `xynthex-m2/2`. `xynthex-m2/1` nets a resting order's limit against
+    // the mark as if the fill were already a gain at the mark, so a far
+    // bid or offer rests with no initial margin; it is kept only to replay
+    // the runs recorded under it, from their manifests, and is refused here.
+    scenario.margin_rule = match sc["margin_rule"].as_str() {
+        None if sc["margin_rule"].is_null() => xynthex_core::scenario_margin::MarginRule::M2V3,
+        Some("m2_v3" | "xynthex-m2/3") => xynthex_core::scenario_margin::MarginRule::M2V3,
+        Some("m2_v2" | "xynthex-m2/2") => xynthex_core::scenario_margin::MarginRule::M2V2,
+        _ => return Err(bad("scenario.margin_rule")),
+    };
     if let Some(bots) = sc.get("bots").and_then(Value::as_object) {
         if let Some(v) = bots.get("makers") {
             let makers = u32::try_from(u64_of(v, "scenario.bots.makers")?)
@@ -3883,6 +3886,50 @@ mod tests {
             Err(RunControlRefused::RunEnded)
         );
         assert!(rx.try_recv().is_err(), "nothing queued after the end");
+    }
+
+    /// QA N25: a live run is admitted under `xynthex-m2/3` by default, may
+    /// name `xynthex-m2/2`, and may not name `xynthex-m2/1`, whose
+    /// resting orders far from the mark reserve no initial margin.
+    #[test]
+    fn parse_config_defaults_to_the_sound_margin_rule() {
+        use xynthex_core::scenario_margin::MarginRule;
+        let with = |rule: &str| {
+            parse_config(&format!(
+                r#"{{ "scenario": {{ "preset": "seconds", "seed": 7, "length": 60{rule} }},
+                     "run_dir": "target/tmp/serve-n25", "speed": "1" }}"#
+            ))
+        };
+        for preset in ["seconds", "short", "continuous", "b4", "rm3", "rm3_days"] {
+            let text = format!(
+                r#"{{ "scenario": {{ "preset": "{preset}", "seed": 7, "length": 1 }},
+                     "run_dir": "target/tmp/serve-n25", "speed": "1" }}"#
+            );
+            let cfg = parse_config(&text).expect("valid config");
+            assert_eq!(cfg.scenario.margin_rule, MarginRule::M2V3, "{preset}");
+        }
+        assert_eq!(
+            with("").expect("valid").scenario.margin_rule,
+            MarginRule::M2V3
+        );
+        for name in ["m2_v3", "xynthex-m2/3"] {
+            let rule = format!(r#", "margin_rule": "{name}""#);
+            assert_eq!(
+                with(&rule).expect("valid").scenario.margin_rule,
+                MarginRule::M2V3
+            );
+        }
+        for name in ["m2_v2", "xynthex-m2/2"] {
+            let rule = format!(r#", "margin_rule": "{name}""#);
+            assert_eq!(
+                with(&rule).expect("valid").scenario.margin_rule,
+                MarginRule::M2V2
+            );
+        }
+        for name in [r#""m2""#, r#""xynthex-m2/1""#, r#""pm""#, "1"] {
+            let rule = format!(r#", "margin_rule": {name}"#);
+            assert!(with(&rule).is_err(), "{name}");
+        }
     }
 
     #[test]

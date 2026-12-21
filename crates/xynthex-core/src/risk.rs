@@ -206,7 +206,7 @@ impl Gate {
         m2.set_on(on);
         self.dense = match &self.rule {
             MarginRule::ScenarioPm(pm) => DenseScenarios::new(pm, &self.scenarios),
-            MarginRule::M2 | MarginRule::M2V2 => DenseScenarios::new_empty(),
+            MarginRule::M2 | MarginRule::M2V2 | MarginRule::M2V3 => DenseScenarios::new_empty(),
         };
     }
 

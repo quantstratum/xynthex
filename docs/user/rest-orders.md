@@ -185,6 +185,15 @@ allows, the rest is cancelled (`orderDone` with `cancelReason`
 `PriceBand`. A buy far below the mark (or a sell far above it) still
 rests: only the side that takes liquidity is banded.
 
+Margin of a resting order (QA N25). A resting order on a future, the
+perpetual or an option takes the initial margin of your position as if
+it had filled, valued at the mark: a buy below the mark (a sell above
+it) needs as much as one at the mark, and a buy above the mark (a sell
+below it) also needs what it would lose against the mark. When your
+account falls below its maintenance margin, at the next mark its
+resting orders that do not reduce a position are cancelled, their
+`orderDone` with `cancelReason` `reduceOnly`.
+
 Post only and reduce only (ADR 0023). `postOnly` rests the order or
 rejects it: one that would trade at once is 422 `PostOnlyWouldCross`
 and nothing trades. `reduceOnly` lets the order only reduce your

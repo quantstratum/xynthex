@@ -188,7 +188,10 @@ pub enum CancelReason {
     /// (XM4-07a; gateway.md 5.5).
     SessionClose,
     /// A resting reduce-only order the account's position no longer
-    /// covers (issue #21): the position shrank, closed or flipped.
+    /// covers (issue #21): the position shrank, closed or flipped. Under
+    /// `xynthex-m2/3` also a resting order that is not risk-reducing of an
+    /// account whose collateral view is not `Healthy` (QA N25, sub-step
+    /// 2.8): the account may only reduce risk.
     ReduceOnly,
     /// The unfilled remainder of a market order, an IOC or a FOK that the
     /// price band clipped (ADR 0027): it traded what the band allows.

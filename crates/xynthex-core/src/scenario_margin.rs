@@ -4,7 +4,9 @@
 //!
 //! | Xynthex rule id | Computed by |
 //! |---|---|
-//! | `xynthex-m2/1` | the ledger's per-position rule of ECON 11.2 (ADR 0009), the D4 fallback and the default |
+//! | `xynthex-m2/1` | the ledger's per-position rule of ECON 11.2 (ADR 0009), the D4 fallback and the default of [`MarginRule`]; kept to replay the runs recorded under it |
+//! | `xynthex-m2/2` | the same rule with per-side IM extremes and per-order mark-loss bounds (no credit for a favourable limit) |
+//! | `xynthex-m2/3` | `xynthex-m2/2`, and a stressed account's risk-increasing resting orders cancelled at each collateral view; the `serve` default |
 //! | `xynthex-scenario-pm/1` | margin-rs `scenario-pm/2` (`ScenarioPm::scenario_pm_v2`), over the scenario values of this module |
 //!
 //! The Xynthex id `xynthex-scenario-pm/1` maps to margin-rs `scenario-pm/2`
@@ -48,6 +50,12 @@ pub const M2_RULE_ID: &str = "xynthex-m2/1";
 /// The Xynthex id of the corrected M2 per-position rule (ECON 11.2):
 /// independent buy/sell IM extremes and per-order mark-loss bounds.
 pub const M2_V2_RULE_ID: &str = "xynthex-m2/2";
+/// The Xynthex id of `xynthex-m2/2` with the stressed-account cancel
+/// (QA N25): the admission of `xynthex-m2/2`, and at each collateral view
+/// (sub-step 2.8) every account that is not `Healthy` loses its resting
+/// orders that are not risk-reducing, so none of them fills once the
+/// account can no longer afford it.
+pub const M2_V3_RULE_ID: &str = "xynthex-m2/3";
 /// The Xynthex id of the scenario portfolio rule (ADR 0014 section 6).
 pub const SCENARIO_PM_RULE_ID: &str = "xynthex-scenario-pm/1";
 /// The margin-rs rule `xynthex-scenario-pm/1` is computed by.
@@ -188,6 +196,10 @@ pub enum MarginRule {
     /// `xynthex-m2/2`: the ECON 11.2 per-position rule with independent
     /// buy/sell IM extremes and per-order mark-loss bounds.
     M2V2,
+    /// `xynthex-m2/3`: the admission of [`MarginRule::M2V2`], and the
+    /// risk-increasing resting orders of an account that is not `Healthy`
+    /// cancelled at each collateral view (QA N25).
+    M2V3,
     /// `xynthex-scenario-pm/1` with its `pm.*` parameters.
     ScenarioPm(PmParams),
 }
@@ -199,21 +211,42 @@ impl MarginRule {
         match self {
             Self::M2 => M2_RULE_ID,
             Self::M2V2 => M2_V2_RULE_ID,
+            Self::M2V3 => M2_V3_RULE_ID,
             Self::ScenarioPm(_) => SCENARIO_PM_RULE_ID,
         }
     }
 
-    /// True when the rule uses the `xynthex-m2/2` admission bounds.
+    /// True when the rule uses the `xynthex-m2/2` admission bounds
+    /// (`xynthex-m2/2` and `xynthex-m2/3`).
     #[must_use]
     pub const fn is_m2_v2(&self) -> bool {
-        matches!(self, Self::M2V2)
+        matches!(self, Self::M2V2 | Self::M2V3)
+    }
+
+    /// True when a collateral view that is not `Healthy` cancels the
+    /// account's risk-increasing resting orders (`xynthex-m2/3`).
+    #[must_use]
+    pub const fn cancels_when_stressed(&self) -> bool {
+        matches!(self, Self::M2V3)
+    }
+
+    /// The version of the M2 per-position rule (`xynthex-m2/<version>`),
+    /// `None` under the scenario rule.
+    #[must_use]
+    pub const fn m2_version(&self) -> Option<u32> {
+        match self {
+            Self::M2 => Some(1),
+            Self::M2V2 => Some(2),
+            Self::M2V3 => Some(3),
+            Self::ScenarioPm(_) => None,
+        }
     }
 
     /// The scenario parameters, under the scenario rule.
     #[must_use]
     pub const fn pm(&self) -> Option<&PmParams> {
         match self {
-            Self::M2 | Self::M2V2 => None,
+            Self::M2 | Self::M2V2 | Self::M2V3 => None,
             Self::ScenarioPm(p) => Some(p),
         }
     }
