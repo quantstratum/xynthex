@@ -1,0 +1,5 @@
+# Xynthex: the app is public; the API and the sign-in service are not
+# pages to index.
+User-agent: *
+Disallow: /api/
+Disallow: /auth/

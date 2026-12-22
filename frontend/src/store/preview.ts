@@ -4,7 +4,7 @@
 // and rounding (ECON 10.4, 11.2):
 //
 // - the fee of a fill: exact product, truncated toward zero to quanta;
-// - the admission test of the venue's gate, under `xynthex-m2/1` or `xynthex-m2/2` for every
+// - the admission test of the venue's gate, under `xynthex-m2/1`, `/2` or `/3` for every
 //   kind and under `xynthex-scenario-pm/1` for spot and linear books (an
 //   option there needs the venue's repricing kernel: `null`, "computed by
 //   the venue");
@@ -100,6 +100,8 @@ export type ReduceOnly = 'reduceOnly';
 /** The margin rules this client repeats, by the name the welcome publishes. */
 export const M2_RULE = 'xynthex-m2/1';
 export const M2_V2_RULE = 'xynthex-m2/2';
+/** `xynthex-m2/2`'s admission (QA N25: the `serve` default); it differs only after the views. */
+export const M2_V3_RULE = 'xynthex-m2/3';
 export const SCENARIO_RULE = 'xynthex-scenario-pm/1';
 
 // ----- exact helpers -----
@@ -305,7 +307,7 @@ export function admission(
   if (rule === M2_RULE) {
     return m2Check(env, account, order, sp, pos, cashFunded, funded, reserved, ok, false);
   }
-  if (rule === M2_V2_RULE) {
+  if (rule === M2_V2_RULE || rule === M2_V3_RULE) {
     return m2Check(env, account, order, sp, pos, cashFunded, funded, reserved, ok, true);
   }
   return 'venue';
@@ -676,7 +678,7 @@ export function liquidationPrice(
   if (!isLinear(s) || lots === 0n) return null;
   const m = env.economics.margin;
   let rate: Exact;
-  if (m.rule === M2_RULE || m.rule === M2_V2_RULE) {
+  if (m.rule === M2_RULE || m.rule === M2_V2_RULE || m.rule === M2_V3_RULE) {
     rate = exact(m.mmRate);
   } else if (m.rule !== SCENARIO_RULE || m.pm === null) {
     return null;

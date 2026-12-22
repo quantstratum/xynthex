@@ -643,21 +643,28 @@ fn the_run_id_is_the_scenario_and_the_seed() {
     assert_ne!(m.run.run_id, ma.run.run_id);
 }
 
-/// `xynthex-m2/2` round-trips through a sealed run directory's manifest.
+/// `xynthex-m2/2` and `xynthex-m2/3` (QA N25) round-trip through a sealed
+/// run directory's manifest and replay to the recorded outputs.
 #[test]
 fn m2_v2_manifest_round_trips() {
-    let mut cfg = Rm2Config::short(7);
-    cfg.margin_rule = xynthex_core::scenario_margin::MarginRule::M2V2;
-    let live = run(&cfg);
-    let dir = fresh("rm2-v2-manifest");
-    let results = write_run(&dir, &cfg, &live, fingerprint_input())
-        .unwrap()
-        .results
-        .unwrap();
-    let replayed = replay_run_dir(&dir, &fingerprint_input()).unwrap();
-    assert_eq!(replayed.config, cfg);
-    assert_eq!(replayed.output_hash, results.output_hash);
-    assert_eq!(replayed.outputs, live.tape.outputs);
+    use xynthex_core::scenario_margin::MarginRule;
+    for (rule, name) in [
+        (MarginRule::M2V2, "rm2-v2-manifest"),
+        (MarginRule::M2V3, "rm2-v3-manifest"),
+    ] {
+        let mut cfg = Rm2Config::short(7);
+        cfg.margin_rule = rule;
+        let live = run(&cfg);
+        let dir = fresh(name);
+        let results = write_run(&dir, &cfg, &live, fingerprint_input())
+            .unwrap()
+            .results
+            .unwrap();
+        let replayed = replay_run_dir(&dir, &fingerprint_input()).unwrap();
+        assert_eq!(replayed.config, cfg);
+        assert_eq!(replayed.output_hash, results.output_hash);
+        assert_eq!(replayed.outputs, live.tape.outputs);
+    }
 }
 
 /// A NOISE order of `side` and `qty` on instrument 1 with `flags`: a

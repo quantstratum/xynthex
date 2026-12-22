@@ -190,6 +190,7 @@ impl From<CancelReject> for Reason {
             CancelReject::UnknownOrder => S1::UnknownOrder.into(),
             CancelReject::NotOwner => S1::NotOwner.into(),
             CancelReject::SessionNotOpen => S1::SessionNotOpen.into(),
+            CancelReject::UnknownInstrument => S1::UnknownInstrument.into(),
         }
     }
 }

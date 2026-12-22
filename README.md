@@ -24,7 +24,7 @@ Xynthex runs a complete single-underlying derivatives and spot venue on one dete
   - Zero wall clocks, zero threads, zero `HashMap` iteration, and zero `f64` arithmetic in core crates (`xynthex-types`, `xynthex-core`, `xynthex-tape`).
   - Checked integer arithmetic (`overflow-checks = true` in release) with zero-sum double-entry ledger accounting, checkpoint/restore, and full tape recording (`inputs.xt`) for exact `replay` and `resim`.
   - Powered by audited QuantStratum ecosystem crates: `orderbook-rs`, `option-chain-orderbook`, `ordstate-core`, `risk-rs`, `liquidation-rs`, and `market-maker-rs`.
-  - Worst-case per-side initial margin rule (`xynthex-m2/2`) and deterministic liquidation + auto-deleveraging (ADL) waterfall.
+  - Worst-case per-side initial margin rule (`xynthex-m2/3`: no credit for a resting order's limit, risk-increasing orders of a stressed account cancelled) and deterministic liquidation + auto-deleveraging (ADL) waterfall.
 - **Four Institutional & Retail Trading Gateways**:
   - **REST & WebSocket** (`/api/v1/*`, `/ws`) for real-time L2 book snapshots/deltas, trades, candles, reference data, order entry, and account state.
   - **FIX 4.4** (`xynthex-fix`) with dynamic `SenderCompID` validation: a signed token logs on only as `ACC<account_id>` (a Logout names the expected value otherwise).
@@ -62,7 +62,7 @@ flowchart LR
 | `xynthex-types` | Core units (`Ticks`, `Lots`, `CashQ`, `BaseQ`), wide exact math, and `xenc` encoding | `#![forbid(unsafe_code)]` | crates.io |
 | `xynthex-kernels` | Deterministic PRNG, price/vol kernels, and numerical primitives | `#![forbid(unsafe_code)]` | crates.io |
 | `xynthex-tape` | Content-addressed binary event tape (`inputs.xt`) and hashing | `#![forbid(unsafe_code)]` | crates.io |
-| `xynthex-core` | Deterministic matching venue, ledger, margin (`m2/2`), liquidation/ADL, checkpoints | `#![forbid(unsafe_code)]` | crates.io |
+| `xynthex-core` | Deterministic matching venue, ledger, margin (`m2/3`), liquidation/ADL, checkpoints | `#![forbid(unsafe_code)]` | crates.io |
 | `xynthex-driver` | Event scheduler, wall-clock pacing, bounded ingress, and market-data feeds | `#![forbid(unsafe_code)]` | crates.io |
 | `xynthex-agents` | Internal market makers, delta hedgers, arbitrageurs, noise/informed traders | `#![forbid(unsafe_code)]` | crates.io |
 | `xynthex-gateway` | Unified Ed25519 & static auth, live revocations, registry, rate limiting, candles | `#![forbid(unsafe_code)]` | crates.io |

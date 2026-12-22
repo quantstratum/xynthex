@@ -487,6 +487,12 @@ impl<A: Admission> Exchange<A> {
             }
             // The orders only: the venue cancels the triggers too
             // (`Venue::apply`), this is the exchange alone.
+            CoreInput::Order(OrderCommand::MassCancel(m)) if !self.mass_cancel_listed(m) => {
+                out.push(CoreOutput::MassCancelRejected {
+                    command: *m,
+                    reason: CancelReject::UnknownInstrument,
+                });
+            }
             CoreInput::Order(OrderCommand::MassCancel(m)) => {
                 let ids = self.mass_cancel_ids(m);
                 out.list
@@ -501,6 +507,14 @@ impl<A: Admission> Exchange<A> {
             }
         }
         out.list
+    }
+
+    /// Whether a mass cancel names no instrument or one the router lists
+    /// (QA N27): one on an instrument it does not list is rejected
+    /// `UnknownInstrument`, as a new order on it is.
+    #[must_use]
+    pub fn mass_cancel_listed(&self, m: &MassCancel) -> bool {
+        m.instrument.is_none_or(|i| self.router.slot(i).is_some())
     }
 
     /// The live orders a mass cancel reaches, in `OrderId` order (issue

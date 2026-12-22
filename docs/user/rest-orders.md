@@ -185,13 +185,24 @@ allows, the rest is cancelled (`orderDone` with `cancelReason`
 `PriceBand`. A buy far below the mark (or a sell far above it) still
 rests: only the side that takes liquidity is banded.
 
+Margin of a resting order (QA N25). A resting order on a future, the
+perpetual or an option takes the initial margin of your position as if
+it had filled, valued at the mark: a buy below the mark (a sell above
+it) needs as much as one at the mark, and a buy above the mark (a sell
+below it) also needs what it would lose against the mark. When your
+account falls below its maintenance margin, at the next mark its
+resting orders that do not reduce a position are cancelled, their
+`orderDone` with `cancelReason` `reduceOnly`.
+
 Post only and reduce only (ADR 0023). `postOnly` rests the order or
 rejects it: one that would trade at once is 422 `PostOnlyWouldCross`
 and nothing trades. `reduceOnly` lets the order only reduce your
 position on the instrument: one that would increase it (with no
 position, any order) is 422 `ReduceOnlyWouldIncrease`; a resting one
 your position no longer covers is cancelled, its `orderDone` with
-`cancelReason` `reduceOnly`. Both are false when absent, and a replace
+`cancelReason` `reduceOnly`. The spot book holds balances and no
+position, so `reduceOnly` `true` on it is 400 `Unsupported` with
+`param` `reduceOnly` (the reduce only example below names the perpetual by its symbol). Both are false when absent, and a replace
 keeps them (a replace that would break them is 422 `replaceRejected`
 with the same reasons, and the order stays as it was):
 
@@ -200,7 +211,7 @@ curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/ord
   -d "{\"clOrdId\":\"3\",\"instrument\":$ID,\"side\":\"buy\",\"qty\":\"1\",\"ordType\":\"limit\",\"price\":\"1\",\"postOnly\":true}" \
   | jq '{outcome, reason, status}'
 curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \
-  -d "{\"clOrdId\":\"4\",\"instrument\":$ID,\"side\":\"sell\",\"qty\":\"1\",\"ordType\":\"market\",\"reduceOnly\":true}" \
+  -d "{\"clOrdId\":\"4\",\"symbol\":\"XYZ-PERP\",\"side\":\"sell\",\"qty\":\"1\",\"ordType\":\"market\",\"reduceOnly\":true}" \
   | jq '{outcome, reason, status}'
 ```
 
@@ -209,7 +220,9 @@ those on one `instrument` and of one `side`; `triggers=true` also
 cancels its open triggers on them. Orders of your other sessions stay.
 The answer counts what it cancelled (`orders`, `triggersCancelled`)
 after each cancelled order's `orderDone` (`cancelReason` `massCancel`);
-nothing open is `orders` 0, not an error:
+nothing open is `orders` 0, not an error. An `instrument` the run does
+not list is 422 `UnknownInstrument` (a `massCancelRejected` in
+`reports`), as a new order on it is, and nothing is cancelled:
 
 ```sh
 curl -s -H "$auth" -X DELETE "$BASE/api/v1/orders?instrument=$ID&side=buy" \
@@ -497,3 +510,11 @@ is `atOrBelow`). Prices and levels are integer ticks as digit strings
 decimals: `"100000.5"` is 400 naming `price`.
 
 Match on `reason` and `param`; `detail` is for people.
+
+Reject reasons are PascalCase everywhere in these answers, in the
+answer's `reason` and in the reports in `reports` (`ZeroQuantity`,
+`UnknownOrder`, a `triggerRejected`'s `UnknownTrigger`). Cancel reasons
+are lower camel: an `orderDone`'s `cancelReason` (`requested`,
+`massCancel`, `iocRemainder`) and a `triggerCancelled`'s `reason`
+(`requested`, `oco`). The WebSocket's `triggerRejected` keeps its lower
+camel `reason` (`unknownTrigger`), a published wire.

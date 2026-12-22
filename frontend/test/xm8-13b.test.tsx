@@ -125,7 +125,7 @@ describe('nginx: one set of security headers, and gzip', () => {
 
   it('the include holds the policy, and /api/ answers are not stored', () => {
     expect(headers).toMatch(
-      /Content-Security-Policy "default-src 'self';.*connect-src 'self' ws:\/\/\$http_host wss:\/\/\$http_host;.*frame-ancestors 'none'" always;/,
+      /Content-Security-Policy "default-src 'self';.*connect-src 'self' \$xynthex_connect_ws wss:\/\/\$http_host;.*frame-ancestors 'none'" always;/,
     );
     expect(headers).toMatch(/Permissions-Policy ".*clipboard-read=\(self\).*" always;/);
     expect(headers).toMatch(/X-Frame-Options DENY always;/);

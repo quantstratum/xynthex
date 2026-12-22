@@ -1269,7 +1269,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 
 | No. | Name | Source |
 |---|---|---|
-| 0 | `UnknownInstrument` | core `RejectReason::UnknownInstrument`; edge (S2) |
+| 0 | `UnknownInstrument` | core `RejectReason::UnknownInstrument` and `CancelReject::UnknownInstrument` (a mass cancel naming an instrument the venue does not list, QA N27); edge (S2) |
 | 1 | `NotActive` | core `RejectReason::NotActive`, `ReplaceReject::NotActive`, `LeafRefusal::NotActive` |
 | 2 | `DuplicateClOrdId` | core |
 | 3 | `QuantityOutOfRange` | core, new and replace; below `min_qty` a new order that closes the whole position is admitted (CORE 8.3.5) |
@@ -1799,9 +1799,10 @@ gets its unsolicited `8` (`ExecType 4`, `Text MassCancel`), each
 trigger its cancel `8`, then the requester gets one `r`
 (`MassCancelResponse (531)` the request type, `TotalAffectedOrders
 (533)` the orders and triggers cancelled, the request's `ClOrdID`,
-`OrderID NONE`). A core refusal (`NotOwner`, `SessionNotOpen`) is an
-`r` with `531 = 0`, `MassCancelRejectReason (532) = 99` and the reason
-in `Text`; an edge refusal is an `r` with `531 = 0` and `532` `1` for
+`OrderID NONE`). A core refusal (`NotOwner`, `SessionNotOpen`,
+`UnknownInstrument`) is an `r` with `531 = 0`, `MassCancelRejectReason
+(532)` `1` for `UnknownInstrument` and `99` otherwise, and the reason in
+`Text`; an edge refusal is an `r` with `531 = 0` and `532` `1` for
 `UnknownInstrument`, `0` for `Unsupported`, `99` otherwise. Fixtures:
 fix_q_is_one_mass_cancel, fix_r_answers_a_mass_cancel.
 
@@ -2870,7 +2871,7 @@ carries no order fields (they are 0).
 | 127 | **`TriggerFired`** (since version 3) | `TriggerEvent::Fired` | `triggerId`, `clOrdId` (the child's: the trigger's own, which the child order's reports then carry), `qty` (the child's: a reduce-only child's is clipped to the position) |
 | 128 | **`TriggerCancelled`** (since version 3) | `TriggerEvent::Cancelled` | `reqRef` and `reqSession` when it answers a 106 (0 otherwise); `triggerId`, `reason` (0 `Requested`, 1 `Liquidation`, 2 `ReduceOnly`, 3 `Oco`, 4 `Expired`, 5 `SessionClosed`) |
 | 129 | **`TriggerDeferred`** (since version 3) | `TriggerEvent::Deferred` | `triggerId`: past the cascade cap, it fires at the next input |
-| 130 | **`MassCancelReport`** (since version 4, issue #22) | `MassCancelled`, `MassCancelRejected` | response: `reqRef`, `reqSession`; the request's `scope`, `instrument`, `side`, `triggers`; `outcome` (0 applied, 1 rejected), `orders` and `triggersCancelled` (the counts, after each cancel's own report), `reason` (S1 number on a rejection, `NotOwner` or `SessionNotOpen`; 0 when applied) |
+| 130 | **`MassCancelReport`** (since version 4, issue #22) | `MassCancelled`, `MassCancelRejected` | response: `reqRef`, `reqSession`; the request's `scope`, `instrument`, `side`, `triggers`; `outcome` (0 applied, 1 rejected), `orders` and `triggersCancelled` (the counts, after each cancel's own report), `reason` (S1 number on a rejection, `NotOwner`, `SessionNotOpen` or `UnknownInstrument`; 0 when applied, so `outcome` tells it from `UnknownInstrument`, S1 0) |
 
 A trigger report goes to the trigger's owner session (13.8.4 routes the
 same way). The SBE edge has no account snapshot, so a client learns its
@@ -3537,7 +3538,9 @@ cancels the session's own live orders only (CORE 5.2), each with its
 `orderDone` (`cancelReason` `massCancel`), then answers with
 `massCancelReport` (`reqRef`, `reqSession`, the filters, `orders` and
 `triggersCancelled`) or `massCancelRejected` (the filters and `reason`,
-`NotOwner` or `SessionNotOpen`). An unknown side is `edgeReject`
+`NotOwner`, `SessionNotOpen` or `UnknownInstrument` for an `instrument`
+the venue does not list, QA N27: refused as a new order on it is, never
+answered as a cancel of nothing). An unknown side is `edgeReject`
 `Unsupported`. The web client's Cancel all sends one `massCancel` for the
 session's own open orders (on the "This instrument" filter's instrument)
 and one `cancelOrder` by `OrderId` for each order of another session.
@@ -3556,7 +3559,8 @@ session, the account the session's. Reports are account records like
 order reports: `triggerAccepted` (the request's `reqRef`, and the row),
 `triggerRejected` (`reqRef`, `clOrdId`, `reason`: `unknownAccount`,
 `unknownInstrument`, `invalid`, `duplicateClOrdId`, `unknownTrigger`,
-`notOwner`, `session` or `quantityOutOfRange`), `triggerFired`
+`notOwner`, `session` or `quantityOutOfRange`; REST serves them
+PascalCase, 13.8.5), `triggerFired`
 (`triggerId`, `clOrdId` the child's, `qty` the child's quantity: a
 reduce-only child's is clipped to the position at fire time),
 `triggerCancelled` (`reqRef` when the owner asked, `reason` one of
@@ -3642,7 +3646,13 @@ up to `gateway.rest_orders.wait_ms` (5,000) until the venue answered
 and the hub routed every report of that input, then answers
 `{outcome, reason?, param?, detail?, orderId?, clOrdId?, triggerId?,
 status?, cumQty?, leaves?, reports}` with the reports as WS frames
-(`reqRef` is the request's number in the REST session). Before the
+(`reqRef` is the request's number in the REST session), except that a
+`triggerRejected`'s `reason` is PascalCase there (`UnknownTrigger`, not
+`unknownTrigger`), as the answer's `reason` and every other reject
+reason are (QA 92, QA N28). Cancel reasons (`cancelReason`, a
+`triggerCancelled`'s `reason`) are lower camel on every wire. The
+mapping is done when the answer is built: stored reports hold the
+core's enums, so no recorded byte changes. Before the
 conversion the REST layer puts the enumerated names of the body and of
 the mass cancel's `side` in their canonical case (`side`, `ordType`,
 `tif`, `source`, `op`: `IOC` is `ioc`, as the GET routes take `kind`);

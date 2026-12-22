@@ -98,7 +98,7 @@ the line's opposite side orders in that order, so it needs the index.
 `reserved` of step 2), `DV = sum dv_i` and `IM = sum im_i` (the `im` of
 `pre_trade` over the filled positions).
 
-**Amendment (`xynthex-m2/2`):** When `MarginRule::M2V2` is selected,
+**Amendment (`xynthex-m2/2`):** When `MarginRule::M2V2` or `MarginRule::M2V3` (whose admission is the same) is selected,
 `AccountM2` keeps the same structure and `ABS < 2^126` domain guard, but
 each line computes `im_i = max(im(q_i), im(q_i + buy_i), im(q_i - sell_i))`
 and `dv_i = -line_loss_i` (where `line_loss_i` sums per-order losses

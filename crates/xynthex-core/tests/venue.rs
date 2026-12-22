@@ -4147,6 +4147,11 @@ fn a_session_mass_cancel_takes_its_own_orders_and_triggers() {
     };
     let out = r.step(sec(3), mass_cancel(owner, MM, None, None, true));
     assert!(refused(&out, CancelReject::NotOwner), "{out:?}");
+    // QA N27: an instrument the venue does not list is refused as a new
+    // order on it is, with nothing cancelled, not applied as zero orders.
+    let unlisted = Some(InstrumentId(9_999));
+    let out = r.step(sec(3), mass_cancel(owner, TAKER, unlisted, None, true));
+    assert!(refused(&out, CancelReject::UnknownInstrument), "{out:?}");
     let out = r.step(sec(3), mass_cancel(owner, TAKER, None, None, true));
     assert_eq!(cancelled_with(&out, CancelReason::MassCancel), vec![own]);
     assert!(matches!(
@@ -4673,4 +4678,95 @@ fn a_market_sell_in_a_swept_book_cannot_print_far_from_the_mark() {
             ..
         })
     )));
+}
+
+/// QA N25, at fill time. A fill of a resting order is never checked again
+/// (the maker's fill is the taker's too): its admission reserved its
+/// initial margin at the marks of then. Here `TAKER` (150 USDC) holds 10
+/// perps bought at 100 and rests a buy of 4 at 90 (admitted: `im(14)` =
+/// 140 USDC at the mark) and a reducing sell of 5 at 110; the index then
+/// falls to 86 and 2.8 finds the account below `mm`. Under `xynthex-m2/2`
+/// the buy stays and a seller fills it, deepening an account that may only
+/// reduce risk (liquidation is off, as in the `serve` presets). Under
+/// `xynthex-m2/3` 2.8 cancels it (`ReduceOnly`) and keeps the reducing
+/// sell, so the same sell finds no bid.
+#[test]
+fn qa_n25_a_stressed_account_loses_its_risk_increasing_orders() {
+    use xynthex_core::outputs::{CancelReason, Terminal};
+    let run = |rule: MarginRule| {
+        let (v, setter) = venue_rule(
+            &[(MM, 1_000_000 * USDC, 1_000_000), (TAKER, 150 * USDC, 0)],
+            0,
+            rule,
+        );
+        let mut r = Run {
+            v,
+            setter,
+            seq: 0,
+            log: Vec::new(),
+        };
+        let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+        r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+        r.step(sec(1), VenueInput::Fundamental(dec!(100)));
+        for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+            r.step(sec(1), VenueInput::Step(st));
+        }
+        r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 10, Tif::Gtc));
+        r.step(
+            sec(1),
+            order(TAKER, 1, PERP, Side::Buy, 10_000, 10, Tif::Ioc),
+        );
+        assert_eq!(r.v.exchange().ledger().position(TAKER, PERP).q, 10);
+        let bid = r.step(sec(1), order(TAKER, 2, PERP, Side::Buy, 9_000, 4, Tif::Gtc));
+        let ask = r.step(
+            sec(1),
+            order(TAKER, 3, PERP, Side::Sell, 11_000, 5, Tif::Gtc),
+        );
+        let id = |out: &[VenueOutput]| {
+            out.iter()
+                .find_map(|o| match o {
+                    VenueOutput::Core(CoreOutput::Accepted { order, .. }) => Some(*order),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("accepted: {out:?}"))
+        };
+        let (bid, ask) = (id(&bid), id(&ask));
+        r.step(sec(2), VenueInput::Fundamental(dec!(86)));
+        r.step(sec(2), VenueInput::Step(VenueStep::Index));
+        r.step(sec(2), VenueInput::Step(VenueStep::Marks));
+        let views = r.step(sec(2), VenueInput::Step(VenueStep::Collateral));
+        let view = view_of(&views, TAKER).unwrap();
+        assert_ne!(
+            view.state,
+            xynthex_core::ledger::collateral::AccountState::Healthy,
+            "{view:?}"
+        );
+        let cancelled: Vec<_> = views
+            .iter()
+            .filter_map(|o| match o {
+                VenueOutput::Core(CoreOutput::Done {
+                    order,
+                    terminal: Terminal::Cancelled(CancelReason::ReduceOnly),
+                }) => Some(*order),
+                _ => None,
+            })
+            .collect();
+        // A seller comes to the bid.
+        let sold = r.step(sec(2), order(MM, 2, PERP, Side::Sell, 9_000, 4, Tif::Ioc));
+        (r, bid, ask, cancelled, trades(&sold))
+    };
+    let (r, bid, ask, cancelled, sold) = run(MarginRule::M2V2);
+    assert!(cancelled.is_empty());
+    assert_eq!(sold, vec![(PERP, Ticks(9_000), Lots(4))]);
+    assert_eq!(r.v.exchange().ledger().position(TAKER, PERP).q, 14);
+    assert!(r.v.exchange().exchange().table().get(ask).is_some());
+    let _ = bid;
+
+    let (mut r, bid, ask, cancelled, sold) = run(MarginRule::M2V3);
+    assert_eq!(cancelled, vec![bid]);
+    assert!(sold.is_empty());
+    assert_eq!(r.v.exchange().ledger().position(TAKER, PERP).q, 10);
+    let table = r.v.exchange().exchange().table();
+    assert!(table.get(bid).is_none() && table.get(ask).is_some());
+    assert_sums(&mut r.v, TAKER);
 }

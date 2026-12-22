@@ -37,7 +37,7 @@ use xynthex_core::orders::{
 };
 use xynthex_core::reference::{IndexSource, ReferenceParams, VolSurface};
 use xynthex_core::scenario_margin::{
-    M2_RULE_ID, M2_V2_RULE_ID, MarginRule, PmParams, SCENARIO_PM_RULE_ID,
+    M2_RULE_ID, M2_V2_RULE_ID, M2_V3_RULE_ID, MarginRule, PmParams, SCENARIO_PM_RULE_ID,
 };
 use xynthex_core::sessions::{CloseReason, ExternalAccount, SessionClose, SessionOpen};
 use xynthex_core::venue::{Venue, VenueInput, VenueStep};
@@ -436,7 +436,7 @@ record!(FundRecord {
 /// version), the margin-rs release it is computed by (CORE 10.2; ADR 0008),
 /// its `pm.*` under the scenario rule, and the optional `liq.*` and fund.
 struct RiskRecord {
-    /// The Xynthex rule id (`xynthex-m2/1`, `xynthex-m2/2`, or
+    /// The Xynthex rule id (`xynthex-m2/1`, `xynthex-m2/2`, `xynthex-m2/3`, or
     /// `xynthex-scenario-pm/1`).
     rule: String,
     /// The margin-rs version of the core set.
@@ -905,6 +905,7 @@ fn risk_of(r: RiskRecord) -> Result<Risk, RunFileError> {
     let rule = match (r.rule.as_str(), r.pm) {
         (M2_RULE_ID, None) => MarginRule::M2,
         (M2_V2_RULE_ID, None) => MarginRule::M2V2,
+        (M2_V3_RULE_ID, None) => MarginRule::M2V3,
         (SCENARIO_PM_RULE_ID, Some(p)) => MarginRule::ScenarioPm(PmParams {
             im_price_moves: p.im_price_moves,
             mm_price_moves: p.mm_price_moves,

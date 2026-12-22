@@ -1793,13 +1793,41 @@ under both rules.
   - Under `xynthex-m2/1` (preserved for historical replay of sealed runs),
     resting buys and sells on the same instrument net into a single projected
     position `q + buys - sells` and a single net cash delta.
+    It is unsound for an order far from the mark (QA N25): filling every
+    order at its limit and valuing the position at the mark credits a bid
+    under the mark (an offer over it) with `|mark - limit|` per contract,
+    a gain that pays the order's own initial margin once it is 10 % away
+    (the `im` rate). That gain does not exist when the order fills: a bid
+    at half the mark fills when the market has come down to it. A live
+    run may not use it.
   - Under `xynthex-m2/2`, each instrument line bounds initial margin
     independently across buy and sell extremes,
     `im_line = max(im(q), im(q + buys), im(q - sells))`, and bounds
     collateral loss against the mark per order as `sum max(0, d_o)`
     without offsetting opposite-side gains (with short options `q < 0`
     also bounded by `max(0, sum_buy_cash - value(|q|, mark))` when
-    `buys > |q|`), keeping `RES` separate for cash-funded buys.
+    `buys > |q|`), keeping `RES` separate for cash-funded buys. A
+    resting order thus always takes the initial margin of its filled line
+    at the mark: a favourable limit (a bid under the mark, an offer over
+    it, an option sold over its mark) never lowers the requirement, and
+    an unfavourable one adds its loss `d_o`.
+  - `xynthex-m2/3` is `xynthex-m2/2`'s admission, and at each collateral
+    view (class 2.8) every account whose view is not `Healthy` loses its
+    resting orders that are not risk-reducing, before liquidation is
+    scheduled: cancelled with reason `ReduceOnly`, by account, instrument
+    and `OrderId`. Kept, in `OrderId` order: a spot sell (covered by
+    the XYZ held) and an order that passes the per-instrument test of the
+    risk-reducing exception below against the position and the reducing
+    orders kept before it. A fill of a resting order is never checked
+    again (the maker's fill is the taker's too, and the match cannot wait
+    for a margin test), so without this cancel an order admitted at
+    the marks of then would still fill after the marks moved the account
+    below `mm`, deepening a loss the account may only reduce; with
+    liquidation off (the `serve` presets) nothing else cancels it. It is
+    the `serve` default (`scenario.margin_rule` absent or `m2_v3`; `m2_v2`
+    may be named; `m2` is refused). `xynthex-m2/1` and `/2` stay for the
+    runs recorded under them, which replay as they ran from their
+    manifests.
   - Under the scenario rule the test is the admission inequality given
     below, which nets positions and orders.
 - **Risk-reducing exception (REVIEWER-2 E3).** An order on instrument `i` is
