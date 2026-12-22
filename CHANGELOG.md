@@ -8,7 +8,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.2.24] - 2026-12-22
+## [1.2.25] - 2026-12-22
 
 ### Added
 
@@ -16,13 +16,21 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Release tests of the live market in `make gate` (`crates/xynthex-scenarios/tests/live_market.rs`): a `seconds` run where a crash takes a leveraged account under water and the venue liquidates it (position closed, outcome `ClosedCovered`, the insurance fund drawn, the ledger summing to zero, the run replaying and re-simulating to its hashes), and a `seconds` run where an injected 1,000 lot perpetual market buy moves the index by 20 to 45 bp and the move decays (about 30 bp after 2 s, 16 bp after a minute, 4 bp after five). Before this change the account kept its position and the order moved the index by 0 bp.
 - The web app's positions say when the account is or was in liquidation this run: a notice above the table (`liquidationNotice`) says that the venue is closing the positions at the market, or how the liquidation ended, and that the closing fills are in Account events.
 - `LinearImpactTerm::with_half_life` and `RFullConfig::impact_half_life`: a transient order flow impact (ADR 0017 section 2.1). Each step's clamped term moves an impact level that decays by `2^(-1/h)` a step, so a trade moves the index at once and the move fades, half of it in `h` steps (`xynthex_kernels::fundamental::impact_retain` on `libm`; the run stays `CrossPlatform`). Recorded in a new R-FULL fundamental block version, 18 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT`: version 17's bytes, its feedback record `linear-impact`, then the half life); a run without one keeps version 17 or the one before byte for byte.
-- The web page can be read without JavaScript: a section under the login screen says what Xynthex is, with links to the documentation, the source and QuantStratum, and the build writes it and the pitch into `index.html` (`frontend/prerender.mjs`). `index.html` names its canonical URL and carries JSON-LD, and the site serves `sitemap.xml` and `llms.txt`.
 
 ### Changed
 
 - The live market liquidates (ADR 0014 section 4.2). The `serve` presets `seconds`, `short` and `continuous` ran with liquidation off: since 1.2.23 `xynthex-m2/3` cancelled the risk increasing orders of an account below maintenance, but no position was ever closed, however far under water. They now declare `liq.target` `Maintenance`, `liq.max_slippage` 0.05, `liq.max_levels` 10, the `largest-mm` order (`cash-first` stays refused, XM6-19) and an insurance fund of 1,000,000 USDC with `adl.max_shift` 0.10 (`RFullConfig::with_live_liquidation`, `LIVE_LIQUIDATION`, `LIVE_FUND`), for external and agent accounts alike; in the measured runs no agent is due. The fund is endowed afresh at each run's start and is not carried; accounts carry their balances and positions as before and are margined at the new marks. These parameters ride in the risk record of the R-FULL initial config block, which every version from 2 carries, so no version moves for them.
 - The live index feels the order flow (ADR 0017 section 2.1). It was exogenous: a 1,000 lot perpetual market order took about a quarter of the book's 4,050 lots a side, the makers refilled within 5 to 250 ms around an unchanged index and the impact was about 5 bp of book. The `seconds` and `short` presets now run `linear-impact` (`RFullConfig::with_live_impact`, `LIVE_IMPACT`): `lambda` 0.000003 per XYZ of net taker volume on spot, the perpetual and the dated futures (the external accounts' orders included), a cap of 0.02 a step and a one minute half life. Measured with `impact_probe` over 10 minute runs of seeds 7 and 11: a 1,000 lot market buy moves the index by +29.7 and +29.9 bp after one second, +15.5 and +14.7 bp after a minute and within 4 bp after five, against 0.0 bp before; the index range of the runs was 56.7 and 65.2 bp against 58.1 and 74.2 bp exogenous, the largest one second move 4.2 and 4.8 bp against 4.0 and 4.9, with the makers quoting, the arbitrageurs trading, no fault and no liquidation. `continuous` keeps an exogenous index (its pull bounds it). A count of takers (`scenario.bots.takers`) keeps liquidation and drops the impact. Run ids and hashes of new `seconds`, `short` and `continuous` runs differ from 1.2.23's for the same seed; every run recorded before replays and re-simulates as it ran. Neither change is in the soft continuity identity, so the first run after the upgrade continues `carry.json` and `account_carry.json`.
 - A leveraged account (`RFullConfig::levered`) may run beside a taker population, for the release tests of the live market.
+
+## [1.2.24] - 2026-12-22
+
+### Added
+
+- The web page can be read without JavaScript: a section under the login screen says what Xynthex is, with links to the documentation, the source and QuantStratum, and the build writes it and the pitch into `index.html` (`frontend/prerender.mjs`). `index.html` names its canonical URL and carries JSON-LD, and the site serves `sitemap.xml` and `llms.txt`.
+
+### Changed
+
 - The web server answers only `/` with the app, which routes by hash. Any other path that is not a file of the build is a 404 with its own page; a path with no extension (`/trade`) got the app with 200.
 
 ### Fixed
