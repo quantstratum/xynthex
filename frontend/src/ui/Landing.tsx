@@ -20,10 +20,10 @@ export function Pitch({ endpoints }: { endpoints: readonly Endpoint[] }) {
       </span>
       <p className={app.pitchText}>
         A simulated, deterministic exchange with deep, tight books: one perpetual, dated futures and
-        eight option chains on XYZ, settled in simulated USDC. Prices, balances and open positions carry on from one
-        run to the next; open orders and triggers end with each run. Futures and options that expire
-        during a run settle at the expiry: their positions close at the settlement price and their
-        orders end.
+        eight option chains on XYZ, settled in simulated USDC. Prices, balances and open positions
+        carry on from one run to the next; open orders and triggers end with each run. Futures and
+        options that expire during a run settle at the expiry: their positions close at the
+        settlement price and their orders end.
       </p>
       <dl className={app.stats}>
         {(
