@@ -16,6 +16,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - The web server answers only `/` with the app, which routes by hash. Any other path that is not a file of the build is a 404 with its own page; a path with no extension (`/trade`) got the app with 200.
 
+### Fixed
+
+- The page's description, its Open Graph and Twitter cards and the landing pitch said "A deterministic exchange ... settled in USDC" without saying it is a simulation (QA N31); they now say "A simulated, deterministic exchange", as the JSON-LD and `llms.txt` do, and the pitch says simulated USDC. The text drawn in `og.png` is unchanged.
+
 ## [1.2.23] - 2026-12-21
 
 ### Fixed
