@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The web page can be read without JavaScript: a section under the login screen says what Xynthex is, with links to the documentation, the source and QuantStratum, and the build writes it and the pitch into `index.html` (`frontend/prerender.mjs`). `index.html` names its canonical URL and carries JSON-LD, and the site serves `sitemap.xml` and `llms.txt`.
+
+### Changed
+
+- The web server answers only `/` with the app, which routes by hash. Any other path that is not a file of the build is a 404 with its own page; a path with no extension (`/trade`) got the app with 200.
+
 ## [1.2.23] - 2026-12-21
 
 ### Fixed

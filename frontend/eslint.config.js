@@ -85,5 +85,5 @@ export default tseslint.config(
     files: ['test/tokens.test.ts'],
     rules: { 'no-restricted-syntax': 'off', 'no-restricted-globals': 'off' },
   },
-  { files: ['eslint.config.js'], ...tseslint.configs.disableTypeChecked },
+  { files: ['eslint.config.js', 'prerender.mjs'], ...tseslint.configs.disableTypeChecked },
 );

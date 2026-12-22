@@ -1,0 +1,70 @@
+/* What Xynthex is, under the login screen. */
+.about {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 64px;
+  box-sizing: border-box;
+  padding: 72px 120px 88px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+}
+.lead h1 {
+  margin: 0 0 16px;
+  color: var(--text-primary);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 34px;
+  letter-spacing: -0.4px;
+  text-wrap: balance;
+}
+.lead p {
+  max-width: 62ch;
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+}
+.about a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.about a:hover,
+.about a:focus-visible {
+  color: var(--text-primary);
+}
+.topics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px 40px;
+  align-content: start;
+  margin: 0;
+}
+.topics dt {
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.topics dd {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+@media (width < 1280px) {
+  .about {
+    padding-inline: 40px;
+  }
+}
+@media (width < 1000px) {
+  .about {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+    padding: 48px 16px 56px;
+  }
+}
+@media (width < 560px) {
+  .topics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
