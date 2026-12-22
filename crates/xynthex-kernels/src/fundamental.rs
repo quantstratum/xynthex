@@ -617,6 +617,14 @@ pub struct LinearImpact {
     cap: f64,
 }
 
+/// The share of a transient impact level kept per step for a half life of
+/// `half_life` steps, `2^(-1 / half_life)` on `libm` (ADR 0017 amendment,
+/// feat/liquidation-impact); `None` for a zero half life.
+#[must_use]
+pub fn impact_retain(half_life: u32) -> Option<f64> {
+    (half_life > 0).then(|| libm::exp2(-1.0 / f64::from(half_life)))
+}
+
 impl LinearImpact {
     /// The term with `lambda` (log return per XYZ, nonzero, either sign)
     /// and cap `c` (`0 < c <= 2`).

@@ -37,6 +37,20 @@ export function liquidationText(liq: LiquidationView | null): string {
 }
 
 /**
+ * The notice above the positions when the account has a liquidation this
+ * run, or `null` (feat/liquidation-impact): the live market liquidates, so
+ * a position that went away under the trader is explained where it was.
+ */
+export function liquidationNotice(liq: LiquidationView | null): string | null {
+  if (liq === null) return null;
+  if (liq.state === 'started') {
+    return 'Your account is in liquidation: it is below maintenance margin, so the venue is closing its positions at the market until it is healthy again. Its closing fills are in Account events.';
+  }
+  const o = outcomeText(liq.outcome);
+  return `A liquidation of your account ended${o === '' ? '' : `: ${o}`}. Its closing fills are in Account events.`;
+}
+
+/**
  * An ADL close, what it closed: "2.00 of a short XYZ-PERP position at the
  * mark, cash +2,018.76 USDC; 1.00 left". The report's `side` is the side of
  * the position before the close (buy: a long), and `position` what is left.

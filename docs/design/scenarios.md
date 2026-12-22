@@ -55,7 +55,7 @@ of simulated time. What every scenario shares:
 | Funding | `H` = 3 s (8 compressed hours), premium sample every 1 s, `c_1` 0.05 %, `cap` 0.75 % | ECON 15; R-M3 |
 | TWAP window | 2 s | ECON 7; R-M3 |
 | Strikes | the default grid, refreshed once per compressed day; spacing 10 USDC up to 7 days | ECON 3.9 |
-| Margin | `xynthex-m2/1`, liquidation off unless the scenario says otherwise | ECON 11.2; ADR 0014 |
+| Margin | `xynthex-m2/1`, liquidation off unless the scenario says otherwise (the `serve` presets turn it on, ADR 0014 section 4.2) | ECON 11.2; ADR 0014 |
 | Agents | R-M3's: one options maker (requote at least every 5 s), the linear makers, 10 noise traders, the relation arbitrageur at `tau = 0` | R-M3 |
 | Fundamental mode | exogenous, recorded in the manifest | ADR 0006; CORE 8.4 |
 | Run tier | `CrossPlatform` | CORE 5.6; plan section 6 item 3 |
@@ -510,6 +510,22 @@ the tier); a population without them keeps version 15 or 16 byte for
 byte, so every run recorded before replays and re-simulates with its
 arbitrageurs as they ran. They are not part of the soft continuity
 identity.
+
+**As implemented (live market, feat/liquidation-impact).** The `serve`
+presets `seconds` and `short` run with liquidation and the insurance
+fund on (ADR 0014 section 4.2: `liq.target` `Maintenance`,
+`liq.max_slippage` 0.05, `liq.max_levels` 10, `largest-mm`, a fund of
+1,000,000 USDC, `adl.max_shift` 0.10) and with a transient
+`linear-impact` index (ADR 0017 section 2.1: `lambda` 0.000003 per XYZ
+on spot, the perpetual and the futures, a cap of 0.02 a step and a one
+minute half life), so a 1,000 lot perpetual market order moves the index
+by about 30 bp and the move decays back within minutes. `continuous`
+gets liquidation and keeps an exogenous index. A count of takers
+(`scenario.bots.takers`) keeps liquidation and drops the impact.
+`crates/xynthex-scenarios/tests/live_market.rs` (release, `make gate`)
+liquidates an account a crash takes under water and measures the
+impact of an injected order and its decay;
+`examples/impact_probe.rs` prints the figures.
 
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in

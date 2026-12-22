@@ -176,4 +176,53 @@ mod linear_impact {
         spot_only.list(&bad);
         assert_eq!(spot_only.log_term(SimTime(0), &none), Ok(None));
     }
+
+    /// feat/liquidation-impact (ADR 0017 amendment): with a half life of
+    /// `h` steps a step's term moves an impact level that decays by
+    /// `2^(-1/h)` a step. The step of the trade adds its whole term, the
+    /// next steps give it back geometrically (half of it after `h` steps),
+    /// and a level below 1e-12 is zero, after which the term is skipped
+    /// again. Without a half life the term is the step's alone.
+    #[test]
+    fn a_half_life_makes_the_impact_decay() {
+        use xynthex_core::orders::Side;
+        use xynthex_core::outputs::Trade;
+        use xynthex_types::{OrderId, Ticks, TradeId};
+        let perp = spec(InstrumentKind::Perpetual, Decimal::ONE, Decimal::ONE);
+        let buy = [Trade {
+            id: TradeId(1),
+            instrument: InstrumentId(0),
+            price: Ticks(100_000),
+            qty: Lots(10),
+            taker_side: Side::Buy,
+            maker: OrderId(1),
+            taker: OrderId(2),
+        }];
+        let none: [Trade; 0] = [];
+        let mut permanent = term(FeedbackKinds::DEFAULT);
+        permanent.list(&perp);
+        assert_eq!(permanent.log_term(SimTime(0), &buy), Ok(Some(0.01)));
+        assert_eq!(permanent.log_term(SimTime(0), &none), Ok(None));
+        assert!(term(FeedbackKinds::DEFAULT).with_half_life(0).is_err());
+        let mut t = term(FeedbackKinds::DEFAULT).with_half_life(10).unwrap();
+        t.list(&perp);
+        assert_eq!(t.log_term(SimTime(0), &buy), Ok(Some(0.01)));
+        let mut sum = 0.01;
+        for _ in 0..10 {
+            let d = t.log_term(SimTime(0), &none).unwrap().unwrap();
+            assert!(d < 0.0);
+            sum += d;
+        }
+        // Half of the move is given back after one half life.
+        assert!((sum - 0.005).abs() < 1e-12, "{sum}");
+        assert!((t.level() - 0.005).abs() < 1e-12);
+        // Then it fades to nothing and the term is skipped again.
+        let mut steps = 0;
+        while t.log_term(SimTime(0), &none).unwrap().is_some() {
+            steps += 1;
+            assert!(steps < 10_000);
+        }
+        assert_eq!(t.level(), 0.0);
+        assert_eq!(t.log_term(SimTime(0), &none), Ok(None));
+    }
 }

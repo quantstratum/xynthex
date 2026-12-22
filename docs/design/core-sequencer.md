@@ -2077,6 +2077,19 @@ population without the terms keeps version 15 or 16, byte for byte, so
 every run recorded before replays and re-simulates with its arbitrageurs
 as they ran; the terms are not part of the soft continuity identity.
 
+**As implemented (live market, feat/liquidation-impact).** A run with a
+transient order flow impact (`RFullConfig::impact_half_life`, ADR 0017
+section 2.1; the `seconds` and `short` presets) writes the fundamental
+block at version 18 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT`): the bytes of
+version 17, whose market record carries the feedback record
+`linear-impact` with mode 1, followed by the half life in fundamental
+steps (`u32`). The half life needs the arbitrage desks' terms and the
+term; the reader refuses a zero half life or one beside an exogenous
+mode (`feedback.half_life`). A run without one keeps version 17 or the
+one before, byte for byte. The live presets' liquidation and insurance
+fund (ADR 0014 section 4.2) move no version: they are the risk record of
+the initial config block, present from version 2.
+
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the
 initial config and the leveraged account of the liquidation variants
 (its endowment, lots per order, number of orders, first instant and

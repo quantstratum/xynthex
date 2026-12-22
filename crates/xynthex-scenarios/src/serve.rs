@@ -2518,19 +2518,29 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // the expiries in its span and settles them, lists the next ones
         // and its agents follow the grid (`RFullConfig::rolls_in_run`).
         // feat/takers: the live taker population (`TakerProfile::live`).
+        // feat/liquidation-impact: liquidation and the insurance fund on
+        // (ADR 0014), and taker flow moves the index (ADR 0017, a transient
+        // linear impact).
         "seconds" => RFullConfig::seconds(seed, length()?)
             .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
             .with_roll()
-            .with_takers(crate::takers::TakerProfile::live()),
+            .with_takers(crate::takers::TakerProfile::live())
+            .with_live_liquidation()
+            .with_live_impact(),
         "short" => RFullConfig::short(seed, length()?)
             .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
             .with_roll()
-            .with_takers(crate::takers::TakerProfile::live()),
+            .with_takers(crate::takers::TakerProfile::live())
+            .with_live_liquidation()
+            .with_live_impact(),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.
+        // feat/liquidation-impact: liquidation on; the fundamental stays
+        // exogenous (its weak pull, not a transient impact, keeps it near
+        // `S_0` over months).
         "continuous" => RFullConfig::continuous(
             seed,
             if sc["length"].is_null() {
@@ -2538,7 +2548,8 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             } else {
                 Some(length()?)
             },
-        ),
+        )
+        .with_live_liquidation(),
         "rm3" => RFullConfig::rm3(seed),
         "b4" => RFullConfig::b4(seed),
         _ => return Err(bad("scenario.preset")),
@@ -2586,6 +2597,11 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             // A count of the operator's: B4's identical noise traders, in
             // place of a preset's taker population.
             scenario.takers = None;
+            // The transient impact is recorded beside the desks' terms of
+            // the population (version 18): without it the fundamental stays
+            // exogenous.
+            scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
+            scenario.impact_half_life = None;
         }
     }
     let empty = Vec::new();
@@ -3758,6 +3774,72 @@ mod tests {
             scenario_identity("seconds", &with(wider)),
             scenario_identity("seconds", &seconds)
         );
+        // feat/liquidation-impact: liquidation, the insurance fund and the
+        // order flow impact are not in the identity, so the first run of
+        // the build that turns them on continues the carry of the run
+        // before it (the pinned hashes above did not move).
+        let before = RFullConfig {
+            liquidation: None,
+            fund: None,
+            feedback: xynthex_driver::fundamental::Feedback::Exogenous,
+            impact_half_life: None,
+            ..seconds.clone()
+        };
+        assert_eq!(
+            scenario_identity("seconds", &before),
+            scenario_identity("seconds", &seconds)
+        );
+    }
+
+    /// feat/liquidation-impact: the live presets run with liquidation and
+    /// the insurance fund on (ADR 0014), and `seconds` and `short` with
+    /// the transient order flow impact (ADR 0017); `continuous` keeps an
+    /// exogenous index. A count of takers (B4's noise traders) keeps
+    /// liquidation and drops the impact, which is recorded beside the
+    /// population's desks.
+    #[test]
+    fn the_live_presets_liquidate_and_feel_the_order_flow() {
+        use crate::rfull::{LIVE_FUND, LIVE_IMPACT, LIVE_IMPACT_HALF_LIFE, LIVE_LIQUIDATION};
+        use xynthex_driver::fundamental::Feedback;
+        let scenario = |preset: &str, bots: &str| {
+            let text = format!(
+                r#"{{ "scenario": {{ "preset": "{preset}", "seed": 7, "length": 20{bots} }},
+                    "run_dir": "/tmp/x", "speed": "1", "gateway": {{}} }}"#
+            );
+            parse_config(&text).expect("valid config").scenario
+        };
+        for preset in ["seconds", "short", "continuous"] {
+            let s = scenario(preset, "");
+            assert_eq!(s.liquidation, Some(LIVE_LIQUIDATION), "{preset}");
+            assert_eq!(s.fund, Some(LIVE_FUND), "{preset}");
+            let live = preset != "continuous";
+            assert_eq!(
+                s.feedback,
+                if live {
+                    Feedback::LinearImpact(LIVE_IMPACT)
+                } else {
+                    Feedback::Exogenous
+                },
+                "{preset}"
+            );
+            assert_eq!(
+                s.impact_half_life,
+                live.then_some(LIVE_IMPACT_HALF_LIFE),
+                "{preset}"
+            );
+            s.validate_serve().expect(preset);
+        }
+        let bots = scenario("seconds", r#", "bots": { "takers": 3 }"#);
+        assert_eq!(bots.liquidation, Some(LIVE_LIQUIDATION));
+        assert_eq!(bots.feedback, Feedback::Exogenous);
+        assert_eq!(bots.impact_half_life, None);
+        bots.validate_serve().expect("bots");
+        // The replay presets keep their recorded risk.
+        for preset in ["b4", "rm3"] {
+            let s = scenario(preset, "");
+            assert_eq!((s.liquidation, s.fund), (None, None), "{preset}");
+            assert_eq!(s.feedback, Feedback::Exogenous, "{preset}");
+        }
     }
 
     /// QA item 58: each run of the `seconds` preset continues the
@@ -3803,8 +3885,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
-            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity and the desks' terms"
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT,
+            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms and the transient impact"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

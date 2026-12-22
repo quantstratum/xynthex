@@ -332,6 +332,8 @@ impl Feedback {
                 instruments: p.instruments,
                 factors: BTreeMap::new(),
                 fault: None,
+                retain: None,
+                level: 0.0,
             })),
         }
     }
@@ -360,9 +362,50 @@ pub struct LinearImpactTerm {
     factors: BTreeMap<InstrumentId, Decimal>,
     /// A listing the term cannot count.
     fault: Option<FundamentalError>,
+    /// The share of the impact level kept per step, `2^(-1/h)` for a half
+    /// life of `h` steps ([`LinearImpactTerm::with_half_life`]); `None`
+    /// keeps every step's impact for good (ADR 0017 section 2).
+    retain: Option<f64>,
+    /// The impact level: the sum of the steps' clamped terms, each decayed
+    /// by `retain` per step since. Only with `retain`.
+    level: f64,
 }
 
+/// The smallest impact level kept: below it a decaying level is zero, so a
+/// quiet market stops adding terms (the term is skipped again).
+const MIN_IMPACT_LEVEL: f64 = 1e-12;
+
 impl LinearImpactTerm {
+    /// This term with a transient impact (ADR 0017 amendment,
+    /// feat/liquidation-impact): each step's clamped term `x_n` moves an
+    /// impact level `L_n = L_(n-1) * r + x_n`, `r = 2^(-1 / half_life)`
+    /// with `half_life` in fundamental steps, and the step adds
+    /// `L_n - L_(n-1)` to its log return. A trade moves the value at once
+    /// by its term, and the move decays geometrically, half of it in
+    /// `half_life` steps; the process's own path is unchanged. A step whose
+    /// difference is exactly zero is skipped (a quiet market with no level).
+    /// `r` is `libm::exp2` of an exact `f64` quotient
+    /// ([`xynthex_kernels::fundamental::impact_retain`]), so the run stays
+    /// `CrossPlatform`.
+    ///
+    /// # Errors
+    ///
+    /// [`FundamentalError::InvalidParam`] for a zero half life.
+    pub fn with_half_life(self, half_life: u32) -> Result<Self, FundamentalError> {
+        let retain = xynthex_kernels::fundamental::impact_retain(half_life)
+            .ok_or(FundamentalError::InvalidParam("feedback.half_life"))?;
+        Ok(Self {
+            retain: Some(retain),
+            ..self
+        })
+    }
+
+    /// The impact level (log units); zero without a half life.
+    #[must_use]
+    pub const fn level(&self) -> f64 {
+        self.level
+    }
+
     /// Registers a listed instrument; one of an uncounted kind is ignored.
     /// A counted instrument whose `lot * contract_size` overflows or has
     /// more than 9 decimals (section 2 (c)) is a fault: the next step
@@ -426,13 +469,26 @@ impl LogTerm<(SimTime, Trade)> for LinearImpactTerm {
 
 impl LinearImpactTerm {
     fn log_term_of<'a>(
-        &self,
+        &mut self,
         window: impl Iterator<Item = &'a Trade>,
     ) -> Result<Option<f64>, FundamentalError> {
         if let Some(e) = self.fault {
             return Err(e);
         }
-        self.impact.term(self.volume(window)?)
+        let term = self.impact.term(self.volume(window)?)?;
+        let Some(retain) = self.retain else {
+            return Ok(term);
+        };
+        if term.is_none() && self.level == 0.0 {
+            return Ok(None);
+        }
+        let mut level = self.level * retain + term.unwrap_or(0.0);
+        if level.abs() < MIN_IMPACT_LEVEL {
+            level = 0.0;
+        }
+        let delta = level - self.level;
+        self.level = level;
+        Ok((delta != 0.0).then_some(delta))
     }
 }
 
