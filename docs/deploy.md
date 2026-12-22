@@ -110,7 +110,7 @@ it. `cargo run --release -p xynthex-scenarios
 realized volatility and the implied volatility of each expiry for the
 `seconds` preset as `serve` builds it, run as fast as possible and without
 external participants (`--depth 1` for the depth and load per interval,
-`--liquid 1` for one maker a book and B4's noise traders). `XYNTHEX_PRESET=b4` (with `XYNTHEX_LENGTH` empty) gives the
+`--liquid 1` for one maker a book and B4's noise traders). The `seconds` and `short` presets liquidate an account below maintenance margin and keep an insurance fund of 1,000,000 USDC per run (ADR 0014 section 4.2; `continuous` too), and their index feels the order flow: net taker volume on spot, the perpetual and the futures, the external accounts' orders included, moves it by about 30 bp per 1,000 XYZ, and each move decays with a one minute half life (ADR 0017 section 2.1). `cargo run --release -p xynthex-scenarios --example impact_probe` measures that impact against the same run without the order. `XYNTHEX_PRESET=b4` (with `XYNTHEX_LENGTH` empty) gives the
 full B4 run of 65 minutes, at the cost of a long verification (below).
 
 The `continuous` preset (XM9-M4) is the same market made to run for ever:

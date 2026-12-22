@@ -9,7 +9,7 @@ import { nextPollDelay, type StatusRead } from '../src/client/status';
 import type { AdlView } from '../src/store/account';
 import type { Instrument } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
-import { adlText, liquidationText, outcomeText } from '../src/ui/liquidation';
+import { adlText, liquidationNotice, liquidationText, outcomeText } from '../src/ui/liquidation';
 import { installPrintTheme, useThemeName } from '../src/ui/theme';
 import { useLayoutEffect } from 'react';
 import { usePublicStatus } from '../src/ui/hooks';
@@ -440,6 +440,17 @@ describe('liquidation and ADL in words', () => {
     );
     expect(liquidationText({ ...at, state: 'ended', outcome: 'closedByAdl' })).toBe(
       'Liquidation ended: the positions were closed by auto-deleveraging (ADL)',
+    );
+  });
+
+  it('the notice above the positions when the account was liquidated', () => {
+    const at = { t: 0n, seq: 1n };
+    expect(liquidationNotice(null)).toBeNull();
+    expect(liquidationNotice({ ...at, state: 'started', outcome: 'none' })).toMatch(
+      /^Your account is in liquidation: .* Account events\.$/,
+    );
+    expect(liquidationNotice({ ...at, state: 'ended', outcome: 'closedCovered' })).toBe(
+      'A liquidation of your account ended: the positions were closed and the insurance fund covered the loss. Its closing fills are in Account events.',
     );
   });
 

@@ -125,6 +125,7 @@ import { rejectText, rejectTitle } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
 import { accountTimeline, TimelineList } from './AccountTimeline';
+import { liquidationNotice } from './liquidation';
 import { StopTab } from './StopTab';
 import { signTone } from './tone';
 import { sideBadge } from './sideBadge';
@@ -178,6 +179,19 @@ function StreamNote({ orders }: { orders: OrdersClient }) {
     return <p className={styles.note}>Recovering missed reports</p>;
   }
   return null;
+}
+
+/** Above the positions: the account's liquidation this run, if it has one. */
+function LiquidationNotice({ orders }: { orders: OrdersClient }) {
+  useAccount(orders.account, 'liquidation');
+  const liq = orders.account.liquidationView();
+  const text = liquidationNotice(liq);
+  if (text === null) return null;
+  return (
+    <p className={`${styles.note} ${liq?.state === 'started' ? ui.sell : ''}`} role="status">
+      {text}
+    </p>
+  );
 }
 
 /** Text of `ticks` steps of `tick` away from `text` (a stepper), or `null` when `text` is not a price. */
@@ -3046,6 +3060,7 @@ export function Positions({
         {notice !== null && <span key={notice.n}>{notice.text}</span>}
       </p>
       <StreamNote orders={orders} />
+      <LiquidationNotice orders={orders} />
       {list.length === 0 ? (
         <p className={ui.empty}>{emptyText('positions', only, market)}</p>
       ) : (

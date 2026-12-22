@@ -1911,6 +1911,18 @@ record!(FundamentalConfigArbitrage {
     arbitrage: ArbitrageRecord,
 });
 
+/// The fundamental block of a run with a transient order flow impact,
+/// version [`RFULL_CONFIG_SCHEMA_MARKET_IMPACT`]: the block of version 17,
+/// then the impact's half life in fundamental steps.
+struct FundamentalConfigImpact {
+    arbitrage: FundamentalConfigArbitrage,
+    half_life: u32,
+}
+record!(FundamentalConfigImpact {
+    arbitrage: FundamentalConfigArbitrage,
+    half_life: u32,
+});
+
 /// The continuous market settings of a run (XM9-M4),
 /// [`crate::rfull::Continuous`] field by field.
 struct ContinuousRecord {
@@ -4082,6 +4094,16 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY: u16 = 16;
 /// replays and re-simulates with its arbitrageurs as they ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE: u16 = 17;
 
+/// The R-FULL fundamental block version of a run with a transient order
+/// flow impact (feat/liquidation-impact, ADR 0017 amendment,
+/// [`crate::rfull::RFullConfig::impact_half_life`]): the block of
+/// [`RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE`] field by field, its feedback
+/// record `linear-impact`, then the impact's half life in fundamental
+/// steps. Written by the `serve` presets `seconds` and `short`; a run
+/// without a half life keeps version 17 (or the one before) byte for
+/// byte, so every run recorded before replays and re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_IMPACT: u16 = 18;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -4093,6 +4115,9 @@ const fn fundamental_only(version: u16) -> bool {
 /// [`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a roster of makers or a
 /// taker profile, else as [`market_version`] without one.
 fn market_version_of(cfg: &RFullConfig) -> u16 {
+    if cfg.impact_half_life.is_some() {
+        return RFULL_CONFIG_SCHEMA_MARKET_IMPACT;
+    }
     if cfg.takers.as_ref().is_some_and(|t| t.arbitrage.is_some()) {
         return RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE;
     }
@@ -4111,6 +4136,7 @@ const fn is_market_version(v: u16) -> bool {
         || v == RFULL_CONFIG_SCHEMA_MARKET_POPULATION
         || v == RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
         || v == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
+        || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
 }
 
 /// The fundamental block version of a run with a market profile: `grid`
@@ -5186,10 +5212,8 @@ fn rfull_blocks_base(
                         taker_bps: a.taker_bps.normalize(),
                     });
             match (makers, takers, activity) {
-                (makers, takers, Some(activity)) if arbitrage.is_some() => block(
-                    SCHEMA_RFULL_FUNDAMENTAL,
-                    RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
-                    &FundamentalConfigArbitrage {
+                (makers, takers, Some(activity)) if arbitrage.is_some() => {
+                    let arbitrage = FundamentalConfigArbitrage {
                         activity: FundamentalConfigActivity {
                             population: FundamentalConfigPopulation {
                                 market: block_market,
@@ -5201,8 +5225,23 @@ fn rfull_blocks_base(
                         arbitrage: arbitrage.unwrap_or(ArbitrageRecord {
                             taker_bps: Decimal::ZERO,
                         }),
-                    },
-                )?,
+                    };
+                    match cfg.impact_half_life {
+                        Some(half_life) => block(
+                            SCHEMA_RFULL_FUNDAMENTAL,
+                            RFULL_CONFIG_SCHEMA_MARKET_IMPACT,
+                            &FundamentalConfigImpact {
+                                arbitrage,
+                                half_life,
+                            },
+                        )?,
+                        None => block(
+                            SCHEMA_RFULL_FUNDAMENTAL,
+                            RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
+                            &arbitrage,
+                        )?,
+                    }
+                }
                 (None, None, None) => block(
                     SCHEMA_RFULL_FUNDAMENTAL,
                     market_version(cfg.funding_on_grid, false),
@@ -5465,7 +5504,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
     let version = manifest.initial_config.version;
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
-    let (f, feedback, market, continuous, takers) =
+    let (f, feedback, market, continuous, takers, impact_half_life) =
         rfull_fundamental_of(&manifest.fundamental, version)?;
     for (b, name, schema) in [
         (
@@ -5579,6 +5618,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         relation_arb: a.relation_arb.map(rel_arb_params).transpose()?,
         allow_roll: i.allow_roll,
         feedback,
+        impact_half_life,
         calendar: Calendar {
             day: i.day,
             anchor_instant: i.anchor_instant,
@@ -5648,6 +5688,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 | RFULL_CONFIG_SCHEMA_MARKET_POPULATION
                 | RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
                 | RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
+                | RFULL_CONFIG_SCHEMA_MARKET_IMPACT
         ),
         takers,
     };
@@ -5726,6 +5767,7 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
                 top_up_base: c.top_up_base,
             }),
             None,
+            None,
         ));
     }
     if is_market_version(b.version) {
@@ -5742,6 +5784,7 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
             };
             Ok((t.market, Some(t.makers), takers))
         };
+        let mut half_life = None;
         let (f, makers, takers) = if b.version == RFULL_CONFIG_SCHEMA_MARKET_POPULATION {
             population(decode_block(b, "fundamental")?)?
         } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY {
@@ -5757,9 +5800,18 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
             };
             takers.activity = Some(activity);
             (f, makers, Some(takers))
-        } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE {
-            // Version 17: version 16 with the arbitrage desks' terms.
-            let a: FundamentalConfigArbitrage = decode_block(b, "fundamental")?;
+        } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
+            || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
+        {
+            // Version 17: version 16 with the arbitrage desks' terms;
+            // version 18: version 17 with the impact's half life.
+            let a: FundamentalConfigArbitrage = if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT {
+                let i: FundamentalConfigImpact = decode_block(b, "fundamental")?;
+                half_life = Some(i.half_life);
+                i.arbitrage
+            } else {
+                decode_block(b, "fundamental")?
+            };
             let activity = a.activity.activity.spec()?;
             let (f, makers, takers) = population(a.activity.population)?;
             let Some(mut takers) = takers else {
@@ -5802,7 +5854,13 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
                 })?,
             None => f.market.profile(),
         };
-        return Ok((f.v1, feedback, Some(market), None, takers));
+        // A half life needs the term (version 18 is `linear-impact` only).
+        if half_life.is_some() && feedback == Feedback::Exogenous {
+            return Err(RunFileError::InvalidConfig {
+                field: "feedback.half_life",
+            });
+        }
+        return Ok((f.v1, feedback, Some(market), None, takers, half_life));
     }
     if b.version != RFULL_CONFIG_SCHEMA_FEEDBACK {
         if b.version != version {
@@ -5814,7 +5872,7 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
                 field: "fundamental.mode",
             });
         }
-        return Ok((f, Feedback::Exogenous, None, None, None));
+        return Ok((f, Feedback::Exogenous, None, None, None, None));
     }
     let f: FundamentalConfigFeedback = decode_block(b, "fundamental")?;
     if f.v1.mode != MODE_LINEAR_IMPACT {
@@ -5828,17 +5886,20 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
         None,
         None,
         None,
+        None,
     ))
 }
 
 /// What a fundamental block declares: the block, the feedback, the market
-/// profile, the continuous settings and the taker profile.
+/// profile, the continuous settings, the taker profile and the transient
+/// impact's half life.
 type FundamentalOf = (
     FundamentalConfig,
     Feedback,
     Option<MarketProfile>,
     Option<crate::rfull::Continuous>,
     Option<crate::takers::TakerProfile>,
+    Option<u32>,
 );
 
 /// True for a base version a feedback or market record may name.
@@ -6885,6 +6946,92 @@ mod tests {
         let mut m16 = m.clone();
         m16.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY;
         assert!(rfull_config_of(&m16).is_err());
+    }
+
+    /// feat/liquidation-impact: the live preset, with liquidation on and
+    /// the transient order flow impact, writes version 18: the block of
+    /// version 17 of the same run with its `linear-impact` record, then the
+    /// half life. Liquidation and the fund ride in the risk record of the
+    /// initial config block, which every R-FULL version from 2 carries, so
+    /// a run with liquidation and no impact stays at version 17. Each reads
+    /// back to its configuration. A zero half life, a half life with an
+    /// exogenous index, and the version 18 bytes read as 17 are refused.
+    #[test]
+    fn the_live_market_is_recorded_at_version_18() {
+        use crate::rfull::MarketProfile;
+        use crate::takers::TakerProfile;
+        let plain = RFullConfig::seconds(7, 1)
+            .with_market(MarketProfile::LAYERED)
+            .with_funding_on_grid()
+            .with_roll()
+            .with_takers(TakerProfile::live());
+        let liq = plain.clone().with_live_liquidation();
+        let cfg = liq.clone().with_live_impact();
+        let p = rfull_manifest(&plain, fingerprint_input()).unwrap();
+        let l = rfull_manifest(&liq, fingerprint_input()).unwrap();
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(p.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
+        assert_eq!(l.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
+        assert_eq!(l.fundamental, p.fundamental);
+        assert_ne!(l.initial_config, p.initial_config);
+        assert_eq!(l.initial_config.version, p.initial_config.version);
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT);
+        assert_eq!(m.initial_config, l.initial_config);
+        assert_eq!(m.agents, l.agents);
+        for (manifest, c) in [(&p, &plain), (&l, &liq), (&m, &cfg)] {
+            assert_eq!(&rfull_config_of(manifest).unwrap(), c);
+        }
+        // Version 17 with the impact's record and no half life is the run
+        // with a permanent impact, as every feedback run recorded before.
+        let permanent = RFullConfig {
+            impact_half_life: None,
+            ..cfg.clone()
+        };
+        let k = rfull_manifest(&permanent, fingerprint_input()).unwrap();
+        assert_eq!(k.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
+        assert!(m.fundamental.bytes.starts_with(&k.fundamental.bytes));
+        assert_eq!(rfull_config_of(&k).unwrap(), permanent);
+        let rewrite = |alter: &dyn Fn(&mut FundamentalConfigImpact)| {
+            let mut f: FundamentalConfigImpact =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            alter(&mut f);
+            let mut m2 = m.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_MARKET_IMPACT,
+                &f,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        assert!(rewrite(&|f| f.half_life = 60).is_ok());
+        assert!(matches!(
+            rewrite(&|f| f.half_life = 0),
+            Err(RunFileError::InvalidConfig {
+                field: "feedback.half_life"
+            })
+        ));
+        assert!(matches!(
+            rewrite(&|f| {
+                f.arbitrage.activity.population.market.feedback = None;
+                f.arbitrage.activity.population.market.v1.mode = MODE_EXOGENOUS;
+            }),
+            Err(RunFileError::InvalidConfig {
+                field: "feedback.half_life"
+            })
+        ));
+        let mut m17 = m.clone();
+        m17.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE;
+        assert!(rfull_config_of(&m17).is_err());
+        // The config refuses a half life without the term or the desks.
+        let mut bad = cfg.clone();
+        bad.feedback = Feedback::Exogenous;
+        assert_eq!(bad.validate(), Err("feedback.half_life"));
+        let mut bad = cfg;
+        if let Some(t) = bad.takers.as_mut() {
+            t.arbitrage = None;
+        }
+        assert_eq!(bad.validate(), Err("feedback.half_life"));
     }
 
     /// QA item 58: a profile that funds on the epoch grid writes the same

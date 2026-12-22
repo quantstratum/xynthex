@@ -209,6 +209,65 @@ log_return_n += clamp(lambda * V_n, -c, c)
 **The imbalance kernel** (a term in the order book imbalance, not in
 traded volume) is left to a later milestone (D6).
 
+### 2.1 Transient impact and the live market (amendment, feat/liquidation-impact)
+
+**(new, 2026-12-22)** The live market had an exogenous index: a 1,000 lot
+perpetual market order took about a quarter of the book's depth a side
+(about 4,050 lots), the makers refilled within 5 to 250 ms around an
+unchanged index, and its price impact was a few basis points of book. The
+`serve` presets `seconds` and `short` now run `linear-impact`
+(`RFullConfig::with_live_impact`), so net taker flow, the external
+accounts' market orders included, moves the index and with it every
+maker's quotes.
+
+**Decay.** A permanent impact makes the index a random walk in the net
+flow, which the takers' flow need not balance. The term gains an
+optional half life `h`, in fundamental steps
+(`RFullConfig::impact_half_life`, `LinearImpactTerm::with_half_life`):
+
+```text
+x_n = clamp(lambda * V_n, -c, c)      (0 when V_n = 0)
+L_n = L_(n-1) * r + x_n,  r = 2^(-1 / h)
+log_return_n += L_n - L_(n-1)
+```
+
+The step of a trade adds its whole term, as before; the following steps
+give it back geometrically, half of it in `h` steps. The process's own
+draws are unchanged. `r` is `libm::exp2` of an exact `f64` quotient
+(`xynthex_kernels::fundamental::impact_retain`), the level is one IEEE
+multiplication and one addition with no FMA, and a level below `1e-12`
+is zero, after which a step with no volume skips the term again, as (a)
+above. The run stays `CrossPlatform` with in-process agents.
+
+**Calibration (the live values).** `lambda = 0.000003` per XYZ on spot,
+the perpetual and the dated futures (`instruments` = 7), `c = 0.02`,
+`h = 600` steps (one minute at 100 ms): a 1,000 XYZ net taker buy moves
+the index by about 30 bp at once. Measured with
+`crates/xynthex-scenarios/examples/impact_probe.rs` on the `seconds`
+preset (seeds 7 and 11, 600 s, an injected 1,000 lot perpetual market buy
+against the same run without it): +29.7 and +29.9 bp one second after the
+order, +28.9 and +28.5 bp after 5 s, +15.5 and +14.7 bp after a minute,
++8.2 and +10.7 bp after two, and within 4 bp after five; with
+`exogenous` the order moved the index by 0.0 bp at every delay. The
+takers' own flow barely changes the path: the 10 minute index range was
+56.7 and 65.2 bp with the impact against 58.1 and 74.2 bp without, the
+largest one second move 4.2 and 4.8 bp against 4.0 and 4.9, with no
+fault, no liquidation, the makers quoting and the arbitrageurs trading.
+`continuous` keeps `exogenous`: its weak pull to `S_0`, not a
+transient impact, bounds it over months.
+
+**Record.** A half life is recorded only beside the live taker
+population with the arbitrage desks' terms: R-FULL fundamental block
+version 18 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT`) is version 17 with its
+feedback record `linear-impact` (mode 1, as section 2), followed by the
+half life (`u32`). The reader refuses a zero half life and a half life
+with an exogenous mode (`feedback.half_life`). A run without one keeps
+version 17 or the one before, byte for byte, so every run recorded
+before replays and re-simulates as it ran; a feedback run with no half
+life keeps the permanent term. The scenario hash covers the half life;
+the soft continuity identity does not (the first run after the upgrade
+continues `carry.json`).
+
 ### 3. What each mode supports (ADR 0006 consequences)
 
 | Mode | Claims supported | Claims not supported |

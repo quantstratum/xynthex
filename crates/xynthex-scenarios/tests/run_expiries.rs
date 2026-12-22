@@ -36,7 +36,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    CARRY_VERSION_WINDOWS, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE, fingerprint_input,
+    CARRY_VERSION_WINDOWS, RFULL_CONFIG_SCHEMA_MARKET_IMPACT, fingerprint_input,
     read_unverified_inputs, replay_any, resim, rfull_config_of, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
@@ -250,7 +250,7 @@ fn run_and_verify(runs: &Path, cfg: &ServeConfig, expiry: SimTime) -> (ExpiryRec
     // The verification: the record replays and re-simulates to its hashes.
     let dir = runs.join("recorded");
     let m = write_rfull_run(&dir, s, &live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT);
     replay_any(&dir, &fingerprint_input(), false).unwrap();
     let r = resim(&m, &fingerprint_input()).unwrap();
     let results = m.results.unwrap();
