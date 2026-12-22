@@ -27,7 +27,7 @@ members = [
 exclude = ["bench"]
 
 [workspace.package]
-version = "1.2.23"
+version = "1.2.24"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
