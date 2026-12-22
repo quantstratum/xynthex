@@ -13,7 +13,7 @@
     "lint": "eslint --max-warnings 0 .",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "test": "vitest run",
-    "build": "npm run typecheck && vite build",
+    "build": "npm run typecheck && vite build && node prerender.mjs",
     "ci": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
     "e2e": "vitest run --config vitest.e2e.config.ts"
   },

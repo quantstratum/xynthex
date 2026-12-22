@@ -19,16 +19,6 @@ map $host $xynthex_connect_ws {
     "~\.localhost$" "ws://$http_host";
 }
 
-# A path that names a file: a segment that starts with a dot (/.env,
-# /.git/HEAD) or an extension in its last segment (/robots.txt,
-# /wp-login.php). One the build does not hold is 404, never the app's
-# index.html (QA N29); the app's routes have neither (it routes by hash).
-map $uri $xynthex_file_like {
-    default 0;
-    "~(^|/)\." 1;
-    "~\.[^/]*$" 1;
-}
-
 server {
     listen 8080;
     server_name _;
@@ -118,19 +108,18 @@ server {
         include /etc/nginx/snippets/security-headers.conf;
     }
 
-    location / {
-        try_files $uri @app;
+    # The app is one page (it routes by hash), so only / answers with it.
+    # Any other path is a file of the build or a 404 (QA N29).
+    error_page 404 /404.html;
+
+    location = / {
+        try_files /index.html =404;
         add_header Cache-Control "no-cache";
         include /etc/nginx/snippets/security-headers.conf;
     }
 
-    # The app: index.html for any path that does not name a file, 404 for
-    # one that does (it is not in the build).
-    location @app {
-        if ($xynthex_file_like) {
-            return 404;
-        }
-        rewrite ^ /index.html break;
+    location / {
+        try_files $uri =404;
         add_header Cache-Control "no-cache";
         include /etc/nginx/snippets/security-headers.conf;
     }

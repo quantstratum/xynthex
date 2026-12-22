@@ -22,6 +22,7 @@ import {
   readTheme,
   themeStorage,
 } from './ui/theme';
+import { About } from './ui/Landing';
 import { clearRoute } from './ui/selection';
 import { NewVersionNotice } from './ui/newVersion';
 import { browserReloadEnv, importOrReload, StaleBuildBoundary } from './ui/staleBuild';
@@ -324,30 +325,33 @@ export function Root() {
           }
         : null;
     return (
-      <TokenGate
-        error={error}
-        sentProtocol={clients?.market.mismatchProtocol() ?? null}
-        revoked={revoked}
-        connecting={clients !== null}
-        {...connectingProps(clients?.market ?? null)}
-        onCancel={cancel}
-        onRenew={clients?.session != null ? renewSession : undefined}
-        resume={
-          resumable && clients === null && authUser !== null
-            ? { label: resumeLabel(authUser), onResume: renewSession }
-            : undefined
-        }
-        authConfig={authConfig}
-        authLoading={!authLoaded}
-        onGuestLogin={handleGuestLogin}
-        authBusy={authBusy}
-        authError={authError}
-        onToken={(token, choice) => {
-          setResumable(false);
-          stopClients(clients);
-          setClients(connect(token, choice, authConfig?.apiOrigin ?? ''));
-        }}
-      />
+      <>
+        <TokenGate
+          error={error}
+          sentProtocol={clients?.market.mismatchProtocol() ?? null}
+          revoked={revoked}
+          connecting={clients !== null}
+          {...connectingProps(clients?.market ?? null)}
+          onCancel={cancel}
+          onRenew={clients?.session != null ? renewSession : undefined}
+          resume={
+            resumable && clients === null && authUser !== null
+              ? { label: resumeLabel(authUser), onResume: renewSession }
+              : undefined
+          }
+          authConfig={authConfig}
+          authLoading={!authLoaded}
+          onGuestLogin={handleGuestLogin}
+          authBusy={authBusy}
+          authError={authError}
+          onToken={(token, choice) => {
+            setResumable(false);
+            stopClients(clients);
+            setClients(connect(token, choice, authConfig?.apiOrigin ?? ''));
+          }}
+        />
+        <About />
+      </>
     );
   }
   return (

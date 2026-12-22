@@ -1,0 +1,22 @@
+# Xynthex
+
+> Xynthex is an open-source, deterministic exchange simulator by QuantStratum, written in Rust. This site is its live public market: spot, a perpetual, dated futures and option chains on one simulated underlying (XYZ), settled in simulated USDC. Balances have no monetary value.
+
+Anyone can open a temporary account and trade from the browser, or connect software over REST, WebSocket, FIX 4.4 or SBE.
+
+## Documentation
+
+- [Overview](https://xynthex-docs.quantstratum.com/introduction/overview/)
+- [Quick start](https://xynthex-docs.quantstratum.com/introduction/quick-start/)
+- [Endpoints](https://xynthex-docs.quantstratum.com/introduction/endpoints/)
+- [Instruments](https://xynthex-docs.quantstratum.com/concepts/instruments/)
+- [Margin and liquidation](https://xynthex-docs.quantstratum.com/concepts/margin-and-liquidation/)
+- [REST](https://xynthex-docs.quantstratum.com/rest/overview/)
+- [WebSocket](https://xynthex-docs.quantstratum.com/websocket/connection/)
+- [FIX 4.4](https://xynthex-docs.quantstratum.com/fix/session/)
+- [SBE](https://xynthex-docs.quantstratum.com/sbe/overview/)
+
+## Source
+
+- [GitHub repository](https://github.com/quantstratum/xynthex): simulator, gateways, web terminal and the reinforcement learning environment.
+- [QuantStratum](https://quantstratum.com/en): the company behind Xynthex.

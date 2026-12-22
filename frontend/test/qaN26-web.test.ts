@@ -60,30 +60,22 @@ describe('N29: robots.txt, the favicon and file paths', () => {
     expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />');
   });
 
-  it('a path that names a file is file like; the app routes are not', () => {
-    for (const path of [
-      '/robots.txt',
-      '/favicon.ico',
-      '/.env',
-      '/.git/HEAD',
-      '/.git/config',
-      '/wp-login.php',
-      '/assets/index-abc.js.map',
-      '/a/b.c',
-    ])
-      expect(mapped('xynthex_file_like', path), path).toBe('1');
-    for (const path of ['/', '/index', '/trade', '/a/b', '/verify'])
-      expect(mapped('xynthex_file_like', path), path).toBe('0');
+  it('only / answers with the app; any other path is a file or a 404', () => {
+    const home = /location = \/ \{([^}]*)\}/.exec(conf)?.[1] ?? '';
+    expect(home).toMatch(/try_files \/index\.html =404;/);
+    const slash = /location \/ \{([^}]*)\}/.exec(conf)?.[1] ?? '';
+    expect(slash).toMatch(/try_files \$uri =404;/);
+    for (const block of [home, slash])
+      expect(block).toContain('include /etc/nginx/snippets/security-headers.conf;');
+    expect(conf).toMatch(/error_page 404 \/404\.html;/);
+    expect(read('frontend', 'public', '404.html')).not.toMatch(/<style|\sstyle=/);
   });
 
-  it('the app fallback is only for paths that are not file like', () => {
-    const slash = /location \/ \{([^}]*)\}/.exec(conf)?.[1] ?? '';
-    expect(slash).toMatch(/try_files \$uri @app;/);
-    expect(conf).not.toMatch(/try_files \$uri \/index\.html/);
-    const app = /location @app \{([\s\S]*?)\n {4}\}/.exec(conf)?.[1] ?? '';
-    expect(app).toMatch(/if \(\$xynthex_file_like\) \{\s*return 404;\s*\}/);
-    expect(app).toMatch(/rewrite \^ \/index\.html break;/);
-    expect(app).toContain('include /etc/nginx/snippets/security-headers.conf;');
+  it('robots.txt names the sitemap, whose one page is the canonical', () => {
+    const home = 'https://xynthex.quantstratum.com/';
+    expect(read('frontend', 'public', 'robots.txt')).toContain(`Sitemap: ${home}sitemap.xml`);
+    expect(read('frontend', 'public', 'sitemap.xml')).toContain(`<loc>${home}</loc>`);
+    expect(read('frontend', 'index.html')).toContain(`<link rel="canonical" href="${home}" />`);
   });
 });
 

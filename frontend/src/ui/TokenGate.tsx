@@ -6,7 +6,7 @@ import type { Cod } from '../wire/orders';
 import { GoogleG } from './GoogleG';
 import { Icon } from './Icon';
 import { Endpoints, venueEndpoints } from './Endpoints';
-import { Logo } from './Logo';
+import { Pitch } from './Landing';
 import { LoginBackdrop } from './LoginBackdrop';
 import { readStatus, type StatusRead } from '../client/status';
 import { DOCS_URL, SiteFooter } from './SiteFooter';
@@ -339,7 +339,7 @@ export function TokenGate({
         aria-label="connect"
       >
         <div className={styles.cardHead}>
-          <h1 className={`${ui.title} ${styles.cardTitle}`}>Connect to the market</h1>
+          <h2 className={`${ui.title} ${styles.cardTitle}`}>Connect to the market</h2>
           <p>Start with a temporary account, sign in with Google, or paste an account token.</p>
         </div>
         <div className={ui.field}>
@@ -644,34 +644,7 @@ export function TokenGate({
   return (
     <main className={styles.gatePage}>
       <LoginBackdrop />
-      <section className={styles.pitch}>
-        <span className={styles.pitchBrand}>
-          <Logo size={40} />
-          XYNTHEX
-        </span>
-        <p className={styles.pitchText}>
-          A deterministic exchange with deep, tight books: one perpetual, dated futures and eight
-          option chains on XYZ, settled in USDC. Prices, balances and open positions carry on from
-          one run to the next; open orders and triggers end with each run. Futures and options that
-          expire during a run settle at the expiry: their positions close at the settlement price
-          and their orders end.
-        </p>
-        <dl className={styles.stats}>
-          {(
-            [
-              ['647', 'order books'],
-              ['20 min', 'run segments'],
-              ['under 30 min', 'sealing, usually'],
-            ] as const
-          ).map(([value, label]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd className={ui.num}>{value}</dd>
-            </div>
-          ))}
-        </dl>
-        <Endpoints list={endpoints} className={styles.endpointsWide} docs={DOCS_URL} />
-      </section>
+      <Pitch endpoints={endpoints} />
       {card}
       <Endpoints list={endpoints} className={styles.endpointsNarrow} docs={DOCS_URL} />
       <SiteFooter />

@@ -1,0 +1,16 @@
+/* A file of its own: the CSP takes no inline style. */
+body {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  margin: 0;
+  background: #090a0d;
+  color: #f5f6f8;
+  font:
+    16px/1.6 system-ui,
+    sans-serif;
+  text-align: center;
+}
+a {
+  color: #b3a8ff;
+}
