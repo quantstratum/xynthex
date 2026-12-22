@@ -122,8 +122,11 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     let carry = write_carry(&runs, &probe, carried, Decimal::new(10_123, 1));
     let mut cfg = config(&runs, 7200);
     cfg.scenario.allow_roll = false;
-    // As the presets that do not roll: no taker profile.
+    // As the presets that do not roll: no taker profile, and so no
+    // transient impact (recorded beside the population's desks).
     cfg.scenario.takers = None;
+    cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
+    cfg.scenario.impact_half_life = None;
     let (continued, _) = continue_from_carry(&mut cfg);
     let start = SimTime(expiry.0 + MIN);
     const { assert!(AFTER_EXPIRY.0 < MIN) };
@@ -148,8 +151,11 @@ fn an_unlisted_expiry_does_not_move_the_start() {
     let carry = write_carry(&runs, &probe, carried, Decimal::ONE_THOUSAND);
     let mut cfg = config(&runs, 1200);
     cfg.scenario.allow_roll = false;
-    // As the presets that do not roll: no taker profile.
+    // As the presets that do not roll: no taker profile, and so no
+    // transient impact (recorded beside the population's desks).
     cfg.scenario.takers = None;
+    cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
+    cfg.scenario.impact_half_life = None;
     assert_eq!(
         continue_from_carry(&mut cfg).0,
         Continued::Carried(carry, carried)
