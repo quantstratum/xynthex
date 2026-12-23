@@ -986,7 +986,14 @@ to 6 below).
   clipped to the band, trades only inside it, and its remainder is
   cancelled `PriceBand` (rejected `PriceBand` when nothing inside the band
   can trade). Liquidation orders and trigger children go through the same
-  check. Option leaves keep their own band.
+  check. An option's band is 5 % of the index on either side of its mark
+  (QA N32), with the same rule; liquidation orders on options are exempt,
+  and the leaves keep their own band besides.
+- **Loss limit (QA N32, ECON 11.2).** Under `xynthex-m2/4` and the
+  scenario rule, a risk-reducing market order, IOC or FOK whose loss
+  against the mark the account cannot pay is clipped to the worst price it
+  can (`Admission::loss_limit`); a GTC order or a replace is rejected
+  `InsufficientCollateral`.
 
 Outputs of one order input, in this order:
 

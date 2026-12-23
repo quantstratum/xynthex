@@ -1282,7 +1282,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 10 | `CollarOverflow` | core |
 | 11 | `OrderIdExhausted` | core |
 | 12 | `BookRefused` | core `RejectReason::Book(r)`, suffix the book's code `r` |
-| 13 | `PriceBand` | core `LeafRefusal::PriceBand` (an option leaf's band), and since ADR 0027 `RejectReason::PriceBand` and `ReplaceReject::PriceBand`: a linear order (spot, future, perpetual) priced beyond 5 % of the instrument's last mark on its aggressive side (a buy above, a sell below), or a market order, IOC or FOK that cannot trade inside that band; nothing traded |
+| 13 | `PriceBand` | core `LeafRefusal::PriceBand` (an option leaf's band), and since ADR 0027 `RejectReason::PriceBand` and `ReplaceReject::PriceBand`: an order priced beyond 5 % of the instrument's last mark (for an option 5 % of the index from its mark, QA N32) on its aggressive side (a buy above, a sell below), or a market order, IOC or FOK that cannot trade inside that band; nothing traded |
 | 14 | `LeafRefused` | core `LeafRefusal::Other` |
 | 15 | `UnknownOrder` | core `CancelReject` and `ReplaceReject::UnknownOrder` |
 | 16 | `NotOwner` | core `CancelReject` and `ReplaceReject::NotOwner` (another owner, or another account for a cancel by `OrderId`) |
@@ -2193,7 +2193,9 @@ them. What SBE and WS add is only their carriage:
   `ResidualRefused`, `SelfTradePrevention`, `MassCancel`, `Liquidation`,
   `AutoDeleverage`, `ReplaceRejected`, `SessionClose`, then `ReduceOnly`
   (10, issue #21: a resting reduce-only order its position no longer
-  covers) and `Expired` (11, ADR 0025: a resting order cancelled by the
+  covers; also a resting order cancelled at a collateral view, that adds
+  risk to a stressed account, QA N25, or whose loss against the mark the
+  account can no longer pay, QA N32) and `Expired` (11, ADR 0025: a resting order cancelled by the
   settlement of its instrument's expiry; the core records it as a
   `MassCancel` of the expiry input and the gateway's report store marks
   it, `Record::expired`, so every edge names it; FIX tag 58 `Expired`)

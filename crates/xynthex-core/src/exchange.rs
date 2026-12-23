@@ -5,7 +5,8 @@
 //! - **Admission** (in this order): a `ClOrdId` the owner has not used,
 //!   then a listed and `Active` instrument, a quantity in
 //!   `[min_qty, max_qty]`, a non-zero limit, the collar of a market order,
-//!   the price band (ADR 0027), a free `OrderId`, and last the [`Admission`] hook (rate limits and
+//!   the price band (ADR 0027), the loss limit (QA N32), a free
+//!   `OrderId`, and last the [`Admission`] hook (rate limits and
 //!   collateral, XM2-11), which reserves a hold. A refusal is
 //!   [`CoreOutput::Rejected`], with no book call. The `ClOrdId` is used from
 //!   the duplicate check on, even if the order is then rejected.
@@ -20,7 +21,13 @@
 //!   beyond it is clipped to it: it trades only inside the band, an
 //!   unfilled remainder is cancelled `PriceBand`, and one whose clipped
 //!   limit no longer reaches the opposite side (or a FOK the band leaves
-//!   short) is rejected `PriceBand` with nothing traded.
+//!   short) is rejected `PriceBand` with nothing traded. An option's band
+//!   is a share of the index, not of its mark.
+//! - **The loss limit** (QA N32), when [`Admission::loss_limit`] gives
+//!   one: a risk-reducing market order, IOC or FOK whose loss against the
+//!   mark the account cannot pay is clipped to the worst price it can. The
+//!   remainder is cancelled `IocRemainder`; one that then reaches nothing,
+//!   or a FOK left short, is rejected `InsufficientCollateral`.
 //! - **The book call** is the committed path (CORE 8.3.1), checked against
 //!   the book's listener on every call:
 //!   - taken: accepted, the fills, and `Filled` if nothing rests;

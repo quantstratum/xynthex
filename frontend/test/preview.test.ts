@@ -134,7 +134,7 @@ describe('the preview matches the venue', () => {
     const refused = byName('m2/4 perp sale the collateral cannot pay');
     expect(refused?.verdict).toBe('insufficientCollateral');
     // 2 lots 5 under the mark, and 5 bps of 190.
-    expect(refused?.figures).toEqual({ required: '10095000', available: '8000000' });
+    expect(refused?.figures).toEqual({ required: '10095000', available: '7900000' });
     expect(refused?.maxSize).toBe('1');
     expect(byName('m2/4 perp sale the collateral pays')?.admitted).toBe(true);
     expect(byName('m2/4 perp sale at the mark with no collateral')?.admitted).toBe(true);

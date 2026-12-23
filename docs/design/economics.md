@@ -1824,10 +1824,46 @@ under both rules.
     the marks of then would still fill after the marks moved the account
     below `mm`, deepening a loss the account may only reduce; with
     liquidation off (the `serve` presets) nothing else cancels it. It is
-    the `serve` default (`scenario.margin_rule` absent or `m2_v3`; `m2_v2`
-    may be named; `m2` is refused). `xynthex-m2/1` and `/2` stay for the
-    runs recorded under them, which replay as they ran from their
-    manifests.
+    the `serve` default from 1.2.23 to 1.2.25.
+  - `xynthex-m2/4` (QA N32) is `xynthex-m2/3` with a loss test, since the
+    risk-reducing exception below let an account trade at any price: it
+    could buy back a worthless short option at 7,825.73 from another
+    account of the same user, end below zero and be liquidated, and the
+    insurance fund paid the other account.
+    - The loss of an order is `d_o`, what it loses against the mark if it
+      fills at its limit, at least 0 (spot against the index, a spot sell
+      0). A risk-reducing order at the mark or better loses nothing and
+      passes in every state.
+    - Otherwise it is admitted only if
+      `room - sum of the losses of the resting orders - loss - max_fee >= 0`,
+      with `room` the collateral, else `InsufficientCollateral`. Every
+      resting order counts, also a risk-increasing one: the same
+      collateral does not pay two losses. For the sale of a long option
+      `room` is the equity, because collateral counts a long option as 0:
+      its sale only raises collateral, and the equity is what a sale under
+      the mark gives away.
+    - A market order, an IOC or a FOK that does not fit is clipped to the
+      worst price the account can pay, which its `Accepted` limit shows.
+      The remainder is cancelled `IocRemainder`; if nothing is in reach, or
+      a FOK is left short, it is rejected `InsufficientCollateral`. A GTC
+      order is refused, and so is a replace, which keeps the order as it
+      was.
+    - At each collateral view, in every state, the resting orders are taken
+      in `OrderId` order and each whose loss no longer fits beside those
+      kept is cancelled `ReduceOnly`. A resting order's fill is not
+      checked again, so a bid over a mark that has fallen would otherwise
+      be hit at a loss nobody can pay.
+    - Liquidation orders do not take the test.
+    - Inside the price bands (ADR 0027) a reduction loses at most 5 % of
+      the notional and releases as much maintenance margin (for a short
+      option at most 5 % of the index against at least 7.5 %), so a
+      reduction leaves an account no further below maintenance than its
+      fee.
+
+    It is the `serve` default (`scenario.margin_rule` absent or `m2_v4`;
+    `m2_v3` and `m2_v2` may be named; `m2` is refused). `xynthex-m2/1`,
+    `/2` and `/3` stay for the runs recorded under them, which replay as
+    they ran from their manifests.
   - Under the scenario rule the test is the admission inequality given
     below, which nets positions and orders.
 - **Risk-reducing exception (REVIEWER-2 E3).** An order on instrument `i` is
@@ -1846,7 +1882,8 @@ under both rules.
   through netting, so the exception also needs the netted test below
   (XM3-13b). Its fee is still charged and may deepen a negative
   cash balance. Buying back a short option pays its premium from cash on
-  the same terms.
+  the same terms. Under `xynthex-m2/4` and the scenario rule the order must
+  also pass the loss test above (QA N32).
 
   Required test: collateral 40, IM 100 with an open position. An order
   halving the position (post-fill IM 50, still above collateral) is
