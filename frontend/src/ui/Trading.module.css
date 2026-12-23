@@ -127,6 +127,10 @@ table.positionsTable td[data-sticky='end'] button {
   gap: 6px;
   padding: 12px;
 }
+/* The ring inside the box: the panel clips what passes its edges (QA N48). */
+.marginBody:focus-visible {
+  outline-offset: -2px;
+}
 /* The panel takes what the column leaves under the ticket: its body
    scrolls, so no row is cut out of reach (ui.panel clips). */
 .margin .marginBody {

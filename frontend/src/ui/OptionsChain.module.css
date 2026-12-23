@@ -371,6 +371,10 @@
   min-height: 0;
   overflow-y: auto;
 }
+/* The ring inside the box: the panel clips what passes its edges (QA N48). */
+.termRows:focus-visible {
+  outline-offset: -2px;
+}
 .panelTabs {
   display: flex;
   align-items: center;

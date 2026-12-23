@@ -278,6 +278,10 @@
   flex: 1 1 auto;
   overflow-y: auto;
 }
+/* The ring inside the box: the panel clips what passes its edges (QA N48). */
+.tapeRows:focus-visible {
+  outline-offset: -2px;
+}
 
 /* Which side a table is: words, not colour alone. */
 .side {
