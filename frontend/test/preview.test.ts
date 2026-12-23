@@ -13,6 +13,7 @@ import {
   liquidationPrice,
   M2_V2_RULE,
   M2_V3_RULE,
+  M2_V4_RULE,
   maxSize,
   scheduleOf,
   type PreviewAccount,
@@ -28,7 +29,7 @@ interface Vectors {
   maxQty: string;
   index: string;
   marks: [number, string][];
-  economics: { m2: unknown; m2v3: unknown; pm: unknown };
+  economics: { m2: unknown; m2v3: unknown; m2v4: unknown; pm: unknown };
   instruments: {
     id: number;
     kind: string;
@@ -48,7 +49,7 @@ interface Vectors {
   }[];
   admission: {
     name: string;
-    rule: 'm2' | 'm2v3' | 'pm';
+    rule: 'm2' | 'm2v3' | 'm2v4' | 'pm';
     view: { cash: string; xyz: string; collateral: string; equity: string; mm: string };
     positions: [number, string][];
     resting: { instrument: number; side: PreviewSide; price: string; leaves: string }[];
@@ -103,7 +104,7 @@ const specs = new Map<number, PreviewSpec>(
 );
 const marks = new Map(v.marks.map(([id, m]) => [id, exact(m as PublishedDecimal)]));
 
-function env(rule: 'm2' | 'm2v3' | 'pm'): PreviewEnv {
+function env(rule: 'm2' | 'm2v3' | 'm2v4' | 'pm'): PreviewEnv {
   return {
     economics: economics(v.economics[rule]),
     cashDecimals: v.cashDecimals,
@@ -123,6 +124,20 @@ describe('the preview matches the venue', () => {
     expect(e.margin.rule).toBe('xynthex-scenario-pm/1');
     expect(env('m2').economics.margin.pm).toBeNull();
     expect(env('m2v3').economics.margin.rule).toBe(M2_V3_RULE);
+    expect(env('m2v4').economics.margin.rule).toBe(M2_V4_RULE);
+  });
+
+  // QA N32: under the `serve` default a risk-reducing order that costs more
+  // than the account has is refused, and the ticket shows the loss.
+  it('refuses a reduction the account cannot pay under xynthex-m2/4', () => {
+    const byName = (name: string) => v.admission.find((a) => a.name === name);
+    const refused = byName('m2/4 perp sale the collateral cannot pay');
+    expect(refused?.verdict).toBe('insufficientCollateral');
+    // 2 lots 5 under the mark, and 5 bps of 190.
+    expect(refused?.figures).toEqual({ required: '10095000', available: '8000000' });
+    expect(refused?.maxSize).toBe('1');
+    expect(byName('m2/4 perp sale the collateral pays')?.admitted).toBe(true);
+    expect(byName('m2/4 perp sale at the mark with no collateral')?.admitted).toBe(true);
   });
 
   // QA N25: under the `serve` default a far limit never pays its own

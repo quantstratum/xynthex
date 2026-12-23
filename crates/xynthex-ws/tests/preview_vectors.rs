@@ -198,9 +198,11 @@ fn hold(ledger: &mut Ledger, n: u64, id: InstrumentId, q: i64, price: u128) -> l
 struct Case {
     name: &'static str,
     pm: bool,
-    /// Under `xynthex-m2/3`, the `serve` default (QA N25), rather than
+    /// Under `xynthex-m2/3` (QA N25), rather than
     /// `xynthex-m2/1`; ignored with `pm`.
     live: bool,
+    /// Under `xynthex-m2/4`, the `serve` default since QA N32.
+    v4: bool,
     usdc: i128,
     xyz: i128,
     holds: Vec<(InstrumentId, i64, u128)>,
@@ -212,6 +214,8 @@ impl Case {
     fn rule(&self) -> MarginRule {
         if self.pm {
             MarginRule::ScenarioPm(PmParams::default())
+        } else if self.v4 {
+            MarginRule::M2V4
         } else if self.live {
             MarginRule::M2V3
         } else {
@@ -223,6 +227,8 @@ impl Case {
     const fn key(&self) -> &'static str {
         if self.pm {
             "pm"
+        } else if self.v4 {
+            "m2v4"
         } else if self.live {
             "m2v3"
         } else {
@@ -378,9 +384,21 @@ fn cases() -> Vec<Case> {
         name,
         pm: false,
         live: true,
+        v4: false,
         usdc,
         xyz: 0,
         holds: vec![],
+        resting,
+        order,
+    };
+    let v4 = |name, usdc, holds, resting, order| Case {
+        name,
+        pm: false,
+        live: false,
+        v4: true,
+        usdc,
+        xyz: 0,
+        holds,
         resting,
         order,
     };
@@ -388,6 +406,7 @@ fn cases() -> Vec<Case> {
         name,
         pm,
         live: false,
+        v4: false,
         usdc,
         xyz: 0,
         holds,
@@ -431,6 +450,7 @@ fn cases() -> Vec<Case> {
             name: "m2 spot buy with a resting buy",
             pm: false,
             live: false,
+            v4: false,
             usdc: 500 * USDC,
             xyz: 0,
             holds: vec![],
@@ -441,6 +461,7 @@ fn cases() -> Vec<Case> {
             name: "m2 spot sell needs the xyz",
             pm: false,
             live: false,
+            v4: false,
             usdc: 0,
             xyz: 3_000,
             holds: vec![],
@@ -604,6 +625,50 @@ fn cases() -> Vec<Case> {
             50 * USDC,
             vec![],
             (FUT, Buy, 8_000, 5),
+        ),
+        // QA N32: under `xynthex-m2/4` a risk-reducing order must be able
+        // to pay what it loses against the mark.
+        v4(
+            "m2/4 perp sale the collateral cannot pay",
+            8 * USDC,
+            vec![(PERP, 2, 10_000)],
+            vec![],
+            (PERP, Sell, 9_500, 2),
+        ),
+        v4(
+            "m2/4 perp sale the collateral pays",
+            8 * USDC,
+            vec![(PERP, 2, 10_000)],
+            vec![],
+            (PERP, Sell, 9_700, 2),
+        ),
+        v4(
+            "m2/4 perp sale at the mark with no collateral",
+            8 * USDC,
+            vec![(PERP, 2, 11_000)],
+            vec![],
+            (PERP, Sell, 10_000, 2),
+        ),
+        v4(
+            "m2/4 short call bought back over a resting buy",
+            5 * USDC,
+            vec![(CALL, -20, 500)],
+            vec![(CALL, Buy, 900, 5), (SPOT, Buy, 10_100, 10)],
+            (CALL, Buy, 900, 10),
+        ),
+        v4(
+            "m2/4 long call sold under its mark with no collateral",
+            3 * USDC,
+            vec![(CALL, 4, 500), (PERP, 1, 10_500)],
+            vec![],
+            (CALL, Sell, 480, 4),
+        ),
+        v4(
+            "m2/4 perp bid over the mark",
+            200 * USDC,
+            vec![(PERP, 1, 10_000)],
+            vec![(PERP, Sell, 9_900, 1)],
+            (PERP, Buy, 10_100, 10),
         ),
     ]
 }
@@ -774,6 +839,7 @@ fn generate() -> Value {
         "economics": {
             "m2": economics(&MarginRule::M2),
             "m2v3": economics(&MarginRule::M2V3),
+            "m2v4": economics(&MarginRule::M2V4),
             "pm": economics(&MarginRule::ScenarioPm(PmParams::default())),
         },
         "instruments": instruments,

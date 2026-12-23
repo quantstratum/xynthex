@@ -393,6 +393,8 @@ export function TicketPreview({
   const venue = verdict === 'venue' || most === 'venue';
   // A cash-funded buy its cash refuses: the figures are cash, not margin.
   const cashCase = typeof verdict === 'object' && verdict !== null && verdict.cash === true;
+  // A risk-reducing order whose loss the account cannot pay (QA N32).
+  const lossCase = typeof verdict === 'object' && verdict !== null && verdict.loss === true;
   const scenario = env.economics.margin.rule === SCENARIO_RULE;
   return (
     <>
@@ -434,7 +436,7 @@ export function TicketPreview({
       ) : (
         <>
           <Row
-            label={cashCase ? 'Cash needed' : 'Initial margin'}
+            label={cashCase ? 'Cash needed' : lossCase ? 'Loss and fee' : 'Initial margin'}
             est={atMarket}
             {...(verdict === null || verdict === 'missing'
               ? dash
@@ -442,11 +444,13 @@ export function TicketPreview({
                 ? { value: 'None', title: 'Risk reducing, or covered by cash or XYZ' }
                 : {
                     value: usdc(verdict.required),
-                    title: `${exactText(verdict.required)}${walked}`,
+                    title: lossCase
+                      ? `${exactText(verdict.required)}: what the order loses against the mark, with its largest fee${walked}`
+                      : `${exactText(verdict.required)}${walked}`,
                   })}
           />
           <Row
-            label={cashCase ? 'Cash' : 'Collateral after'}
+            label={cashCase ? 'Cash' : lossCase ? 'Collateral' : 'Collateral after'}
             est={atMarket}
             {...(verdict === null || verdict === 'missing'
               ? dash
@@ -463,7 +467,9 @@ export function TicketPreview({
                       : `${usdc(verdict.available)} · short`,
                     title: cashCase
                       ? `${exactText(verdict.available)}: the account's cash, short of the order's cost and largest fee with its resting buys`
-                      : `${exactText(verdict.available)}: collateral with the order filled ${atMarket ? walked.trimStart() : 'at its limit'}, less its largest fee and the cash reserved`,
+                      : lossCase
+                        ? `${exactText(verdict.available)}: what the account has to pay that loss, less the losses of its resting orders. A reducing order that costs more is refused; a market, IOC or FOK order trades only at prices the account can pay`
+                        : `${exactText(verdict.available)}: collateral with the order filled ${atMarket ? walked.trimStart() : 'at its limit'}, less its largest fee and the cash reserved`,
                   })}
           />
           <Row

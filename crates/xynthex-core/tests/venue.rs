@@ -425,7 +425,7 @@ fn a_whole_run_settles_and_is_deterministic() {
 
 /// The hash of every output line of the run, and their count, the same in
 /// both CI jobs.
-const GOLDEN: (u64, usize) = (0xe932_3b26_8d1b_49b5, 2774);
+const GOLDEN: (u64, usize) = (0x9234_7100_6bb7_9771, 2774);
 
 /// A failed listing keeps the seed of the listing before it, then stops.
 #[test]
