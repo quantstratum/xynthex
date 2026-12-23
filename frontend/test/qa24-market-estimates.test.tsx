@@ -202,6 +202,7 @@ describe('85: the walked price and the depth', () => {
       collateral: 25_000_000n,
       equity: 25_000_000n,
       mm: 0n,
+      im: 0n,
       positions: new Map(),
       resting: [],
     };
@@ -280,7 +281,7 @@ describe('85: a market perpetual ticket fills its IM · Fee rows from the book w
     const i = market.store.instrument(PERP) as Instrument;
     const want = env && acct && marketMaxSize(env, acct, market.store.book(PERP)?.asks, i, 'buy');
     expect(want).toMatchObject({ qty: 1n, bound: 'margin' });
-    expect(text('Max size (est.)')).toBe('1 · margin');
+    expect(text('Max size (est.)')).toBe('1 · margin, 1% kept');
   });
 
   it('"—" only when the side is empty: a sell into no bids', () => {

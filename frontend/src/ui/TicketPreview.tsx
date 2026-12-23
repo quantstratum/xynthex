@@ -8,16 +8,20 @@ import type { AccountStore } from '../store/account';
 import type { Instrument, MarketStore } from '../store/market';
 import {
   admission,
+  cushioned,
+  CUSHION_PERCENT,
   liquidationPrice,
   maxFee,
   SCENARIO_RULE,
   maxSize,
   maxSizeBy,
+  reserveMoves,
   type NotHere,
   type PreviewAccount,
   type PreviewEnv,
   type PreviewSide,
   type PreviewSpec,
+  type SizeTest,
 } from '../store/preview';
 import {
   exact,
@@ -87,6 +91,7 @@ export function previewAccount(account: AccountStore): PreviewAccount | null {
     collateral: c.collateral,
     equity: c.equity,
     mm: c.mm,
+    im: c.im,
     positions: new Map(account.positionList().map((p) => [p.instrument, p.lots as bigint])),
     resting: account
       .openOrders()
@@ -247,7 +252,8 @@ export function reducible(
  * refused). A size that only reduces the position is tested on its loss at
  * the prices it can fill at, as the venue does: its walked average, the
  * rest past the depth at the side's worst price. `null` when the side
- * holds nothing.
+ * holds nothing. `test` says what the account admits: the venue's test, or
+ * the ticket's with its cushion (QA N44).
  */
 export function marketMaxSize(
   env: PreviewEnv,
@@ -255,6 +261,7 @@ export function marketMaxSize(
   levels: WalkLevels | undefined,
   i: Instrument,
   side: OrderSide,
+  test: SizeTest = admission,
 ): MarketMax | NotHere | null {
   const depth = bookDepth(levels);
   const all = walkBook(levels, depth, i);
@@ -278,14 +285,14 @@ export function marketMaxSize(
     return w === null || w.filled !== n ? null : walkPrice(w, buy);
   };
   const order = { instrument: i.id, side };
-  const admitted = maxSizeBy(env, acct, order, i.maxQty, priceOf);
+  const admitted = maxSizeBy(env, acct, order, i.maxQty, priceOf, test);
   if (typeof admitted !== 'bigint') return admitted;
   // The first size refused says which check refuses it.
   let by: MarketMax['by'] = null;
   if (admitted < i.maxQty) {
     const next = admitted + 1n;
     const p = priceOf(next);
-    const a = p === null ? null : admission(env, acct, { ...order, price: p, qty: next });
+    const a = p === null ? null : test(env, acct, { ...order, price: p, qty: next });
     by =
       typeof a === 'object' && a !== null && a.cash === true
         ? 'cash'
@@ -335,13 +342,23 @@ export interface TicketMax {
   readonly bound: MaxBound | null;
   /** A market order's limits, for the title. */
   readonly market: MarketMax | null;
+  /** It leaves `CUSHION_PERCENT` of the margin free: the reserve moves with the mark (QA N44). */
+  readonly cushion: boolean;
 }
+
+const PERCENT = `${String(CUSHION_PERCENT)}%`;
+/** What the Max size row says after a size that leaves the cushion. */
+export const CUSHION_TEXT = `${PERCENT} kept`;
+/** The cushion in the titles of the row and of the Max button. */
+export const CUSHION_TITLE = `${PERCENT} of your available margin is left free, so a small move of the mark does not get the order refused; a larger size can be typed`;
 
 /**
  * The one max size of the ticket (QA N40): at the limit price, the largest
  * size the venue would admit now; for a market order also at most what the
  * book fills; for a reduce only order what it can reduce (QA N41), whatever
- * the book holds. `null` with no price or an empty side.
+ * the book holds. `null` with no price or an empty side. It leaves a
+ * cushion of the margin when what the venue reserves moves with the mark
+ * (QA N44): the exact limit was refused as soon as the mark moved.
  */
 export function ticketMax(
   env: PreviewEnv,
@@ -368,15 +385,28 @@ export function ticketMax(
     if (most === 'missing') return most;
     const qty = most === 'venue' ? cap : most;
     const bound = qty === room ? 'position' : qty === i.maxQty ? 'order' : 'margin';
-    return { qty, bound, market: null };
+    return { qty, bound, market: null, cushion: false };
   }
-  if (ordType === 'market') {
-    const m = marketMaxSize(env, acct, levels, i, side);
-    return typeof m === 'object' && m !== null ? { qty: m.qty, bound: m.bound, market: m } : m;
+  const atMarket = ordType === 'market';
+  const test: SizeTest = (e, a, o) => cushioned(e, a, o, atMarket);
+  // The account binds, with an order whose reserve moves: at the size, or
+  // at the next one (the size itself may only reduce the position).
+  const cushion = (qty: bigint, at: bigint) =>
+    qty < i.maxQty &&
+    [qty, qty + 1n].some((n) =>
+      reserveMoves(env, acct, { instrument: i.id, side, price: at, qty: n }, atMarket),
+    );
+  if (atMarket) {
+    const m = marketMaxSize(env, acct, levels, i, side, test);
+    if (typeof m !== 'object' || m === null) return m;
+    const byAccount = m.bound === 'margin' || m.bound === 'cash';
+    return { qty: m.qty, bound: m.bound, market: m, cushion: byAccount && cushion(m.qty, m.limit) };
   }
   if (price === null) return null;
-  const most = maxSize(env, acct, { instrument: i.id, side, price }, i.maxQty);
-  return typeof most === 'bigint' ? { qty: most, bound: null, market: null } : most;
+  const most = maxSize(env, acct, { instrument: i.id, side, price }, i.maxQty, test);
+  return typeof most === 'bigint'
+    ? { qty: most, bound: null, market: null, cushion: cushion(most, price) }
+    : most;
 }
 
 /** What the ticket's estimates and its Max read of the market, so they change together (QA N40). */
@@ -575,13 +605,18 @@ export function TicketPreview({
                 : dash
               : {
                   value: showQuantity(most.qty as Lots, i.lot),
-                  why: most.bound === null ? undefined : MAX_BOUND[most.bound],
-                  title:
+                  why:
+                    [
+                      ...(most.bound === null ? [] : [MAX_BOUND[most.bound]]),
+                      ...(most.cushion ? [CUSHION_TEXT] : []),
+                    ].join(', ') || undefined,
+                  title: `${
                     most.market !== null
                       ? marketMaxTitle(most.market, i, buy)
                       : reduceOnly
                         ? 'Reduce only: the position this side can reduce, less your open orders on this side'
-                        : 'The largest size the venue would admit now at this price',
+                        : 'The largest size the venue would admit now at this price'
+                  }${most.cushion ? `. ${CUSHION_TITLE}` : ''}`,
                 })}
           />
         </>

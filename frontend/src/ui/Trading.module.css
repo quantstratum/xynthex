@@ -753,6 +753,23 @@ table td.sideCell {
   white-space: nowrap;
 }
 
+/* On a 320 px phone the actions left the selected tab 30 px ("Pos", QA
+   s65): there, and there only, the actions take a second row. */
+@media (width < 420px) {
+  .account > .accountBar {
+    flex-wrap: wrap;
+  }
+  .account > .accountBar > .tabFit {
+    flex-basis: 100%;
+  }
+  .account > .accountBar > .accountActions {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    margin-left: 0;
+    padding: 0 var(--space-12) 6px;
+  }
+}
+
 /* A ticket field's own problem, under it (the field is aria-invalid). */
 .fieldProblem {
   color: var(--status-error);

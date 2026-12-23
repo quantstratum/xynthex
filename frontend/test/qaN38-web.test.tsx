@@ -377,6 +377,7 @@ describe('N40: Max is the Max size, and the shares are fractions of it', () => {
         collateral: BigInt(c.view.collateral),
         equity: BigInt(c.view.equity),
         mm: BigInt(c.view.mm),
+        im: 0n,
         positions: new Map(c.positions.map(([id, q]) => [id, BigInt(q)])),
         resting: [],
       };
@@ -386,13 +387,29 @@ describe('N40: Max is the Max size, and the shares are fractions of it', () => {
     }
   });
 
+  /** Max against the venue's exact limit: 1% of the margin kept (QA N44), and it says so. */
+  const keepsCushion = (exactly: string | undefined): bigint => {
+    const max = press('Max');
+    const limit = BigInt(exactly ?? '0');
+    expect(sizeOf('Max size')).toBe(max);
+    expect(cell('Max size')?.textContent).toMatch(/ · 1% kept$/);
+    expect(chip('Max').title).toMatch(/1% of your available margin is left free/);
+    expect(BigInt(max) < limit).toBe(true);
+    expect(BigInt(max) * 1000n >= limit * 989n).toBe(true);
+    // A size typed above it is the venue's to admit, up to its exact limit.
+    const refused = 'Needs more margin than you have: the venue refuses it';
+    typed('quantity', String(limit));
+    expect(note()).not.toBe(refused);
+    typed('quantity', String(limit + 1n));
+    expect(note()).toBe(refused);
+    return BigInt(max);
+  };
+
   it('XYZ-PERP Buy Limit at the mark with 10 M USDC: the size the venue admits, not 1x notional', () => {
     const c = v.admission.find((a) => a.name === 'm2/4 perp at the mark with 10 M USDC');
     ticket({ collateral: c?.view.cash ?? '' });
     typed('price', '100');
-    expect(press('Max')).toBe(c?.maxSize);
-    expect(sizeOf('Max size')).toBe(c?.maxSize);
-    const whole = BigInt(c?.maxSize ?? '0');
+    const whole = keepsCushion(c?.maxSize);
     expect(press('25%')).toBe(String(whole / 4n));
     expect(press('50%')).toBe(String(whole / 2n));
     expect(press('75%')).toBe(String((whole * 3n) / 4n));
@@ -404,8 +421,7 @@ describe('N40: Max is the Max size, and the shares are fractions of it', () => {
     ticket({ kind: 'Option', collateral: c?.view.cash ?? '' });
     fireEvent.click(screen.getByText('Sell'));
     typed('price', '5.02');
-    expect(press('Max')).toBe(c?.maxSize);
-    expect(sizeOf('Max size')).toBe(c?.maxSize);
+    keepsCushion(c?.maxSize);
     expect(c?.maxSize).not.toBe('1000000');
   });
 
