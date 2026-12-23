@@ -176,6 +176,18 @@ describe('the chain lower panels', () => {
   });
 });
 
+describe('the focus ring of a box that scrolls on its own (QA N48)', () => {
+  it.each([
+    ['OptionsChain', 'termRows'],
+    ['Trading', 'marginBody'],
+    ['Portfolio', 'sideColumn'],
+    ['Book', 'tapeRows'],
+  ])('%s .%s: drawn inside, where its panel does not clip it', (file, box) => {
+    const css = readFileSync(join(process.cwd(), `src/ui/${file}.module.css`), 'utf8');
+    expect(css).toContain(`.${box}:focus-visible {\n  outline-offset: -2px;\n}`);
+  });
+});
+
 describe('names on generic elements', () => {
   it('no element whose role forbids a name (span, div, p…) carries an aria-label without a role', () => {
     const files = readdirSync(join(process.cwd(), 'src/ui'), { recursive: true })
