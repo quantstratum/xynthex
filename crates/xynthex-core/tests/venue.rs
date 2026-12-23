@@ -4852,18 +4852,6 @@ impl Run {
         self.step(sec(1), order(MM, cl, id, other, price, qty, Tif::Gtc));
         self.step(sec(1), order(TAKER, cl, id, side, price, qty, Tif::Ioc));
     }
-
-    fn usdc(&self, account: LedgerAccount) -> i128 {
-        self.v
-            .exchange()
-            .ledger()
-            .balance(account, Asset::Quote)
-            .unwrap()
-    }
-
-    fn q(&self, id: InstrumentId) -> i64 {
-        self.v.exchange().ledger().position(TAKER, id).q
-    }
 }
 
 fn insufficient(out: &[VenueOutput], cl: u64) -> bool {
@@ -4895,14 +4883,14 @@ fn qa_n32_a_worthless_buy_back_cannot_draw_the_fund() {
         assert_eq!(r.mark(FAR), Decimal::ZERO);
         r.open(1, PERP, Side::Buy, 10_000, 4);
         r.open(2, FAR, Side::Sell, 1, 2);
-        assert_eq!((r.q(PERP), r.q(FAR)), (4, -2));
+        assert_eq!((r.q(TAKER, PERP), r.q(TAKER, FAR)), (4, -2));
         // B's far offer rests, as in the report: only the aggressive side
         // of an order is banded. The bids let a liquidation close A.
         r.step(sec(1), order(MM, 3, FAR, Side::Sell, 78_257, 2, Tif::Gtc));
         r.step(sec(1), order(MM, 4, PERP, Side::Buy, 9_990, 10, Tif::Gtc));
-        let paid = r.usdc(LedgerAccount::Participant(MM));
+        let paid = r.cash(MM);
         let out = r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 78_257, 2, Tif::Ioc));
-        let paid = r.usdc(LedgerAccount::Participant(MM)) - paid;
+        let paid = r.cash(MM) - paid;
         r.publish(2, dec!(100));
         let end = r.view_and_liquidate(2);
         (r, out, paid, end)
@@ -4911,7 +4899,7 @@ fn qa_n32_a_worthless_buy_back_cannot_draw_the_fund() {
     assert_eq!(trades(&out), [(FAR, Ticks(78_257), Lots(2))]);
     assert!(paid > 156 * USDC, "{paid}");
     assert_eq!(outcome_of(&end, TAKER), Some(Outcome::ClosedCovered));
-    assert!(r.usdc(LedgerAccount::Insurance) < FUND - 80 * USDC);
+    assert!(r.fund() < FUND - 80 * USDC);
 
     for banded in [false, true] {
         let (r, out, paid, end) = attack(MarginRule::M2V4, banded);
@@ -4921,10 +4909,10 @@ fn qa_n32_a_worthless_buy_back_cannot_draw_the_fund() {
             assert!(insufficient(&out, 3), "{out:?}");
         }
         assert_eq!(paid, 0);
-        assert_eq!(r.usdc(LedgerAccount::Insurance), FUND);
+        assert_eq!(r.fund(), FUND);
         let view = view_of(&end, TAKER).unwrap();
         assert!(view.equity > 0 && view.cash_usdc > 0, "{view:?}");
-        assert_eq!((r.q(PERP), r.q(FAR)), (4, -2));
+        assert_eq!((r.q(TAKER, PERP), r.q(TAKER, FAR)), (4, -2));
     }
 }
 
@@ -4951,17 +4939,17 @@ fn qa_n32_a_leveraged_perp_sale_cannot_draw_the_fund() {
     };
     let (r, out, _, bid, _) = attack(MarginRule::M2V3, false);
     assert_eq!(trades(&out), [(PERP, Ticks(bid), Lots(40))]);
-    assert!(r.usdc(LedgerAccount::Insurance) < FUND - 20 * USDC);
+    assert!(r.fund() < FUND - 20 * USDC);
 
     let (r, out, _, _, _) = attack(MarginRule::M2V4, false);
     assert!(insufficient(&out, 3), "{out:?}");
-    assert!(r.usdc(LedgerAccount::Insurance) >= FUND);
+    assert!(r.fund() >= FUND);
 
     let (r, out, end, bid, low) = attack(MarginRule::M2V4, true);
     assert_eq!(trades(&out), [(PERP, Ticks(bid), Lots(40))]);
     let limit = accepted_limit(&out).unwrap();
     assert!(limit > Ticks(low) && limit <= Ticks(bid), "{limit:?}");
-    assert_eq!(r.usdc(LedgerAccount::Insurance), FUND);
+    assert_eq!(r.fund(), FUND);
     assert!(view_of(&end, TAKER).unwrap().equity > 0);
 }
 
@@ -4976,7 +4964,7 @@ fn qa_n32_an_immediate_reduction_is_clipped_to_what_the_account_can_pay() {
     r.step(sec(2), order(MM, 3, PERP, Side::Buy, 9_200, 10, Tif::Gtc));
     let low: u128 = 8_900;
     // 40 lots offered, 10 bid: the rest is cancelled as an IOC's.
-    let cash = r.usdc(LedgerAccount::Participant(TAKER));
+    let cash = r.cash(TAKER);
     let out = r.step(sec(2), order(TAKER, 3, PERP, Side::Sell, low, 40, Tif::Ioc));
     let limit = accepted_limit(&out).unwrap().0;
     assert!(limit > low);
@@ -4994,7 +4982,7 @@ fn qa_n32_an_immediate_reduction_is_clipped_to_what_the_account_can_pay() {
         collateral - (mark_value - quanta(ticks)) - quanta(ticks) * 5 / 10_000
     };
     assert!(left(limit) >= 0 && left(limit - 1) < 0, "{limit}");
-    assert_eq!(r.q(PERP), 30);
+    assert_eq!(r.q(TAKER, PERP), 30);
     // A FOK that the clip leaves short is refused for its collateral.
     let out = r.step(sec(2), order(TAKER, 4, PERP, Side::Sell, low, 30, Tif::Fok));
     assert!(insufficient(&out, 4), "{out:?}");
@@ -5105,7 +5093,7 @@ fn qa_n32_an_ordinary_close_passes_in_every_state() {
             r.v.exchange().exchange().admission().state(TAKER),
             Some(state)
         );
-        assert_eq!(r.q(PERP), 0);
+        assert_eq!(r.q(TAKER, PERP), 0);
     }
     // A short call, bought back 0.20 over its mark.
     let mut r = n32(MarginRule::M2V4, 30, true);
