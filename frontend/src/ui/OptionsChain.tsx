@@ -1190,7 +1190,8 @@ export const TermStructure = memo(function TermStructure({
           ]}
         />
       </div>
-      <div className={styles.termRows}>
+      {/* Scrolls on a short screen, with nothing to focus inside: the keys need it in the tab order. */}
+      <div className={styles.termRows} tabIndex={0} role="group" aria-label="term structure rows">
         <table className={styles.termTable}>
           <thead>
             <tr>

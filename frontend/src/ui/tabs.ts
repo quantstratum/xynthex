@@ -34,11 +34,15 @@ export function onTabKeys(e: KeyboardEvent<HTMLElement>): void {
   next?.click();
 }
 
-/** The props of one tab: selected state, roving tab index and the panel it controls. */
-export const tabProps = (selected: boolean, panel: string) => ({
+/**
+ * The props of one tab: selected state, roving tab index and the panel it
+ * controls; `null` while that panel is not in the page (QA N47: a
+ * collapsed one), so `aria-controls` never names a missing id.
+ */
+export const tabProps = (selected: boolean, panel: string | null) => ({
   role: 'tab' as const,
   'aria-selected': selected,
-  'aria-controls': panel,
+  ...(panel === null ? {} : { 'aria-controls': panel }),
   tabIndex: selected ? 0 : -1,
 });
 

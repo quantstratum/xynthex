@@ -4200,15 +4200,12 @@ function AccountSummary({
   market,
   onExpand,
   toggleRef,
-  panel,
 }: {
   orders: OrdersClient;
   market: MarketStore;
   onExpand: () => void;
   /** Set on the Expand button: takes the focus back after a Collapse. */
   toggleRef?: ((el: HTMLButtonElement | null) => void) | undefined;
-  /** The id of the panel Expand opens. */
-  panel: string;
 }) {
   const a = orders.account;
   const c = a.collateralView();
@@ -4247,8 +4244,8 @@ function AccountSummary({
       <button
         type="button"
         className={styles.expand}
+        // The panel is not in the page while collapsed: no `aria-controls` (QA N47).
         aria-expanded={false}
-        aria-controls={panel}
         ref={toggleRef}
         onClick={onExpand}
       >
@@ -4368,6 +4365,7 @@ export function AccountTabs({
             ? 'Open the order session first'
             : (entry ?? (plan.tickets.length === 0 ? nothingToClose(plan) : undefined)),
         };
+  const collapsed = collapsible && !expanded && !printing;
   const count = (n: number) => <span className={ui.tabCount}>{n}</span>;
   const counts: Record<Tab, number | null> = {
     positions: positions.length,
@@ -4381,7 +4379,7 @@ export function AccountTabs({
       key={t}
       type="button"
       className={ui.tab}
-      {...tabProps(tab === t, panelId)}
+      {...tabProps(tab === t, collapsed ? null : panelId)}
       // Left out of the row: laid out off it (its width still measured), in the "+N" menu.
       {...(cutOut ? { 'data-cut': '' } : {})}
       onClick={() => {
@@ -4414,7 +4412,6 @@ export function AccountTabs({
     pickFocus.current = false;
     tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
   });
-  const collapsed = collapsible && !expanded && !printing;
   return (
     // One height whatever the tab holds or says (QA 76: the layout's, or
     // the summary line's while collapsed); the rows scroll inside.
@@ -4530,7 +4527,6 @@ export function AccountTabs({
         <AccountSummary
           orders={orders}
           market={market}
-          panel={panelId}
           toggleRef={toggleRef}
           onExpand={() => {
             refocus.current = true;

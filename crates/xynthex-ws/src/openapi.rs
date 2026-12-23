@@ -1475,6 +1475,40 @@ mod tests {
         }
     }
 
+    /// QA N46: `previous` was documented as the account's totals of its
+    /// previous run, a type of the same name.
+    #[test]
+    fn the_previous_run_of_the_status_is_its_verification() {
+        let doc = serde_json::to_value(document()).expect("json");
+        let previous = |output_hash: Option<&str>, reason: Option<&str>| {
+            serde_json::to_value(crate::wire::PreviousRun {
+                run_id: "r".to_owned(),
+                verification: "verified".to_owned(),
+                output_hash: output_hash.map(str::to_owned),
+                reason: reason.map(str::to_owned),
+            })
+            .expect("json")
+        };
+        for path in ["/api/v1/status", "/api/v1/run"] {
+            let answer = answer_schema(&doc, path, "get", 200).expect("documented");
+            let answer = match answer.get("$ref").and_then(Value::as_str) {
+                Some(r) => resolve(&doc, r).expect("a schema"),
+                None => answer,
+            };
+            let schema = &answer["properties"]["previous"];
+            for v in [
+                previous(None, None),
+                previous(Some("ab"), None),
+                previous(None, Some("build")),
+            ] {
+                assert_eq!(check(&doc, schema, &v), Ok(()), "{path} {v}");
+            }
+        }
+        let totals = json!({ "runId": "r", "realised": "1", "fees": "-1", "funding": "0" });
+        let schema = &doc["components"]["schemas"]["PreviousRun"];
+        assert_eq!(check(&doc, schema, &totals), Ok(()));
+    }
+
     #[test]
     fn the_document_names_no_operator_route() {
         let doc = serde_json::to_value(document()).expect("json");

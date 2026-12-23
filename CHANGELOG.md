@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `POST /api/v1/orders` with a limit order and no `price`, or `"0"`, is now 400 `InvalidPrice` naming `price`, as a trigger's limit child already was; it reached the venue and came back 422 `ZeroPrice`. The WebSocket, FIX and SBE edges keep the venue's answer.
+
+### Fixed
+
+- The OpenAPI document described `previous` of `GET /api/v1/status` and `GET /api/v1/run` as the account's totals of its previous run (`realised`, `fees`, `funding`), which the answers never carry, so a strict generated client could refuse both (QA N46). Two types were named `PreviousRun` and the document keeps one schema per name. The status one is now `PreviousRunStatus` (`runId`, `verification`, `outputHash`, `reason`); `PreviousRun` stays the account's totals, in `GET /api/v1/account`. The answers themselves do not change. A test now refuses two types with one schema name.
+- While Trade's bottom panel was collapsed, its tabs and the Expand button named a panel that was not in the page (`aria-controls`, QA N47). They name it only while it is there.
+- Chain's term structure rows scroll on a short screen but could not be reached with the keyboard in every browser: they are now in the tab order, with a name.
+
 ## [1.2.28] - 2026-12-23
 
 ### Fixed
