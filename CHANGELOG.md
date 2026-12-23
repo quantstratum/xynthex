@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.28] - 2026-12-23
+
 ### Fixed
 
 - After a run change the web app's order session was not always reopened, so the terminal looked live and could not trade (QA N45). While a run seals, the gateway still welcomes a reconnect into that run before it says `RunEnded:sealing`; the client took that welcome for a reconnect inside a run and dropped its wish to reopen the session, so the next run found none. It depended on whether the reconnect came before or after the server went away. The wish is now kept until a session opens, the user closes it, another tab takes it over or the venue refuses it for good; an open lost with its socket is sent again; a busy venue, and a slot the last connection still holds (`SessionLimit`), are retried with backoff and never as a takeover; and the orders stream's own `runStatus` starts the reopen, so no view has to be on screen. Nothing reopens inside the same run, as before (ADR 0015).
