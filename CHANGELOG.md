@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.26] - 2026-12-23
+
 ### Changed
 
 - The live impact of the order flow is bounded (QA N37, ADR 0017 section 2.1). A 1,000 lot market order moves the index by about 30 bp and the move fades with a one minute half life, but nothing bounded a chain of orders: 50 perpetual market buys of 4,000 lots, one a second, carried the index 34.9 % away from the same run without them, enough for one rich account to push others into liquidation. The decaying level is now held within 0.03 in log units (+3.05 %, -2.96 %) in the `seconds` and `short` presets (`RFullConfig::impact_level_cap`, `LIVE_IMPACT_LEVEL_CAP`, `LinearImpactTerm::with_level_cap`): the same chain moves it 3.1 %, and a single 1,000 lot order moves it as before. Recorded in a new R-FULL fundamental block version, 19 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`: version 18's bytes, then the bound); a run without the bound keeps version 18 or the one before byte for byte and replays unbounded, as it ran. `examples/impact_probe.rs` takes `--orders`, `--every` and `--cap 0`, and prints the furthest index, perpetual mark and perpetual trade.
