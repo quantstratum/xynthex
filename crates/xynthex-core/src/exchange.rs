@@ -365,10 +365,10 @@ impl PriceBand {
 
     /// An option's band: [`PRICE_BAND`] of `index` on either side of
     /// `mark`, since a deep out of the money option's mark is a few ticks
-    /// or 0 and a share of it would refuse every order. `low` is `mark - 5 %
-    /// * index` rounded up to a tick (at least 1), `high` is `mark + 5 % *
-    /// index` rounded down. `None` for a negative mark, an index or a tick
-    /// that is not positive, or a band that does not fit in ticks.
+    /// or 0 and a share of it would refuse every order. `low` is that much
+    /// under the mark, rounded up to a tick (at least 1); `high` is that
+    /// much over it, rounded down. `None` for a negative mark, an index or
+    /// a tick that is not positive, or a band that does not fit in ticks.
     #[must_use]
     pub fn around_option(mark: Decimal, index: Decimal, tick: Decimal) -> Option<Self> {
         if mark < Decimal::ZERO || index <= Decimal::ZERO || tick <= Decimal::ZERO {
