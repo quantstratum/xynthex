@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import type { StatusRead } from '../src/client/status';
@@ -16,15 +16,12 @@ import { publishedFromWire } from '../src/units';
 import { orderTagSpot, stackTags, tagFloor } from '../src/ui/chart/CandleChart';
 import { RunVerificationMark, verificationNote } from '../src/ui/PreviousRun';
 import { RunStatePill } from '../src/ui/RunPill';
-import { NOTICE_MIN_MS, ReconnectBanner, RunChangeNotice } from '../src/ui/RunStates';
+import { ReconnectBanner, RunChangeNotice } from '../src/ui/RunStates';
 import { TokenGate } from '../src/ui/TokenGate';
 import { TicketPanel } from '../src/ui/Trading';
 import { FakeNet, FakeTimers, SEND } from './fake';
 
-afterEach(() => {
-  cleanup();
-  vi.useRealTimers();
-});
+afterEach(cleanup);
 
 const css = (f: string) => readFileSync(join(process.cwd(), 'src/ui', f), 'utf8');
 /** One CSS rule's body, by its exact selector. */
@@ -182,8 +179,7 @@ describe('QA 54: one run change notice', () => {
     expect(notice()?.textContent).not.toMatch(/cancelled/);
   });
 
-  it('nothing held: "New run started" (balances and positions carry on) with Dismiss; gone once the session is open and it was up 10 s', () => {
-    vi.useFakeTimers();
+  it('nothing held: "New run started" (balances and positions carry on) with Dismiss; gone once the session is open', () => {
     const { next } = runChanged({ positions: 0, orders: 0 });
     expect(notice()?.textContent).toBe(
       'New run started: your balances and positions carry on; open orders, stops and take profits end with each runDismiss',
@@ -192,11 +188,6 @@ describe('QA 54: one run change notice', () => {
     fireEvent.click(reopenButtons()[0] as HTMLElement);
     act(() => {
       next.emit(sessionInfo);
-    });
-    // The session may be back at once: the notice was then never seen (QA N45).
-    expect(notice()).not.toBeNull();
-    act(() => {
-      vi.advanceTimersByTime(NOTICE_MIN_MS);
     });
     expect(notice()).toBeNull();
   });

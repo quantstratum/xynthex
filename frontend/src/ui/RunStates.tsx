@@ -888,39 +888,20 @@ export function settledAtChangeText(settled: number): string {
   return `; ${String(settled)} position${settled === 1 ? '' : 's'} settled at the run change`;
 }
 
-/** How long a run change notice with nothing to act on stays at least. */
-export const NOTICE_MIN_MS = 10_000;
-
 /** The run change notice: see {@link carriedText}. */
 export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   useOrdersVersion(orders);
   useAccountKey(orders, 'session');
   useAccountKey(orders, 'events');
   const change = orders.runChange();
-  // The change whose notice has been up for its shortest time.
-  const key = change === null ? null : `${change.from} ${change.to}`;
-  const [seen, setSeen] = useState<string | null>(null);
-  useEffect(() => {
-    if (key === null) return;
-    const h = setTimeout(() => {
-      setSeen(key);
-    }, NOTICE_MIN_MS);
-    return () => {
-      clearTimeout(h);
-    };
-  }, [key]);
   if (change === null) return null;
   const held = heldText(change.held);
   // The new run's settlements of carried positions whose expiry passed
   // between the runs (ADR 0026).
   const settled = settledAtRunStart(orders.account.settlements());
   // Nothing was closed or settled and the session is open again (or there
-  // is none to reopen in this run): nothing left to say or do, once it was
-  // up long enough to read. The session is often open before the market
-  // stream is back, and then the notice never showed (QA N45).
-  if (seen === key && held === null && settled === 0 && !canReopen(orders) && orders.hadSession()) {
-    return null;
-  }
+  // is none to reopen in this run): nothing left to say or do.
+  if (held === null && settled === 0 && !canReopen(orders) && orders.hadSession()) return null;
   return (
     <div className={styles.runChange} role="status" aria-label="run changed">
       <span className={styles.runChangeIcon} aria-hidden="true">

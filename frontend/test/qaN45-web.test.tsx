@@ -535,10 +535,10 @@ function tab() {
       dial(stream).drop();
     },
     /** Reaches the new run, live. */
-    fresh: (stream: 'market' | 'orders') => {
+    fresh: (stream: 'market' | 'orders', phases = ['live']) => {
       const s = dial(stream);
       hello(s, B);
-      s.emit(runStatus('live'));
+      for (const p of phases) s.emit(runStatus(p));
     },
     /** The sessions asked for since the run ended. */
     asked: () => net.sockets.filter((s) => !both.includes(s)).flatMap(opens),
@@ -572,6 +572,26 @@ describe('N45: the sequences recorded in production', () => {
     t.fresh('market');
     t.fresh('orders');
     reopened(t);
+  });
+
+  it('failed: the orders stream in the old run, the market stream already in the new one', () => {
+    const t = tab();
+    t.old('orders');
+    t.fresh('market', ['starting', 'live']);
+    expect(t.asked()).toHaveLength(0);
+    t.fresh('orders');
+    reopened(t);
+  });
+
+  it('a reconnect inside a run that is still live reopens nothing by itself', () => {
+    const r = trading();
+    r.first.drop();
+    const again = r.connect(A);
+    again.emit(runStatus('live'));
+    r.orders.runLive(A);
+    r.timers.advance(120_000);
+    expect(opens(again)).toHaveLength(0);
+    expect(r.orders.account.sessionState()).not.toBe('open');
   });
 
   it('worked: only the market stream welcomed into the old run', () => {
