@@ -270,6 +270,12 @@
   -webkit-line-clamp: 2;
   color: var(--text-primary);
 }
+/* On a phone two lines cut the part that says a stop is gone (QA N42). */
+@media (width < 760px) {
+  .runChangeText {
+    -webkit-line-clamp: 6;
+  }
+}
 .runChangeLead {
   font-weight: 500;
 }

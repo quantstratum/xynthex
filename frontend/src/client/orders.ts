@@ -19,7 +19,7 @@
 // connection marks pending requests "not confirmed", and nothing is ever
 // sent again by itself.
 
-import { AccountStore } from '../store/account';
+import { AccountStore, triggerKind } from '../store/account';
 import type { InstrumentId, ServerMessage, Welcome } from '../wire/messages';
 import {
   decodeOrder,
@@ -183,10 +183,40 @@ export interface RunChange {
   readonly from: string;
   readonly to: string;
   /**
-   * The open positions and orders the account view held when the old run
-   * ended, or `null` when its snapshot had not arrived (nothing known).
+   * What the account view held when the old run ended, or `null` when its
+   * snapshot had not arrived (nothing known).
    */
-  readonly held: { readonly positions: number; readonly orders: number } | null;
+  readonly held: HeldAtEnd | null;
+}
+
+/** What an account held when its run ended (QA 46, QA N42). */
+export interface HeldAtEnd {
+  /** Open positions. */
+  readonly positions: number;
+  /** Resting orders: cancelled with the run. */
+  readonly orders: number;
+  /** Open stops, cancelled too. */
+  readonly stops: number;
+  /** Open take profits (and any trigger of a kind this build does not know), cancelled too. */
+  readonly takeProfits: number;
+  /** The positions that had a stop on the side that closes them, and carry on without it. */
+  readonly unprotected: number;
+}
+
+/** What `a` holds now, for the run change notice. */
+function heldNow(a: AccountStore): HeldAtEnd {
+  const open = a.positionList().filter((p) => p.lots !== 0n);
+  const triggers = a.openTriggers();
+  const stops = triggers.filter((t) => triggerKind(t) === 'stop');
+  return {
+    positions: open.length,
+    orders: a.openOrders().length,
+    stops: stops.length,
+    takeProfits: triggers.length - stops.length,
+    unprotected: open.filter((p) =>
+      stops.some((t) => t.instrument === p.instrument && t.side === (p.lots > 0n ? 'sell' : 'buy')),
+    ).length,
+  };
 }
 
 export class OrdersClient {
@@ -270,6 +300,7 @@ export class OrdersClient {
   private runChanged = false;
   /** The last run change of the account, until dismissed (QA 46). */
   private lastRunChange: RunChange | null = null;
+  private carried: RunChange | null = null;
   /**
    * The order session was open when run `from` ended (or its socket was
    * lost), not closed by the user: it is reopened once in the next run,
@@ -331,13 +362,13 @@ export class OrdersClient {
     if (this.welcome?.account == null) return;
     if (this.lastRunChange?.from === from && this.lastRunChange.to === to) return;
     const a = this.account;
-    const held = a.hasSnapshot()
-      ? {
-          positions: a.positionList().filter((p) => p.lots !== 0n).length,
-          orders: a.openOrders().length,
-        }
-      : null;
-    this.lastRunChange = { from, to, held };
+    this.lastRunChange = { from, to, held: a.hasSnapshot() ? heldNow(a) : null };
+    this.carried = this.lastRunChange;
+  }
+
+  /** The change into this run, for Account events: it stays when the notice is dismissed. */
+  carriedFrom(): RunChange | null {
+    return this.carried;
   }
 
   /** The account's last run change, until the user dismisses its notice. */

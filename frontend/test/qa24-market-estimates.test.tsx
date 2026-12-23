@@ -271,15 +271,16 @@ describe('85: a market perpetual ticket fills its IM · Fee rows from the book w
   });
 
   it('gives the max size the collateral admits, walking the book', () => {
-    // 25 USDC: each lot needs 10.0x of margin and the fee.
+    // 25 USDC: each lot needs 10.0x of margin, its fee and, since the venue
+    // reserves a market order at its collar limit (110.00), 10.00 of loss.
     const { orders, market } = ticket('Perpetual', ASKS, '25000000');
     fireEvent.click(screen.getByText('Market'));
     const env = previewEnv(orders.account, market.store);
     const acct = previewAccount(orders.account);
     const i = market.store.instrument(PERP) as Instrument;
     const want = env && acct && marketMaxSize(env, acct, market.store.book(PERP)?.asks, i, 'buy');
-    expect(want).toMatchObject({ qty: 2n, bound: 'margin' });
-    expect(text('Max size (est.)')).toBe('2 · margin');
+    expect(want).toMatchObject({ qty: 1n, bound: 'margin' });
+    expect(text('Max size (est.)')).toBe('1 · margin');
   });
 
   it('"—" only when the side is empty: a sell into no bids', () => {

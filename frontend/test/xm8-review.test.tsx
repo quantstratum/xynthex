@@ -44,6 +44,7 @@ function fakeMarket() {
     trades: () => state.trades,
     mark: () => (state.mark === null ? null : publishedFromWire(state.mark)),
     connectionState: () => 'open',
+    indexValue: () => null,
     subscribe: (key: string, l: () => void) => {
       const set = listeners.get(key) ?? new Set();
       set.add(l);

@@ -16,7 +16,7 @@ use orderbook_rs::STPMode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use xynthex_core::SimBookClock;
-use xynthex_core::exchange::{CoreInput, Exchange};
+use xynthex_core::exchange::{CoreInput, Exchange, PriceBand};
 use xynthex_core::ledger::collateral::{MarginParams, Prices};
 use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
 use xynthex_core::ledger::{self, Ledger, LedgerInput};
@@ -45,6 +45,9 @@ const A: AccountId = AccountId(1);
 const B: AccountId = AccountId(2);
 const USDC: i128 = 1_000_000;
 const MAX_QTY: u64 = 1_000_000;
+/// The collar of a market order in ticks, as the live presets list every
+/// instrument (`template` of xynthex-scenarios `rfull.rs`).
+const COLLAR: u128 = 1_000;
 const PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../frontend/test/vectors/preview.json"
@@ -263,9 +266,7 @@ impl Venue {
         }
         let mut venue = LedgeredExchange::new(Exchange::new(router, gate), l).unwrap();
         for s in specs() {
-            venue
-                .list(s, Ticks(1_000_000), STPMode::CancelTaker)
-                .unwrap();
+            venue.list(s, Ticks(COLLAR), STPMode::CancelTaker).unwrap();
         }
         let mut v = Self {
             venue,
@@ -302,6 +303,55 @@ impl Venue {
     fn send(&mut self, id: InstrumentId, side: Side, price: u128, qty: u64) -> Vec<CoreOutput> {
         self.seq += 1;
         let input = self.order(id, side, price, qty);
+        self.apply(&input)
+    }
+
+    /// `B` quotes `qty` lots at `price`: what a market order of `A` reads
+    /// its collar limit from.
+    fn quote(&mut self, id: InstrumentId, side: Side, price: u128, qty: u64) {
+        self.seq += 1;
+        let CoreInput::Order(OrderCommand::New(order)) = self.order(id, side, price, qty) else {
+            unreachable!("a new order");
+        };
+        let out = self.apply(&CoreInput::Order(OrderCommand::New(NewOrder {
+            owner: Owner::Agent(AgentId(B.get())),
+            account: B,
+            ..order
+        })));
+        assert!(
+            out.iter().any(|o| matches!(o, CoreOutput::Accepted { .. })),
+            "the quote is admitted: {out:?}"
+        );
+    }
+
+    /// The largest market order the gate admits, by the client's bisection.
+    fn max_market(&mut self, id: InstrumentId, side: Side) -> u64 {
+        let marks = self.marks.clone();
+        let marks = &marks;
+        let prices = move |i| FillPrices {
+            index: marks.index,
+            mark: marks.mark(i),
+        };
+        let (mut lo, mut hi) = (0_u64, MAX_QTY);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            let CoreInput::Order(OrderCommand::New(order)) = self.order(id, side, 1, mid) else {
+                unreachable!("a new order");
+            };
+            let input = CoreInput::Order(OrderCommand::New(NewOrder {
+                kind: OrderKind::Market,
+                ..order
+            }));
+            if matches!(self.venue.admission_verdict(&input, prices), Some(Ok(()))) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    }
+
+    fn apply(&mut self, input: &CoreInput) -> Vec<CoreOutput> {
         let marks = self.marks.clone();
         let marks = &marks;
         let prices = move |i| FillPrices {
@@ -311,7 +361,7 @@ impl Venue {
         self.venue.apply_admitted(
             Seq(self.seq),
             SimTime::from_millis(self.seq).unwrap(),
-            &input,
+            input,
             prices,
         )
     }
@@ -670,7 +720,134 @@ fn cases() -> Vec<Case> {
             vec![(PERP, Sell, 9_900, 1)],
             (PERP, Buy, 10_100, 10),
         ),
+        // QA N40: the ticket's Max is this size, so the venue admits it.
+        v4(
+            "m2/4 perp at the mark with 10 M USDC",
+            10_000_000 * USDC,
+            vec![],
+            vec![],
+            (PERP, Buy, 10_000, 1),
+        ),
+        v4(
+            "m2/4 short call with 1 M USDC",
+            1_000_000 * USDC,
+            vec![],
+            vec![],
+            (CALL, Sell, 502, 1),
+        ),
     ]
+}
+
+/// Market orders (QA N40): the largest one the gate admits, which it
+/// reserves at the collar limit from `best`, not at the prices it fills at.
+fn market() -> Vec<Value> {
+    use Side::{Buy, Sell};
+    let mut out = Vec::new();
+    for (name, usdc, holds, id, side, best) in [
+        ("perp buy", 1_000 * USDC, vec![], PERP, Buy, 10_010_u128),
+        ("perp sell", 1_000 * USDC, vec![], PERP, Sell, 9_990),
+        ("future buy", 5_000 * USDC, vec![], FUT, Buy, 9_803),
+        ("call buy in cash", 1_000 * USDC, vec![], CALL, Buy, 505),
+        (
+            "short call, the limit at one tick",
+            1_000 * USDC,
+            vec![],
+            CALL,
+            Sell,
+            495,
+        ),
+        (
+            "perp buy over a long",
+            1_000 * USDC,
+            vec![(PERP, 3, 10_000)],
+            PERP,
+            Buy,
+            10_010,
+        ),
+    ] {
+        let c = Case {
+            name,
+            pm: false,
+            live: false,
+            v4: true,
+            usdc,
+            xyz: 0,
+            holds,
+            resting: vec![],
+            order: (id, side, best, 1),
+        };
+        let mut v = Venue::new(&c);
+        v.quote(id, if side == Buy { Sell } else { Buy }, best, 1);
+        let view = xynthex_core::scenario_margin::collateral_view(
+            v.venue.ledger(),
+            A,
+            &v.marks,
+            &MarginParams::default(),
+            &c.rule(),
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        let positions: Vec<Value> = c
+            .holds
+            .iter()
+            .map(|(i, q, _)| json!([i.0, q.to_string()]))
+            .collect();
+        out.push(json!({
+            "name": name,
+            "view": {
+                "cash": view.cash_usdc.to_string(),
+                "xyz": view.xyz.to_string(),
+                "collateral": view.collateral.to_string(),
+                "equity": view.equity.to_string(),
+                "mm": view.mm.to_string(),
+            },
+            "positions": positions,
+            "instrument": id.0,
+            "side": side_name(side),
+            "best": best.to_string(),
+            "maxSize": v.max_market(id, side).to_string(),
+        }));
+    }
+    out
+}
+
+/// The price band's edges (ADR 0027 and its addendum, QA N39): linear and
+/// option marks on and off the grid, at 0 and past half the index.
+fn bands() -> Vec<Value> {
+    [
+        ("Perpetual", "1284.19", "1284.21", "0.01"),
+        ("Perpetual", "1009", "1009", "0.01"),
+        ("Spot", "100.003", "100.003", "0.01"),
+        ("Future", "0.02", "100", "0.01"),
+        ("Future", "0.004", "100", "0.01"),
+        ("Perpetual", "10.0007", "10", "0.001"),
+        ("Option", "20.02", "1284.21", "0.01"),
+        ("Option", "0", "1284.21", "0.01"),
+        ("Option", "0.005", "0.1", "0.01"),
+        ("Option", "70.005", "100", "0.01"),
+        ("Option", "50", "100", "0.01"),
+        ("Option", "5", "100.013", "0.05"),
+    ]
+    .into_iter()
+    .map(|(kind, mark, index, tick)| {
+        let band = if kind == "Option" {
+            PriceBand::around_option(d(mark), d(index), d(tick))
+        } else {
+            PriceBand::around(d(mark), d(tick))
+        };
+        json!({
+            "kind": kind,
+            "mark": mark,
+            "index": index,
+            "tick": tick,
+            "band": band.map(|b| json!({
+                "low": b.low.0.to_string(),
+                "high": b.high.0.to_string(),
+            })),
+        })
+    })
+    .collect()
 }
 
 fn fees() -> Vec<Value> {
@@ -845,6 +1022,9 @@ fn generate() -> Value {
         "instruments": instruments,
         "fees": fees(),
         "admission": admission,
+        "collarTicks": COLLAR.to_string(),
+        "market": market(),
+        "bands": bands(),
         "realised": realised(),
     })
 }

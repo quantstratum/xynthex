@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument } from '../src/store/market';
-import { walkBook, walkPrice } from '../src/store/pnl';
+import { walkBook } from '../src/store/pnl';
 import { admission, maxSize } from '../src/store/preview';
 import {
   bookFills,
@@ -246,8 +246,8 @@ describe('87: a market max size names the limit that binds', () => {
   };
 
   it('the book depth when the margin allows more, with the margin limit in the title', () => {
-    // 1,000 USDC: about 90 lots of margin (10% of 101 and the loss to the
-    // mark of 100 each) against 7 in the asks.
+    // 1,000 USDC: 49 lots of margin at the collar limit the venue reserves
+    // at (10% of the mark of 100, and 10.00 of loss each) against 7 in the asks.
     const t = ticket('Perpetual', ASKS);
     fireEvent.click(screen.getByText('Market'));
     expect(text('Max size (est.)')).toBe('7 · book depth');
@@ -255,34 +255,30 @@ describe('87: a market max size names the limit that binds', () => {
     const x = m as MarketMax;
     expect(x.bound).toBe('book');
     expect(x.qty).toBe(7n);
-    expect(x.worst).toBe(10100n);
-    // Past the depth the rest is priced at the worst ask (101.00): the
-    // margin limit lies between the flat limits at 101.00 and 100.00 ...
-    const order = { instrument: PERP, side: 'buy' as const };
-    const at = (p: bigint) => env && acct && maxSize(env, acct, { ...order, price: p }, 1000n);
-    expect(x.admitted).toBeGreaterThanOrEqual(at(10100n) as bigint);
-    expect(x.admitted).toBeLessThanOrEqual(at(10000n) as bigint);
-    expect(x.admitted).toBeGreaterThan(80n);
-    // ... and is the largest size admitted at that average.
-    const price = (n: bigint) => walkPrice({ ticks: 70500n + (n - 7n) * 10100n, filled: n }, true);
+    // The best ask, 100.00, plus the collar of 1,000 ticks (QA N40), and
+    // the largest size admitted there.
+    expect(x.limit).toBe(11000n);
+    const order = { instrument: PERP, side: 'buy' as const, price: 11000n };
+    expect(x.admitted).toBe(env && acct && maxSize(env, acct, order, 1000n));
+    expect(x.admitted).toBe(49n);
     const ok = (n: bigint) => {
-      const a = env && acct && admission(env, acct, { ...order, price: price(n), qty: n });
+      const a = env && acct && admission(env, acct, { ...order, qty: n });
       return typeof a === 'object' && a !== null && a.admitted;
     };
     expect(ok(x.admitted)).toBe(true);
     expect(ok(x.admitted + 1n)).toBe(false);
     expect(title('Max size (est.)')).toBe(
-      `The largest size the venue would admit now and the book can fill: what the live asks hold binds. The asks hold 7; the margin admits ${x.admitted.toString()}, each size at its average price walking the asks and, past what they hold, the rest at their worst price 101.00. A market order's unfilled rest is cancelled`,
+      `The largest size the venue would admit now and the book can fill: what the live asks hold binds. The asks hold 7; the margin admits ${x.admitted.toString()}, at the limit the venue gives a market order now, 110.00 (the best ask plus 1,000 ticks). A market order's unfilled rest is cancelled`,
     );
   });
 
   it('the margin when it allows less than the book holds', () => {
-    // 25 USDC: two lots of margin.
+    // 25 USDC: one lot at the collar limit (20.05 with its fee).
     ticket('Perpetual', ASKS, '25000000');
     fireEvent.click(screen.getByText('Market'));
-    expect(text('Max size (est.)')).toBe('2 · margin');
+    expect(text('Max size (est.)')).toBe('1 · margin');
     expect(title('Max size (est.)')).toMatch(
-      /: the margin binds\. The asks hold 7; the margin admits 2,/,
+      /: the margin binds\. The asks hold 7; the margin admits 1,/,
     );
   });
 
@@ -296,14 +292,15 @@ describe('87: a market max size names the limit that binds', () => {
   });
 
   it('the cash for a long option buy the cash pays', () => {
-    // 1 USDC; each contract costs 0.50 or 0.51 and its fee.
+    // 2 USDC; each contract reserves 1.50 (5.00 and the collar's 10.00, by
+    // 0.1) and its fee, whatever it fills at.
     ticket(
       'Option',
       [
         { side: 'ask', price: '500', qty: '2' },
         { side: 'ask', price: '510', qty: '5' },
       ],
-      '1000000',
+      '2000000',
     );
     fireEvent.click(screen.getByText('Market'));
     expect(text('Max size (est.)')).toBe('1 · cash');
@@ -311,14 +308,14 @@ describe('87: a market max size names the limit that binds', () => {
   });
 
   it('names the cash in the title when the book binds a cash-funded buy', () => {
-    // 2 USDC against asks of 2 at 0.50 and 1 at 0.51 a contract.
+    // 5 USDC reserve three contracts at 1.50, against asks of 3.
     ticket(
       'Option',
       [
         { side: 'ask', price: '500', qty: '2' },
         { side: 'ask', price: '510', qty: '1' },
       ],
-      '2000000',
+      '5000000',
     );
     fireEvent.click(screen.getByText('Market'));
     expect(text('Max size (est.)')).toBe('3 · book depth');

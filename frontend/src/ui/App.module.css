@@ -61,6 +61,8 @@
   top: calc(100% + 6px);
   left: 0;
   width: 340px;
+  /* Whole in a 320 px window: wider, it scrolled the page sideways. */
+  max-width: calc(100vw - 12px);
   height: 480px;
   display: flex;
   border: 1px solid var(--border-default);
@@ -1195,6 +1197,10 @@
     align-self: start;
     position: sticky;
     top: 0;
+    /* Sticky makes the rail a stacking context: at `auto` the panels after
+       it were painted over the preferences it opens (QA N38). Over the
+       panels' own layers (4 at most), under the top bar's popovers (10). */
+    z-index: 9;
   }
   .tradeMain > :nth-child(1) {
     grid-row: 1;

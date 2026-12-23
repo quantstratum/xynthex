@@ -107,10 +107,11 @@ accounts from their opening balance plus their deposits, with no
 positions.
 
 In the web app a notice under the top bar says the run changed and that
-the balances and positions carry on; when the account had open orders it
-also counts those that were cancelled, and when a position was settled
-at the run change it counts those too ("1 position settled at the run
-change"); each is in Account events. The notice only informs, and
+the balances and positions carry on; when the account had open orders,
+stops or take profits it also counts those that were cancelled, and says
+when a position carries on without its stop: place it again in the new
+run. When a position was settled at the run change it counts those too
+("1 position settled at the run change"); each is in Account events. The notice only informs, and
 Dismiss closes it.
 
 The web app's order session goes on into the next run: a session that

@@ -499,7 +499,13 @@ describe('QA 46: a run change says what does not carry over', () => {
     act(() => {
       net.last().emit(welcome('bbbb2222-0000'));
     });
-    expect(orders.runChange()?.held).toEqual({ positions: 1, orders: 1 });
+    expect(orders.runChange()?.held).toEqual({
+      positions: 1,
+      orders: 1,
+      stops: 0,
+      takeProfits: 0,
+      unprotected: 0,
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByRole('status', { name: 'run changed' })).toBeNull();
   });
@@ -560,7 +566,7 @@ describe('QA 46: a run change says what does not carry over', () => {
     // Reopen, only Dismiss (QA 54).
     const notice = screen.getByRole('status', { name: 'run changed' });
     expect(notice.textContent).toBe(
-      'New run started: your balances and positions carry on; open orders end with each runDismiss',
+      'New run started: your balances and positions carry on; open orders, stops and take profits end with each runDismiss',
     );
   });
 
@@ -578,7 +584,7 @@ describe('QA 46: a run change says what does not carry over', () => {
     });
     const notice = screen.getByRole('status', { name: 'run changed' });
     expect(notice.textContent).toBe(
-      'New run started: your balances and positions carry on; open orders end with each run; 1 position settled at the run changeDismiss',
+      'New run started: your balances and positions carry on; open orders, stops and take profits end with each run; 1 position settled at the run changeDismiss',
     );
   });
 

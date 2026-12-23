@@ -19,6 +19,19 @@ export function useStoreKey(store: MarketStore, key: string): number {
   );
 }
 
+/** Re-render when any of `keys` changes in the store (none while there is no store). */
+export function useStoreKeys(store: MarketStore | undefined, keys: readonly string[]): string {
+  return useSyncExternalStore(
+    (listener) => {
+      const off = store === undefined ? [] : keys.map((k) => store.subscribe(k, listener));
+      return () => {
+        for (const f of off) f();
+      };
+    },
+    () => (store === undefined ? '' : keys.map((k) => String(store.version(k))).join(' ')),
+  );
+}
+
 /**
  * The polling state of one status reader (one gateway), kept outside the
  * effect: the effect restarts each time `active` flips (every seal

@@ -22,7 +22,7 @@ import {
 import type { ConnectionState } from '../client/connection';
 import type { OrdersClient } from '../client/orders';
 import type { AccountStore, FillEvent } from '../store/account';
-import type { DustContext } from './sizeLimits';
+import { reducesWithin, type DustContext } from './sizeLimits';
 import type { Instrument, MarketStore } from '../store/market';
 import {
   averagePrice,
@@ -104,7 +104,9 @@ import type {
   PositionView,
   Tif,
 } from '../wire/orders';
-import { useCompact, usePrinting, useStoreKey } from './hooks';
+import { bandEdge, beyondBand } from '../store/priceBand';
+import { useCompact, usePrinting, useStoreKey, useStoreKeys } from './hooks';
+import { instrumentBand, TicketNote } from './TicketNote';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
@@ -114,7 +116,12 @@ import { Icon } from './Icon';
 import {
   bookFills,
   LiquidationPrice,
+  previewAccount,
+  previewEnv,
+  reducible,
   specOf,
+  ticketKeys,
+  ticketMax,
   TicketPreview,
   type WalkLevels,
 } from './TicketPreview';
@@ -211,7 +218,10 @@ function stepPrice(
   }
 }
 
-/** The quantity at `percent` of the instrument's max order size, in whole lots and at least the minimum (the % slider). */
+/**
+ * The quantity at `percent` of `whole` lots, rounded down to a lot (the %
+ * chips): at least the minimum, and never over `whole`.
+ */
 export function quantityAt(
   i: Instrument,
   percent: number,
@@ -219,15 +229,18 @@ export function quantityAt(
 ): string | null {
   if (whole <= 0n) return null;
   let lots: bigint = lotsAtPercent(whole as Lots, percent);
-  if (lots < i.minQty) lots = i.minQty;
+  if (lots < i.minQty) lots = i.minQty < whole ? i.minQty : whole;
   return lots > 0n ? formatQuantity(lots as Lots, i.lot) : null;
 }
 
 /**
- * The slider's 100%: the lots that the available collateral pays for in
- * full notional at `price` (no IM rate is on the wire, so 1x, the
- * conservative bound), floored to the lot step and capped at the max
- * order size. `null` with no price or no account view.
+ * Max where this client does not know the margin rule (a server that does
+ * not publish it, or one the venue alone computes): the lots that the
+ * available collateral pays for in full notional at `price`, 1x, floored
+ * to the lot step and capped at the max order size. `null` with no price or
+ * no account view, and for an option sell, whose premium says nothing of
+ * its margin. Everywhere else Max is the ticket's Max size (`ticketMax`,
+ * QA N40).
  */
 export function affordableSize(
   i: Instrument,
@@ -235,15 +248,13 @@ export function affordableSize(
   price: Ticks | null,
   side: OrderSide = 'buy',
 ): bigint | null {
-  // An option sell: the premium is no bound on its IM (driven by the
-  // underlying, and not on the wire), so no affordability: the max order size.
-  if (i.kind === 'Option' && side === 'sell') return i.maxQty;
+  if (i.kind === 'Option' && side === 'sell') return null;
   if (available === null || price === null) return null;
   const lots = affordableLots(available, notional(price, 1n, i));
   return lots > i.maxQty ? i.maxQty : lots;
 }
 
-/** Where `text` sits on the slider, as a whole percent of the max order size (0 when not a quantity). */
+/** Where `text` sits on the slider, as a whole percent of `whole` (0 when not a quantity). */
 function percentAt(text: string, i: Instrument, whole: bigint): number {
   if (whole <= 0n || text.trim() === '') return 0;
   try {
@@ -580,8 +591,8 @@ export function TicketPanel({
     }
     if (!farOk && ordType !== 'market') {
       try {
-        const far = farPriceNote(instrument, parsePrice(price, instrument.tick), side, market);
-        if (far !== null) {
+        const far = farPriceNote(instrument, parsePrice(price, instrument.tick), side, market, tif);
+        if (far?.ask === true) {
           setFarAsk(far);
           setAsks((n) => n + 1);
           return;
@@ -643,7 +654,7 @@ export function TicketPanel({
   const farNote = (() => {
     if (ordType === 'market' || priceBad !== null || price.trim() === '') return null;
     try {
-      return farPriceNote(i, parsePrice(price, i.tick), side, market);
+      return farPriceNote(i, parsePrice(price, i.tick), side, market, tif);
     } catch (err) {
       if (err instanceof UnitsError) return null;
       throw err;
@@ -722,6 +733,8 @@ export function TicketPanel({
         value={tif}
         onChange={(e) => {
           setTif(e.target.value as Tif);
+          // What a limit beyond the band does depends on it: ask again.
+          setFarAsk(null);
           // The user's own choice: nothing to restore over it.
           setBefore(null);
         }}
@@ -1029,9 +1042,16 @@ export function TicketPanel({
                   </div>
                 </div>
                 {!trim && (
-                  <QuantitySlider
+                  <TicketShares
+                    account={orders.account}
+                    market={market}
                     instrument={i}
-                    whole={
+                    side={side}
+                    ordType={ordType}
+                    price={price}
+                    reduceOnly={reduceOnly}
+                    dust={dust}
+                    fallback={
                       balance !== null
                         ? balance.lots < i.maxQty
                           ? balance.lots
@@ -1047,7 +1067,6 @@ export function TicketPanel({
                     onQty={(v) => {
                       setQty(v);
                     }}
-                    chips
                   />
                 )}
                 {/* The preview over the options: the options are one line until More opens them. */}
@@ -1085,6 +1104,7 @@ export function TicketPanel({
                     <MarketTicketPreview
                       account={orders.account}
                       market={market}
+                      reduceOnly={reduceOnly}
                       i={i}
                       side={side}
                       ordType={ordType}
@@ -1095,6 +1115,7 @@ export function TicketPanel({
                     <TicketPreview
                       account={orders.account}
                       market={market}
+                      reduceOnly={reduceOnly}
                       i={i}
                       side={side}
                       ordType={ordType}
@@ -1234,15 +1255,25 @@ export function TicketPanel({
                   >
                     {sendProblem !== null ? (
                       <span id="ticket-problem">{sendProblem}</span>
-                    ) : (
-                      farShown !== null && (
-                        <span
-                          id={priceFarId}
-                          className={farShown.through ? ui.sell : styles.fieldWarn}
-                        >
-                          <Icon name="warning" size={12} /> {farShown.text}
-                        </span>
+                    ) : farShown === null ? (
+                      market !== undefined && (
+                        <TicketNote
+                          account={orders.account}
+                          market={market}
+                          i={i}
+                          side={side}
+                          ordType={ordType}
+                          price={price}
+                          qty={qty}
+                        />
                       )
+                    ) : (
+                      <span
+                        id={priceFarId}
+                        className={farShown.through ? ui.sell : styles.fieldWarn}
+                      >
+                        <Icon name="warning" size={12} /> {farShown.text}
+                      </span>
                     )}
                   </p>
                 )}
@@ -1523,17 +1554,96 @@ function SessionNotes({
   );
 }
 
-/** The 0, 25, 50, 75 and Max slider under Quantity: a share of the instrument's max order size. */
+/**
+ * The ticket's 25%, 50%, 75% and Max (QA N40, N41): shares of the Max size
+ * the estimates show, from the same function on the same stores, and
+ * rendered with them on every mark and, at market, every book change. With
+ * no margin rule to compute it, `fallback`. A size under the instrument's
+ * minimum is offered only where the venue takes it, as a dust close.
+ */
+function TicketShares({
+  account,
+  market,
+  instrument: i,
+  side,
+  ordType,
+  price,
+  reduceOnly,
+  dust,
+  fallback,
+  qty,
+  onQty,
+}: {
+  account: AccountStore;
+  market: MarketStore | undefined;
+  instrument: Instrument;
+  side: OrderSide;
+  ordType: OrdType;
+  price: string;
+  reduceOnly: boolean;
+  dust: DustContext | null;
+  /** The size with no margin rule known (`affordableSize`, a spot sell's balance). */
+  fallback: bigint | null;
+  qty: string;
+  onQty: (text: string) => void;
+}) {
+  const atMarket = ordType === 'market';
+  useStoreKeys(market, ticketKeys(i, atMarket));
+  const whole = ((): bigint | null => {
+    const room = reducible(account.positionLots(i.id), account.openOrders(), i.id, side);
+    const known = reduceOnly ? (room < i.maxQty ? room : i.maxQty) : fallback;
+    const env = market === undefined ? null : previewEnv(account, market);
+    const acct = previewAccount(account);
+    if (market === undefined || env === null || acct === null) return known;
+    let ticks: bigint | null = null;
+    if (!atMarket) {
+      try {
+        ticks = parsePrice(price, i.tick);
+      } catch (e) {
+        if (!(e instanceof UnitsError)) throw e;
+      }
+    }
+    const book = atMarket && market.connectionState() === 'open' ? market.book(i.id) : undefined;
+    const levels = side === 'buy' ? book?.asks : book?.bids;
+    const most = ticketMax(env, acct, i, side, { ordType, price: ticks, levels, reduceOnly });
+    if (most === 'venue') return known;
+    return most === null || most === 'missing' ? null : most.qty;
+  })();
+  const sendable =
+    whole !== null &&
+    (whole >= i.minQty || (atMarket && dust !== null && reducesWithin(whole, dust)));
+  return (
+    <QuantitySlider
+      instrument={i}
+      whole={sendable ? whole : null}
+      none={
+        reduceOnly
+          ? 'Reduce only: no position left to reduce on this side'
+          : whole === null
+            ? 'Needs a price, the book or the account view'
+            : 'The max size is under the min order size'
+      }
+      qty={qty}
+      onQty={onQty}
+      chips
+    />
+  );
+}
+
+/** The 0, 25, 50, 75 and Max slider under Quantity: a share of `whole`. */
 function QuantitySlider({
   instrument: i,
   whole,
+  none: why,
   qty,
   onQty,
   chips = false,
 }: {
   instrument: Instrument;
-  /** The affordable size in lots (`affordableSize`), or `null` with no price or no account view. */
+  /** The max size in lots, or `null` when there is none to share. */
   whole: bigint | null;
+  /** Why there is none, for the title. */
+  none: string;
   qty: string;
   onQty: (text: string) => void;
   /** The shares as chips, without the range (the ticket's). */
@@ -1552,13 +1662,9 @@ function QuantitySlider({
         step={1}
         value={at}
         disabled={none}
-        aria-label="quantity, percent of the affordable size"
+        aria-label="quantity, percent of the max size"
         aria-valuetext={`${String(at)}% of ${showQuantity(top as Lots, i.lot)}`}
-        title={
-          none
-            ? 'Needs a price and the account view (available collateral)'
-            : `Share of ${showQuantity(top as Lots, i.lot)}: what the available collateral pays for in full at this price, capped at the max order size (a margin based max size needs backend)`
-        }
+        title={none ? why : `Share of ${showQuantity(top as Lots, i.lot)}, the max size`}
         style={{ ['--p' as string]: `${String(at)}%` }}
         onChange={(e) => {
           const v = quantityAt(i, e.target.valueAsNumber, top);
@@ -1573,6 +1679,13 @@ function QuantitySlider({
             hidden={chips && p === 0}
             aria-pressed={chips ? !none && at === p : undefined}
             disabled={none}
+            title={
+              none
+                ? why
+                : p === 100
+                  ? `Max size: ${showQuantity(top as Lots, i.lot)}`
+                  : `${String(p)}% of the max size, ${showQuantity(top as Lots, i.lot)}`
+            }
             onClick={() => {
               const v = quantityAt(i, p, top);
               if (v !== null) onQty(v);
@@ -3873,38 +3986,62 @@ const SHORT_SYMBOL = 10;
 /** The floor, in ticks, under which an option's limit is never "far" (see farPriceNote). */
 export const OPTION_FAR_TICKS = 20n;
 
-/** How far from the mark, in percent, a limit may be before the ticket warns and asks (QA 64). */
+/** How far from the mark, in percent, a limit may be before the ticket asks (QA 64). */
 export const FAR_PERCENT = 5n;
+
+/**
+ * How far through the market, in percent of the mark, a limit on a linear
+ * book may be before the line under Send says it fills like a market order
+ * (QA N39): about a market order's own collar (1,000 ticks), so past it the
+ * limit protects less than Market does.
+ */
+export const THROUGH_PERCENT = 1n;
 
 /** A limit far from the market: the ticket's warning and the confirm's detail. */
 export interface FarPrice {
-  /** "Limit 48.6% through the market: fills like a market order", or "Limit 30.0% away from the market". */
+  /** "Limit 2.1% through the market: fills like a market order", or "Limit 30.0% away from the market". */
   readonly text: string;
   /**
    * The confirm's one line, whole in the narrowest ticket (276 px at 1920
-   * wide; QA 66): "Limit 48.6% through the market". What it means is on
+   * wide; QA 66): "Limit 48.6% away from the market". What it means is on
    * the line under Send, and in the confirm's title.
    */
   readonly short: string;
   /** "1,500.00 against the mark 1,009.00". */
   readonly detail: string;
-  /** On the side that takes: it fills at once, like a market order. */
+  /** On the side that takes: inside the price band it fills at once, like a market order. */
   readonly through: boolean;
+  /** Far enough to ask before Send; else the line under Send says it and Send sends. */
+  readonly ask: boolean;
+}
+
+/** What the venue does with a limit beyond the price band's `edge`, per time in force (ADR 0027). */
+function beyondText(tif: Tif, buy: boolean, edge: string): string {
+  if (tif === 'gtc')
+    return `Rejected ${buy ? 'above' : 'below'} ${edge}, where the price band ends`;
+  const to = `${buy ? 'up' : 'down'} to ${edge}`;
+  return tif === 'fok'
+    ? `Fills whole ${to} or not at all: the price band ends there`
+    : `Fills only ${to}, where the price band ends`;
 }
 
 /**
  * A fat-finger guard (QA 64): a limit more than FAR_PERCENT from the mark
  * (or the mid when there is no mark) is said under Send and asks for a
  * confirm before it goes. On the side that takes (a buy above the market,
- * a sell under it) it fills at once like a market order, and says so; on
- * the other side it rests far away. `null` when the price is near, or
- * there is nothing to compare it with.
+ * a sell under it) the price band comes first (ADR 0027, QA N39): beyond
+ * it the venue rejects a GTC limit and clips an IOC or a FOK to its edge,
+ * and the note says which and the edge. Inside it such a limit fills at
+ * once like a market order, and says so from THROUGH_PERCENT on; on the
+ * other side it rests far away. `null` when the price is near, or there is
+ * nothing to compare it with.
  */
 export function farPriceNote(
   i: Instrument,
   ticks: Ticks,
   side: OrderSide,
   market: MarketStore | undefined,
+  tif: Tif = 'gtc',
 ): FarPrice | null {
   if (market === undefined) return null;
   const mark = market.mark(i.id);
@@ -3918,11 +4055,31 @@ export function farPriceNote(
       'mid',
     ];
   })();
-  if (ref === null || exactSign(ref) <= 0) return null;
+  if (ref === null) return null;
+  const buy = side === 'buy';
+  const against = `${showPrice(ticks, i.tick)} against the ${what} ${showExact(ref, priceDecimals(i.tick))}`;
   const d = exactSub(priceExact(ticks, i.tick), ref);
   const away = exactSign(d) < 0 ? exactSub(exactInt(0n), d) : d;
   const hundredth = exactMul(away, exactInt(100n));
-  if (exactCmp(hundredth, exactMul(ref, exactInt(FAR_PERCENT))) <= 0) return null;
+  // An option's mark can be 0: no share of it.
+  const share =
+    exactSign(ref) <= 0 ? null : showExact(exactDiv(hundredth, ref, 1) ?? exactInt(0n), 1);
+  const band = instrumentBand(market, i);
+  if (band !== null && beyondBand(band, side, ticks)) {
+    const edge = showPrice(bandEdge(band, side) as Ticks, i.tick);
+    return {
+      text: beyondText(tif, buy, edge),
+      short: `Beyond the price band (${edge})`,
+      detail: share === null ? against : `${against}, ${share}% through the market`,
+      through: true,
+      ask: true,
+    };
+  }
+  if (share === null) return null;
+  const through = buy ? exactSign(d) > 0 : exactSign(d) < 0;
+  const past = (percent: bigint) => exactCmp(hundredth, exactMul(ref, exactInt(percent))) > 0;
+  const ask = past(FAR_PERCENT);
+  if (!ask && !(through && i.kind !== 'Option' && past(THROUGH_PERCENT))) return null;
   // An option's premium is small: 5% of a 0.10 mark is not a tick, and a
   // buy at the ask would ask every time. An option is far only when it is
   // also more than OPTION_FAR_TICKS ticks away.
@@ -3932,15 +4089,14 @@ export function farPriceNote(
   ) {
     return null;
   }
-  const share = showExact(exactDiv(hundredth, ref, 1) ?? exactInt(0n), 1);
-  const through = side === 'buy' ? exactSign(d) > 0 : exactSign(d) < 0;
   return {
     text: through
       ? `Limit ${share}% through the market: fills like a market order`
       : `Limit ${share}% away from the market`,
     short: `Limit ${share}% ${through ? 'through' : 'away from'} the market`,
-    detail: `${showPrice(ticks, i.tick)} against the ${what} ${showExact(ref, priceDecimals(i.tick))}`,
+    detail: against,
     through,
+    ask,
   };
 }
 

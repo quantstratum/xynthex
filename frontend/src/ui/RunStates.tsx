@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { MarketClient } from '../client/market';
-import type { OrdersClient } from '../client/orders';
+import type { HeldAtEnd, OrdersClient } from '../client/orders';
 import type { PublicStatus } from '../client/status';
 import type { Instrument, MarketStore } from '../store/market';
 import { notional, positionStats, quoteOf, realizedByFill } from '../store/pnl';
@@ -791,14 +791,34 @@ const codOnReopen = (cod: Cod): string =>
       ? '; it reopens with Cancel on disconnect off, as you chose last.'
       : "; it reopens with the account's Cancel on disconnect default, as you chose last.";
 
-/** "1 position and 1 order": what the account held when the run ended, pluralised; `null` for nothing. */
-export function heldText(held: { positions: number; orders: number } | null): string | null {
-  if (held === null || (held.positions === 0 && held.orders === 0)) return null;
-  const n = (count: number, word: string) => `${String(count)} ${word}${count === 1 ? '' : 's'}`;
-  return [
-    ...(held.positions > 0 ? [n(held.positions, 'position')] : []),
-    ...(held.orders > 0 ? [n(held.orders, 'order')] : []),
-  ].join(' and ');
+/** What {@link heldText} and {@link carriedText} count; the triggers absent for none. */
+export type Held = Pick<HeldAtEnd, 'positions' | 'orders'> & Partial<HeldAtEnd>;
+
+const counted = (count: number, word: string): string[] =>
+  count > 0 ? [`${String(count)} ${word}${count === 1 ? '' : 's'}`] : [];
+
+/** "a", "a and b", "a, b and c". */
+const listed = (xs: readonly string[]): string =>
+  xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1) ?? ''}`;
+
+/** "1 order, 1 stop and 1 take profit": what ended with the run. */
+const endedText = (held: Held): string =>
+  listed([
+    ...counted(held.orders, 'order'),
+    ...counted(held.stops ?? 0, 'stop'),
+    ...counted(held.takeProfits ?? 0, 'take profit'),
+  ]);
+
+/** "1 position, 1 order and 1 stop": what the account held when the run ended, pluralised; `null` for nothing. */
+export function heldText(held: Held | null): string | null {
+  if (held === null) return null;
+  const text = listed([
+    ...counted(held.positions, 'position'),
+    ...counted(held.orders, 'order'),
+    ...counted(held.stops ?? 0, 'stop'),
+    ...counted(held.takeProfits ?? 0, 'take profit'),
+  ]);
+  return text === '' ? null : text;
 }
 
 /**
@@ -822,10 +842,10 @@ export function canReopen(orders: OrdersClient): boolean {
  * same twice. Balances and open positions carry on from one run to the
  * next; open orders and triggers end with their run (ADR 0026). With what
  * the client knew the account held: "Run d404·494f ended: your 1 order
- * was cancelled; your balances and 1 position carry on into run
- * 7e1c·0a2b", and Dismiss. With nothing known held it says "New run
- * started: your balances and positions carry on; open orders end with
- * each run", and goes once the session is open again
+ * and 1 stop were cancelled, so 1 position carries on without its stop;
+ * your balances and 1 position carry on into run 7e1c·0a2b", and Dismiss. With nothing known held it says "New run
+ * started: your balances and positions carry on; open orders, stops and
+ * take profits end with each run", and goes once the session is open again
  * (docs/user/web-accounts.md, Runs). It only informs: a session open at
  * the run's end reopens by itself in the new run, and when it does not
  * the order ticket offers "Reopen order session", where the user trades.
@@ -833,15 +853,33 @@ export function canReopen(orders: OrdersClient): boolean {
  * and the notice says how many ("1 position settled at the run change";
  * the settlement itself is in Account events).
  */
-export function carriedText(held: { positions: number; orders: number }, settled = 0): string {
-  const n = (count: number, word: string) => `${String(count)} ${word}${count === 1 ? '' : 's'}`;
-  const cancelled =
-    held.orders > 0
-      ? `your ${n(held.orders, 'order')} ${held.orders === 1 ? 'was' : 'were'} cancelled; `
-      : '';
+export function carriedText(held: Held, settled = 0): string {
+  const cancelled = cancelledText(held, settled);
   const kept = Math.max(0, held.positions - settled);
-  const positions = kept > 0 ? ` and ${n(kept, 'position')}` : '';
-  return `${cancelled}your balances${positions} carry on into run`;
+  const positions = kept > 0 ? ` and ${counted(kept, 'position').join('')}` : '';
+  return `${cancelled === null ? '' : `${cancelled}; `}your balances${positions} carry on into run`;
+}
+
+/**
+ * "your 1 order and 1 stop were cancelled, so 1 position carries on without
+ * its stop" (QA N42), or `null` when nothing was: a user who had a stop must
+ * not think it still protects the position. When some positions were
+ * settled at the change the client cannot tell which, so it does not count.
+ */
+export function cancelledText(held: Held, settled = 0): string | null {
+  const ended = endedText(held);
+  if (ended === '') return null;
+  const many = held.orders + (held.stops ?? 0) + (held.takeProfits ?? 0) > 1;
+  const bare = held.unprotected ?? 0;
+  const without =
+    bare === 0 || held.positions <= settled
+      ? ''
+      : settled > 0
+        ? ', so any position they protected carries on without its stop'
+        : bare === 1
+          ? ', so 1 position carries on without its stop'
+          : `, so ${String(bare)} positions carry on without their stops`;
+  return `your ${ended} ${many ? 'were' : 'was'} cancelled${without}`;
 }
 
 /** "; 1 position settled at the run change", or nothing when none was (ADR 0026). */
@@ -874,7 +912,9 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
           <>
             <span className={styles.runChangeLead}>New run started:</span>
             <span className={ui.secondary}>
-              {' your balances and positions carry on; open orders end with each run'}
+              {
+                ' your balances and positions carry on; open orders, stops and take profits end with each run'
+              }
               {settledAtChangeText(settled)}
             </span>
           </>

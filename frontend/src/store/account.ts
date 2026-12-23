@@ -144,6 +144,16 @@ export interface TriggerNote {
   readonly firedQty?: Lots;
 }
 
+/**
+ * What a trigger is by its side and its level: a sell at or below (a buy at
+ * or above) is a stop, the other way a take profit; `null` for one this
+ * build does not know.
+ */
+export function triggerKind(t: Pick<TriggerRow, 'side' | 'op'>): 'stop' | 'takeProfit' | null {
+  if (typeof t.side !== 'string' || typeof t.op !== 'string') return null;
+  return (t.side === 'sell') === (t.op === 'atOrBelow') ? 'stop' : 'takeProfit';
+}
+
 /** What names a trigger and places it again: a row without its ids (`oco` is its pair's group). */
 export type TriggerShape = Omit<TriggerRow, 'triggerId' | 'clOrdId' | 'session'>;
 

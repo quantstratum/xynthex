@@ -778,6 +778,20 @@
   }
 }
 
+/* On a phone the whole chain opens on its prices (scrollPricesIntoView):
+   tighter cells, so Bid, Mark, Ask and the strike are in view together
+   from 320 px on. */
+@media (width < 760px) {
+  .wideRows .table th,
+  .wideRows .table td {
+    padding: 0 5px;
+  }
+  .wideRows .table th.strikeHead,
+  .wideRows .table td.strike {
+    width: 76px;
+  }
+}
+
 /* The chain beside an option on the Trade screen. */
 .compact {
   display: flex;

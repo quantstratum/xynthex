@@ -1020,7 +1020,7 @@ describe('the quantity slider', () => {
     expect(quantityAt({ ...instrument, maxQty: 0n } as Instrument, 50)).toBeNull();
   });
 
-  it('100% is what the available collateral pays for at the ticket price, not the max order size', () => {
+  it('with no margin rule published, 100% is what the available collateral pays for at the ticket price', () => {
     // 10,000 USDC available; at 2000 a lot (0.01) costs 20 USDC: 500 lots.
     expect(affordableSize(instrument, exact(publishedFromWire('10000')), 4000n as Ticks)).toBe(
       500n,
@@ -1058,7 +1058,7 @@ describe('the quantity slider', () => {
     });
     render(<TicketPanel orders={orders} instrument={instrument} />);
     const slider = () =>
-      screen.getByLabelText<HTMLInputElement>('quantity, percent of the affordable size');
+      screen.getByLabelText<HTMLInputElement>('quantity, percent of the max size');
     // No price yet: nothing to scale against.
     expect(slider().matches(':disabled')).toBe(true);
     fireEvent.change(screen.getByLabelText('price'), { target: { value: '2000' } });
@@ -2215,9 +2215,9 @@ describe('second delta review edges', () => {
     expect(busyCause('Timeout')).toBe('no answer within 15 s');
   });
 
-  it('an option sell skips affordability: the slider runs to the max order size', () => {
+  it('an option sell with no margin rule known has no max size (QA N40: it was the max order size)', () => {
     const opt = { ...instrument, kind: 'Option' as const, maxQty: 500n as never };
-    expect(affordableSize(opt, exact(publishedFromWire('1')), 4000n as Ticks, 'sell')).toBe(500n);
+    expect(affordableSize(opt, exact(publishedFromWire('1')), 4000n as Ticks, 'sell')).toBeNull();
     expect(affordableSize(opt, exact(publishedFromWire('1')), 4000n as Ticks, 'buy')).toBe(0n);
   });
 
@@ -2505,7 +2505,7 @@ describe('a closed market disables the whole ticket', () => {
     }
     expect(
       screen
-        .getByLabelText<HTMLInputElement>('quantity, percent of the affordable size')
+        .getByLabelText<HTMLInputElement>('quantity, percent of the max size')
         .matches(':disabled'),
     ).toBe(true);
   });
@@ -4012,20 +4012,22 @@ describe('a limit far from the mark asks before Send', () => {
     fireEvent.change(price, { target: { value: '2,500' } });
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '0.01' } });
     // Under Send (QA 64), on its kept line.
-    expect(
-      screen.getByText('Limit 149.9% through the market: fills like a market order'),
-    ).toBeTruthy();
+    expect(screen.getByText('Rejected above 1,050.40, where the price band ends')).toBeTruthy();
     const before = os.sent.length;
     fireEvent.click(screen.getByRole('button', { name: SEND }));
     // Nothing sent yet: the confirm asks first.
     expect(os.sent.length).toBe(before);
     // The detail is in the compact confirm's title (QA 66).
-    expect(screen.getByTitle(/market order\.\s2,500\.00 against the mark 1,000\.46$/)).toBeTruthy();
+    expect(
+      screen.getByTitle(
+        /ends\.\s2,500\.00 against the mark 1,000\.46, 149\.9% through the market$/,
+      ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
     expect(os.sent.at(-1)).toMatchObject({ type: 'newOrder', price: '25000' });
     // A price near the mark sends at once.
     fireEvent.change(price, { target: { value: '1001' } });
-    expect(screen.queryByText(/through the market/)).toBeNull();
+    expect(screen.queryByText(/through the market|price band/)).toBeNull();
   });
 });
 
