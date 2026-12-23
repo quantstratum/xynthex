@@ -229,12 +229,15 @@ and the insurance fund paid the second. The margin side of the fix is
 `xynthex-m2/4` (`docs/design/economics.md` 11.2); this is the price side.
 
 - **The band.** An option with a published mark has the band
-  `[mark - 5 % of the index, mark + 5 % of the index]`, rounded inwards to
-  its tick grid (`PriceBand::around_option`). `low` is at least one tick,
+  `[mark - w, mark + w]`, with `w` 5 % of the index or 10 % of the mark,
+  whichever is more, rounded inwards to its tick grid (`PriceBand::around_option`). `low` is at least one tick,
   so a sell of an option marked near 0 is never beyond it. The mark can be
   0: a buy then goes up to 5 % of the index. A share of the index and not of
-  the mark, for the reason point 1 gave: an out of the money mark is a few
-  ticks.
+  the mark alone, for the reason point 1 gave: an out of the money mark is a
+  few ticks. The 10 % of the mark is for options worth more than half the
+  index: the options makers quote a share of the mark on each side (5 % in
+  the library's and B4's profile, 2 % in `serve`'s), and a put struck at
+  twice the index had its honest quotes beyond a band of 5 % of the index.
 - **The rule** is point 3's, unchanged: only the side that takes liquidity
   is banded, a GTC order or a replace beyond it is rejected `PriceBand`, a
   market order, an IOC or a FOK is clipped. The band an option leaf already

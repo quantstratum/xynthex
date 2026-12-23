@@ -185,7 +185,7 @@ allows, the rest is cancelled (`orderDone` with `cancelReason`
 `PriceBand`. A buy far below the mark (or a sell far above it) still
 rests: only the side that takes liquidity is banded. On an option the
 distance is 5 % of the index on either side of the option's mark, since
-the mark may be a few cents or 0.
+the mark may be a few cents or 0, or 10 % of the mark if that is more.
 
 Margin of a resting order (QA N25). A resting order on a future, the
 perpetual or an option takes the initial margin of your position as if

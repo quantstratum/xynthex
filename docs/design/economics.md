@@ -1854,11 +1854,11 @@ under both rules.
       checked again, so a bid over a mark that has fallen would otherwise
       be hit at a loss nobody can pay.
     - Liquidation orders do not take the test.
-    - Inside the price bands (ADR 0027) a reduction loses at most 5 % of
-      the notional and releases as much maintenance margin (for a short
-      option at most 5 % of the index against at least 7.5 %), so a
-      reduction leaves an account no further below maintenance than its
-      fee.
+    - Inside the price bands (ADR 0027) a linear reduction loses at most
+      5 % of the notional and releases as much maintenance margin, and the
+      buy back of a short option worth less than half the index loses at
+      most 5 % of the index and releases at least 7.5 %: neither leaves an
+      account further below maintenance than its fee.
 
     It is the `serve` default (`scenario.margin_rule` absent or `m2_v4`;
     `m2_v3` and `m2_v2` may be named; `m2` is refused). `xynthex-m2/1`,

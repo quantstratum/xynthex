@@ -1282,7 +1282,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 10 | `CollarOverflow` | core |
 | 11 | `OrderIdExhausted` | core |
 | 12 | `BookRefused` | core `RejectReason::Book(r)`, suffix the book's code `r` |
-| 13 | `PriceBand` | core `LeafRefusal::PriceBand` (an option leaf's band), and since ADR 0027 `RejectReason::PriceBand` and `ReplaceReject::PriceBand`: an order priced beyond 5 % of the instrument's last mark (for an option 5 % of the index from its mark, QA N32) on its aggressive side (a buy above, a sell below), or a market order, IOC or FOK that cannot trade inside that band; nothing traded |
+| 13 | `PriceBand` | core `LeafRefusal::PriceBand` (an option leaf's band), and since ADR 0027 `RejectReason::PriceBand` and `ReplaceReject::PriceBand`: an order priced beyond 5 % of the instrument's last mark (for an option 5 % of the index from its mark, or 10 % of the mark if that is more, QA N32) on its aggressive side (a buy above, a sell below), or a market order, IOC or FOK that cannot trade inside that band; nothing traded |
 | 14 | `LeafRefused` | core `LeafRefusal::Other` |
 | 15 | `UnknownOrder` | core `CancelReject` and `ReplaceReject::UnknownOrder` |
 | 16 | `NotOwner` | core `CancelReject` and `ReplaceReject::NotOwner` (another owner, or another account for a cancel by `OrderId`) |

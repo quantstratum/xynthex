@@ -22,7 +22,7 @@
 //!   unfilled remainder is cancelled `PriceBand`, and one whose clipped
 //!   limit no longer reaches the opposite side (or a FOK the band leaves
 //!   short) is rejected `PriceBand` with nothing traded. An option's band
-//!   is a share of the index, not of its mark.
+//!   is 5 % of the index, or 10 % of its mark if that is more.
 //! - **The loss limit** (QA N32), when [`Admission::loss_limit`] gives
 //!   one: a risk-reducing market order, IOC or FOK whose loss against the
 //!   mark the account cannot pay is clipped to the worst price it can. The
@@ -372,7 +372,11 @@ impl PriceBand {
 
     /// An option's band: [`PRICE_BAND`] of `index` on either side of
     /// `mark`, since a deep out of the money option's mark is a few ticks
-    /// or 0 and a share of it would refuse every order. `low` is that much
+    /// or 0 and a share of it would refuse every order; or twice
+    /// [`PRICE_BAND`] of `mark` if that is more. The options makers quote a
+    /// share of the mark on each side (5 % in the library's profile), which
+    /// passes 5 % of the index once the option is worth more than the
+    /// index, as a put struck at twice it is. `low` is that much
     /// under the mark, rounded up to a tick (at least 1); `high` is that
     /// much over it, rounded down. `None` for a negative mark, an index or
     /// a tick that is not positive, or a band that does not fit in ticks.
@@ -381,7 +385,9 @@ impl PriceBand {
         if mark < Decimal::ZERO || index <= Decimal::ZERO || tick <= Decimal::ZERO {
             return None;
         }
-        let width = index.checked_mul(PRICE_BAND)?;
+        let width = index
+            .checked_mul(PRICE_BAND)?
+            .max(mark.checked_mul(PRICE_BAND)?.checked_mul(Decimal::TWO)?);
         let low = mark
             .checked_sub(width)?
             .max(Decimal::ZERO)
