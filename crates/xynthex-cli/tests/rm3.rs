@@ -655,8 +655,8 @@ const PM: Expected = Expected {
     draw: 5_879_833_767,
     fund_left: 994_120_166_233,
     hashes: (
-        "2a9c02e149ee6f93a72948c8d34b5c490957123120ed4ec6f58912f34f17e597",
-        "59f8361eb031304c49086ba6a38da6bf531929f553f248134c5044dacb548b77",
+        "7fab696189b7858aa8d608dc26620e9b457720a4532f9c7cbcae9698fb650e54",
+        "9c9fb00f5021ffd7c3a051203453f29777ecb645dd715d0f37ad1287c273a35f",
     ),
 };
 
@@ -665,8 +665,8 @@ const COVERED: Expected = Expected {
     draw: 5_879_833_767,
     fund_left: 994_120_166_233,
     hashes: (
-        "04800a84f296acca2d2e0600ef9139ac05b20b1e285ec16c8d64a4d341c057bf",
-        "25090b672b7c16c433cae3dc204115888f5cef81258d3576bc09c20ffbbdab54",
+        "9672852c41f4b07cced6413dae9b844f17a62c0bfbfb32f82facd59c3b6d071c",
+        "cba51c479a008b49fb5c0337bf21609d1b290b9f8f7b15d855544056db1f7bb8",
     ),
 };
 const ADL: Expected = Expected {
@@ -674,8 +674,8 @@ const ADL: Expected = Expected {
     draw: 1_000_000,
     fund_left: 0,
     hashes: (
-        "ddbccf9989d12f2000158eec258bb5ea86e48a0e4fded8a9cd391d5107310f88",
-        "587680832cd4fc32ec8c44106eb234329985286db57d1709c96ff3194fe7a170",
+        "1f2a5a6ab6640dc05a103d0f1168388dc8e51ebf80391f30bac8e35ec99f3fe0",
+        "9d3c7d44c640af5cc9ef88d8d23b891bce2e159c42de020f0228e71218eabf25",
     ),
 };
 

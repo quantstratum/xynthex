@@ -253,13 +253,23 @@ and the insurance fund paid the second. The margin side of the fix is
   `PriceBand`. In R-M2 only the parity arbitrageur's option legs do, whose
   protective IOC limits are about 10.00 through the mark.
 
-**Goldens moved by it.** Every one keeps its input hash.
+**Goldens moved by it.** All but the R-M3 variants keep their input hash.
 
 - The R-M2 run goldens named above (with the RL parity episode, and the
   tiny hash repeated in `xynthex-cli`): the `Accepted` limit of those
   arbitrageur legs is now the band's edge (for instance 5.13 in place of
   10.14). On tiny 1 output line of 6,708 differs, on seed 7 13 of 66,821,
   all `Accepted` limits. No trade, fill, position or balance differs.
+- The three R-M3 liquidation variants (`xynthex-cli/tests/rm3.rs`), whose
+  index falls 21 % in one step (1,031.93 to 816.56). Two milliseconds
+  later the options maker, which has not yet seen the new marks, still
+  offers a put at 0.02 that is now worth 156.33. Five of its orders and
+  replaces at that instant are beyond the band and are refused; before,
+  the noise traders and the arbitrageurs could take them. The first
+  variant prints 1,929 trades in place of 1,933, so later order ids, and
+  with them the input hash, move. The draw on the fund (5,879.833767 USDC,
+  and the whole 1 USDC of the second variant) and every outcome the tests
+  check are equal.
 - The venue test `a_whole_run_settles_and_is_deterministic` bought options
   at 5.00 and 5.20 with marks near 0; the prices are now 4.60 and 4.80,
   and its hash moves with them (its 2,774 outputs do not).
