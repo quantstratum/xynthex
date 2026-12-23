@@ -653,7 +653,7 @@ fn cases() -> Vec<Case> {
             "m2/4 short call bought back over a resting buy",
             5 * USDC,
             vec![(CALL, -20, 500)],
-            vec![(CALL, Buy, 900, 5), (SPOT, Buy, 10_100, 10)],
+            vec![(CALL, Buy, 900, 5)],
             (CALL, Buy, 900, 10),
         ),
         v4(

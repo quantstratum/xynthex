@@ -2570,10 +2570,11 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         scenario.fundamental.s0 = s0;
     }
     // QA N25, N32: a live run is admitted under `xynthex-m2/4` unless it
-    // names `xynthex-m2/3` or `/2`. `xynthex-m2/1` nets a resting order's limit against
-    // the mark as if the fill were already a gain at the mark, so a far
-    // bid or offer rests with no initial margin; it is kept only to replay
-    // the runs recorded under it, from their manifests, and is refused here.
+    // names `xynthex-m2/3` or `/2`. `xynthex-m2/1` nets a resting order's
+    // limit against the mark as if the fill were already a gain at the
+    // mark, so a far bid or offer rests with no initial margin; it is kept
+    // only to replay the runs recorded under it, from their manifests, and
+    // is refused here.
     scenario.margin_rule = match sc["margin_rule"].as_str() {
         None if sc["margin_rule"].is_null() => xynthex_core::scenario_margin::MarginRule::M2V4,
         Some("m2_v4" | "xynthex-m2/4") => xynthex_core::scenario_margin::MarginRule::M2V4,
