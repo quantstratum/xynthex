@@ -885,6 +885,10 @@ export function quantaCeil(a: Exact, dp: number): bigint {
   return num % den !== 0n && num > 0n ? q + 1n : q;
 }
 
+/** `percent` hundredths of a positive amount in quanta, rounded down; 0 of a debt. */
+export const percentOfQuanta = (amount: bigint, percent: bigint): bigint =>
+  amount > 0n ? (amount * percent) / 100n : 0n;
+
 /** `a / b` for integers, rounded half to even (rule 4). */
 export function halfEvenDiv(a: bigint, b: bigint): bigint {
   const q = a / b;

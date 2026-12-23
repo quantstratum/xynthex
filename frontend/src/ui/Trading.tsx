@@ -115,6 +115,7 @@ import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
 import {
   bookFills,
+  CUSHION_TITLE,
   LiquidationPrice,
   previewAccount,
   previewEnv,
@@ -1589,12 +1590,13 @@ function TicketShares({
 }) {
   const atMarket = ordType === 'market';
   useStoreKeys(market, ticketKeys(i, atMarket));
-  const whole = ((): bigint | null => {
+  const max = ((): { qty: bigint | null; cushion: boolean } => {
     const room = reducible(account.positionLots(i.id), account.openOrders(), i.id, side);
     const known = reduceOnly ? (room < i.maxQty ? room : i.maxQty) : fallback;
     const env = market === undefined ? null : previewEnv(account, market);
     const acct = previewAccount(account);
-    if (market === undefined || env === null || acct === null) return known;
+    if (market === undefined || env === null || acct === null)
+      return { qty: known, cushion: false };
     let ticks: bigint | null = null;
     if (!atMarket) {
       try {
@@ -1606,9 +1608,10 @@ function TicketShares({
     const book = atMarket && market.connectionState() === 'open' ? market.book(i.id) : undefined;
     const levels = side === 'buy' ? book?.asks : book?.bids;
     const most = ticketMax(env, acct, i, side, { ordType, price: ticks, levels, reduceOnly });
-    if (most === 'venue') return known;
-    return most === null || most === 'missing' ? null : most.qty;
+    if (most === 'venue') return { qty: known, cushion: false };
+    return most === null || most === 'missing' ? { qty: null, cushion: false } : most;
   })();
+  const whole = max.qty;
   const sendable =
     whole !== null &&
     (whole >= i.minQty || (atMarket && dust !== null && reducesWithin(whole, dust)));
@@ -1616,6 +1619,7 @@ function TicketShares({
     <QuantitySlider
       instrument={i}
       whole={sendable ? whole : null}
+      note={max.cushion ? CUSHION_TITLE : null}
       none={
         reduceOnly
           ? 'Reduce only: no position left to reduce on this side'
@@ -1635,6 +1639,7 @@ function QuantitySlider({
   instrument: i,
   whole,
   none: why,
+  note = null,
   qty,
   onQty,
   chips = false,
@@ -1644,6 +1649,8 @@ function QuantitySlider({
   whole: bigint | null;
   /** Why there is none, for the title. */
   none: string;
+  /** What the max size leaves aside, for the Max title. */
+  note?: string | null;
   qty: string;
   onQty: (text: string) => void;
   /** The shares as chips, without the range (the ticket's). */
@@ -1683,7 +1690,7 @@ function QuantitySlider({
               none
                 ? why
                 : p === 100
-                  ? `Max size: ${showQuantity(top as Lots, i.lot)}`
+                  ? `Max size: ${showQuantity(top as Lots, i.lot)}${note === null ? '' : `. ${note}`}`
                   : `${String(p)}% of the max size, ${showQuantity(top as Lots, i.lot)}`
             }
             onClick={() => {

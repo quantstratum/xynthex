@@ -187,6 +187,7 @@ describe('the preview matches the venue', () => {
         collateral: BigInt(c.view.collateral),
         equity: BigInt(c.view.equity),
         mm: BigInt(c.view.mm),
+        im: 0n,
         positions: new Map(c.positions.map(([id, q]) => [id, BigInt(q)])),
         resting: c.resting.map((r) => ({
           instrument: r.instrument,
@@ -228,6 +229,7 @@ describe('the preview matches the venue', () => {
       collateral: 10_000_000n,
       equity: 10_000_000n,
       mm: 0n,
+      im: 0n,
       positions: new Map(),
       resting: [],
     };
@@ -251,6 +253,7 @@ describe('the preview matches the venue', () => {
       collateral: 10_000_000n,
       equity: 10_000_000n,
       mm: 0n,
+      im: 0n,
       positions: new Map(),
       resting: [],
     };
@@ -283,6 +286,7 @@ describe('the preview matches the venue', () => {
       collateral: 1_000_000n,
       equity: 1_000_000n,
       mm: 0n,
+      im: 0n,
       positions: new Map(),
       resting: [{ instrument: 1, side: 'buy', price: markTicks, leaves: 10n }],
     };
@@ -309,6 +313,7 @@ describe('the preview matches the venue', () => {
       collateral: 500_000_000n,
       equity: 500_000_000n,
       mm: 0n,
+      im: 0n,
       positions: new Map(),
       resting: [{ instrument: 1, side: 'buy', price: buyPrice, leaves: 10n }],
     };
