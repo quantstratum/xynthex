@@ -34,7 +34,7 @@ pub const ACCOUNT_REPORT_STATUS_TYPE: u32 = 20_005;
 pub const LATEST_ACCOUNT_SEQ: u32 = 20_007;
 /// `LiquidationStatus (20008)` on `U3`: `0` started, `1` ended.
 pub const LIQUIDATION_STATUS: u32 = 20_008;
-/// `LiquidationOutcome (20009)` on an ended `U3`.
+/// `LiquidationOutcome (20009)` on the `U3` of a pass's end.
 pub const LIQUIDATION_OUTCOME: u32 = 20_009;
 /// `AdlLots (20010)` on an ADL `8`.
 pub const ADL_LOTS: u32 = 20_010;

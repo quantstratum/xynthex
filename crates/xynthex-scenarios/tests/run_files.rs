@@ -643,7 +643,7 @@ fn the_run_id_is_the_scenario_and_the_seed() {
     assert_ne!(m.run.run_id, ma.run.run_id);
 }
 
-/// `xynthex-m2/2` and `xynthex-m2/3` (QA N25) round-trip through a sealed
+/// `xynthex-m2/2`, `/3` (QA N25) and `/4` (QA N32) round-trip through a sealed
 /// run directory's manifest and replay to the recorded outputs.
 #[test]
 fn m2_v2_manifest_round_trips() {
@@ -651,6 +651,7 @@ fn m2_v2_manifest_round_trips() {
     for (rule, name) in [
         (MarginRule::M2V2, "rm2-v2-manifest"),
         (MarginRule::M2V3, "rm2-v3-manifest"),
+        (MarginRule::M2V4, "rm2-v4-manifest"),
     ] {
         let mut cfg = Rm2Config::short(7);
         cfg.margin_rule = rule;

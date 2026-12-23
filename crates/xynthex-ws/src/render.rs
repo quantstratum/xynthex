@@ -174,6 +174,13 @@ pub const fn outcome(o: Outcome) -> &'static str {
     }
 }
 
+/// The `state` after a pass that ended with `o`: `started` while the venue
+/// keeps working on the account, `ended` once it is done (QA N35).
+#[must_use]
+pub const fn liquidation_state(o: Outcome) -> &'static str {
+    if o.ends() { "ended" } else { "started" }
+}
+
 /// The WS request id of a record's request, or 0 when it came over another
 /// dialect (13.6.4).
 fn req_ref(r: &Record) -> Digits {
@@ -465,7 +472,7 @@ pub fn record(record: &Record, replayed: bool, scale: &dyn CashScale) -> Option<
                 t: c.t,
                 session: c.session,
                 replayed: c.replayed,
-                state: "ended".to_owned(),
+                state: liquidation_state(*o).to_owned(),
                 outcome: outcome(*o).to_owned(),
             }
         }

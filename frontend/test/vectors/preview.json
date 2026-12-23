@@ -758,6 +758,173 @@
         "mm": "0",
         "xyz": "0"
       }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "7900000",
+        "required": "10095000"
+      },
+      "maxSize": "1",
+      "name": "m2/4 perp sale the collateral cannot pay",
+      "order": {
+        "instrument": 1,
+        "price": "9500",
+        "qty": "2",
+        "side": "sell"
+      },
+      "positions": [[1, "2"]],
+      "resting": [],
+      "rule": "m2v4",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "7900000",
+        "collateral": "7900000",
+        "equity": "7900000",
+        "mm": "10000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": null,
+      "maxSize": "2",
+      "name": "m2/4 perp sale the collateral pays",
+      "order": {
+        "instrument": 1,
+        "price": "9700",
+        "qty": "2",
+        "side": "sell"
+      },
+      "positions": [[1, "2"]],
+      "resting": [],
+      "rule": "m2v4",
+      "verdict": "admitted",
+      "view": {
+        "cash": "7900000",
+        "collateral": "7900000",
+        "equity": "7900000",
+        "mm": "10000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": null,
+      "maxSize": "2",
+      "name": "m2/4 perp sale at the mark with no collateral",
+      "order": {
+        "instrument": 1,
+        "price": "10000",
+        "qty": "2",
+        "side": "sell"
+      },
+      "positions": [[1, "2"]],
+      "resting": [],
+      "rule": "m2v4",
+      "verdict": "admitted",
+      "view": {
+        "cash": "7890000",
+        "collateral": "-12110000",
+        "equity": "-12110000",
+        "mm": "10000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "2940000",
+        "required": "4030000"
+      },
+      "maxSize": "7",
+      "name": "m2/4 short call bought back over a resting buy",
+      "order": {
+        "instrument": 3,
+        "price": "900",
+        "qty": "10",
+        "side": "buy"
+      },
+      "positions": [[3, "-20"]],
+      "resting": [
+        {
+          "instrument": 3,
+          "leaves": "5",
+          "price": "900",
+          "side": "buy"
+        }
+      ],
+      "rule": "m2v4",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "14940000",
+        "collateral": "4940000",
+        "equity": "4940000",
+        "mm": "22500000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": false,
+      "figures": {
+        "available": "-2064500",
+        "required": "92000"
+      },
+      "maxSize": "0",
+      "name": "m2/4 long call sold under its mark with no collateral",
+      "order": {
+        "instrument": 3,
+        "price": "480",
+        "qty": "4",
+        "side": "sell"
+      },
+      "positions": [
+        [1, "1"],
+        [3, "4"]
+      ],
+      "resting": [],
+      "rule": "m2v4",
+      "verdict": "insufficientCollateral",
+      "view": {
+        "cash": "935500",
+        "collateral": "-4064500",
+        "equity": "-2064500",
+        "mm": "5000000",
+        "xyz": "0"
+      }
+    },
+    {
+      "admitted": true,
+      "figures": {
+        "available": "188445000",
+        "required": "110000000"
+      },
+      "maxSize": "17",
+      "name": "m2/4 perp bid over the mark",
+      "order": {
+        "instrument": 1,
+        "price": "10100",
+        "qty": "10",
+        "side": "buy"
+      },
+      "positions": [[1, "1"]],
+      "resting": [
+        {
+          "instrument": 1,
+          "leaves": "1",
+          "price": "9900",
+          "side": "sell"
+        }
+      ],
+      "rule": "m2v4",
+      "verdict": "admitted",
+      "view": {
+        "cash": "199950000",
+        "collateral": "199950000",
+        "equity": "199950000",
+        "mm": "5000000",
+        "xyz": "0"
+      }
     }
   ],
   "cashDecimals": 6,
@@ -805,6 +972,28 @@
         "optFloor": "0.10",
         "optIm": "0.15",
         "rule": "xynthex-m2/3"
+      }
+    },
+    "m2v4": {
+      "fees": {
+        "linear": {
+          "basis": "notional",
+          "makerBps": "-1",
+          "takerBps": "5"
+        },
+        "option": {
+          "basis": "underlyingCapped",
+          "cap": "0.125",
+          "makerBps": "3",
+          "takerBps": "3"
+        }
+      },
+      "margin": {
+        "imRate": "0.10",
+        "mmRate": "0.05",
+        "optFloor": "0.10",
+        "optIm": "0.15",
+        "rule": "xynthex-m2/4"
       }
     },
     "pm": {

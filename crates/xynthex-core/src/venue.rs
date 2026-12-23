@@ -30,7 +30,8 @@ use crate::ledger::collateral::{AccountState, CollateralView, MarginParams, Pric
 use crate::ledger::fees::FeeSchedule;
 use crate::lifecycle::{ExpiryRecord, expire, release};
 use crate::liquidation::{
-    LiquidationParams, LiquidationRecord, Outcome, PlanOrder, Target, spot_sale_size,
+    LiquidationParams, LiquidationRecord, MAINTENANCE_BUFFER, Outcome, PlanOrder, Target,
+    slippage_cap, spot_sale_size,
 };
 use crate::listing::{Builder, Chain, GridListing, Listing, grid_specs};
 use crate::margin_view::{MarginView, PositionLine, Reservation};
@@ -1511,6 +1512,13 @@ impl Venue {
                 VenueStep::Collateral => {
                     let accounts = self.accounts.clone();
                     let mut stressed = Vec::new();
+                    let tests_loss = self
+                        .exchange
+                        .exchange()
+                        .admission()
+                        .rule()
+                        .cancels_unpayable_losses();
+                    let mut views = Vec::new();
                     for account in accounts {
                         let prices = Published {
                             index: self.refs.index(),
@@ -1530,10 +1538,16 @@ impl Venue {
                         if view.state != AccountState::Healthy {
                             stressed.push(account);
                         }
+                        if tests_loss {
+                            views.push(view);
+                        }
                         out.push(VenueOutput::Collateral(view));
                     }
                     self.cancel_stressed(seq, &stressed, out)?;
-                    self.schedule_liquidation(&stressed, out);
+                    if tests_loss {
+                        self.cancel_unpayable(seq, &views, out)?;
+                    }
+                    self.schedule_liquidation(&stressed, out)?;
                 }
                 VenueStep::Liquidation => self.liquidate(seq, t, out)?,
             },
@@ -1578,8 +1592,8 @@ impl Venue {
         positions || orders || base || debt
     }
 
-    /// QA N25, under `xynthex-m2/3`: after the views of 2.8, every resting
-    /// order of a `stressed` account (not `Healthy`) that is not
+    /// QA N25, under `xynthex-m2/3` and `/4`: after the views of 2.8, every
+    /// resting order of a `stressed` account (not `Healthy`) that is not
     /// risk-reducing is cancelled (`CancelReason::ReduceOnly`), as the gate
     /// would now refuse it. A fill of a resting order is never checked
     /// again (the maker's fill is the taker's too), so an order the account
@@ -1641,6 +1655,92 @@ impl Venue {
                 cancel.push((e.account, e.instrument, e.id));
             }
         }
+        self.cancel_reduce_only(seq, cancel, out)
+    }
+
+    /// QA N32, under `xynthex-m2/4`: after the cancels of
+    /// [`Venue::cancel_stressed`], the resting orders whose loss against the
+    /// mark their account can no longer pay are cancelled
+    /// (`CancelReason::ReduceOnly`), in every state: a fill of a resting
+    /// order is never checked again, and one admitted while the account
+    /// could pay its loss would otherwise take the account below zero after
+    /// the collateral fell. The test is the gate's
+    /// ([`crate::risk::Gate::check_loss`]), in `OrderId` order: an order is
+    /// kept if the budget, less the losses of the orders kept before it,
+    /// covers its loss and largest fee, so an order the gate has just
+    /// admitted is kept at the same marks. An order at the mark or better
+    /// costs a comparison of ticks. `views` are the views of this step.
+    fn cancel_unpayable(
+        &mut self,
+        seq: Seq,
+        views: &[CollateralView],
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        let text = |e: crate::ledger::LedgerError| e.to_string();
+        let ledger = self.exchange.ledger();
+        let prices = Published {
+            index: self.refs.index(),
+            marks: &self.marks,
+        };
+        // Each instrument's last buy and sell tick with no loss.
+        let mut at_mark: BTreeMap<InstrumentId, Option<(u128, u128)>> = BTreeMap::new();
+        let mut kept: BTreeMap<AccountId, i128> = BTreeMap::new();
+        let mut cancel = Vec::new();
+        for e in self.exchange.exchange().table().iter() {
+            let ticks = at_mark.entry(e.instrument).or_insert_with(|| {
+                let spec = ledger.instrument_spec(e.instrument)?.spec();
+                let mark = match spec.kind {
+                    InstrumentKind::Spot => prices.index(),
+                    _ => prices.mark(e.instrument)?,
+                };
+                crate::risk::mark_tick(mark, spec.tick, Side::Buy).zip(crate::risk::mark_tick(
+                    mark,
+                    spec.tick,
+                    Side::Sell,
+                ))
+            });
+            let Some((buy, sell)) = *ticks else {
+                continue;
+            };
+            let loses = match e.side {
+                Side::Buy => e.limit.0 > buy,
+                Side::Sell => e.limit.0 < sell,
+            };
+            if !loses {
+                continue;
+            }
+            let risk = crate::risk::risk_of(e);
+            let loss = ledger.order_loss(&risk, &prices).map_err(text)?;
+            if loss == 0 {
+                continue;
+            }
+            let Some(view) = views.iter().find(|v| v.account == e.account) else {
+                continue;
+            };
+            let fee = ledger
+                .max_fee(e.instrument, e.limit, e.leaves, prices.index())
+                .map_err(text)?
+                .get();
+            let spent = kept.entry(e.account).or_insert(0);
+            let with = spent.checked_add(loss).ok_or("order loss overflow")?;
+            let cost = with.checked_add(fee).ok_or("order loss overflow")?;
+            if ledger.loss_budget(view, &risk).map_err(text)? >= cost {
+                *spent = with;
+            } else {
+                cancel.push((e.account, e.instrument, e.id));
+            }
+        }
+        self.cancel_reduce_only(seq, cancel, out)
+    }
+
+    /// Cancels `cancel` with reason `ReduceOnly`, by account, instrument and
+    /// `OrderId`.
+    fn cancel_reduce_only(
+        &mut self,
+        seq: Seq,
+        mut cancel: Vec<(AccountId, InstrumentId, xynthex_types::OrderId)>,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
         if cancel.is_empty() {
             return Ok(());
         }
@@ -1651,7 +1751,7 @@ impl Venue {
                 .exchange_mut()
                 .cancel_orders(seq, &ids, CancelReason::ReduceOnly);
         if let Some(o) = cancels.iter().find(|o| o.is_fatal()) {
-            return Err(format!("a stressed account's cancel failed: {o:?}"));
+            return Err(format!("a collateral view's cancel failed: {o:?}"));
         }
         out.extend(cancels.into_iter().map(VenueOutput::Core));
         Ok(())
@@ -1659,12 +1759,30 @@ impl Venue {
 
     /// The trigger, after the views of 2.8: every account whose view is not
     /// `Healthy` and that has work is due, in id order, and enters
-    /// liquidation. An account back to `Healthy` leaves it.
-    fn schedule_liquidation(&mut self, stressed: &[AccountId], out: &mut Vec<VenueOutput>) {
-        if self.liquidation.is_none() {
-            return;
+    /// liquidation. An account back to `Healthy` leaves it, taped as
+    /// `Ended` with outcome `Recovered` (QA N35), in id order, first.
+    fn schedule_liquidation(
+        &mut self,
+        stressed: &[AccountId],
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        let Some(params) = self.liquidation else {
+            return Ok(());
+        };
+        let healed: Vec<AccountId> = self
+            .in_liquidation
+            .iter()
+            .copied()
+            .filter(|a| !stressed.contains(a))
+            .collect();
+        for account in healed {
+            self.in_liquidation.remove(&account);
+            self.earmark(account, 0, out);
+            out.push(VenueOutput::Liquidation(LiquidationRecord::Ended {
+                account,
+                outcome: Outcome::Recovered,
+            }));
         }
-        self.in_liquidation.retain(|a| stressed.contains(a));
         let mut due: Vec<AccountId> = stressed
             .iter()
             .copied()
@@ -1673,7 +1791,7 @@ impl Venue {
         due.sort_unstable();
         due.dedup();
         if due.is_empty() {
-            return;
+            return Ok(());
         }
         self.in_liquidation.extend(due.iter().copied());
         self.due.clone_from(&due);
@@ -1681,13 +1799,140 @@ impl Venue {
             due.clone(),
         )));
         // An account due for liquidation loses its triggers, as its resting
-        // orders (XM8-15a), in account order.
+        // orders (XM8-15a), in account order; as those, a trigger that only
+        // reduces a position stays while the pass can close nothing.
         for account in due {
-            let cancelled = self
-                .triggers
-                .cancel_account(account, TriggerCancelReason::Liquidation);
+            let reason = TriggerCancelReason::Liquidation;
+            let cancelled = if self.keeps_reducing(account, params)? {
+                self.triggers
+                    .cancel_account_but_reduce_only(account, reason)
+            } else {
+                self.triggers.cancel_account(account, reason)
+            };
             out.extend(cancelled.into_iter().map(VenueOutput::Trigger));
         }
+        Ok(())
+    }
+
+    /// True when the coming pass of a due `account` can close nothing (QA
+    /// N33), so its risk-reducing orders and triggers stay: cancelling them
+    /// at every view would only stop the account from closing by itself.
+    /// Only under a rule whose views have already cancelled the orders that
+    /// are not risk-reducing. The answer at 2.8 is the one at 2.9: no book,
+    /// mark or balance changes between them.
+    fn keeps_reducing(
+        &self,
+        account: AccountId,
+        params: LiquidationParams,
+    ) -> Result<bool, String> {
+        let rule = self.exchange.exchange().admission().rule();
+        if !rule.cancels_when_stressed() {
+            return Ok(false);
+        }
+        let view = self.margin_view(account)?;
+        let shortfall = self.shortfall(account, params.max_slippage)?;
+        let mut positions = false;
+        for p in view
+            .positions
+            .iter()
+            .filter(|p| p.kind != InstrumentKind::Spot && !p.contracts.is_zero())
+        {
+            positions = true;
+            if self.is_active(p.instrument) && !self.closing_levels(p, params)?.1.is_empty() {
+                return Ok(false);
+            }
+        }
+        // The residual acts: a draw on the fund, or auto-deleveraging.
+        let sellable = self.sellable(account);
+        if positions && shortfall > self.fund_for(account)?
+            || !positions && shortfall > 0 && !sellable
+        {
+            return Ok(false);
+        }
+        let Some(spot) = self.active_spot().filter(|_| sellable) else {
+            return Ok(true);
+        };
+        let limit = self.spot_limit(spot, params)?;
+        let best = self.levels(spot, Side::Sell, 1)?;
+        Ok(best.first().is_none_or(|(price, _)| *price < limit))
+    }
+
+    /// True if `instrument` trades.
+    fn is_active(&self, instrument: InstrumentId) -> bool {
+        self.exchange
+            .exchange()
+            .router()
+            .slot(instrument)
+            .is_some_and(|s| s.status == crate::router::InstrumentStatus::Active)
+    }
+
+    /// The spot book, if it trades.
+    fn active_spot(&self) -> Option<InstrumentId> {
+        let router = self.exchange.exchange().router();
+        (0..router.len()).find_map(|i| {
+            let id = InstrumentId(u32::try_from(i).ok()?);
+            (router.slot(id)?.spec.spec().kind == InstrumentKind::Spot && self.is_active(id))
+                .then_some(id)
+        })
+    }
+
+    /// The limit of a spot sale, `I_t * (1 - max_slippage)` rounded up to a
+    /// tick.
+    fn spot_limit(&self, spot: InstrumentId, params: LiquidationParams) -> Result<Ticks, String> {
+        let spec = self
+            .exchange
+            .ledger()
+            .instrument_spec(spot)
+            .ok_or("the spot instrument has no spec")?;
+        let floor = Decimal::ONE
+            .checked_sub(params.max_slippage)
+            .and_then(|f| self.refs.index().checked_mul(f))
+            .ok_or("spot sale limit overflow")?;
+        ticks_up(floor, spec.spec().tick)
+    }
+
+    /// The slippage cap of the order that closes `p` and the visible levels
+    /// within it, best first, at most `max_levels`.
+    fn closing_levels(
+        &self,
+        p: &PositionLine,
+        params: LiquidationParams,
+    ) -> Result<(Decimal, Vec<margin_rs::liquidation::LiquidityLevel>), String> {
+        let spec = self
+            .exchange
+            .ledger()
+            .instrument_spec(p.instrument)
+            .ok_or("a position on an unknown instrument")?
+            .spec();
+        let side = if p.contracts > Decimal::ZERO {
+            Side::Sell
+        } else {
+            Side::Buy
+        };
+        let index = matches!(p.kind, InstrumentKind::Option { .. }).then(|| self.refs.index());
+        let mark = p.mark.ok_or("a position without a mark")?;
+        let cap = slippage_cap(side, mark, spec.tick, index, params.max_slippage)
+            .ok_or("slippage cap overflow")?;
+        let mut levels = Vec::new();
+        for (price, lots) in self.levels(p.instrument, side, params.max_levels)? {
+            let price = Decimal::from(price.0)
+                .checked_mul(spec.tick)
+                .ok_or("level price overflow")?;
+            let within = match side {
+                Side::Sell => price >= cap,
+                Side::Buy => price <= cap,
+            };
+            if !within {
+                break;
+            }
+            levels.push(margin_rs::liquidation::LiquidityLevel {
+                price,
+                contracts: Decimal::from(lots)
+                    .checked_mul(spec.lot)
+                    .ok_or("level size overflow")?,
+            });
+        }
+        Ok((cap, levels))
     }
 
     /// The checks of a session's command before admission (gateway.md
@@ -1863,16 +2108,27 @@ impl Venue {
                 params.order.as_str()
             ));
         }
+        if params.target == Target::MaintenanceBuffer
+            && self.exchange.exchange().admission().rule().pm().is_some()
+        {
+            return Err("liq.target maintenance buffer needs an M2 rule".to_owned());
+        }
         let due = std::mem::take(&mut self.due);
         if due.is_empty() {
             return Err("a liquidation step with no account due".to_owned());
+        }
+        let mut cleared = BTreeSet::new();
+        for account in &due {
+            if !self.keeps_reducing(*account, params)? {
+                cleared.insert(*account);
+            }
         }
         let mut resting: Vec<(AccountId, InstrumentId, crate::orders::OrderEntry)> = self
             .exchange
             .exchange()
             .table()
             .iter()
-            .filter(|e| due.binary_search(&e.account).is_ok())
+            .filter(|e| cleared.contains(&e.account))
             .map(|e| (e.account, e.instrument, *e))
             .collect();
         resting.sort_unstable_by_key(|(a, i, e)| (*a, *i, e.id));
@@ -1893,13 +2149,7 @@ impl Venue {
                 // A recovered account releases its earmark (section 4).
                 self.earmark(account, 0, out);
             }
-            if matches!(
-                outcome,
-                Outcome::Recovered
-                    | Outcome::Uncovered
-                    | Outcome::ClosedCovered
-                    | Outcome::ClosedByAdl
-            ) {
+            if outcome.ends() {
                 self.in_liquidation.remove(&account);
             }
             out.push(VenueOutput::Liquidation(LiquidationRecord::Ended {
@@ -1927,7 +2177,8 @@ impl Venue {
         }
         self.spot_sale(seq, t, &view, params, core, out)?;
         let after = self.margin_view(account)?;
-        if after.view.state == AccountState::Healthy {
+        let healthy = after.view.state == AccountState::Healthy;
+        if healthy && after.view.collateral >= target_mm(&after.view, params)? {
             return Ok(Outcome::Recovered);
         }
         let derivatives = |m: &MarginView| {
@@ -1936,7 +2187,7 @@ impl Venue {
                 .filter(|p| p.kind != InstrumentKind::Spot)
                 .count()
         };
-        if derivatives(&after) > 0 && !self.plan(seq, t, &after, params, core, out)? {
+        if derivatives(&after) > 0 && !self.plan(seq, t, &after, params, core, out)? && !healthy {
             return Ok(Outcome::PlanUnavailable);
         }
         self.residual(seq, t, account, params.max_slippage, core, out)
@@ -1956,8 +2207,7 @@ impl Venue {
         out: &mut Vec<VenueOutput>,
     ) -> Result<(), String> {
         let text = |e: &dyn std::fmt::Display| e.to_string();
-        let need = view
-            .mm
+        let need = target_mm(view, params)?
             .checked_sub(view.collateral)
             .ok_or("liquidation need overflow")?
             .max(
@@ -1971,27 +2221,15 @@ impl Venue {
         if need <= 0 || holding == 0 {
             return Ok(());
         }
-        let router = self.exchange.exchange().router();
-        let spot = (0..router.len()).find_map(|i| {
-            let id = InstrumentId(u32::try_from(i).ok()?);
-            let slot = router.slot(id)?;
-            (slot.spec.spec().kind == InstrumentKind::Spot
-                && slot.status == crate::router::InstrumentStatus::Active)
-                .then_some(id)
-        });
-        let Some(spot) = spot else {
+        let Some(spot) = self.active_spot() else {
             return Ok(());
         };
+        let limit = self.spot_limit(spot, params)?;
         let index = self.refs.index();
         let ledger = self.exchange.ledger();
         let spec = ledger
             .instrument_spec(spot)
             .ok_or("the spot instrument has no spec")?;
-        let floor = Decimal::ONE
-            .checked_sub(params.max_slippage)
-            .and_then(|f| index.checked_mul(f))
-            .ok_or("spot sale limit overflow")?;
-        let limit = ticks_up(floor, spec.spec().tick)?;
         let mut bids = Vec::new();
         for (price, lots) in self.levels(spot, Side::Sell, params.max_levels)? {
             if price < limit {
@@ -2076,8 +2314,7 @@ impl Venue {
         out: &mut Vec<VenueOutput>,
     ) -> Result<bool, String> {
         use margin_rs::liquidation::{
-            CloseoutIntent, CloseoutTarget, LiquidationAccount, LiquidationPolicy, LiquidityLevel,
-            plan_liquidation,
+            CloseoutIntent, CloseoutTarget, LiquidationAccount, LiquidationPolicy, plan_liquidation,
         };
         let margin = |e: margin_rs::MarginError| format!("margin-rs: {e}");
         let ledger = self.exchange.ledger();
@@ -2088,17 +2325,11 @@ impl Venue {
         // section 4 step 3). The collateral term of the others (the upnl of
         // a future or perp, the value of a short option) moves into the
         // plan's cash, so its collateral stays the account's.
-        let router = self.exchange.exchange().router();
-        let active = |id: InstrumentId| {
-            router
-                .slot(id)
-                .is_some_and(|s| s.status == crate::router::InstrumentStatus::Active)
-        };
         let mut cash = view.view.cash_usdc;
         let mut kept = view.clone();
         kept.positions.clear();
         for p in view.positions.iter().filter(|p| derivative(p.kind)) {
-            if active(p.instrument) {
+            if self.is_active(p.instrument) {
                 kept.positions.push(*p);
             } else {
                 let mark = p.mark.ok_or("a position without a mark")?;
@@ -2151,36 +2382,7 @@ impl Venue {
             fee_rates.insert(id.clone(), rate);
             lots.insert(id.clone(), (p.instrument, spec.lot));
             step = Some(step.map_or(spec.lot, |s: Decimal| s.min(spec.lot)));
-            let mark = p.mark.ok_or("a position without a mark")?;
-            let side = if p.contracts > Decimal::ZERO {
-                Side::Sell
-            } else {
-                Side::Buy
-            };
-            let cap = match side {
-                Side::Sell => Decimal::ONE.checked_sub(params.max_slippage),
-                Side::Buy => Decimal::ONE.checked_add(params.max_slippage),
-            }
-            .and_then(|f| mark.checked_mul(f))
-            .ok_or("slippage cap overflow")?;
-            let mut levels: Vec<LiquidityLevel> = Vec::new();
-            for (price, lots) in self.levels(p.instrument, side, params.max_levels)? {
-                levels.push(LiquidityLevel {
-                    price: Decimal::from(price.0)
-                        .checked_mul(spec.tick)
-                        .ok_or("level price overflow")?,
-                    contracts: Decimal::from(lots)
-                        .checked_mul(spec.lot)
-                        .ok_or("level size overflow")?,
-                });
-            }
-            let levels: Vec<LiquidityLevel> = levels
-                .into_iter()
-                .take_while(|l| match side {
-                    Side::Sell => l.price >= cap,
-                    Side::Buy => l.price <= cap,
-                })
-                .collect();
+            let (cap, levels) = self.closing_levels(p, params)?;
             let offered = !levels.is_empty();
             if offered {
                 liquidity.insert(id.clone(), levels);
@@ -2208,7 +2410,7 @@ impl Venue {
         let budget = self.fund_for(view.view.account)?.max(0);
         let policy = LiquidationPolicy {
             target: match params.target {
-                Target::Maintenance => CloseoutTarget::Maintenance,
+                Target::Maintenance | Target::MaintenanceBuffer => CloseoutTarget::Maintenance,
                 Target::Initial => CloseoutTarget::Initial,
                 Target::Flat => CloseoutTarget::Flat,
             },
@@ -2221,8 +2423,8 @@ impl Venue {
             index: self.refs.index(),
             marks: &self.marks,
         };
-        // The plan's target is the 2.8 view's: under `xynthex-m2/1`, `/2` or
-        // `/3` the ledger's own position margins, under
+        // The plan's target is the 2.8 view's: under `xynthex-m2/1` to `/4`
+        // the ledger's own position margins, under
         // `xynthex-scenario-pm/1` the scenario figures (margin-rs
         // `scenario-pm/2`) with the scenario values of the marks of `t`.
         let gate = self.exchange.exchange().admission();
@@ -2230,7 +2432,8 @@ impl Venue {
         let planned = match gate.rule() {
             crate::scenario_margin::MarginRule::M2
             | crate::scenario_margin::MarginRule::M2V2
-            | crate::scenario_margin::MarginRule::M2V3 => {
+            | crate::scenario_margin::MarginRule::M2V3
+            | crate::scenario_margin::MarginRule::M2V4 => {
                 let version = gate.rule().m2_version().unwrap_or(1);
                 let rule = crate::plan_margin::CoreMargin::new(
                     ledger,
@@ -2239,6 +2442,7 @@ impl Venue {
                     dp,
                     lots,
                     version,
+                    buffer_of(params.target),
                 )
                 .map_err(margin)?;
                 plan_liquidation(&rule, &account, &liquidity, &policy)
@@ -2353,6 +2557,28 @@ impl Venue {
         out.extend(outputs.into_iter().map(VenueOutput::Core));
         Ok(())
     }
+}
+
+/// The cushion over maintenance of `target`, a share of it.
+const fn buffer_of(target: Target) -> Decimal {
+    match target {
+        Target::MaintenanceBuffer => MAINTENANCE_BUFFER,
+        Target::Maintenance | Target::Initial | Target::Flat => Decimal::ZERO,
+    }
+}
+
+/// The collateral at which a pass has done its work before the plan: `mm`,
+/// with the target's cushion, rounded up to a quantum.
+fn target_mm(view: &CollateralView, params: LiquidationParams) -> Result<i128, String> {
+    const OVERFLOW: &str = "liquidation target overflow";
+    let extra = Decimal::try_from_i128_with_scale(view.mm, 0)
+        .ok()
+        .and_then(|mm| mm.checked_mul(buffer_of(params.target)))
+        .and_then(|b| i128::try_from(b.ceil()).ok())
+        .ok_or(OVERFLOW)?;
+    view.mm
+        .checked_add(extra)
+        .ok_or_else(|| OVERFLOW.to_owned())
 }
 
 /// The plan, `None` when margin-rs needed more exact evaluations than its

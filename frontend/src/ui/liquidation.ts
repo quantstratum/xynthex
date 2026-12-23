@@ -26,6 +26,10 @@ export function outcomeText(o: LiquidationView['outcome']): string {
 /** "Liquidation started" or "Liquidation ended: the account is healthy again". */
 export function liquidationText(liq: LiquidationView | null): string {
   if (liq === null) return 'Not in liquidation';
+  // A pass left work: the venue is still on it (QA N35).
+  if (liq.state === 'started' && liq.outcome !== 'none') {
+    return `In liquidation: ${outcomeText(liq.outcome)}`;
+  }
   const state =
     liq.state === 'started'
       ? 'Liquidation started'
@@ -43,10 +47,11 @@ export function liquidationText(liq: LiquidationView | null): string {
  */
 export function liquidationNotice(liq: LiquidationView | null): string | null {
   if (liq === null) return null;
-  if (liq.state === 'started') {
-    return 'Your account is in liquidation: it is below maintenance margin, so the venue is closing its positions at the market until it is healthy again. Its closing fills are in Account events.';
-  }
   const o = outcomeText(liq.outcome);
+  if (liq.state === 'started') {
+    const last = o === '' ? '' : ` Its last try could not finish: ${o}.`;
+    return `Your account is in liquidation: it is below maintenance margin, so the venue is closing its positions at the market until it is healthy again.${last} Its closing fills are in Account events.`;
+  }
   return `A liquidation of your account ended${o === '' ? '' : `: ${o}`}. Its closing fills are in Account events.`;
 }
 

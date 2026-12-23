@@ -480,15 +480,15 @@ export function TicketPanel({
   };
   // In liquidation the ticket starts on the order that closes the shown
   // position: its side and size (at most the per-order maximum), market
-  // IOC, since a resting order is cancelled at the next pass. Once per
-  // instrument and liquidation report, kept on the orders client (a remount
+  // IOC, since a resting order may be cancelled at the next pass. Once per
+  // instrument and liquidation, whatever its passes, kept on the orders client (a remount
   // does not apply it again, and a position that arrives later still gets
   // it); the user may change any of it, and the venue decides.
   const liqView = orders.account.liquidationView();
   const inLiquidation = liqView?.state === 'started';
   const held = instrument === undefined ? 0n : orders.account.positionLots(instrument.id);
   if (inLiquidation && instrument !== undefined && held !== 0n && instrument.kind !== 'Spot') {
-    const key = `${String(instrument.id)}:${String(liqView.seq)}`;
+    const key = `${String(instrument.id)}:${String(orders.account.liquidationSince())}`;
     const done = liquidationPrefilled.get(orders) ?? new Set<string>();
     if (!done.has(key)) {
       done.add(key);
@@ -1708,7 +1708,7 @@ const liquidationPrefilled = new WeakMap<OrdersClient, Set<string>>();
 
 /** Said above the ticket while the account is in liquidation. */
 export const LIQUIDATION_NOTE =
-  'Your account is in liquidation: the venue accepts only orders that reduce its risk, and cancels resting orders at each pass, so close with a market or IOC order.';
+  'Your account is in liquidation: the venue accepts only orders that reduce its risk, and cancels resting orders at each pass that can close something, so close with a market or IOC order.';
 
 /**
  * A warning for an order that would grow the position on this instrument

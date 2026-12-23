@@ -14,7 +14,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_IMPACT, fingerprint_input, replay_any, resim, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP, fingerprint_input, replay_any, resim, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
     AFTER_EXPIRY, CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config,
@@ -127,6 +127,7 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     cfg.scenario.takers = None;
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
     cfg.scenario.impact_half_life = None;
+    cfg.scenario.impact_level_cap = None;
     let (continued, _) = continue_from_carry(&mut cfg);
     let start = SimTime(expiry.0 + MIN);
     const { assert!(AFTER_EXPIRY.0 < MIN) };
@@ -156,6 +157,7 @@ fn an_unlisted_expiry_does_not_move_the_start() {
     cfg.scenario.takers = None;
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
     cfg.scenario.impact_half_life = None;
+    cfg.scenario.impact_level_cap = None;
     assert_eq!(
         continue_from_carry(&mut cfg).0,
         Continued::Carried(carry, carried)
@@ -274,7 +276,7 @@ fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
 fn replays(runs: &Path, name: &str, cfg: &RFullConfig, live: &RFullRun) {
     let dir = runs.join(name);
     let m = write_rfull_run(&dir, cfg, live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP);
     assert!(
         replay_any(&dir, &fingerprint_input(), false).is_ok(),
         "{name}"

@@ -279,6 +279,8 @@ export class AccountStore {
   private awaiting = false;
   private equity: { t: bigint; equity: CollateralView['equity'] }[] = [];
   private liquidation: LiquidationView | null = null;
+  /** The `seq` of the first report of the liquidation in progress. */
+  private liquidationFrom: bigint | null = null;
   private readonly adl: AdlView[] = [];
   /** Positions closed by an expiry, newest first (XM8-18). */
   private readonly settled: SettledRow[] = [];
@@ -636,6 +638,14 @@ export class AccountStore {
 
   liquidationView(): LiquidationView | null {
     return this.liquidation;
+  }
+
+  /**
+   * The `seq` at which the liquidation in progress was first seen, `null`
+   * with none: the same over all its passes, one at each mark.
+   */
+  liquidationSince(): bigint | null {
+    return this.liquidationFrom;
   }
 
   adlCloses(): readonly AdlView[] {
@@ -1124,6 +1134,7 @@ export class AccountStore {
   private viewLiquidation(l: LiquidationView): void {
     if (this.liquidation !== null && l.seq < this.liquidation.seq) return;
     this.liquidation = l;
+    this.liquidationFrom = l.state === 'started' ? (this.liquidationFrom ?? l.seq) : null;
     this.notify('liquidation');
   }
 

@@ -484,11 +484,12 @@ fn limit(account: AccountId, cl: u64, id: InstrumentId, side: Side, price: u128)
 fn closed_position_counters_equal_the_journal() {
     use xynthex_core::ledger::{Cause, LedgerAccount, Refs};
     // Id 7 is the lowest call of the first chain (2027-12-30), which
-    // settles at second 40.
+    // settles at second 40. It is traded at its mark, about 30: an option
+    // has a price band too (ADR 0027).
     let call = InstrumentId(7);
     let orders = [
-        limit(MM, 1, call, Side::Sell, 50_000),
-        limit(TAKER, 1, call, Side::Buy, 50_000),
+        limit(MM, 1, call, Side::Sell, 3_000),
+        limit(TAKER, 1, call, Side::Buy, 3_000),
     ];
     let (v, _, out) = run_with(120, |_| dec!(1000), &orders);
     assert!(
@@ -875,8 +876,8 @@ fn live_and_expired(v: &Venue) -> InstrumentId {
 fn grid_inputs(seconds: u64) -> Vec<(SimTime, VenueInput)> {
     let t0 = SimTime(1_000_000 * S);
     let orders = [
-        limit(MM, 1, InstrumentId(7), Side::Sell, 50_000),
-        limit(TAKER, 1, InstrumentId(7), Side::Buy, 50_000),
+        limit(MM, 1, InstrumentId(7), Side::Sell, 3_000),
+        limit(TAKER, 1, InstrumentId(7), Side::Buy, 3_000),
         // A bid inside the perpetual's price band (ADR 0027), which rests:
         // the book has no ask.
         limit(MM, 2, InstrumentId(6), Side::Buy, 99_000),
