@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- After a run change the web app's order session was not always reopened, so the terminal looked live and could not trade (QA N45). While a run seals, the gateway still welcomes a reconnect into that run before it says `RunEnded:sealing`; the client took that welcome for a reconnect inside a run and dropped its wish to reopen the session, so the next run found none. It depended on whether the reconnect came before or after the server went away. The wish is now kept until a session opens, the user closes it, another tab takes it over or the venue refuses it for good; an open lost with its socket is sent again; a busy venue, and a slot the last connection still holds (`SessionLimit`), are retried with backoff and never as a takeover; and the orders stream's own `runStatus` starts the reopen, so no view has to be on screen. Nothing reopens inside the same run, as before (ADR 0015).
+- With no order session, only the order ticket said so: Chain with no contract chosen and Portfolio looked ready to trade (QA N45). They now say "No order session: you cannot trade", with the reason and the button that opens it.
+- The run change notice of an account with nothing held never appeared when the session was open again before the market stream was back (QA N45). It now stays ten seconds at least. A run this stream never reached no longer loses what was held, and a notice dismissed early does not come back.
+
 ## [1.2.27] - 2026-12-23
 
 ### Fixed

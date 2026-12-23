@@ -21,6 +21,7 @@ import {
 import { OrderBook } from './OrderBook';
 import { readRoute, writeRoute, type Route, type Screen } from './selection';
 import { NavRail, TopBar, type View } from './Shell';
+import { NoSessionNotice } from './NoSession';
 import { installReveal } from './reveal';
 import { Tape } from './Tape';
 import {
@@ -394,6 +395,15 @@ export function App({
       <div>
         {phase !== 'sealing' && <ReconnectBanner market={market} orders={orders} />}
         {phase !== 'sealing' && <RunChangeNotice orders={orders} />}
+        <NoSessionNotice
+          orders={orders}
+          phase={phase}
+          ticket={
+            view === 'chain'
+              ? instrument?.kind === 'Option'
+              : view !== 'portfolio' && unknownName === null && instrument !== undefined
+          }
+        />
         {phase !== 'sealing' && <LostTriggers orders={orders} market={market.store} />}
       </div>
       {/* Under a modal overlay the app is inert: no focus, no clicks (the top bar stays, for logout). */}

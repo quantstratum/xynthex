@@ -112,15 +112,22 @@ stops or take profits it also counts those that were cancelled, and says
 when a position carries on without its stop: place it again in the new
 run. When a position was settled at the run change it counts those too
 ("1 position settled at the run change"); each is in Account events. The notice only informs, and
-Dismiss closes it.
+Dismiss closes it; with nothing held it goes by itself after ten seconds.
 
 The web app's order session goes on into the next run: a session that
-was open when the run ended is opened again in the new run, with the
-same Cancel on disconnect choice, as soon as that run is live (a run in
-`starting` takes no session). A session you closed yourself stays
-closed. When the new run refuses the reopen (a busy venue is retried by
-itself for a while), the order ticket shows **Reopen order session** in
-place of Buy or Sell; one click opens it.
+was open when the run ended, or lost its connection before that, is
+opened again in the new run, with the same Cancel on disconnect choice,
+as soon as that run is live (a run in `starting` takes no session), in
+every view. A session you closed yourself stays closed. When the venue
+refuses the reopen because it is busy, or because the last connection's
+session is still closing, the web app tries again by itself, waiting
+longer each time. It stops when the venue refuses for good, or when the
+slot is still taken after six retries (another tab or device holds it).
+Then the order ticket shows **Reopen order session** (or **Take over
+session**) in place of Buy or Sell. Whenever the market is live and there
+is no order session, the views without a ticket (Portfolio, and Chain
+with no contract chosen) say **No order session: you cannot trade**, with
+the reason and the same button.
 
 An account has one order session at a time. When another tab or device
 of the same account holds it, an open is refused as busy

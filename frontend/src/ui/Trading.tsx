@@ -1372,7 +1372,7 @@ export function busyCause(reason: string): string {
 }
 
 /** Seconds left before Open is offered again after a busy refusal (0 when none), ticking. */
-function useRetryLeft(orders: OrdersClient): number {
+export function useRetryLeft(orders: OrdersClient): number {
   const at = orders.openRetryAt();
   const [now, setNow] = useState(() => orders.now());
   useEffect(() => {

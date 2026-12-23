@@ -6,8 +6,9 @@
 // is a method the UI calls on an explicit user action (ADR 0015 decision 11:
 // `SessionOpen` is taped and a closed tab cancels the session's orders).
 // One exception: a session the user had open when a run ended goes on into
-// the next run, reopened once with the same cancel on disconnect choice
-// (`runLive`); the user opened it and never closed it.
+// the next run, with the same cancel on disconnect choice (`resume`); the
+// user opened it and never closed it. That wish is kept until the session is
+// open again, whatever the sockets do meanwhile (QA N45).
 // What the client does by itself sends no core input: the account view
 // subscription (13.8.4, D6) and report recovery after a session opens (S7).
 // No order and no token is logged or stored.
@@ -302,27 +303,39 @@ export class OrdersClient {
   private lastRunChange: RunChange | null = null;
   private carried: RunChange | null = null;
   /**
-   * The order session was open when run `from` ended (or its socket was
-   * lost), not closed by the user: it is reopened once in the next run,
-   * with the same cancel on disconnect choice, when that run is live. A
-   * welcome of the same run again (a reconnect inside the run) drops it.
+   * The order session was open, or being opened, when run `from` ended (or
+   * its socket was lost), not closed by the user: it is reopened in the next
+   * run, with the same cancel on disconnect choice, when that run is live.
+   * Kept until a session opens, the user closes it, another tab takes it
+   * over or the venue refuses it for good. A welcome of run `from` again
+   * reopens nothing (ADR 0015) and keeps it (QA N45): while a run seals, the
+   * gateway still welcomes a reconnect into it before it says
+   * `RunEnded:sealing`.
    */
   private resumeSession: { readonly from: string; readonly cod: Cod } | null = null;
   /** The run the app saw go live (`runLive`), or `null` before one. */
   private liveRun: string | null = null;
+  /** This stream's own `runStatus` said its run is live. */
+  private streamLive = false;
 
-  /** The session is open now: keep it to reopen in the next run if this run ends under it. */
+  /**
+   * The session is open, or its open is unanswered: keep it to reopen in the
+   * next run if this run ends under it. A reopen still unanswered keeps the
+   * run it comes from, so a socket lost under it does not end it.
+   */
   private noteOpenAtEnd(): void {
-    if (this.welcome === null || this.account.sessionState() !== 'open') return;
+    if (this.welcome === null) return;
+    const st = this.account.sessionState();
+    if (st !== 'open' && (st !== 'opening' || this.resumeSession !== null)) return;
     this.resumeSession = { from: this.welcome.runId, cod: this.lastCod };
   }
 
   /**
-   * Reopen the session the last run ended with (above), once: on a welcome
-   * of another run that names the account, once that run is live (a run
-   * in `starting` takes no logon). One try: a refusal is handled as any
-   * open's (a busy one retried by itself, QA 52), and the ticket offers
-   * Reopen after it; nothing here tries again.
+   * Reopen the session the last run ended with (above): on a welcome of
+   * another run that names the account, once that run is live (a run in
+   * `starting` takes no logon). Tried again at each welcome and after each
+   * busy wait (`logonFailed`) until it opens; `open` refuses while one is in
+   * flight or a wait is pending.
    */
   private resume(): void {
     const r = this.resumeSession;
@@ -332,37 +345,43 @@ export class OrdersClient {
       return;
     }
     if (r === null || w === null || w.account === null || w.runId === r.from) return;
-    if (this.liveRun !== w.runId || this.state !== 'open') return;
-    this.resumeSession = null;
+    if ((this.liveRun !== w.runId && !this.streamLive) || this.state !== 'open') return;
     // Never a takeover: on `SessionLimit` the ticket offers it to the user.
     this.open(r.cod, false);
   }
 
   /**
    * The app saw run `runId` live: a session the last run ended with is
-   * reopened now, or at this stream's welcome of that run.
+   * reopened now, or at this stream's welcome of that run. This stream's
+   * own `runStatus` does the same (`streamLive`), so no view has to be
+   * mounted for it.
    */
   runLive(runId: string): void {
-    if (this.liveRun === runId) return;
     this.liveRun = runId;
     this.resume();
   }
 
-  /** A session of the last run waits to be reopened in this one (`resume`). */
+  /** A session of an earlier run waits to be reopened in this one (`resume`), or is being reopened. */
   resumePending(): boolean {
-    return this.resumeSession !== null;
+    return this.resumeSession !== null && this.resumeSession.from !== this.welcome?.runId;
   }
 
   /**
    * Keep what the account held at the end of `from` before the reset drops
    * it. Once per change: the market side may announce the run before this
-   * stream's own welcome does.
+   * stream's own welcome does. When this stream never reached that run and
+   * is welcomed into a later one, the change is one, from the run it knew,
+   * with what was held then: the reset has dropped it since.
    */
   private noteRunChange(from: string, to: string): void {
     if (this.welcome?.account == null) return;
-    if (this.lastRunChange?.from === from && this.lastRunChange.to === to) return;
+    const known = this.carried;
+    if (known?.from === from && known.to === to) return;
     const a = this.account;
-    this.lastRunChange = { from, to, held: a.hasSnapshot() ? heldNow(a) : null };
+    this.lastRunChange =
+      a.awaitingRun() && known !== null
+        ? { ...known, to }
+        : { from, to, held: a.hasSnapshot() ? heldNow(a) : null };
     this.carried = this.lastRunChange;
   }
 
@@ -419,10 +438,8 @@ export class OrdersClient {
           this.ended.clear();
           this.clearRefusal();
         }
-        // The same run again (a reconnect inside it): no session reopens by
-        // itself (ADR 0015); the reconnect banner offers it.
-        if (this.resumeSession?.from === w.runId) this.resumeSession = null;
         this.welcome = w;
+        this.streamLive = false;
         this.account.setCashDecimals(w.cashDecimals);
         this.account.setEconomics(w.economics ?? null);
         // Watching the account sends no core input (13.8.4, D6).
@@ -693,8 +710,8 @@ export class OrdersClient {
     ) {
       return false;
     }
-    // This open is the session the next run would reopen: not twice.
-    this.resumeSession = null;
+    // This open answers a pending reopen too, with its own choice.
+    if (this.resumeSession !== null) this.resumeSession = { ...this.resumeSession, cod };
     if (this.logonSpent) {
       // A reopen after a close (QA 29): this socket's one logon is spent
       // and the edge would answer `SessionLimit`. The open goes on a new
@@ -738,15 +755,25 @@ export class OrdersClient {
    * The logon was refused or not answered. The socket is dropped and
    * opened again, so the server frees any slot it still counts for this
    * logon; nothing reopens the session (ADR 0015): after a busy
-   * reason, Open is offered again once `retryAt` passes.
+   * reason, Open is offered again once `retryAt` passes. The reopen of a run
+   * change is the exception (QA N45): every busy reason is retried with
+   * backoff, `SessionLimit` too (the last connection's session may still be
+   * closing), never as a takeover. A final reason ends it, and so does a
+   * slot still taken after the last retry: another tab holds it.
    */
   private logonFailed(reason: string): void {
+    // The run ended under the open: it goes on in the next run.
+    if (isSealRefusal(reason)) this.noteOpenAtEnd();
     this.openRequest = null;
     this.clearOpenTimer();
     this.refusal = reason;
     this.closedByUser = false;
     const busy = refusalKind(reason) === 'busy';
-    const auto = autoRetried(reason) && this.busyRetries < BUSY_RETRIES;
+    const again = autoRetried(reason) || (busy && this.resumePending());
+    const auto = again && this.busyRetries < BUSY_RETRIES;
+    if (!isSealRefusal(reason) && (!busy || (reason === 'SessionLimit' && !auto))) {
+      this.resumeSession = null;
+    }
     const wait = auto ? busyRetryMs(this.busyRetries, this.timers.random()) : BUSY_BACKOFF_MS;
     if (auto) this.busyRetries += 1;
     this.autoRetry = auto;
@@ -756,6 +783,8 @@ export class OrdersClient {
       this.busyTimer = this.timers.setTimeout(() => {
         this.busyTimer = null;
         if (this.autoRetry) this.autoOpen();
+        // The retries are used up: a reopen goes on at the busy wait's pace.
+        else this.resume();
         this.changed();
       }, wait);
     }
@@ -822,6 +851,7 @@ export class OrdersClient {
     this.closedByUser = true;
     // The user dropped the connection: no automatic open after it.
     this.autoRetry = false;
+    this.resumeSession = null;
     this.connection.reset();
     this.changed();
   }
@@ -1292,6 +1322,11 @@ export class OrdersClient {
       this.connection.clearFault();
       return;
     }
+    if (m.type === 'runStatus') {
+      this.streamLive = m.phase === 'live' && !m.sealed;
+      if (this.streamLive) this.resume();
+      return;
+    }
     if (m.type === 'error') {
       if (m.id !== null && m.id === this.openRequest) this.logonFailed(m.reason);
       // A trigger placement the gateway refused never reaches the venue.
@@ -1331,6 +1366,15 @@ export class OrdersClient {
         return;
       }
     }
+    // The venue closed the session, not the user: it goes on in the next run.
+    // (A takeover drops it below; the user's own close is `closing` by now.)
+    if (
+      order.type === 'sessionClosed' &&
+      !order.replayed &&
+      order.session === this.account.currentSession()
+    ) {
+      this.noteOpenAtEnd();
+    }
     this.account.apply(order);
     this.cancelStrays();
     switch (order.type) {
@@ -1338,6 +1382,7 @@ export class OrdersClient {
         this.clearOpenTimer();
         // Opened (a refused first open is not one to offer as a reopen).
         this.opened = true;
+        this.resumeSession = null;
         this.busyRetries = 0;
         this.openRequest = null;
         this.lastThrough = null;
