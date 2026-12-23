@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On a phone (under 760 px) the preferences opened from the rail in Trade and Portfolio were painted under the chart bar and the cards, which took the clicks on the options and on Done (QA N38). The rail is sticky there, so it is a stacking context, and it had no level of its own: it now sits over the panels and under the top bar's menus. The candle chart's pane separators had the same fault the other way (the chart library puts them at level 50): they were over the instrument picker and took clicks meant for its rows; they stay in the chart now. The picker also fits a 320 px window, which it scrolled sideways.
+- The ticket said "fills like a market order" of a limit beyond the price band (QA N39). It now says what the venue does (ADR 0027 and its addendum) with the band's edge price: a GTC limit is rejected, an IOC fills only up to the edge, a FOK fills whole up to it or not at all, and a market order that would need a level beyond the band says where it stops. The edges are the venue's own, pinned by new vectors of `PriceBand` in `frontend/test/vectors/preview.json`. Inside the band, a limit on a linear book more than 1 % of the mark through the market now says that it fills like a market order; only one beyond the band, or more than 5 % away, asks before it goes. Options keep their floor of 20 ticks and 5 % of the mark.
+- The ticket's Max was not the Max size it shows (QA N40). Max was the size that the collateral pays for at 1x notional, or the largest order size for an option sell, from before the margin rates were on the wire. Max is now the Max size, from the same function, and 25, 50 and 75 % are fractions of it rounded down to a lot; an order that takes 90 % of the margin or more says so under Send. The Max size of a market order was too large as well: the venue reserves it at its collar limit (the best price and 1,000 ticks), not at the prices it fills at, so a larger one was refused; new venue vectors pin it.
+- With Reduce only checked, Max was the opening size (QA N41): it is now the position that the side reduces, less the open orders on that side, and the Max size row says "position".
+- The run change notice did not say that stops and take profits end with the run (QA N42), so a user could think a position was still protected. It counts them ("your 1 order and 1 stop were cancelled"), says when a position carries on without its stop, and Account events keeps that line after Dismiss. Its general text names them too.
+- On a narrow screen the options chain opened on the calls' greeks, with every price out of view (table of 912 px in 346). It opens on Bid, Mark, Ask and the strike, until the user scrolls it, and its cells are tighter under 760 px.
+
 ## [1.2.26] - 2026-12-23
 
 ### Changed

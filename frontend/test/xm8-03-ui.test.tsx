@@ -602,7 +602,7 @@ describe('the option ticket', () => {
     );
     expect(screen.getByText(/^Cancel on disconnect/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open order session' })).toBeTruthy();
-    expect(screen.queryByLabelText('quantity, percent of the affordable size')).toBeNull();
+    expect(screen.queryByLabelText('quantity, percent of the max size')).toBeNull();
     act(() => {
       c.orders.openSession('on');
       c.os.emit(sessionInfo);

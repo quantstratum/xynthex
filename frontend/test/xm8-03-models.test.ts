@@ -141,7 +141,11 @@ describe('the account timeline', () => {
       sessionOpenedAt: () => null,
       sessionCod: () => 'on',
     };
-    const orders = { account, accountId: () => 417 } as unknown as OrdersClient;
+    const orders = {
+      account,
+      accountId: () => 417,
+      carriedFrom: () => null,
+    } as unknown as OrdersClient;
     const list = accountTimeline(orders, market([perp], {}));
     expect(list.map((e) => e.kind)).toEqual(['Fill', 'Order rejected', 'Fill', 'Session']);
     expect(list[0]?.detail).toBe('SELL 0.50 XYZ-PERP @ 1,001.00');

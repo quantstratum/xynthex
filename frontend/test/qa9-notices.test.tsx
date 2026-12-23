@@ -182,7 +182,7 @@ describe('QA 54: one run change notice', () => {
   it('nothing held: "New run started" (balances and positions carry on) with Dismiss; gone once the session is open', () => {
     const { next } = runChanged({ positions: 0, orders: 0 });
     expect(notice()?.textContent).toBe(
-      'New run started: your balances and positions carry on; open orders end with each runDismiss',
+      'New run started: your balances and positions carry on; open orders, stops and take profits end with each runDismiss',
     );
     expect(reopenButtons()).toHaveLength(1);
     fireEvent.click(reopenButtons()[0] as HTMLElement);

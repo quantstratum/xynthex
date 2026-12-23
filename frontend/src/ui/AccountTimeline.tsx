@@ -21,8 +21,9 @@ import type { InstrumentId } from '../wire/messages';
 import { adlText, liquidationText } from './liquidation';
 import { noteText } from './OpenTriggers';
 import { rejectLine } from './rejects';
-import { HISTORY_NOT_LOADED } from './RunStates';
-import { settledKey, settledText } from './settledText';
+import { cancelledText, HISTORY_NOT_LOADED } from './RunStates';
+import { settledAtRunStart, settledKey, settledText } from './settledText';
+import { shortRunId } from './Shell';
 import styles from './Portfolio.module.css';
 import ui from './ui.module.css';
 
@@ -74,8 +75,8 @@ export function fillTitle(f: FillEvent): string {
 
 /**
  * The account's events, newest first: fills, rejections, settlements, ADL
- * closes, session-closed trigger cancels, the liquidation state and the
- * open session. With `only`, the events of that instrument and the
+ * closes, session-closed trigger cancels, what the last run's end cancelled,
+ * the liquidation state and the open session. With `only`, the events of that instrument and the
  * account's own (no instrument), which stay listed.
  */
 export function accountTimeline(
@@ -146,6 +147,23 @@ export function accountTimeline(
       key: `tc${n.acctSeq.toString()}`,
       instrument: n.row?.instrument ?? null,
       detail: noteText(market, n),
+    });
+  }
+  // The orders, stops and take profits that ended with the last run (QA
+  // N42), at this run's start: its reports are gone with that run.
+  const change = orders.carriedFrom();
+  const ended =
+    change === null || change.held === null
+      ? null
+      : cancelledText(change.held, settledAtRunStart(a.settlements()));
+  if (change !== null && ended !== null) {
+    out.push({
+      t: market.runStatus()?.startT ?? null,
+      kind: 'Run change',
+      tone: (change.held?.unprotected ?? 0) > 0 ? 'sell' : 'neutral',
+      key: `rc${change.from}`,
+      instrument: null,
+      detail: `run ${shortRunId(change.from)} ended: ${ended}`,
     });
   }
   const liq = a.liquidationView();
