@@ -18,9 +18,9 @@
 //!   reserve.
 //! - **Spot sells:** the XYZ must cover the order and the resting spot sells.
 //! - **The rest** (futures, perps, option sales and buy-backs):
-//!   [`Ledger::pre_trade`]: a risk-reducing order passes in every state;
-//!   (under `xynthex-m2/4` and the scenario rule if the account can also pay
-//!   its loss against the mark, QA N32: [`Gate::check_loss`]);
+//!   [`Ledger::pre_trade`]: a risk-reducing order passes in every state
+//!   (under `xynthex-m2/4` and the scenario rule only if the account can
+//!   also pay its loss against the mark, QA N32: `Gate::check_loss`);
 //!   otherwise the account must be `Healthy` and keep `collateral >= im`
 //!   with all its resting margined orders filled (the reducing ones too,
 //!   since the orders after them build on the position they leave).

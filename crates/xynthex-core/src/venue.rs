@@ -1591,8 +1591,8 @@ impl Venue {
         positions || orders || base || debt
     }
 
-    /// QA N25, under `xynthex-m2/3` and `/4`: after the views of 2.8, every resting
-    /// order of a `stressed` account (not `Healthy`) that is not
+    /// QA N25, under `xynthex-m2/3` and `/4`: after the views of 2.8, every
+    /// resting order of a `stressed` account (not `Healthy`) that is not
     /// risk-reducing is cancelled (`CancelReason::ReduceOnly`), as the gate
     /// would now refuse it. A fill of a resting order is never checked
     /// again (the maker's fill is the taker's too), so an order the account
