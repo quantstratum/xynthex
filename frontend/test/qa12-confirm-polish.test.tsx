@@ -143,14 +143,14 @@ describe('66: a ticket confirm is compact and never covers the price or the quan
     expect(ask.children).toHaveLength(2);
     expect(line?.className).toContain(styles.oneLine);
     // One short line on screen: no detail lines under it.
-    expect(line?.querySelector('strong')?.textContent).toBe('Limit 48.7% through the market.');
+    expect(line?.querySelector('strong')?.textContent).toBe('Beyond the price band (1,059.45).');
     expect(ask.querySelector(`.${styles.confirmLine}`)).toBeNull();
     // The whole sentence and the detail: in the title, and for a screen reader.
     expect(line?.title).toBe(
-      'Limit 48.7% through the market: fills like a market order.\n1,500.00 against the mark 1,009.00',
+      'Rejected above 1,059.45, where the price band ends.\n1,500.00 against the mark 1,009.00, 48.7% through the market',
     );
     const hidden = line?.querySelector(`.${ui.srOnly}`);
-    expect(hidden?.textContent).toContain('fills like a market order.');
+    expect(hidden?.textContent).toContain('where the price band ends.');
     expect(hidden?.textContent).toContain('1,500.00 against the mark 1,009.00');
     expect(
       within(actions as HTMLElement)
@@ -193,34 +193,34 @@ describe('66: a ticket confirm is compact and never covers the price or the quan
 });
 
 describe('67a: the line under Send says the value the confirm asks about', () => {
-  it('the mark moves while the confirm is open: both say 48.7%, the new value once it goes', () => {
+  it('the mark moves while the confirm is open: both say the edge it asked about, the new one once it goes', () => {
     const { ask, mark } = farAsk();
     expect(sendNote().textContent.trim()).toBe(
-      'Limit 48.7% through the market: fills like a market order',
+      'Rejected above 1,059.45, where the price band ends',
     );
     mark('1000.98');
     // The ticket renders again (a new quantity: the confirm stays).
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '2' } });
     expect(screen.getByRole('alertdialog')).toBe(ask);
-    expect(ask.querySelector('strong')?.textContent).toBe('Limit 48.7% through the market.');
+    expect(ask.querySelector('strong')?.textContent).toBe('Beyond the price band (1,059.45).');
     expect(sendNote().textContent.trim()).toBe(
-      'Limit 48.7% through the market: fills like a market order',
+      'Rejected above 1,059.45, where the price band ends',
     );
     expect(sendNote().title).toBe(
-      'Limit 48.7% through the market: fills like a market order (1,500.00 against the mark 1,009.00)',
+      'Rejected above 1,059.45, where the price band ends (1,500.00 against the mark 1,009.00, 48.7% through the market)',
     );
     // Answered: the line follows the market again.
     fireEvent.keyDown(ask, { key: 'Escape' });
     expect(sendNote().textContent.trim()).toBe(
-      'Limit 49.9% through the market: fills like a market order',
+      'Rejected above 1,051.02, where the price band ends',
     );
     // Asked again: the confirm and the line, the same new value.
     fireEvent.click(screen.getByRole('button', { name: SEND }));
     expect(screen.getByRole('alertdialog').querySelector('strong')?.textContent).toBe(
-      'Limit 49.9% through the market.',
+      'Beyond the price band (1,051.02).',
     );
     expect(sendNote().textContent.trim()).toBe(
-      'Limit 49.9% through the market: fills like a market order',
+      'Rejected above 1,051.02, where the price band ends',
     );
   });
 });

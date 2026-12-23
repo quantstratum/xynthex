@@ -840,7 +840,7 @@ export const floorMinute = (t: bigint | null): bigint | null =>
 
 /**
  * Whole lots that `available` pays for at `perLot` each, rounded down
- * (the quantity slider's affordable size); 0 when either is not positive.
+ * (the ticket's Max where the margin rule is not known); 0 when either is not positive.
  */
 export function affordableLots(available: Exact, perLot: Exact): bigint {
   if (available.mantissa <= 0n || perLot.mantissa <= 0n) return 0n;
@@ -899,6 +899,18 @@ export function halfEvenDiv(a: bigint, b: bigint): bigint {
 export function quantaHalfEven(a: Exact, dp: number): bigint {
   const { num, den } = unitsOf(a, dp);
   return halfEvenDiv(num, den);
+}
+
+/**
+ * `a` in whole steps of `tick` (over 0): rounded down, or up with `up`.
+ * The price band's edges on the tick grid (`store/priceBand.ts`).
+ */
+export function wholeTicks(a: Exact, tick: Exact, up: boolean): bigint {
+  const num = a.mantissa * pow10(tick.scale);
+  const den = tick.mantissa * pow10(a.scale);
+  const q = num / den;
+  if (num % den === 0n || num > 0n !== up) return q;
+  return up ? q + 1n : q - 1n;
 }
 
 /** `a` as an integer, or `null` if it is not one. */

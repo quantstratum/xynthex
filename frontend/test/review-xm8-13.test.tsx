@@ -387,6 +387,8 @@ describe('the far-limit confirm on options', () => {
   const cheap = {
     mark: () => publishedFromWire('0.10'),
     top: () => null,
+    // The band is 5% of the index: wide enough that these stay inside it.
+    indexValue: () => ({ value: publishedFromWire('100'), stale: false, eventT: 0n }),
   } as unknown as MarketStore;
   it('a buy at the ask of a cheap option is not far: under 20 ticks away', () => {
     expect(farPriceNote(option, 4n as Ticks, 'buy', cheap)).toBeNull();
@@ -396,10 +398,11 @@ describe('the far-limit confirm on options', () => {
       /^Limit 1,900\.0% through the market/,
     );
   });
-  it('a perpetual keeps the 5% rule alone', () => {
+  it('a perpetual has no 20 tick floor: beyond 5% is beyond its price band', () => {
     const perp = {
       mark: () => publishedFromWire('0.10'),
       top: () => null,
+      indexValue: () => null,
     } as unknown as MarketStore;
     expect(
       farPriceNote(
@@ -408,6 +411,6 @@ describe('the far-limit confirm on options', () => {
         'buy',
         perp,
       )?.text,
-    ).toMatch(/through the market/);
+    ).toBe('Rejected above 0.10, where the price band ends');
   });
 });

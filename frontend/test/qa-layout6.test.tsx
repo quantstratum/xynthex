@@ -291,7 +291,7 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
   it('the ticket: % chips, the preview on one line with IM · Fee, options under More, Available under the submit', () => {
     const { orders } = session();
     render(<TicketPanel orders={orders} instrument={perp} market={market} />);
-    expect(screen.getByLabelText('quantity, percent of the affordable size').hidden).toBe(true);
+    expect(screen.getByLabelText('quantity, percent of the max size').hidden).toBe(true);
     expect(screen.getByRole('button', { name: '25%' })).toBeTruthy();
     const preview = screen.getByRole('group', { name: 'pre-trade preview' });
     const badge = within(preview).getByRole('button', { name: 'IM · Fee' });

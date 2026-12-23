@@ -32,10 +32,13 @@ import {
   showQuantity,
   UnitsError,
   type Lots,
+  type PublishedDecimal,
 } from '../units';
 import { bookDepth, walkBook, walkPrice, type BookWalk } from '../store/pnl';
+import { collarLimit, MARKET_COLLAR } from '../store/priceBand';
 import type { InstrumentId } from '../wire/messages';
 import type { OrderSide, OrdType } from '../wire/orders';
+import { useStoreKeys } from './hooks';
 import ui from './ui.module.css';
 import styles from './Trading.module.css';
 
@@ -173,11 +176,12 @@ export function marketTerms(
 }
 
 /**
- * Which limit binds a market order's max size (QA 87): what the side of
+ * Which limit binds an order's max size (QA 87): what the side of
  * the book holds, the margin (for a cash-funded buy the cash, for a spot
- * sell the XYZ held), or the instrument's max order size.
+ * sell the XYZ held), the instrument's max order size, or for a reduce
+ * only order the position it can reduce (QA N41).
  */
-export type MaxBound = 'book' | 'margin' | 'cash' | 'xyz' | 'order';
+export type MaxBound = 'book' | 'margin' | 'cash' | 'xyz' | 'order' | 'position';
 
 /** How the ticket names each bound after the size. */
 export const MAX_BOUND: Readonly<Record<MaxBound, string>> = {
@@ -186,6 +190,7 @@ export const MAX_BOUND: Readonly<Record<MaxBound, string>> = {
   cash: 'cash',
   xyz: 'XYZ held',
   order: 'max order',
+  position: 'position',
 };
 
 /** A market order's max size and the limit that binds it (QA 87). */
@@ -204,19 +209,45 @@ export interface MarketMax {
   readonly by: 'margin' | 'cash' | 'xyz' | null;
   /** The lots the side holds. */
   readonly depth: bigint;
-  /** The side's worst price in ticks: a size past the depth takes its rest there. */
-  readonly worst: bigint;
+  /** The limit in ticks the venue gives a market order now, which it reserves at. */
+  readonly limit: bigint;
+}
+
+/**
+ * What a reduce only order of `side` may still close (QA N41): the
+ * position it reduces, less the account's open orders on that side, in
+ * lots; 0 when the side does not reduce. The venue holds back only the
+ * reduce only ones, which the account view does not tell apart, so this
+ * is never more than the venue takes.
+ */
+export function reducible(
+  position: bigint,
+  resting: readonly {
+    readonly instrument: number;
+    readonly side: unknown;
+    readonly leaves: bigint;
+  }[],
+  instrument: number,
+  side: OrderSide,
+): bigint {
+  const held = side === 'sell' ? position : -position;
+  const left = resting
+    .filter((o) => o.instrument === instrument && o.side === side)
+    .reduce((a, o) => a - o.leaves, held);
+  return left > 0n ? left : 0n;
 }
 
 /**
  * A market order's max size (QA 85, 87): the smaller of what the side of
  * the book holds (a market order's unfilled rest is cancelled) and the
- * largest size the account admits, with the limit that binds. The
- * account's limit is searched up to the max order size, each size at its
- * own walked average; a size past the depth is priced as if its rest
- * filled at the side's worst price (the client does not know the venue's
- * collar), so it is the margin the book's own prices allow. `null` when
- * the side holds nothing.
+ * largest size the account admits, with the limit that binds. The venue
+ * reserves a market order at its collar limit, not at the prices it fills
+ * at (`collarLimit`), so the account's limit is searched there, up to the
+ * max order size (QA N40: at the walked average it was a size the venue
+ * refused). A size that only reduces the position is tested on its loss at
+ * the prices it can fill at, as the venue does: its walked average, the
+ * rest past the depth at the side's worst price. `null` when the side
+ * holds nothing.
  */
 export function marketMaxSize(
   env: PreviewEnv,
@@ -229,15 +260,20 @@ export function marketMaxSize(
   const all = walkBook(levels, depth, i);
   if (levels === undefined || all === null) return null;
   const buy = side === 'buy';
-  let worst: bigint | null = null;
+  let best: bigint | null = null;
+  let last: bigint | null = null;
   for (const l of levels) {
-    if (l.qty > 0n && (worst === null || (buy ? l.price > worst : l.price < worst)))
-      worst = l.price;
+    if (l.qty <= 0n) continue;
+    if (best === null || (buy ? l.price < best : l.price > best)) best = l.price;
+    if (last === null || (buy ? l.price > last : l.price < last)) last = l.price;
   }
-  if (worst === null) return null;
-  const last = worst;
+  if (best === null || last === null) return null;
+  const [limit, worst] = [collarLimit(best, side), last];
+  const reduces =
+    i.kind === 'Spot' ? 0n : reducible(acct.positions.get(i.id) ?? 0n, acct.resting, i.id, side);
   const priceOf = (n: bigint): bigint | null => {
-    if (n > depth) return walkPrice({ ticks: all.ticks + (n - depth) * last, filled: n }, buy);
+    if (n > reduces) return limit;
+    if (n > depth) return walkPrice({ ticks: all.ticks + (n - depth) * worst, filled: n }, buy);
     const w = walkBook(levels, n, i);
     return w === null || w.filled !== n ? null : walkPrice(w, buy);
   };
@@ -259,16 +295,16 @@ export function marketMaxSize(
   }
   const cap = depth < i.maxQty ? depth : i.maxQty;
   if (admitted >= cap) {
-    return { qty: cap, bound: depth <= i.maxQty ? 'book' : 'order', admitted, by, depth, worst };
+    return { qty: cap, bound: depth <= i.maxQty ? 'book' : 'order', admitted, by, depth, limit };
   }
-  return { qty: admitted, bound: by ?? 'margin', admitted, by, depth, worst };
+  return { qty: admitted, bound: by ?? 'margin', admitted, by, depth, limit };
 }
 
 /** The title of a market order's max size: both limits and the one that binds (QA 87). */
 export function marketMaxTitle(m: MarketMax, i: Instrument, buy: boolean): string {
   const q = (n: bigint) => showQuantity(n as Lots, i.lot);
   const side = buy ? 'asks' : 'bids';
-  const worst = showExact(exactMul(exactInt(m.worst), exact(i.tick)), priceDecimals(i.tick));
+  const limit = showExact(exactMul(exactInt(m.limit), exact(i.tick)), priceDecimals(i.tick));
   const account =
     m.by === 'cash'
       ? 'the cash'
@@ -287,8 +323,68 @@ export function marketMaxTitle(m: MarketMax, i: Instrument, buy: boolean): strin
     m.admitted >= i.maxQty
       ? `${account} admits up to the max order size (${q(i.maxQty)})`
       : `${account} admits ${q(m.admitted)}`;
-  return `The largest size the venue would admit now and the book can fill: ${binds}. The ${side} hold ${q(m.depth)}; ${admits}, each size at its average price walking the ${side} and, past what they hold, the rest at their worst price ${worst}. A market order's unfilled rest is cancelled`;
+  return `The largest size the venue would admit now and the book can fill: ${binds}. The ${side} hold ${q(m.depth)}; ${admits}, at the limit the venue gives a market order now, ${limit} (the best ${buy ? 'ask plus' : 'bid less'} ${showQuantity(MARKET_COLLAR as Lots, ONE)} ticks). A market order's unfilled rest is cancelled`;
 }
+
+const ONE = '1' as PublishedDecimal;
+
+/** An order's max size: what the ticket's Max size row shows and its Max button enters (QA N40). */
+export interface TicketMax {
+  readonly qty: bigint;
+  /** The limit that binds it, when the row names one. */
+  readonly bound: MaxBound | null;
+  /** A market order's limits, for the title. */
+  readonly market: MarketMax | null;
+}
+
+/**
+ * The one max size of the ticket (QA N40): at the limit price, the largest
+ * size the venue would admit now; for a market order also at most what the
+ * book fills; for a reduce only order what it can reduce (QA N41), whatever
+ * the book holds. `null` with no price or an empty side.
+ */
+export function ticketMax(
+  env: PreviewEnv,
+  acct: PreviewAccount,
+  i: Instrument,
+  side: OrderSide,
+  terms: {
+    readonly ordType: OrdType;
+    /** The limit in ticks; `null` while it does not parse. */
+    readonly price: bigint | null;
+    readonly levels: WalkLevels | undefined;
+    readonly reduceOnly: boolean;
+  },
+): TicketMax | NotHere | null {
+  const { ordType, price, levels, reduceOnly } = terms;
+  if (reduceOnly) {
+    const room = reducible(acct.positions.get(i.id) ?? 0n, acct.resting, i.id, side);
+    const cap = room < i.maxQty ? room : i.maxQty;
+    // At market the venue clips a loss the account cannot pay, it does not refuse the size.
+    const most =
+      ordType === 'market' || price === null
+        ? cap
+        : maxSize(env, acct, { instrument: i.id, side, price }, cap);
+    if (most === 'missing') return most;
+    const qty = most === 'venue' ? cap : most;
+    const bound = qty === room ? 'position' : qty === i.maxQty ? 'order' : 'margin';
+    return { qty, bound, market: null };
+  }
+  if (ordType === 'market') {
+    const m = marketMaxSize(env, acct, levels, i, side);
+    return typeof m === 'object' && m !== null ? { qty: m.qty, bound: m.bound, market: m } : m;
+  }
+  if (price === null) return null;
+  const most = maxSize(env, acct, { instrument: i.id, side, price }, i.maxQty);
+  return typeof most === 'bigint' ? { qty: most, bound: null, market: null } : most;
+}
+
+/** What the ticket's estimates and its Max read of the market, so they change together (QA N40). */
+export const ticketKeys = (i: Pick<Instrument, 'id'>, atMarket: boolean): string[] => [
+  `mark:${String(i.id)}`,
+  'reference',
+  ...(atMarket ? [`book:${String(i.id)}`, 'connection'] : []),
+];
 
 /** The estimate rows of the ticket. */
 export function TicketPreview({
@@ -300,6 +396,7 @@ export function TicketPreview({
   price,
   qty,
   levels,
+  reduceOnly = false,
 }: {
   account: AccountStore;
   market: MarketStore | undefined;
@@ -313,7 +410,10 @@ export function TicketPreview({
    * sell); `undefined` while it is stale or missing: the estimates walk it.
    */
   levels?: WalkLevels | undefined;
+  /** Reduce only: the max size is what the order can reduce. */
+  reduceOnly?: boolean;
 }) {
+  useStoreKeys(market, ticketKeys(i, ordType === 'market'));
   // Before the welcome nothing is known yet; after it, a server that
   // sends no `economics` does not publish them.
   if (market === undefined || account.decimals() === null) {
@@ -380,16 +480,10 @@ export function TicketPreview({
     p === null || n === null || acct === null
       ? null
       : admission(env, acct, { instrument: i.id, side, price: p, qty: n });
-  const marketMost = acct === null || !atMarket ? null : marketMaxSize(env, acct, levels, i, side);
-  const bound = typeof marketMost === 'object' ? marketMost : null;
   const most =
     acct === null
       ? null
-      : atMarket
-        ? (bound?.qty ?? (marketMost as NotHere | null))
-        : p === null
-          ? null
-          : maxSize(env, acct, { instrument: i.id, side, price: p }, i.maxQty);
+      : ticketMax(env, acct, i, side, { ordType, price: atMarket ? null : p, levels, reduceOnly });
   const venue = verdict === 'venue' || most === 'venue';
   // A cash-funded buy its cash refuses: the figures are cash, not margin.
   const cashCase = typeof verdict === 'object' && verdict !== null && verdict.cash === true;
@@ -480,12 +574,14 @@ export function TicketPreview({
                 ? { value: '—', title: 'The collateral view or a mark is not here yet' }
                 : dash
               : {
-                  value: showQuantity(most as Lots, i.lot),
-                  why: bound === null ? undefined : MAX_BOUND[bound.bound],
+                  value: showQuantity(most.qty as Lots, i.lot),
+                  why: most.bound === null ? undefined : MAX_BOUND[most.bound],
                   title:
-                    bound === null
-                      ? 'The largest size the venue would admit now at this price'
-                      : marketMaxTitle(bound, i, buy),
+                    most.market !== null
+                      ? marketMaxTitle(most.market, i, buy)
+                      : reduceOnly
+                        ? 'Reduce only: the position this side can reduce, less your open orders on this side'
+                        : 'The largest size the venue would admit now at this price',
                 })}
           />
         </>

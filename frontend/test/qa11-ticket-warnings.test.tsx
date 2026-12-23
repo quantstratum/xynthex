@@ -179,27 +179,30 @@ describe('63: a stop already across says so first and prices its child near the 
 });
 
 describe('64: a limit far from the market warns and asks before it goes', () => {
-  it('more than 5% from the mark: through the market on the side that takes, away on the other', () => {
+  it('more than 5% from the mark: beyond the price band on the side that takes, away on the other', () => {
     const { market, instrument: i } = trading();
     expect(FAR_PERCENT).toBe(5n);
     const far = (price: number, side: 'buy' | 'sell') =>
       farPriceNote(i, BigInt(price) as Ticks, side, market);
     expect(far(150000, 'buy')).toEqual({
-      text: 'Limit 48.7% through the market: fills like a market order',
-      short: 'Limit 48.7% through the market',
-      detail: '1,500.00 against the mark 1,009.00',
+      text: 'Rejected above 1,059.45, where the price band ends',
+      short: 'Beyond the price band (1,059.45)',
+      detail: '1,500.00 against the mark 1,009.00, 48.7% through the market',
       through: true,
+      ask: true,
     });
     expect(far(70000, 'buy')?.text).toBe('Limit 30.6% away from the market');
     expect(far(150000, 'sell')?.text).toBe('Limit 48.7% away from the market');
-    expect(far(70000, 'sell')?.text).toBe(
-      'Limit 30.6% through the market: fills like a market order',
-    );
-    // 5% exactly is near; a tick past it is far.
-    expect(far(105945, 'buy')).toBeNull();
-    expect(far(105946, 'buy')?.text).toBe(
-      'Limit 5.0% through the market: fills like a market order',
-    );
+    expect(far(70000, 'sell')?.text).toBe('Rejected below 958.55, where the price band ends');
+    // 5% exactly is inside the band, and said without asking; a tick past it is beyond.
+    expect(far(105945, 'buy')).toMatchObject({
+      text: 'Limit 5.0% through the market: fills like a market order',
+      ask: false,
+    });
+    expect(far(105946, 'buy')).toMatchObject({
+      text: 'Rejected above 1,059.45, where the price band ends',
+      ask: true,
+    });
     expect(far(100800, 'buy')).toBeNull();
   });
 
@@ -216,11 +219,9 @@ describe('64: a limit far from the market warns and asks before it goes', () => 
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '1' } });
     // The same line, not one added under the price.
     expect(form.querySelector(`.${styles.sendNote}`)).toBe(note);
-    expect(note.textContent.trim()).toBe(
-      'Limit 48.7% through the market: fills like a market order',
-    );
+    expect(note.textContent.trim()).toBe('Rejected above 1,059.45, where the price band ends');
     expect(note.getAttribute('title')).toBe(
-      'Limit 48.7% through the market: fills like a market order (1,500.00 against the mark 1,009.00)',
+      'Rejected above 1,059.45, where the price band ends (1,500.00 against the mark 1,009.00, 48.7% through the market)',
     );
     expect(note.firstElementChild?.className).toContain(ui.sell);
     expect(
@@ -234,7 +235,7 @@ describe('64: a limit far from the market warns and asks before it goes', () => 
     const ask = screen.getByRole('alertdialog', { name: 'Send the order anyway' });
     expect(ask.className).toContain(styles.confirmOver);
     expect(ask.parentElement?.className).toContain(ui.stickySubmit);
-    expect(ask.textContent).toContain('Limit 48.7% through the market: fills like a market order.');
+    expect(ask.textContent).toContain('Rejected above 1,059.45, where the price band ends.');
     expect(ask.textContent).toContain('1,500.00 against the mark 1,009.00');
     expect(document.activeElement).toBe(within(ask).getByRole('button', { name: 'Edit price' }));
     expect(shape(form)).toBe(before);
@@ -256,12 +257,14 @@ describe('64: a limit far from the market warns and asks before it goes', () => 
     expect(newOrders(os)[0]).toMatchObject({ side: 'buy', ordType: 'limit', price: '150000' });
   });
 
-  it('a limit within 5% sends at once, with no warning', () => {
+  it('a limit within 5% sends at once; the line only says it fills like a market order', () => {
     const { os } = ticket();
     fireEvent.change(screen.getByLabelText('price'), { target: { value: '1050' } });
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '1' } });
     const form = screen.getByRole('form', { name: 'order ticket' });
-    expect(form.querySelector(`.${styles.sendNote}`)?.textContent).toBe('');
+    expect(form.querySelector(`.${styles.sendNote}`)?.textContent.trim()).toBe(
+      'Limit 4.1% through the market: fills like a market order',
+    );
     fireEvent.click(screen.getByRole('button', { name: SEND }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(newOrders(os)).toHaveLength(1);

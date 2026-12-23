@@ -24,11 +24,13 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import type { MarketClient } from '../client/market';
 import type { OrdersClient } from '../client/orders';
@@ -1331,6 +1333,56 @@ export function scrollAtmIntoView(wrap: HTMLElement | null): number | null {
 }
 
 /**
+ * A chain wider than its panel opens on its prices, not on the calls'
+ * greeks: scrolled sideways so the call's Bid, Mark and Ask and
+ * the strike are the first columns seen, or both sides' prices centred on
+ * the strike where they all fit. Returns the new scrollLeft, or null when
+ * the whole table fits.
+ */
+export function scrollPricesIntoView(wrap: HTMLElement | null): number | null {
+  if (wrap === null || wrap.scrollWidth <= wrap.clientWidth) return null;
+  const head = (name: string) => wrap.querySelector(`thead th[aria-label="${name}"]`);
+  const first = head('call bid')?.getBoundingClientRect();
+  const last = head('put bid')?.getBoundingClientRect();
+  if (first === undefined || last === undefined) return null;
+  const start = first.left - wrap.getBoundingClientRect().left + wrap.scrollLeft;
+  const spare = wrap.clientWidth - (last.right - first.left);
+  wrap.scrollLeft = Math.max(0, Math.floor(start - Math.max(0, spare) / 2));
+  return wrap.scrollLeft;
+}
+
+/**
+ * {@link scrollPricesIntoView} when `of` changes (the expiry, the columns)
+ * and as the panel or the table changes width, until the user scrolls or
+ * touches the table.
+ */
+function usePricesInView(of: string): RefObject<HTMLDivElement | null> {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const wrap = ref.current;
+    if (wrap === null) return;
+    let byHand = false;
+    const place = () => {
+      if (!byHand) scrollPricesIntoView(wrap);
+    };
+    const hand = () => {
+      byHand = true;
+    };
+    const kinds = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+    for (const k of kinds) wrap.addEventListener(k, hand, { passive: true });
+    place();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    ro?.observe(wrap);
+    if (wrap.firstElementChild !== null) ro?.observe(wrap.firstElementChild);
+    return () => {
+      for (const k of kinds) wrap.removeEventListener(k, hand);
+      ro?.disconnect();
+    };
+  }, [of]);
+  return ref;
+}
+
+/**
  * The chain beside an option on the Trade screen: the chain screen's
  * expiry strip, strike window and rows (bid, mark, ask; no greeks), with
  * the forward line, at the instrument's display precision.
@@ -1574,6 +1626,7 @@ export function OptionsChain({
     keep({ ...prefs, window: WINDOWS[w]?.id ?? 'atm6' });
   };
   const [contractOpen, setContractOpen] = useState(true);
+  const tableRef = usePricesInView(`${String(chosen)} ${columns.join(' ')}`);
   const forward = chosen === null ? null : (store.forward(chosen)?.value ?? null);
   const index = store.indexValue()?.value ?? null;
   const cache = useMemo(() => new Map<string, ChainRow>(), []);
@@ -1690,7 +1743,7 @@ export function OptionsChain({
             <span className={ui.spacer} />
             <span className={styles.puts}>Puts</span>
           </div>
-          <div className={styles.tableWrap}>
+          <div className={`${styles.tableWrap} ${styles.wideRows}`} ref={tableRef}>
             <table className={styles.table}>
               <caption className={styles.srOnly}>
                 Calls on the left, strike in the middle, puts on the right;{' '}
