@@ -16,6 +16,10 @@ which the plan closes positions is a run parameter, `liq.order`
 (section 4.1 below). The default is the order the plan has today, so
 no golden moves.
 
+Amended 2026-12-22 by feat/liquidation-impact: the live market (the
+`serve` presets `seconds`, `short` and `continuous`) runs with
+liquidation and the insurance fund on (section 4.2 below).
+
 ## Decision
 
 ### 1. The plan decisions and the owner decisions
@@ -311,6 +315,53 @@ declares `cash-first` is refused at validation until a margin-rs
 release supports the ordering; the follow up of XM6-19, not XM6-19,
 takes margin-rs from that release (X-M6 plan section 4, "margin-rs ordering option").
 `largest-mm` needs nothing new.
+
+### 4.2 The live market (feat/liquidation-impact)
+
+Until 1.2.23 the `serve` presets ran with `liq.*` and the fund unset:
+`xynthex-m2/3` cancelled the risk increasing orders of an account that
+is not `Healthy`, but nothing closed a position, however far under
+water. The presets `seconds`, `short` and `continuous` now declare
+(`RFullConfig::with_live_liquidation`):
+
+| Parameter | Live value | Why |
+|---|---|---|
+| `liq.max_slippage` | 0.05 | the default of section 3 |
+| `liq.max_levels` | 10 | the levels the layered base maker rests a side |
+| `liq.target` | `Maintenance` | the default: a pass closes what brings the account back above `mm` (the `Default` exit of ECON 11.1), not the whole book of a trader who is merely short of margin |
+| `liq.order` | `largest-mm` | the default; `cash-first` stays refused until the margin-rs release (XM6-19) |
+| `insurance.endowment_usdc` | 1,000,000 | a tenth of one agent's 10,000,000 USDC (`AGENT_CASH`), R-M3's covered variant's |
+| `adl.max_shift` | 0.10 | the default (O2) |
+
+**Who it applies to.** Every account the core margins: external accounts
+(guests, Google users, accounts carried across runs, ADR 0026) and the
+agents. The agents do not reach it in practice: every agent is endowed
+with 10,000,000 USDC (`AGENT_CASH`) and each maker also with the whole
+notional of its inventory limit (`maker_endowment`); in the measured
+runs of the preset (section 2.1 of ADR 0017, ten minutes each, and the
+hour of the release gate) no agent is due. A pass
+cancels the account's resting orders, closes its positions with
+privileged IOC orders (session 0 in the account's reports), draws on the
+fund for a shortfall once flat, and ends with an outcome; the web app
+shows the status, the outcome and the closing fills (Margin and risk,
+Account events, and a notice above the positions).
+
+**Across runs.** The fund is a run's: each run posts its endowment at
+`t_0` from `EXTERNAL`, like every agent's, and a draw lasts the run.
+Accounts carry their balances and positions (ADR 0026) and are margined
+afresh at the new marks, so an account carried short of margin is due at
+the first view of the next run. Liquidation, the fund and their
+parameters are not part of the soft continuity identity
+(`scenario_identity`): they change no calendar, price or listing, so the
+first run after the upgrade continues `carry.json` and
+`account_carry.json`.
+
+**Record.** `liq.*` and the fund are the risk record of the R-FULL
+initial config block, which every version from 2 carries (R-M3's
+liquidation variants write it), so the change needs no new version: a
+run recorded before has no `liq` and no fund in it and replays and
+re-simulates as it ran. `liq.order` is not in the record, as before:
+`largest-mm` is the only order a run can declare.
 
 ### 5. Auto-deleveraging
 

@@ -185,10 +185,11 @@ fn the_continuous_configuration_is_checked() {
 
 #[test]
 fn the_serve_preset_continuous_has_no_end() {
-    // QA N25: `serve` admits under `xynthex-m2/3` unless told otherwise.
+    // QA N25: `serve` admits under `xynthex-m2/3` unless told otherwise;
+    // feat/liquidation-impact: it liquidates.
     let served = |mut c: RFullConfig| {
         c.margin_rule = xynthex_core::scenario_margin::MarginRule::M2V3;
-        c
+        c.with_live_liquidation()
     };
     let cfg = xynthex_scenarios::serve::parse_config(
         r#"{ "run_dir": "r", "speed": "1",

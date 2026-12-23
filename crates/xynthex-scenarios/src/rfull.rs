@@ -319,6 +319,16 @@ pub struct RFullConfig {
     /// schema [`crate::run_files::RFULL_CONFIG_SCHEMA_FEEDBACK`]) and
     /// covered by the scenario hash.
     pub feedback: Feedback,
+    /// The half life of a transient feedback impact, in fundamental steps
+    /// (ADR 0017 amendment, feat/liquidation-impact;
+    /// [`LinearImpactTerm::with_half_life`]): each step's impact decays
+    /// geometrically, half of it in this many steps. Only with
+    /// `linear-impact` and a taker profile with the arbitrage desks' terms
+    /// (the `serve` presets `seconds` and `short`); `None` keeps every
+    /// step's impact for good, as every run recorded before. Recorded as
+    /// fundamental block version
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT`].
+    pub impact_half_life: Option<u32>,
     /// The controlled agents of a lockstep run (XM6-22; ADR 0016 sections
     /// 3 and 13; DES-MARL 3): agents [`CONTROLLED_FIRST`] onwards, each on
     /// its own account of the same number, endowed as every agent. `None`
@@ -404,6 +414,48 @@ pub const MAX_CARRIED_WINDOWS: usize = 64;
 /// account's open positions, so a crafted manifest cannot make a replay
 /// arbitrarily slow.
 pub const MAX_CARRIED: usize = 65_536;
+
+/// The live market's `liq.*` (feat/liquidation-impact; ADR 0014 sections 3
+/// and 4.1): the default slippage cap of 5 % from the mark, ten levels a
+/// book offered to the plan, the `Maintenance` target (the `Default` exit
+/// condition of ECON 11.1, so a pass closes only what brings the account
+/// back above maintenance) and the default `largest-mm` order (XM6-19:
+/// `cash-first` is refused until the margin-rs release that supports it).
+pub const LIVE_LIQUIDATION: LiquidationParams = LiquidationParams {
+    max_slippage: Decimal::from_parts(5, 0, 0, false, 2),
+    max_levels: 10,
+    target: xynthex_core::liquidation::Target::Maintenance,
+    order: xynthex_core::liquidation::Order::LargestMm,
+};
+
+/// The live market's insurance fund (ADR 0014 section 4; ECON 10.5): an
+/// endowment of 1,000,000 USDC posted at each run's `t_0`, and the default
+/// ADL price cap `adl.max_shift = 0.10`. A run is endowed afresh: the
+/// fund is a run's, not an account's, so it is not carried (ADR 0026).
+pub const LIVE_FUND: FundParams = FundParams {
+    endowment: 1_000_000_000_000,
+    max_shift: Decimal::from_parts(10, 0, 0, false, 2),
+};
+
+/// The live market's order flow impact (feat/liquidation-impact; ADR 0017
+/// section 2 and its amendment): `lambda = 0.000003` log return per XYZ
+/// of signed taker volume on spot, the perpetual and the dated futures, so
+/// a 1,000 lot (1,000 XYZ) perpetual market order moves the index by about
+/// 30 bp at once, with a cap of 2 % a step.
+pub const LIVE_IMPACT: xynthex_driver::fundamental::LinearImpactParams =
+    xynthex_driver::fundamental::LinearImpactParams {
+        lambda: Decimal::from_parts(3, 0, 0, false, 6),
+        instruments: xynthex_driver::fundamental::FeedbackKinds::DEFAULT
+            .with(xynthex_driver::fundamental::FeedbackKinds::FUTURE),
+        cap: Decimal::from_parts(2, 0, 0, false, 2),
+    };
+
+/// The half life of the live impact, in fundamental steps: 600 steps of
+/// 100 ms, one minute.
+pub const LIVE_IMPACT_HALF_LIFE: u32 = 600;
+
+/// The longest transient impact half life a run declares, in steps.
+pub const MAX_IMPACT_HALF_LIFE: u32 = 100_000_000;
 
 /// The settings of a continuous run (XM9-M4), declared in its manifest and
 /// reported in the world status (design 13 item 5).
@@ -1244,6 +1296,11 @@ pub struct NoiseFocus {
 /// market buys of `lots` perpetual lots each, the first at `start + at`
 /// and then every `every` (the makers' depth refills in between), and
 /// holds them, so the declared jump kernel takes it below maintenance.
+///
+/// With the live taker population (feat/liquidation-impact) it is the
+/// scripted account of the live market's release tests: an underwater
+/// account to liquidate, or one large market order to measure the order
+/// flow impact with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Levered {
     /// Its USDC endowment, in cash quanta.
@@ -1304,6 +1361,7 @@ impl RFullConfig {
             external_feeds: Vec::new(),
             library: None,
             feedback: Feedback::Exogenous,
+            impact_half_life: None,
             controlled: None,
             baselines: None,
             market: None,
@@ -1510,6 +1568,32 @@ impl RFullConfig {
         Self {
             noise_traders: u32::try_from(profile.noise.len()).unwrap_or(u32::MAX),
             takers: Some(profile),
+            ..self
+        }
+    }
+
+    /// This run with liquidation on as the live market runs it
+    /// (feat/liquidation-impact; ADR 0014 amendment): [`LIVE_LIQUIDATION`]
+    /// and the insurance fund [`LIVE_FUND`]. Recorded in the risk record of
+    /// the initial config block, which every R-FULL version from 2 carries,
+    /// so no version moves.
+    #[must_use]
+    pub fn with_live_liquidation(self) -> Self {
+        Self {
+            liquidation: Some(LIVE_LIQUIDATION),
+            fund: Some(LIVE_FUND),
+            ..self
+        }
+    }
+
+    /// This run with the live order flow impact (feat/liquidation-impact;
+    /// ADR 0017 amendment): `linear-impact` over [`LIVE_IMPACT`], decaying
+    /// with a half life of [`LIVE_IMPACT_HALF_LIFE`] steps.
+    #[must_use]
+    pub fn with_live_impact(self) -> Self {
+        Self {
+            feedback: Feedback::LinearImpact(LIVE_IMPACT),
+            impact_half_life: Some(LIVE_IMPACT_HALF_LIFE),
             ..self
         }
     }
@@ -1758,6 +1842,18 @@ impl RFullConfig {
         if self.feedback.validate().is_err() {
             return Err("feedback");
         }
+        // A transient impact needs the term and is recorded beside the
+        // arbitrage desks' terms (fundamental block version 18).
+        if let Some(h) = self.impact_half_life
+            && (h == 0
+                || h > MAX_IMPACT_HALF_LIFE
+                || !matches!(self.feedback, Feedback::LinearImpact(_))
+                || self.continuous.is_some()
+                || self.market.is_none()
+                || !self.takers.as_ref().is_some_and(|t| t.arbitrage.is_some()))
+        {
+            return Err("feedback.half_life");
+        }
         // Each counted kind's `lot * contract_size` in the run's listing has
         // at most 9 decimals (ADR 0017 section 2 (c)).
         if let Feedback::LinearImpact(p) = self.feedback {
@@ -1877,7 +1973,6 @@ impl RFullConfig {
                 || self.noise_focus.is_some()
                 || self.library.is_some()
                 || self.controlled.is_some()
-                || self.levered.is_some()
             {
                 return Err("takers");
             }
@@ -2715,7 +2810,15 @@ impl RFullHooks {
             FUNDAMENTAL_STREAM,
         )
         .expect("fundamental");
-        let fundamental = LiveFundamental::new(fundamental, cfg.feedback.term().expect("feedback"));
+        let term = cfg
+            .feedback
+            .term()
+            .expect("feedback")
+            .map(|t| match cfg.impact_half_life {
+                Some(h) => t.with_half_life(h).expect("feedback.half_life"),
+                None => t,
+            });
+        let fundamental = LiveFundamental::new(fundamental, term);
         let inbound = k.inbound_latency;
         let ids: Vec<InstrumentId> = (0..BOOKS).map(InstrumentId).collect();
         let mut feeds = Vec::new();

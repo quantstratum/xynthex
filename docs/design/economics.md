@@ -2003,6 +2003,14 @@ ADR 0014 decides this section. DES-CORE 2.2 and 8.3.4 fix where it runs
 (sub-step 2.9, after the collateral views of the same `t`) and the
 order of its outputs. This section states the money.
 
+The live market (the `serve` presets `seconds`, `short` and
+`continuous`, feat/liquidation-impact) runs it with `liq.target`
+`Maintenance`, `liq.max_slippage` 0.05, `liq.max_levels` 10, the
+`largest-mm` order, an `INSURANCE` endowment of 1,000,000 USDC posted
+at each run's `t_0` and `adl.max_shift` 0.10 (ADR 0014 section 4.2).
+The fund is a run's and is not carried; the accounts' balances and
+positions are (ADR 0026).
+
 **Due.** An account is due when its 2.8 view has `state != Healthy`,
 that is `collateral < mm` or `cash_usdc < 0` or `equity < 0`, and it
 has work: an open futures, perp or option position, at least one spot

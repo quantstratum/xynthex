@@ -88,7 +88,16 @@ A cash balance below zero at a run's end (a loss beyond the account's
 collateral) is not carried as a debt: the next run starts it at zero.
 Margin is computed afresh on the carried positions at the new marks, so
 an account that is short of margin is liquidated in the new run as in
-any other. A run that ends in a failure, or a run that does not continue
+any other.
+
+The live market liquidates: when an account's collateral falls below its
+maintenance margin, the venue cancels its resting orders and closes its
+positions at the market (fills with session 0) until it is healthy
+again; a loss beyond the account's cash is covered by the run's
+insurance fund. The web app says so above the positions, in Margin and
+risk and in Account events. Prices also move with the order flow: a
+large market order moves the index, and with it every quote, by about
+30 bp per 1,000 XYZ, and the move fades over a few minutes. A run that ends in a failure, or a run that does not continue
 the previous one (the operator starts the venue over), starts the
 accounts from their opening balance plus their deposits, with no
 positions.
