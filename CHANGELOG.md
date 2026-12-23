@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.27] - 2026-12-23
+
 ### Fixed
 
 - On a phone (under 760 px) the preferences opened from the rail in Trade and Portfolio were painted under the chart bar and the cards, which took the clicks on the options and on Done (QA N38). The rail is sticky there, so it is a stacking context, and it had no level of its own: it now sits over the panels and under the top bar's menus. The candle chart's pane separators had the same fault the other way (the chart library puts them at level 50): they were over the instrument picker and took clicks meant for its rows; they stay in the chart now. The picker also fits a 320 px window, which it scrolled sideways.
