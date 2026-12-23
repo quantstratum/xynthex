@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.29] - 2026-12-23
+
 ### Changed
 
 - `POST /api/v1/orders` with a limit order and no `price`, or `"0"`, is now 400 `InvalidPrice` naming `price`, as a trigger's limit child already was; it reached the venue and came back 422 `ZeroPrice`. The WebSocket, FIX and SBE edges keep the venue's answer.
