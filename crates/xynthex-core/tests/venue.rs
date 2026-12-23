@@ -358,7 +358,7 @@ fn scenario() -> Vec<String> {
             for (id, bid, ask) in [
                 (PERP, 9_990, 10_010),
                 (FUT, 10_000, 10_020),
-                (CALL, 500, 520),
+                (CALL, 480, 500),
                 (PUT, 480, 500),
                 (SPOT, 9_995, 10_005),
             ] {
@@ -4941,9 +4941,13 @@ fn qa_n32_a_leveraged_perp_sale_cannot_draw_the_fund() {
     assert_eq!(trades(&out), [(PERP, Ticks(bid), Lots(40))]);
     assert!(r.fund() < FUND - 20 * USDC);
 
-    let (r, out, _, _, _) = attack(MarginRule::M2V4, false);
+    // A is still solvent and B was paid nothing. (Then the venue closes A,
+    // here at B's bid for want of another: a liquidation's slippage from a
+    // gap past maintenance, which no admission rule removes.)
+    let (_, out, end, _, _) = attack(MarginRule::M2V4, false);
     assert!(insufficient(&out, 3), "{out:?}");
-    assert!(r.fund() >= FUND);
+    assert!(trades(&out).is_empty());
+    assert!(view_of(&end, TAKER).unwrap().equity > 100 * USDC);
 
     let (r, out, end, bid, low) = attack(MarginRule::M2V4, true);
     assert_eq!(trades(&out), [(PERP, Ticks(bid), Lots(40))]);
@@ -4963,6 +4967,9 @@ fn qa_n32_an_immediate_reduction_is_clipped_to_what_the_account_can_pay() {
     let mark = r.mark(PERP);
     r.step(sec(2), order(MM, 3, PERP, Side::Buy, 9_200, 10, Tif::Gtc));
     let low: u128 = 8_900;
+    // A FOK that the clip leaves short is refused for its collateral.
+    let out = r.step(sec(2), order(TAKER, 4, PERP, Side::Sell, low, 40, Tif::Fok));
+    assert!(insufficient(&out, 4), "{out:?}");
     // 40 lots offered, 10 bid: the rest is cancelled as an IOC's.
     let cash = r.cash(TAKER);
     let out = r.step(sec(2), order(TAKER, 3, PERP, Side::Sell, low, 40, Tif::Ioc));
@@ -4983,9 +4990,6 @@ fn qa_n32_an_immediate_reduction_is_clipped_to_what_the_account_can_pay() {
     };
     assert!(left(limit) >= 0 && left(limit - 1) < 0, "{limit}");
     assert_eq!(r.q(TAKER, PERP), 30);
-    // A FOK that the clip leaves short is refused for its collateral.
-    let out = r.step(sec(2), order(TAKER, 4, PERP, Side::Sell, low, 30, Tif::Fok));
-    assert!(insufficient(&out, 4), "{out:?}");
 }
 
 /// A resting reduction's loss is reserved: a second one that would spend
@@ -4995,21 +4999,21 @@ fn qa_n32_an_immediate_reduction_is_clipped_to_what_the_account_can_pay() {
 #[test]
 fn qa_n32_resting_reductions_reserve_their_loss_and_are_cancelled_at_the_view() {
     let run = |rule: MarginRule| {
-        let mut r = n32(rule, 60, true);
+        let mut r = n32(rule, 72, true);
         r.open(1, PERP, Side::Buy, 10_000, 3);
-        r.open(2, FAR, Side::Sell, 1, 20);
+        r.open(2, FAR, Side::Sell, 1, 40);
         r
     };
-    // Short 20 calls worth 0 (im 20 USDC) and long 3 perps (im 30). A
-    // buy back at 4.90 costs 9.80 USDC of nearly 60.
+    // Short 40 calls worth 0 (im 40 USDC) and long 3 perps (im 30). A buy
+    // back of 20 at 4.90 costs 9.80 USDC of nearly 72.
     let mut r = run(MarginRule::M2V4);
-    let first = r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 490, 10, Tif::Gtc));
+    let first = r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 490, 20, Tif::Gtc));
     let first = accepted(&first);
-    let second = r.step(sec(1), order(TAKER, 4, FAR, Side::Buy, 100, 10, Tif::Gtc));
+    let second = r.step(sec(1), order(TAKER, 4, FAR, Side::Buy, 100, 20, Tif::Gtc));
     let second = accepted(&second);
-    // The perps fall to 85: about 15 USDC are left.
-    r.publish(2, dec!(85));
-    let out = r.step(sec(2), replace(TAKER, second, 420, 10));
+    // The perps fall to 81: about 15 USDC are left, not the 17.80 of both.
+    r.publish(2, dec!(81));
+    let out = r.step(sec(2), replace(TAKER, second, 400, 20));
     assert!(
         out.iter().any(|o| matches!(
             o,
@@ -5022,25 +5026,25 @@ fn qa_n32_resting_reductions_reserve_their_loss_and_are_cancelled_at_the_view() 
         )),
         "{out:?}"
     );
-    let out = r.step(sec(2), replace(TAKER, second, 1, 10));
+    let out = r.step(sec(2), replace(TAKER, second, 1, 20));
     assert!(
         out.iter()
             .any(|o| matches!(o, VenueOutput::Core(CoreOutput::Replaced { .. }))),
         "{out:?}"
     );
-    // At 81 about 3 USDC are left: the first order no longer fits. The
+    // At 78 about 6 USDC are left: the first order no longer fits. The
     // second, 0.01 a call, does.
-    r.publish(3, dec!(81));
+    r.publish(3, dec!(78));
     let out = r.step(sec(3), VenueInput::Step(VenueStep::Collateral));
     let reduce_only =
         |out: &[VenueOutput]| cancelled_with(out, xynthex_core::outputs::CancelReason::ReduceOnly);
     assert_eq!(reduce_only(&out), [first]);
     assert!(r.v.exchange().exchange().table().get(second).is_some());
 
-    // Under `xynthex-m2/3` both stay.
+    // Under `xynthex-m2/3` it stays.
     let mut r = run(MarginRule::M2V3);
-    r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 490, 10, Tif::Gtc));
-    r.publish(3, dec!(81));
+    r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 490, 20, Tif::Gtc));
+    r.publish(3, dec!(78));
     let out = r.step(sec(3), VenueInput::Step(VenueStep::Collateral));
     assert!(reduce_only(&out).is_empty());
 }

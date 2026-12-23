@@ -667,14 +667,15 @@ fn a_losing_fill_absorbed_by_long_option_credit_is_refused() {
 /// at 0.01 it raises requirement minus collateral (im 0 to 100, collateral
 /// up 0.1), so it takes the normal test and, the account being short of
 /// it, is refused. Before the amendment it was admitted and left im 100
-/// against collateral 10.1.
+/// against collateral 10.1. The price is beyond the option's band (ADR
+/// 0027), so the admission is tested without it.
 #[test]
 fn selling_the_long_option_credit_is_not_risk_reducing() {
     let mut r = run_under(
         10 * USDC,
         0,
         None,
-        pm_gate(true),
+        pm_gate(true).without_price_band(),
         &[(CALL, 10, 0), (PERP, -10, 10_000)],
     );
     r.call_mark = dec!(50);
@@ -717,11 +718,14 @@ fn an_option_buy_at_its_mark_into_reduce_only_is_refused() {
 }
 
 /// A plain reduction of a naked position, inside the scenario range,
-/// passes in any state: long 20 perps at 100 with collateral 40 is
-/// `ReduceOnly` (mm 100); selling 10 at 95, a loss of 50 to collateral but
-/// within the -10 % move, lowers requirement minus collateral (200 - 40 to
-/// 100 - (40 - 50)) and is admitted; selling 10 at 85, beyond the range,
-/// does not and is refused with `ReduceOnly` (XM6-20).
+/// passes in any state if the account can pay for it: long 20 perps at 100
+/// with collateral 40 is `ReduceOnly` (mm 100); selling 10 at 97, a loss of
+/// 30 to collateral but within the -10 % move, lowers requirement minus
+/// collateral (200 - 40 to 100 - (40 - 30)) and is admitted; selling 10 at
+/// 85, beyond the range, does not and is refused with `ReduceOnly`
+/// (XM6-20). Selling 10 at 95 lowers it too, but loses 50 of a collateral
+/// of 40: it was admitted and left the account 10 in debt to whoever
+/// bought (QA N32), and is refused.
 #[test]
 fn a_plain_reduction_inside_the_scenario_range_passes_in_any_state() {
     // The sell at 85 is beyond the price band (ADR 0027): the admission is
@@ -736,7 +740,11 @@ fn a_plain_reduction_inside_the_scenario_range_passes_in_any_state() {
         r.venue.exchange().admission().state(A),
         Some(xynthex_core::ledger::collateral::AccountState::ReduceOnly)
     );
-    assert!(accepted(&r.limit(A, PERP, Side::Sell, 9_500, 10)));
+    assert!(refused(
+        &r.limit(A, PERP, Side::Sell, 9_500, 10),
+        AdmissionReject::InsufficientCollateral
+    ));
+    assert!(accepted(&r.limit(A, PERP, Side::Sell, 9_700, 10)));
 }
 
 /// A credit sale split into two orders. Long 10 deep calls
@@ -744,13 +752,14 @@ fn a_plain_reduction_inside_the_scenario_range_passes_in_any_state() {
 /// bid) and is exempt: the 5 calls left still cover the perps. The second,
 /// judged with the first resting, would leave no cover once both fill, so
 /// it takes the normal test and is refused; the account stays `Healthy`.
+/// Tested without the price band, which the price is beyond.
 #[test]
 fn a_split_credit_sale_is_refused_on_its_second_order() {
     let mut r = run_under(
         10 * USDC,
         0,
         None,
-        pm_gate(true),
+        pm_gate(true).without_price_band(),
         &[(CALL, 10, 0), (PERP, -10, 10_000)],
     );
     r.call_mark = dec!(50);
