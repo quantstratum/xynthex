@@ -255,8 +255,8 @@ and the insurance fund paid the second. The margin side of the fix is
 
 **Goldens moved by it.** All but the R-M3 variants keep their input hash.
 
-- The R-M2 run goldens named above (with the RL parity episode, and the
-  tiny hash repeated in `xynthex-cli`): the `Accepted` limit of those
+- The R-M2 run goldens named above (with the tiny hash repeated in
+  `xynthex-cli`; the RL parity episode does not move): the `Accepted` limit of those
   arbitrageur legs is now the band's edge (for instance 5.13 in place of
   10.14). On tiny 1 output line of 6,708 differs, on seed 7 13 of 66,821,
   all `Accepted` limits. No trade, fill, position or balance differs.
@@ -276,8 +276,8 @@ and the insurance fund paid the second. The margin side of the fix is
   orders and replaces with feedback) are refused at that instant. The
   occurrence conditions hold as before. The options
   environment's jump crash episode (`xynthex-rl/tests/options_env.rs`)
-  moves with it. The registry entries of the scenario are reproduced by the binary of their own commit and do not
-  change.
+  moves with it. The registry entries of the scenario are reproduced
+  by the binary of their own commit and do not change.
 - The venue test `a_whole_run_settles_and_is_deterministic` bought options
   at 5.00 and 5.20 with marks near 0; the prices are now 4.60 and 4.80,
   and its hash moves with them (its 2,774 outputs do not).
