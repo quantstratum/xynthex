@@ -358,8 +358,8 @@ fn scenario() -> Vec<String> {
             for (id, bid, ask) in [
                 (PERP, 9_990, 10_010),
                 (FUT, 10_000, 10_020),
-                (CALL, 480, 500),
-                (PUT, 480, 500),
+                (CALL, 460, 480),
+                (PUT, 460, 480),
                 (SPOT, 9_995, 10_005),
             ] {
                 cl += 1;
