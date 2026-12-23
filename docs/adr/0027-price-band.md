@@ -1,6 +1,7 @@
-# ADR 0027: a price band around the mark on linear books
+# ADR 0027: a price band around the mark
 
-Status: accepted (QA 44, bug N18).
+Status: accepted (QA 44, bug N18); extended to options by QA N32 (the
+addendum at the end).
 
 ## Context
 
@@ -70,7 +71,7 @@ Status: accepted (QA 44, bug N18).
    - The mark is the venue's last published mark of the instrument
      (`Venue::marks`, the index for the spot book), the same value the
      collateral views read. An instrument with no mark yet has no band.
-   - Options are not banded here: their marks move by tens of percent in
+   - Options are not banded here (until QA N32, addendum below): their marks move by tens of percent in
      a step and a deep out of the money option's mark is a few ticks, so a
      percentage band would refuse the options makers' floor quotes. Their
      leaves keep the band they have (`LeafRefusal::PriceBand`).
@@ -218,3 +219,69 @@ maker would rest a level beyond the band at the nominal price is refused
 library scenarios, B4, R-M3 and the continuous preset keep one maker a
 book and the refill at the mark; `LIBRARY_DECISION_OFFSET` still describes
 them.
+
+## Addendum: options (QA N32)
+
+An option had no band, and that left the largest prices of the venue open
+to abuse. A call worth nothing could be bought back at 7,825.73, the ask of
+a second account of the same user: the first account ended far below zero
+and the insurance fund paid the second. The margin side of the fix is
+`xynthex-m2/4` (`docs/design/economics.md` 11.2); this is the price side.
+
+- **The band.** An option with a published mark has the band
+  `[mark - w, mark + w]`, with `w` 5 % of the index or 10 % of the mark,
+  whichever is more, rounded inwards to its tick grid
+  (`PriceBand::around_option`). `low` is at least one tick, so a sell of an
+  option marked near 0 is never beyond it. The mark can be 0: a buy then goes up to 5 % of the index. A share of the index and not of
+  the mark alone, for the reason point 1 gave: an out of the money mark is a
+  few ticks. The 10 % of the mark is for options worth more than half the
+  index: the options makers quote a share of the mark on each side (5 % in
+  the library's and B4's profile, 2 % in `serve`'s), and a put struck at
+  twice the index had its honest quotes beyond a band of 5 % of the index.
+- **The rule** is point 3's, unchanged: only the side that takes liquidity
+  is banded, a GTC order or a replace beyond it is rejected `PriceBand`, a
+  market order, an IOC or a FOK is clipped. The band an option leaf already
+  had (`LeafRefusal::PriceBand`) stays, after this one.
+- **Liquidation orders** on options are exempt. Their limits come from the
+  plan (`liq.max_slippage`), and a refusal would leave the account open.
+- **Not gated by a rule or a version**, as the linear band is not: a record
+  that holds an option order beyond the band replays differently under the
+  new core (`verify --allow-core-drift`).
+- **Who reaches it.** On the `seconds` preset as `serve` builds it (seed 7,
+  180 s, 940,116 outputs) nobody: every output line is equal to 1.2.25's
+  under `xynthex-m2/3`, the same under `xynthex-m2/4`, and no line names
+  `PriceBand`. In R-M2 only the parity arbitrageur's option legs do, whose
+  protective IOC limits are about 10.00 through the mark.
+
+**Goldens moved by it.** All but the runs with a crash (R-M3, jump crash)
+keep their input hash.
+
+- The R-M2 run goldens named above (with the tiny hash repeated in
+  `xynthex-cli`; the RL parity episode does not move): the `Accepted`
+  limit of those arbitrageur legs is now the band's edge (for instance 5.13 in place of
+  10.14). On tiny 1 output line of 6,708 differs, on seed 7 13 of 66,821,
+  all `Accepted` limits. No trade, fill, position or balance differs.
+- The three R-M3 liquidation variants (`xynthex-cli/tests/rm3.rs`), whose
+  index falls 21 % in one step (1,031.93 to 816.56). Two milliseconds
+  later the options maker, which has not yet seen the new marks, still
+  offers a put at 0.02 that is now worth 156.33. Five of its orders and
+  replaces at that instant are beyond the band and are refused; before,
+  the noise traders and the arbitrageurs could take them. The first
+  variant prints 1,929 trades in place of 1,933, so later order ids, and
+  with them the input hash, move. The draw on the fund (5,879.833767 USDC,
+  and the whole 1 USDC of the second variant) and every outcome the tests
+  check are equal.
+- The jump crash goldens (`xynthex-scenarios/tests/library.rs`, exogenous
+  and with feedback), for the same reason: the index falls from 1,000.66
+  to 779.47 in one step and two stale quotes of the options maker (four
+  orders and replaces with feedback) are refused at that instant. The
+  occurrence conditions hold as before. The options
+  environment's jump crash episode (`xynthex-rl/tests/options_env.rs`)
+  moves with it. The registry entries of the scenario are reproduced
+  by the binary of their own commit and do not change.
+- The venue test `a_whole_run_settles_and_is_deterministic` bought options
+  at 5.00 and 5.20 with marks near 0; the prices are now 4.60 and 4.80,
+  and its hash moves with them (its 2,774 outputs do not).
+- The grid checkpoint fixture: its run traded a call at 500.00 with the
+  mark at 30.00; it now trades at 30.00. The fixture is re-recorded from
+  the new state; the format did not change.

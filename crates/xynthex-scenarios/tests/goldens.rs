@@ -59,7 +59,7 @@ fn golden_rm2_short_seed_7() {
         "golden-7",
         &Rm2Config::short(7),
         "ca3becd50c559053ff5963a9c9b6b2350ecba896429afe10b0f6769be3ff7d7c",
-        "a54e1c39d99ecec163be6be50f28f0b85484bb6417d5e5a44aa7a1ebbd442f4e",
+        "cfa9b1fe881a695c7356db44b9a4dc48218b7f40bf5ccea239bdbca723cad789",
     );
 }
 
@@ -74,7 +74,7 @@ fn tiny() -> Rm2Config {
 }
 
 const TINY_INPUT: &str = "6e9932c3c528e4e4c7a4681254400827d71ced32a1902ed0f2c5d1691a093efe";
-const TINY_OUTPUT: &str = "aae7e6a75d9faf142635805102f629566984745d8db2ebf70e08942b82fcce1d";
+const TINY_OUTPUT: &str = "321a58e6ca5fd1323d15bee96bfc3aa8edd9fea4f67aedfc0b3be072700a4330";
 
 #[test]
 fn golden_rm2_tiny() {
@@ -128,7 +128,7 @@ fn golden_rm2_tiny_spot_book() {
         "golden-tiny-spot-book",
         &tiny_spot_book(),
         "f596d42b4800eda1cd4dc9560e34ac00e6c00098ecd8777e19fb4a0f6bf996e0",
-        "f4e0745e55fe3074bb5ded87f4032746150f3b23c2c643d3ac2762b7f3c7ca4d",
+        "d8cccc80391da4bee60d0342d2a58501611eb31c627497e4800e50a7725289b0",
     );
 }
 
@@ -138,7 +138,7 @@ fn golden_rm2_short_seed_8() {
         "golden-8",
         &Rm2Config::short(8),
         "00359aaf1457ea14424118b54bdeab1570f70a27a1429675afee5777ee82ef5f",
-        "8b07ca673d4216542ca0d9fff02fcc448dc7c4662ef39b42c035888d47677cc9",
+        "c511627e731b8a0aedfe96eeb7accf1531fc9383dfc74abefa57c2aba2a4437c",
     );
 }
 

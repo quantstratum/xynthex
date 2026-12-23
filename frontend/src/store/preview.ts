@@ -100,8 +100,10 @@ export type ReduceOnly = 'reduceOnly';
 /** The margin rules this client repeats, by the name the welcome publishes. */
 export const M2_RULE = 'xynthex-m2/1';
 export const M2_V2_RULE = 'xynthex-m2/2';
-/** `xynthex-m2/2`'s admission (QA N25: the `serve` default); it differs only after the views. */
+/** `xynthex-m2/2`'s admission (QA N25); it differs only after the views. */
 export const M2_V3_RULE = 'xynthex-m2/3';
+/** `xynthex-m2/3` and the loss test of a risk-reducing order (QA N32): the `serve` default. */
+export const M2_V4_RULE = 'xynthex-m2/4';
 export const SCENARIO_RULE = 'xynthex-scenario-pm/1';
 
 // ----- exact helpers -----
@@ -230,6 +232,13 @@ export interface Admission {
    * the account's cash.
    */
   readonly cash?: true;
+  /**
+   * The figures are a loss, not margin: a risk-reducing order whose loss
+   * against the mark the account cannot pay (QA N32), `required` that loss
+   * and its largest fee and `available` what the account has for it. An
+   * immediate order may still trade at the prices it can pay.
+   */
+  readonly loss?: true;
 }
 
 const healthy = (a: PreviewAccount): boolean =>
@@ -305,12 +314,59 @@ export function admission(
     return scenarioCheck(env, account, order, sp, pos, ok);
   }
   if (rule === M2_RULE) {
-    return m2Check(env, account, order, sp, pos, cashFunded, funded, reserved, ok, false);
+    return m2Check(env, account, order, sp, pos, cashFunded, funded, reserved, ok, false, false);
   }
-  if (rule === M2_V2_RULE || rule === M2_V3_RULE) {
-    return m2Check(env, account, order, sp, pos, cashFunded, funded, reserved, ok, true);
+  if (rule === M2_V2_RULE || rule === M2_V3_RULE || rule === M2_V4_RULE) {
+    const losses = rule === M2_V4_RULE;
+    return m2Check(env, account, order, sp, pos, cashFunded, funded, reserved, ok, true, losses);
   }
   return 'venue';
+}
+
+/**
+ * What an order loses against the mark if it fills at its limit, at least 0
+ * (the ledger's `order_loss`): spot is valued at the index, a spot sell
+ * counts 0, and an option with no mark is worth 0 to its buyer.
+ */
+function orderLoss(env: PreviewEnv, s: PreviewSpec, o: Omit<PreviewOrder, 'instrument'>) {
+  if (o.qty === 0n || (isSpot(s) && o.side === 'sell')) return 0n;
+  const cash = orderCash(s, o.price, o.qty, env.cashDecimals);
+  const mark = isSpot(s)
+    ? env.prices.index
+    : (env.prices.mark(s.id) ?? (isOption(s) && o.side === 'buy' ? ZERO : null));
+  if (cash === null || mark === null) return null;
+  const v = value(s, o.qty, mark, env.cashDecimals);
+  const d = o.side === 'buy' ? cash - v : v - cash;
+  return d > 0n ? d : 0n;
+}
+
+/**
+ * The loss test of a risk-reducing order (risk.rs `Gate::check_loss`): at
+ * the mark or better it passes in every state; otherwise the collateral (the
+ * equity for the sale of a long option), less the losses of the resting
+ * orders, covers its loss and largest fee.
+ */
+function lossCheck(
+  env: PreviewEnv,
+  account: PreviewAccount,
+  order: PreviewOrder,
+  sp: (id: number) => PreviewSpec,
+  fee: bigint,
+): Admission | NotHere {
+  const s = sp(order.instrument);
+  const loss = orderLoss(env, s, order);
+  if (loss === null) return 'missing';
+  let room = isOption(s) && order.side === 'sell' ? account.equity : account.collateral;
+  if (loss === 0n) return { admitted: true, required: 0n, available: room, exempt: true };
+  for (const e of account.resting) {
+    const l = orderLoss(env, sp(e.instrument), { side: e.side, price: e.price, qty: e.leaves });
+    if (l === null) return 'missing';
+    room -= l;
+  }
+  const cost = loss + fee;
+  return room >= cost
+    ? { admitted: true, required: 0n, available: room, exempt: true }
+    : { admitted: false, required: cost, available: room, exempt: false, loss: true };
 }
 
 function riskReducing(
@@ -338,6 +394,7 @@ function m2Check(
   reserved: bigint,
   ok: boolean,
   v2: boolean,
+  losses: boolean,
 ): Admission | ReduceOnly | NotHere {
   const position = pos(order.instrument);
   let room = abs(position);
@@ -357,6 +414,7 @@ function m2Check(
   const fee = funded ? 0n : maxFee(env, sp(order.instrument), order.price, order.qty);
   if (fee === null) return 'missing';
   if (riskReducing(sp(order.instrument), position, risk.side, risk.qty, reducing)) {
+    if (losses) return lossCheck(env, account, risk, sp, fee);
     return { admitted: true, required: 0n, available: account.collateral - reserved, exempt: true };
   }
   if (!ok) return 'reduceOnly';
@@ -678,7 +736,7 @@ export function liquidationPrice(
   if (!isLinear(s) || lots === 0n) return null;
   const m = env.economics.margin;
   let rate: Exact;
-  if (m.rule === M2_RULE || m.rule === M2_V2_RULE || m.rule === M2_V3_RULE) {
+  if ([M2_RULE, M2_V2_RULE, M2_V3_RULE, M2_V4_RULE].includes(m.rule)) {
     rate = exact(m.mmRate);
   } else if (m.rule !== SCENARIO_RULE || m.pm === null) {
     return null;

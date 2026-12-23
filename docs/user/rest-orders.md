@@ -183,7 +183,9 @@ IOC or a FOK is clipped to the band instead: it trades what the band
 allows, the rest is cancelled (`orderDone` with `cancelReason`
 `priceBand`), and if nothing inside the band can trade it is 422
 `PriceBand`. A buy far below the mark (or a sell far above it) still
-rests: only the side that takes liquidity is banded.
+rests: only the side that takes liquidity is banded. On an option the
+distance is 5 % of the index on either side of the option's mark, since
+the mark may be a few cents or 0, or 10 % of the mark if that is more.
 
 Margin of a resting order (QA N25). A resting order on a future, the
 perpetual or an option takes the initial margin of your position as if
@@ -193,6 +195,18 @@ below it) also needs what it would lose against the mark. When your
 account falls below its maintenance margin, at the next mark its
 resting orders that do not reduce a position are cancelled, their
 `orderDone` with `cancelReason` `reduceOnly`.
+
+Closing at a loss (QA N32). An order that reduces a position needs no
+initial margin, and at the mark or better it always passes. Priced
+through the mark, it must be payable: what it loses against the mark
+plus its fee, with what your resting orders would lose, may not exceed
+your collateral (your equity when you sell an option you hold). A
+`gtc` order or a replace that does not fit is 422
+`InsufficientCollateral`. A market order, an IOC or a FOK is clipped to the
+worst price you can pay, and is 422 `InsufficientCollateral` when nothing
+trades there. If your collateral falls while an order rests, the order is
+cancelled at the next mark once its loss no longer fits (`orderDone` with
+`cancelReason` `reduceOnly`).
 
 Post only and reduce only (ADR 0023). `postOnly` rests the order or
 rejects it: one that would trade at once is 422 `PostOnlyWouldCross`
