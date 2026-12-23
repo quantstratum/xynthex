@@ -168,8 +168,8 @@ fn library_manifests_and_their_identity() {
 }
 
 const JUMP_CRASH: (&str, &str) = (
-    "de0e7f30679c889e9ddf3afe9a4ba6154e0dfb2d7c47f00ede5a3791d56da9e2",
-    "7d88213b00cd3aa6888b6afbd7531eef83d65f35a18ac41d9c56778106b90e25",
+    "ffcebc6ab40bd8850ef7cd2bc3849c863b71bcb79640a02694c8692d93fee217",
+    "4d862761499fd2f523547cb54f9b9a69651b58e305d51a6923ad7e9d91815f35",
 );
 const VOL_SPIKE: (&str, &str) = (
     "dc6f2ee93949312fe678c8ca2a67bcdbe3a8b81a12de58fd77196e878b8c34e7",
@@ -390,8 +390,8 @@ fn golden_jump_crash_with_feedback() {
 }
 
 const JUMP_CRASH_FEEDBACK: (&str, &str) = (
-    "f981735839f35e1bd40287bb2fc4d78d7631e1e87ccda9750f741b4d5be4239a",
-    "d9b15e98ba69a62ab393e64c53441eb757a80d3455601045bfbdbf7fb8341fee",
+    "24d4ce618cc43092482c2a03692eea67c0107db10cfcaf70539b21f11b9d5a11",
+    "83f8c07765cca7b501e079a19b0b2327460df036c390dec786290128a1125e50",
 );
 
 /// The scenario hash covers the mode and each feedback parameter; the

@@ -270,6 +270,13 @@ and the insurance fund paid the second. The margin side of the fix is
   with them the input hash, move. The draw on the fund (5,879.833767 USDC,
   and the whole 1 USDC of the second variant) and every outcome the tests
   check are equal.
+- The jump crash goldens (`xynthex-scenarios/tests/library.rs`, exogenous
+  and with feedback), for the same reason: the index falls from 1,000.66
+  to 779.47 in one step and two stale quotes of the options maker (four
+  orders and replaces with feedback) are refused at that instant. The
+  occurrence conditions hold as before. The registry entries of the
+  scenario are reproduced by the binary of their own commit and do not
+  change.
 - The venue test `a_whole_run_settles_and_is_deterministic` bought options
   at 5.00 and 5.20 with marks near 0; the prices are now 4.60 and 4.80,
   and its hash moves with them (its 2,774 outputs do not).
