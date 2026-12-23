@@ -53,14 +53,14 @@ import { settledAtRunStart } from './settledText';
 import styles from './RunStates.module.css';
 import ui from './ui.module.css';
 
-function useOrdersVersion(orders: OrdersClient): void {
+export function useOrdersVersion(orders: OrdersClient): void {
   useSyncExternalStore(
     (l) => orders.subscribe(l),
     () => orders.version(),
   );
 }
 
-function useAccountKey(orders: OrdersClient, key: string): void {
+export function useAccountKey(orders: OrdersClient, key: string): void {
   useSyncExternalStore(
     (l) => orders.account.subscribe(key, l),
     () => orders.account.version(key),
@@ -944,6 +944,18 @@ export function RunChangeNotice({ orders }: { orders: OrdersClient }) {
   );
 }
 
+/**
+ * After a reconnect inside a run the session is not reopened by itself (ADR
+ * 0015 decision 11, gateway.md 13.8.4): the reconnect banner offers it. Not
+ * for a session taken over by another tab or device, which no reconnect
+ * closed, nor after a run change, where it reopens by itself.
+ */
+export const reconnectOffers = (orders: OrdersClient): boolean =>
+  canReopen(orders) &&
+  !orders.newRunSinceSession() &&
+  orders.runChange() === null &&
+  !orders.takenOver();
+
 /** The reconnect banner (Figma Run state · Reconnecting): which stream, the next try, and what COD does. */
 export function ReconnectBanner({
   market,
@@ -961,21 +973,8 @@ export function ReconnectBanner({
   const ordersLost = orders.connectionState() !== 'open' && !orders.reopening();
   useTick(marketLost || ordersLost, 250);
   if (!marketLost && !ordersLost) {
-    // Back after a reconnect: the session is not reopened by itself (ADR
-    // 0015 decision 11, gateway.md 13.8.4); offer it here too. After a run
-    // change the order ticket offers it (the session reopens by itself
-    // when it was open at the run's end); the run change notice informs.
     const st = orders.account.sessionState();
-    // A session taken over by another tab or device was not closed by a
-    // reconnect: the ticket says what happened.
-    if (
-      !canReopen(orders) ||
-      orders.newRunSinceSession() ||
-      orders.runChange() !== null ||
-      orders.takenOver()
-    ) {
-      return null;
-    }
+    if (!reconnectOffers(orders)) return null;
     return (
       <div className={styles.banner} role="status" aria-live="polite">
         <span className={styles.bannerIcon} aria-hidden="true">

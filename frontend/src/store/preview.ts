@@ -30,6 +30,7 @@ import {
   quantaCeil,
   quantaExact,
   quantaHalfEven,
+  percentOfQuanta,
   quantaTowardZero,
   upperMid,
   type Exact,
@@ -74,6 +75,8 @@ export interface PreviewAccount {
   readonly collateral: bigint;
   readonly equity: bigint;
   readonly mm: bigint;
+  /** The initial margin in use: `collateral` less it is the margin available. */
+  readonly im: bigint;
   readonly positions: ReadonlyMap<number, bigint>;
   readonly resting: readonly PreviewResting[];
 }
@@ -678,6 +681,75 @@ function scenarioCheck(
   return { admitted: available >= required, required, available, exempt: false };
 }
 
+/** The share of the available margin, in percent, that the ticket's Max leaves free (QA N44). */
+export const CUSHION_PERCENT = 1n;
+
+/**
+ * Whether what the venue reserves for `order` moves with the mark, so a
+ * size that fits now may be refused a tick later (QA N44): any order that
+ * needs margin (futures, perpetuals, short options). Not one that only
+ * reduces, nor spot. An option bought with cash reserves its limit and its
+ * largest fee: it moves at market (the limit follows the book), while the
+ * fee is a share of the index (not at its cap on the premium), or when the
+ * account's positions and orders need margin, which the cash spent also
+ * covers.
+ */
+export function reserveMoves(
+  env: PreviewEnv,
+  account: PreviewAccount,
+  order: PreviewOrder,
+  atMarket: boolean,
+): boolean {
+  const s = env.spec(order.instrument);
+  if (s === null || isSpot(s)) return false;
+  const a = admission(env, account, order);
+  if (typeof a === 'string') return false;
+  const held = account.positions.get(order.instrument) ?? 0n;
+  if (!isOption(s) || order.side === 'sell' || held < 0n) return !a.exempt && a.loss !== true;
+  if (atMarket || (a.cash !== true && a.required > 0n)) return true;
+  const index = env.prices.index;
+  if (index === null) return false;
+  const up: PreviewEnv = {
+    ...env,
+    prices: {
+      index: exactMul(index, exact('1.01' as PublishedDecimal)),
+      mark: (id) => env.prices.mark(id),
+    },
+  };
+  return maxFee(up, s, order.price, order.qty) !== maxFee(env, s, order.price, order.qty);
+}
+
+/**
+ * `admission` with the cushion of the ticket's Max (QA N44): an order whose
+ * reserve moves with the mark must fit with `CUSHION_PERCENT` of the
+ * available margin (and of the cash, for an option bought with it) left.
+ * Only for the size Max offers: what the venue takes is `admission`.
+ */
+export function cushioned(
+  env: PreviewEnv,
+  account: PreviewAccount,
+  order: PreviewOrder,
+  atMarket: boolean,
+): ReturnType<typeof admission> {
+  const a = admission(env, account, order);
+  if (typeof a === 'string' || !a.admitted || !reserveMoves(env, account, order, atMarket))
+    return a;
+  const kept = percentOfQuanta(account.collateral - account.im, CUSHION_PERCENT);
+  const ofCash = percentOfQuanta(account.cash, CUSHION_PERCENT);
+  return admission(
+    env,
+    {
+      ...account,
+      collateral: account.collateral - kept,
+      cash: account.cash - (kept < ofCash ? kept : ofCash),
+    },
+    order,
+  );
+}
+
+/** The test a max size search asks of each size: the venue's, or `cushioned`. */
+export type SizeTest = typeof admission;
+
 /**
  * The largest size in `[0, cap]` the gate admits at `price`, by bisection
  * (the vectors' search), or why it is not computed here.
@@ -687,8 +759,9 @@ export function maxSize(
   account: PreviewAccount,
   order: Omit<PreviewOrder, 'qty'>,
   cap: bigint,
+  test: SizeTest = admission,
 ): bigint | NotHere {
-  return maxSizeBy(env, account, order, cap, () => order.price);
+  return maxSizeBy(env, account, order, cap, () => order.price, test);
 }
 
 /**
@@ -702,13 +775,14 @@ export function maxSizeBy(
   order: Omit<PreviewOrder, 'qty' | 'price'>,
   cap: bigint,
   priceOf: (qty: bigint) => bigint | null,
+  test: SizeTest = admission,
 ): bigint | NotHere {
   let lo = 0n;
   let hi = cap;
   while (lo < hi) {
     const mid = upperMid(lo, hi);
     const price = priceOf(mid);
-    const a = price === null ? null : admission(env, account, { ...order, price, qty: mid });
+    const a = price === null ? null : test(env, account, { ...order, price, qty: mid });
     if (a === 'venue' || a === 'missing') return a;
     if (a !== null && a !== 'reduceOnly' && a.admitted) lo = mid;
     else hi = mid - 1n;

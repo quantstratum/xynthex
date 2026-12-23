@@ -276,7 +276,7 @@ describe('87: a market max size names the limit that binds', () => {
     // 25 USDC: one lot at the collar limit (20.05 with its fee).
     ticket('Perpetual', ASKS, '25000000');
     fireEvent.click(screen.getByText('Market'));
-    expect(text('Max size (est.)')).toBe('1 · margin');
+    expect(text('Max size (est.)')).toBe('1 · margin, 1% kept');
     expect(title('Max size (est.)')).toMatch(
       /: the margin binds\. The asks hold 7; the margin admits 1,/,
     );
@@ -303,7 +303,7 @@ describe('87: a market max size names the limit that binds', () => {
       '2000000',
     );
     fireEvent.click(screen.getByText('Market'));
-    expect(text('Max size (est.)')).toBe('1 · cash');
+    expect(text('Max size (est.)')).toBe('1 · cash, 1% kept');
     expect(title('Max size (est.)')).toMatch(/: the cash binds\./);
   });
 

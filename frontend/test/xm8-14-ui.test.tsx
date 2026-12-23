@@ -177,7 +177,8 @@ describe('the ticket preview', () => {
     expect(screen.getByText('0.05 USDC')).toBeTruthy();
     expect(screen.getByText('10.00 USDC')).toBeTruthy();
     expect(screen.getByText('14.95 USDC')).toBeTruthy();
-    expect(screen.getByText('Max size').nextSibling?.textContent).toBe('1');
+    // The size leaves the cushion of QA N44, and says so.
+    expect(screen.getByText('Max size').nextSibling?.textContent).toBe('1 · 1% kept');
   });
 
   it('labels the figures of a cash-funded buy its cash refuses as cash', () => {

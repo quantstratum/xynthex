@@ -307,9 +307,13 @@ Choices this ADR left open, made by XM4-17 (the MR states them too):
   sent only from a user action. A lost connection ends the session and
   the client does not reopen it. One exception (the run change fix after
   1.2.15): a session the user opened and did not close, open when its
-  run ended, is opened again once in the next run when that run is live,
-  with the same cancel on disconnect choice; a refusal leaves the
-  ticket's Reopen to the user.
+  run ended (or lost before that), is opened again in the next run when
+  that run is live, with the same cancel on disconnect choice. The wish
+  is kept, whatever the sockets do meanwhile (QA N45), until a session
+  opens, the user closes it, another tab takes it over or the venue
+  refuses it for good. Busy refusals are retried with backoff, never as
+  a takeover; `SessionLimit` ends it after six retries. A reconnect into
+  the same run still reopens nothing.
 - **The ticket** turns text into ticks and lots with `units.parsePrice`
   and `units.parseQuantity` and sends nothing when the text is not a
   whole tick or lot. `ClOrdId`s count from 1 per session.
