@@ -141,7 +141,7 @@ pub struct LiquidationStatus {
     pub seq: u64,
     /// That input's time.
     pub t: SimTime,
-    /// `Started`, or `Ended` with its outcome.
+    /// `Started`, `Working` after a pass that left work, or `Ended`.
     pub phase: LiquidationPhase,
 }
 
@@ -150,7 +150,11 @@ pub struct LiquidationStatus {
 pub enum LiquidationPhase {
     /// A pass started.
     Started,
-    /// A pass ended.
+    /// A pass ended with work left (`Outcome::ends` is false): the
+    /// liquidation goes on at the next view, so the edges say started, with
+    /// this outcome (QA N35).
+    Working(xynthex_core::liquidation::Outcome),
+    /// The liquidation ended.
     Ended(xynthex_core::liquidation::Outcome),
 }
 
@@ -1404,7 +1408,11 @@ impl Reports {
                     Some(LiquidationPhase::Started)
                 }
                 VenueOutput::Liquidation(LiquidationRecord::Ended { outcome, .. }) => {
-                    Some(LiquidationPhase::Ended(*outcome))
+                    Some(if outcome.ends() {
+                        LiquidationPhase::Ended(*outcome)
+                    } else {
+                        LiquidationPhase::Working(*outcome)
+                    })
                 }
                 _ => None,
             };
@@ -1693,6 +1701,42 @@ mod tests {
         let snap = reports.snapshot_of(&dir, a).expect("a store");
         assert_eq!(snap.settled.len(), MAX_SETTLED);
         assert_eq!(snap.settled[0].seq, 8, "the oldest left");
+    }
+
+    /// QA N35: a pass that leaves work keeps the account's liquidation in
+    /// progress in its snapshot, and a view that finds the account healthy
+    /// (`Recovered` with no `Started`) ends it.
+    #[test]
+    fn a_pass_that_leaves_work_is_a_liquidation_in_progress() {
+        use xynthex_core::liquidation::{LiquidationRecord, Outcome};
+        let a = AccountId(1);
+        let dir = Dir {
+            stores: [(a, Arc::new(AccountStore::new(16)))].into_iter().collect(),
+        };
+        let mut reports = Reports::new();
+        let ended = |outcome| {
+            VenueOutput::Liquidation(LiquidationRecord::Ended {
+                account: a,
+                outcome,
+            })
+        };
+        for (seq, outcome, phase) in [
+            (1, Outcome::Open, LiquidationPhase::Working(Outcome::Open)),
+            (
+                2,
+                Outcome::PlanUnavailable,
+                LiquidationPhase::Working(Outcome::PlanUnavailable),
+            ),
+            (
+                3,
+                Outcome::Recovered,
+                LiquidationPhase::Ended(Outcome::Recovered),
+            ),
+        ] {
+            reports.on_committed(&dir, seq, SimTime(seq), [&ended(outcome)]);
+            let snap = reports.snapshot_of(&dir, a).expect("a store");
+            assert_eq!(snap.liquidation.map(|l| l.phase), Some(phase));
+        }
     }
 
     /// ADR 0026: a carried position settled at the run change reaches its

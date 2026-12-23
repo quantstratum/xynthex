@@ -625,6 +625,17 @@ pub fn impact_retain(half_life: u32) -> Option<f64> {
     (half_life > 0).then(|| libm::exp2(-1.0 / f64::from(half_life)))
 }
 
+/// The bound of a transient impact level (ADR 0017 section 2.1, QA N37), the
+/// nearest `f64` of `cap`; `None` outside `(0, 2]` or with more than 9
+/// decimals, the domain of the term's own cap.
+#[must_use]
+pub fn impact_level_cap(cap: Decimal) -> Option<f64> {
+    if cap <= Decimal::ZERO || cap > MAX_FEEDBACK_CAP {
+        return None;
+    }
+    param(cap, "feedback.level_cap").ok()
+}
+
 impl LinearImpact {
     /// The term with `lambda` (log return per XYZ, nonzero, either sign)
     /// and cap `c` (`0 < c <= 2`).

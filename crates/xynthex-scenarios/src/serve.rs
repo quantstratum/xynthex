@@ -2602,6 +2602,7 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             // exogenous.
             scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
             scenario.impact_half_life = None;
+            scenario.impact_level_cap = None;
         }
     }
     let empty = Vec::new();
@@ -3783,6 +3784,7 @@ mod tests {
             fund: None,
             feedback: xynthex_driver::fundamental::Feedback::Exogenous,
             impact_half_life: None,
+            impact_level_cap: None,
             ..seconds.clone()
         };
         assert_eq!(
@@ -3799,7 +3801,9 @@ mod tests {
     /// population's desks.
     #[test]
     fn the_live_presets_liquidate_and_feel_the_order_flow() {
-        use crate::rfull::{LIVE_FUND, LIVE_IMPACT, LIVE_IMPACT_HALF_LIFE, LIVE_LIQUIDATION};
+        use crate::rfull::{
+            LIVE_FUND, LIVE_IMPACT, LIVE_IMPACT_HALF_LIFE, LIVE_IMPACT_LEVEL_CAP, LIVE_LIQUIDATION,
+        };
         use xynthex_driver::fundamental::Feedback;
         let scenario = |preset: &str, bots: &str| {
             let text = format!(
@@ -3827,12 +3831,18 @@ mod tests {
                 live.then_some(LIVE_IMPACT_HALF_LIFE),
                 "{preset}"
             );
+            assert_eq!(
+                s.impact_level_cap,
+                live.then_some(LIVE_IMPACT_LEVEL_CAP),
+                "{preset}"
+            );
             s.validate_serve().expect(preset);
         }
         let bots = scenario("seconds", r#", "bots": { "takers": 3 }"#);
         assert_eq!(bots.liquidation, Some(LIVE_LIQUIDATION));
         assert_eq!(bots.feedback, Feedback::Exogenous);
         assert_eq!(bots.impact_half_life, None);
+        assert_eq!(bots.impact_level_cap, None);
         bots.validate_serve().expect("bots");
         // The replay presets keep their recorded risk.
         for preset in ["b4", "rm3"] {
@@ -3885,7 +3895,7 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT,
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
             "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms and the transient impact"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant

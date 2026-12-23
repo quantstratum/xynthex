@@ -119,7 +119,9 @@ impl AccountView {
         let liquidation = snap.liquidation.map(|l| {
             let (state, outcome) = match l.phase {
                 LiquidationPhase::Started => ("started", "none"),
-                LiquidationPhase::Ended(o) => ("ended", render::outcome(o)),
+                LiquidationPhase::Working(o) | LiquidationPhase::Ended(o) => {
+                    (render::liquidation_state(o), render::outcome(o))
+                }
             };
             Liquidation {
                 state: state.to_owned(),
@@ -362,9 +364,10 @@ impl AccountView {
             VenueOutput::Liquidation(l) => {
                 let (state, outcome) = match l {
                     LiquidationRecord::Started(_) => ("started", "none"),
-                    LiquidationRecord::Ended { outcome, .. } => {
-                        ("ended", render::outcome(*outcome))
-                    }
+                    LiquidationRecord::Ended { outcome, .. } => (
+                        render::liquidation_state(*outcome),
+                        render::outcome(*outcome),
+                    ),
                     #[allow(unreachable_patterns)]
                     _ => return out,
                 };

@@ -2005,7 +2005,7 @@ order of its outputs. This section states the money.
 
 The live market (the `serve` presets `seconds`, `short` and
 `continuous`, feat/liquidation-impact) runs it with `liq.target`
-`Maintenance`, `liq.max_slippage` 0.05, `liq.max_levels` 10, the
+`MaintenanceBuffer`, `liq.max_slippage` 0.05, `liq.max_levels` 10, the
 `largest-mm` order, an `INSURANCE` endowment of 1,000,000 USDC posted
 at each run's `t_0` and `adl.max_shift` 0.10 (ADR 0014 section 4.2).
 The fund is a run's and is not carried; the accounts' balances and
@@ -2028,14 +2028,16 @@ account `L`:
   rounded up to a tick, sized to the fewest lots whose proceeds, net of
   the maximum taker fee (section 10.4), reach
   `max(mm - collateral, -cash_usdc)`, or the whole holding in whole
-  lots. Unfilled XYZ stays held and is offered again at the next pass.
+  lots; under `MaintenanceBuffer` `mm` is `1.1 * mm` here. Unfilled XYZ stays held and is offered again at the next pass.
 - **Plan.** margin-rs returns reduce-only orders that bring `L` to the
   target `liq.target`: by default the `Default` exit condition
-  `cash >= 0` and `collateral >= mm` (section 11.1), or `Flat`. The
+  `cash >= 0` and `collateral >= mm` (section 11.1), the same with a
+  cushion of 10 % of `mm` (`MaintenanceBuffer`), or `Flat`. The
   loss budget is `B`, the `INSURANCE` balance at that moment: the plan
   takes no level that would bring its projected equity below `-B`. The
   core sends each order as an IOC limit with no latency. No order
-  trades beyond `liq.max_slippage` (default 0.05) from the mark.
+  trades beyond `liq.max_slippage` (default 0.05) from the mark; on an
+  option the allowance is at least 0.1 % of `I_t` and two ticks.
   Partial fills are allowed, and unfilled size stays open.
 - Fills, fees and realisations of these orders are ordinary: sections
   10.3 and 10.4, with the maximum taker fee as the plan's bound.

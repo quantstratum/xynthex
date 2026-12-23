@@ -20,6 +20,13 @@ Amended 2026-12-22 by feat/liquidation-impact: the live market (the
 `serve` presets `seconds`, `short` and `continuous`) runs with
 liquidation and the insurance fund on (section 4.2 below).
 
+Amended 2026-12-23 by fix/n33-n37-liquidation (QA N33 to N35): an
+option's slippage allowance has a floor (section 3), a pass that can
+close nothing keeps the account's risk reducing orders (section 4), a
+view that finds an account in liquidation `Healthy` tapes the end
+(section 2), and the live target leaves a cushion over maintenance
+(section 4.2).
+
 ## Decision
 
 ### 1. The plan decisions and the owner decisions
@@ -62,6 +69,13 @@ liquidation and the insurance fund on (section 4.2 below).
   position while the margin-rs release in use has no option plan: after
   the spot sale nothing is sent, no draw is made, and the account stays
   in liquidation, due again at the next view; it is not `Fatal`.
+- **The end is taped (amended, QA N35).** An account in liquidation that
+  a 2.8 view finds `Healthy` leaves it with `Ended { Recovered }` and no
+  `Started`, in `AccountId` order and before the due list of the same
+  view; an earmark it had is released first. It used to leave with no
+  output, so every edge kept the last `Open`. `Open` and
+  `PlanUnavailable` do not end a liquidation (`Outcome::ends`): the
+  edges report them as a liquidation still `started`, with that outcome.
 - **No escalation (new).** A solvent account (`equity >= 0`) that is
   below `mm` and faces an empty book stays `Open`, with one outcome per
   mark instant. This is accepted. It is self-limiting: if its equity
@@ -96,6 +110,16 @@ CORE 2.2 gains this row **(new)**:
   order trades beyond `liq.max_slippage` from the mark (`I_t` for
   spot), a declared value in `[0, 1)`, default 0.05: levels beyond it
   are not offered to the plan, and their size stays open.
+- **The allowance of an option (amended, QA N33).** An option's mark can
+  be zero or a fraction of a tick, and a share of it then allows no
+  price: a worthless short was never bought back, whatever its book
+  offered. On an option the allowance is the largest of
+  `liq.max_slippage` times the mark, 0.1 % of `I_t` and two ticks; a buy
+  goes up to the mark plus it, a sell down to the mark less it and never
+  below one tick (`liquidation::slippage_cap`). It stays small on
+  purpose: another account of the same user may rest the far ask that
+  the insurance fund ends up paying. Futures, the perpetual and spot are
+  unchanged.
 
 CORE 2.2 rule 2 reads today:
 
@@ -136,6 +160,17 @@ cancelled, by `AccountId`, `InstrumentId`, then `OrderId`, with cancel
 reason `Liquidation`. No due account can then be a maker of another's
 plan orders. **Phase 2.** Each due account `L` gets one pass, in
 `AccountId` order:
+
+*Amended (QA N33): a futile pass cancels nothing that reduces risk.*
+Under a rule whose views already cancel a stressed account's risk
+increasing orders (`xynthex-m2/3` and later), an account whose pass can
+close nothing keeps its resting orders and its reduce only triggers. A
+pass can close nothing when no `Active` position has an opposite level
+within its slippage cap, no spot bid reaches the sale's limit, and the
+residual would neither draw on the fund nor run ADL. Cancelling them at
+every mark kept the account from closing by itself for as long as the
+book was empty. Such an account can be the maker of another due
+account's order: that only reduces its own position.
 
 1. **Reassess (new).** The view of `L` is recomputed from the ledger at
    that moment, with the marks of `t`: earlier passes may have changed
@@ -328,10 +363,23 @@ water. The presets `seconds`, `short` and `continuous` now declare
 |---|---|---|
 | `liq.max_slippage` | 0.05 | the default of section 3 |
 | `liq.max_levels` | 10 | the levels the layered base maker rests a side |
-| `liq.target` | `Maintenance` | the default: a pass closes what brings the account back above `mm` (the `Default` exit of ECON 11.1), not the whole book of a trader who is merely short of margin |
+| `liq.target` | `MaintenanceBuffer` (since 1.2.26; `Maintenance` in 1.2.25) | a pass closes what brings `collateral` to `mm` plus 10 % of it, not the whole book of a trader who is merely short of margin |
 | `liq.order` | `largest-mm` | the default; `cash-first` stays refused until the margin-rs release (XM6-19) |
 | `insurance.endowment_usdc` | 1,000,000 | a tenth of one agent's 10,000,000 USDC (`AGENT_CASH`), R-M3's covered variant's |
 | `adl.max_shift` | 0.10 | the default (O2) |
+
+**The cushion (QA N34).** A pass under `Maintenance` closes the fewest
+lots that make the account `Healthy` at the marks of `t`, so it ends with
+`collateral` at `mm` and almost nothing to spare. That is what it was
+asked for, not an error; but the next mark, one basis point lower or
+moved by the closing orders themselves, puts the account under `mm`
+again, and production showed three liquidations in four seconds, each
+cancelling the account's orders. `MaintenanceBuffer` asks for
+`mm * 1.1` (`MAINTENANCE_BUFFER`) in the reassessment, the spot sale and
+the plan. A linear position at `mm` closes about a tenth and then has
+room for a move of about 0.5 %. `Initial` was the other choice: `im` is
+twice `mm`, so it would close about half. An account is still due only
+below `mm`. The target needs an M2 rule (`liq.target` otherwise).
 
 **Who it applies to.** Every account the core margins: external accounts
 (guests, Google users, accounts carried across runs, ADR 0026) and the
@@ -360,7 +408,12 @@ first run after the upgrade continues `carry.json` and
 initial config block, which every version from 2 carries (R-M3's
 liquidation variants write it), so the change needs no new version: a
 run recorded before has no `liq` and no fund in it and replays and
-re-simulates as it ran. `liq.order` is not in the record, as before:
+re-simulates as it ran. `MaintenanceBuffer` is a new tag (3) of the
+record's target, so a 1.2.25 run reads back as `Maintenance` and keeps
+its rule. The option allowance, the orders a futile pass keeps and the
+taped `Recovered` of a view are not in the record: a run recorded by
+1.2.25 or before in which one of them occurs replays differently, as any
+core change does (ADR 0027 point 5, `verify --allow-core-drift`). `liq.order` is not in the record, as before:
 `largest-mm` is the only order a run can declare.
 
 ### 5. Auto-deleveraging

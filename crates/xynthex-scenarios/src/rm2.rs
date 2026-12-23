@@ -378,7 +378,7 @@ impl Rm2Config {
             return Err("funding");
         }
         if let Some(params) = &self.liquidation {
-            params.validate()?;
+            params.validate_under(&self.margin_rule)?;
         }
         if let Some(fund) = &self.fund {
             fund.validate()?;

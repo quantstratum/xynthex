@@ -1574,7 +1574,7 @@ gate client loads.
 | `y` SecurityList | `MinPriceIncrement (969)` (a FIX 5.0 tag, not in the 4.4 dictionary), `LotSize (20014)`, `MaxTradeVol (20016)` in the related symbol group |
 | `U1` AccountReportRequest (new) | `AccountReportReqID (20003)`, `FromAccountSeq (20004)`, both required |
 | `U2` AccountReportStatus (new) | `AccountReportReqID (20003)`, `AccountReportStatusType (20005)`, `AccountSeq (20002)`, `LatestAccountSeq (20007)` |
-| `U3` LiquidationReport (new) | `AccountSeq (20002)`, `LiquidationStatus (20008)` `0` started / `1` ended, `LiquidationOutcome (20009)` on end, `TransactTime (60)` |
+| `U3` LiquidationReport (new) | `AccountSeq (20002)`, `LiquidationStatus (20008)` `0` started / `1` ended, `LiquidationOutcome (20009)` at the end of a pass, `TransactTime (60)` |
 
 | Direction | MsgType | Message | Use |
 |---|---|---|---|
@@ -2006,7 +2006,10 @@ reports) and `AF` (order status only).
 
 **Readings chosen in XM4-11b.**
 - `LiquidationStatus (20008)` is `0` for `Started` and `1` for `Ended`;
-  `LiquidationOutcome (20009)` is on the ended `U3` only. A `U3` carries
+  `LiquidationOutcome (20009)` is on the `U3` of an `Ended` only. An
+  `Ended` that leaves work (`Open`, `PlanUnavailable`) is `0` with its
+  outcome: the venue goes on at the next mark (QA N35; the same on SBE
+  123 and on the WebSocket and REST `state`). A `U3` carries
   `Account (1)` and `OwnerSession` (0, the venue) beside `AccountSeq` and
   `TransactTime`. `Plan`, `Adl` and `Earmark` records have no FIX message:
   the liquidation orders and ADL closes they cause are reported as `8`s.
@@ -2864,7 +2867,7 @@ carries no order fields (they are 0).
 | 120 | **`ReplayComplete`** | none | `through`, `latest` |
 | 121 | **`SessionClosed`** | `SessionClosed` | `session`, `closeReason`, `cancelled` |
 | 122 | **`AdlClose`** | `AdlClose` | `execIndex`, `instrument`, `side` (of the position before the close, from `as_of`), `lots`, `position` (after the close), `cash` (`Quanta128`, gross, signed), `atMark` (`uint8`, 0 or 1) |
-| 123 | **`LiquidationStatus`** | `LiquidationRecord::Started`, `Ended` of the account | `state` (0 `Started`, 1 `Ended`), `outcome` (0 none on `Started`, 1 `Recovered`, 2 `Open`, 3 `Uncovered`, 4 `PlanUnavailable`, 5 `ClosedCovered`, 6 `ClosedByAdl`: the core `Outcome` variants) |
+| 123 | **`LiquidationStatus`** | `LiquidationRecord::Started`, `Ended` of the account | `state` (0 started, 1 ended; 0 too after a pass that ends `Open` or `PlanUnavailable`, QA N35), `outcome` (0 none on `Started`, 1 `Recovered`, 2 `Open`, 3 `Uncovered`, 4 `PlanUnavailable`, 5 `ClosedCovered`, 6 `ClosedByAdl`: the core `Outcome` variants) |
 | 124 | **`RunEnded`** | `Sealed` notice | `feedSeq` |
 | 125 | **`TriggerAccepted`** (since version 3) | `TriggerEvent::Accepted` | response: `reqRef`, `reqSession`; `triggerId`, then the trigger as 105 gave it: `clOrdId`, `instrument`, `side`, `qty`, `source`, `op`, `level`, `ordType`, `price`, `tif`, `reduceOnly`, `oco` |
 | 126 | **`TriggerRejected`** (since version 3) | `TriggerEvent::Rejected` | response: `reqRef`, `reqSession`; `clOrdId`, `reason` (0 `UnknownAccount`, 1 `UnknownInstrument`, 2 `Invalid`, 3 `DuplicateClOrdId`, 4 `UnknownTrigger`, 5 `NotOwner`, 6 `Session`, 7 `QuantityOutOfRange`, XM8-18) |
@@ -3375,7 +3378,8 @@ Building the client showed what the list above left open:
   `taker`; `cancelReason` the 13.1 list in lower camel case (`null` when
   the terminal is `filled`); `closeReason` `logout`, `disconnect`,
   `heartbeatTimeout`, `slowConsumer`, `operator`; liquidation `state`
-  `started`, `ended` and `outcome` `none`, `recovered`, `open`,
+  `started` (while the venue works on the account, so also with
+  `outcome` `open` or `planUnavailable`), `ended` and `outcome` `none`, `recovered`, `open`,
   `uncovered`, `planUnavailable`, `closedCovered`, `closedByAdl`. `reason` is the S1
   name as written in 12.1. A name the client does not know is kept as
   unknown (13.8.1).

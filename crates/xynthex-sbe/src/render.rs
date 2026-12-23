@@ -405,7 +405,8 @@ pub fn record(
         VenueOutput::Liquidation(l) => {
             let (state, out) = match l {
                 LiquidationRecord::Started(_) => (0, 0),
-                LiquidationRecord::Ended { outcome: o, .. } => (1, outcome(*o)),
+                // A pass that left work: still started, with its outcome.
+                LiquidationRecord::Ended { outcome: o, .. } => (u8::from(o.ends()), outcome(*o)),
                 #[allow(unreachable_patterns)]
                 _ => return Ok(None),
             };

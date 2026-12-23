@@ -340,7 +340,11 @@ curl -s -H "$auth" "$BASE/api/v1/account" | jq '{seq, positionCount, collateral,
   (cash quanta, `10^-cashDecimals` USDC; `GET /api/v1/run` gives
   `cashDecimals`): below `mm` the venue liquidates the account.
   `collateral.im` is what new orders must leave covered. `liquidation` is
-  `null`, or `{state, outcome, seq, t}` of the last liquidation record.
+  `null`, or `{state, outcome, seq, t}` of the last liquidation record:
+  `state` is `started` while the venue is working on the account
+  (`outcome` `open` after a try that could not close enough; it tries
+  again at the next mark) and `ended` once it is done (`recovered` when
+  the account is healthy again).
 - **Two `seq`s.** The top level `seq` is the input of your account's
   last record (an order or trigger report, a fill, an ADL close, a
   liquidation record, a settlement): the WebSocket `accountSnapshot`'s

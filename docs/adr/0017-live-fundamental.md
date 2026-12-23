@@ -239,6 +239,20 @@ multiplication and one addition with no FMA, and a level below `1e-12`
 is zero, after which a step with no volume skips the term again, as (a)
 above. The run stays `CrossPlatform` with in-process agents.
 
+**Bound (QA N37).** The step's cap `c` does not bound a chain of orders:
+one a second kept adding levels faster than they decay. The level may
+have a bound `m` (`RFullConfig::impact_level_cap`,
+`LinearImpactTerm::with_level_cap`; it needs a half life):
+
+```text
+L_n = clamp(L_(n-1) * r + x_n, -m, m)
+```
+
+The live presets declare `m = 0.03` (`LIVE_IMPACT_LEVEL_CAP`), in log
+units: +3.05 % and -2.96 % of the process's own path, whatever the
+number, size and side of the orders. An order that keeps the level
+inside the bound moves the index exactly as without it.
+
 **Calibration (the live values).** `lambda = 0.000003` per XYZ on spot,
 the perpetual and the dated futures (`instruments` = 7), `c = 0.02`,
 `h = 600` steps (one minute at 100 ms): a 1,000 XYZ net taker buy moves
@@ -256,12 +270,29 @@ fault, no liquidation, the makers quoting and the arbitrageurs trading.
 `continuous` keeps `exogenous`: its weak pull to `S_0`, not a
 transient impact, bounds it over months.
 
+Measured again with the bound (same probe, seeds 7 and 11): the single
+1,000 lot buy moves the index as without it, to the last digit printed:
++29.7 and +29.9 bp after one second, +15.9 and +14.8 bp after a minute,
+0.0 and -2.1 bp after five. Fifty buys of 4,000 lots, one a second from
+30 s, moved the index 34.9 % without the bound and 3.06 % with it
+(release test `chained_orders_stay_within_the_impact_cap`, seed 7); one
+every 0.2 s gives the same 3.06 %, and 200 orders 3.06 % and 3.09 %, held
+for as long as the orders last (the takers' own flow shifts the path the
+move is measured from by a few basis points). The perpetual's mark can
+leave the index too: its book premium, an average with a five minute half
+life held within 3 %, added at most 43 bp over the 200 orders, so the mark
+moved 3.30 % in all and the furthest trade was 4.5 % from the run without
+the orders.
+
 **Record.** A half life is recorded only beside the live taker
 population with the arbitrage desks' terms: R-FULL fundamental block
 version 18 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT`) is version 17 with its
 feedback record `linear-impact` (mode 1, as section 2), followed by the
 half life (`u32`). The reader refuses a zero half life and a half life
-with an exogenous mode (`feedback.half_life`). A run without one keeps
+with an exogenous mode (`feedback.half_life`). A level bound makes the
+block version 19 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`): version 18
+followed by the bound (`Decimal`), refused outside `(0, 2]`
+(`feedback.level_cap`); a version 18 run has none and replays unbounded. A run without one keeps
 version 17 or the one before, byte for byte, so every run recorded
 before replays and re-simulates as it ran; a feedback run with no half
 life keeps the permanent term. The scenario hash covers the half life;

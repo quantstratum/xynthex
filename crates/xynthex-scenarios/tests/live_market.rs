@@ -16,6 +16,10 @@
 //!   points, and the move decays back within minutes; before the change it
 //!   did not move it at all.
 //!
+//! - a steady fall liquidates an account a few times, each leaving it a
+//!   cushion, not at every mark (QA N34);
+//! - chained orders cannot carry the index past the impact's bound (QA N37).
+//!
 //! Each runs minutes of the live preset twice: release only, in `make gate`.
 
 use xynthex_core::ledger::{Asset, LedgerAccount};
@@ -28,7 +32,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE, RFULL_CONFIG_SCHEMA_MARKET_IMPACT, fingerprint_input,
+    RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP, fingerprint_input,
     replay_any, resim, rfull_config_of, write_rfull_run,
 };
 use xynthex_scenarios::takers::TakerProfile;
@@ -59,6 +63,7 @@ fn before(cfg: &RFullConfig) -> RFullConfig {
         fund: None,
         feedback: Feedback::Exogenous,
         impact_half_life: None,
+        impact_level_cap: None,
         ..cfg.clone()
     }
 }
@@ -140,11 +145,11 @@ fn an_underwater_account_of_the_live_market_is_liquidated_and_the_run_replays() 
         "the fund was drawn: {left} of {fund}"
     );
     ledger.check_zero_sum().unwrap();
-    // Recorded (version 18, the risk record with `liq.*` and the fund),
+    // Recorded (version 19, the risk record with `liq.*` and the fund),
     // replayed and re-simulated to its hashes.
     let dir = support::RunDir::new("live-liquidation");
     let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP);
     assert_eq!(rfull_config_of(&m).unwrap(), cfg);
     assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
     let r = resim(&m, &fingerprint_input()).unwrap();
@@ -251,4 +256,93 @@ fn a_large_market_order_moves_the_live_index_and_the_move_decays() {
     // Before: the index is exogenous, the order does not move it.
     let old = impact_of(&before(&cfg), &delays[..1]);
     assert!(old[0].abs() < 1.0, "{old:?}");
+}
+
+/// QA N34: the same account in a steady fall of the index, about 20 % over the
+/// run. `Maintenance`, as 1.2.25 ran, stops at the first lot that brings
+/// it back to maintenance and fires again at the next marks; the live target
+/// leaves a cushion, so it fires a few times and keeps about as much of the
+/// position.
+#[test]
+#[ignore = "release gate: make gate"]
+fn a_slow_fall_is_a_few_liquidations_not_one_at_every_mark() {
+    use xynthex_core::liquidation::{LiquidationParams, Target};
+    let run = |target: Target| {
+        let mut cfg = crash();
+        cfg.fundamental.mu = Decimal::from(-60_000);
+        cfg.fundamental.jump_rate = Decimal::ZERO;
+        cfg.liquidation = cfg.liquidation.map(|l| LiquidationParams { target, ..l });
+        let run = run_with_mode(&cfg, &mut Afap, false);
+        assert_eq!(run.cycles.fatal, None);
+        let ledger = run.venue.exchange().ledger();
+        ledger.check_zero_sum().unwrap();
+        let levered = AccountId(LEVERED);
+        let outcomes: Vec<Outcome> = run
+            .cycles
+            .liquidations
+            .iter()
+            .filter_map(|r| match r {
+                LiquidationRecord::Ended { account, outcome } if *account == levered => {
+                    Some(*outcome)
+                }
+                _ => None,
+            })
+            .collect();
+        let q = ledger.position(levered, PERP).q;
+        eprintln!("{target:?}: {} passes, {q} lots left", outcomes.len());
+        assert!(
+            outcomes.iter().all(|o| *o == Outcome::Recovered),
+            "{outcomes:?}"
+        );
+        (outcomes.len(), q)
+    };
+    let (before, q_before) = run(Target::Maintenance);
+    let (now, q) = run(Target::MaintenanceBuffer);
+    assert!(
+        now >= 1 && now * 2 <= before,
+        "{before} passes before, {now} now"
+    );
+    assert!(q > 0 && q + 15 >= q_before, "{q} left, {q_before} before");
+}
+
+/// The largest distance, as a ratio less one, of the index of `cfg` with 50
+/// perpetual market buys of 4,000 lots, one a second from 30 s, from the same
+/// run without them.
+fn chained(cfg: &RFullConfig) -> f64 {
+    let mut with = cfg.clone();
+    with.levered = Some(Levered {
+        endowment: 1_000_000_000_000_000,
+        lots: 4_000,
+        orders: 50,
+        at: SimDuration(30_000_000_000),
+        every: SimDuration(1_000_000_000),
+    });
+    let mut plain = Index::default();
+    run_with_hub(cfg, &mut Afap, false, HostOptions::CHECKED, &mut plain);
+    let mut pushed = Index::default();
+    let hit = run_with_hub(&with, &mut Afap, false, HostOptions::CHECKED, &mut pushed);
+    assert_eq!(hit.cycles.fatal, None);
+    hit.venue.exchange().ledger().check_zero_sum().unwrap();
+    pushed
+        .0
+        .iter()
+        .map(|(t, v)| v / plain.at(*t) - 1.0)
+        .fold(0.0, f64::max)
+}
+
+/// QA N37.
+#[test]
+#[ignore = "release gate: make gate"]
+fn chained_orders_stay_within_the_impact_cap() {
+    let cfg = live(7, 100);
+    let bounded = chained(&cfg);
+    let free = chained(&RFullConfig {
+        impact_level_cap: None,
+        ..cfg.clone()
+    });
+    eprintln!("50 orders of 4,000 lots: {bounded:.4} bounded, {free:.4} before");
+    // 3 % in log units, 3.05 % as a ratio; the run without the orders has
+    // its takers' own level, a few basis points.
+    assert!(bounded > 0.025 && bounded < 0.0325, "{bounded}");
+    assert!(free > 0.04, "{free}");
 }

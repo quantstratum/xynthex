@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The live impact of the order flow is bounded (QA N37, ADR 0017 section 2.1). A 1,000 lot market order moves the index by about 30 bp and the move fades with a one minute half life, but nothing bounded a chain of orders: 50 perpetual market buys of 4,000 lots, one a second, carried the index 34.9 % away from the same run without them, enough for one rich account to push others into liquidation. The decaying level is now held within 0.03 in log units (+3.05 %, -2.96 %) in the `seconds` and `short` presets (`RFullConfig::impact_level_cap`, `LIVE_IMPACT_LEVEL_CAP`, `LinearImpactTerm::with_level_cap`): the same chain moves it 3.1 %, and a single 1,000 lot order moves it as before. Recorded in a new R-FULL fundamental block version, 19 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`: version 18's bytes, then the bound); a run without the bound keeps version 18 or the one before byte for byte and replays unbounded, as it ran. `examples/impact_probe.rs` takes `--orders`, `--every` and `--cap 0`, and prints the furthest index, perpetual mark and perpetual trade.
+- The live market's liquidation leaves a cushion (QA N34, ADR 0014 section 4.2). Under `liq.target` `Maintenance` a pass closes the fewest lots that bring collateral back to the maintenance margin, so the next mark put the account under it again: three liquidations in about four seconds, each cancelling the account's orders. The presets now declare the new target `MaintenanceBuffer`: collateral at 1.1 times the maintenance margin, which closes about a tenth of a position that starts at maintenance (`Initial` would close about half). An account is still due only below maintenance. The target is a new tag of the risk record, so no version moves and a run recorded with `Maintenance` replays with it.
+
+### Fixed
+
+- A short option whose mark is zero is closed by the liquidation (QA N33, high). The furthest price of a liquidation order was the mark plus 5 % of it, so zero for a worthless option: the venue closed the account's perpetual, then retried the option at every mark for over 30 minutes with an ask at two ticks in the book. On an option the allowance is now the largest of 5 % of the mark, 0.1 % of the index and two ticks (a sell never goes below one tick; `liquidation::slippage_cap`). Each retry also cancelled the account's own closing orders and reduce only triggers: under `xynthex-m2/3` and later, a pass that can close nothing now keeps them.
+- A liquidation the venue is still working on is reported as such (QA N35). A pass that left work was reported `ended` with outcome `open`, on the web too, and an account that healed by itself kept that report for good. A pass that ends `open` or `planUnavailable` is now `started` with that outcome on the WebSocket, REST, SBE (`state` 0) and FIX (`LiquidationStatus` 0 with `LiquidationOutcome`), and a view that finds the account healthy again tapes `Ended` with `Recovered`, so every edge says `ended`, `recovered`. The web notice says the liquidation is in progress and why its last try did not finish, and the ticket is prefilled once per liquidation, not at each pass.
+- The front page said that runs can add liquidation; the live market liquidates (QA N36).
+
+The option allowance, the orders a futile pass keeps and the taped `Recovered` of a view are core rules with no record of their own: a run recorded before in which one of them occurs replays differently (`verify --allow-core-drift`, ADR 0027 point 5). None of these changes is in the soft continuity identity, so the first run after the upgrade continues `carry.json` and `account_carry.json`.
+
 ## [1.2.25] - 2026-12-22
 
 ### Added

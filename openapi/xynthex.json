@@ -5287,11 +5287,11 @@
         "properties": {
           "state": {
             "$ref": "#/components/schemas/LiquidationState",
-            "description": "`started` or `ended`."
+            "description": "`started` while the venue works on the account, or `ended`."
           },
           "outcome": {
             "$ref": "#/components/schemas/LiquidationOutcome",
-            "description": "`none` while started; how it ended otherwise."
+            "description": "How it ended. While started: `none`, or after a pass that left work\n`open` or `planUnavailable`."
           },
           "seq": {
             "$ref": "#/components/schemas/U64",
@@ -5305,7 +5305,7 @@
       },
       "LiquidationOutcome": {
         "type": "string",
-        "description": "How a liquidation ended; `none` while it runs.",
+        "description": "How a liquidation ended, or how its last pass left it: `open` and `planUnavailable` while it runs, `none` before a pass ends.",
         "enum": [
           "none",
           "recovered",

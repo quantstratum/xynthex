@@ -1244,7 +1244,9 @@ account has work: an open futures, perp or option position, at least
 one spot lot of XYZ, a resting order, or `debt > 0` while `INSURANCE`
 is positive. `collateral == mm` is healthy and does not trigger. An
 account that is first due gets the flag `in_liquidation`, carried in
-its view until the liquidation ends (DES-ECON 11.1). The state
+its view until the liquidation ends (DES-ECON 11.1). An account in
+liquidation that the view finds `Healthy` leaves it with
+`LiquidationEnded` (`Recovered`), before the due list. The state
 recomputed after a mandatory debit never triggers by itself: the next
 2.8 view does.
 
@@ -1253,6 +1255,14 @@ cancelled, by `AccountId`, `InstrumentId`, then `OrderId`, with cancel
 reason `Liquidation`. Every phase 1 cancel precedes every order of
 the input, so no due account can be a maker of another's liquidation
 orders.
+
+One exception (QA N33): under a rule that cancels a stressed account's
+orders at its views (`xynthex-m2/3` and later), an account whose pass
+can close nothing keeps its resting orders, which that rule has left
+risk reducing only, and its reduce only triggers. A pass can close
+nothing when no `Active` position has an opposite level within its
+slippage cap, no spot bid reaches the limit of a spot sale, and the
+residual would neither draw on the fund nor run auto-deleveraging.
 
 **Phase 2: one pass per due account `L`,** in `AccountId` order:
 
@@ -1316,7 +1326,9 @@ and perp marks read the book's impact mid through an EMA and a clamp,
 option marks are model marks, and the spot mark is `I_t`, which reads
 the spot book only under `index.source = spot_book` (DES-ECON 4, 5).
 So no plan or spot order trades beyond `liq.max_slippage` from the
-mark (`I_t` for spot), a declared value in `[0, 1)`, default 0.05.
+mark (`I_t` for spot), a declared value in `[0, 1)`, default 0.05. On an
+option the allowance is at least 0.1 % of `I_t` and two ticks, and a
+sell never goes below one tick (ADR 0014 section 3).
 Levels beyond it are not offered to the plan, and their size stays
 open.
 
@@ -2085,7 +2097,11 @@ version 17, whose market record carries the feedback record
 `linear-impact` with mode 1, followed by the half life in fundamental
 steps (`u32`). The half life needs the arbitrage desks' terms and the
 term; the reader refuses a zero half life or one beside an exogenous
-mode (`feedback.half_life`). A run without one keeps version 17 or the
+mode (`feedback.half_life`). A run whose impact level is bounded
+(`RFullConfig::impact_level_cap`, the live presets since 1.2.26) writes
+version 19 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`): version 18's bytes
+followed by the bound (`Decimal`, `feedback.level_cap` outside
+`(0, 2]`). A run without one keeps version 17 or the
 one before, byte for byte. The live presets' liquidation and insurance
 fund (ADR 0014 section 4.2) move no version: they are the risk record of
 the initial config block, present from version 2.

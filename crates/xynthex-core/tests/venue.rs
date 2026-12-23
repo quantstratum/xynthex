@@ -4770,3 +4770,236 @@ fn qa_n25_a_stressed_account_loses_its_risk_increasing_orders() {
     assert!(table.get(bid).is_none() && table.get(ask).is_some());
     assert_sums(&mut r.v, TAKER);
 }
+
+/// A run at 1 s with the index at 100, over `grants` with an ample fund,
+/// under `xynthex-m2/3` and liquidating to `target`.
+fn live_run(grants: &[(AccountId, i128, i128)], target: Target) -> Run {
+    let (v, setter) = venue_rule(grants, 1_000_000 * USDC, MarginRule::M2V3);
+    let mut r = Run {
+        v: v.with_liquidation(liq(target)),
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    marks_at(&mut r, 1, dec!(100));
+    r
+}
+
+/// The fundamental at `value` and the marks of `t` s.
+fn marks_at(r: &mut Run, t: u64, value: Decimal) {
+    r.step(sec(t), VenueInput::Fundamental(value));
+    for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+        r.step(sec(t), VenueInput::Step(st));
+    }
+}
+
+/// The views of `t` s, and the liquidation if an account is due.
+fn views_at(r: &mut Run, t: u64) -> (Vec<VenueOutput>, Vec<VenueOutput>) {
+    let views = r.step(sec(t), VenueInput::Step(VenueStep::Collateral));
+    let due = records(&views)
+        .iter()
+        .any(|x| matches!(x, LiquidationRecord::Due(_)));
+    let pass = if due {
+        r.step(sec(t), VenueInput::Step(VenueStep::Liquidation))
+    } else {
+        Vec::new()
+    };
+    (views, pass)
+}
+
+/// QA N33: an account short an option whose mark went to zero. The slippage
+/// cap was a share of the mark, so zero: the ask at two ticks was never
+/// taken, and each retry cancelled the account's own resting buy and its
+/// reduce only trigger. Now a retry that can close nothing keeps both, and
+/// an ask within 0.1 % of the index is taken.
+#[test]
+fn qa_n33_a_worthless_short_option_is_closed_and_a_futile_retry_cancels_nothing() {
+    let mut r = live_run(
+        &[(MM, 1_000_000 * USDC, 0), (TAKER, 97 * USDC, 0)],
+        Target::Maintenance,
+    );
+    // TAKER sells 50 calls near their mark and buys 2 perps at 100.
+    let premium = (r.mark(CALL) / dec!(0.01)).floor().to_string();
+    let premium = premium.parse::<u128>().unwrap().max(1);
+    r.step(sec(1), order(MM, 1, CALL, Side::Buy, premium, 50, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 1, CALL, Side::Sell, premium, 50, Tif::Ioc),
+    );
+    r.step(sec(1), order(MM, 2, PERP, Side::Sell, 10_000, 2, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 2, PERP, Side::Buy, 10_000, 2, Tif::Ioc),
+    );
+    let q = |r: &Run, id| r.v.exchange().ledger().position(TAKER, id).q;
+    assert_eq!((q(&r, CALL), q(&r, PERP)), (-50, 2));
+    // The calls end worthless; the perps lose about 80 USDC.
+    marks_at(&mut r, 2, dec!(60));
+    assert!(r.mark(CALL) < dec!(0.01), "{}", r.mark(CALL));
+    let bid = (r.mark(PERP) / dec!(0.01)).floor().to_string();
+    r.step(
+        sec(2),
+        order(MM, 3, PERP, Side::Buy, bid.parse().unwrap(), 2, Tif::Gtc),
+    );
+    // The first pass closes the perps and has no ask for the calls.
+    let (_, pass) = views_at(&mut r, 2);
+    assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Open));
+    assert_eq!((q(&r, CALL), q(&r, PERP)), (-50, 0));
+    // The account rests its own closing buy and a reduce only trigger.
+    let rest = r.step(sec(2), order(TAKER, 3, CALL, Side::Buy, 1, 50, Tif::Gtc));
+    let rest = accepted(&rest);
+    let closing = PlaceTrigger {
+        reduce_only: true,
+        ..trigger(
+            TAKER,
+            4,
+            CALL,
+            Side::Buy,
+            TriggerSource::Mark,
+            TriggerOp::AtOrAbove,
+            1_000_000,
+        )
+    };
+    let adding = PlaceTrigger {
+        reduce_only: false,
+        cl_ord_id: ClOrdId(5),
+        ..closing
+    };
+    place(&mut r, sec(2), closing);
+    place(&mut r, sec(2), adding);
+    for t in 3..6 {
+        marks_at(&mut r, t, dec!(60));
+        let (views, pass) = views_at(&mut r, t);
+        assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Open));
+        assert!(
+            r.v.exchange().exchange().table().get(rest).is_some(),
+            "the closing buy stays at {t} s: {pass:?}"
+        );
+        // Only the trigger that is not reduce only goes, once.
+        assert_eq!(trigger_events(&views).len(), usize::from(t == 3));
+        assert_eq!(r.v.triggers().open().count(), 1);
+    }
+    // An ask far beyond the allowance (0.06) is not taken, one at two ticks
+    // is, and the account recovers.
+    r.step(sec(5), order(MM, 4, CALL, Side::Sell, 50, 50, Tif::Gtc));
+    marks_at(&mut r, 6, dec!(60));
+    let (_, pass) = views_at(&mut r, 6);
+    assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Open));
+    assert!(trades(&pass).is_empty());
+    r.step(sec(6), order(MM, 5, CALL, Side::Sell, 2, 50, Tif::Gtc));
+    marks_at(&mut r, 7, dec!(60));
+    let (_, pass) = views_at(&mut r, 7);
+    let traded = trades(&pass);
+    assert!(!traded.is_empty(), "{pass:?}");
+    assert!(traded.iter().all(|t| (t.0, t.1) == (CALL, Ticks(2))));
+    assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Recovered));
+    assert!(q(&r, CALL) > -50);
+    r.v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+/// QA N34: `Maintenance` stops at the first lot that brings collateral back
+/// to `mm`, so the account is healthy at the marks of the pass and due again
+/// at the next small move. `MaintenanceBuffer` leaves a tenth of `mm` to
+/// spare, by selling XYZ first when the account holds it, and closes little
+/// more.
+#[test]
+fn qa_n34_a_liquidation_leaves_a_cushion_over_maintenance() {
+    let run = |target: Target, xyz: i128| {
+        let mut r = live_run(
+            &[
+                (MM, 10_000_000 * USDC, 1_000_000),
+                (TAKER, 15_100 * USDC, xyz),
+            ],
+            target,
+        );
+        r.step(
+            sec(1),
+            order(MM, 1, PERP, Side::Sell, 10_000, 1_000, Tif::Gtc),
+        );
+        r.step(
+            sec(1),
+            order(TAKER, 1, PERP, Side::Buy, 10_000, 1_000, Tif::Ioc),
+        );
+        // 1,000 long from 100: about 4,050 of collateral against 4,450.
+        marks_at(&mut r, 2, dec!(89));
+        let bid = (r.mark(PERP) / dec!(0.01)).floor().to_string();
+        r.step(
+            sec(2),
+            order(
+                MM,
+                2,
+                PERP,
+                Side::Buy,
+                bid.parse().unwrap(),
+                1_000,
+                Tif::Gtc,
+            ),
+        );
+        r.step(
+            sec(2),
+            order(MM, 3, SPOT, Side::Buy, 8_900, 100_000, Tif::Gtc),
+        );
+        let (_, pass) = views_at(&mut r, 2);
+        assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Recovered));
+        let after = r.v.margin_view(TAKER).unwrap().view;
+        // Recovered is true at the marks of the pass under either target.
+        assert!(after.collateral >= after.mm, "{after:?}");
+        let left = r.v.exchange().ledger().position(TAKER, PERP).q;
+        // The next marks: 0.1 % lower.
+        marks_at(&mut r, 3, dec!(88.9));
+        let (_, again) = views_at(&mut r, 3);
+        r.v.exchange().ledger().check_zero_sum().unwrap();
+        (after, left, !again.is_empty())
+    };
+    let (at_mm, plain_left, again) = run(Target::Maintenance, 0);
+    assert!(again, "at maintenance the next move makes it due again");
+    assert!(at_mm.collateral < at_mm.mm + at_mm.mm / 100);
+    let (after, left, again) = run(Target::MaintenanceBuffer, 0);
+    assert!(!again, "{after:?}");
+    assert!(after.collateral * 10 >= after.mm * 11, "{after:?}");
+    // No more than needed: within a lot of the target, far from half.
+    assert!(
+        after.collateral * 10 < after.mm * 11 + 100 * USDC,
+        "{after:?}"
+    );
+    assert!(left < plain_left && left > 750, "{left} of {plain_left}");
+    // 100 XYZ: the sale alone gives the cushion, no perpetual is closed.
+    let (after, left, again) = run(Target::MaintenanceBuffer, 100_000);
+    assert!(!again && left == 1_000, "{after:?} {left}");
+    assert!(after.collateral * 10 >= after.mm * 11, "{after:?}");
+    assert!(after.xyz > 80_000, "{after:?}");
+}
+
+/// QA N35: an account whose passes end `Open` and that a view then finds
+/// healthy leaves the liquidation with a taped `Recovered`; it left it with
+/// no output, so every edge kept the last `Open`.
+#[test]
+fn qa_n35_an_account_that_heals_by_itself_ends_its_liquidation() {
+    let mut r = live_run(
+        &[(MM, 1_000_000 * USDC, 0), (TAKER, 150 * USDC, 0)],
+        Target::MaintenanceBuffer,
+    );
+    r.step(sec(1), order(MM, 1, PERP, Side::Sell, 10_000, 10, Tif::Gtc));
+    r.step(
+        sec(1),
+        order(TAKER, 1, PERP, Side::Buy, 10_000, 10, Tif::Ioc),
+    );
+    marks_at(&mut r, 2, dec!(86));
+    let (_, pass) = views_at(&mut r, 2);
+    assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Open));
+    marks_at(&mut r, 3, dec!(100));
+    let (views, _) = views_at(&mut r, 3);
+    assert_eq!(
+        records(&views),
+        vec![LiquidationRecord::Ended {
+            account: TAKER,
+            outcome: Outcome::Recovered,
+        }]
+    );
+    assert!(r.v.in_liquidation().is_empty());
+    // Once.
+    marks_at(&mut r, 4, dec!(100));
+    assert!(records(&views_at(&mut r, 4).0).is_empty());
+}

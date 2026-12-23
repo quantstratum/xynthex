@@ -879,6 +879,7 @@ fn risk_record(cfg: &Rm2Config) -> RiskRecord {
                 Target::Maintenance => 0,
                 Target::Initial => 1,
                 Target::Flat => 2,
+                Target::MaintenanceBuffer => 3,
             },
         }),
         fund: cfg.fund.map(|f| FundRecord {
@@ -927,6 +928,7 @@ fn risk_of(r: RiskRecord) -> Result<Risk, RunFileError> {
                     0 => Target::Maintenance,
                     1 => Target::Initial,
                     2 => Target::Flat,
+                    3 => Target::MaintenanceBuffer,
                     _ => return Err(invalid("liq.target")),
                 },
                 order: Order::LargestMm,
@@ -1921,6 +1923,18 @@ struct FundamentalConfigImpact {
 record!(FundamentalConfigImpact {
     arbitrage: FundamentalConfigArbitrage,
     half_life: u32,
+});
+
+/// The fundamental block of a run whose transient impact is bounded, version
+/// [`RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`]: the block of version 18, then
+/// the largest impact level in log units.
+struct FundamentalConfigImpactCap {
+    impact: FundamentalConfigImpact,
+    level_cap: Decimal,
+}
+record!(FundamentalConfigImpactCap {
+    impact: FundamentalConfigImpact,
+    level_cap: Decimal,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4104,6 +4118,15 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE: u16 = 17;
 /// byte, so every run recorded before replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_IMPACT: u16 = 18;
 
+/// The R-FULL fundamental block version of a run whose transient order flow
+/// impact is bounded (QA N37, ADR 0017 section 2.1,
+/// [`crate::rfull::RFullConfig::impact_level_cap`]): the block of
+/// [`RFULL_CONFIG_SCHEMA_MARKET_IMPACT`] field by field, then the largest
+/// impact level. Written by the `serve` presets `seconds` and `short`; a
+/// run without a bound keeps version 18 (or the one before) byte for byte,
+/// so every run recorded before replays and re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP: u16 = 19;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -4115,6 +4138,9 @@ const fn fundamental_only(version: u16) -> bool {
 /// [`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a roster of makers or a
 /// taker profile, else as [`market_version`] without one.
 fn market_version_of(cfg: &RFullConfig) -> u16 {
+    if cfg.impact_level_cap.is_some() {
+        return RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP;
+    }
     if cfg.impact_half_life.is_some() {
         return RFULL_CONFIG_SCHEMA_MARKET_IMPACT;
     }
@@ -4129,7 +4155,7 @@ fn market_version_of(cfg: &RFullConfig) -> u16 {
 }
 
 /// True for the fundamental block versions of a run with a market profile
-/// outside a continuous run: 12, 14, 15, 16 and 17.
+/// outside a continuous run: 12 and 14 to 19.
 const fn is_market_version(v: u16) -> bool {
     v == RFULL_CONFIG_SCHEMA_MARKET
         || v == RFULL_CONFIG_SCHEMA_MARKET_GRID
@@ -4137,6 +4163,7 @@ const fn is_market_version(v: u16) -> bool {
         || v == RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
         || v == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
         || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
+        || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
 }
 
 /// The fundamental block version of a run with a market profile: `grid`
@@ -5227,14 +5254,27 @@ fn rfull_blocks_base(
                         }),
                     };
                     match cfg.impact_half_life {
-                        Some(half_life) => block(
-                            SCHEMA_RFULL_FUNDAMENTAL,
-                            RFULL_CONFIG_SCHEMA_MARKET_IMPACT,
-                            &FundamentalConfigImpact {
+                        Some(half_life) => {
+                            let impact = FundamentalConfigImpact {
                                 arbitrage,
                                 half_life,
-                            },
-                        )?,
+                            };
+                            match cfg.impact_level_cap {
+                                Some(cap) => block(
+                                    SCHEMA_RFULL_FUNDAMENTAL,
+                                    RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
+                                    &FundamentalConfigImpactCap {
+                                        impact,
+                                        level_cap: cap.normalize(),
+                                    },
+                                )?,
+                                None => block(
+                                    SCHEMA_RFULL_FUNDAMENTAL,
+                                    RFULL_CONFIG_SCHEMA_MARKET_IMPACT,
+                                    &impact,
+                                )?,
+                            }
+                        }
                         None => block(
                             SCHEMA_RFULL_FUNDAMENTAL,
                             RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
@@ -5504,7 +5544,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
     let version = manifest.initial_config.version;
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
-    let (f, feedback, market, continuous, takers, impact_half_life) =
+    let (f, feedback, market, continuous, takers, impact) =
         rfull_fundamental_of(&manifest.fundamental, version)?;
     for (b, name, schema) in [
         (
@@ -5618,7 +5658,8 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         relation_arb: a.relation_arb.map(rel_arb_params).transpose()?,
         allow_roll: i.allow_roll,
         feedback,
-        impact_half_life,
+        impact_half_life: impact.map(|(h, _)| h),
+        impact_level_cap: impact.and_then(|(_, cap)| cap),
         calendar: Calendar {
             day: i.day,
             anchor_instant: i.anchor_instant,
@@ -5689,6 +5730,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 | RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
                 | RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
                 | RFULL_CONFIG_SCHEMA_MARKET_IMPACT
+                | RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
         ),
         takers,
     };
@@ -5784,7 +5826,7 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
             };
             Ok((t.market, Some(t.makers), takers))
         };
-        let mut half_life = None;
+        let mut impact = None;
         let (f, makers, takers) = if b.version == RFULL_CONFIG_SCHEMA_MARKET_POPULATION {
             population(decode_block(b, "fundamental")?)?
         } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY {
@@ -5802,16 +5844,23 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
             (f, makers, Some(takers))
         } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
+            || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
         {
             // Version 17: version 16 with the arbitrage desks' terms;
-            // version 18: version 17 with the impact's half life.
-            let a: FundamentalConfigArbitrage = if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT {
-                let i: FundamentalConfigImpact = decode_block(b, "fundamental")?;
-                half_life = Some(i.half_life);
-                i.arbitrage
-            } else {
-                decode_block(b, "fundamental")?
-            };
+            // version 18: version 17 with the impact's half life; version
+            // 19: version 18 with the bound of its level.
+            let a: FundamentalConfigArbitrage =
+                if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP {
+                    let i: FundamentalConfigImpactCap = decode_block(b, "fundamental")?;
+                    impact = Some((i.impact.half_life, Some(i.level_cap)));
+                    i.impact.arbitrage
+                } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT {
+                    let i: FundamentalConfigImpact = decode_block(b, "fundamental")?;
+                    impact = Some((i.half_life, None));
+                    i.arbitrage
+                } else {
+                    decode_block(b, "fundamental")?
+                };
             let activity = a.activity.activity.spec()?;
             let (f, makers, takers) = population(a.activity.population)?;
             let Some(mut takers) = takers else {
@@ -5854,13 +5903,13 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
                 })?,
             None => f.market.profile(),
         };
-        // A half life needs the term (version 18 is `linear-impact` only).
-        if half_life.is_some() && feedback == Feedback::Exogenous {
+        // A half life needs the term (18 and 19 are `linear-impact` only).
+        if impact.is_some() && feedback == Feedback::Exogenous {
             return Err(RunFileError::InvalidConfig {
                 field: "feedback.half_life",
             });
         }
-        return Ok((f.v1, feedback, Some(market), None, takers, half_life));
+        return Ok((f.v1, feedback, Some(market), None, takers, impact));
     }
     if b.version != RFULL_CONFIG_SCHEMA_FEEDBACK {
         if b.version != version {
@@ -5892,14 +5941,14 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
 
 /// What a fundamental block declares: the block, the feedback, the market
 /// profile, the continuous settings, the taker profile and the transient
-/// impact's half life.
+/// impact's half life and level bound.
 type FundamentalOf = (
     FundamentalConfig,
     Feedback,
     Option<MarketProfile>,
     Option<crate::rfull::Continuous>,
     Option<crate::takers::TakerProfile>,
-    Option<u32>,
+    Option<(u32, Option<Decimal>)>,
 );
 
 /// True for a base version a feedback or market record may name.
@@ -6957,7 +7006,7 @@ mod tests {
     /// back to its configuration. A zero half life, a half life with an
     /// exogenous index, and the version 18 bytes read as 17 are refused.
     #[test]
-    fn the_live_market_is_recorded_at_version_18() {
+    fn a_transient_impact_is_recorded_at_version_18() {
         use crate::rfull::MarketProfile;
         use crate::takers::TakerProfile;
         let plain = RFullConfig::seconds(7, 1)
@@ -6966,7 +7015,10 @@ mod tests {
             .with_roll()
             .with_takers(TakerProfile::live());
         let liq = plain.clone().with_live_liquidation();
-        let cfg = liq.clone().with_live_impact();
+        let cfg = RFullConfig {
+            impact_level_cap: None,
+            ..liq.clone().with_live_impact()
+        };
         let p = rfull_manifest(&plain, fingerprint_input()).unwrap();
         let l = rfull_manifest(&liq, fingerprint_input()).unwrap();
         let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
@@ -7032,6 +7084,61 @@ mod tests {
             t.arbitrage = None;
         }
         assert_eq!(bad.validate(), Err("feedback.half_life"));
+    }
+
+    /// QA N37: the live preset bounds the impact's level and writes version
+    /// 19: the version 18 block of the same run, then the bound. Each reads
+    /// back to its configuration, so a run recorded before replays without
+    /// a bound; a bound out of its domain or without a half life is refused.
+    #[test]
+    fn the_live_market_is_recorded_at_version_19() {
+        use crate::rfull::{LIVE_IMPACT_LEVEL_CAP, LIVE_LIQUIDATION, MarketProfile};
+        use crate::takers::TakerProfile;
+        let cfg = RFullConfig::seconds(7, 1)
+            .with_market(MarketProfile::LAYERED)
+            .with_funding_on_grid()
+            .with_roll()
+            .with_takers(TakerProfile::live())
+            .with_live_liquidation()
+            .with_live_impact();
+        assert_eq!(cfg.impact_level_cap, Some(LIVE_IMPACT_LEVEL_CAP));
+        let unbounded = RFullConfig {
+            impact_level_cap: None,
+            ..cfg.clone()
+        };
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        let m18 = rfull_manifest(&unbounded, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP);
+        assert_eq!(m18.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT);
+        assert!(m.fundamental.bytes.starts_with(&m18.fundamental.bytes));
+        assert_eq!(m.initial_config, m18.initial_config);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        assert_eq!(rfull_config_of(&m18).unwrap(), unbounded);
+        // The buffered target rides in the risk record; the target of a run
+        // recorded before reads back as it was (QA N34).
+        let old = RFullConfig {
+            liquidation: Some(LiquidationParams {
+                target: Target::Maintenance,
+                ..LIVE_LIQUIDATION
+            }),
+            ..cfg.clone()
+        };
+        let o = rfull_manifest(&old, fingerprint_input()).unwrap();
+        assert_eq!(o.initial_config.version, m.initial_config.version);
+        assert_ne!(o.initial_config, m.initial_config);
+        assert_eq!(rfull_config_of(&o).unwrap(), old);
+        for cap in [Decimal::ZERO, Decimal::from(3)] {
+            let bad = RFullConfig {
+                impact_level_cap: Some(cap),
+                ..cfg.clone()
+            };
+            assert_eq!(bad.validate(), Err("feedback.level_cap"));
+        }
+        let bad = RFullConfig {
+            impact_half_life: None,
+            ..cfg
+        };
+        assert_eq!(bad.validate(), Err("feedback.level_cap"));
     }
 
     /// QA item 58: a profile that funds on the epoch grid writes the same
