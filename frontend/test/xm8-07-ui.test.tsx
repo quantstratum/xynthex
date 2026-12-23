@@ -386,6 +386,8 @@ describe('the term structure chart', () => {
         'absolute',
       );
       expect(o?.axes[1]?.space).toBe(TERM_Y_SPACE);
+      // The rows scroll on a short screen and hold nothing to focus: they take the keys themselves.
+      expect(screen.getByRole('group', { name: 'term structure rows' }).tabIndex).toBe(0);
       // The box: 165 px when there is room, down to 96 px on a short screen.
       const css = readFileSync(join(process.cwd(), 'src/ui/OptionsChain.module.css'), 'utf8');
       expect(css).toMatch(/\.term > \.termChart \{[^}]*flex: 0 1 165px;[^}]*min-height: 96px;/);

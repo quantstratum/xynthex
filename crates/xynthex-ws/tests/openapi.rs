@@ -153,3 +153,62 @@ fn every_reference_resolves() {
     walk(&doc, &doc, &mut dangling);
     assert!(dangling.is_empty(), "dangling references: {dangling:?}");
 }
+
+/// The names the crate's types take in the document: each `ToSchema`
+/// derive's `#[schema(as = ...)]`, else the type's own name.
+fn schema_names(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = src.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        if !(line.starts_with("#[derive(") && line.contains("ToSchema")) {
+            continue;
+        }
+        let mut renamed = None;
+        for line in lines.by_ref() {
+            if let Some(at) = line.strip_prefix("#[schema(as = ") {
+                renamed = at.split([',', ')']).next().map(|n| n.trim().to_owned());
+            }
+            let mut words = line.split_whitespace().skip_while(|w| w.starts_with("pub"));
+            if matches!(words.next(), Some("struct" | "enum")) {
+                let own: String = words
+                    .next()
+                    .expect("a type name")
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                out.push(renamed.unwrap_or(own));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// QA N46: utoipa keeps one schema per name, silently, so two types of
+/// one name leave the answers of one of them documented as the other.
+#[test]
+fn no_two_types_share_a_schema_name() {
+    fn sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).expect("a source directory") {
+            let path = e.expect("an entry").path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    sources(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let names: Vec<String> = files
+        .iter()
+        .flat_map(|f| schema_names(&std::fs::read_to_string(f).expect("a source")))
+        .collect();
+    assert!(names.len() > 40, "the scan read the derives: {names:?}");
+    let mut seen = BTreeSet::new();
+    let twice: Vec<&String> = names.iter().filter(|n| !seen.insert(*n)).collect();
+    assert!(twice.is_empty(), "schema names of two types: {twice:?}");
+}

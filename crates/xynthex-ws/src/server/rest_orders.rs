@@ -130,9 +130,14 @@ impl Bad {
     /// The 400 of a write route: an [`OrderAnswer`] `rejected`
     /// `Unsupported`, no report.
     fn answer(self) -> Response {
+        self.answer_as(S1::Unsupported.name())
+    }
+
+    /// [`Self::answer`] with `reason`.
+    fn answer_as(self, reason: &str) -> Response {
         let answer = OrderAnswer {
             outcome: "rejected".to_owned(),
-            reason: Some(S1::Unsupported.name().to_owned()),
+            reason: Some(reason.to_owned()),
             param: Some(self.param),
             detail: Some(self.detail),
             order_id: None,
@@ -239,6 +244,7 @@ const OP: &str = "atOrAbove or atOrBelow";
 const LEVEL: &str = "ticks, a digit string: an integer number of ticks (price / tick), not 0";
 const CHILD_PRICE: &str = "ticks, a digit string: an integer number of ticks (price / tick); not 0 for a limit child, absent or \"0\" for a market child";
 const CHILD_TIF: &str = "gtc, ioc or fok for a limit child; absent for a market child";
+const LIMIT_PRICE: &str = "required for a limit order: ticks, a digit string, an integer number of ticks (price / tick), not 0";
 const MARKET_TIF: &str = "absent for a market order, which has no time in force";
 const REDUCE_ONLY_SPOT: &str =
     "false or absent on the spot book, which holds balances and no position to reduce";
@@ -308,7 +314,8 @@ pub struct NewOrderBody {
     /// `limit` or `market`.
     #[schema(value_type = crate::openapi::OrdType)]
     pub ord_type: String,
-    /// The limit price, ticks; absent or `"0"` for a market order.
+    /// The limit price, ticks: required and not 0 for a limit order (else
+    /// 400 `InvalidPrice`); absent or `"0"` for a market order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Digits128>,
     /// A limit order's time in force: `gtc` (the default), `ioc` or `fok`.
@@ -394,6 +401,17 @@ impl NewOrderBody {
     fn market_without_tif(&self) -> Result<(), Bad> {
         if self.ord_type == "market" && self.tif.is_some() {
             return Err(Bad::new("tif", MARKET_TIF));
+        }
+        Ok(())
+    }
+
+    /// A limit order needs a price: none, or 0, is refused here as
+    /// `InvalidPrice` naming `price`, as a limit child's is, before the
+    /// venue would answer `ZeroPrice`. The WS, FIX and SBE edges keep the
+    /// venue's answer.
+    fn limit_with_price(&self) -> Result<(), Bad> {
+        if self.ord_type == "limit" && self.price.is_none_or(|p| p.0 == 0) {
+            return Err(Bad::new("price", LIMIT_PRICE));
         }
         Ok(())
     }
@@ -1723,12 +1741,12 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
     tag = "Orders",
     operation_id = "placeOrder",
     summary = "Place a limit or market order",
-    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. A limit order needs a `price` that is not 0, else 400 `InvalidPrice` naming `price`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
     request_body = NewOrderBody,
     responses(
         (status = 200, description = "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`. Retry with the same `clOrdId`, or read the order.", body = OrderAnswer),
-        (status = 400, description = "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`, a `tif` on a market order, `reduceOnly` on the spot book). `param` names the field (`tif`, `price`, `side`, `reduceOnly`; `body` for a body that is not a JSON object) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "tif", "detail": "gtc, ioc or fok", "reports": [{"type": "edgeReject", "refTemplate": "newOrder", "reqRef": "1", "clOrdId": "7", "orderId": "0", "reason": "Unsupported", "text": ""}]})),
+        (status = 400, description = "`outcome` `rejected`. Refused by the edge before the venue (one `edgeReject` in `reports`: `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`, `Unsupported`), or a body that is not this JSON (`Unsupported`, no report: not JSON, an unknown or missing field, a value not of its type such as a decimal `price`, a `tif` on a market order, `reduceOnly` on the spot book), or a limit order with no `price` or `\"0\"` (`InvalidPrice`, no report). `param` names the field (`tif`, `price`, `side`, `reduceOnly`; `body` for a body that is not a JSON object) and `detail` says what it takes.", body = OrderAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "tif", "detail": "gtc, ioc or fok", "reports": [{"type": "edgeReject", "refTemplate": "newOrder", "reqRef": "1", "clOrdId": "7", "orderId": "0", "reason": "Unsupported", "text": ""}]})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -1759,6 +1777,9 @@ pub(super) async fn rest_place_order(
             }
             if let Err(bad) = b.reduce_only_off_spot(|id| s.is_spot(caller.feed, id)) {
                 return bad.answer();
+            }
+            if let Err(bad) = b.limit_with_price() {
+                return bad.answer_as("InvalidPrice");
             }
             submit(s, caller, Ask::New(b)).await
         }
@@ -3115,6 +3136,40 @@ mod tests {
             "ordType": "limit", "price": "5", "tif": "ioc"
         });
         assert!(body(limit).market_without_tif().is_ok());
+    }
+
+    /// A limit order with no price, or 0, is refused naming `price`,
+    /// before the venue (which would answer `ZeroPrice`).
+    #[test]
+    fn a_limit_order_needs_a_price() {
+        let order = |ord_type: &str, price: Option<Value>| {
+            let mut v = json!({
+                "clOrdId": "7", "instrument": 3, "side": "buy", "qty": "2", "ordType": ord_type
+            });
+            if let Some(p) = price {
+                v["price"] = p;
+            }
+            let mut b: NewOrderBody = serde_json::from_value(v).expect("body");
+            b.normalize();
+            b
+        };
+        for (ord_type, price) in [
+            ("limit", None),
+            ("LIMIT", None),
+            ("limit", Some(Value::Null)),
+            ("limit", Some(json!("0"))),
+        ] {
+            let bad = order(ord_type, price)
+                .limit_with_price()
+                .expect_err("refused");
+            assert_eq!(
+                (bad.param.as_str(), bad.detail.as_str()),
+                ("price", LIMIT_PRICE)
+            );
+        }
+        assert!(order("limit", Some(json!("1"))).limit_with_price().is_ok());
+        assert!(order("market", None).limit_with_price().is_ok());
+        assert!(order("market", Some(json!("0"))).limit_with_price().is_ok());
     }
 
     /// `reduceOnly` on the spot book is a field that does not apply: 400
