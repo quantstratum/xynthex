@@ -329,6 +329,14 @@ pub struct RFullConfig {
     /// fundamental block version
     /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT`].
     pub impact_half_life: Option<u32>,
+    /// The largest level, either way, of the transient impact (QA N37;
+    /// [`LinearImpactTerm::with_level_cap`]), in log units with at most 9
+    /// decimals: however much volume is chained, the index is at most this
+    /// far from the path of the process alone. Only with a half life;
+    /// `None` leaves the level unbounded, as every run recorded before.
+    /// Recorded as fundamental block version
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`].
+    pub impact_level_cap: Option<Decimal>,
     /// The controlled agents of a lockstep run (XM6-22; ADR 0016 sections
     /// 3 and 13; DES-MARL 3): agents [`CONTROLLED_FIRST`] onwards, each on
     /// its own account of the same number, endowed as every agent. `None`
@@ -417,14 +425,14 @@ pub const MAX_CARRIED: usize = 65_536;
 
 /// The live market's `liq.*` (feat/liquidation-impact; ADR 0014 sections 3
 /// and 4.1): the default slippage cap of 5 % from the mark, ten levels a
-/// book offered to the plan, the `Maintenance` target (the `Default` exit
-/// condition of ECON 11.1, so a pass closes only what brings the account
-/// back above maintenance) and the default `largest-mm` order (XM6-19:
+/// book offered to the plan, the `MaintenanceBuffer` target (a pass closes
+/// what brings the account back above maintenance with a tenth to spare, QA
+/// N34; `Maintenance` until 1.2.25) and the default `largest-mm` order (XM6-19:
 /// `cash-first` is refused until the margin-rs release that supports it).
 pub const LIVE_LIQUIDATION: LiquidationParams = LiquidationParams {
     max_slippage: Decimal::from_parts(5, 0, 0, false, 2),
     max_levels: 10,
-    target: xynthex_core::liquidation::Target::Maintenance,
+    target: xynthex_core::liquidation::Target::MaintenanceBuffer,
     order: xynthex_core::liquidation::Order::LargestMm,
 };
 
@@ -453,6 +461,11 @@ pub const LIVE_IMPACT: xynthex_driver::fundamental::LinearImpactParams =
 /// The half life of the live impact, in fundamental steps: 600 steps of
 /// 100 ms, one minute.
 pub const LIVE_IMPACT_HALF_LIFE: u32 = 600;
+
+/// The bound of the live impact's level (QA N37): 3 % either way, ten times
+/// the move of a 1,000 lot order, so chained orders cannot carry the index
+/// further and push other accounts into liquidation.
+pub const LIVE_IMPACT_LEVEL_CAP: Decimal = Decimal::from_parts(3, 0, 0, false, 2);
 
 /// The longest transient impact half life a run declares, in steps.
 pub const MAX_IMPACT_HALF_LIFE: u32 = 100_000_000;
@@ -1362,6 +1375,7 @@ impl RFullConfig {
             library: None,
             feedback: Feedback::Exogenous,
             impact_half_life: None,
+            impact_level_cap: None,
             controlled: None,
             baselines: None,
             market: None,
@@ -1588,12 +1602,14 @@ impl RFullConfig {
 
     /// This run with the live order flow impact (feat/liquidation-impact;
     /// ADR 0017 amendment): `linear-impact` over [`LIVE_IMPACT`], decaying
-    /// with a half life of [`LIVE_IMPACT_HALF_LIFE`] steps.
+    /// with a half life of [`LIVE_IMPACT_HALF_LIFE`] steps, its level within
+    /// [`LIVE_IMPACT_LEVEL_CAP`].
     #[must_use]
     pub fn with_live_impact(self) -> Self {
         Self {
             feedback: Feedback::LinearImpact(LIVE_IMPACT),
             impact_half_life: Some(LIVE_IMPACT_HALF_LIFE),
+            impact_level_cap: Some(LIVE_IMPACT_LEVEL_CAP),
             ..self
         }
     }
@@ -1854,6 +1870,12 @@ impl RFullConfig {
         {
             return Err("feedback.half_life");
         }
+        if let Some(cap) = self.impact_level_cap
+            && (self.impact_half_life.is_none()
+                || xynthex_kernels::fundamental::impact_level_cap(cap).is_none())
+        {
+            return Err("feedback.level_cap");
+        }
         // Each counted kind's `lot * contract_size` in the run's listing has
         // at most 9 decimals (ADR 0017 section 2 (c)).
         if let Feedback::LinearImpact(p) = self.feedback {
@@ -2101,7 +2123,7 @@ impl RFullConfig {
         )
         .map_err(|_| "fundamental")?;
         if let Some(p) = &self.liquidation {
-            p.validate()?;
+            p.validate_under(&self.margin_rule)?;
         }
         if let Some(f) = &self.fund {
             f.validate()?;
@@ -2133,7 +2155,8 @@ impl RFullConfig {
             return Err("noise_focus");
         }
         if let Some(l) = self.levered {
-            if l.endowment <= 0 || l.endowment > 10_000_000_000_000 {
+            // At most 1,000 M USDC, what one deposit call may add (QA N37).
+            if l.endowment <= 0 || l.endowment > 1_000_000_000_000_000 {
                 return Err("levered.endowment");
             }
             if l.lots == 0 || l.lots > 1_000_000 {
@@ -2816,6 +2839,10 @@ impl RFullHooks {
             .expect("feedback")
             .map(|t| match cfg.impact_half_life {
                 Some(h) => t.with_half_life(h).expect("feedback.half_life"),
+                None => t,
+            })
+            .map(|t| match cfg.impact_level_cap {
+                Some(cap) => t.with_level_cap(cap).expect("feedback.level_cap"),
                 None => t,
             });
         let fundamental = LiveFundamental::new(fundamental, term);

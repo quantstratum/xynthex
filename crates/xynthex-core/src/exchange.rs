@@ -5,7 +5,8 @@
 //! - **Admission** (in this order): a `ClOrdId` the owner has not used,
 //!   then a listed and `Active` instrument, a quantity in
 //!   `[min_qty, max_qty]`, a non-zero limit, the collar of a market order,
-//!   the price band (ADR 0027), a free `OrderId`, and last the [`Admission`] hook (rate limits and
+//!   the price band (ADR 0027), the loss limit (QA N32), a free
+//!   `OrderId`, and last the [`Admission`] hook (rate limits and
 //!   collateral, XM2-11), which reserves a hold. A refusal is
 //!   [`CoreOutput::Rejected`], with no book call. The `ClOrdId` is used from
 //!   the duplicate check on, even if the order is then rejected.
@@ -20,7 +21,13 @@
 //!   beyond it is clipped to it: it trades only inside the band, an
 //!   unfilled remainder is cancelled `PriceBand`, and one whose clipped
 //!   limit no longer reaches the opposite side (or a FOK the band leaves
-//!   short) is rejected `PriceBand` with nothing traded.
+//!   short) is rejected `PriceBand` with nothing traded. An option's band
+//!   is 5 % of the index, or 10 % of its mark if that is more.
+//! - **The loss limit** (QA N32), when [`Admission::loss_limit`] gives
+//!   one: a risk-reducing market order, IOC or FOK whose loss against the
+//!   mark the account cannot pay is clipped to the worst price it can. The
+//!   remainder is cancelled `IocRemainder`; one that then reaches nothing,
+//!   or a FOK left short, is rejected `InsufficientCollateral`.
 //! - **The book call** is the committed path (CORE 8.3.1), checked against
 //!   the book's listener on every call:
 //!   - taken: accepted, the fills, and `Filled` if nothing rests;
@@ -150,9 +157,17 @@ pub trait Admission {
 
     /// The price band of the instrument of the order or replace being
     /// admitted (ADR 0027), from its last published mark. `None`: no band
-    /// (an option, an instrument with no mark yet, or an exchange without
-    /// marks).
+    /// (an instrument with no mark yet, a liquidation order on an option,
+    /// or an exchange without marks).
     fn price_band(&self) -> Option<PriceBand> {
+        None
+    }
+
+    /// The worst price the account can pay for the immediate risk-reducing
+    /// order being admitted (QA N32), when its own limit costs more than it
+    /// has: the order is clipped to it. It is on the limit's near side and
+    /// reaches the opposite side. `None` otherwise.
+    fn loss_limit(&self) -> Option<Ticks> {
         None
     }
 }
@@ -259,10 +274,19 @@ struct Matched {
 /// How the incoming order of a book call came about.
 #[derive(Clone, Copy)]
 enum Incoming {
-    /// A new order, and whether the price band clipped its limit.
-    New(NewOrder, bool),
+    /// A new order, and what clipped its limit.
+    New(NewOrder, Option<Clip>),
     /// A replace of `old`, already cancelled in the book.
     Replace(OrderEntry),
+}
+
+/// What clipped the limit of an immediate order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clip {
+    /// The price band (ADR 0027).
+    Band,
+    /// The loss the account can pay ([`Admission::loss_limit`]).
+    Loss,
 }
 
 const fn side_rank(side: Side) -> u8 {
@@ -346,6 +370,38 @@ impl PriceBand {
         }
     }
 
+    /// An option's band: [`PRICE_BAND`] of `index` on either side of
+    /// `mark`, since a deep out of the money option's mark is a few ticks
+    /// or 0 and a share of it would refuse every order; or twice
+    /// [`PRICE_BAND`] of `mark` if that is more. The options makers quote a
+    /// share of the mark on each side (5 % in the library's profile), which
+    /// passes 5 % of the index once the option is worth more than the
+    /// index, as a put struck at twice it is. `low` is that much
+    /// under the mark, rounded up to a tick (at least 1); `high` is that
+    /// much over it, rounded down. `None` for a negative mark, an index or
+    /// a tick that is not positive, or a band that does not fit in ticks.
+    #[must_use]
+    pub fn around_option(mark: Decimal, index: Decimal, tick: Decimal) -> Option<Self> {
+        if mark < Decimal::ZERO || index <= Decimal::ZERO || tick <= Decimal::ZERO {
+            return None;
+        }
+        let width = index
+            .checked_mul(PRICE_BAND)?
+            .max(mark.checked_mul(PRICE_BAND)?.checked_mul(Decimal::TWO)?);
+        let low = mark
+            .checked_sub(width)?
+            .max(Decimal::ZERO)
+            .checked_div(tick)?
+            .ceil();
+        let high = mark.checked_add(width)?.checked_div(tick)?.floor();
+        let low = u128::try_from(low).ok()?.max(1);
+        let high = u128::try_from(high).ok()?;
+        (low <= high).then_some(Self {
+            low: Ticks(low),
+            high: Ticks(high),
+        })
+    }
+
     /// `limit` clipped to the band on `side`'s aggressive edge.
     #[must_use]
     pub fn clip(&self, side: Side, limit: Ticks) -> Ticks {
@@ -359,7 +415,7 @@ impl PriceBand {
 /// True if a `side` order at `limit` would take liquidity from `book`:
 /// its limit reaches the best opposite price (a post-only order, issue
 /// #20).
-fn would_cross(book: &Book, side: Side, limit: Ticks) -> bool {
+pub(crate) fn would_cross(book: &Book, side: Side, limit: Ticks) -> bool {
     match side {
         Side::Buy => book.best_ask().is_some_and(|ask| limit >= ask),
         Side::Sell => book.best_bid().is_some_and(|bid| limit <= bid),
@@ -637,8 +693,8 @@ impl<A: Admission> Exchange<A> {
     /// Every check before the admission hook, so nothing after the hook can
     /// refuse the order before the book does. Returns the id the order will
     /// take, the limit and time in force to submit with, and whether the
-    /// price band clipped that limit.
-    fn admit(&self, order: &NewOrder) -> Result<(OrderId, Ticks, Tif, bool), RejectReason> {
+    /// price band or the account's collateral clipped that limit.
+    fn admit(&self, order: &NewOrder) -> Result<(OrderId, Ticks, Tif, Option<Clip>), RejectReason> {
         let slot = self
             .router
             .slot(order.instrument)
@@ -673,15 +729,21 @@ impl<A: Admission> Exchange<A> {
             .price_band()
             .filter(|b| b.beyond(order.side, limit));
         let (limit, clipped) = match band {
-            None => (limit, false),
+            None => (limit, None),
             Some(_) if tif == Tif::Gtc => return Err(RejectReason::PriceBand),
             Some(b) => {
                 let clipped = b.clip(order.side, limit);
                 if !would_cross(&slot.book, order.side, clipped) {
                     return Err(RejectReason::PriceBand);
                 }
-                (clipped, true)
+                (clipped, Some(Clip::Band))
             }
+        };
+        // The loss the account can pay (QA N32) bounds an immediate
+        // risk-reducing order tighter still.
+        let (limit, clipped) = match self.admission.loss_limit() {
+            Some(payable) if tif != Tif::Gtc => (payable, Some(Clip::Loss)),
+            _ => (limit, clipped),
         };
         // Post only: nothing may trade on entry. A market order always
         // reaches the opposite side, so it is refused here too.
@@ -847,7 +909,7 @@ impl<A: Admission> Exchange<A> {
             out.fatal(FatalReason::TableMismatch(taker.id));
             return;
         };
-        let clipped = matches!(incoming, Incoming::New(_, true));
+        let clipped = matches!(incoming, Incoming::New(_, Some(Clip::Band)));
         let terminal = match ending {
             Some(error) => match error.cancel_reason() {
                 // The remainder of an order the band clipped: the band, not
@@ -926,10 +988,14 @@ impl<A: Admission> Exchange<A> {
             Incoming::New(order, clipped) => out.push(CoreOutput::Rejected {
                 owner: order.owner,
                 cl_ord_id: order.cl_ord_id,
-                // A FOK the band left short (ADR 0027).
-                reason: match reason {
-                    RejectReason::Book(_) if clipped => RejectReason::PriceBand,
-                    reason => reason,
+                // A FOK the band (ADR 0027) or the account's collateral
+                // (QA N32) left short.
+                reason: match (reason, clipped) {
+                    (RejectReason::Book(_), Some(Clip::Band)) => RejectReason::PriceBand,
+                    (RejectReason::Book(_), Some(Clip::Loss)) => {
+                        RejectReason::Admission(AdmissionReject::InsufficientCollateral)
+                    }
+                    (reason, _) => reason,
                 },
             }),
             Incoming::Replace(old) => {

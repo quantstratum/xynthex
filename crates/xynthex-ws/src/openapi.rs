@@ -364,7 +364,7 @@ names!(
     /// `liquidation.outcome`.
     LiquidationOutcome,
     "LiquidationOutcome",
-    "How a liquidation ended; `none` while it runs.",
+    "How a liquidation ended, or how its last pass left it: `open` and `planUnavailable` while it runs, `none` before a pass ends.",
     crate::wire_orders::names::OUTCOMES
 );
 names!(

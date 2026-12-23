@@ -19,11 +19,19 @@ use margin_rs::initial_margin::{
 };
 use margin_rs::rules::MarginTier;
 use margin_rs::{Asset, MarginError};
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use xynthex_types::InstrumentId;
 
 use crate::ledger::Ledger;
 use crate::ledger::collateral::{MarginParams, Prices};
+
+/// `value` plus `buffer` of it.
+fn buffered(value: Decimal, buffer: Decimal) -> Result<Decimal, MarginError> {
+    Decimal::ONE
+        .checked_add(buffer)
+        .and_then(|f| value.checked_mul(f))
+        .ok_or_else(|| MarginError::arithmetic("maintenance buffer"))
+}
 
 /// The core rule over one ledger, its published prices and its margin
 /// parameters.
@@ -33,7 +41,12 @@ pub(crate) struct CoreMargin<'a, P> {
     dp: u32,
     ledger: &'a Ledger,
     prices: &'a P,
-    params: &'a MarginParams,
+    params: MarginParams,
+    /// The cushion of the maintenance requirement
+    /// ([`crate::liquidation::Target::MaintenanceBuffer`]); zero for none.
+    /// `params` already has it in `mm_rate`: the plan's certificate allows
+    /// one rounding of a linear margin, so it is never scaled after one.
+    buffer: Decimal,
     /// The core instrument and its lot of every margin-rs id the plan sees.
     ids: BTreeMap<margin_rs::InstrumentId, (InstrumentId, Decimal)>,
 }
@@ -48,7 +61,10 @@ impl<'a, P: Prices> CoreMargin<'a, P> {
         dp: u32,
         ids: BTreeMap<margin_rs::InstrumentId, (InstrumentId, Decimal)>,
         version: u32,
+        buffer: Decimal,
     ) -> Result<Self, MarginError> {
+        let mut params = *params;
+        params.mm_rate = buffered(params.mm_rate, buffer)?;
         Ok(Self {
             rule: RuleId::new("xynthex-m2", version),
             usdc: Asset::new("USDC")?,
@@ -56,6 +72,7 @@ impl<'a, P: Prices> CoreMargin<'a, P> {
             ledger,
             prices,
             params,
+            buffer,
             ids,
         })
     }
@@ -73,15 +90,20 @@ impl<'a, P: Prices> CoreMargin<'a, P> {
             .ok_or_else(|| MarginError::invalid_input("contracts", "not a whole number of lots"))?;
         let (im, mm) = self
             .ledger
-            .position_margin(*id, lots, self.prices, self.params)
+            .position_margin(*id, lots, self.prices, &self.params)
             .map_err(|_| MarginError::arithmetic("core position margin"))?;
+        let mut maintenance = Decimal::from_i128_with_scale(mm, self.dp);
+        if position.product == ProductKind::Option {
+            maintenance = buffered(maintenance, self.buffer)?
+                .round_dp_with_strategy(self.dp, RoundingStrategy::ToPositiveInfinity);
+        }
         Ok(PositionRequirement {
             instrument: position.instrument.clone(),
             contracts: position.contracts,
             notional: None,
             slices: Vec::new(),
             initial: Decimal::from_i128_with_scale(im, self.dp),
-            maintenance: Decimal::from_i128_with_scale(mm, self.dp),
+            maintenance,
         })
     }
 }

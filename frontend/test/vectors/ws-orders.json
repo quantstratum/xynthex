@@ -1270,7 +1270,7 @@
       }
     },
     {
-      "name": "liquidation_ended_open",
+      "name": "liquidation_started_open",
       "frame": {
         "type": "liquidationStatus",
         "acctSeq": "31",
@@ -1279,7 +1279,7 @@
         "t": "1806048000000000000",
         "session": 0,
         "replayed": false,
-        "state": "ended",
+        "state": "started",
         "outcome": "open"
       },
       "expect": {
@@ -1290,7 +1290,7 @@
         "t": "1806048000000000000",
         "session": 0,
         "replayed": false,
-        "state": "ended",
+        "state": "started",
         "outcome": "open"
       }
     },
@@ -1320,7 +1320,7 @@
       }
     },
     {
-      "name": "liquidation_ended_planUnavailable",
+      "name": "liquidation_started_planUnavailable",
       "frame": {
         "type": "liquidationStatus",
         "acctSeq": "33",
@@ -1329,7 +1329,7 @@
         "t": "1806048000000000000",
         "session": 0,
         "replayed": false,
-        "state": "ended",
+        "state": "started",
         "outcome": "planUnavailable"
       },
       "expect": {
@@ -1340,7 +1340,7 @@
         "t": "1806048000000000000",
         "session": 0,
         "replayed": false,
-        "state": "ended",
+        "state": "started",
         "outcome": "planUnavailable"
       }
     },

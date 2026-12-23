@@ -216,6 +216,20 @@ describe('the ticket preview', () => {
     expect(screen.queryByText('0.00 USDC')).toBeNull();
   });
 
+  it('shows the loss a reducing order cannot pay (QA N32)', () => {
+    // Short 1 at 100 with 4 USDC: buying it back at 105 loses 5 USDC and
+    // pays 5 bps of 105.
+    const { orders, s } = setup({ ...M2, margin: { ...M2.margin, rule: 'xynthex-m2/4' } });
+    act(() => {
+      s.emit({ type: 'position', seq: '2', t: E, instrument: 1, lots: '-1' });
+      collateral(s, '3', '4000000', '5000000');
+    });
+    ticket(orders, PERP, '105');
+    expect(screen.getByText('Loss and fee').nextSibling?.textContent).toBe('5.05 USDC');
+    expect(screen.getByText('Collateral').nextSibling?.textContent).toBe('4.00 USDC · short');
+    expect(screen.queryByText('Initial margin')).toBeNull();
+  });
+
   it('leaves the margin of a portfolio with options to the venue (scenario rule)', () => {
     const { orders, s } = setup(PM);
     act(() => {

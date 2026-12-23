@@ -397,6 +397,20 @@ fn fix_u3_liquidation() {
         ("U3", Some("3"), Some("1"), Some("ClosedCovered"), Some("7"))
     );
     assert_eq!(field(&r, 60), Some("19700101-00:00:00.000001500"));
+    // QA N35: a pass that left work is a liquidation still started.
+    let open = record_of(
+        VenueOutput::Liquidation(LiquidationRecord::Ended {
+            account: xynthex_types::AccountId(3),
+            outcome: Outcome::Open,
+        }),
+        None,
+    );
+    let o = render(&open, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    validate(&o);
+    assert_eq!(
+        (field(&o, 20008), field(&o, 20009)),
+        (Some("0"), Some("Open"))
+    );
     let again = xynthex_fix::outbound::replayed(r, "q");
     validate(&again);
     assert_eq!(

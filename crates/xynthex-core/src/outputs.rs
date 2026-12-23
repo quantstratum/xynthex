@@ -194,7 +194,9 @@ pub enum CancelReason {
     /// covers (issue #21): the position shrank, closed or flipped. Under
     /// `xynthex-m2/3` also a resting order that is not risk-reducing of an
     /// account whose collateral view is not `Healthy` (QA N25, sub-step
-    /// 2.8): the account may only reduce risk.
+    /// 2.8): the account may only reduce risk. Under `xynthex-m2/4` also a
+    /// resting order whose loss against the mark its account can no longer
+    /// pay (QA N32, sub-step 2.8).
     ReduceOnly,
     /// The unfilled remainder of a market order, an IOC or a FOK that the
     /// price band clipped (ADR 0027): it traded what the band allows.

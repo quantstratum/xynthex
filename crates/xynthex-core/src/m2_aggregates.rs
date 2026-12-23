@@ -659,7 +659,9 @@ impl M2Records {
     }
 
     /// The verdict on `order` from `account`'s record, or `None` where the
-    /// record does not answer (the full path then gives it).
+    /// record does not answer (the full path then gives it). `loss_at` is
+    /// the price a risk-reducing order's loss is tested at, under a rule
+    /// that tests it (QA N32).
     #[expect(clippy::too_many_arguments, reason = "the check's inputs")]
     pub(crate) fn answer<P: Prices>(
         &mut self,
@@ -667,6 +669,7 @@ impl M2Records {
         table: &OrderTable,
         order: &NewOrder,
         limit: Ticks,
+        loss_at: Option<Ticks>,
         replacing: Option<OrderEntry>,
         prices: &P,
         margin: &MarginParams,
@@ -724,7 +727,7 @@ impl M2Records {
                 "the M2 record of {account:?} differs from the full recomputation"
             );
         }
-        let verdict = Self::verdict(&env, rec, table, order, limit, replacing, view);
+        let verdict = Self::verdict(&env, rec, table, order, limit, loss_at, replacing, view);
         if verdict.is_some() {
             self.stats.answered += 1;
         } else {
@@ -771,12 +774,14 @@ impl M2Records {
     }
 
     /// The full path of `Gate::check` under M2, from the record.
+    #[expect(clippy::too_many_arguments, reason = "the check's inputs")]
     fn verdict<P: Prices>(
         env: &Env<'_, P>,
         rec: &AccountM2,
         table: &OrderTable,
         order: &NewOrder,
         limit: Ticks,
+        loss_at: Option<Ticks>,
         replacing: Option<OrderEntry>,
         view: &CollateralView,
     ) -> Option<Verdict> {
@@ -886,7 +891,27 @@ impl M2Records {
         };
         let fee = if is_funded { 0 } else { max_fee };
         if ledger.is_risk_reducing(account, &risk, reducing).ok()? {
-            return Some(Ok(()));
+            let Some(price) = loss_at else {
+                return Some(Ok(()));
+            };
+            let loss = ledger
+                .order_loss(&OrderRisk { price, ..risk }, env.prices)
+                .ok()?;
+            if loss == 0 {
+                return Some(Ok(()));
+            }
+            // Enough for `Gate::check_loss`, whose budget is at least the
+            // collateral and which counts at most `reserved` for the
+            // cash-funded buys and at most `-DV` for the rest. An order
+            // that does not fit here takes the full path, which clips.
+            let fee = ledger.max_fee(id, price, order.qty, index).ok()?.get();
+            let left = view
+                .collateral
+                .checked_sub(reserved)?
+                .checked_add(rec.dv - stored.dv + without.dv)?
+                .checked_sub(loss)?
+                .checked_sub(fee)?;
+            return (left >= 0).then_some(Ok(()));
         }
         if view.state != AccountState::Healthy {
             return Some(Err(AdmissionReject::ReduceOnly));

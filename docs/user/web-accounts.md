@@ -92,12 +92,16 @@ any other.
 
 The live market liquidates: when an account's collateral falls below its
 maintenance margin, the venue cancels its resting orders and closes its
-positions at the market (fills with session 0) until it is healthy
-again; a loss beyond the account's cash is covered by the run's
+positions at the market (fills with session 0) until its collateral is
+10 % over the maintenance margin; when the books offer nothing to close
+against, it keeps your orders that only reduce risk and tries again at
+the next mark; a loss beyond the account's cash is covered by the run's
 insurance fund. The web app says so above the positions, in Margin and
 risk and in Account events. Prices also move with the order flow: a
 large market order moves the index, and with it every quote, by about
-30 bp per 1,000 XYZ, and the move fades over a few minutes. A run that ends in a failure, or a run that does not continue
+30 bp per 1,000 XYZ, and the move fades over a few minutes; however
+many orders follow each other, they move the index by about 3 % at most.
+A run that ends in a failure, or a run that does not continue
 the previous one (the operator starts the venue over), starts the
 accounts from their opening balance plus their deposits, with no
 positions.

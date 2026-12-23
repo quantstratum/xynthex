@@ -48,7 +48,7 @@ const STEPS: u64 = 16;
 const GATE_SPEC_ID: &str = "o1-a1-r0-e1-5282c52255a60221fadd909f66cd97c5";
 /// The output hash of the jump crash episode of seed 17 (aarch64 and
 /// x86_64 alike: the run is `CrossPlatform` apart from the agents).
-const JUMP_CRASH_HASH: &str = "c3e4104b138e12beaca31273058218fa90cd87e97b0e24b6ffcecdfdf8ad4e85";
+const JUMP_CRASH_HASH: &str = "b9e9f2ffdbb8b678f9345f51d6487ca45dd21899eca191e7ff3defcdcd8d97e4";
 
 fn dir(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

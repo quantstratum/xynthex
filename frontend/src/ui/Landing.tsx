@@ -59,7 +59,7 @@ const TOPICS: readonly { title: string; text: string; href: string; link: string
   },
   {
     title: 'Margin and liquidation',
-    text: 'Orders pass a margin check before they rest, and an account below maintenance margin may only reduce risk. Runs can add liquidation and auto-deleveraging.',
+    text: 'Orders pass a margin check before they rest, and an account below maintenance margin may only reduce risk. The live market liquidates it, with an insurance fund and auto-deleveraging behind.',
     href: `${DOCS_URL}/concepts/margin-and-liquidation/`,
     link: 'Margin rules',
   },

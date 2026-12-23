@@ -212,6 +212,12 @@ fn the_rule_ids() {
     assert!(MarginRule::M2V2.pm().is_none());
     assert!(MarginRule::M2V2.is_m2_v2());
     assert!(!MarginRule::M2.is_m2_v2());
+    assert_eq!(MarginRule::M2V4.id(), "xynthex-m2/4");
+    assert_eq!(MarginRule::M2V4.m2_version(), Some(4));
+    assert!(MarginRule::M2V4.is_m2_v2() && MarginRule::M2V4.cancels_when_stressed());
+    for replayed in [MarginRule::M2, MarginRule::M2V2, MarginRule::M2V3] {
+        assert!(!replayed.tests_reducing_loss() && !replayed.cancels_unpayable_losses());
+    }
     assert_eq!(
         MarginRule::ScenarioPm(PmParams::default()).id(),
         SCENARIO_PM_RULE_ID

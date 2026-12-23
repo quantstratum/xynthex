@@ -438,6 +438,9 @@ describe('liquidation and ADL in words', () => {
     expect(liquidationText({ ...at, state: 'started', outcome: 'none' })).toBe(
       'Liquidation started',
     );
+    expect(liquidationText({ ...at, state: 'started', outcome: 'open' })).toBe(
+      'In liquidation: the account is still below maintenance; the venue tries again at the next mark',
+    );
     expect(liquidationText({ ...at, state: 'ended', outcome: 'closedByAdl' })).toBe(
       'Liquidation ended: the positions were closed by auto-deleveraging (ADL)',
     );
@@ -448,6 +451,14 @@ describe('liquidation and ADL in words', () => {
     expect(liquidationNotice(null)).toBeNull();
     expect(liquidationNotice({ ...at, state: 'started', outcome: 'none' })).toMatch(
       /^Your account is in liquidation: .* Account events\.$/,
+    );
+    // QA N35: a pass that left work is a liquidation in progress, never an
+    // ended one; the account back above maintenance ends it.
+    const open = liquidationNotice({ ...at, state: 'started', outcome: 'open' });
+    expect(open).toMatch(/^Your account is in liquidation: .* tries again at the next mark\. /);
+    expect(open).not.toMatch(/ended/);
+    expect(liquidationNotice({ ...at, state: 'ended', outcome: 'recovered' })).toBe(
+      'A liquidation of your account ended: the account is healthy again. Its closing fills are in Account events.',
     );
     expect(liquidationNotice({ ...at, state: 'ended', outcome: 'closedCovered' })).toBe(
       'A liquidation of your account ended: the positions were closed and the insurance fund covered the loss. Its closing fills are in Account events.',
@@ -583,9 +594,9 @@ describe('the ticket in liquidation, rendered', () => {
       });
       s.emit({ type: 'position', seq: '1', t: E, instrument: 42, lots });
     });
-    const liquidate = (n: number) => {
+    const liquidate = (n: number, state = 'started', outcome = 'none') => {
       act(() => {
-        s.emit({ type: 'liquidationStatus', ...stored(n), state: 'started', outcome: 'none' });
+        s.emit({ type: 'liquidationStatus', ...stored(n), state, outcome });
       });
     };
     return { orders, s, liquidate };
@@ -623,7 +634,13 @@ describe('the ticket in liquidation, rendered', () => {
     // A remount does not prefill again (the user's ticket state is the
     // panel's own, so it starts fresh, but on the defaults, not the close).
     expect(pressed(/^Market$/)).not.toBe('true');
-    liquidate(2); // a new liquidation report prefills again
+    // The next passes of the same liquidation do not (QA N35)...
+    liquidate(2, 'started', 'open');
+    liquidate(3);
+    expect(pressed(/^Market$/)).not.toBe('true');
+    // ...a new liquidation does.
+    liquidate(4, 'ended', 'recovered');
+    liquidate(5);
     expect(pressed(/^Market$/)).toBe('true');
     expect(screen.getByLabelText<HTMLInputElement>('quantity').value).toBe('0.50');
   });

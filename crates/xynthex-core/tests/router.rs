@@ -813,6 +813,28 @@ fn the_band_is_five_percent_of_the_mark_on_the_tick_grid() {
     assert_eq!(PriceBand::around(Decimal::ONE, Decimal::ZERO), None);
 }
 
+/// QA N32: an option's band is 5 % of the index on either side of its
+/// mark, also at a mark of 0, and never under one tick.
+#[test]
+fn the_option_band_is_five_percent_of_the_index_or_ten_of_the_mark() {
+    let tick = Decimal::new(1, 2);
+    let band = |mark: Decimal| PriceBand::around_option(mark, Decimal::new(122_193, 2), tick);
+    // 5 % of 1,221.93 is 61.0965.
+    let b = band(Decimal::ZERO).unwrap();
+    assert_eq!((b.low, b.high), (Ticks(1), Ticks(6_109)));
+    let b = band(Decimal::new(100, 0)).unwrap();
+    assert_eq!((b.low, b.high), (Ticks(3_891), Ticks(16_109)));
+    // Over half the index, 10 % of the mark is the wider: a maker's quote
+    // 5 % from a mark of 1,375.56 is inside.
+    let b = band(Decimal::new(137_556, 2)).unwrap();
+    assert_eq!((b.low, b.high), (Ticks(123_801), Ticks(151_311)));
+    assert_eq!(band(Decimal::NEGATIVE_ONE), None);
+    assert_eq!(
+        PriceBand::around_option(Decimal::ONE, Decimal::ZERO, tick),
+        None
+    );
+}
+
 /// QA 44: the perpetual's bid side is one far resting buy (900.00, 13 %
 /// under a 1,038.00 mark) at the instant a market sell arrives. The collar
 /// is measured from the best bid, so without a band the sell prints at

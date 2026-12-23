@@ -334,6 +334,7 @@ impl Feedback {
                 fault: None,
                 retain: None,
                 level: 0.0,
+                level_cap: None,
             })),
         }
     }
@@ -369,6 +370,9 @@ pub struct LinearImpactTerm {
     /// The impact level: the sum of the steps' clamped terms, each decayed
     /// by `retain` per step since. Only with `retain`.
     level: f64,
+    /// The largest `|level|` ([`LinearImpactTerm::with_level_cap`]). Only
+    /// with `retain`.
+    level_cap: Option<f64>,
 }
 
 /// The smallest impact level kept: below it a decaying level is zero, so a
@@ -396,6 +400,25 @@ impl LinearImpactTerm {
             .ok_or(FundamentalError::InvalidParam("feedback.half_life"))?;
         Ok(Self {
             retain: Some(retain),
+            ..self
+        })
+    }
+
+    /// This transient term with its level held within `cap` either way (ADR
+    /// 0017 section 2.1, QA N37): `L_n = clamp(L_(n-1) * r + x_n, -cap,
+    /// cap)`, so chained trades move the value at most `cap` (log units)
+    /// from the process's own path.
+    ///
+    /// # Errors
+    ///
+    /// [`FundamentalError::InvalidParam`] for a cap outside `(0, 2]` or with
+    /// more than 9 decimals, or a term without a half life.
+    pub fn with_level_cap(self, cap: Decimal) -> Result<Self, FundamentalError> {
+        let level_cap = xynthex_kernels::fundamental::impact_level_cap(cap)
+            .filter(|_| self.retain.is_some())
+            .ok_or(FundamentalError::InvalidParam("feedback.level_cap"))?;
+        Ok(Self {
+            level_cap: Some(level_cap),
             ..self
         })
     }
@@ -483,6 +506,9 @@ impl LinearImpactTerm {
             return Ok(None);
         }
         let mut level = self.level * retain + term.unwrap_or(0.0);
+        if let Some(cap) = self.level_cap {
+            level = level.clamp(-cap, cap);
+        }
         if level.abs() < MIN_IMPACT_LEVEL {
             level = 0.0;
         }

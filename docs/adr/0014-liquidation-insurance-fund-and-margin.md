@@ -20,6 +20,13 @@ Amended 2026-12-22 by feat/liquidation-impact: the live market (the
 `serve` presets `seconds`, `short` and `continuous`) runs with
 liquidation and the insurance fund on (section 4.2 below).
 
+Amended 2026-12-23 by fix/n33-n37-liquidation (QA N33 to N35): an
+option's slippage allowance has a floor (section 3), a pass that can
+close nothing keeps the account's risk reducing orders (section 4), a
+view that finds an account in liquidation `Healthy` tapes the end
+(section 2), and the live target leaves a cushion over maintenance
+(section 4.2).
+
 ## Decision
 
 ### 1. The plan decisions and the owner decisions
@@ -62,6 +69,13 @@ liquidation and the insurance fund on (section 4.2 below).
   position while the margin-rs release in use has no option plan: after
   the spot sale nothing is sent, no draw is made, and the account stays
   in liquidation, due again at the next view; it is not `Fatal`.
+- **The end is taped (amended, QA N35).** An account in liquidation that
+  a 2.8 view finds `Healthy` leaves it with `Ended { Recovered }` and no
+  `Started`, in `AccountId` order and before the due list of the same
+  view; an earmark it had is released first. It used to leave with no
+  output, so every edge kept the last `Open`. `Open` and
+  `PlanUnavailable` do not end a liquidation (`Outcome::ends`): the
+  edges report them as a liquidation still `started`, with that outcome.
 - **No escalation (new).** A solvent account (`equity >= 0`) that is
   below `mm` and faces an empty book stays `Open`, with one outcome per
   mark instant. This is accepted. It is self-limiting: if its equity
@@ -96,6 +110,16 @@ CORE 2.2 gains this row **(new)**:
   order trades beyond `liq.max_slippage` from the mark (`I_t` for
   spot), a declared value in `[0, 1)`, default 0.05: levels beyond it
   are not offered to the plan, and their size stays open.
+- **The allowance of an option (amended, QA N33).** An option's mark can
+  be zero or a fraction of a tick, and a share of it then allows no
+  price: a worthless short was never bought back, whatever its book
+  offered. On an option the allowance is the largest of
+  `liq.max_slippage` times the mark, 0.1 % of `I_t` and two ticks; a buy
+  goes up to the mark plus it, a sell down to the mark less it and never
+  below one tick (`liquidation::slippage_cap`). It stays small on
+  purpose: another account of the same user may rest the far ask that
+  the insurance fund ends up paying. Futures, the perpetual and spot are
+  unchanged.
 
 CORE 2.2 rule 2 reads today:
 
@@ -136,6 +160,17 @@ cancelled, by `AccountId`, `InstrumentId`, then `OrderId`, with cancel
 reason `Liquidation`. No due account can then be a maker of another's
 plan orders. **Phase 2.** Each due account `L` gets one pass, in
 `AccountId` order:
+
+*Amended (QA N33): a futile pass cancels nothing that reduces risk.*
+Under a rule whose views already cancel a stressed account's risk
+increasing orders (`xynthex-m2/3` and later), an account whose pass can
+close nothing keeps its resting orders and its reduce only triggers. A
+pass can close nothing when no `Active` position has an opposite level
+within its slippage cap, no spot bid reaches the sale's limit, and the
+residual would neither draw on the fund nor run ADL. Cancelling them at
+every mark kept the account from closing by itself for as long as the
+book was empty. Such an account can be the maker of another due
+account's order: that only reduces its own position.
 
 1. **Reassess (new).** The view of `L` is recomputed from the ledger at
    that moment, with the marks of `t`: earlier passes may have changed
@@ -328,10 +363,23 @@ water. The presets `seconds`, `short` and `continuous` now declare
 |---|---|---|
 | `liq.max_slippage` | 0.05 | the default of section 3 |
 | `liq.max_levels` | 10 | the levels the layered base maker rests a side |
-| `liq.target` | `Maintenance` | the default: a pass closes what brings the account back above `mm` (the `Default` exit of ECON 11.1), not the whole book of a trader who is merely short of margin |
+| `liq.target` | `MaintenanceBuffer` (since 1.2.26; `Maintenance` in 1.2.25) | a pass closes what brings `collateral` to `mm` plus 10 % of it, not the whole book of a trader who is merely short of margin |
 | `liq.order` | `largest-mm` | the default; `cash-first` stays refused until the margin-rs release (XM6-19) |
 | `insurance.endowment_usdc` | 1,000,000 | a tenth of one agent's 10,000,000 USDC (`AGENT_CASH`), R-M3's covered variant's |
 | `adl.max_shift` | 0.10 | the default (O2) |
+
+**The cushion (QA N34).** A pass under `Maintenance` closes the fewest
+lots that make the account `Healthy` at the marks of `t`, so it ends with
+`collateral` at `mm` and almost nothing to spare. That is what it was
+asked for, not an error; but the next mark, one basis point lower or
+moved by the closing orders themselves, puts the account under `mm`
+again, and production showed three liquidations in four seconds, each
+cancelling the account's orders. `MaintenanceBuffer` asks for
+`mm * 1.1` (`MAINTENANCE_BUFFER`) in the reassessment, the spot sale and
+the plan. A linear position at `mm` closes about a tenth and then has
+room for a move of about 0.5 %. `Initial` was the other choice: `im` is
+twice `mm`, so it would close about half. An account is still due only
+below `mm`. The target needs an M2 rule (`liq.target` otherwise).
 
 **Who it applies to.** Every account the core margins: external accounts
 (guests, Google users, accounts carried across runs, ADR 0026) and the
@@ -360,8 +408,28 @@ first run after the upgrade continues `carry.json` and
 initial config block, which every version from 2 carries (R-M3's
 liquidation variants write it), so the change needs no new version: a
 run recorded before has no `liq` and no fund in it and replays and
-re-simulates as it ran. `liq.order` is not in the record, as before:
+re-simulates as it ran. `MaintenanceBuffer` is a new tag (3) of the
+record's target, so a 1.2.25 run reads back as `Maintenance` and keeps
+its rule. The option allowance, the orders a futile pass keeps and the
+taped `Recovered` of a view are not in the record: a run recorded by
+1.2.25 or before in which one of them occurs replays differently, as any
+core change does (ADR 0027 point 5, `verify --allow-core-drift`). `liq.order` is not in the record, as before:
 `largest-mm` is the only order a run can declare.
+
+**What the fund may be made to pay (QA N32).** A live fund is worth
+draining: a user with two accounts sells to one from the other at a price
+the first cannot pay. Until `xynthex-m2/4` a risk-reducing order was
+exempt from every collateral test, so an account could buy back a
+worthless short option at 7,825.73 from the user's other account, or close
+a leveraged perpetual position at the edge of the price band, and end
+below zero; the pass then closed it as `ClosedCovered` and the fund paid.
+`xynthex-m2/4` (ECON 11.2) admits a risk-reducing order only at a loss the
+account can pay, cancels at each view the resting orders whose loss no
+longer fits, and options have a price band (ADR 0027). The liquidation
+orders themselves are untouched. What still reaches the fund is market
+risk: a move past the maintenance margin before the view that closes the
+account, and the slippage of the pass, at most `liq.max_slippage` (on an
+option, the allowance of section 3).
 
 ### 5. Auto-deleveraging
 
@@ -397,6 +465,7 @@ The rule is a scenario rule; every row is **(new)**. Its proposed id is
 | Resting orders | ECON 11.2 counts resting risk-increasing orders as filled. Under netting: an order `o` filled at its limit `p` loses `l_os = Qc * M * (p - m_s)` for a buy and the negative for a sell, with `m_s = m * (1 + x)` exact for a linear order. Admission requires `collateral - max_fee >= round_up(max(D_adm, max_s(R_s + sum_o max(0, l_os))) + F_adm + G_adm)`, over the new order and all resting ones (amended by XM3-13b; `D_adm` below). The scenario term is the exact worst case over every combination of fills. `F_adm` counts, per option, `max(0, -Qc + contracts of resting and new sells)`: short contracts plus the risk-increasing sells. `G_adm` values each linear order at the mark, `abs(Qc * M * m)`, as positions are: it uses `gross` plus that notional of every linear order, and `max(0, abs(net) - that notional of the orders against the sign of net)`. Both use the `im` rates. The two floors are upper bounds, so the figure never understates. The risk-reducing exception of ECON 11.2 stays, amended below |
 | Collateral loss of a fill (XM3-13b) | `D_adm = sum_o max(0, d_o)`, with `d_o` the ECON 11.1 collateral the order loses when it fills at its limit `p`, `m` the mark: a linear buy `Qc * M * (p - m)`, a linear sell `Qc * M * (m - p)`; an option buy `Qc * M * p` on the part that opens or adds a long and `Qc * M * (p - m)` on the part that closes a short; an option sell `Qc * M * (m - p)` on the part that opens a short and nothing on the part that closes a long (its gain `p` is ignored). The part that closes is allocated from the position held, shared by the orders of one instrument and side in order id order, the new order last: an allocation per order against the whole position would count the same contracts as closed by each order and understate a subset that opens. Why: for each order `l_os` is exactly the change of `R_s` plus `d_o`, and after a subset `S` of fills collateral is at least `collateral - sum_S d_o`, so the amended bound gives `collateral' >= max(0, max_s R'_s) + F' + G'` for every subset. Without `D_adm` a very negative `R_s` (long options at full value) absorbs a fill's loss in the clamp at 0 and the fill takes the account below its requirement: an account with 1 USDC long 10 deep calls buying a perp at 200 against a mark of 100 was admitted and left at collateral -99 against `mm = 0`; an option buy at its mark into `ReduceOnly` likewise |
 | Risk-reducing orders (XM3-13b) | under this rule an order `o` is risk-reducing when it passes the ECON 11.2 per-instrument test and, with the account's other resting orders `O` kept on both sides, filled at its limit it does not raise the admission requirement minus collateral: `d_o + B(P', O) <= B(P, O)`, exact before rounding, with `B = max(D_adm, max_s(R_s + sum_O max(0, l_os))) + F_adm + G_adm` the amended admission figure over `O`, `P` the positions held and `P'` those after `o`. With `O` empty, `B` is the `im` figure and, since `R_s + l_os = R'_s + d_o` for one order, the test is `max(d_o, max_s(R_s + l_os)) + F' + G' <= max(0, max_s R_s) + F + G` with the floors of the filled position; the admission bounds of `o` itself are not used, because `G_adm` counts its notional and would refuse a plain reduction. Judging `o` alone is not enough: a credit sale split into orders that are each exempt, or a reduction that removes the cover of a resting order, would pass. Otherwise the order takes the normal test. Consequences, accepted for v1: a `ReduceOnly` account with a hedged book cannot leg out of it one leg at a time when the first leg raises requirement minus collateral; a market order is judged at its collar limit |
+| Loss of a risk-reducing order (QA N32) | the test above bounds the requirement minus collateral, not the collateral: an account at 40 with 20 perpetuals at 100 could sell 10 at 95 and end at -10. The order must also pass the loss test of `xynthex-m2/4` (ECON 11.2): its loss against the mark, its largest fee and the losses of the resting orders fit in collateral (equity for the sale of a long option), else `InsufficientCollateral`, or the clip of an immediate order. It applies to every run of this rule after 1.2.25; the cancel at the views is `xynthex-m2/4`'s alone, so here a resting order admitted earlier can still fill at a loss the account no longer covers. `serve` does not offer this rule |
 | `mm` above `im` (XM3-13b) | the manifest is refused unless the `mm` price moves lie inside the `im` range and each `mm` floor rate is at most its `im` one. That does not exclude `mm > im`: the default `mm` points `+-0.025` are not `im` points, and a short butterfly centred on one can make it the worst scenario. Accepted for v1; the default grids are unchanged |
 | Manifest | `margin.rule` (id and version), the grids and the floor, with the margin-rs version and checksum (ADR 0008; CORE 10.2) |
 

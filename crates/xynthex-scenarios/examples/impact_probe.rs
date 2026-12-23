@@ -9,14 +9,18 @@
 //! with an exogenous index (as before feat/liquidation-impact). Run with
 //! `cargo run --release -p xynthex-scenarios --example impact_probe --
 //! [--seed S] [--seconds L] [--lots N] [--at S] [--impact 0|1]
-//! [--strikes K]`.
+//! [--strikes K] [--orders N] [--every MS] [--cap 0|1]`. `--orders` chains
+//! that many orders, `--every` milliseconds apart, and `--cap 0` drops the
+//! bound of the impact level (QA N37); the furthest index, perpetual mark and
+//! perpetual trade from the run without the orders are printed.
 
 use std::time::Instant;
+use xynthex_core::outputs::CoreOutput;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::fundamental::Feedback;
 use xynthex_driver::scheduler::{Afap, HubGone, HubSink, RunResults, Trace};
 use xynthex_scenarios::rfull::{
-    HostOptions, Levered, MarketProfile, RFullConfig, RFullRun, run_with_hub,
+    HostOptions, Levered, MarketProfile, PERP, RFullConfig, RFullRun, run_with_hub,
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::takers::TakerProfile;
@@ -29,9 +33,14 @@ fn arg(args: &[String], name: &str) -> Option<u64> {
         .and_then(|v| v.parse().ok())
 }
 
-/// Every published index: its instant and value.
+/// Every published index, its instant and value, then the perpetual's marks
+/// and trades.
 #[derive(Default)]
-struct Index(Vec<(SimTime, f64)>);
+struct Index(
+    Vec<(SimTime, f64)>,
+    Vec<(SimTime, f64)>,
+    Vec<(SimTime, f64)>,
+);
 
 impl HubSink<Out> for Index {
     fn dispatched(&mut self, _: Trace, _: u64) -> Result<(), HubGone> {
@@ -42,8 +51,15 @@ impl HubSink<Out> for Index {
     }
     fn committed(&mut self, _: u64, t: SimTime, outputs: &[Out]) -> Result<(), HubGone> {
         for Out(o) in outputs {
-            if let VenueOutput::Index(i) = o {
-                self.0.push((t, i.value.try_into().unwrap_or(0.0)));
+            match o {
+                VenueOutput::Index(i) => self.0.push((t, i.value.try_into().unwrap_or(0.0))),
+                VenueOutput::Mark(m) if m.instrument == PERP => {
+                    self.1.push((t, m.value.try_into().unwrap_or(0.0)));
+                }
+                VenueOutput::Core(CoreOutput::Trade(x)) if x.instrument == PERP => {
+                    self.2.push((t, x.price.0 as f64 / 100.0));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -82,18 +98,31 @@ fn main() {
     if !impact {
         cfg.feedback = Feedback::Exogenous;
         cfg.impact_half_life = None;
+        cfg.impact_level_cap = None;
     }
+    if arg(&args, "--cap") == Some(0) {
+        cfg.impact_level_cap = None;
+    }
+    let orders = arg(&args, "--orders").unwrap_or(1);
+    let every = arg(&args, "--every").unwrap_or(1_000);
     if let Some(n) = arg(&args, "--strikes") {
         cfg.strikes.count = u32::try_from(n).unwrap_or(u32::MAX);
     }
     // `--crash R`: the liquidation scenario of the release test instead,
     // a 12,000 USDC account long 100 perpetual lots and a jump kernel of
-    // rate R a year with mean log jump -0.25; print its liquidations.
+    // rate R a year with mean log jump -0.25 (`--drop` in percent); print its
+    // liquidations (`--buffer 0`: to maintenance with no cushion).
     if let Some(rate) = arg(&args, "--crash") {
         let mut c = cfg.clone();
         c.fundamental.jump_rate = xynthex_types::Decimal::from(rate);
-        c.fundamental.jump_mean = xynthex_types::Decimal::new(-25, 2);
-        c.fundamental.jump_std = xynthex_types::Decimal::new(2, 2);
+        let drop = i64::try_from(arg(&args, "--drop").unwrap_or(25)).unwrap_or(25);
+        c.fundamental.jump_mean = xynthex_types::Decimal::new(-drop, 2);
+        c.fundamental.jump_std = xynthex_types::Decimal::new(if drop < 25 { 1 } else { 20 }, 3);
+        if arg(&args, "--buffer") == Some(0)
+            && let Some(l) = c.liquidation.as_mut()
+        {
+            l.target = xynthex_core::liquidation::Target::Maintenance;
+        }
         c.levered = Some(Levered {
             endowment: 12_000_000_000,
             lots: 10,
@@ -117,11 +146,15 @@ fn main() {
     }
     let mut with = cfg.clone();
     with.levered = Some(Levered {
-        endowment: 10_000_000_000_000,
+        endowment: if orders > 1 {
+            1_000_000_000_000_000
+        } else {
+            10_000_000_000_000
+        },
         lots,
-        orders: 1,
+        orders: u32::try_from(orders).unwrap_or(u32::MAX),
         at: SimDuration(at * 1_000_000_000),
-        every: SimDuration(0),
+        every: SimDuration(if orders > 1 { every * 1_000_000 } else { 0 }),
     });
     println!("seed={seed} seconds={seconds} lots={lots} at={at}s impact={impact}");
     let (base, plain, wall) = run(&cfg);
@@ -138,6 +171,27 @@ fn main() {
     let t0 = cfg.start.0 + at * 1_000_000_000;
     let before = shocked.at(SimTime(t0 - 1));
     println!("index just before the order: {before:.4}");
+    let far = |v: &[(SimTime, f64)]| {
+        v.iter()
+            .filter(|(t, _)| t.0 >= t0)
+            .map(|(t, x)| (x / plain.at(*t) - 1.0) * 1e4)
+            .fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x), h.max(x)))
+    };
+    for (name, v) in [
+        ("index", &shocked.0),
+        ("perpetual mark", &shocked.1),
+        ("perpetual trade", &shocked.2),
+    ] {
+        let (lo, hi) = far(v);
+        println!("{name} against the index without the orders: {lo:+.1} to {hi:+.1} bp");
+    }
+    let (lo, hi) = shocked
+        .1
+        .iter()
+        .filter(|(t, _)| t.0 >= t0)
+        .map(|(t, x)| (x / shocked.at(*t) - 1.0) * 1e4)
+        .fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x), h.max(x)));
+    println!("perpetual mark against the index of the same run: {lo:+.1} to {hi:+.1} bp");
     for ms in [
         100_u64, 500, 1_000, 5_000, 30_000, 60_000, 120_000, 180_000, 300_000,
     ] {

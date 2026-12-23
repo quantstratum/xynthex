@@ -381,10 +381,11 @@ pub struct PositionMargin {
 #[serde(rename_all = "camelCase")]
 #[schema(description = "The account's last liquidation record: the WebSocket `liquidationStatus`.")]
 pub struct Liquidation {
-    /// `started` or `ended`.
+    /// `started` while the venue works on the account, or `ended`.
     #[schema(value_type = crate::openapi::LiquidationState)]
     pub state: String,
-    /// `none` while started; how it ended otherwise.
+    /// How it ended. While started: `none`, or after a pass that left work
+    /// `open` or `planUnavailable`.
     #[schema(value_type = crate::openapi::LiquidationOutcome)]
     pub outcome: String,
     /// The input of the record.

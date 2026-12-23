@@ -388,10 +388,29 @@ impl Triggers {
         account: AccountId,
         reason: TriggerCancelReason,
     ) -> Vec<TriggerEvent> {
+        self.cancel_account_where(account, reason, |_| true)
+    }
+
+    /// As [`Self::cancel_account`], keeping the triggers whose child only
+    /// reduces a position (QA N33).
+    pub fn cancel_account_but_reduce_only(
+        &mut self,
+        account: AccountId,
+        reason: TriggerCancelReason,
+    ) -> Vec<TriggerEvent> {
+        self.cancel_account_where(account, reason, |p| !p.reduce_only)
+    }
+
+    fn cancel_account_where(
+        &mut self,
+        account: AccountId,
+        reason: TriggerCancelReason,
+        cancels: impl Fn(&PlaceTrigger) -> bool,
+    ) -> Vec<TriggerEvent> {
         let ids: Vec<TriggerId> = self
             .open
             .iter()
-            .filter(|(_, p)| p.account == account)
+            .filter(|(_, p)| p.account == account && cancels(p))
             .map(|(id, _)| *id)
             .collect();
         ids.into_iter()

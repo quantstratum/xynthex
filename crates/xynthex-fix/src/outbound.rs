@@ -261,7 +261,8 @@ pub fn render(
             return Some(liquidation_report(
                 record,
                 account.0,
-                "1",
+                // A pass that left work: still started, with its outcome.
+                if outcome.ends() { "1" } else { "0" },
                 Some(outcome_name(*outcome).to_owned()),
             ));
         }
@@ -784,8 +785,8 @@ fn trigger_report(
     report(f)
 }
 
-/// A `U3` (12.8): a liquidation pass started (`0`) or ended (`1`, with
-/// the outcome's name).
+/// A `U3` (12.8): a liquidation in progress (`0`, with the outcome's name
+/// after a pass that left work) or ended (`1`, with the outcome's name).
 fn liquidation_report(
     record: &Record,
     account: u32,

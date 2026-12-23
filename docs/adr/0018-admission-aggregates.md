@@ -98,7 +98,7 @@ the line's opposite side orders in that order, so it needs the index.
 `reserved` of step 2), `DV = sum dv_i` and `IM = sum im_i` (the `im` of
 `pre_trade` over the filled positions).
 
-**Amendment (`xynthex-m2/2`):** When `MarginRule::M2V2` or `MarginRule::M2V3` (whose admission is the same) is selected,
+**Amendment (`xynthex-m2/2`):** When `MarginRule::M2V2`, `MarginRule::M2V3` or `MarginRule::M2V4` (whose admission of an order that is not risk-reducing is the same) is selected,
 `AccountM2` keeps the same structure and `ABS < 2^126` domain guard, but
 each line computes `im_i = max(im(q_i), im(q_i + buy_i), im(q_i - sell_i))`
 and `dv_i = -line_loss_i` (where `line_loss_i` sums per-order losses
@@ -106,6 +106,14 @@ and `dv_i = -line_loss_i` (where `line_loss_i` sums per-order losses
 flip bound when `q_i < 0` and `buy_i > |q_i|`), adding every per-order
 intermediate term and evaluated extreme `(im, mm)` to `abs_i` so
 `bound < 2^126` still guarantees exact parity with `pre_trade_figures_v2`.
+
+**Amendment (`xynthex-m2/4`, QA N32):** a risk-reducing order also needs
+its loss against the mark to fit what the account can pay. The aggregates
+answer it only when no loss is at stake (a limit at the mark or better) or
+when a sufficient test on the sums they hold passes; otherwise `answer`
+gives none and the full path decides, which walks the account's resting
+orders once. An ordinary close stays O(1), and the property test of
+section 5 covers the rule.
 
 The margin rates (`MarginParams`) are fixed per run: the gate is built
 with them once (`Gate::new(margin, ..)`, `risk.rs:119`) and the run

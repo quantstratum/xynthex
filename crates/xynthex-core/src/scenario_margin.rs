@@ -6,7 +6,8 @@
 //! |---|---|
 //! | `xynthex-m2/1` | the ledger's per-position rule of ECON 11.2 (ADR 0009), the D4 fallback and the default of [`MarginRule`]; kept to replay the runs recorded under it |
 //! | `xynthex-m2/2` | the same rule with per-side IM extremes and per-order mark-loss bounds (no credit for a favourable limit) |
-//! | `xynthex-m2/3` | `xynthex-m2/2`, and a stressed account's risk-increasing resting orders cancelled at each collateral view; the `serve` default |
+//! | `xynthex-m2/3` | `xynthex-m2/2`, and a stressed account's risk-increasing resting orders cancelled at each collateral view |
+//! | `xynthex-m2/4` | `xynthex-m2/3`, and a risk-reducing order priced through the mark admitted only while the account can pay its loss; the `serve` default |
 //! | `xynthex-scenario-pm/1` | margin-rs `scenario-pm/2` (`ScenarioPm::scenario_pm_v2`), over the scenario values of this module |
 //!
 //! The Xynthex id `xynthex-scenario-pm/1` maps to margin-rs `scenario-pm/2`
@@ -56,6 +57,13 @@ pub const M2_V2_RULE_ID: &str = "xynthex-m2/2";
 /// orders that are not risk-reducing, so none of them fills once the
 /// account can no longer afford it.
 pub const M2_V3_RULE_ID: &str = "xynthex-m2/3";
+/// The Xynthex id of `xynthex-m2/3` with the loss test (QA N32): a
+/// risk-reducing order that loses against the mark is admitted only if the
+/// account can pay that loss with the losses of its resting orders, and
+/// each collateral view cancels the resting orders whose loss no longer
+/// fits. Otherwise an account could hand another more than it has at an
+/// arbitrary price, and the insurance fund would pay the difference.
+pub const M2_V4_RULE_ID: &str = "xynthex-m2/4";
 /// The Xynthex id of the scenario portfolio rule (ADR 0014 section 6).
 pub const SCENARIO_PM_RULE_ID: &str = "xynthex-scenario-pm/1";
 /// The margin-rs rule `xynthex-scenario-pm/1` is computed by.
@@ -200,6 +208,10 @@ pub enum MarginRule {
     /// risk-increasing resting orders of an account that is not `Healthy`
     /// cancelled at each collateral view (QA N25).
     M2V3,
+    /// `xynthex-m2/4`: [`MarginRule::M2V3`], and the loss against the mark
+    /// of a risk-reducing order tested at admission and, resting, at each
+    /// collateral view (QA N32).
+    M2V4,
     /// `xynthex-scenario-pm/1` with its `pm.*` parameters.
     ScenarioPm(PmParams),
 }
@@ -212,22 +224,37 @@ impl MarginRule {
             Self::M2 => M2_RULE_ID,
             Self::M2V2 => M2_V2_RULE_ID,
             Self::M2V3 => M2_V3_RULE_ID,
+            Self::M2V4 => M2_V4_RULE_ID,
             Self::ScenarioPm(_) => SCENARIO_PM_RULE_ID,
         }
     }
 
     /// True when the rule uses the `xynthex-m2/2` admission bounds
-    /// (`xynthex-m2/2` and `xynthex-m2/3`).
+    /// (`xynthex-m2/2`, `xynthex-m2/3` and `xynthex-m2/4`).
     #[must_use]
     pub const fn is_m2_v2(&self) -> bool {
-        matches!(self, Self::M2V2 | Self::M2V3)
+        matches!(self, Self::M2V2 | Self::M2V3 | Self::M2V4)
     }
 
     /// True when a collateral view that is not `Healthy` cancels the
-    /// account's risk-increasing resting orders (`xynthex-m2/3`).
+    /// account's risk-increasing resting orders (`xynthex-m2/3` and `/4`).
     #[must_use]
     pub const fn cancels_when_stressed(&self) -> bool {
-        matches!(self, Self::M2V3)
+        matches!(self, Self::M2V3 | Self::M2V4)
+    }
+
+    /// True when a risk-reducing order must be able to pay its loss against
+    /// the mark (QA N32): `xynthex-m2/4` and the scenario rule.
+    #[must_use]
+    pub const fn tests_reducing_loss(&self) -> bool {
+        matches!(self, Self::M2V4 | Self::ScenarioPm(_))
+    }
+
+    /// True when a collateral view cancels the resting orders whose loss
+    /// against the mark the account can no longer pay (`xynthex-m2/4`).
+    #[must_use]
+    pub const fn cancels_unpayable_losses(&self) -> bool {
+        matches!(self, Self::M2V4)
     }
 
     /// The version of the M2 per-position rule (`xynthex-m2/<version>`),
@@ -238,6 +265,7 @@ impl MarginRule {
             Self::M2 => Some(1),
             Self::M2V2 => Some(2),
             Self::M2V3 => Some(3),
+            Self::M2V4 => Some(4),
             Self::ScenarioPm(_) => None,
         }
     }
@@ -246,7 +274,7 @@ impl MarginRule {
     #[must_use]
     pub const fn pm(&self) -> Option<&PmParams> {
         match self {
-            Self::M2 | Self::M2V2 | Self::M2V3 => None,
+            Self::M2 | Self::M2V2 | Self::M2V3 | Self::M2V4 => None,
             Self::ScenarioPm(p) => Some(p),
         }
     }

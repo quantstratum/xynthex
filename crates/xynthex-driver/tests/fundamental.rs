@@ -225,4 +225,56 @@ mod linear_impact {
         assert_eq!(t.level(), 0.0);
         assert_eq!(t.log_term(SimTime(0), &none), Ok(None));
     }
+
+    /// QA N37: with a level bound, chained trades of one side move the value
+    /// at most the bound in all, a trade that stays under it moves the value
+    /// as without it, and the level decays from the bound.
+    #[test]
+    fn a_level_cap_bounds_chained_trades() {
+        use xynthex_core::orders::Side;
+        use xynthex_core::outputs::Trade;
+        use xynthex_types::{OrderId, Ticks, TradeId};
+        let trade = |taker_side| {
+            [Trade {
+                id: TradeId(1),
+                instrument: InstrumentId(0),
+                price: Ticks(100_000),
+                qty: Lots(10),
+                taker_side,
+                maker: OrderId(1),
+                taker: OrderId(2),
+            }]
+        };
+        let none: [Trade; 0] = [];
+        let transient = || term(FeedbackKinds::DEFAULT).with_half_life(600).unwrap();
+        assert!(
+            term(FeedbackKinds::DEFAULT)
+                .with_level_cap(Decimal::new(3, 2))
+                .is_err()
+        );
+        assert!(transient().with_level_cap(Decimal::ZERO).is_err());
+        for (side, sign) in [(Side::Buy, 1.0), (Side::Sell, -1.0)] {
+            let mut free = transient();
+            let mut t = transient().with_level_cap(Decimal::new(3, 2)).unwrap();
+            for x in [&mut free, &mut t] {
+                x.list(&spec(InstrumentKind::Perpetual, Decimal::ONE, Decimal::ONE));
+            }
+            let mut sum = 0.0;
+            for n in 0..50 {
+                let want = free.log_term(SimTime(0), &trade(side)).unwrap();
+                let d = t.log_term(SimTime(0), &trade(side)).unwrap();
+                if n < 3 {
+                    assert_eq!(d.is_some(), want.is_some());
+                }
+                if n < 2 {
+                    assert_eq!(d, want);
+                }
+                sum += d.unwrap_or(0.0);
+                assert!(sum.abs() <= 0.03 + 1e-12, "{sum}");
+            }
+            assert!((sum - sign * 0.03).abs() < 1e-12, "{sum}");
+            assert!(free.level().abs() > 0.4);
+            assert!(t.log_term(SimTime(0), &none).unwrap().unwrap() * sign < 0.0);
+        }
+    }
 }

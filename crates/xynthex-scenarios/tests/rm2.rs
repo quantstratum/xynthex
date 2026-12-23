@@ -51,7 +51,7 @@ fn rm2_completes_settles_and_repeats() {
 }
 
 const GOLDEN_INPUTS: (usize, u64) = (26_340, 0x2d13_48ce_e316_11f5);
-const GOLDEN_OUTPUTS: (usize, u64) = (66_822, 0x1dfc_c621_a29a_b4a4);
+const GOLDEN_OUTPUTS: (usize, u64) = (66_822, 0xe201_a84a_5fb4_6188);
 
 /// The control: the same run with the arbitrageur off. Its metrics are
 /// reported, not gated (plan section 6 item 2).

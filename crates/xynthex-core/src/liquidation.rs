@@ -24,6 +24,54 @@ pub enum Target {
     Initial,
     /// Every position closed.
     Flat,
+    /// `Maintenance` with a cushion (QA N34): `cash >= 0` and `collateral`
+    /// at least `mm` plus [`MAINTENANCE_BUFFER`] of it, so the first move of
+    /// the marks after a pass does not make the account due again. Only
+    /// under the M2 rules.
+    MaintenanceBuffer,
+}
+
+/// The cushion of [`Target::MaintenanceBuffer`], a share of the maintenance
+/// requirement: 10 %. A pass that starts at `mm` closes about a tenth of a
+/// linear position (`Initial` would close half, `im` being twice `mm`) and
+/// leaves room for a move of 0.5 % of the notional.
+pub const MAINTENANCE_BUFFER: Decimal = Decimal::from_parts(10, 0, 0, false, 2);
+
+/// The least slippage allowance of a liquidation order on an option, as a
+/// share of the index (QA N33): 0.1 %. An option's mark can be zero, and a
+/// share of it then allows no price at all.
+pub const OPTION_SLIPPAGE_OF_INDEX: Decimal = Decimal::from_parts(1, 0, 0, false, 3);
+
+/// The least slippage allowance on an option, in ticks.
+pub const OPTION_SLIPPAGE_TICKS: u32 = 2;
+
+/// The furthest price a liquidation order of `side` may take from `mark`
+/// (ADR 0014 section 3): `max_slippage` of the mark on a future or the
+/// perpetual (`index` is `None`); on an option the largest of that, 0.1 % of
+/// the `index` and two ticks, and never below one tick. `None` on overflow.
+#[must_use]
+pub fn slippage_cap(
+    side: Side,
+    mark: Decimal,
+    tick: Decimal,
+    index: Option<Decimal>,
+    max_slippage: Decimal,
+) -> Option<Decimal> {
+    let Some(index) = index else {
+        return match side {
+            Side::Sell => Decimal::ONE.checked_sub(max_slippage),
+            Side::Buy => Decimal::ONE.checked_add(max_slippage),
+        }
+        .and_then(|f| mark.checked_mul(f));
+    };
+    let allowance = mark
+        .checked_mul(max_slippage)?
+        .max(index.checked_mul(OPTION_SLIPPAGE_OF_INDEX)?)
+        .max(tick.checked_mul(Decimal::from(OPTION_SLIPPAGE_TICKS))?);
+    match side {
+        Side::Sell => mark.checked_sub(allowance).map(|p| p.max(tick)),
+        Side::Buy => mark.checked_add(allowance),
+    }
 }
 
 /// The order of the plan's positions (`liq.order`, ADR 0014 section 4.1,
@@ -135,6 +183,23 @@ impl LiquidationParams {
         }
         Ok(())
     }
+
+    /// [`Self::validate`] for a run under `rule`: the maintenance buffer
+    /// needs an M2 rule.
+    ///
+    /// # Errors
+    ///
+    /// The name of the first field out of its domain.
+    pub fn validate_under(
+        &self,
+        rule: &crate::scenario_margin::MarginRule,
+    ) -> Result<(), &'static str> {
+        self.validate()?;
+        if self.target == Target::MaintenanceBuffer && rule.pm().is_some() {
+            return Err("liq.target");
+        }
+        Ok(())
+    }
 }
 
 /// How one pass ends (ADR 0014 section 2).
@@ -156,6 +221,17 @@ pub enum Outcome {
     /// Closed by auto-deleveraging with the shortfall fully allocated
     /// (XM3-12).
     ClosedByAdl,
+}
+
+impl Outcome {
+    /// True when the pass ends the liquidation; false when the venue keeps
+    /// working on the account at the next view (`Open`,
+    /// `PlanUnavailable`), which every edge reports as still started (QA
+    /// N35).
+    #[must_use]
+    pub const fn ends(self) -> bool {
+        !matches!(self, Self::Open | Self::PlanUnavailable)
+    }
 }
 
 /// One close of an ADL (ADR 0014 section 5 "Output").
@@ -268,7 +344,8 @@ pub enum LiquidationRecord {
         /// True when set, false when released.
         set: bool,
     },
-    /// A pass ends.
+    /// A pass ends, or (outcome `Recovered`, with no `Started`) an account in
+    /// liquidation is found `Healthy` by a view.
     Ended {
         /// The account.
         account: AccountId,
@@ -420,6 +497,24 @@ mod tests {
         assert_eq!(p.validate(), Ok(()));
         p.order = Order::CashFirst;
         assert_eq!(p.validate(), Err("liq.order"));
+    }
+
+    /// QA N33: an option's allowance is the largest of 5 % of the mark, 0.1 %
+    /// of the index and two ticks; a linear cap is 5 % of the mark.
+    #[test]
+    fn an_option_has_a_slippage_allowance_at_a_zero_mark() {
+        let d = |n, s| Decimal::new(n, s);
+        let cap = |side, mark, tick, index| slippage_cap(side, mark, tick, index, d(5, 2)).unwrap();
+        let index = Some(d(1_000, 0));
+        assert_eq!(cap(Side::Buy, d(0, 0), d(1, 2), index), d(1, 0));
+        assert_eq!(cap(Side::Buy, d(100, 0), d(1, 2), index), d(105, 0));
+        assert_eq!(cap(Side::Sell, d(100, 0), d(1, 2), index), d(95, 0));
+        assert_eq!(cap(Side::Sell, d(5, 1), d(1, 2), index), d(1, 2));
+        assert_eq!(cap(Side::Sell, d(0, 0), d(1, 2), index), d(1, 2));
+        // A coarse tick: two of them.
+        assert_eq!(cap(Side::Buy, d(0, 0), d(5, 0), index), d(10, 0));
+        assert_eq!(cap(Side::Buy, d(100, 0), d(1, 2), None), d(105, 0));
+        assert_eq!(cap(Side::Sell, d(100, 0), d(1, 2), None), d(95, 0));
     }
 
     #[test]
