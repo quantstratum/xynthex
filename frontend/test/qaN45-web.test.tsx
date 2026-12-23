@@ -539,6 +539,8 @@ function tab() {
       const s = dial(stream);
       hello(s, B);
       for (const p of phases) s.emit(runStatus(p));
+      // As App does when the market stream sees its run live.
+      if (stream === 'market' && phases.includes('live')) orders.runLive(B);
     },
     /** The sessions asked for since the run ended. */
     asked: () => net.sockets.filter((s) => !both.includes(s)).flatMap(opens),
