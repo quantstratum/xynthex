@@ -193,6 +193,10 @@
 .canvas {
   flex: 1 1 auto;
   min-height: 0;
+  /* The library puts its pane separators at z-index 50: without a context
+     of their own they were over the top bar's instrument picker and took
+     its clicks (seen with QA N38). */
+  isolation: isolate;
 }
 /* The print box (CandleChart.tsx): no box of its own on screen; the print
    copy of the chart only shows in print. */

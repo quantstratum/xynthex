@@ -239,6 +239,18 @@ describe('N38: the preferences open over the panels under 760 px', () => {
   });
 });
 
+describe('N38: the other popovers of the top bar', () => {
+  it("the chart's pane separators (z-index 50) stay in the chart, under the instrument picker", () => {
+    const css = read('src/ui/chart/CandleChart.module.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(/\n\.canvas \{([^}]*)\}/.exec(css)?.[1]).toMatch(/isolation: isolate;/);
+  });
+
+  it('the instrument picker fits a 320 px window', () => {
+    const css = read('src/ui/App.module.css');
+    expect(/\n\.popover \{([^}]*)\}/.exec(css)?.[1]).toMatch(/max-width: calc\(100vw - 12px\);/);
+  });
+});
+
 describe('N39: a limit beyond the price band says what the venue does', () => {
   it('the band has the edges of the venue (PriceBand)', () => {
     expect(v.bands.length).toBeGreaterThan(10);

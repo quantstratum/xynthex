@@ -61,6 +61,8 @@
   top: calc(100% + 6px);
   left: 0;
   width: 340px;
+  /* Whole in a 320 px window: wider, it scrolled the page sideways. */
+  max-width: calc(100vw - 12px);
   height: 480px;
   display: flex;
   border: 1px solid var(--border-default);
