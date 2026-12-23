@@ -230,9 +230,9 @@ and the insurance fund paid the second. The margin side of the fix is
 
 - **The band.** An option with a published mark has the band
   `[mark - w, mark + w]`, with `w` 5 % of the index or 10 % of the mark,
-  whichever is more, rounded inwards to its tick grid (`PriceBand::around_option`). `low` is at least one tick,
-  so a sell of an option marked near 0 is never beyond it. The mark can be
-  0: a buy then goes up to 5 % of the index. A share of the index and not of
+  whichever is more, rounded inwards to its tick grid
+  (`PriceBand::around_option`). `low` is at least one tick, so a sell of an
+  option marked near 0 is never beyond it. The mark can be 0: a buy then goes up to 5 % of the index. A share of the index and not of
   the mark alone, for the reason point 1 gave: an out of the money mark is a
   few ticks. The 10 % of the mark is for options worth more than half the
   index: the options makers quote a share of the mark on each side (5 % in
@@ -253,11 +253,12 @@ and the insurance fund paid the second. The margin side of the fix is
   `PriceBand`. In R-M2 only the parity arbitrageur's option legs do, whose
   protective IOC limits are about 10.00 through the mark.
 
-**Goldens moved by it.** All but the R-M3 variants keep their input hash.
+**Goldens moved by it.** All but the runs with a crash (R-M3, jump crash)
+keep their input hash.
 
 - The R-M2 run goldens named above (with the tiny hash repeated in
-  `xynthex-cli`; the RL parity episode does not move): the `Accepted` limit of those
-  arbitrageur legs is now the band's edge (for instance 5.13 in place of
+  `xynthex-cli`; the RL parity episode does not move): the `Accepted`
+  limit of those arbitrageur legs is now the band's edge (for instance 5.13 in place of
   10.14). On tiny 1 output line of 6,708 differs, on seed 7 13 of 66,821,
   all `Accepted` limits. No trade, fill, position or balance differs.
 - The three R-M3 liquidation variants (`xynthex-cli/tests/rm3.rs`), whose
