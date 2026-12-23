@@ -1076,6 +1076,18 @@ proptest::proptest! {
     ) {
         drive_with(MarginRule::M2V2, usdc * USDC, xyz, &steps);
     }
+
+    /// Same parity under `xynthex-m2/4`: the loss test of a risk-reducing
+    /// order gives the same verdict and the same clipped limit from the
+    /// aggregates and from the full path (QA N32).
+    #[test]
+    fn the_m2_v4_aggregates_equal_the_full_recomputation(
+        usdc in proptest::prop_oneof![1_i128..3_000, 3_000_i128..100_000],
+        xyz in 0_i128..80,
+        steps in proptest::collection::vec(step(), 1..160),
+    ) {
+        drive_with(MarginRule::M2V4, usdc * USDC, xyz, &steps);
+    }
 }
 
 /// The record answers the checks of an ordinary flow (no fallback), and

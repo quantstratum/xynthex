@@ -166,6 +166,17 @@ fn venue_listed(
     rule: MarginRule,
     listed: &[ValidatedSpec],
 ) -> (Venue, BookClockSetter) {
+    let gate = Gate::new(MarginParams::default(), None).with_rule(rule);
+    venue_gated(grants, fund, gate, listed)
+}
+
+/// [`venue_listed`] behind `gate`.
+fn venue_gated(
+    grants: &[(AccountId, i128, i128)],
+    fund: i128,
+    gate: Gate,
+    listed: &[ValidatedSpec],
+) -> (Venue, BookClockSetter) {
     let accounts: Vec<AccountId> = grants.iter().map(|g| g.0).collect();
     let accounts = &accounts[..];
     let (clock, setter) = SimBookClock::pair();
@@ -200,7 +211,6 @@ fn venue_listed(
             amount: CashQ(fund),
         })
         .unwrap();
-    let gate = Gate::new(MarginParams::default(), None).with_rule(rule);
     let exchange = LedgeredExchange::new(Exchange::new(router, gate), ledger).unwrap();
     let refs = ReferenceEngine::new(ReferenceParams {
         decimals: PublicationDecimals::default(),
@@ -4769,4 +4779,406 @@ fn qa_n25_a_stressed_account_loses_its_risk_increasing_orders() {
     let table = r.v.exchange().exchange().table();
     assert!(table.get(bid).is_none() && table.get(ask).is_some());
     assert_sums(&mut r.v, TAKER);
+}
+
+/// The far call of QA N32: worth 0 at an index of 100.
+const FAR: InstrumentId = InstrumentId(5);
+const FUND: i128 = 1_000 * USDC;
+
+/// QA N32's market under `rule`, liquidation and an insurance fund of
+/// 1,000 USDC on: `TAKER` (A of the report) holds `usdc`, `MM` (B) is
+/// rich; the index and the marks are published at 1 s. The collar is 10
+/// USDC, as the live one. `banded` false takes the price band off, to
+/// test the margin rule alone.
+fn n32(rule: MarginRule, usdc: i128, banded: bool) -> Run {
+    let mut listed = specs();
+    listed.push(spec(
+        FAR,
+        InstrumentKind::Option {
+            strike: 100_000,
+            right: OptionRight::Call,
+        },
+        dec!(0.1),
+    ));
+    let gate = Gate::new(MarginParams::default(), None).with_rule(rule);
+    let gate = if banded {
+        gate
+    } else {
+        gate.without_price_band()
+    };
+    let grants = [(MM, 1_000_000 * USDC, 1_000_000), (TAKER, usdc * USDC, 0)];
+    let (v, setter) = venue_gated(&grants, FUND, gate, &listed);
+    let mut r = Run {
+        v: v.with_liquidation(liq(Target::Maintenance)),
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = listed.into_iter().map(|s| (s, Ticks(1_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    r.publish(1, dec!(100));
+    r
+}
+
+impl Run {
+    /// Publishes the index and the marks of `index` at `s` seconds.
+    fn publish(&mut self, s: u64, index: Decimal) {
+        self.step(sec(s), VenueInput::Fundamental(index));
+        for st in [VenueStep::Index, VenueStep::Fixings, VenueStep::Marks] {
+            self.step(sec(s), VenueInput::Step(st));
+        }
+    }
+
+    /// The collateral views at `s` seconds and, if an account is due, the
+    /// liquidation.
+    fn view_and_liquidate(&mut self, s: u64) -> Vec<VenueOutput> {
+        let mut out = self.step(sec(s), VenueInput::Step(VenueStep::Collateral));
+        if records(&out)
+            .iter()
+            .any(|r| matches!(r, LiquidationRecord::Due(_)))
+        {
+            out.extend(self.step(sec(s), VenueInput::Step(VenueStep::Liquidation)));
+        }
+        out
+    }
+
+    /// `TAKER` trades `qty` lots of `id` on `side` with `MM` at `price`.
+    fn open(&mut self, cl: u64, id: InstrumentId, side: Side, price: u128, qty: u64) {
+        let other = if side == Side::Buy {
+            Side::Sell
+        } else {
+            Side::Buy
+        };
+        self.step(sec(1), order(MM, cl, id, other, price, qty, Tif::Gtc));
+        self.step(sec(1), order(TAKER, cl, id, side, price, qty, Tif::Ioc));
+    }
+
+    fn usdc(&self, account: LedgerAccount) -> i128 {
+        self.v
+            .exchange()
+            .ledger()
+            .balance(account, Asset::Quote)
+            .unwrap()
+    }
+
+    fn q(&self, id: InstrumentId) -> i64 {
+        self.v.exchange().ledger().position(TAKER, id).q
+    }
+}
+
+fn insufficient(out: &[VenueOutput], cl: u64) -> bool {
+    rejected_for(out, cl)
+        == Some(RejectReason::Admission(
+            xynthex_core::outputs::AdmissionReject::InsufficientCollateral,
+        ))
+}
+
+/// The limit of the order accepted in `out`.
+fn accepted_limit(out: &[VenueOutput]) -> Option<Ticks> {
+    out.iter().find_map(|o| match o {
+        VenueOutput::Core(CoreOutput::Accepted { limit, .. }) => Some(*limit),
+        _ => None,
+    })
+}
+
+/// QA N32 as reported: A (68.70 USDC) is long 4 perps and short 2 calls
+/// worth 0, and buys them back IOC at 782.57 against B's resting offer.
+/// The buy only reduces, so `xynthex-m2/3` admits it with no margin test
+/// (shown with the band off, as options had none): A pays B 156.51 USDC it
+/// does not have, and the fund pays for it. Under `xynthex-m2/4` it is
+/// refused with the band on and with it off, B is paid nothing and the
+/// fund keeps every quantum.
+#[test]
+fn qa_n32_a_worthless_buy_back_cannot_draw_the_fund() {
+    let attack = |rule: MarginRule, banded: bool| {
+        let mut r = n32(rule, 69, banded);
+        assert_eq!(r.mark(FAR), Decimal::ZERO);
+        r.open(1, PERP, Side::Buy, 10_000, 4);
+        r.open(2, FAR, Side::Sell, 1, 2);
+        assert_eq!((r.q(PERP), r.q(FAR)), (4, -2));
+        // B's far offer rests, as in the report: only the aggressive side
+        // of an order is banded. The bids let a liquidation close A.
+        r.step(sec(1), order(MM, 3, FAR, Side::Sell, 78_257, 2, Tif::Gtc));
+        r.step(sec(1), order(MM, 4, PERP, Side::Buy, 9_990, 10, Tif::Gtc));
+        let paid = r.usdc(LedgerAccount::Participant(MM));
+        let out = r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 78_257, 2, Tif::Ioc));
+        let paid = r.usdc(LedgerAccount::Participant(MM)) - paid;
+        r.publish(2, dec!(100));
+        let end = r.view_and_liquidate(2);
+        (r, out, paid, end)
+    };
+    let (r, out, paid, end) = attack(MarginRule::M2V3, false);
+    assert_eq!(trades(&out), [(FAR, Ticks(78_257), Lots(2))]);
+    assert!(paid > 156 * USDC, "{paid}");
+    assert_eq!(outcome_of(&end, TAKER), Some(Outcome::ClosedCovered));
+    assert!(r.usdc(LedgerAccount::Insurance) < FUND - 80 * USDC);
+
+    for banded in [false, true] {
+        let (r, out, paid, end) = attack(MarginRule::M2V4, banded);
+        if banded {
+            assert_eq!(rejected_for(&out, 3), Some(RejectReason::PriceBand));
+        } else {
+            assert!(insufficient(&out, 3), "{out:?}");
+        }
+        assert_eq!(paid, 0);
+        assert_eq!(r.usdc(LedgerAccount::Insurance), FUND);
+        let view = view_of(&end, TAKER).unwrap();
+        assert!(view.equity > 0 && view.cash_usdc > 0, "{view:?}");
+        assert_eq!((r.q(PERP), r.q(FAR)), (4, -2));
+    }
+}
+
+/// QA N32 on a linear book: A bought 40 perps at 100 with 420 USDC; at a
+/// mark near 93 it has about 140 USDC, 3.5 USDC a lot, and sells to B's bid
+/// 4.9 % under the mark, inside the band. `xynthex-m2/3` admits it, and A
+/// ends about 40 USDC under water at the fund's cost. Under
+/// `xynthex-m2/4` nothing trades there; at a bid the account can pay
+/// the same order fills, clipped to the worst price it can pay.
+#[test]
+fn qa_n32_a_leveraged_perp_sale_cannot_draw_the_fund() {
+    let attack = |rule: MarginRule, near: bool| {
+        let mut r = n32(rule, 420, true);
+        r.open(1, PERP, Side::Buy, 10_000, 40);
+        r.publish(2, dec!(93));
+        let mark = r.mark(PERP);
+        let ticks = |x: Decimal| -> u128 { (x * dec!(100)).ceil().to_string().parse().unwrap() };
+        let bid = ticks(mark * if near { dec!(0.99) } else { dec!(0.951) });
+        r.step(sec(2), order(MM, 3, PERP, Side::Buy, bid, 40, Tif::Gtc));
+        let low = ticks(mark * dec!(0.951));
+        let out = r.step(sec(2), order(TAKER, 3, PERP, Side::Sell, low, 40, Tif::Ioc));
+        let end = r.view_and_liquidate(2);
+        (r, out, end, bid, low)
+    };
+    let (r, out, _, bid, _) = attack(MarginRule::M2V3, false);
+    assert_eq!(trades(&out), [(PERP, Ticks(bid), Lots(40))]);
+    assert!(r.usdc(LedgerAccount::Insurance) < FUND - 20 * USDC);
+
+    let (r, out, _, _, _) = attack(MarginRule::M2V4, false);
+    assert!(insufficient(&out, 3), "{out:?}");
+    assert!(r.usdc(LedgerAccount::Insurance) >= FUND);
+
+    let (r, out, end, bid, low) = attack(MarginRule::M2V4, true);
+    assert_eq!(trades(&out), [(PERP, Ticks(bid), Lots(40))]);
+    let limit = accepted_limit(&out).unwrap();
+    assert!(limit > Ticks(low) && limit <= Ticks(bid), "{limit:?}");
+    assert_eq!(r.usdc(LedgerAccount::Insurance), FUND);
+    assert!(view_of(&end, TAKER).unwrap().equity > 0);
+}
+
+/// The clip is exact: at the limit the venue accepts, A's collateral
+/// covers the loss and the largest fee, and one tick further it does not.
+#[test]
+fn qa_n32_an_immediate_reduction_is_clipped_to_what_the_account_can_pay() {
+    let mut r = n32(MarginRule::M2V4, 420, true);
+    r.open(1, PERP, Side::Buy, 10_000, 40);
+    r.publish(2, dec!(93));
+    let mark = r.mark(PERP);
+    r.step(sec(2), order(MM, 3, PERP, Side::Buy, 9_200, 10, Tif::Gtc));
+    let low: u128 = 8_900;
+    // 40 lots offered, 10 bid: the rest is cancelled as an IOC's.
+    let cash = r.usdc(LedgerAccount::Participant(TAKER));
+    let out = r.step(sec(2), order(TAKER, 3, PERP, Side::Sell, low, 40, Tif::Ioc));
+    let limit = accepted_limit(&out).unwrap().0;
+    assert!(limit > low);
+    assert_eq!(trades(&out), [(PERP, Ticks(9_200), Lots(10))]);
+    let quanta = |ticks: u128| 40 * i128::try_from(ticks).unwrap() * 10_000;
+    let mark_value: i128 = (mark * dec!(40) * dec!(1_000_000))
+        .round()
+        .to_string()
+        .parse()
+        .unwrap();
+    // The collateral before: cash and the upnl of 40 lots bought at 100.
+    let collateral = cash + mark_value - 4_000 * USDC;
+    let left = |ticks: u128| {
+        // 5 bps of the notional, truncated.
+        collateral - (mark_value - quanta(ticks)) - quanta(ticks) * 5 / 10_000
+    };
+    assert!(left(limit) >= 0 && left(limit - 1) < 0, "{limit}");
+    assert_eq!(r.q(PERP), 30);
+    // A FOK that the clip leaves short is refused for its collateral.
+    let out = r.step(sec(2), order(TAKER, 4, PERP, Side::Sell, low, 30, Tif::Fok));
+    assert!(insufficient(&out, 4), "{out:?}");
+}
+
+/// A resting reduction's loss is reserved: a second one that would spend
+/// the same collateral is refused, a replace takes the same test, and a
+/// resting order that no longer fits when the collateral falls is
+/// cancelled at the view (`ReduceOnly`) before anybody can hit it.
+#[test]
+fn qa_n32_resting_reductions_reserve_their_loss_and_are_cancelled_at_the_view() {
+    let run = |rule: MarginRule| {
+        let mut r = n32(rule, 60, true);
+        r.open(1, PERP, Side::Buy, 10_000, 3);
+        r.open(2, FAR, Side::Sell, 1, 20);
+        r
+    };
+    // Short 20 calls worth 0 (im 20 USDC) and long 3 perps (im 30). A
+    // buy back at 4.90 costs 9.80 USDC of nearly 60.
+    let mut r = run(MarginRule::M2V4);
+    let first = r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 490, 10, Tif::Gtc));
+    let first = accepted(&first);
+    let second = r.step(sec(1), order(TAKER, 4, FAR, Side::Buy, 100, 10, Tif::Gtc));
+    let second = accepted(&second);
+    // The perps fall to 85: about 15 USDC are left.
+    r.publish(2, dec!(85));
+    let out = r.step(sec(2), replace(TAKER, second, 420, 10));
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            VenueOutput::Core(CoreOutput::ReplaceRejected {
+                reason: xynthex_core::outputs::ReplaceReject::Admission(
+                    xynthex_core::outputs::AdmissionReject::InsufficientCollateral
+                ),
+                ..
+            })
+        )),
+        "{out:?}"
+    );
+    let out = r.step(sec(2), replace(TAKER, second, 1, 10));
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, VenueOutput::Core(CoreOutput::Replaced { .. }))),
+        "{out:?}"
+    );
+    // At 81 about 3 USDC are left: the first order no longer fits. The
+    // second, 0.01 a call, does.
+    r.publish(3, dec!(81));
+    let out = r.step(sec(3), VenueInput::Step(VenueStep::Collateral));
+    let reduce_only =
+        |out: &[VenueOutput]| cancelled_with(out, xynthex_core::outputs::CancelReason::ReduceOnly);
+    assert_eq!(reduce_only(&out), [first]);
+    assert!(r.v.exchange().exchange().table().get(second).is_some());
+
+    // Under `xynthex-m2/3` both stay.
+    let mut r = run(MarginRule::M2V3);
+    r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 490, 10, Tif::Gtc));
+    r.publish(3, dec!(81));
+    let out = r.step(sec(3), VenueInput::Step(VenueStep::Collateral));
+    assert!(reduce_only(&out).is_empty());
+}
+
+/// The same at a `Healthy` account: its resting bid for a worthless call,
+/// paid in cash, was admitted when the collateral covered it. The perps
+/// then lose most of it, the account stays above maintenance, and a sale
+/// into the bid would leave it insolvent: the view cancels the bid.
+#[test]
+fn qa_n32_a_healthy_account_loses_a_resting_bid_it_can_no_longer_pay() {
+    let mut r = n32(MarginRule::M2V4, 100, true);
+    r.open(1, PERP, Side::Buy, 10_000, 3);
+    let out = r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 400, 100, Tif::Gtc));
+    let bid = accepted(&out);
+    r.publish(2, dec!(78));
+    let out = r.step(sec(2), VenueInput::Step(VenueStep::Collateral));
+    let view = view_of(&out, TAKER).unwrap();
+    assert_eq!(
+        view.state,
+        xynthex_core::ledger::collateral::AccountState::Healthy
+    );
+    assert!(view.collateral < 40 * USDC);
+    assert_eq!(
+        cancelled_with(&out, xynthex_core::outputs::CancelReason::ReduceOnly),
+        [bid]
+    );
+}
+
+/// An ordinary close passes in every state, with a collar (10 USDC, over
+/// 10 % of the mark) whose limit the account could never pay: a perpetual
+/// sold at market 0.1 % under the mark, a short option bought back over its
+/// mark, a long option sold under it by an account with no collateral
+/// left, and any price at the mark or better.
+#[test]
+fn qa_n32_an_ordinary_close_passes_in_every_state() {
+    use xynthex_core::ledger::collateral::AccountState;
+    for (index, state) in [
+        (dec!(100), AccountState::Healthy),
+        (dec!(92), AccountState::ReduceOnly),
+    ] {
+        let mut r = n32(MarginRule::M2V4, 420, true);
+        r.open(1, PERP, Side::Buy, 10_000, 40);
+        r.publish(2, index);
+        let mark = r.mark(PERP);
+        let bid: u128 = (mark * dec!(99.9)).floor().to_string().parse().unwrap();
+        r.step(sec(2), order(MM, 3, PERP, Side::Buy, bid, 40, Tif::Gtc));
+        let out = r.step(sec(2), market(TAKER, 3, PERP, Side::Sell, 40));
+        assert_eq!(trades(&out), [(PERP, Ticks(bid), Lots(40))], "{state:?}");
+        assert_eq!(
+            r.v.exchange().exchange().admission().state(TAKER),
+            Some(state)
+        );
+        assert_eq!(r.q(PERP), 0);
+    }
+    // A short call, bought back 0.20 over its mark.
+    let mut r = n32(MarginRule::M2V4, 30, true);
+    let at = |r: &Run, id| -> u128 { (r.mark(id) * dec!(100)).ceil().to_string().parse().unwrap() };
+    let mark = at(&r, CALL);
+    r.open(1, CALL, Side::Sell, mark, 5);
+    r.step(
+        sec(1),
+        order(MM, 3, CALL, Side::Sell, mark + 20, 5, Tif::Gtc),
+    );
+    let out = r.step(sec(1), market(TAKER, 3, CALL, Side::Buy, 5));
+    assert_eq!(trades(&out), [(CALL, Ticks(mark + 20), Lots(5))]);
+    // Long puts, and perps whose loss leaves less than no collateral: the
+    // puts still sell under their mark, and the perps at it.
+    let mut r = n32(MarginRule::M2V4, 60, true);
+    let mark = at(&r, PUT);
+    r.open(1, PERP, Side::Buy, 10_000, 5);
+    r.open(2, PUT, Side::Buy, mark, 10);
+    r.publish(2, dec!(87));
+    let put = at(&r, PUT);
+    r.step(sec(2), order(MM, 3, PUT, Side::Buy, put - 20, 10, Tif::Gtc));
+    let out = r.step(sec(2), market(TAKER, 3, PUT, Side::Sell, 10));
+    assert_eq!(trades(&out), [(PUT, Ticks(put - 20), Lots(10))]);
+    let perp = at(&r, PERP);
+    r.step(sec(2), order(MM, 4, PERP, Side::Buy, perp, 5, Tif::Gtc));
+    let out = r.step(sec(2), order(TAKER, 4, PERP, Side::Sell, perp, 5, Tif::Ioc));
+    assert_eq!(trades(&out), [(PERP, Ticks(perp), Lots(5))]);
+}
+
+/// ADR 0027 on options (QA N32): a buy over the mark plus 5 % of the index
+/// or a sell under the mark less 5 % of it is refused resting and clipped
+/// immediate, also at a mark of 0, by rich accounts and under every rule.
+#[test]
+fn an_option_order_beyond_the_band_is_refused_or_clipped() {
+    use xynthex_core::outputs::{CancelReason, ReplaceReject};
+    let mut r = n32(MarginRule::M2V3, 1_000_000, true);
+    // Mark 0, index 100: the high is 5.00.
+    let out = r.step(sec(1), order(TAKER, 1, FAR, Side::Buy, 501, 1, Tif::Gtc));
+    assert_eq!(rejected_for(&out, 1), Some(RejectReason::PriceBand));
+    let out = r.step(sec(1), order(TAKER, 2, FAR, Side::Buy, 500, 1, Tif::Gtc));
+    let bid = accepted(&out);
+    let out = r.step(sec(1), replace(TAKER, bid, 501, 1));
+    assert!(out.iter().any(|o| matches!(
+        o,
+        VenueOutput::Core(CoreOutput::ReplaceRejected {
+            reason: ReplaceReject::PriceBand,
+            ..
+        })
+    )));
+    // A sell at one tick is inside it: the low is never under a tick.
+    let out = r.step(sec(1), order(MM, 1, FAR, Side::Sell, 1, 1, Tif::Ioc));
+    assert_eq!(trades(&out), [(FAR, Ticks(500), Lots(1))]);
+    // Offers at 4.00 and 60.00: an IOC at 78.00 takes the first, clipped.
+    r.step(sec(1), order(MM, 2, FAR, Side::Sell, 400, 1, Tif::Gtc));
+    r.step(sec(1), order(MM, 3, FAR, Side::Sell, 6_000, 1, Tif::Gtc));
+    let out = r.step(sec(1), order(TAKER, 3, FAR, Side::Buy, 7_800, 2, Tif::Ioc));
+    assert_eq!(accepted_limit(&out), Some(Ticks(500)));
+    assert_eq!(trades(&out), [(FAR, Ticks(400), Lots(1))]);
+    assert_eq!(cancelled_with(&out, CancelReason::PriceBand).len(), 1);
+    let out = r.step(sec(1), market(TAKER, 4, FAR, Side::Buy, 1));
+    assert_eq!(rejected_for(&out, 4), Some(RejectReason::PriceBand));
+    assert!(trades(&out).is_empty());
+    // A sell under the band of a call with a mark over 5 % of the index.
+    r.publish(2, dec!(120));
+    let mark = r.mark(CALL);
+    assert!(mark > dec!(6), "{mark}");
+    let low: u128 = ((mark - dec!(6)) * dec!(100))
+        .ceil()
+        .to_string()
+        .parse()
+        .unwrap();
+    let out = r.step(sec(2), order(MM, 5, CALL, Side::Sell, low - 1, 1, Tif::Gtc));
+    assert_eq!(rejected_for(&out, 5), Some(RejectReason::PriceBand));
+    let out = r.step(sec(2), order(MM, 6, CALL, Side::Sell, low, 1, Tif::Gtc));
+    assert_eq!(accepted_limit(&out), Some(Ticks(low)));
 }

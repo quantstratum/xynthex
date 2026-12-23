@@ -447,6 +447,61 @@ impl Ledger {
         ))
     }
 
+    /// What `order` loses against the mark if it fills at its limit, at
+    /// least 0 (QA N32): `max(0, cash - value)` of a buy, `max(0, value -
+    /// cash)` of a sell, the `d_o` of [`Ledger::pre_trade_figures_v2`].
+    /// Spot is valued at the index; a spot sell counts 0, since it only
+    /// raises the collateral (XYZ carries none). An option with no mark yet
+    /// is worth 0 to its buyer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::collateral_view`].
+    pub fn order_loss(&self, order: &OrderRisk, prices: &impl Prices) -> Result<i128> {
+        let id = order.instrument;
+        let kind = self.instrument(id)?.spec.spec().kind;
+        if order.qty == 0 || (kind == InstrumentKind::Spot && order.side == Side::Sell) {
+            return Ok(0);
+        }
+        let cash = self.order_cash(id, order.price, Lots(order.qty))?;
+        let mark = match (kind, prices.mark(id)) {
+            (InstrumentKind::Spot, _) => prices.index(),
+            (_, Some(mark)) => mark,
+            (InstrumentKind::Option { .. }, None) if order.side == Side::Buy => Decimal::ZERO,
+            (_, None) => Self::mark_of(prices, id)?,
+        };
+        let value = self.value(id, signed(Side::Buy, order.qty)?, mark)?;
+        let loss = match order.side {
+            Side::Buy => cash.checked_sub(value),
+            Side::Sell => value.checked_sub(cash),
+        };
+        Ok(loss
+            .ok_or(LedgerError::InvalidInput {
+                reason: "order loss overflow",
+            })?
+            .max(0))
+    }
+
+    /// What pays the loss of a risk-reducing `order` (QA N32): the
+    /// collateral, or for the sale of a long option, which counts zero in
+    /// the collateral, the equity. Such a sale only raises the collateral,
+    /// so testing it there would refuse the sales that restore it.
+    ///
+    /// # Errors
+    ///
+    /// [`LedgerError::UnknownInstrument`].
+    pub fn loss_budget(&self, view: &CollateralView, order: &OrderRisk) -> Result<i128> {
+        let kind = self.instrument(order.instrument)?.spec.spec().kind;
+        Ok(match (kind, order.side) {
+            (InstrumentKind::Option { .. }, Side::Sell)
+                if self.position(view.account, order.instrument).q > 0 =>
+            {
+                view.equity
+            }
+            _ => view.collateral,
+        })
+    }
+
     /// The pre-trade rule of ECON 11.2 for `order`, with the account's
     /// resting risk-increasing orders counted as filled and `max_fee`
     /// deducted. Spot and long option cash checks are XM2-11.

@@ -208,7 +208,7 @@ const fn at(pct: u128) -> u128 {
 }
 
 /// The sound rules, and the one kept for replay.
-const SOUND: [MarginRule; 2] = [MarginRule::M2V2, MarginRule::M2V3];
+const SOUND: [MarginRule; 3] = [MarginRule::M2V2, MarginRule::M2V3, MarginRule::M2V4];
 
 /// The QA scenario as reported: under `xynthex-m2/1` every far order of
 /// 1,000,000 lots is admitted with 10 M USDC (and one 9 % from the mark is

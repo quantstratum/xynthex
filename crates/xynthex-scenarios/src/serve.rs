@@ -2569,13 +2569,14 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
             .ok_or(bad("scenario.s0"))?;
         scenario.fundamental.s0 = s0;
     }
-    // QA N25: a live run is admitted under `xynthex-m2/3` unless it names
-    // `xynthex-m2/2`. `xynthex-m2/1` nets a resting order's limit against
+    // QA N25, N32: a live run is admitted under `xynthex-m2/4` unless it
+    // names `xynthex-m2/3` or `/2`. `xynthex-m2/1` nets a resting order's limit against
     // the mark as if the fill were already a gain at the mark, so a far
     // bid or offer rests with no initial margin; it is kept only to replay
     // the runs recorded under it, from their manifests, and is refused here.
     scenario.margin_rule = match sc["margin_rule"].as_str() {
-        None if sc["margin_rule"].is_null() => xynthex_core::scenario_margin::MarginRule::M2V3,
+        None if sc["margin_rule"].is_null() => xynthex_core::scenario_margin::MarginRule::M2V4,
+        Some("m2_v4" | "xynthex-m2/4") => xynthex_core::scenario_margin::MarginRule::M2V4,
         Some("m2_v3" | "xynthex-m2/3") => xynthex_core::scenario_margin::MarginRule::M2V3,
         Some("m2_v2" | "xynthex-m2/2") => xynthex_core::scenario_margin::MarginRule::M2V2,
         _ => return Err(bad("scenario.margin_rule")),
@@ -3970,8 +3971,8 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing queued after the end");
     }
 
-    /// QA N25: a live run is admitted under `xynthex-m2/3` by default, may
-    /// name `xynthex-m2/2`, and may not name `xynthex-m2/1`, whose
+    /// QA N25, N32: a live run is admitted under `xynthex-m2/4` by default,
+    /// may name `xynthex-m2/3` or `xynthex-m2/2`, and may not name `xynthex-m2/1`, whose
     /// resting orders far from the mark reserve no initial margin.
     #[test]
     fn parse_config_defaults_to_the_sound_margin_rule() {
@@ -3988,12 +3989,19 @@ mod tests {
                      "run_dir": "target/tmp/serve-n25", "speed": "1" }}"#
             );
             let cfg = parse_config(&text).expect("valid config");
-            assert_eq!(cfg.scenario.margin_rule, MarginRule::M2V3, "{preset}");
+            assert_eq!(cfg.scenario.margin_rule, MarginRule::M2V4, "{preset}");
         }
         assert_eq!(
             with("").expect("valid").scenario.margin_rule,
-            MarginRule::M2V3
+            MarginRule::M2V4
         );
+        for name in ["m2_v4", "xynthex-m2/4"] {
+            let rule = format!(r#", "margin_rule": "{name}""#);
+            assert_eq!(
+                with(&rule).expect("valid").scenario.margin_rule,
+                MarginRule::M2V4
+            );
+        }
         for name in ["m2_v3", "xynthex-m2/3"] {
             let rule = format!(r#", "margin_rule": "{name}""#);
             assert_eq!(

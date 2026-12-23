@@ -19,6 +19,8 @@
 //! - **Spot sells:** the XYZ must cover the order and the resting spot sells.
 //! - **The rest** (futures, perps, option sales and buy-backs):
 //!   [`Ledger::pre_trade`]: a risk-reducing order passes in every state;
+//!   (under `xynthex-m2/4` and the scenario rule if the account can also pay
+//!   its loss against the mark, QA N32: [`Gate::check_loss`]);
 //!   otherwise the account must be `Healthy` and keep `collateral >= im`
 //!   with all its resting margined orders filled (the reducing ones too,
 //!   since the orders after them build on the position they leave).
@@ -92,6 +94,9 @@ pub struct Gate {
     /// The price band of the instrument of the order or replace being
     /// applied ([`Admission::price_band`], ADR 0027).
     price_band: Option<PriceBand>,
+    /// The worst price the account can pay for the immediate risk-reducing
+    /// order being applied ([`Admission::loss_limit`], QA N32).
+    loss_limit: Option<Ticks>,
     /// Whether orders are banded around the mark (ADR 0027): always, but
     /// in tests of the admission rule beyond the band.
     banded: bool,
@@ -150,6 +155,35 @@ fn limit_of(order: &NewOrder, book: &Book, collar: Ticks) -> Option<Ticks> {
     }
 }
 
+/// Whether `order` never rests: market, IOC or FOK.
+const fn immediate(order: &NewOrder) -> bool {
+    match order.kind {
+        OrderKind::Market => true,
+        OrderKind::Limit { tif, .. } => matches!(tif, Tif::Ioc | Tif::Fok),
+    }
+}
+
+/// A resting order on the rule's terms.
+pub(crate) const fn risk_of(e: &OrderEntry) -> OrderRisk {
+    OrderRisk {
+        instrument: e.instrument,
+        side: ledger_side(e.side),
+        qty: e.leaves.0,
+        price: e.limit,
+    }
+}
+
+/// The last tick at which a `side` order loses nothing against `mark`: the
+/// mark rounded down for a buy, up for a sell. `None` if it does not fit.
+pub(crate) fn mark_tick(mark: Decimal, tick: Decimal, side: Side) -> Option<u128> {
+    let ticks = mark.checked_div(tick)?;
+    u128::try_from(match side {
+        Side::Buy => ticks.floor(),
+        Side::Sell => ticks.ceil(),
+    })
+    .ok()
+}
+
 fn other(reason: &'static str) -> AdmissionReject {
     AdmissionReject::Other(reason)
 }
@@ -169,6 +203,7 @@ impl Gate {
             closing: false,
             reduce_only_position: None,
             price_band: None,
+            loss_limit: None,
             banded: true,
             figures: None,
             recent: BTreeMap::new(),
@@ -206,7 +241,9 @@ impl Gate {
         m2.set_on(on);
         self.dense = match &self.rule {
             MarginRule::ScenarioPm(pm) => DenseScenarios::new(pm, &self.scenarios),
-            MarginRule::M2 | MarginRule::M2V2 | MarginRule::M2V3 => DenseScenarios::new_empty(),
+            MarginRule::M2 | MarginRule::M2V2 | MarginRule::M2V3 | MarginRule::M2V4 => {
+                DenseScenarios::new_empty()
+            }
         };
     }
 
@@ -218,6 +255,7 @@ impl Gate {
             || self.closing
             || self.reduce_only_position.is_some()
             || self.price_band.is_some()
+            || self.loss_limit.is_some()
             || self.figures.is_some()
     }
 
@@ -248,6 +286,7 @@ impl Gate {
             closing: _,
             reduce_only_position: _,
             price_band: _,
+            loss_limit: _,
             banded: _,
             figures: _,
             recent,
@@ -476,8 +515,102 @@ impl Gate {
         }
     }
 
+    /// The loss test of a risk-reducing `order` (QA N32), under the rules
+    /// that make it ([`MarginRule::tests_reducing_loss`]). With no margin
+    /// test an account could buy back a worthless short at any price from
+    /// another account of the same user, and the insurance fund would pay
+    /// what it did not have. `bounded` is the order's limit, inside the price
+    /// band if it is immediate.
+    ///
+    /// - An order at the mark or better passes in every state (ECON 11.2).
+    /// - Otherwise [`Ledger::loss_budget`], less the loss of every resting
+    ///   order of the account (they may all fill, reducing or not, so the
+    ///   same collateral is never spent twice; a resting cash-funded buy
+    ///   counts what it pays over the mark, since the rest stays the
+    ///   account's in XYZ or options), must cover its loss and largest fee.
+    /// - An immediate order that does not fit is clipped to the worst price
+    ///   that does ([`Admission::loss_limit`]): a market order's collar limit
+    ///   is far beyond what it pays, and must not refuse an ordinary close.
+    #[expect(clippy::too_many_arguments, reason = "the check's inputs")]
+    fn check_loss(
+        &mut self,
+        ledger: &Ledger,
+        own: &[&OrderEntry],
+        order: &NewOrder,
+        risk: &OrderRisk,
+        bounded: Ticks,
+        view: &crate::ledger::collateral::CollateralView,
+        prices: &impl Prices,
+    ) -> Result<(), AdmissionReject> {
+        let loss_at = |price: Ticks| {
+            ledger
+                .order_loss(&OrderRisk { price, ..*risk }, prices)
+                .map_err(|_| other("order loss"))
+        };
+        let index = prices.index();
+        let cost_at = |price: Ticks, loss: i128| {
+            ledger
+                .max_fee(order.instrument, price, order.qty, index)
+                .map_err(|_| other("fee"))?
+                .get()
+                .checked_add(loss)
+                .ok_or(other("order loss overflow"))
+        };
+        let loss = loss_at(bounded)?;
+        if loss == 0 {
+            return Ok(());
+        }
+        let mut room = ledger
+            .loss_budget(view, risk)
+            .map_err(|_| other("loss budget"))?;
+        for e in own {
+            let resting = ledger
+                .order_loss(&risk_of(e), prices)
+                .map_err(|_| other("order loss"))?;
+            room = room
+                .checked_sub(resting)
+                .ok_or(other("order loss overflow"))?;
+        }
+        let cost = cost_at(bounded, loss)?;
+        if room >= cost {
+            return Ok(());
+        }
+        self.note(cost, room);
+        // A liquidation order is privileged: nothing clips it.
+        if !immediate(order) || order.owner == Owner::Liquidation {
+            return Err(AdmissionReject::InsufficientCollateral);
+        }
+        // Bisect between the mark, where the loss is 0, and `bounded`: loss
+        // and fee together never fall as the price worsens.
+        let (Some(mark), Some(spec)) = (
+            prices.mark(order.instrument),
+            ledger.instrument_spec(order.instrument),
+        ) else {
+            return Err(AdmissionReject::InsufficientCollateral);
+        };
+        let (mut fits, mut beyond) = (
+            mark_tick(mark, spec.spec().tick, order.side).ok_or(other("mark in ticks"))?,
+            bounded.0,
+        );
+        while fits.abs_diff(beyond) > 1 {
+            let mid = fits.min(beyond) + fits.abs_diff(beyond) / 2;
+            let loss = loss_at(Ticks(mid))?;
+            if loss == 0 || room >= cost_at(Ticks(mid), loss)? {
+                fits = mid;
+            } else {
+                beyond = mid;
+            }
+        }
+        if fits == 0 {
+            return Err(AdmissionReject::InsufficientCollateral);
+        }
+        self.loss_limit = Some(Ticks(fits));
+        Ok(())
+    }
+
     /// The pre-trade verdict on `order` at `limit`; `replacing` is excluded
-    /// from the resting orders.
+    /// from the resting orders. `bounded` is `limit` as
+    /// [`Gate::check_loss`] reads it.
     #[expect(clippy::too_many_arguments, reason = "the check's inputs")]
     fn check(
         &mut self,
@@ -485,6 +618,7 @@ impl Gate {
         resting: &[OrderEntry],
         order: &NewOrder,
         limit: Ticks,
+        bounded: Ticks,
         replacing: Option<OrderEntry>,
         prices: &impl Prices,
         view: Result<crate::ledger::collateral::CollateralView, scenario_margin::PmError>,
@@ -596,7 +730,16 @@ impl Gate {
                 },
             );
             self.figures = figures;
-            return verdict;
+            if verdict? == Pass::Reducing {
+                let risk = OrderRisk {
+                    instrument: order.instrument,
+                    side: ledger_side(order.side),
+                    qty: order.qty.0,
+                    price: limit,
+                };
+                return self.check_loss(ledger, &own, order, &risk, bounded, &view, prices);
+            }
+            return Ok(());
         }
         let position = ledger.position(order.account, order.instrument).q;
         let mut room = position.unsigned_abs();
@@ -634,6 +777,14 @@ impl Gate {
             qty: if funded { 0 } else { order.qty.0 },
             price: limit,
         };
+        if self.rule.tests_reducing_loss()
+            && !funded
+            && ledger
+                .is_risk_reducing(order.account, &risk, reducing)
+                .map_err(|_| other("risk reducing"))?
+        {
+            return self.check_loss(ledger, &own, order, &risk, bounded, &view, prices);
+        }
         let fee = if funded {
             xynthex_types::CashQ(0)
         } else {
@@ -690,7 +841,10 @@ impl Gate {
     /// which are the same under both rules:
     ///
     /// - a risk-reducing order passes in every state (ECON 11.2) when it
-    ///   also passes [`scenario_margin::reduces_risk`] (XM3-13b);
+    ///   also passes [`scenario_margin::reduces_risk`] (XM3-13b) and then
+    ///   [`Gate::check_loss`], which the caller runs on [`Pass::Reducing`]:
+    ///   the netted test bounds the loss by the requirement the order
+    ///   releases, not by what the account has (QA N32);
     /// - otherwise the account must be `Healthy`, and
     ///   `collateral - reserved - max_fee >= admission figure`
     ///   ([`scenario_margin::admission_figure`]): over the positions and
@@ -716,7 +870,7 @@ impl Gate {
         scenarios: &ScenarioMarks,
         dense: Option<&DenseScenarios>,
         records: Records<'_>,
-    ) -> Result<(), AdmissionReject> {
+    ) -> Result<Pass, AdmissionReject> {
         let index = prices.index();
         let spec_kind = |id: InstrumentId| ledger.instrument_spec(id).map(|s| s.spec().kind);
         let fee = |instrument: InstrumentId, price: Ticks, qty: Lots| {
@@ -791,7 +945,7 @@ impl Gate {
                 )
                 .map_err(|_| other("scenario margin"))?
             {
-                return Ok(());
+                return Ok(Pass::Reducing);
             }
             reserved = sum(reserved, fee(order.instrument, limit, order.qty)?)?;
             orders.push(risk);
@@ -855,7 +1009,7 @@ impl Gate {
             });
         }
         if available >= required {
-            Ok(())
+            Ok(Pass::Covered)
         } else {
             Err(AdmissionReject::InsufficientCollateral)
         }
@@ -985,6 +1139,15 @@ impl Gate {
     }
 }
 
+/// How an order passed [`Gate::check_pm`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// As risk-reducing: its loss is still to be tested.
+    Reducing,
+    /// By the admission inequality, which counts its loss.
+    Covered,
+}
+
 /// The account's record as `check_pm` reads it: an evaluation's exact
 /// figure (`None` where the record does not answer), and the order a
 /// replace takes out.
@@ -1029,6 +1192,10 @@ impl Admission for Gate {
 
     fn price_band(&self) -> Option<PriceBand> {
         self.price_band
+    }
+
+    fn loss_limit(&self) -> Option<Ticks> {
+        self.loss_limit
     }
 }
 
@@ -1267,42 +1434,43 @@ impl LedgeredExchange<Gate> {
         let verdict = self.verdict(input, &Published(prices));
         let closing = self.closes_position(input);
         let position = self.reduce_only_position_of(input);
-        let band = self.price_band_of(input, prices);
+        let band = self.price_band_of(input, &Published(prices));
         let gate = self.exchange_mut().admission_mut();
         (gate.pending, gate.closing, gate.reduce_only_position) = (verdict, closing, position);
         gate.price_band = band;
         let out = self.apply_from(seq, t, input, base, prices);
         let gate = self.exchange_mut().admission_mut();
         (gate.pending, gate.closing, gate.reduce_only_position) = (None, false, None);
-        gate.price_band = None;
+        (gate.price_band, gate.loss_limit) = (None, None);
         out
     }
 
     /// The price band of the instrument of `input`, a new order or a
-    /// replace (ADR 0027): [`PriceBand::around`] its published mark, for a
-    /// linear instrument (spot, future, perpetual) with a mark. An option
-    /// has none: its marks move by tens of percent, and its leaf has a
-    /// band of its own.
-    fn price_band_of(
-        &self,
-        input: &CoreInput,
-        prices: impl Fn(InstrumentId) -> FillPrices,
-    ) -> Option<PriceBand> {
+    /// replace (ADR 0027), if it has a published mark:
+    /// [`PriceBand::around`] the mark of a linear instrument (spot, future,
+    /// perpetual), [`PriceBand::around_option`] an option's (QA N32). A
+    /// liquidation order on an option has none: its plan's limit, a share
+    /// of the option's mark, may pass 5 % of the index.
+    fn price_band_of(&self, input: &CoreInput, prices: &impl Prices) -> Option<PriceBand> {
         if !self.exchange().admission().banded {
             return None;
         }
-        let instrument = match input {
-            CoreInput::Order(OrderCommand::New(o)) => o.instrument,
+        let (instrument, owner) = match input {
+            CoreInput::Order(OrderCommand::New(o)) => (o.instrument, o.owner),
             CoreInput::Order(OrderCommand::Replace(r)) => {
-                self.exchange().table().get(r.order)?.instrument
+                (self.exchange().table().get(r.order)?.instrument, r.owner)
             }
             _ => return None,
         };
         let spec = self.exchange().router().slot(instrument)?.spec.spec();
+        let mark = prices.mark(instrument)?;
         if matches!(spec.kind, InstrumentKind::Option { .. }) {
-            return None;
+            if owner == Owner::Liquidation {
+                return None;
+            }
+            return PriceBand::around_option(mark, prices.index(), spec.tick);
         }
-        PriceBand::around(prices(instrument).mark?, spec.tick)
+        PriceBand::around(mark, spec.tick)
     }
 
     /// The account's signed position on the instrument of `input` when it
@@ -1335,16 +1503,12 @@ impl LedgeredExchange<Gate> {
         let CoreInput::Order(OrderCommand::New(order)) = input else {
             return false;
         };
-        let immediate = match order.kind {
-            OrderKind::Market => true,
-            OrderKind::Limit { tif, .. } => matches!(tif, Tif::Ioc | Tif::Fok),
-        };
         let q = self.ledger().position(order.account, order.instrument).q;
         let reduces = match order.side {
             Side::Buy => q < 0,
             Side::Sell => q > 0,
         };
-        immediate && reduces && order.qty.0 <= q.unsigned_abs()
+        immediate(order) && reduces && order.qty.0 <= q.unsigned_abs()
     }
 
     /// `account`'s M2 admission sums `(RES, DV, IM)` from its record,
@@ -1380,7 +1544,9 @@ impl LedgeredExchange<Gate> {
     ) -> Option<AdmissionFigures> {
         self.exchange_mut().admission_mut().figures = Some(None);
         let _ = self.verdict(input, &Published(prices));
-        self.exchange_mut().admission_mut().figures.take().flatten()
+        let gate = self.exchange_mut().admission_mut();
+        gate.loss_limit = None;
+        gate.figures.take().flatten()
     }
 
     /// The pre-trade verdict on `input` alone, as
@@ -1391,7 +1557,9 @@ impl LedgeredExchange<Gate> {
         input: &CoreInput,
         prices: impl Fn(InstrumentId) -> FillPrices + Copy,
     ) -> Option<Result<(), AdmissionReject>> {
-        self.verdict(input, &Published(prices))
+        let verdict = self.verdict(input, &Published(prices));
+        self.exchange_mut().admission_mut().loss_limit = None;
+        verdict
     }
 
     fn verdict(
@@ -1429,6 +1597,15 @@ impl LedgeredExchange<Gate> {
             return None;
         }
         let limit = limit_of(&order, &slot.book, slot.collar_ticks)?;
+        // The price a risk-reducing order's loss is tested at (QA N32): an
+        // immediate order trades no worse than the band allows.
+        let tests_loss = self.exchange().admission().rule.tests_reducing_loss();
+        let bounded = if tests_loss && immediate(&order) {
+            self.price_band_of(input, prices)
+                .map_or(limit, |b| b.clip(order.side, limit))
+        } else {
+            limit
+        };
         // An evaluation site: the check reads the account's figures; its
         // collateral view (E1) is read through the records.
         let gate = self.exchange().admission();
@@ -1448,6 +1625,7 @@ impl LedgeredExchange<Gate> {
                     self.exchange().table(),
                     &order,
                     limit,
+                    tests_loss.then_some(bounded),
                     replacing,
                     prices,
                     &margin,
@@ -1464,7 +1642,7 @@ impl LedgeredExchange<Gate> {
                     .insert(order.account, v.state);
             }
             if cfg!(debug_assertions) {
-                let full = self.full_check(&order, limit, replacing, prices, view);
+                let full = self.full_check(&order, limit, bounded, replacing, prices, view);
                 assert_eq!(
                     answer, full,
                     "M2 aggregates against the full path: {order:?}"
@@ -1472,7 +1650,20 @@ impl LedgeredExchange<Gate> {
             }
             return Some(answer);
         }
-        Some(self.full_check(&order, limit, replacing, prices, view))
+        let verdict = self.full_check(&order, limit, bounded, replacing, prices, view);
+        // Clipped to what the account can pay, the order must still reach
+        // the opposite side; if it does not, nothing could trade.
+        if let Some(payable) = self.exchange().admission().loss_limit
+            && !self
+                .exchange()
+                .router()
+                .slot(order.instrument)
+                .is_some_and(|s| crate::exchange::would_cross(&s.book, order.side, payable))
+        {
+            self.exchange_mut().admission_mut().loss_limit = None;
+            return Some(Err(AdmissionReject::InsufficientCollateral));
+        }
+        Some(verdict)
     }
 
     /// The full path of the pre-trade check (the reference of ADR 0018).
@@ -1480,6 +1671,7 @@ impl LedgeredExchange<Gate> {
         &mut self,
         order: &NewOrder,
         limit: Ticks,
+        bounded: Ticks,
         replacing: Option<OrderEntry>,
         prices: &impl Prices,
         view: Result<crate::ledger::collateral::CollateralView, scenario_margin::PmError>,
@@ -1494,8 +1686,8 @@ impl LedgeredExchange<Gate> {
             .copied()
             .collect();
         let (exchange, ledger) = self.parts();
-        exchange
-            .admission_mut()
-            .check(ledger, &resting, order, limit, replacing, prices, view)
+        exchange.admission_mut().check(
+            ledger, &resting, order, limit, bounded, replacing, prices, view,
+        )
     }
 }
