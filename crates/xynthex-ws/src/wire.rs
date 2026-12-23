@@ -431,6 +431,9 @@ pub enum Server {
 // Lenient, as `Server`: a field added later must not fail a whole
 // `runStatus` in an older client.
 #[serde(rename_all = "camelCase")]
+// Its own name in the OpenAPI document: `PreviousRun` there is the
+// account's totals (`wire_orders`), and one name holds one schema (QA N46).
+#[schema(as = PreviousRunStatus)]
 pub struct PreviousRun {
     /// Its run id.
     pub run_id: String,

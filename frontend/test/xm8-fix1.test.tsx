@@ -919,6 +919,25 @@ describe('the account tabs', () => {
     expect(again.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('compact: no aria-controls names the panel while it is collapsed (QA N47)', () => {
+    const { market, orders } = account();
+    const { container } = render(
+      <AccountTabs orders={orders} market={market.store} selected={42} collapsible />,
+    );
+    const controls = () =>
+      [...container.querySelectorAll('[aria-controls]')].map((e) =>
+        e.getAttribute('aria-controls'),
+      );
+    expect(screen.getAllByRole('tab')).toHaveLength(5);
+    expect(controls()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: /^Expand/ }));
+    const { id } = screen.getByRole('tabpanel');
+    // The five tabs and Collapse.
+    expect(controls()).toEqual([id, id, id, id, id, id]);
+    fireEvent.click(screen.getByRole('button', { name: /^Collapse/ }));
+    expect(controls()).toEqual([]);
+  });
+
   it('compact, printed: the position rows show, not the summary line (XM8-23)', () => {
     const { market, orders } = account();
     vi.stubGlobal(
