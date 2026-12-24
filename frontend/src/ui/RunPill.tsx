@@ -3,6 +3,7 @@
 // screen's bundle does not pull the trading screen in.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { wallNow } from '../client/serverClock';
 import type { PublicStatus } from '../client/status';
 import type { RunPhase } from '../store/run';
 import { wallAheadNs, wallCountdown } from '../units';
@@ -46,12 +47,12 @@ export function RunStatePill({
    */
   mark?: ReactNode;
 }) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => wallNow());
   const counting = phase === 'live' && endWall !== undefined;
   useEffect(() => {
     if (!counting) return;
     const t = setInterval(() => {
-      setNowMs(Date.now());
+      setNowMs(wallNow());
     }, 1000);
     return () => {
       clearInterval(t);
@@ -61,7 +62,7 @@ export function RunStatePill({
     if (!counting) return;
     // The first value now, not at the interval's first tick.
     const t = setTimeout(() => {
-      setNowMs(Date.now());
+      setNowMs(wallNow());
     }, 0);
     return () => {
       clearTimeout(t);

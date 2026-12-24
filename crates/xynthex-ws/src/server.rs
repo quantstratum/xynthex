@@ -1991,7 +1991,7 @@ fn past_json(r: &xynthex_history::InstrumentRow) -> Value {
     params(shapes::CandlesQuery),
     responses(
         (status = 200, description = "The index candles.", body = shapes::IndexAnswer),
-        (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`; for `tf`, `from`, `to` and `limit` with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
+        (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`, with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported:history"})),
@@ -2053,7 +2053,7 @@ async fn rest_index(
     .await;
     let (bars, older, gaps) = match got {
         Ok(Ok(Some(v))) => v,
-        Ok(Ok(None)) => return error(StatusCode::BAD_REQUEST, "Unsupported"),
+        Ok(Ok(None)) => return BadParam::new("segment", SEGMENT_DETAIL).response(),
         _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history"),
     };
     let bars: Vec<Value> = bars
@@ -2191,6 +2191,8 @@ async fn rest_trades(
 const TF_DETAIL: &str = "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d";
 /// What a candle query's `from` and `to` take.
 const NS_DETAIL: &str = "simulated ns, a decimal integer";
+/// What a candle query's `segment` takes.
+const SEGMENT_DETAIL: &str = "a segment before the current one, a decimal integer";
 /// What a candle query's `limit` takes.
 const LIMIT_DETAIL: &str = "1 to 2000";
 
@@ -2246,7 +2248,7 @@ fn candle_query(q: &BTreeMap<String, String>) -> Result<CandleQuery, BadParam> {
     params(shapes::CandlesPath, shapes::CandlesQuery),
     responses(
         (status = 200, description = "The candles.", body = shapes::CandlesAnswer),
-        (status = 400, description = "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. For `tf`, `from`, `to` and `limit`, `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
+        (status = 400, description = "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "An id not in your feed, or a symbol neither the run nor the history store knows: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2433,7 +2435,7 @@ async fn segment_candles(s: &Shared, key: String, query: CandleQuery, seg: &str)
         Ok(Ok(Some(Some(v)))) => v,
         // A symbol the segment does not hold.
         Ok(Ok(Some(None))) => return error(StatusCode::NOT_FOUND, "UnknownInstrument"),
-        Ok(Ok(None)) => return error(StatusCode::BAD_REQUEST, "Unsupported"),
+        Ok(Ok(None)) => return BadParam::new("segment", SEGMENT_DETAIL).response(),
         _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Unsupported:history"),
     };
     let page = CandlePage {

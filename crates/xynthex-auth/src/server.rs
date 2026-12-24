@@ -764,7 +764,7 @@ async fn list_api_keys(State(state): State<AppState>, headers: HeaderMap) -> Res
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateApiKeyBody {
-    /// A label, 1 to 64 characters after trimming.
+    /// A label, 1 to 64 characters after trimming, none a control character.
     #[schema(example = "bot-1")]
     label: String,
     /// The key's role; default the account's. `admin` mints a `retail` key.
@@ -795,7 +795,7 @@ struct CreateApiKeyBody {
     request_body = CreateApiKeyBody,
     responses(
         (status = 201, description = "The new key and its token.", body = shapes::CreatedApiKey),
-        (status = 400, description = "The label is empty or longer than 64 characters, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "label must be 1..=64 chars"})),
+        (status = 400, description = "The label is empty, longer than 64 characters or holds a control character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "label must be 1..=64 chars"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope, or asks for a scope it lacks.", body = shapes::AuthError, example = json!({"error": "a key cannot mint a scope it lacks"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
@@ -818,6 +818,12 @@ async fn create_api_key(
     let label = body.label.trim();
     if label.is_empty() || label.len() > 64 {
         return json_err(StatusCode::BAD_REQUEST, "label must be 1..=64 chars");
+    }
+    if label.chars().any(char::is_control) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "label must not hold control characters",
+        );
     }
     let mut scopes = body.scopes.unwrap_or_else(default_scopes);
     scopes.sort_unstable();
@@ -1482,6 +1488,16 @@ mod tests {
             .expect("valid api key");
         assert_eq!(api_claims.role, AccountRole::MarketMaker);
         assert_eq!(api_claims.kind, TokenKind::ApiKey);
+
+        // A control character in the label is refused.
+        let refused = client
+            .post(format!("{base}/auth/api-keys"))
+            .header(header::COOKIE, &cookie)
+            .json(&json!({ "label": "bot\u{0}1" }))
+            .send()
+            .await
+            .expect("answer");
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
 
         // The list tells keys apart by their created time and the token's
         // last four characters, and never returns the token itself.

@@ -48,6 +48,8 @@ export interface Rejection {
 
 export interface FillEvent {
   readonly acctSeq: bigint;
+  /** The input that made it: an order's fills share one, and so do the positions they move. */
+  readonly seq?: bigint;
   readonly t: bigint;
   readonly orderId: bigint;
   readonly instrument: InstrumentId;
@@ -1113,7 +1115,10 @@ export class AccountStore {
    * A fill reaches only an open order session of this page (one made by
    * REST, or while no session was open, does not), and is written before
    * the update its record causes: a move the ledger does not explain is
-   * fills this page missed. An expiry's settlement and an ADL close move a
+   * fills this page missed. An order that trades in several fills sends them
+   * all, then the position after each one (QA N54), so the ledger may be
+   * ahead by the last fills of `seq` or later: those are left for the
+   * updates still to come. An expiry's settlement and an ADL close move a
    * position with no fill, and are not counted; during a replay the ledger
    * is still filling, and its end clears the flag.
    */
@@ -1124,11 +1129,19 @@ export class AccountStore {
     from: bigint | null,
     seq: bigint,
   ): void {
-    const now = ledgerStats(this.runFills(instrument)).lots;
-    const at = this.ledgerAt.get(instrument) ?? 0n;
-    this.ledgerAt.set(instrument, now);
-    if (before === after || this.unseen || this.replaying || this.ledgerFull()) return;
-    if (now - at === after - before) return;
+    const fills = this.runFills(instrument);
+    const now = ledgerStats(fills).lots;
+    const due = (this.ledgerAt.get(instrument) ?? 0n) + after - before;
+    let through = now;
+    for (let n = fills.length - 1; through !== due && n >= 0; n--) {
+      const f = fills[n];
+      if (f?.seq === undefined || f.seq < seq) break;
+      if (f.side === 'buy') through -= f.qty;
+      else if (f.side === 'sell') through += f.qty;
+    }
+    const told = through === due;
+    this.ledgerAt.set(instrument, told ? due : now);
+    if (told || before === after || this.unseen || this.replaying || this.ledgerFull()) return;
     const settledNow =
       after === 0n &&
       this.settled.some(
@@ -1183,6 +1196,7 @@ export class AccountStore {
         {
           const f: FillEvent = {
             acctSeq: m.acctSeq,
+            seq: m.seq,
             t: m.t,
             orderId: m.orderId,
             instrument: m.instrument,

@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.31"
+    "version": "1.2.32"
   },
   "servers": [
     {
@@ -714,7 +714,7 @@
             }
           },
           "400": {
-            "description": "The label is empty or longer than 64 characters, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.",
+            "description": "The label is empty, longer than 64 characters or holds a control character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1196,7 +1196,7 @@
         "properties": {
           "label": {
             "type": "string",
-            "description": "A label, 1 to 64 characters after trimming.",
+            "description": "A label, 1 to 64 characters after trimming, none a control character.",
             "example": "bot-1"
           },
           "role": {

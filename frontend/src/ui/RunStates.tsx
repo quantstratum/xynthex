@@ -13,6 +13,7 @@ import {
 } from 'react';
 import type { MarketClient } from '../client/market';
 import type { HeldAtEnd, OrdersClient } from '../client/orders';
+import { wallNow } from '../client/serverClock';
 import type { PublicStatus } from '../client/status';
 import type { Instrument, MarketStore } from '../store/market';
 import { notional, positionStats, quoteOf, realizedByFill } from '../store/pnl';
@@ -428,10 +429,10 @@ export function SealingModal({
   // backend sends it, else since this client saw the seal. No duration is
   // promised: it depends on the host and the run.
   const [since] = useState(() => market.now());
-  const [wallNow, setWallNow] = useState(() => Date.now());
+  const [wallMs, setWallMs] = useState(wallNow);
   useEffect(() => {
     const t = setInterval(() => {
-      setWallNow(Date.now());
+      setWallMs(wallNow());
     }, 1_000);
     return () => {
       clearInterval(t);
@@ -451,9 +452,9 @@ export function SealingModal({
   // The public status standing in for the stream is the sign of it.
   const reloaded = store.runEndedAt() === null && rs?.endWall === undefined && status !== null;
   const none = reloaded ? <span title={AFTER_RELOAD_TITLE}>{AFTER_RELOAD}</span> : '—';
-  // endWall is Unix wall time: compare it with Date.now(), as the run pill
+  // endWall is Unix wall time: compare it with wallNow(), as the run pill
   // does (market.now() is a monotonic clock, performance.now() in a browser).
-  const fromEnd = endWall === undefined ? null : wallCountdown(endWall, wallNow);
+  const fromEnd = endWall === undefined ? null : wallCountdown(endWall, wallMs);
   const sealingFor =
     fromEnd !== null && !fromEnd.ahead ? fromEnd.text : formatClock(market.now() - since);
   const mark = selected === null ? null : store.mark(selected);
@@ -663,10 +664,10 @@ export function StartingOverlay({
   status?: PublicStatus | null;
 }) {
   const focusRef = useModalFocus();
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(wallNow);
   useEffect(() => {
     const t = setInterval(() => {
-      setNowMs(Date.now());
+      setNowMs(wallNow());
     }, 500);
     return () => {
       clearInterval(t);

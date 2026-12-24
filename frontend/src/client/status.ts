@@ -3,6 +3,7 @@
 // stream is down or the run has ended, to show the next run starting.
 
 import { DecodeError, decodeServer } from '../wire/decode';
+import { noteServerDate } from './serverClock';
 import type { PublishedDecimal } from '../units';
 import type { Phase, PreviousRun } from '../wire/messages';
 
@@ -85,7 +86,12 @@ export type StatusRead =
 type Get = (
   url: string,
   init: { signal: AbortSignal },
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+  headers?: { get: (name: string) => string | null };
+}>;
 
 /** The read gives up after this long (the proxy's own timeout is far longer). */
 export const STATUS_TIMEOUT_MS = 5_000;
@@ -109,7 +115,9 @@ export async function readStatus(
   }, timeoutMs);
   const base = apiOrigin.replace(/\/+$/, '');
   try {
+    const sent = Date.now();
     const r = await get(`${base}/api/v1/status`, { signal: abort.signal });
+    noteServerDate(r.headers?.get('date'), sent);
     // Only "no such endpoint" or "not allowed" is final; 408, 429 and the
     // rest are transient (a proxy at a seal, a deploy) and back off.
     if (!r.ok) return FATAL_STATUS.has(r.status) ? { kind: 'fatal' } : { kind: 'retry' };
