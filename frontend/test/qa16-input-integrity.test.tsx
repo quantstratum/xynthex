@@ -496,7 +496,9 @@ describe('73: the order fields read a number one defined way, or refuse it', () 
     expect(stopTicket(perp, { ...form, level: '-5.5e3', qty: '1' })).toBe(
       'Trigger price must be a positive multiple of the tick',
     );
-    expect(stopTicket(perp, { ...form, level: '900', qty: '1,5' })).toMatch(/multiple of the lot/);
+    expect(stopTicket(perp, { ...form, level: '900', qty: '1,5' })).toBe(
+      'Quantity is not a number',
+    );
     expect(stopTicket(perp, { ...form, level: '1,000.50', qty: '1.5' })).toMatchObject({
       level: 2001n,
       qty: 150n,

@@ -15,7 +15,7 @@ import {
 import { type DustContext, sizeProblem, sizeRange } from './sizeLimits';
 
 /** Why `parseQuantity` refused a quantity: past the size limits by far, else off the lot. */
-export const lotsProblem = (i: Instrument, e: UnitsError): string =>
+const lotsProblem = (i: Instrument, e: UnitsError): string =>
   e instanceof QuantityTooLarge
     ? sizeRange(i)
     : `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;

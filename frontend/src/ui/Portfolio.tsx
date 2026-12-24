@@ -51,7 +51,7 @@ import {
   OpenOrders,
   OrderHistory,
   Positions,
-  totalUnrealized,
+  useTotalUnrealized,
   useAccount,
 } from './Trading';
 import { onTabKeys, tabProps } from './tabs';
@@ -140,7 +140,7 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
   const d = orders.account.decimals();
   const q = (v: Quanta | bigint) => (d === null ? '—' : showMoney(v as Quanta, d));
   const pct = (v: Exact | null) => (v === null ? '—' : `${formatExact(v)}% of collateral`);
-  const upnl = totalUnrealized(orders, store);
+  const upnl = useTotalUnrealized(orders, store);
   // The run's total, else the open positions' (QA 39 N14), else not known (QA 41).
   const total = runRealizedTotal(orders, store);
   const rpnl = total.kind === 'unknown' ? null : total.value;

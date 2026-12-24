@@ -3297,13 +3297,24 @@ export function totalUnrealized(orders: OrdersClient, market: MarketStore): Exac
   return sum;
 }
 
-/** The margin panel's uPnL row: re-read on the clock (marks move with it). */
-function UnrealizedRow({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
-  useStoreKey(market, 'clock');
+/**
+ * {@link totalUnrealized}, read again as each position's mark moves, as its
+ * row is (QA N49): one figure for the total and the rows it adds up.
+ */
+export function useTotalUnrealized(orders: OrdersClient, market: MarketStore): Exact | null {
   useAccount(orders.account, 'positions');
   useAccount(orders.account, 'events');
   useAccount(orders.account, 'collateral');
-  const u = totalUnrealized(orders, market);
+  useStoreKeys(market, [
+    'instruments',
+    ...orders.account.positionList().map((p) => `mark:${String(p.instrument)}`),
+  ]);
+  return totalUnrealized(orders, market);
+}
+
+/** The margin panel's uPnL row. */
+function UnrealizedRow({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
+  const u = useTotalUnrealized(orders, market);
   return (
     <div className={ui.row}>
       <span className={ui.secondary}>Unrealized PnL</span>
@@ -4210,7 +4221,7 @@ function AccountSummary({
   const a = orders.account;
   const c = a.collateralView();
   const d = a.decimals();
-  const upnl = totalUnrealized(orders, market);
+  const upnl = useTotalUnrealized(orders, market);
   const liq = a.liquidationView();
   const item = (label: string, value: string, cls = '') => (
     <span className={styles.summaryItem}>

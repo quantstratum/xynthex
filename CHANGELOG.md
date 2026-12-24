@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.31] - 2026-12-24
+
+### Fixed
+
+- Portfolio's Unrealized PnL card was behind its table for part of each second (QA N49): it was read again at the next collateral view, not at the mark. The card, the collapsed summary line in Trade and the margin panel's row now move with each position's mark, as the rows do.
+- Joining a run already on showed "Next run is starting" for a moment (QA N50). The card now says "Connecting to the run", and names the next run only when one is starting.
+- In the Stop tab, a quantity of 0, a negative one or a text that is no number said "Quantity must be a multiple of the lot 1" (QA N51). It now says what the ticket says of the same text.
+
 ## [1.2.30] - 2026-12-24
 
 ### Fixed
