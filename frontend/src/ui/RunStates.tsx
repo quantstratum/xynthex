@@ -268,7 +268,8 @@ export const REPORTS_UNSEEN =
 export function emptyReports(orders: OrdersClient, none: string, unseen = REPORTS_UNSEEN): string {
   const a = orders.account;
   if (!a.historyLoaded()) return HISTORY_NOT_LOADED;
-  return a.missesReports() ? `${unseen}.` : none;
+  const misses = unseen === FILLS_UNSEEN ? a.missesReports() : a.missesEnds();
+  return misses ? `${unseen}.` : none;
 }
 
 /**

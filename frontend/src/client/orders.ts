@@ -1310,14 +1310,15 @@ export class OrdersClient {
   }
 
   /**
-   * A position moved by fills this page did not get while its order session
+   * A position moved by fills, or an order ended (QA N59), whose reports
+   * this page did not get while its order session
    * is open: a REST order's, or another session's (QA N57). They are in the
    * account's store: asked for a moment later, one request at a time, so a
    * bot's orders come together. The lists stay as they are meanwhile.
    */
   private catchUp(): void {
     const due = () =>
-      this.account.fillsUnseen() &&
+      (this.account.fillsUnseen() || this.account.endsUnseen()) &&
       this.account.sessionState() === 'open' &&
       !this.account.isReplaying() &&
       this.account.recoveryFault() === null &&
