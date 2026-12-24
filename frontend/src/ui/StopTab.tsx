@@ -40,7 +40,7 @@ import { ConfirmBar } from './ConfirmBar';
 import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
 import { sideBadge } from './sideBadge';
-import { lotsProblem } from './fieldProblems';
+import { qtyShapeProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
@@ -91,7 +91,6 @@ export function stopTicket(
   position = 0n,
 ): TriggerTicket | string {
   let level: Ticks;
-  let qty: Lots;
   let price = 0n as Ticks;
   try {
     level = parsePrice(f.level, i.tick);
@@ -99,12 +98,11 @@ export function stopTicket(
     if (e instanceof UnitsError) return 'Trigger price must be a positive multiple of the tick';
     throw e;
   }
-  try {
-    qty = parseQuantity(f.qty, i.lot);
-  } catch (e) {
-    if (e instanceof UnitsError) return lotsProblem(i, e);
-    throw e;
-  }
+  // The ticket's checks and sentences (QA N51).
+  if (f.qty.trim() === '') return 'Enter a quantity';
+  const shape = qtyShapeProblem(i, f.qty);
+  if (shape !== null) return shape;
+  const qty = parseQuantity(f.qty, i.lot);
   // The venue checks the size limits at placement (CORE 8.3.5).
   // A trigger rests: below the minimum it is refused, with the sentence
   // that sends a reduce-only one to Close (no dust close for a trigger).

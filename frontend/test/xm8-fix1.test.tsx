@@ -761,6 +761,27 @@ describe('run states', () => {
     render(<StartingOverlay market={market} orders={orders} selected={null} />);
     expect(screen.queryByText(/The next run starts once/)).toBeNull();
   });
+
+  it('joining a run that is on says connecting; a start says so, and keeps its title (QA N50)', () => {
+    const { market, orders, ms } = clients();
+    const at = (phase: string) => decodeStatus({ phase, runId: 'r2', sealed: false });
+    const card = (status: ReturnType<typeof at> | null) => (
+      <StartingOverlay market={market} orders={orders} selected={null} status={status} />
+    );
+    const { rerender } = render(card(null));
+    expect(screen.getByRole('dialog', { name: 'Connecting to the run' })).toBeTruthy();
+    expect(screen.queryByText(/start/)).toBeNull();
+    rerender(card(at('live')));
+    expect(screen.getByRole('dialog', { name: 'Connecting to the run' })).toBeTruthy();
+    rerender(card(at('starting')));
+    expect(screen.getByRole('dialog', { name: 'Next run is starting' })).toBeTruthy();
+    act(() => {
+      ms.open();
+      ms.emit(welcome('c91e'));
+    });
+    rerender(card(null));
+    expect(screen.getByRole('dialog', { name: 'Next run is starting' })).toBeTruthy();
+  });
 });
 
 describe('the header and the account menu', () => {
