@@ -317,6 +317,7 @@ describe('the uPnL totals move with the marks, as the rows do', () => {
 
   it('the Portfolio card reads what its one row reads, at each mark', () => {
     const { market, orders, ms } = restRoundTrip();
+    market.watchInstrument(FUT);
     mark(ms, 1, '1510');
     const { container } = render(
       <Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />,
@@ -338,6 +339,7 @@ describe('the uPnL totals move with the marks, as the rows do', () => {
 
   it("Trade's collapsed summary line too", () => {
     const { market, orders, ms } = restRoundTrip();
+    market.watchInstrument(FUT);
     mark(ms, 1, '1510');
     render(<AccountTabs orders={orders} market={market.store} selected={FUT} collapsible />);
     const line = () => screen.getByRole('group', { name: 'account summary' }).textContent;
