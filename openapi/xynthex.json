@@ -4440,6 +4440,29 @@
           ""
         ]
       },
+      "ClosedTotals": {
+        "type": "object",
+        "description": "The ledger's counters summed over the account's positions closed in this run (by a fill, an auto-deleveraging close or an expiry), in cash quanta. A position carried from the previous run counts from its carried basis. With the rows of `positions` they are the account's totals of the run.",
+        "required": [
+          "realised",
+          "fees",
+          "funding"
+        ],
+        "properties": {
+          "realised": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Realised PnL, before fees and funding."
+          },
+          "fees": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Fees; negative for net rebates."
+          },
+          "funding": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Funding received; negative if paid."
+          }
+        }
+      },
       "CollateralTotals": {
         "type": "object",
         "description": "The account's balances, collateral and margin totals from its last released collateral view, with that view's own `seq` and `t`. Cash amounts (`cash`, `equity`, `collateral`, `im`, `mm`) are signed digit strings in cash quanta of `10^-cashDecimals` USDC (micro USDC by default); `xyz` in quanta of `xyzQuantum` (`GET /api/v1/run`). Below `mm` the account is liquidated.",
@@ -4485,6 +4508,10 @@
           "mm": {
             "$ref": "#/components/schemas/I128",
             "description": "Maintenance margin requirement, quanta: below it the account is liquidated."
+          },
+          "closed": {
+            "$ref": "#/components/schemas/ClosedTotals",
+            "description": "What the account's positions closed in this run realised, paid in\nfees and received in funding. With the `realised`, `fees` and\n`funding` of every row of `GET /api/v1/positions` at the same\n`seq`, the account's totals of the run."
           }
         }
       },
