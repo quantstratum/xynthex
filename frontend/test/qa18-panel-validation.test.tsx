@@ -17,7 +17,7 @@ import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument, MarketStore } from '../src/store/market';
 import { priceProblem, qtyProblem, qtyShapeProblem } from '../src/ui/fieldProblems';
-import { StopTab } from '../src/ui/StopTab';
+import { StopTab, stopTicket } from '../src/ui/StopTab';
 import { TpSl, tpSlPriceProblem, tpSlQtyProblem, tpSlTickets } from '../src/ui/TpSl';
 import { AccountTabs, OpenOrders, TicketPanel, ticketProblems } from '../src/ui/Trading';
 import { definition, FakeNet, FakeTimers, type FakeSocket } from './fake';
@@ -289,6 +289,27 @@ describe('77: every order form validates as the ticket does', () => {
     // A blank TP or SL is no leg; a refused leg uses the ticket sentence too.
     expect(tpSlPriceProblem(perp, '  ')).toBeNull();
     expect(tpSlTickets(perp, 10n, '', '-5.5e3', 'mark')).toBe('Price is not a number');
+  });
+
+  it('a quantity of more lots than the wire carries says the size limits, not the lot', () => {
+    const { perp } = trading();
+    const range = ticketProblems(perp, 'limit', '990', (perp.maxQty + 1n).toString()).qty;
+    expect(range).toMatch(/^Quantity must be between /);
+    const huge = '99999999999999999999';
+    expect(ticketProblems(perp, 'limit', '990', huge).qty).toBe(range);
+    expect(tpSlQtyProblem(perp, 1000n, huge)).toBe(range);
+    const stop = {
+      kind: 'stopMarket',
+      side: 'sell',
+      source: 'mark',
+      level: '990',
+      price: '',
+      tif: 'gtc',
+      reduceOnly: false,
+    } as const;
+    expect(stopTicket(perp, { ...stop, qty: huge })).toBe(range);
+    // Off the lot is still off the lot, however large.
+    expect(qtyShapeProblem(perp, `${huge}.5`)).toBe('Quantity must be a multiple of the lot 1');
   });
 
   it("the ticket keeps its fields' problem lines, empty while they are right", () => {
