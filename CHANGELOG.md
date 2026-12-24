@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.34] - 2026-12-24
+
 ### Added
 
 - `GET /api/v1/account`: `collateral.closed`, what the positions closed in the run realised, paid in fees and received in funding, as the WebSocket view has it. With the rows of `GET /api/v1/positions` it is the account's total of the run.
