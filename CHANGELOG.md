@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.32] - 2026-12-24
+
 ### Changed
 
 - `GET /api/v1/candles/{key}` and `GET /api/v1/index` name `segment` in `param`, with `detail`, when it is the parameter refused, as they do the others.
