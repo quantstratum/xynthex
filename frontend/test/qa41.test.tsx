@@ -19,7 +19,7 @@ import {
   runRealizedTotal,
   SealingModal,
 } from '../src/ui/RunStates';
-import { Positions } from '../src/ui/Trading';
+import { AccountTabs, Positions } from '../src/ui/Trading';
 import { definition, FakeNet, FakeTimers } from './fake';
 
 afterEach(cleanup);
@@ -281,5 +281,70 @@ describe('QA 41: fills this page saw keep the whole run total', () => {
     orders.account.setReplaying(true);
     orders.account.setReplaying(false);
     expect(orders.account.fillsUnseen()).toBe(false);
+  });
+});
+
+// QA N49: one position, yet for part of each second the card read another
+// uPnL than the row: it waited for the next collateral view, not the mark.
+describe('the uPnL totals move with the marks, as the rows do', () => {
+  /** A mark, the `n`th since the instrument's book snapshot (its first message). */
+  const mark = (ms: ReturnType<typeof restRoundTrip>['ms'], n: number, value: string) => {
+    act(() => {
+      if (n === 1) {
+        ms.emit({
+          type: 'bookSnapshot',
+          feedSeq: '2',
+          releaseT: '1000',
+          instrument: FUT,
+          instSeq: '1',
+          part: 0,
+          lastPart: true,
+          levels: [],
+        });
+      }
+      ms.emit({
+        type: 'mark',
+        // The release clock stands still: the mark alone moves the figure.
+        feedSeq: String(2 + n),
+        releaseT: '1000',
+        instrument: FUT,
+        instSeq: String(1 + n),
+        eventT: String(n),
+        value,
+      });
+    });
+  };
+
+  it('the Portfolio card reads what its one row reads, at each mark', () => {
+    const { market, orders, ms } = restRoundTrip();
+    market.watchInstrument(FUT);
+    mark(ms, 1, '1510');
+    const { container } = render(
+      <Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />,
+    );
+    const card = () => screen.getByText('Unrealized PnL').closest('div')?.textContent ?? '';
+    let n = 1;
+    const figure = (value: string) => {
+      n += 1;
+      mark(ms, n, value);
+      return /[+-][\d,]+\.\d\d/.exec(card())?.[0] ?? '';
+    };
+    const a = figure('1520');
+    const b = figure('1530');
+    expect(a).not.toBe('');
+    expect(b).not.toBe(a);
+    // The positions table holds the same figure.
+    expect(container.querySelector('table')?.textContent).toContain(b);
+  });
+
+  it("Trade's collapsed summary line too", () => {
+    const { market, orders, ms } = restRoundTrip();
+    market.watchInstrument(FUT);
+    mark(ms, 1, '1510');
+    render(<AccountTabs orders={orders} market={market.store} selected={FUT} collapsible />);
+    const line = () => screen.getByRole('group', { name: 'account summary' }).textContent;
+    const before = line();
+    mark(ms, 2, '1530');
+    expect(line()).not.toBe(before);
   });
 });

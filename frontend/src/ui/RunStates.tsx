@@ -645,7 +645,11 @@ export function startCountdown(
   return c.ahead ? 'Starting now' : `Started ${c.text} ago`;
 }
 
-/** The starting checklist (the design's Run state · Starting): the handshake, then each snapshot. */
+/**
+ * The starting checklist (the design's Run state · Starting): the handshake,
+ * then each snapshot. Shown while the next run starts and while this client
+ * joins a run.
+ */
 export function StartingOverlay({
   market,
   orders,
@@ -674,6 +678,11 @@ export function StartingOverlay({
   const [since, setSince] = useState<{ key: string; at: number } | null>(null);
   if (waitKey !== null && since?.key !== waitKey) setSince({ key: waitKey, at: nowMs });
   const store = market.store;
+  // Joining a run that is already on is not a start (QA N50); once this card
+  // has said the next run is starting, it keeps its title.
+  const startingNow = status?.phase === 'starting' || store.runStatus()?.phase === 'starting';
+  const [next, setNext] = useState(startingNow);
+  if (startingNow && !next) setNext(true);
   useStoreKey(store, 'connection');
   useStoreKey(store, 'instruments');
   useStoreKey(store, selected === null ? 'none' : `state:${selected}`);
@@ -732,7 +741,7 @@ export function StartingOverlay({
           </span>
           <span className={styles.headText}>
             <span id="starting-title" className={ui.title}>
-              Next run is starting
+              {next ? 'Next run is starting' : 'Connecting to the run'}
             </span>
             <span className={`${ui.num} ${styles.headSub} ${styles.startingText}`}>
               run {w === null ? '…' : shortRunId(w.runId)} · protocol {String(w?.protocol ?? 1)}
@@ -740,7 +749,13 @@ export function StartingOverlay({
           </span>
         </div>
         <p className={`${ui.num} ${styles.headSub}`} role="timer" aria-label="start countdown">
-          {startCountdown(status, nowMs, since !== null && since.key === waitKey ? since.at : null)}
+          {next || status?.startWall !== undefined
+            ? startCountdown(
+                status,
+                nowMs,
+                since !== null && since.key === waitKey ? since.at : null,
+              )
+            : 'Loading the market'}
         </p>
         {status?.waitingFor === 'verification' && (
           <p className={`${ui.caption} ${ui.secondary}`}>{waitingText(status.waitingOn)}</p>

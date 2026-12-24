@@ -308,6 +308,12 @@ describe('77: every order form validates as the ticket does', () => {
       reduceOnly: false,
     } as const;
     expect(stopTicket(perp, { ...stop, qty: huge })).toBe(range);
+    // The Stop tab says what the ticket says of the same text (QA N51).
+    for (const text of ['', '0', '-1', '1e2', 'abc', '1.5']) {
+      const said = ticketProblems(perp, 'limit', '990', text).qty;
+      expect(said, text).not.toBeNull();
+      expect(stopTicket(perp, { ...stop, qty: text }), text).toBe(said);
+    }
     // Off the lot is still off the lot, however large.
     expect(qtyShapeProblem(perp, `${huge}.5`)).toBe('Quantity must be a multiple of the lot 1');
   });
