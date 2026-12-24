@@ -243,6 +243,13 @@ pub struct CollateralTotals {
     pub im: Signed,
     /// Maintenance margin requirement, quanta: below it the account is liquidated.
     pub mm: Signed,
+    /// What the account's positions closed in this run realised, paid in
+    /// fees and received in funding. With the `realised`, `fees` and
+    /// `funding` of every row of `GET /api/v1/positions` at the same
+    /// `seq`, the account's totals of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub closed: Option<ClosedTotals>,
 }
 
 impl From<&Collateral> for CollateralTotals {
@@ -256,6 +263,7 @@ impl From<&Collateral> for CollateralTotals {
             collateral: c.collateral,
             im: c.im,
             mm: c.mm,
+            closed: c.closed,
         }
     }
 }
