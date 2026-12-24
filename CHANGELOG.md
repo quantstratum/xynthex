@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.37] - 2026-12-24
+
 ### Fixed
 
 - The notices of fills and orders that did not reach the page blamed REST or another tab, also for orders the page's own session cancelled when it closed (QA N60). They no longer name a cause.
