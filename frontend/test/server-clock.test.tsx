@@ -3,7 +3,7 @@
 // read 05:40 for 10:40, and half an hour ahead "ending…" the whole run.
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { noteServerDate, wallNow } from '../src/client/serverClock';
+import { CLOCK_READ_MS, keepServerClock, noteServerDate, wallNow } from '../src/client/serverClock';
 import { readStatus } from '../src/client/status';
 import { RunStatePill } from '../src/ui/RunPill';
 
@@ -57,6 +57,26 @@ describe('the countdown is on the server clock', () => {
     await readAt(300_000, null);
     await readAt(300_000, 'soon');
     expect(wallNow()).toBe(now);
+  });
+
+  it('is read again while the page is in view, and when it comes back to it', () => {
+    vi.useFakeTimers();
+    const read = vi.fn();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const stop = keepServerClock(read);
+    vi.advanceTimersByTime(CLOCK_READ_MS);
+    expect(read).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(CLOCK_READ_MS);
+    expect(read).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(read).toHaveBeenCalledTimes(2);
+    stop();
+    vi.advanceTimersByTime(CLOCK_READ_MS);
+    expect(read).toHaveBeenCalledTimes(2);
+    hidden.mockRestore();
   });
 
   it('a clock set right meanwhile is taken at the next read', async () => {

@@ -424,6 +424,19 @@ export interface CollateralView {
    * PnL at the mark. Absent when the account holds nothing.
    */
   readonly positions?: readonly PositionEconomics[];
+  /**
+   * What the positions closed in this run (by a fill, an ADL close or an
+   * expiry) realised, paid in fees and received in funding: with the rows
+   * of `positions`, the run's totals (QA N55). Absent from an older server.
+   */
+  readonly closed?: ClosedTotals;
+}
+
+/** The counters of the positions closed in the run, in cash quanta. */
+export interface ClosedTotals {
+  readonly realised: Quanta;
+  readonly fees: Quanta;
+  readonly funding: Quanta;
 }
 
 /**
@@ -724,8 +737,15 @@ function collateral(o: Obj): CollateralView {
     ...('positions' in o
       ? { positions: arr(o, 'positions').map((v) => positionEconomics(obj(v, 'position'))) }
       : {}),
+    ...('closed' in o ? { closed: closedTotals(obj(o['closed'], 'closed')) } : {}),
   };
 }
+
+const closedTotals = (o: Obj): ClosedTotals => ({
+  realised: quanta(o, 'realised'),
+  fees: quanta(o, 'fees'),
+  funding: quanta(o, 'funding'),
+});
 
 function positionEconomics(o: Obj): PositionEconomics {
   return {

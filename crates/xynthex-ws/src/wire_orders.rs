@@ -195,6 +195,25 @@ pub struct Collateral {
     /// Absent when the account holds nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positions: Vec<PositionView>,
+    /// What the account's positions closed in this run realised, paid in
+    /// fees and received in funding (QA N55).
+    #[serde(default)]
+    pub closed: ClosedTotals,
+}
+
+/// The counters of the positions closed in the run (QA N55).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(
+    description = "The ledger's counters summed over the account's positions closed in this run (by a fill, an auto-deleveraging close or an expiry), in cash quanta. A position carried from the previous run counts from its carried basis. With the rows of `positions` they are the account's totals of the run."
+)]
+pub struct ClosedTotals {
+    /// Realised PnL, before fees and funding.
+    pub realised: Signed,
+    /// Fees; negative for net rebates.
+    pub fees: Signed,
+    /// Funding received; negative if paid.
+    pub funding: Signed,
 }
 
 /// The totals of a collateral view (ADR 0024): `GET /api/v1/account`'s,
@@ -899,6 +918,9 @@ pub enum OrderServer {
         /// Per open position's economics (ADR 0024); absent when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         positions: Vec<PositionView>,
+        /// The counters of the positions closed in the run (QA N55).
+        #[serde(default)]
+        closed: ClosedTotals,
     },
 }
 

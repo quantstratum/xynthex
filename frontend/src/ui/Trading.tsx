@@ -3660,6 +3660,10 @@ function ledgerRealisedOf(
   return (f) => maps.get(f.instrument)?.get(f.acctSeq) ?? null;
 }
 
+/** Why a fill's cash reads "—" (QA N55). */
+const CASH_UNKNOWN_TITLE =
+  "Not known per fill: the position came from the previous run, or part of this run's fills is missing. Realized this run counts it";
+
 function WideFills({
   market,
   list,
@@ -3731,7 +3735,7 @@ function WideFills({
                   <td>{f.orderId.toString()}</td>
                   <td
                     className={cash === null ? '' : tone(cash, MONEY_DECIMALS)}
-                    title={cash === null ? undefined : formatExact(cash)}
+                    title={cash === null ? CASH_UNKNOWN_TITLE : formatExact(cash)}
                   >
                     {cash === null ? '—' : signed(cash, MONEY_DECIMALS)}
                   </td>
