@@ -145,7 +145,7 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
   const total = runRealizedTotal(orders, store);
   const rpnl = total.kind === 'unknown' ? null : total.value;
   const positions = orders.account.positionList().filter((p) => isPosition(p, store)).length;
-  const fills = orders.account.fillList().length;
+  const fills = orders.account.ledgerCount();
   const xyz = market.welcomeMessage()?.xyzQuantum ?? null;
   return (
     <div className={styles.cards} role="group" aria-label="summary">
