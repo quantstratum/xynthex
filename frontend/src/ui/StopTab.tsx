@@ -22,7 +22,6 @@ import {
   showMoneyExact,
   showPrice,
   UnitsError,
-  type Lots,
   type Ticks,
 } from '../units';
 import type { OrderSide, Tif, TriggerOp, TriggerSource } from '../wire/orders';
