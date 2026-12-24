@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.33] - 2026-12-24
+
 ### Added
 
 - The account view's `collateral` carries `closed`: what the positions closed in the run realised, paid in fees and received in funding. With the rows of `positions` it is the account's total of the run.
