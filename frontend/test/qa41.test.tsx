@@ -492,9 +492,9 @@ describe('a REST order beside an open session', () => {
     instrument: FUT,
     lots,
   });
-  const asked = (os: { sent: string[] }) =>
+  const asked = (os: { sent: unknown[] }) =>
     os.sent
-      .map((m) => JSON.parse(m) as { type: string; from?: string })
+      .map((m) => m as { type: string; from?: string })
       .filter((m) => m.type === 'reportReplayRequest')
       .map((m) => m.from);
 
@@ -552,7 +552,7 @@ describe('a REST order beside an open session', () => {
     const { orders, os, timers } = loaded();
     os.emit(position(200, '100'));
     timers.advance(CATCH_UP_MS);
-    const last = JSON.parse(os.sent[os.sent.length - 1] ?? '{}') as { reqId: string };
+    const last = os.sent[os.sent.length - 1] as { reqId: string };
     os.emit({
       type: 'edgeReject',
       refTemplate: 'reportReplayRequest',
