@@ -15,11 +15,12 @@ import { Portfolio } from '../src/ui/Portfolio';
 import {
   FILLS_UNSEEN,
   NOT_KNOWN,
+  REPORTS_UNSEEN,
   runRealized,
   runRealizedTotal,
   SealingModal,
 } from '../src/ui/RunStates';
-import { AccountTabs, Positions } from '../src/ui/Trading';
+import { AccountTabs, Fills, OrderHistory, Positions } from '../src/ui/Trading';
 import { formatExact } from '../src/units';
 import { definition, FakeNet, FakeTimers } from './fake';
 
@@ -434,5 +435,36 @@ describe('the server counts the closed positions', () => {
     expect(orders.account.fillsUnseen()).toBe(true);
     const total = runRealizedTotal(orders, market.store);
     expect(total.kind === 'run' && formatExact(total.value)).toBe('1.489700');
+  });
+});
+
+// QA N56: after REST orders with the session closed, Fills said "No fills
+// yet." beside a realized total that counted them.
+describe('lists that REST orders did not reach say so', () => {
+  it.each([false, true])('Fills, empty (wide: %s)', (wide) => {
+    const { market, orders } = restRoundTrip();
+    render(<Fills orders={orders} market={market.store} wide={wide} />);
+    expect(screen.queryByText(/No fills yet/)).toBeNull();
+    expect(screen.getByText(`${FILLS_UNSEEN}.`)).toBeTruthy();
+  });
+
+  it.each([false, true])('Fills, with others of this page (wide: %s)', (wide) => {
+    const { market, orders, os } = loaded();
+    os.emit({ ...fill(1, 'buy', '100'), seq: '200' });
+    os.emit({ type: 'position', seq: '200', t: E, instrument: FUT, lots: '100' });
+    render(<Fills orders={orders} market={market.store} wide={wide} />);
+    expect(screen.queryByText(`${FILLS_UNSEEN}.`)).toBeNull();
+    act(() => {
+      os.emit({ type: 'position', seq: '205', t: E, instrument: FUT, lots: '0' });
+    });
+    expect(screen.getByText(`${FILLS_UNSEEN}.`)).toBeTruthy();
+    expect(screen.getByRole('table')).toBeTruthy();
+  });
+
+  it('Order history', () => {
+    const { market, orders } = restRoundTrip();
+    render(<OrderHistory orders={orders} market={market.store} />);
+    expect(screen.queryByText(/No ended orders yet/)).toBeNull();
+    expect(screen.getByText(`${REPORTS_UNSEEN}.`)).toBeTruthy();
   });
 });

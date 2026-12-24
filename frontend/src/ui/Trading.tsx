@@ -110,7 +110,15 @@ import { instrumentBand, TicketNote } from './TicketNote';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
-import { HISTORY_NOT_LOADED, NOT_KNOWN, OPEN_ONLY_TITLE, runRealizedTotal } from './RunStates';
+import {
+  emptyReports,
+  FILLS_UNSEEN,
+  HISTORY_NOT_LOADED,
+  NOT_KNOWN,
+  OPEN_ONLY_TITLE,
+  REPORTS_UNSEEN,
+  runRealizedTotal,
+} from './RunStates';
 import { spreadOf } from '../store/book';
 import { Icon } from './Icon';
 import {
@@ -3471,7 +3479,7 @@ export function AccountEvents({
   return (
     <section className={className} aria-label="account events">
       {heading}
-      <TimelineList list={list} loaded={loaded} />
+      <TimelineList list={list} empty={emptyReports(orders, 'No account events yet.')} />
       {symbol !== null && (
         <p className={styles.note}>
           {symbol} events, with the account's own (session, liquidation); untick This instrument to
@@ -3479,6 +3487,9 @@ export function AccountEvents({
         </p>
       )}
       {list.length > 0 && !loaded && <p className={styles.note}>{HISTORY_NOT_LOADED}.</p>}
+      {list.length > 0 && loaded && a.fillsUnseen() && (
+        <p className={styles.note}>{REPORTS_UNSEEN}.</p>
+      )}
       {gap !== null && (
         <p className={styles.note}>
           Reports before {gap.toString()} are no longer kept by the server: earlier events are not
@@ -3536,7 +3547,8 @@ export function Fills({
           ledger={ledgerRealisedOf(orders, market, shown)}
           decimals={orders.account.decimals()}
           total={shown.length}
-          loaded={orders.account.historyLoaded()}
+          unseen={orders.account.fillsUnseen()}
+          empty={emptyReports(orders, 'No fills yet.', FILLS_UNSEEN)}
         />
         {all.length > FILLS_PAGE && (
           <nav className={ui.row} aria-label="fills pages">
@@ -3570,11 +3582,12 @@ export function Fills({
   }
   return (
     <section aria-label="fills">
+      {list.length > 0 && orders.account.fillsUnseen() && (
+        <p className={styles.note}>{FILLS_UNSEEN}.</p>
+      )}
       {list.length === 0 ? (
         <p className={ui.empty}>
-          {orders.account.historyLoaded()
-            ? emptyText('fills', only, market, true)
-            : HISTORY_NOT_LOADED}
+          {emptyReports(orders, emptyText('fills', only, market, true), FILLS_UNSEEN)}
         </p>
       ) : (
         <table className={ui.table}>
@@ -3671,7 +3684,8 @@ function WideFills({
   ledger,
   decimals,
   total,
-  loaded,
+  unseen,
+  empty,
 }: {
   market: MarketStore;
   list: readonly FillEvent[];
@@ -3680,14 +3694,17 @@ function WideFills({
   decimals: number | null;
   /** The run's fills: the list keeps the newest only. */
   total: number;
-  /** The account history has come (an empty list is then none, not unknown). */
-  loaded: boolean;
+  /** Fills of the run did not reach this page (QA N56): the list is not all of them. */
+  unseen: boolean;
+  /** What an empty list says: none, or why it is not known. */
+  empty: string;
 }) {
   return (
     <section aria-label="fills">
       <KeptNote shown={list.length} total={total} csv />
+      {list.length > 0 && unseen && <p className={styles.note}>{FILLS_UNSEEN}.</p>}
       {list.length === 0 ? (
-        <p className={ui.empty}>{loaded ? 'No fills yet.' : HISTORY_NOT_LOADED}</p>
+        <p className={ui.empty}>{empty}</p>
       ) : (
         <table className={ui.table}>
           <thead>
@@ -3776,6 +3793,9 @@ export function OrderHistory({
   const totals = fillTotals(orders.account.fillList());
   return (
     <section aria-label="order history">
+      {list.length > 0 && orders.account.fillsUnseen() && (
+        <p className={styles.note}>{REPORTS_UNSEEN}.</p>
+      )}
       {only === null && (
         <KeptNote
           shown={orders.account.orderHistory().length}
@@ -3784,9 +3804,7 @@ export function OrderHistory({
       )}
       {list.length === 0 ? (
         <p className={ui.empty}>
-          {orders.account.historyLoaded()
-            ? emptyText('ended orders', only, market, true)
-            : HISTORY_NOT_LOADED}
+          {emptyReports(orders, emptyText('ended orders', only, market, true))}
         </p>
       ) : (
         <table className={ui.table}>
