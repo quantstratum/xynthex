@@ -443,11 +443,11 @@ impl AccountView {
             mm: Signed(v.mm),
             margins,
             positions: h.positions.iter().map(position_view).collect(),
-            closed: ClosedTotals {
+            closed: Some(ClosedTotals {
                 realised: Signed(h.closed.realised),
                 fees: Signed(h.closed.fees),
                 funding: Signed(h.closed.funding),
-            },
+            }),
         };
         self.collateral = Some(c.clone());
         Some(OrderServer::Collateral {
@@ -631,8 +631,8 @@ mod tests {
             panic!("a snapshot")
         };
         assert_eq!(
-            collateral.map(|c| (c.cash.0, c.closed.realised.0)),
-            Some((100, 100))
+            collateral.map(|c| (c.cash.0, c.closed.map(|t| t.realised.0))),
+            Some((100, Some(100)))
         );
     }
 
