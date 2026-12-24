@@ -579,6 +579,7 @@ describe('a REST order beside an open session', () => {
       instrument: FUT,
       side: 'buy',
       cumQty: '0',
+      cumCash: '0',
     };
     act(() => {
       os.emit({ type: 'openOrder', seq: '200', ...row, price: '10', leaves: '5', status: 'new' });
@@ -624,6 +625,7 @@ describe('a REST order beside an open session', () => {
       instrument: FUT,
       side: 'buy',
       cumQty: '0',
+      cumCash: '0',
       leaves: '0',
       status: 'cancelled',
     };
