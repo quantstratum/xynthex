@@ -25,13 +25,17 @@ export function reducesWithin(lots: bigint, d: DustContext): boolean {
   return reduces && lots <= size;
 }
 
+/** The sentence of a quantity outside the size limits. */
+export const sizeRange = (i: Instrument): string =>
+  `Quantity must be between ${showQuantity(i.minQty, i.lot)} and ${showQuantity(i.maxQty, i.lot)}`;
+
 /**
  * Why `lots` breaks the size limits, or `null`. With `dust`, a quantity
  * below `minQty` that reduces the position (at most its size) passes at
  * market; off market it says the position closes at market only.
  */
 export function sizeProblem(i: Instrument, lots: bigint, dust: DustContext | null): string | null {
-  const between = `Quantity must be between ${showQuantity(i.minQty, i.lot)} and ${showQuantity(i.maxQty, i.lot)}`;
+  const between = sizeRange(i);
   if (lots > i.maxQty) return between;
   if (lots >= i.minQty) return null;
   if (dust === null || !reducesWithin(lots, dust)) return between;

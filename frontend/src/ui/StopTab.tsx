@@ -40,6 +40,7 @@ import { ConfirmBar } from './ConfirmBar';
 import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
 import { sideBadge } from './sideBadge';
+import { lotsProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
@@ -101,8 +102,7 @@ export function stopTicket(
   try {
     qty = parseQuantity(f.qty, i.lot);
   } catch (e) {
-    if (e instanceof UnitsError)
-      return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
+    if (e instanceof UnitsError) return lotsProblem(i, e);
     throw e;
   }
   // The venue checks the size limits at placement (CORE 8.3.5).

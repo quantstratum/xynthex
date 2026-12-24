@@ -28,6 +28,11 @@ export class UnitsError extends Error {
   override name = 'UnitsError';
 }
 
+/** A quantity of whole lots, more of them than the wire carries. */
+export class QuantityTooLarge extends UnitsError {
+  override name = 'QuantityTooLarge';
+}
+
 const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
 const I64_MIN = -(1n << 63n);
@@ -182,7 +187,8 @@ export function parsePrice(text: string, tick: PublishedDecimal): Ticks {
 /** Ticket text to lots; refuses a quantity that is not a whole lot. */
 export function parseQuantity(text: string, lot: PublishedDecimal): Lots {
   const lots = wholeSteps(text, lot, 'quantity');
-  if (lots <= 0n || lots > U64_MAX) throw new UnitsError(`quantity out of range: ${text}`);
+  if (lots > U64_MAX) throw new QuantityTooLarge(`quantity out of range: ${text}`);
+  if (lots <= 0n) throw new UnitsError(`quantity out of range: ${text}`);
   return lots as Lots;
 }
 

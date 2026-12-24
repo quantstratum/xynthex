@@ -8,14 +8,22 @@ import {
   parsePrice,
   parseQuantity,
   plainDecimal,
+  QuantityTooLarge,
   textSign,
   UnitsError,
 } from '../units';
-import { type DustContext, sizeProblem } from './sizeLimits';
+import { type DustContext, sizeProblem, sizeRange } from './sizeLimits';
+
+/** Why `parseQuantity` refused a quantity: past the size limits by far, else off the lot. */
+export const lotsProblem = (i: Instrument, e: UnitsError): string =>
+  e instanceof QuantityTooLarge
+    ? sizeRange(i)
+    : `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
 
 /**
  * Why a quantity's text is not a quantity of `i`, or `null` once it is
- * one (any size): not a number, 0 or below, or off the lot. Blank is the
+ * one: not a number, 0 or below, off the lot, or more lots than the wire
+ * carries (any other size passes). Blank is the
  * caller's (a prompt, or no leg).
  */
 export function qtyShapeProblem(i: Instrument, qty: string): string | null {
@@ -28,8 +36,7 @@ export function qtyShapeProblem(i: Instrument, qty: string): string | null {
   try {
     parseQuantity(qty, i.lot);
   } catch (e) {
-    if (e instanceof UnitsError)
-      return `Quantity must be a multiple of the lot ${formatPublished(i.lot)}`;
+    if (e instanceof UnitsError) return lotsProblem(i, e);
     throw e;
   }
   return null;
