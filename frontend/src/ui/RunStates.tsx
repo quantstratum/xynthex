@@ -258,17 +258,25 @@ export const HISTORY_NOT_LOADED = 'History not loaded: open the order session to
 
 /** Why the run's total is not known after a position moved with no order session open (QA 41). */
 export const FILLS_UNSEEN =
-  'Fills made by REST or from another tab did not reach this page: open its order session again to load them';
+  'Some fills of this run did not reach this page: open its order session again to load them';
 
-/** The same of a list of orders or account events (QA N56): their reports went the way of the fills. */
+/**
+ * The same of Order history (QA N56). It names no cause (QA N60): REST, another
+ * tab, or the session of this page closing and cancelling its own orders.
+ */
 export const REPORTS_UNSEEN =
-  'Orders made by REST or from another tab did not reach this page: open its order session again to load them';
+  'Some orders of this run did not reach this page: open its order session again to load them';
+
+/** The same of the account events, which list the cancelled triggers too. */
+export const EVENTS_UNSEEN =
+  'Some account events of this run did not reach this page: open its order session again to load them';
 
 /** What an empty list of the run's reports says: why it is not known to be empty, else `none`. */
 export function emptyReports(orders: OrdersClient, none: string, unseen = REPORTS_UNSEEN): string {
   const a = orders.account;
   if (!a.historyLoaded()) return HISTORY_NOT_LOADED;
-  const misses = unseen === FILLS_UNSEEN ? a.missesReports() : a.missesEnds();
+  const misses =
+    unseen === FILLS_UNSEEN ? a.missesReports() : a.missesEnds(unseen === EVENTS_UNSEEN);
   return misses ? `${unseen}.` : none;
 }
 

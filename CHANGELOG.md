@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The notices of fills and orders that did not reach the page blamed REST or another tab, also for orders the page's own session cancelled when it closed (QA N60). They no longer name a cause.
+- Account events lists every cancelled trigger with its reason, not only those cancelled by a closed session, and Order history no longer announces orders to load when only a trigger is missing (QA N60).
+
 ## [1.2.36] - 2026-12-24
 
 ### Fixed
