@@ -112,6 +112,7 @@ import { ScrollBody } from './ScrollBody';
 import { contractHint } from './contract';
 import {
   emptyReports,
+  EVENTS_UNSEEN,
   FILLS_UNSEEN,
   HISTORY_NOT_LOADED,
   NOT_KNOWN,
@@ -3463,6 +3464,7 @@ export function AccountEvents({
 }) {
   const liq = useAccount(orders.account, 'liquidation');
   const events = useAccount(orders.account, 'events');
+  const triggers = useAccount(orders.account, 'triggers');
   // The replay's end (the history loaded) is a session change.
   const session = useAccount(orders.account, 'session');
   const instruments = useStoreKey(market, 'instruments');
@@ -3471,7 +3473,7 @@ export function AccountEvents({
   const list = useMemo(
     () => accountTimeline(orders, market, 50, { only }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the versions are the stores' change signals
-    [orders, market, only, events, liq, session, instruments],
+    [orders, market, only, events, triggers, liq, session, instruments],
   );
   const loaded = a.historyLoaded();
   const gap = a.replayGap();
@@ -3479,7 +3481,10 @@ export function AccountEvents({
   return (
     <section className={className} aria-label="account events">
       {heading}
-      <TimelineList list={list} empty={emptyReports(orders, 'No account events yet.')} />
+      <TimelineList
+        list={list}
+        empty={emptyReports(orders, 'No account events yet.', EVENTS_UNSEEN)}
+      />
       {symbol !== null && (
         <p className={styles.note}>
           {symbol} events, with the account's own (session, liquidation); untick This instrument to
@@ -3487,8 +3492,8 @@ export function AccountEvents({
         </p>
       )}
       {list.length > 0 && !loaded && <p className={styles.note}>{HISTORY_NOT_LOADED}.</p>}
-      {list.length > 0 && loaded && a.missesEnds() && (
-        <p className={styles.note}>{REPORTS_UNSEEN}.</p>
+      {list.length > 0 && loaded && a.missesEnds(true) && (
+        <p className={styles.note}>{EVENTS_UNSEEN}.</p>
       )}
       {gap !== null && (
         <p className={styles.note}>
@@ -3793,7 +3798,7 @@ export function OrderHistory({
   const totals = fillTotals(orders.account.fillList());
   return (
     <section aria-label="order history">
-      {list.length > 0 && orders.account.missesEnds() && (
+      {list.length > 0 && orders.account.missesEnds(false) && (
         <p className={styles.note}>{REPORTS_UNSEEN}.</p>
       )}
       {only === null && (

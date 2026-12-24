@@ -75,7 +75,7 @@ export function fillTitle(f: FillEvent): string {
 
 /**
  * The account's events, newest first: fills, rejections, settlements, ADL
- * closes, session-closed trigger cancels, what the last run's end cancelled,
+ * closes, cancelled triggers, what the last run's end cancelled,
  * the liquidation state and the open session. With `only`, the events of that instrument and the
  * account's own (no instrument), which stay listed.
  */
@@ -137,13 +137,13 @@ export function accountTimeline(
       detail: adlText(x, i, d),
     });
   }
-  // Triggers the venue cancelled when their order session closed (a reconnect closes it).
+  // Every cancelled trigger with its reason (QA N60); one the owner asked for is not a warning.
   for (const n of a.triggerEvents()) {
-    if (n.what !== 'cancelled' || n.reason !== 'sessionClosed') continue;
+    if (n.what !== 'cancelled') continue;
     out.push({
       t: n.t,
       kind: 'Trigger cancelled',
-      tone: 'sell',
+      tone: n.reason === 'requested' ? 'neutral' : 'sell',
       key: `tc${n.acctSeq.toString()}`,
       instrument: n.row?.instrument ?? null,
       detail: noteText(market, n),
