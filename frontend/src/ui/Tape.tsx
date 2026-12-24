@@ -8,7 +8,7 @@ import { useStoreKey } from './hooks';
 import { onTabKeys, tabProps } from './tabs';
 import styles from './Book.module.css';
 import ui from './ui.module.css';
-import { HISTORY_NOT_LOADED } from './RunStates';
+import { emptyReports, FILLS_UNSEEN } from './RunStates';
 
 /** Trades shown (the store keeps `TRADES_KEPT`). */
 export const TAPE_ROWS = 50;
@@ -66,9 +66,7 @@ function Mine({
       <tbody>
         <tr>
           <td colSpan={3} className={ui.muted}>
-            {orders.account.historyLoaded()
-              ? 'No fills of yours on this instrument'
-              : HISTORY_NOT_LOADED}
+            {emptyReports(orders, 'No fills of yours on this instrument', FILLS_UNSEEN)}
           </td>
         </tr>
       </tbody>

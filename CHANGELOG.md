@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/v1/account`: `collateral.closed`, what the positions closed in the run realised, paid in fees and received in funding, as the WebSocket view has it. With the rows of `GET /api/v1/positions` it is the account's total of the run.
+
+### Fixed
+
+- With orders sent by REST while the page had no order session open, Fills said "No fills yet." beside a realized total that counted them (QA N56). Fills, Order history, Account events and the tape now say that some did not reach the page and how to load them.
+
 ## [1.2.33] - 2026-12-24
 
 ### Added

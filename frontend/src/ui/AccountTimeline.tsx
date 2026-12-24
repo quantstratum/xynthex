@@ -21,7 +21,7 @@ import type { InstrumentId } from '../wire/messages';
 import { adlText, liquidationText } from './liquidation';
 import { noteText } from './OpenTriggers';
 import { rejectLine } from './rejects';
-import { cancelledText, HISTORY_NOT_LOADED } from './RunStates';
+import { cancelledText } from './RunStates';
 import { settledAtRunStart, settledKey, settledText } from './settledText';
 import { shortRunId } from './Shell';
 import styles from './Portfolio.module.css';
@@ -201,13 +201,14 @@ export function accountTimeline(
 /** The timeline's rows (time, kind, detail), or why there are none. */
 export function TimelineList({
   list,
-  loaded,
+  empty,
 }: {
   list: readonly TimelineEvent[];
-  loaded: boolean;
+  /** What an empty list says. */
+  empty: string;
 }) {
   if (list.length === 0) {
-    return <p className={ui.empty}>{loaded ? 'No account events yet.' : HISTORY_NOT_LOADED}</p>;
+    return <p className={ui.empty}>{empty}</p>;
   }
   return (
     <ol className={styles.timeline}>

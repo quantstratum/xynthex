@@ -1677,11 +1677,12 @@ fn rest_and_ws_read_one_account_snapshot() {
     // REST has the totals of the same collateral view, and counts the
     // positions the WS snapshot lists.
     let mut totals = ws["collateral"].clone();
-    for k in ["margins", "positions", "closed"] {
+    for k in ["margins", "positions"] {
         let row = totals.as_object_mut().unwrap().remove(k);
         assert!(row.is_some(), "the WS view has {k}");
     }
     assert_eq!(totals, rest["collateral"]);
+    assert_eq!(rest["collateral"]["closed"]["realised"], "0", "{rest}");
     assert_eq!(rest["positionCount"], 2, "{rest}");
     assert_eq!(ws["positions"].as_array().map(Vec::len), Some(2), "{ws}");
     assert!(rest.get("positions").is_none() && rest.get("orders").is_none());
