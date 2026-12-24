@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.36] - 2026-12-24
+
 ### Fixed
 
 - Portfolio's Realized card said "from 50 fills" in a run with more (QA N58): it counted the fills a list keeps, not the run's.
