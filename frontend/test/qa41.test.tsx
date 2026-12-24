@@ -713,6 +713,8 @@ describe('the notices of missed reports', () => {
         t: E,
         session: 9,
         replayed: true,
+        reqRef: '0',
+        reqSession: 0,
         triggerId: '4',
         reason: 'requested',
       });
