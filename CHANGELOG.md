@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.30] - 2026-12-24
+
 ### Fixed
 
 - The focus ring of a list that scrolls on its own was cut by its panel: in Chain's term structure rows only the top line showed (QA N48). It is drawn inside the box there, and in the collateral rows, the tape and Portfolio's side column.
