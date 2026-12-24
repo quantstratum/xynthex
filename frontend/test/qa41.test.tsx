@@ -287,16 +287,29 @@ describe('QA 41: fills this page saw keep the whole run total', () => {
 // QA N49: one position, yet for part of each second the card read another
 // uPnL than the row: it waited for the next collateral view, not the mark.
 describe('the uPnL totals move with the marks, as the rows do', () => {
+  /** A mark, the `n`th since the instrument's book snapshot (its first message). */
   const mark = (ms: ReturnType<typeof restRoundTrip>['ms'], n: number, value: string) => {
     act(() => {
+      if (n === 1) {
+        ms.emit({
+          type: 'bookSnapshot',
+          feedSeq: '2',
+          releaseT: '1000',
+          instrument: FUT,
+          instSeq: '1',
+          part: 0,
+          lastPart: true,
+          levels: [],
+        });
+      }
       ms.emit({
         type: 'mark',
         // The release clock stands still: the mark alone moves the figure.
-        feedSeq: String(100 + n),
-        releaseT: '1',
+        feedSeq: String(2 + n),
+        releaseT: '1000',
         instrument: FUT,
-        instSeq: String(100 + n),
-        eventT: String(100 + n),
+        instSeq: String(1 + n),
+        eventT: String(n),
         value,
       });
     });
