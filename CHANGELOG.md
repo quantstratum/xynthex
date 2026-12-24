@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.31] - 2026-12-24
+
 ### Fixed
 
 - Portfolio's Unrealized PnL card was behind its table for part of each second (QA N49): it was read again at the next collateral view, not at the mark. The card, the collapsed summary line in Trade and the margin panel's row now move with each position's mark, as the rows do.
