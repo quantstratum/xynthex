@@ -1136,7 +1136,8 @@ export class AccountStore {
     for (let n = fills.length - 1; through !== due && n >= 0; n--) {
       const f = fills[n];
       if (f?.seq === undefined || f.seq < seq) break;
-      through -= f.side === 'buy' ? f.qty : f.side === 'sell' ? -f.qty : 0n;
+      if (f.side === 'buy') through -= f.qty;
+      else if (f.side === 'sell') through += f.qty;
     }
     const told = through === due;
     this.ledgerAt.set(instrument, told ? due : now);
