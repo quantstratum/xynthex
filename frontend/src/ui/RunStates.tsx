@@ -258,17 +258,17 @@ export const HISTORY_NOT_LOADED = 'History not loaded: open the order session to
 
 /** Why the run's total is not known after a position moved with no order session open (QA 41). */
 export const FILLS_UNSEEN =
-  'Fills made while no order session of this page was open (by REST, or another tab) did not reach this page: open the order session to load them';
+  'Fills made by REST or from another tab did not reach this page: open its order session again to load them';
 
 /** The same of a list of orders or account events (QA N56): their reports went the way of the fills. */
 export const REPORTS_UNSEEN =
-  'Orders made while no order session of this page was open (by REST, or another tab) did not reach this page: open the order session to load them';
+  'Orders made by REST or from another tab did not reach this page: open its order session again to load them';
 
 /** What an empty list of the run's reports says: why it is not known to be empty, else `none`. */
 export function emptyReports(orders: OrdersClient, none: string, unseen = REPORTS_UNSEEN): string {
   const a = orders.account;
   if (!a.historyLoaded()) return HISTORY_NOT_LOADED;
-  return a.fillsUnseen() ? `${unseen}.` : none;
+  return a.missesReports() ? `${unseen}.` : none;
 }
 
 /**

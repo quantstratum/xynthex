@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- With the order session open, an order sent by REST or from another tab left Fills, Order history, Account events and the tape without it, asking to open a session that was open (QA N57). The page now asks for what it missed, about a second later, and shows it.
+
 ## [1.2.34] - 2026-12-24
 
 ### Added
