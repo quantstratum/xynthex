@@ -3487,7 +3487,7 @@ export function AccountEvents({
         </p>
       )}
       {list.length > 0 && !loaded && <p className={styles.note}>{HISTORY_NOT_LOADED}.</p>}
-      {list.length > 0 && loaded && a.fillsUnseen() && (
+      {list.length > 0 && loaded && a.missesReports() && (
         <p className={styles.note}>{REPORTS_UNSEEN}.</p>
       )}
       {gap !== null && (
@@ -3547,7 +3547,7 @@ export function Fills({
           ledger={ledgerRealisedOf(orders, market, shown)}
           decimals={orders.account.decimals()}
           total={shown.length}
-          unseen={orders.account.fillsUnseen()}
+          unseen={orders.account.missesReports()}
           empty={emptyReports(orders, 'No fills yet.', FILLS_UNSEEN)}
         />
         {all.length > FILLS_PAGE && (
@@ -3582,7 +3582,7 @@ export function Fills({
   }
   return (
     <section aria-label="fills">
-      {list.length > 0 && orders.account.fillsUnseen() && (
+      {list.length > 0 && orders.account.missesReports() && (
         <p className={styles.note}>{FILLS_UNSEEN}.</p>
       )}
       {list.length === 0 ? (
@@ -3793,7 +3793,7 @@ export function OrderHistory({
   const totals = fillTotals(orders.account.fillList());
   return (
     <section aria-label="order history">
-      {list.length > 0 && orders.account.fillsUnseen() && (
+      {list.length > 0 && orders.account.missesReports() && (
         <p className={styles.note}>{REPORTS_UNSEEN}.</p>
       )}
       {only === null && (

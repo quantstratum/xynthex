@@ -312,13 +312,14 @@ describe('report recovery after a reconnect (S7)', () => {
     s.emit({ type: 'replayGap', oldest: '1001' });
     s.emit({ type: 'replayComplete', through: '1200', latest: '1200' });
     expect(account.replayGap()).toBe(1001n);
-    expect(account.replayFrom()).toBe(1001n);
+    // Past all the server said it sent, a report with no message included.
+    expect(account.replayFrom()).toBe(1201n);
     s.drop();
     timers.advance(30_000);
     net.last().open();
     net.last().emit(welcome);
     open(net.last(), orders);
-    expect(sent(net.last()).find((x) => x.type === 'reportReplayRequest')?.['from']).toBe('1001');
+    expect(sent(net.last()).find((x) => x.type === 'reportReplayRequest')?.['from']).toBe('1201');
   });
 });
 

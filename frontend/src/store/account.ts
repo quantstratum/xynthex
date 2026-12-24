@@ -436,6 +436,15 @@ export class AccountStore {
     return this.unseen;
   }
 
+  /**
+   * Reports this page misses and will not load by itself (QA N57): with an
+   * order session open the client asks for them (`OrdersClient.catchUp`),
+   * unless recovery failed.
+   */
+  missesReports(): boolean {
+    return this.unseen && (this.session !== 'open' || this.fault !== null);
+  }
+
   /** Orders that ended, newest first (at most `KEPT`). */
   orderHistory(): readonly HistoryEntry[] {
     return this.history;
@@ -880,9 +889,19 @@ export class AccountStore {
     if (!on) {
       this.loaded = true;
       this.unseen = false;
-      // The ledger and the positions agree again: later moves count from here.
+      // The ledger and the positions agree again: later moves count from
+      // here. A fill after the position's last update moves it still.
       this.ledgerAt.clear();
-      for (const [id, list] of this.ledger) this.ledgerAt.set(id, ledgerStats(list).lots);
+      for (const [id, list] of this.ledger) {
+        const at = this.positions.get(id)?.seq ?? this.snapshotSeq;
+        let lots = ledgerStats(list).lots;
+        for (const f of list) {
+          if (f.seq === undefined || f.seq <= at) continue;
+          if (f.side === 'buy') lots -= f.qty;
+          else if (f.side === 'sell') lots += f.qty;
+        }
+        this.ledgerAt.set(id, lots);
+      }
     }
     this.notify('session');
   }
@@ -1315,6 +1334,13 @@ export class AccountStore {
         this.gapAt(m.oldest);
         return;
       case 'replayComplete':
+        // Every report up to here was sent: one with no message (a carried
+        // position's) is not asked for again.
+        if (m.through > this.floor) {
+          this.floor = m.through;
+          for (const s of this.seen) if (s <= this.floor) this.seen.delete(s);
+          while (this.seen.delete(this.floor + 1n)) this.floor += 1n;
+        }
         // The replay after a reopen is all here: a placement again it did
         // not answer never reached the venue, so it can be sent again.
         if (m.through >= m.latest) this.settleClosed();
