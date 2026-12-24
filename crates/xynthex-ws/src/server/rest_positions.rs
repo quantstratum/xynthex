@@ -717,6 +717,7 @@ mod tests {
                 },
                 margins: vec![(InstrumentId(1), 300, 150), (InstrumentId(4), 50, 25)],
                 positions,
+                closed: xynthex_gateway::feeds::ClosedTotals::default(),
             })),
             specs: Arc::new(specs),
             margined: true,
