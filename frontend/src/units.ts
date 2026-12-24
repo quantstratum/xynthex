@@ -819,7 +819,7 @@ export function wallAheadNs(at: bigint, nowMs: number): bigint {
 }
 
 /**
- * A wall instant in Unix ns against the browser clock (`Date.now()` ms):
+ * A wall instant in Unix ns against the wall clock (`wallNow()` ms):
  * whether it is still ahead, and the distance as `mm:ss`.
  */
 export function wallCountdown(at: bigint, nowMs: number): { ahead: boolean; text: string } {

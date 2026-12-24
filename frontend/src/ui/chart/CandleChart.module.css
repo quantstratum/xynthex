@@ -421,6 +421,19 @@
   }
 }
 
+/* A 320 px window: the nine timeframes in one row, the last one whole (QA N53). */
+@media (width < 360px) {
+  .group > button {
+    padding-inline: 4px;
+  }
+}
+/* A finger's target. */
+@media (pointer: coarse) {
+  .group > button {
+    height: 28px;
+  }
+}
+
 /* The "+N" of the indicator chips that did not fit. */
 .more {
   font-size: 11px;

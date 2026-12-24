@@ -348,3 +348,63 @@ describe('the uPnL totals move with the marks, as the rows do', () => {
     expect(line()).not.toBe(before);
   });
 });
+
+// QA N54: a market order of 2 that traded in two fills with the session open
+// all along left "open positions only", then "n/a", until a reload: both
+// fills come first, then the position after each one.
+describe('an order that trades in several fills', () => {
+  const position = (seq: number, lots: string) => ({
+    type: 'position',
+    seq: String(seq),
+    t: E,
+    instrument: FUT,
+    lots,
+  });
+
+  it('is all seen: every fill, then the position after each', () => {
+    const { market, orders, os } = loaded();
+    const sizes = ['100', '100', '100', '100', '100', '400'];
+    sizes.forEach((q, n) => {
+      os.emit({ ...fill(n + 1, 'buy', q), seq: '200' });
+    });
+    for (const lots of ['100', '200', '300', '400', '500', '900']) {
+      os.emit(position(200, lots));
+      expect(orders.account.fillsUnseen()).toBe(false);
+    }
+    os.emit({ ...fill(7, 'sell', '500'), seq: '210' });
+    os.emit({ ...fill(8, 'sell', '400'), seq: '210' });
+    os.emit(position(210, '400'));
+    os.emit(position(210, '0'));
+    os.emit({ type: 'collateral', ...collateral('210', []) });
+    expect(orders.account.fillsUnseen()).toBe(false);
+    expect(runRealizedTotal(orders, market.store).kind).toBe('run');
+  });
+
+  it("the next order's fills may come before the position of the last", () => {
+    const { orders, os } = loaded();
+    os.emit({ ...fill(1, 'buy', '100'), seq: '200' });
+    os.emit({ ...fill(2, 'sell', '100'), seq: '201' });
+    os.emit(position(200, '100'));
+    os.emit(position(201, '0'));
+    expect(orders.account.fillsUnseen()).toBe(false);
+  });
+
+  it('a move no fill explains is still unseen, beside fills of the same input', () => {
+    const { orders, os } = loaded();
+    os.emit({ ...fill(1, 'buy', '100'), seq: '200' });
+    os.emit({ ...fill(2, 'buy', '100'), seq: '200' });
+    os.emit(position(200, '100'));
+    os.emit(position(200, '200'));
+    expect(orders.account.fillsUnseen()).toBe(false);
+    os.emit(position(205, '300'));
+    expect(orders.account.fillsUnseen()).toBe(true);
+  });
+
+  it('a REST order that undoes the last fill is unseen too', () => {
+    const { orders, os } = loaded();
+    os.emit({ ...fill(1, 'buy', '100'), seq: '200' });
+    os.emit(position(200, '100'));
+    os.emit(position(205, '0'));
+    expect(orders.account.fillsUnseen()).toBe(true);
+  });
+});

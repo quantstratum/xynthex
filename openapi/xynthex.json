@@ -1024,7 +1024,7 @@
             }
           },
           "400": {
-            "description": "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. For `tf`, `from`, `to` and `limit`, `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).",
+            "description": "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1196,7 +1196,7 @@
             }
           },
           "400": {
-            "description": "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`; for `tf`, `from`, `to` and `limit` with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).",
+            "description": "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`, with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).",
             "content": {
               "application/json": {
                 "schema": {
