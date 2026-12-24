@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.36] - 2026-12-24
+
+### Fixed
+
+- Portfolio's Realized card said "from 50 fills" in a run with more (QA N58): it counted the fills a list keeps, not the run's.
+- With the order session open, an order or a trigger sent by REST or from another tab that ended with no fill did not reach Order history or Account events until the next fill (QA N59). The page now asks for it as it does for a missing fill; with the session closed, both say some did not reach the page.
+
 ## [1.2.35] - 2026-12-24
 
 ### Fixed

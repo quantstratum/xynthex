@@ -3487,7 +3487,7 @@ export function AccountEvents({
         </p>
       )}
       {list.length > 0 && !loaded && <p className={styles.note}>{HISTORY_NOT_LOADED}.</p>}
-      {list.length > 0 && loaded && a.missesReports() && (
+      {list.length > 0 && loaded && a.missesEnds() && (
         <p className={styles.note}>{REPORTS_UNSEEN}.</p>
       )}
       {gap !== null && (
@@ -3793,7 +3793,7 @@ export function OrderHistory({
   const totals = fillTotals(orders.account.fillList());
   return (
     <section aria-label="order history">
-      {list.length > 0 && orders.account.missesReports() && (
+      {list.length > 0 && orders.account.missesEnds() && (
         <p className={styles.note}>{REPORTS_UNSEEN}.</p>
       )}
       {only === null && (

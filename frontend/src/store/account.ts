@@ -308,6 +308,9 @@ export class AccountStore {
    * until a session opens and its replay ends.
    */
   private unseen = false;
+  /** Ends (`o` or `t` and the id) a report told, bounded, and those only the account view did. */
+  private readonly reported = new Set<string>();
+  private readonly unreported = new Set<string>();
   /** The ledger's lots per instrument at its last position update (QA 41). */
   private readonly ledgerAt = new Map<InstrumentId, bigint>();
   private readonly rejections: Rejection[] = [];
@@ -434,6 +437,33 @@ export class AccountStore {
    */
   fillsUnseen(): boolean {
     return this.unseen;
+  }
+
+  /** Orders or triggers left the account view, and no report of this page says how they ended (QA N59). */
+  endsUnseen(): boolean {
+    return this.unreported.size > 0;
+  }
+
+  /** As `missesReports`, for the lists of orders and account events: an end with no fill counts too. */
+  missesEnds(): boolean {
+    return (this.unseen || this.endsUnseen()) && (this.session !== 'open' || this.fault !== null);
+  }
+
+  /** An order (`o`) or a trigger (`t`) left the account view: its report came, or is missed. */
+  private leftView(key: string): void {
+    if (this.reported.has(key) || this.unreported.has(key)) return;
+    this.unreported.add(key);
+    if (this.session !== 'open') this.notify('session');
+  }
+
+  /** The report of an order's or a trigger's end is here. */
+  private endReported(key: string): void {
+    this.unreported.delete(key);
+    this.reported.add(key);
+    if (this.reported.size > GONE_KEPT) {
+      const oldest = this.reported.values().next();
+      if (oldest.done !== true) this.reported.delete(oldest.value);
+    }
   }
 
   /**
@@ -800,6 +830,8 @@ export class AccountStore {
     this.ledgerSize = 0;
     this.loaded = false;
     this.unseen = false;
+    this.reported.clear();
+    this.unreported.clear();
     this.ledgerAt.clear();
     this.rejections.length = 0;
     this.history.length = 0;
@@ -889,6 +921,7 @@ export class AccountStore {
     if (!on) {
       this.loaded = true;
       this.unseen = false;
+      this.unreported.clear();
       // The ledger and the positions agree again: later moves count from
       // here. A fill after the position's last update moves it still.
       this.ledgerAt.clear();
@@ -979,6 +1012,7 @@ export class AccountStore {
     const status = typeof o.status === 'string' ? o.status : '';
     if (TERMINAL.has(status) || o.leaves === 0n) {
       this.orders.delete(o.orderId);
+      this.leftView(`o${o.orderId.toString()}`);
       this.gone.set(o.orderId, seq);
       if (this.gone.size > GONE_KEPT) {
         const oldest = this.gone.keys().next().value;
@@ -1001,6 +1035,7 @@ export class AccountStore {
     } else {
       // Fired, cancelled or a status this build does not know: it left the view.
       this.triggers.delete(row.triggerId);
+      this.leftView(`t${row.triggerId.toString()}`);
       this.goneTriggers.set(row.triggerId, seq);
       if (this.goneTriggers.size > GONE_KEPT) {
         const oldest = this.goneTriggers.keys().next().value;
@@ -1414,11 +1449,13 @@ export class AccountStore {
         }
         return;
       case 'triggerFired':
+        this.endReported(`t${m.triggerId.toString()}`);
         if (this.once(m.acctSeq)) {
           this.note(m, m.triggerId, m.clOrdId, 'fired', null, m.session, m.qty as Lots);
         }
         return;
       case 'triggerCancelled':
+        this.endReported(`t${m.triggerId.toString()}`);
         if (this.once(m.acctSeq)) this.note(m, m.triggerId, null, 'cancelled', label(m.reason));
         return;
       case 'triggerDeferred':
@@ -1514,6 +1551,7 @@ export class AccountStore {
     };
     this.limits.delete(m.orderId);
     this.ordTypes.delete(m.orderId);
+    this.endReported(`o${m.orderId.toString()}`);
     const at = this.history.findIndex((x) => x.acctSeq < h.acctSeq);
     if (at === -1) this.history.push(h);
     else this.history.splice(at, 0, h);

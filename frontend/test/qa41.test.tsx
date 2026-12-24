@@ -567,4 +567,100 @@ describe('a REST order beside an open session', () => {
     timers.advance(CATCH_UP_MS * 5);
     expect(asked(os)).toHaveLength(2);
   });
+
+  it('an order cancelled by REST with no fill reaches the history (QA N59)', () => {
+    const { market, orders, os, timers } = loaded();
+    render(<OrderHistory orders={orders} market={market.store} />);
+    const row = {
+      t: E,
+      orderId: '77',
+      clOrdId: '1',
+      session: 9,
+      instrument: FUT,
+      side: 'buy',
+      cumQty: '0',
+      cumCash: '0',
+    };
+    act(() => {
+      os.emit({ type: 'openOrder', seq: '200', ...row, price: '10', leaves: '5', status: 'new' });
+      os.emit({
+        type: 'openOrder',
+        seq: '201',
+        ...row,
+        price: '10',
+        leaves: '0',
+        status: 'cancelled',
+      });
+    });
+    expect(orders.account.fillsUnseen()).toBe(false);
+    timers.advance(CATCH_UP_MS);
+    expect(asked(os)).toEqual(['1', '1']);
+    act(() => {
+      os.emit({
+        type: 'orderDone',
+        acctSeq: '2',
+        seq: '201',
+        index: 0,
+        replayed: true,
+        ...row,
+        leaves: '0',
+        status: 'cancelled',
+        terminal: 'cancelled',
+        cancelReason: 'requested',
+      });
+      os.emit({ type: 'replayComplete', through: '2', latest: '2' });
+    });
+    expect(screen.getAllByRole('row')).toHaveLength(2);
+    timers.advance(CATCH_UP_MS * 5);
+    expect(asked(os)).toHaveLength(2);
+  });
+
+  it('an order of this session ends with its report: nothing is asked for', () => {
+    const { orders, os, timers } = loaded();
+    const row = {
+      t: E,
+      orderId: '78',
+      clOrdId: '1',
+      session: 3,
+      instrument: FUT,
+      side: 'buy',
+      cumQty: '0',
+      cumCash: '0',
+      leaves: '0',
+      status: 'cancelled',
+    };
+    const done = {
+      type: 'orderDone',
+      acctSeq: '1',
+      seq: '200',
+      index: 0,
+      replayed: false,
+      ...row,
+      terminal: 'cancelled',
+      cancelReason: 'requested',
+    };
+    os.emit({ type: 'openOrder', seq: '200', ...row, price: '10' });
+    os.emit(done);
+    os.emit({ ...done, acctSeq: '2', seq: '201', orderId: '79' });
+    os.emit({ type: 'openOrder', seq: '201', ...row, orderId: '79', price: '10' });
+    expect(orders.account.endsUnseen()).toBe(false);
+    timers.advance(CATCH_UP_MS * 5);
+    expect(asked(os)).toEqual(['1']);
+  });
+});
+
+describe('the realized card counts every fill (QA N58)', () => {
+  it('past the fills the list keeps', () => {
+    const { market, orders, os } = loaded();
+    for (let n = 1; n <= 63; n++) os.emit({ ...fill(n, 'buy', '1'), seq: '200' });
+    os.emit({ type: 'position', seq: '200', t: E, instrument: FUT, lots: '63' });
+    os.emit({
+      type: 'collateral',
+      ...collateral('200', [futRow('63', '0', '0')]),
+      closed: { realised: '0', fees: '0', funding: '0' },
+    });
+    render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
+    const card = screen.getByText('Realized this run').closest('div');
+    expect(card?.textContent).toContain('from 63 fills');
+  });
 });
