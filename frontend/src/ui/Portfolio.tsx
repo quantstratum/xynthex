@@ -39,13 +39,7 @@ import type { CollateralView, OrderSide, PositionMargin } from '../wire/orders';
 import { PORTFOLIO_TITLE, portfolioMargined } from './Trading';
 import { exactGeometry } from './chart/geometry';
 import { XYChart } from './chart/XYChart';
-import {
-  downloadFillsCsv,
-  fillsMissingWhy,
-  NOT_KNOWN,
-  OPEN_ONLY_TITLE,
-  runRealizedTotal,
-} from './RunStates';
+import { downloadFillsCsv, NOT_KNOWN, OPEN_ONLY_TITLE, runRealizedTotal } from './RunStates';
 import { PreviousRunNote, PROVISIONAL_EXPORT } from './PreviousRun';
 import {
   AccountEvents,
@@ -196,7 +190,7 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
           total.kind === 'open'
             ? 'open positions only'
             : total.kind === 'run'
-              ? fillsMissingWhy(orders) === null
+              ? orders.account.historyLoaded() && !orders.account.missesReports()
                 ? `from ${String(fills)} fill${fills === 1 ? '' : 's'}`
                 : 'every instrument'
               : orders.account.historyLoaded()

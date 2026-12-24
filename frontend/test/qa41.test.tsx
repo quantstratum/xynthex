@@ -10,7 +10,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MarketClient } from '../src/client/market';
-import { OrdersClient } from '../src/client/orders';
+import { CATCH_UP_MS, OrdersClient } from '../src/client/orders';
 import { Portfolio } from '../src/ui/Portfolio';
 import {
   FILLS_UNSEEN,
@@ -96,7 +96,8 @@ const fill = (acctSeq: number, side: 'buy' | 'sell', qty: string) => ({
  */
 function loaded() {
   const net = new FakeNet();
-  const options = { url: 'u', token: 't', socket: net.factory, timers: new FakeTimers() };
+  const timers = new FakeTimers();
+  const options = { url: 'u', token: 't', socket: net.factory, timers };
   const market = new MarketClient(options);
   const orders = new OrdersClient(options);
   market.start();
@@ -129,8 +130,18 @@ function loaded() {
   });
   os.emit({ type: 'replayComplete', through: '0', latest: '0' });
   expect(orders.account.historyLoaded()).toBe(true);
-  return { market, orders, ms, os };
+  return { market, orders, ms, os, timers };
 }
+
+const closedByUser = {
+  type: 'sessionClosed',
+  index: 0,
+  t: E,
+  session: 3,
+  replayed: false,
+  closeReason: 'logout',
+  cancelled: 0,
+};
 
 /** The session closed by the user, then a future bought 2 and sold 1 by REST. */
 function restRoundTrip() {
@@ -455,6 +466,8 @@ describe('lists that REST orders did not reach say so', () => {
     render(<Fills orders={orders} market={market.store} wide={wide} />);
     expect(screen.queryByText(`${FILLS_UNSEEN}.`)).toBeNull();
     act(() => {
+      orders.closeSession();
+      os.emit({ ...closedByUser, acctSeq: '2', seq: '201' });
       os.emit({ type: 'position', seq: '205', t: E, instrument: FUT, lots: '0' });
     });
     expect(screen.getByText(`${FILLS_UNSEEN}.`)).toBeTruthy();
@@ -466,5 +479,92 @@ describe('lists that REST orders did not reach say so', () => {
     render(<OrderHistory orders={orders} market={market.store} />);
     expect(screen.queryByText(/No ended orders yet/)).toBeNull();
     expect(screen.getByText(`${REPORTS_UNSEEN}.`)).toBeTruthy();
+  });
+});
+
+// QA N57: with the session open, a REST order left the lists asking to open
+// it. The page now asks for what it missed.
+describe('a REST order beside an open session', () => {
+  const position = (seq: number, lots: string) => ({
+    type: 'position',
+    seq: String(seq),
+    t: E,
+    instrument: FUT,
+    lots,
+  });
+  const asked = (os: { sent: string[] }) =>
+    os.sent
+      .map((m) => JSON.parse(m) as { type: string; from?: string })
+      .filter((m) => m.type === 'reportReplayRequest')
+      .map((m) => m.from);
+
+  it('its fills are loaded by themselves, and the lists never ask for it', () => {
+    const { market, orders, os, timers } = loaded();
+    os.emit({ ...fill(1, 'buy', '900'), seq: '200' });
+    os.emit(position(200, '900'));
+    render(<Fills orders={orders} market={market.store} wide />);
+    act(() => {
+      os.emit(position(205, '800'));
+      os.emit(position(206, '700'));
+    });
+    expect(orders.account.fillsUnseen()).toBe(true);
+    expect(screen.queryByText(`${FILLS_UNSEEN}.`)).toBeNull();
+    expect(asked(os)).toEqual(['1']);
+    timers.advance(CATCH_UP_MS);
+    expect(asked(os)).toEqual(['1', '2']);
+    // The lists keep their figures while it runs.
+    expect(orders.account.isReplaying()).toBe(false);
+    act(() => {
+      os.emit({ ...fill(2, 'sell', '100'), seq: '205', replayed: true });
+      os.emit({ ...fill(3, 'sell', '100'), seq: '206', replayed: true });
+      os.emit({ type: 'replayComplete', through: '3', latest: '3' });
+    });
+    expect(orders.account.fillsUnseen()).toBe(false);
+    expect(screen.getAllByRole('row')).toHaveLength(4);
+    timers.advance(CATCH_UP_MS * 5);
+    expect(asked(os)).toHaveLength(2);
+  });
+
+  it('a fill the replay brought before its position is not taken for a missing one', () => {
+    const { orders, os, timers } = loaded();
+    os.emit(position(200, '100'));
+    timers.advance(CATCH_UP_MS);
+    os.emit({ ...fill(1, 'buy', '100'), seq: '200', replayed: true });
+    os.emit({ ...fill(2, 'buy', '100'), seq: '201', replayed: true });
+    os.emit({ type: 'replayComplete', through: '2', latest: '2' });
+    os.emit(position(201, '200'));
+    expect(orders.account.fillsUnseen()).toBe(false);
+  });
+
+  it('a report with no message is not asked for again', () => {
+    const { os, timers } = loaded();
+    os.emit(position(200, '100'));
+    timers.advance(CATCH_UP_MS);
+    // acctSeq 1 is a carried position: no message has it.
+    os.emit({ ...fill(2, 'buy', '100'), seq: '200', replayed: true });
+    os.emit({ type: 'replayComplete', through: '2', latest: '2' });
+    os.emit(position(210, '300'));
+    timers.advance(CATCH_UP_MS);
+    expect(asked(os)).toEqual(['1', '1', '3']);
+  });
+
+  it('a refused catch-up is not repeated, and the lists say how to load the rest', () => {
+    const { orders, os, timers } = loaded();
+    os.emit(position(200, '100'));
+    timers.advance(CATCH_UP_MS);
+    const last = JSON.parse(os.sent[os.sent.length - 1] ?? '{}') as { reqId: string };
+    os.emit({
+      type: 'edgeReject',
+      refTemplate: 'reportReplayRequest',
+      reqRef: last.reqId,
+      clOrdId: '0',
+      orderId: '0',
+      reason: 'NotExternal',
+      text: '',
+    });
+    expect(orders.account.missesReports()).toBe(true);
+    os.emit(position(210, '300'));
+    timers.advance(CATCH_UP_MS * 5);
+    expect(asked(os)).toHaveLength(2);
   });
 });

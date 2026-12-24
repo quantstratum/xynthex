@@ -127,6 +127,9 @@ function withText(reason: string | { readonly unknown: string }, text: string): 
   return t === '' || t === name ? name : `${name} (${t})`;
 }
 
+/** The wait before asking for fills made by REST or another session (ms). */
+export const CATCH_UP_MS = 1_000;
+
 /** Ended orders remembered until the view drops them (bounded). */
 const ENDED_KEPT = 10_000;
 
@@ -243,6 +246,9 @@ export class OrdersClient {
   private lastThrough: bigint | null = null;
   /** The `reqId` of the recovery request in flight (P9). */
   private replayReq: string | null = null;
+  /** The recovery in flight is a catch-up (QA N57), not the one after a session opens. */
+  private catching = false;
+  private catchTimer: unknown = null;
   private readonly timers: ConnectionOptions['timers'];
   private openTimer: unknown = null;
   private busyTimer: unknown = null;
@@ -1303,8 +1309,30 @@ export class OrdersClient {
     return this.connection.sendText(encodeOrder(m));
   }
 
+  /**
+   * A position moved by fills this page did not get while its order session
+   * is open: a REST order's, or another session's (QA N57). They are in the
+   * account's store: asked for a moment later, one request at a time, so a
+   * bot's orders come together. The lists stay as they are meanwhile.
+   */
+  private catchUp(): void {
+    const due = () =>
+      this.account.fillsUnseen() &&
+      this.account.sessionState() === 'open' &&
+      !this.account.isReplaying() &&
+      this.account.recoveryFault() === null &&
+      !this.catching;
+    if (this.catchTimer !== null || !due()) return;
+    this.catchTimer = this.timers.setTimeout(() => {
+      this.catchTimer = null;
+      if (!due()) return;
+      this.catching = true;
+      this.requestReplay(this.account.replayFrom());
+    }, CATCH_UP_MS);
+  }
+
   private requestReplay(from: bigint): void {
-    this.account.setReplaying(true);
+    if (!this.catching) this.account.setReplaying(true);
     const reqId = this.req();
     this.replayReq = reqId;
     this.send({ type: 'reportReplayRequest', reqId, from: from.toString() });
@@ -1377,6 +1405,7 @@ export class OrdersClient {
     }
     this.account.apply(order);
     this.cancelStrays();
+    this.catchUp();
     switch (order.type) {
       case 'sessionInfo':
         this.clearOpenTimer();
@@ -1386,6 +1415,7 @@ export class OrdersClient {
         this.busyRetries = 0;
         this.openRequest = null;
         this.lastThrough = null;
+        this.catching = false;
         // Recover what was missed while no session was open (S7).
         this.requestReplay(this.account.replayFrom());
         break;
@@ -1403,6 +1433,7 @@ export class OrdersClient {
           }
         } else {
           this.lastThrough = null;
+          this.catching = false;
           this.account.setReplaying(false);
         }
         break;
