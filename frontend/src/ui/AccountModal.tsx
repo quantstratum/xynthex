@@ -24,6 +24,7 @@ import {
   type KeyScope,
 } from '../client/auth';
 import type { OrdersClient } from '../client/orders';
+import { wallNow } from '../client/serverClock';
 import { available } from '../store/portfolio';
 import {
   compactShown,
@@ -1082,7 +1083,7 @@ function KeyTable({
   onCancel: () => void;
 }) {
   // The clock when the table opened: a relative time needs no ticking while the modal is open.
-  const [now] = useState(() => Math.floor(Date.now() / 1000));
+  const [now] = useState(() => Math.floor(wallNow() / 1000));
   return (
     <div className={styles.tableBox}>
       <table className={`${ui.table} ${styles.keyTable}`} aria-label="API keys">

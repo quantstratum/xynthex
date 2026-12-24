@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `GET /api/v1/candles/{key}` and `GET /api/v1/index` name `segment` in `param`, with `detail`, when it is the parameter refused, as they do the others.
+- `POST /auth/api-keys` refuses a label that holds a control character (400).
+
+### Fixed
+
+- "Realized this run" fell to "open positions only", then "n/a, fills not seen here", after any order that traded in two or more fills, until a reload (QA N54). The venue sends all the fills of an order and then the position after each one; the check that finds fills made elsewhere compared the first position with all the fills. It now counts them up to that position.
+- The run's countdown, the sealing time and the relative times of the API keys were read on the computer's clock: five minutes ahead it showed 05:40 for 10:40, and half an hour ahead "ending…" for the whole run (QA N52). They are corrected with the server's time.
+- On a 320 px window the chart's "1d" timeframe was cut (QA N53). The timeframe buttons are also taller under a finger.
+
 ## [1.2.31] - 2026-12-24
 
 ### Fixed

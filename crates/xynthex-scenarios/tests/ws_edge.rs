@@ -1633,6 +1633,10 @@ fn the_history_store_answers_across_runs_and_feeds() {
     assert_eq!(bars[0]["close"], json!("40"));
     let (_, lineage) = http(addr, "/api/v1/candles/OLD-SYM");
     assert_eq!(lineage["bars"][0]["close"], json!("41"), "run 0b's");
+    let (_, bad) = http(addr, "/api/v1/candles/OLD-SYM?segment=x");
+    assert_eq!(bad["param"], "segment", "{bad}");
+    let (code, bad) = http(addr, "/api/v1/index?segment=x");
+    assert_eq!((code, &bad["param"]), (400, &serde_json::json!("segment")));
     for q in ["segment=1", "segment=2", "segment=x"] {
         assert_eq!(
             http(addr, &format!("/api/v1/candles/OLD-SYM?{q}")).0,
