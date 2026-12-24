@@ -20,6 +20,7 @@ import {
   SealingModal,
 } from '../src/ui/RunStates';
 import { AccountTabs, Positions } from '../src/ui/Trading';
+import { formatExact } from '../src/units';
 import { definition, FakeNet, FakeTimers } from './fake';
 
 afterEach(cleanup);
@@ -406,5 +407,32 @@ describe('an order that trades in several fills', () => {
     os.emit(position(200, '100'));
     os.emit(position(205, '0'));
     expect(orders.account.fillsUnseen()).toBe(true);
+  });
+});
+
+// QA N55: a position carried from the previous run and closed in this one
+// left "n/a" for the rest of the run: its opening fill is not in this run.
+describe('the server counts the closed positions', () => {
+  const closed = (realised: string, fees: string) => ({ closed: { realised, fees, funding: '0' } });
+
+  it('a carried position closed: the total, not "n/a"', () => {
+    const { market, orders, os } = loaded();
+    os.emit({ ...fill(1, 'sell', '100'), seq: '200' });
+    os.emit({ type: 'position', seq: '200', t: E, instrument: FUT, lots: '0' });
+    os.emit({ type: 'collateral', ...collateral('200', []), ...closed('37140000', '5200') });
+    const total = runRealizedTotal(orders, market.store);
+    expect(total.kind === 'run' && formatExact(total.value)).toBe('37.134800');
+  });
+
+  it('open rows and closed ones add up, made by REST or not', () => {
+    const { market, orders, os } = restRoundTrip();
+    os.emit({
+      type: 'collateral',
+      ...collateral('30', [futRow('100', '2000000', '10400')]),
+      ...closed('-500000', '-100'),
+    });
+    expect(orders.account.fillsUnseen()).toBe(true);
+    const total = runRealizedTotal(orders, market.store);
+    expect(total.kind === 'run' && formatExact(total.value)).toBe('1.489700');
   });
 });

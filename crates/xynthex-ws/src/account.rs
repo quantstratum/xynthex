@@ -21,8 +21,9 @@ use xynthex_gateway::reports::{AccountSnapshot, AsOf, LiquidationPhase, OrderSta
 use crate::render;
 use crate::wire::{Digits, Digits128, Published};
 use crate::wire_orders::{
-    AccountAnswer, Collateral, CollateralTotals, EquityPoint, Liquidation, OpenOrder, OrderServer,
-    Position, PositionMargin, PositionView, SettledRow, Signed, SignedLots, TriggerRow,
+    AccountAnswer, ClosedTotals, Collateral, CollateralTotals, EquityPoint, Liquidation, OpenOrder,
+    OrderServer, Position, PositionMargin, PositionView, SettledRow, Signed, SignedLots,
+    TriggerRow,
 };
 /// One account's view as the edge renders it.
 #[derive(Debug, Clone, Default)]
@@ -442,6 +443,11 @@ impl AccountView {
             mm: Signed(v.mm),
             margins,
             positions: h.positions.iter().map(position_view).collect(),
+            closed: Some(ClosedTotals {
+                realised: Signed(h.closed.realised),
+                fees: Signed(h.closed.fees),
+                funding: Signed(h.closed.funding),
+            }),
         };
         self.collateral = Some(c.clone());
         Some(OrderServer::Collateral {
@@ -455,6 +461,7 @@ impl AccountView {
             mm: c.mm,
             margins: c.margins,
             positions: c.positions,
+            closed: c.closed,
         })
     }
 }
@@ -601,6 +608,10 @@ mod tests {
             t: SimTime(seq),
             margins: Vec::new(),
             positions: Vec::new(),
+            closed: xynthex_gateway::feeds::ClosedTotals {
+                realised: cash,
+                ..Default::default()
+            },
             view: CollateralView {
                 account: AccountId(7),
                 cash_usdc: cash,
@@ -619,7 +630,10 @@ mod tests {
         let OrderServer::AccountSnapshot { collateral, .. } = v.snapshot(1) else {
             panic!("a snapshot")
         };
-        assert_eq!(collateral.map(|c| c.cash.0), Some(100));
+        assert_eq!(
+            collateral.map(|c| (c.cash.0, c.closed.map(|t| t.realised.0))),
+            Some((100, Some(100)))
+        );
     }
 
     /// ADR 0026: a carried position settled at the run change is one

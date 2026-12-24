@@ -3415,6 +3415,12 @@ Building the client showed what the list above left open:
   account is margined as one netted portfolio, with no per-position
   split. The snapshot's `collateral` carries the same field as the live
   updates; it is absent when no position is listed.
+- Closed positions (QA N55): a `collateral` view, live or in the
+  snapshot, carries `closed: {realised, fees, funding}`, the same
+  counters summed over the instruments the account holds no position in
+  at that point (closed by a fill, an ADL close or an expiry). A position
+  carried from the previous run counts from its carried basis. With the
+  rows of `positions` they are the account's totals of the run.
 - Position economics (issue #38, ADR 0024): a `collateral` view, live
   or in the snapshot, also carries `positions: [{positionId, instrument,
   lots, basis, entryPrice, mark, upnl, realised, fees, funding}]`, one

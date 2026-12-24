@@ -214,6 +214,31 @@ pub struct HeldCollateral {
     /// mark and, for an option, what its Greeks are priced at (they are
     /// priced only when asked for), by instrument.
     pub positions: Vec<crate::positions::PositionEconomics>,
+    /// The counters of the instruments the account holds no position in
+    /// at the same point (QA N55): with the rows of `positions`, all the
+    /// account realised, paid in fees and received in funding this run.
+    pub closed: ClosedTotals,
+}
+
+/// The ledger's counters summed over an account's positions closed in the
+/// run: by a fill, an auto-deleveraging close or an expiry. One carried
+/// from the previous run counts from its carried basis, as the ledger does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClosedTotals {
+    /// Realised PnL before fees and funding, quanta.
+    pub realised: i128,
+    /// Fees, quanta (negative for net rebates).
+    pub fees: i128,
+    /// Funding received, quanta (negative if paid).
+    pub funding: i128,
+}
+
+impl ClosedTotals {
+    const fn add(&mut self, p: &Position) {
+        self.realised = self.realised.saturating_add(p.realised);
+        self.fees = self.fees.saturating_add(p.fees);
+        self.funding = self.funding.saturating_add(p.funding);
+    }
 }
 
 /// One instrument in a feed view.
@@ -782,6 +807,9 @@ struct Committed {
     /// The ledger's positions and counters (ECON 10.3), followed with its
     /// own functions; a flat position keeps its counters, as the ledger's.
     positions: BTreeMap<AccountId, BTreeMap<InstrumentId, Position>>,
+    /// The counters of each account's positions in settled instruments,
+    /// which leave `positions` at the expiry.
+    settled: BTreeMap<AccountId, ClosedTotals>,
 }
 
 impl Prices for Committed {
@@ -901,8 +929,14 @@ impl Committed {
             }
             VenueOutput::Expiry(e) => {
                 for s in &e.settlements {
-                    for p in self.positions.values_mut() {
-                        p.remove(&s.instrument);
+                    for (account, held) in &mut self.positions {
+                        let Some(mut p) = held.remove(&s.instrument) else {
+                            continue;
+                        };
+                        if let Some(row) = s.rows.iter().find(|r| r.account == *account) {
+                            p.realised = p.realised.saturating_add(row.realised);
+                        }
+                        self.settled.entry(*account).or_default().add(&p);
                     }
                     self.forwards.remove(&s.instrument);
                 }
@@ -930,6 +964,17 @@ impl Committed {
                 ))
             })
             .collect()
+    }
+
+    /// The counters of `account`'s closed positions now (QA N55).
+    fn closed(&self, account: AccountId) -> ClosedTotals {
+        let mut sum = self.settled.get(&account).copied().unwrap_or_default();
+        for p in self.positions.get(&account).into_iter().flatten() {
+            if p.1.q == 0 {
+                sum.add(p.1);
+            }
+        }
+        sum
     }
 
     /// `account`'s per-position margins now; empty without the M2 rule or
@@ -1121,6 +1166,7 @@ impl HeldViews {
             {
                 let margins = self.committed.margins(view.account);
                 let positions = self.committed.economics(view.account);
+                let closed = self.committed.closed(view.account);
                 let q = self.held.entry(view.account).or_default();
                 q.push_back(HeldCollateral {
                     seq,
@@ -1128,6 +1174,7 @@ impl HeldViews {
                     view: *view,
                     margins,
                     positions,
+                    closed,
                 });
                 if q.len() > self.capacity {
                     q.pop_front();
@@ -1672,6 +1719,80 @@ mod oi_tests {
         // The short of 2 is at 90 USDC: its basis is -180 USDC.
         assert_eq!(p[0].entry_price, Some(Decimal::from(90)));
         assert!(p[0].forward.is_none(), "a perpetual has no Greeks");
+    }
+
+    /// QA N55: a position carried from the previous run and closed in this
+    /// one leaves the rows, but what it realised against its carried basis
+    /// stays in the view, as does what an expiry settled.
+    #[test]
+    fn a_view_keeps_what_its_closed_positions_realised() {
+        let a = AccountId(7);
+        let mut held = HeldViews::new([(a, 1)], 8);
+        let carried = VenueOutput::Carried(xynthex_core::ledger::CarriedPosition {
+            account: a,
+            instrument: PERP,
+            q: 2,
+            basis: 1_500_000,
+        });
+        held.on_committed(
+            1,
+            SimTime(1),
+            &[
+                listed(PERP, InstrumentKind::Perpetual),
+                carried,
+                cview(7, 1),
+            ],
+        );
+        // Sold at 1 USDC: one lot, then the other.
+        held.on_committed(
+            2,
+            SimTime(2),
+            &[fill(PERP, 2, 7, Side::Sell, 1), cview(7, 1)],
+        );
+        held.on_committed(
+            3,
+            SimTime(3),
+            &[fill(PERP, 3, 7, Side::Sell, 1), cview(7, 1)],
+        );
+        let sent = held.release(|_| Some(None));
+        assert_eq!(sent[0].closed, ClosedTotals::default());
+        assert_eq!(sent[1].closed, ClosedTotals::default());
+        assert_eq!(sent[1].positions[0].position.realised, 250_000);
+        assert!(sent[2].positions.is_empty());
+        assert_eq!(sent[2].closed.realised, 500_000);
+        // Opened again and settled at its expiry.
+        let expiry = VenueOutput::Expiry(ExpiryRecord {
+            expiry: SimTime(5),
+            price: Decimal::ONE,
+            samples: 1,
+            fixings: vec![Decimal::ONE],
+            carried: None,
+            stale_count: 0,
+            settlements: vec![SettlementRecord {
+                seq: Seq(5),
+                t: SimTime(5),
+                instrument: PERP,
+                expiry: SimTime(5),
+                price: Decimal::ONE,
+                rows: vec![xynthex_core::ledger::SettlementRow {
+                    account: a,
+                    q: 3,
+                    basis: 3_000_000,
+                    transfer: 40_000,
+                    realised: 40_000,
+                }],
+            }],
+        });
+        held.on_committed(
+            4,
+            SimTime(4),
+            &[fill(PERP, 4, 7, Side::Buy, 3), cview(7, 1)],
+        );
+        held.on_committed(5, SimTime(5), &[expiry, cview(7, 1)]);
+        let sent = held.release(|_| Some(None));
+        assert_eq!(sent[0].closed.realised, 0, "it is in the open row again");
+        assert_eq!(sent[0].positions[0].position.realised, 500_000);
+        assert_eq!(sent[1].closed.realised, 540_000);
     }
 
     /// XM8-16 (review m1): past the cap the equity curve is thinned, not

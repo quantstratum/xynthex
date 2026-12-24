@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.33] - 2026-12-24
+
+### Added
+
+- The account view's `collateral` carries `closed`: what the positions closed in the run realised, paid in fees and received in funding. With the rows of `positions` it is the account's total of the run.
+
+### Fixed
+
+- "Realized this run" read "n/a, fills not seen here" for the rest of the run once a position carried from the previous run was closed (QA N55). The total is now the server's own count, so it also holds after a reload, an expiry or an order sent by REST. A fill whose cash is not known says why.
+- A computer clock set while the page was open left the run's countdown off until the next run (QA N52): the server's time is read again every two minutes and when the page comes back into view.
+
 ## [1.2.32] - 2026-12-24
 
 ### Changed

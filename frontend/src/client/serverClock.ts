@@ -19,5 +19,25 @@ export function noteServerDate(date: string | null | undefined, sentMs: number):
   offsetMs = Math.abs(off) <= CLOCK_TOLERANCE_MS + half ? 0 : Math.round(off);
 }
 
+/** How often the page in view reads the server's time again. */
+export const CLOCK_READ_MS = 120_000;
+
+/**
+ * Read the server's time again (`read`) each `CLOCK_READ_MS` while the page is in view and
+ * when it comes back to it: a clock set while the page is open left the
+ * countdown off until the next run (QA N52). Returns the stop.
+ */
+export function keepServerClock(read: () => void): () => void {
+  const look = () => {
+    if (!document.hidden) read();
+  };
+  const timer = setInterval(look, CLOCK_READ_MS);
+  document.addEventListener('visibilitychange', look);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', look);
+  };
+}
+
 /** The server's wall time now, Unix ms: `Date.now()`, corrected when this computer's clock is off. */
 export const wallNow = (): number => Date.now() + offsetMs;

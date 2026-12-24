@@ -299,7 +299,12 @@ export function positionRealizedNet(
 }
 
 /**
- * This run's realized PnL, every instrument (QA 41): the open positions'
+ * This run's realized PnL net of fees, every instrument, as the server
+ * counts it in the collateral view: the open positions' rows and the closed
+ * positions' counters (QA N55). It needs no fill of this page: a position
+ * carried from the previous run, a REST order and an expiry are in it.
+ *
+ * From an older server, whose view has no closed counters: the open positions'
  * rPnL net as their rows show it, plus what the instruments with no open
  * position (closed in the run, spot) realised by this run's fills. `null`
  * when it is not known: the fills seen here do not add up to the run (the
@@ -309,8 +314,14 @@ export function positionRealizedNet(
  */
 export function runRealized(orders: OrdersClient, market: MarketStore): Exact | null {
   const a = orders.account;
-  if (fillsMissingWhy(orders) !== null) return null;
   const d = a.decimals();
+  const view = a.collateralView();
+  if (d !== null && view?.closed !== undefined) {
+    let net: bigint = view.closed.realised - view.closed.fees;
+    for (const r of view.positions ?? []) net += r.realised - r.fees;
+    return quantaExact(net, d);
+  }
+  if (fillsMissingWhy(orders) !== null) return null;
   let sum: Exact = exactInt(0n);
   const open = new Set<InstrumentId>();
   for (const p of a.positionList()) {

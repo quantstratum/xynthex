@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { isSealRefusal, persistentFault } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import type { OrdersClient } from '../client/orders';
+import { keepServerClock } from '../client/serverClock';
+import { readStatus } from '../client/status';
 import { entryClosed, runPhase } from '../store/run';
 import { u64FromWire, type Lots, type Ticks } from '../units';
 import type { InstrumentId } from '../wire/messages';
@@ -233,6 +235,8 @@ export function App({
     if (reached === 'live') market.noteLive();
     notifyIfLive(phase);
   }, [market, reached, phase]);
+  // The run's countdown is on the server's clock: this one may be set meanwhile.
+  useEffect(() => keepServerClock(() => void readStatus()), []);
   // The order session the last run ended with reopens once this run is live.
   const liveRunId = phase === 'live' ? (market.welcomeMessage()?.runId ?? null) : null;
   useEffect(() => {
