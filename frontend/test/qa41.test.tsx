@@ -13,6 +13,7 @@ import { MarketClient } from '../src/client/market';
 import { CATCH_UP_MS, OrdersClient } from '../src/client/orders';
 import { Portfolio } from '../src/ui/Portfolio';
 import {
+  EVENTS_UNSEEN,
   FILLS_UNSEEN,
   NOT_KNOWN,
   REPORTS_UNSEEN,
@@ -20,7 +21,7 @@ import {
   runRealizedTotal,
   SealingModal,
 } from '../src/ui/RunStates';
-import { AccountTabs, Fills, OrderHistory, Positions } from '../src/ui/Trading';
+import { AccountEvents, AccountTabs, Fills, OrderHistory, Positions } from '../src/ui/Trading';
 import { formatExact } from '../src/units';
 import { definition, FakeNet, FakeTimers } from './fake';
 
@@ -662,5 +663,63 @@ describe('the realized card counts every fill (QA N58)', () => {
     render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
     const card = screen.getByText('Realized this run').closest('div');
     expect(card?.textContent).toContain('from 63 fills');
+  });
+});
+
+// QA N60: closing the session cancels its own orders, and the notice blamed
+// REST or another tab; a trigger cancelled by REST promised a row that the
+// account events never listed.
+describe('the notices of missed reports', () => {
+  it('blame nobody', () => {
+    for (const text of [FILLS_UNSEEN, REPORTS_UNSEEN, EVENTS_UNSEEN]) {
+      expect(text).not.toMatch(/REST|another tab/);
+    }
+  });
+
+  it('a trigger cancelled with the session closed is of the events, and is listed once loaded', () => {
+    const { market, orders, os } = loaded();
+    const row = {
+      triggerId: '4',
+      clOrdId: '9',
+      session: 9,
+      instrument: FUT,
+      side: 'sell',
+      qty: '1',
+      source: 'mark',
+      op: 'atOrBelow',
+      level: '1500',
+      ordType: 'market',
+      price: '0',
+      tif: 'ioc',
+      reduceOnly: true,
+      oco: '0',
+    };
+    os.emit({ type: 'openTrigger', seq: '200', t: E, ...row, status: 'open' });
+    act(() => {
+      orders.closeSession();
+      os.emit({ ...closedByUser, acctSeq: '2', seq: '201' });
+      os.emit({ type: 'openTrigger', seq: '205', t: E, ...row, status: 'cancelled' });
+    });
+    expect(orders.account.missesEnds(true)).toBe(true);
+    expect(orders.account.missesEnds(false)).toBe(false);
+    render(<AccountEvents orders={orders} market={market.store} />);
+    expect(screen.getByText(`${EVENTS_UNSEEN}.`)).toBeTruthy();
+    act(() => {
+      os.emit({
+        type: 'triggerCancelled',
+        acctSeq: '3',
+        seq: '205',
+        index: 0,
+        t: E,
+        session: 9,
+        replayed: true,
+        reqRef: '0',
+        reqSession: 0,
+        triggerId: '4',
+        reason: 'requested',
+      });
+    });
+    expect(screen.queryByText(`${EVENTS_UNSEEN}.`)).toBeNull();
+    expect(screen.getByText('Trigger cancelled')).toBeTruthy();
   });
 });

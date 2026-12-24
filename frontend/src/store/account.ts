@@ -444,9 +444,12 @@ export class AccountStore {
     return this.unreported.size > 0;
   }
 
-  /** As `missesReports`, for the lists of orders and account events: an end with no fill counts too. */
-  missesEnds(): boolean {
-    return (this.unseen || this.endsUnseen()) && (this.session !== 'open' || this.fault !== null);
+  /** As `missesReports`, for the lists of orders and (`triggers`) account events: an end with no fill counts too. */
+  missesEnds(triggers: boolean): boolean {
+    if (this.session === 'open' && this.fault === null) return false;
+    if (this.unseen) return true;
+    for (const key of this.unreported) if (triggers || key.startsWith('o')) return true;
+    return false;
   }
 
   /** An order (`o`) or a trigger (`t`) left the account view: its report came, or is missed. */
