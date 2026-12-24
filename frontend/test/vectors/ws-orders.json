@@ -1220,6 +1220,41 @@
       }
     },
     {
+      "name": "collateral_with_closed_totals",
+      "frame": {
+        "type": "collateral",
+        "seq": "123",
+        "t": "1806048002000000000",
+        "cash": "1000000000",
+        "xyz": "0",
+        "equity": "1000000000",
+        "collateral": "1000000000",
+        "im": "0",
+        "mm": "0",
+        "closed": {
+          "realised": "37140000",
+          "fees": "-5200",
+          "funding": "0"
+        }
+      },
+      "expect": {
+        "type": "collateral",
+        "seq": "123",
+        "t": "1806048002000000000",
+        "cash": "1000000000",
+        "xyz": "0",
+        "equity": "1000000000",
+        "collateral": "1000000000",
+        "im": "0",
+        "mm": "0",
+        "closed": {
+          "realised": "37140000",
+          "fees": "-5200",
+          "funding": "0"
+        }
+      }
+    },
+    {
       "name": "liquidation_ended_by_adl",
       "frame": {
         "type": "liquidationStatus",

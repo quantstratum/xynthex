@@ -197,8 +197,9 @@ pub struct Collateral {
     pub positions: Vec<PositionView>,
     /// What the account's positions closed in this run realised, paid in
     /// fees and received in funding (QA N55).
-    #[serde(default)]
-    pub closed: ClosedTotals,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub closed: Option<ClosedTotals>,
 }
 
 /// The counters of the positions closed in the run (QA N55).
@@ -919,8 +920,8 @@ pub enum OrderServer {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         positions: Vec<PositionView>,
         /// The counters of the positions closed in the run (QA N55).
-        #[serde(default)]
-        closed: ClosedTotals,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closed: Option<ClosedTotals>,
     },
 }
 
