@@ -129,23 +129,27 @@ describe('design tokens', () => {
     expect(fails).toEqual([]);
   });
 
-  it('text on a key is at least 4.5:1 where its face is darkest under it', () => {
-    // The face's light ends over the text (30 %); its shade is 3.2 % of black at the text's foot (66 %).
+  it('a key face never takes contrast from its text: the light or the shade stays in a corner', () => {
+    // ON_FILL checks the text on the bare fills; under white text the light ends at 10 %, under black
+    // text the shade begins at 90 % (the reverse when pressed).
     expect(css).toMatch(
-      /--key-face: linear-gradient\(180deg, #ffffff1a 0%, #ffffff00 30%, #00000000 50%/,
+      /--key-face-white-text: linear-gradient\(145deg, #ffffff29, #00000000 10%,/,
     );
-    const shade = (hex: string) =>
-      `#${[1, 3, 5]
-        .map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - 0.032)))
-        .map((v) => v.toString(16).padStart(2, '0'))
-        .join('')}`;
-    // Pressed, a key has no face.
-    for (const [name, t] of Object.entries(themes))
-      for (const [fg, bg] of ON_FILL.filter(([, b]) => !b.endsWith('-pressed')))
-        expect(
-          contrast(t[fg] ?? '', shade(t[bg] ?? '')),
-          `${name} ${fg} on ${bg}`,
-        ).toBeGreaterThanOrEqual(4.5);
+    expect(css).toMatch(
+      /--key-face-black-text: linear-gradient\(145deg, #ffffff29, #00000000 90%,/,
+    );
+    expect(css).toMatch(
+      /--key-face-white-text-pressed: linear-gradient\(145deg, #00000024, #00000000 90%,/,
+    );
+    expect(css).toMatch(
+      /--key-face-black-text-pressed: linear-gradient\(145deg, #00000024, #00000000 10%,/,
+    );
+    const white = (t: Record<string, string>) => contrast(t['text-on-side'] ?? '', '#ffffff') < 1.1;
+    expect(Object.entries(themes).map(([name, t]) => [name, white(t)])).toEqual([
+      ['dark', false],
+      ['cvd', false],
+      ['light', true],
+    ]);
   });
 
   it('error and sealing text is at least 4.5:1 on its own subtle fill, over the panel', () => {

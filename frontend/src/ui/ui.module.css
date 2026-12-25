@@ -135,12 +135,18 @@
   --fill-pressed: var(--accent-pressed);
   --edge: transparent;
   --edge-hover: transparent;
-  --sheen: var(--button-sheen);
-  --face: var(--key-face);
+  --face: var(--key-face-white-text);
+  --face-pressed: var(--key-face-white-text-pressed);
+  --sheen: var(--key-sheen);
+  --side: color-mix(in srgb, var(--fill) 55%, black);
+  /* Face edges, side, shadow, and the hollow with its lit rim. */
   --relief:
-    inset 0 1px 0 var(--sheen), inset 0 -3px 0 var(--key-lip), 0 2px 0 var(--key-side),
-    0 3px 4px var(--key-shadow);
-  --relief-pressed: var(--key-pressed);
+    inset 0 1px 0 var(--sheen), inset 0 -1px 0 var(--key-foot), 0 4px 0 var(--side),
+    0 5px 3px var(--key-shadow), 0 2px 2px 4px var(--key-hollow), 0 3px 0 5px var(--key-rim);
+  /* 3 px down: the side is 1 px, and the hollow stays where it was. */
+  --relief-pressed:
+    inset 0 1px 0 var(--sheen), inset 0 -1px 0 var(--key-foot), 0 1px 0 var(--side),
+    0 2px 3px var(--key-shadow), 0 -1px 2px 4px var(--key-hollow), 0 0 0 5px var(--key-rim);
   /* An <a> styled as a button is content-box by default: with .block its
      padding put it 24 px wider than the <button>s beside it. */
   box-sizing: border-box;
@@ -151,8 +157,11 @@
   height: var(--size-control);
   padding: 0 14px;
   border: 1px solid var(--edge);
-  border-radius: var(--radius-key);
-  background: var(--face) var(--fill);
+  /* The side and the hollow, under the face. */
+  margin-bottom: 6px;
+  border-radius: var(--radius-md);
+  /* From the border: from inside it, the gradient starts again under it. */
+  background: var(--face) border-box var(--fill);
   box-shadow: var(--relief);
   color: var(--text-on-accent);
   /* Its own: a table's cells are in the number font. */
@@ -164,11 +173,11 @@
   text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
-  /* Short, as a key's stroke. */
   transition:
-    background-color 80ms,
-    box-shadow 80ms,
-    transform 80ms;
+    background-color 150ms,
+    box-shadow 200ms,
+    border-radius 300ms,
+    transform 300ms;
 }
 /* Not on a touch screen, where the last button tapped would stay hovered. */
 @media (hover: hover) {
@@ -178,9 +187,18 @@
   }
 }
 .button:where(:active:not(:disabled, [data-shut])) {
-  background: var(--fill-pressed);
+  /* The face flattens as it goes down: its corners, wider than high. */
+  border-radius: 8px 8px 6px 6px / 4px;
+  background: var(--face-pressed) border-box var(--fill-pressed);
   box-shadow: var(--relief-pressed);
-  transform: translateY(1px);
+  transform: translateY(3px);
+}
+/* The 3 px the face leaves at the top are still the button: a press there
+   is a click. */
+.button:where(:active:not(:disabled, [data-shut]))::after {
+  position: absolute;
+  inset: -4px 0 0;
+  content: '';
 }
 /* The gap keeps the ring apart from the accent fill, close to its color. */
 .button:focus-visible {
@@ -203,12 +221,14 @@
   --fill-pressed: var(--secondary-pressed);
   --edge: var(--border-strong);
   --edge-hover: var(--border-strong);
-  --sheen: var(--button-sheen-quiet);
+  --face: var(--key-face);
+  --face-pressed: var(--key-face-pressed);
   color: var(--text-primary);
 }
 /* A quiet action beside a primary one (Figma Button Ghost): flat, no fill, no border. */
 .ghostButton {
   --face: none;
+  --face-pressed: none;
   --relief: none;
   --relief-pressed: none;
   --fill: transparent;
@@ -226,12 +246,16 @@
   line-height: 16px;
 }
 .buyButton {
+  --face: var(--key-face-side);
+  --face-pressed: var(--key-face-side-pressed);
   --fill: var(--buy-default);
   --fill-hover: var(--buy-hover);
   --fill-pressed: var(--buy-pressed);
   color: var(--text-on-side);
 }
 .sellButton {
+  --face: var(--key-face-side);
+  --face-pressed: var(--key-face-side-pressed);
   --fill: var(--sell-default);
   --fill-hover: var(--sell-hover);
   --fill-pressed: var(--sell-pressed);
@@ -239,6 +263,8 @@
 }
 /* What cannot be undone: the error color, never the sell one. */
 .dangerButton {
+  --face: var(--key-face-side);
+  --face-pressed: var(--key-face-side-pressed);
   --fill: var(--status-error);
   --fill-hover: var(--error-hover);
   --fill-pressed: var(--error-pressed);
@@ -249,12 +275,14 @@
    secondary button's. */
 .dangerOutline {
   --face: none;
+  --face-pressed: none;
   --fill: transparent;
   --fill-hover: var(--status-error-subtle);
   --fill-pressed: var(--status-error-subtle);
   --edge: var(--status-error);
   --edge-hover: var(--status-error);
-  --sheen: var(--button-sheen-outline);
+  --sheen: var(--key-sheen-outline);
+  --side: var(--key-side-outline);
   color: var(--status-error);
 }
 .block {
@@ -717,6 +745,14 @@ td:has(> .badge) {
     inset 0 -1px 0 var(--border-subtle);
 }
 
+/* Room for the row's keys, one from the next and from the row under it. */
+.table [data-sticky='end'] .button {
+  margin-block: 3px 7px;
+}
+.table [data-sticky='end'] .button + .button {
+  margin-left: 4px;
+}
+
 /* A field's problem under it, as it is typed (TP/SL quantity, QA 47). */
 .fieldError {
   color: var(--status-error);
@@ -760,8 +796,8 @@ td:has(> .badge) {
   }
   .table [data-sticky='end'] .button::after {
     position: absolute;
-    /* From inside the 1 px border: 30 px and 7 a side. */
-    inset: -7px 0;
+    /* From inside the 1 px border: 30 px, 5 over it and 9 under. */
+    inset: -5px 0 -9px;
     content: '';
   }
 }

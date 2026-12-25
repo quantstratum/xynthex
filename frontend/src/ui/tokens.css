@@ -93,8 +93,6 @@
   --space-8: 8px;
   --space-12: 12px;
   --radius-xs: 2px;
-  /* A button's key. */
-  --radius-key: 3px;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 12px;
@@ -119,19 +117,26 @@
   --error-pressed: #dc4961;
   --secondary-hover: #2d323a;
   --secondary-pressed: #191d24;
-  /* The light on the top edge of a filled button. */
-  --button-sheen: #ffffff52;
-  --button-sheen-quiet: #ffffff24;
-  --button-sheen-outline: #ffffff0f;
-  /* A button is a terminal's key. Its face is lit from above, and the light
-     ends over the text: under it, white on the accent or on Light's buy
-     would fall under 4.5:1. */
-  --key-face: linear-gradient(180deg, #ffffff1a 0%, #ffffff00 30%, #00000000 50%, #0000001a 100%);
-  /* Its lower edge, its side and its shadow; and pressed down. */
-  --key-lip: #0000006b;
-  --key-side: #000000bf;
-  --key-shadow: #00000059;
-  --key-pressed: inset 0 2px 2px #00000080;
+  /* A button is a key: a lit face, a side as thick as it is raised, and the
+     hollow it sits in. The face goes from light to shade at 145 degrees. The
+     half that would take contrast from the text stays in its corner: the
+     light where the text is white, the shade where it is black. */
+  --key-face: linear-gradient(145deg, #ffffff29, #0000002e);
+  --key-face-pressed: linear-gradient(145deg, #00000024, #ffffff14);
+  --key-face-white-text: linear-gradient(145deg, #ffffff29, #00000000 10%, #0000002e);
+  --key-face-white-text-pressed: linear-gradient(145deg, #00000024, #00000000 90%, #ffffff14);
+  --key-face-black-text: linear-gradient(145deg, #ffffff29, #00000000 90%, #0000002e);
+  --key-face-black-text-pressed: linear-gradient(145deg, #00000024, #00000000 10%, #ffffff14);
+  /* Buy, sell and danger: black text here, white in Light. */
+  --key-face-side: var(--key-face-black-text);
+  --key-face-side-pressed: var(--key-face-black-text-pressed);
+  --key-sheen: #ffffff38;
+  --key-sheen-outline: #ffffff0d;
+  --key-foot: #00000040;
+  --key-side-outline: #401219;
+  --key-shadow: #00000073;
+  --key-hollow: #00000059;
+  --key-rim: #ffffff12;
 }
 
 :root[data-theme='cvd'] {
@@ -222,6 +227,8 @@
   /* Darker, as the other fills in Light: 6 % of white does not show on it. */
   --secondary-hover: #dee0e3;
   --secondary-pressed: #d0d1d5;
+  --key-face-side: var(--key-face-white-text);
+  --key-face-side-pressed: var(--key-face-white-text-pressed);
 }
 
 /* The names the views before XM8-02 use, on the new tokens. */

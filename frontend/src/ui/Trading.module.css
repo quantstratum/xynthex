@@ -251,7 +251,7 @@ table td.sideCell {
 .confirmActions {
   display: flex;
   flex: none;
-  gap: 6px;
+  gap: 12px;
 }
 /* On a phone both answers are as tall as the actions they confirm. */
 @media (width < 760px) {
@@ -305,8 +305,15 @@ table td.sideCell {
 .confirm.confirmOver.confirmRow .confirmActions {
   gap: 4px;
 }
+/* Low keys, with no hollow: the bar is 30 px. */
 .confirm.confirmOver.confirmRow button {
+  --relief: inset 0 1px 0 var(--sheen), 0 2px 0 var(--side);
+  --relief-pressed: inset 0 1px 0 var(--sheen);
+  margin-bottom: 0;
   padding: 0 6px;
+}
+.confirm.confirmOver.confirmRow button:active {
+  transform: translateY(2px);
 }
 /* On a phone the page scrolls: the confirm is as tall as its 44 px buttons. */
 @media (width < 760px) {
