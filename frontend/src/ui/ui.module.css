@@ -155,9 +155,12 @@
     background-color 150ms,
     box-shadow 150ms;
 }
-.button:where(:hover:not(:disabled, [data-shut])) {
-  border-color: var(--edge-hover);
-  background: var(--fill-hover);
+/* Not on a touch screen, where the last button tapped would stay hovered. */
+@media (hover: hover) {
+  .button:where(:hover:not(:disabled, [data-shut])) {
+    border-color: var(--edge-hover);
+    background: var(--fill-hover);
+  }
 }
 .button:where(:active:not(:disabled, [data-shut])) {
   background: var(--fill-pressed);
