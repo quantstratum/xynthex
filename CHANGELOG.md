@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.54] - 2026-12-25
+
 ### Fixed
 
 - A stop or a TP/SL can be seen once placed: the chart draws each trigger at its level with its tag
