@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.48] - 2026-12-25
+
 ### Fixed
 
 - Signing in while the venue restarts waits for it, says what happens if it takes long, and resumes the temporary account already made instead of making another (QA N87).
