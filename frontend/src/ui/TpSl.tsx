@@ -1048,7 +1048,7 @@ export function TpSl({
         // (a disabled button can't be reached, nor its title read).
         aria-disabled={!live}
         disabled={!live && shut === null}
-        aria-describedby={shut === null ? levelsId : `${levelsId} ${shutId}`}
+        aria-describedby={shut !== null ? shutId : rows.length === 0 ? undefined : levelsId}
         data-shut={shut === null ? undefined : ''}
         title="Take profit and stop loss: reduce-only market triggers, one cancels the other; each closes up to the position at fire time"
         onClick={(e) => {
