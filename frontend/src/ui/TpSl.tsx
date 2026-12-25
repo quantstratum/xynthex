@@ -222,7 +222,9 @@ export function TpSlFields({
   useStoreKey(market, 'connection');
   const [tp, setTp] = useState('');
   const [sl, setSl] = useState('');
-  const [qty, setQty] = useState(() => formatQuantity(tpSlDefaultQty(i, lots), i.lot));
+  // It follows the position until it is typed in (QA N100).
+  const [typedQty, setQty] = useState<string | null>(null);
+  const qty = typedQty ?? formatQuantity(tpSlDefaultQty(i, lots), i.lot);
   const qtyId = useId();
   const qtyProblemId = useId();
   const tpProblemId = useId();
@@ -564,13 +566,19 @@ function CancelLeg({
 }) {
   const own = t.session === orders.account.currentSession();
   const pending = orders.cancelTriggerPending(t.clOrdId);
+  const listed = market.instrument(t.instrument);
+  const level = listed === undefined ? t.level.toString() : showPrice(t.level, listed.tick);
   return (
     <button
       type="button"
       className={`${ui.button} ${tone ?? ''} ${ui.small}`}
       aria-disabled={!own || pending}
       disabled={!own}
-      aria-label={cancelName(market, t)}
+      aria-label={
+        children === 'Cancel'
+          ? cancelName(market, t)
+          : `${children}, ${listed?.symbol ?? String(t.instrument)} at ${level}`
+      }
       title={
         own ? 'Cancel this trigger' : `Placed by session ${String(t.session)}: cancel it there`
       }
@@ -663,6 +671,41 @@ export function legEstimate(
 interface Typed {
   readonly of: bigint | null;
   readonly text: string;
+}
+
+/** The position under the dialog's title: "Long 4.50 · entry 995.20 · mark 1,002.38". */
+function PositionLine({
+  market,
+  instrument: i,
+  lots,
+  entry,
+}: {
+  market: MarketStore;
+  instrument: Instrument;
+  lots: bigint;
+  entry: Exact | null;
+}) {
+  useStoreKey(market, `mark:${String(i.id)}`);
+  const size = lots < 0n ? -lots : lots;
+  const mark = sourceValue(market, i, 'mark');
+  return (
+    <p className={`${ui.caption} ${ui.secondary}`}>
+      {lots > 0n ? 'Long' : 'Short'}{' '}
+      <span className={ui.num}>{showQuantity(size as Lots, i.lot)}</span>
+      {entry !== null && (
+        <>
+          {' '}
+          · entry <span className={ui.num}>{showExact(entry, priceDecimals(i.tick))}</span>
+        </>
+      )}
+      {mark !== null && (
+        <>
+          {' '}
+          · mark <span className={ui.num}>{showValue(mark, i)}</span>
+        </>
+      )}
+    </p>
+  );
 }
 
 /**
@@ -772,7 +815,6 @@ function EditFields({
     else
       setNote('Not sent: no open session, or a placement is pending. Your TP/SL stays as it was');
   };
-  const mark = sourceValue(market, i, 'mark');
   const sources = [...new Set(legs.map((l) => l.source))].join(' or the ');
   return (
     <div
@@ -785,22 +827,6 @@ function EditFields({
         save.current?.click();
       }}
     >
-      <p className={`${ui.caption} ${ui.secondary}`}>
-        {lots > 0n ? 'Long' : 'Short'}{' '}
-        <span className={ui.num}>{showQuantity(size as Lots, i.lot)}</span>
-        {entry !== null && (
-          <>
-            {' '}
-            · entry <span className={ui.num}>{showExact(entry, priceDecimals(i.tick))}</span>
-          </>
-        )}
-        {mark !== null && (
-          <>
-            {' '}
-            · mark <span className={ui.num}>{showValue(mark, i)}</span>
-          </>
-        )}
-      </p>
       {legs.map((l) => {
         const id = `${ids}-${l.kind}`;
         const set =
@@ -986,6 +1012,17 @@ export function TpSl({
   useAccountKey(orders, 'triggers');
   const rows = protecting(i, lots, orders.account.openTriggers());
   const pair = editablePair(rows, orders.account.currentSession());
+  // The levels that fired since it opened.
+  const [since, setSince] = useState(0n);
+  const fired =
+    at === null
+      ? []
+      : orders.account
+          .triggerEvents()
+          .filter((n) => n.what === 'fired' && !n.replayed && n.acctSeq > since)
+          .flatMap((n) =>
+            n.row !== null && n.row.instrument === i.id && n.row.reduceOnly ? [n.row] : [],
+          );
   const levels = protectionLevels(i, rows)?.split(' / ') ?? null;
   const width = pair === null ? TPSL_WIDTH : TPSL_EDIT_WIDTH;
   const shape = useRef(width);
@@ -1004,6 +1041,7 @@ export function TpSl({
   // The height it opened with, above its button: its top stays where that
   // put it (`tpSlPlace`).
   const opened = useRef<number | null>(null);
+  const measured = useRef(width);
   useLayoutEffect(() => {
     if (!open) {
       opened.current = null;
@@ -1011,11 +1049,14 @@ export function TpSl({
     }
     const p = panel.current;
     const b = button.current;
-    if (p === null || b === null || opened.current !== null) return;
+    // Again when the other form takes its place: it is of another size.
+    if (p === null || b === null) return;
+    if (opened.current !== null && measured.current === width) return;
+    measured.current = width;
     // Its whole content, with its border, though it opened cut.
     opened.current = Math.max(p.offsetHeight, p.scrollHeight + 2);
-    setAt(placeFor(b.getBoundingClientRect(), opened.current, shape.current));
-  }, [open, setAt]);
+    setAt(placeFor(b.getBoundingClientRect(), opened.current, width));
+  }, [open, setAt, width]);
   useEffect(() => {
     if (!open) return;
     const follow = () => {
@@ -1051,7 +1092,12 @@ export function TpSl({
         className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${rows.length === 0 ? '' : popover.levels}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`TP/SL ${i.symbol} position`}
+        aria-label={
+          // It starts with what is seen, for voice control (QA N102).
+          levels === null
+            ? `TP/SL ${i.symbol} position`
+            : `${levels.join(' / ')}, TP/SL ${i.symbol} position`
+        }
         // Shut by the instrument's status, it stays focusable and says why
         // (a disabled button can't be reached, nor its title read).
         aria-disabled={!live}
@@ -1061,6 +1107,7 @@ export function TpSl({
         title="Take profit and stop loss: reduce-only market triggers, one cancels the other; each closes up to the position at fire time"
         onClick={(e) => {
           if (!live) return;
+          setSince(orders.account.triggerEvents()[0]?.acctSeq ?? 0n);
           setAt(open ? null : placeFor(e.currentTarget.getBoundingClientRect(), null, width));
         }}
         onKeyDown={(e) => {
@@ -1087,12 +1134,12 @@ export function TpSl({
         {protectionText(i, lots, rows)}
       </span>
       {moveRefusal !== null && moveRefusal.instrument === i.id && (
-        <span className={ui.caption} role="status">
+        <span className={`${ui.caption} ${popover.refusal}`} role="status">
           TP/SL not changed: {rejectText(moveRefusal.reason)}. The earlier levels stay
         </span>
       )}
       {refusal !== null && refusal.instrument === i.id && (
-        <span className={ui.caption} role="status">
+        <span className={`${ui.caption} ${popover.refusal}`} role="status">
           {pairRefusalText(refusal.reason)}
         </span>
       )}
@@ -1116,7 +1163,18 @@ export function TpSl({
             }}
           >
             <GoneWatch closing={closing} onGone={onGone} />
-            <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL · {i.symbol}</p>
+            <div className={popover.head}>
+              <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL · {i.symbol}</p>
+              <PositionLine market={market} instrument={i} lots={lots} entry={entry} />
+              {/* Always there, so a level that fires while it is open is announced (QA N100). */}
+              <span className={ui.caption} role="status">
+                {fired.length === 0
+                  ? null
+                  : `${fired
+                      .map((r) => `${triggerShort(r)} ${showPrice(r.level, i.tick)}`)
+                      .join(' and ')} fired while this was open. Nothing you typed was sent.`}
+              </span>
+            </div>
             {pair !== null ? (
               <EditFields
                 orders={orders}

@@ -14,6 +14,11 @@ const REJECTED: Record<string, string> = {
   notOwner: 'it belongs to another order session',
   session: 'no order session is open',
   quantityOutOfRange: "the quantity is outside the instrument's min and max order size",
+  // The gateway's own, before the venue.
+  InvalidPrice: 'the price is not valid',
+  InvalidQuantity: 'the quantity is not valid',
+  InvalidClOrdId: 'its client id is not valid',
+  Unsupported: 'the venue does not take this kind of trigger',
 };
 
 const CANCELLED: Record<string, string> = {
