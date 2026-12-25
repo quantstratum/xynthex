@@ -281,12 +281,22 @@ export function Root() {
     setResumable(authUser !== null);
   };
   const handleGuestLogin = () => {
-    setLogout(null);
+    // A new account would leave the one still open behind, never deleted
+    // (QA N72): it is logged out first, and the warning stays if it cannot.
+    const pending = logout === 'failed';
+    setLogout(pending ? 'sending' : null);
     setResumable(false);
     setAuthBusy(true);
     setAuthError(null);
-    void startGuestAccount()
-      .then(async (user) => {
+    void (pending ? logoutAuth() : Promise.resolve(true))
+      .then(async (done) => {
+        if (!done) {
+          setLogout('failed');
+          setResumable(true);
+          return;
+        }
+        setLogout(null);
+        const user = await startGuestAccount();
         setAuthUser(user);
         const next = await connectCookie(user, authConfig?.apiOrigin ?? '');
         if (next === null) return;

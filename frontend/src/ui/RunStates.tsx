@@ -510,9 +510,6 @@ export function SealingModal({
         aria-labelledby="sealing-title"
       >
         <div className={styles.head}>
-          <span className={styles.sealIcon} aria-hidden="true">
-            <Icon name="seal" size={16} />
-          </span>
           <span className={styles.headText}>
             <span id="sealing-title" className={ui.title}>
               Run {shortRunId(runId)} is sealing

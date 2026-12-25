@@ -64,7 +64,6 @@ describe('QA 36: the balance cards never cut a money value', () => {
     const value = ruleOf(sheet, '.cardValue');
     expect(value).not.toMatch(/text-overflow|overflow:/);
     expect(value).toMatch(/font-size: 16px/);
-    expect(ruleOf(sheet, '.cardHead')).toMatch(/justify-content: space-between/);
   });
 
   function withBalance(equity: string) {
@@ -122,13 +121,13 @@ describe('QA 36: the balance cards never cut a money value', () => {
     const box = withBalance('10099232160000');
     const cards = [...box.querySelectorAll(':scope > div > div')];
     expect(cards.map((c) => c.textContent)).toEqual([
-      'EquityUSDC10,099,232.16',
-      'AvailableUSDC10,000,000.00',
-      'XYZ balanceXYZ100.000',
+      'Equity · USDC10,099,232.16',
+      'Available · USDC10,000,000.00',
+      'XYZ balance · XYZ100.000',
     ]);
     // Row 1 is the label and the unit; row 2 the amount and nothing else.
     const [head, value] = [...(cards[0]?.children ?? [])];
-    expect(head?.textContent).toBe('EquityUSDC');
+    expect(head?.textContent).toBe('Equity · USDC');
     expect(value?.textContent).toBe('10,099,232.16');
     expect(value?.getAttribute('title')).toBeNull();
   });

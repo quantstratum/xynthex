@@ -1048,60 +1048,64 @@ function AccountMenu({
         <Icon name="chevron-down" />
       </button>
       {open && (
-        <div className={styles.accountMenu} ref={panel} role="menu" aria-label="account">
+        <div className={styles.accountMenu} ref={panel}>
           <span className={styles.menuHead}>
             <span className={ui.heading}>
               {account === null ? 'Operator token' : `Account ${account}`}
             </span>
             <span className={`${ui.caption} ${ui.muted}`}>
-              Order session {state}
-              {orders.account.currentSession() !== null && ` · ${orders.account.currentSession()}`}
-              {codText !== null && ` · cancel on disconnect ${codText}`}
+              Order session{' '}
+              {orders.account.currentSession() !== null && `${orders.account.currentSession()} `}
+              {state}
+              {codText !== null && ` · Orders cancel on disconnect: ${codText}`}
             </span>
           </span>
-          {state === 'open' && (
+          <div className={styles.menuItems} role="menu" aria-label="account">
+            {state === 'open' && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  orders.closeSession();
+                  setOpen(false);
+                }}
+              >
+                Close order session
+              </button>
+            )}
+            {onOpenAccount !== undefined && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  // The modal gives the focus back to what held it: Acct, not the gone menu item.
+                  button.current?.focus();
+                  onOpenAccount();
+                }}
+              >
+                Manage account &amp; API keys
+              </button>
+            )}
             <button
+              ref={logoutItem}
               type="button"
               role="menuitem"
+              disabled={onLogout === undefined}
+              aria-expanded={guest ? confirmLogout : undefined}
               onClick={() => {
-                orders.closeSession();
+                if (guest) {
+                  setConfirmLogout(true);
+                  return;
+                }
                 setOpen(false);
+                onLogout?.();
               }}
             >
-              Close order session
+              {guest ? 'Log out and delete account' : 'Log out or change token'}
             </button>
-          )}
-          {onOpenAccount !== undefined && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                // The modal gives the focus back to what held it: Acct, not the gone menu item.
-                button.current?.focus();
-                onOpenAccount();
-              }}
-            >
-              Manage account &amp; API keys
-            </button>
-          )}
-          <button
-            ref={logoutItem}
-            type="button"
-            role="menuitem"
-            disabled={onLogout === undefined}
-            aria-expanded={guest ? confirmLogout : undefined}
-            onClick={() => {
-              if (guest) {
-                setConfirmLogout(true);
-                return;
-              }
-              setOpen(false);
-              onLogout?.();
-            }}
-          >
-            Log out or change token
-          </button>
+          </div>
+          {/* Beside the menu, not in it: a menu holds items only (QA N69). */}
           {confirmLogout && (
             <ConfirmBar
               text="Delete this temporary account?"
@@ -1120,7 +1124,6 @@ function AccountMenu({
           )}
           <span className={`${ui.caption} ${ui.muted} ${styles.menuNote}`}>
             Logging out closes both connections and forgets the token in this tab.
-            {guest && ' It deletes this temporary account.'}
             {cod === 'on' &&
               ' With cancel on disconnect on, the venue cancels your resting orders.'}
           </span>

@@ -202,11 +202,11 @@ describe('QA 54: one run change notice', () => {
     );
   });
 
-  it('is one row of 40 px, accent tinted, its text two lines at most', () => {
+  it('is one row of 40 px, raised, its text two lines at most', () => {
     const rule = ruleOf(css('RunStates.module.css'), '.runChange');
     expect(rule).toMatch(/min-height: 40px;/);
     expect(rule).toMatch(/padding: 6px 16px;/);
-    expect(rule).toMatch(/background: var\(--accent-subtle\);/);
+    expect(rule).toMatch(/background: var\(--bg-elevated\);/);
     expect(rule).toMatch(/border-bottom: 1px solid var\(--border-subtle\);/);
     expect(ruleOf(css('RunStates.module.css'), '.runChangeText')).toMatch(/-webkit-line-clamp: 2;/);
   });

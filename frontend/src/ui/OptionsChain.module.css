@@ -782,6 +782,35 @@
   }
 }
 
+/* On a phone "Calls" and "Puts" stand over their columns, beside the
+   strike, so each names its side however the table is scrolled; the
+   columns' checkboxes take rows of their own. */
+.table .sideRow {
+  display: none;
+}
+@media (width < 760px) {
+  .table .sideRow {
+    display: table-row;
+  }
+  .table .sideRow th {
+    color: var(--text-secondary);
+    font: 500 12px/16px var(--font-ui);
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .table .sideRow th:last-child {
+    text-align: left;
+  }
+  .toggles > .puts,
+  .toggles .calls,
+  .toggles > span:empty {
+    display: none;
+  }
+  .toggles > .sideLabel {
+    flex: 0 0 100%;
+  }
+}
+
 /* On a phone the whole chain opens on its prices (scrollPricesIntoView):
    tighter cells, so Bid, Mark, Ask and the strike are in view together
    from 320 px on. */

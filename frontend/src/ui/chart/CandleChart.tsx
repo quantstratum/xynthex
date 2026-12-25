@@ -1713,7 +1713,7 @@ function Canvas({
         <span
           className={`${ui.num} ${styles.paneLegend}`}
           data-chart-figures=""
-          style={{ top: `${String(frame.rsi + 4)}px` }}
+          style={{ top: `${String(frame.rsi + 3)}px` }}
         >
           RSI 14{' '}
           <span className={ui.secondary} data-figure="">
@@ -1725,7 +1725,7 @@ function Canvas({
         <span
           className={`${ui.num} ${styles.paneLegend}`}
           data-chart-figures=""
-          style={{ top: `${String(frame.macd + 4)}px` }}
+          style={{ top: `${String(frame.macd + 3)}px` }}
         >
           MACD 12 26 9{' '}
           <span style={{ color: 'var(--chart-ema-slow)' }} data-figure="">
