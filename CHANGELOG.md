@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A stop or a TP/SL can be seen once placed: the chart draws each trigger at its level with its tag
+  and a cancel button, the position's row shows its TP and SL, and Open orders counts the triggers
+  it lists. Placing one closed the dialog and changed nothing else in view.
+
 ## [1.2.53] - 2026-12-25
 
 ### Fixed

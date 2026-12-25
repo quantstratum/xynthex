@@ -1,7 +1,7 @@
 // Trigger reports in plain words (XM8-15b): the reasons of a rejected
 // placement and of a cancel, and a trigger named by what it does.
 import type { TriggerShape } from '../store/account';
-import type { MarketStore } from '../store/market';
+import type { Instrument, MarketStore } from '../store/market';
 import { showPrice } from '../units';
 import { triggerOp } from './StopTab';
 
@@ -44,6 +44,35 @@ export function triggerName(market: MarketStore, r: TriggerShape): string {
   const op = r.op === 'atOrAbove' ? '≥' : r.op === 'atOrBelow' ? '≤' : name(r.op);
   const level = i === undefined ? r.level.toString() : showPrice(r.level, i.tick);
   return `${i?.symbol ?? String(r.instrument)} ${name(r.side)}, ${name(r.source)} ${op} ${level}`;
+}
+
+/**
+ * What a trigger is in two to four letters: a reduce-only one is its
+ * position's TP or SL; one that may open a position, a STOP or a TP.
+ */
+export function triggerShort(r: TriggerShape): string {
+  if (typeof r.side !== 'string' || typeof r.op !== 'string') return 'TRIGGER';
+  if (r.op !== triggerOp('stop', r.side)) return 'TP';
+  return r.reduceOnly ? 'SL' : 'STOP';
+}
+
+/**
+ * The open triggers that protect a position of `lots` (signed) on `i`:
+ * "TP 1,010.00 · SL 990.00", the take profits first, or `null` with none.
+ */
+export function protectionText(
+  i: Instrument,
+  lots: bigint,
+  triggers: readonly TriggerShape[],
+): string | null {
+  const closing = lots > 0n ? 'sell' : 'buy';
+  const own = triggers.filter(
+    (t) => lots !== 0n && t.instrument === i.id && t.reduceOnly && t.side === closing,
+  );
+  const of = (kind: string) =>
+    own.filter((t) => triggerShort(t) === kind).map((t) => `${kind} ${showPrice(t.level, i.tick)}`);
+  const all = [...of('TP'), ...of('SL')];
+  return all.length === 0 ? null : all.join(' · ');
 }
 
 /** A trigger's Cancel name: "Cancel sell stop XYZ-PERP at 1,030.00". */

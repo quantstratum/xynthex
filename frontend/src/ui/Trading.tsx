@@ -141,6 +141,7 @@ import ui from './ui.module.css';
 import { rejectText, rejectTitle } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
+import { protectionText } from './triggerText';
 import { accountTimeline, TimelineList } from './AccountTimeline';
 import { liquidationNotice } from './liquidation';
 import { StopTab } from './StopTab';
@@ -2975,6 +2976,7 @@ function PositionRow({
   useStoreKey(market, `instrument:${id}`);
   // The figures come from the collateral view's row (QA 37 N10), in both layouts.
   useAccount(orders.account, 'collateral');
+  useAccount(orders.account, 'triggers');
   const i = lookup(market, id);
   if (i === null) {
     return (
@@ -3004,13 +3006,24 @@ function PositionRow({
   const missing =
     'Not in the last collateral view, and fills before this client connected, or before a replay gap, are missing';
   const pnl = (v: Exact | null) => (v === null ? '—' : signed(v, cash));
+  const protection = protectionText(i, lots, orders.account.openTriggers());
   return (
     <tr
       onFocus={() => {
         onRowFocus?.(id);
       }}
     >
-      <td className={ui.text}>{i.symbol}</td>
+      <td className={ui.text}>
+        {i.symbol}
+        {/* Always there, so a pair just placed is announced. */}
+        <span
+          className={`${ui.caption} ${ui.num} ${ui.secondary} ${styles.protection}`}
+          aria-live="polite"
+          title="Open take profit and stop loss triggers: cancel them in Open orders or on the chart"
+        >
+          {protection}
+        </span>
+      </td>
       {wide && (
         <td>
           <span className={`${ui.badge} ${styles.kindBadge}`}>
@@ -4284,7 +4297,7 @@ function AccountSummary({
         upnl === null ? '—' : signed(upnl, MONEY_DECIMALS),
         upnl === null ? '' : tone(upnl, MONEY_DECIMALS),
       )}
-      {item('Open orders', String(a.openOrders().length))}
+      {item('Open orders', String(a.openOrders().length + a.openTriggers().length))}
       {item('Equity', c === null || d === null ? '—' : showMoney(c.equity, d))}
       {item(
         'Available',
@@ -4366,6 +4379,7 @@ export function AccountTabs({
   };
   useOrders(orders);
   useAccount(a, 'session');
+  useAccount(a, 'triggers');
   const note = bulkNote !== null && orders.requestsSent() === bulkNote.sent ? bulkNote.text : null;
   useEffect(() => {
     if (bulkNote === null) return;
@@ -4424,7 +4438,8 @@ export function AccountTabs({
   const count = (n: number) => <span className={ui.tabCount}>{n}</span>;
   const counts: Record<Tab, number | null> = {
     positions: positions.length,
-    orders: openOrders.length,
+    // The tab lists the triggers too: a stop or a TP/SL just placed counts.
+    orders: openOrders.length + a.openTriggers().length,
     fills: keep(a.fillList()).length,
     history: keep(a.orderHistory()).length,
     events: null,

@@ -568,6 +568,7 @@ function OrdersPanel({
   phase: RunPhase;
 }) {
   useAccount(orders.account, 'orders');
+  useAccount(orders.account, 'triggers');
   useAccount(orders.account, 'events');
   const [tab, setTab] = useState<'open' | 'history'>('open');
   const panel = useId();
@@ -584,7 +585,7 @@ function OrdersPanel({
           <Tab
             on={tab === 'open'}
             label="Open orders"
-            count={orders.account.openOrders().length}
+            count={orders.account.openOrders().length + orders.account.openTriggers().length}
             panel={panel}
             onClick={() => {
               setTab('open');

@@ -78,6 +78,7 @@ import {
 import type { InstrumentId } from '../../wire/messages';
 import { underlyingStep } from '../contract';
 import { useStoreKey } from '../hooks';
+import { cancelName, triggerShort } from '../triggerText';
 import { Icon } from '../Icon';
 import { signTone } from '../tone';
 import { Dropdown } from '../popover';
@@ -1095,6 +1096,7 @@ function Canvas({
     [theme],
   );
   const ordersVersion = useAccountVersion(orders, 'orders');
+  const triggersVersion = useAccountVersion(orders, 'triggers');
   const eventsVersion = useAccountVersion(orders, 'events');
   const positionsVersion = useAccountVersion(orders, 'positions');
   const sessionVersion = useAccountVersion(orders, 'session');
@@ -1515,19 +1517,19 @@ function Canvas({
     fitBars(x, tf, g.length, lastFit);
   }, [g, lines, tf, shape, runFrom, on, palette]);
 
-  // Your open orders as price lines.
+  // Your open orders and triggers (stops, TP/SL) as price lines.
   useEffect(() => {
     const x = h.current;
     if (x === null) return;
     const i = instrument;
     const made: IPriceLine[] = [];
-    for (const o of orders.account.openOrders()) {
-      if (o.instrument !== i.id || typeof o.side !== 'string') continue;
+    for (const o of chartOrders(orders, store, i)) {
       made.push(
         x.candles.createPriceLine({
           price: priceGeometry(o.price, scale),
           color: o.side === 'buy' ? palette.buy : palette.sell,
-          lineStyle: LineStyle.Dashed,
+          // A trigger rests off the book: longer dashes than an order's.
+          lineStyle: o.trigger === null ? LineStyle.Dashed : LineStyle.LargeDashed,
           lineWidth: 1,
           axisLabelVisible: true,
           // The label is HTML (outlined, with its cancel ×): see the tags below.
@@ -1540,7 +1542,7 @@ function Canvas({
       if (h.current === null) return;
       for (const l of made) x.candles.removePriceLine(l);
     };
-  }, [instrument, scale, orders, ordersVersion, palette]);
+  }, [instrument, scale, orders, store, ordersVersion, triggersVersion, palette]);
 
   // The position at its fill-derived average (`positionLine`): the line
   // and its price on the axis; its label is in the legend (QA 48), so no
@@ -1582,16 +1584,7 @@ function Canvas({
   // line's y, re-read on a short timer (the price scale moves). A line out
   // of the main pane's range (the range is the candles') has its tag at
   // the pane's edge, with an arrow to where its price is.
-  const [tags, setTags] = useState<
-    readonly {
-      id: bigint;
-      y: number;
-      edge: OrderTagEdge;
-      label: string;
-      text: string;
-      side: string;
-    }[]
-  >([]);
+  const [tags, setTags] = useState<readonly PlacedOrder[]>([]);
   // Where the oscillator panes start and how wide the price scale is (the
   // in-pane legends and the × inside each order line's label).
   const [frame, setFrame] = useState<{
@@ -1611,14 +1604,7 @@ function Canvas({
     if (x === null) return;
     const i = instrument;
     const place = () => {
-      const out: {
-        id: bigint;
-        y: number;
-        edge: OrderTagEdge;
-        label: string;
-        text: string;
-        side: string;
-      }[] = [];
+      const out: PlacedOrder[] = [];
       // The legend's box (QA 56): a tag never stands over its lines.
       const lg = legend.current;
       const floor =
@@ -1629,21 +1615,13 @@ function Canvas({
               el.current?.clientWidth ?? 0,
               x.chart.priceScale('right').width(),
             );
-      for (const o of orders.account.openOrders()) {
-        if (o.instrument !== i.id || typeof o.side !== 'string') continue;
+      for (const o of chartOrders(orders, store, i)) {
         const at = x.candles.priceToCoordinate(priceGeometry(o.price, scale));
         const height = x.chart.panes().at(0)?.getHeight() ?? 0;
         if (at === null || height <= 0) continue;
         const { y, edge } = orderTagSpot(at, height, floor);
         const arrow = edge === 'above' ? '↑ ' : edge === 'below' ? '↓ ' : '';
-        out.push({
-          id: o.orderId,
-          y,
-          edge,
-          label: `Cancel ${o.side} ${showQuantity(o.leaves, i.lot)} @ ${showPrice(o.price, i.tick)}`,
-          text: `${arrow}LMT ${o.side.toUpperCase()} ${showQuantity(o.leaves, i.lot)} @ ${showPrice(o.price, i.tick)}`,
-          side: o.side,
-        });
+        out.push({ ...o, y, edge, text: `${arrow}${o.text}` });
       }
       // Stacked: two tags never overlap (two orders beyond the same edge,
       // or two near prices).
@@ -1662,7 +1640,7 @@ function Canvas({
           const o = out.at(n);
           return (
             o !== undefined &&
-            t.id === o.id &&
+            t.key === o.key &&
             t.text === o.text &&
             t.edge === o.edge &&
             Math.abs(t.y - o.y) < 0.5
@@ -1701,7 +1679,7 @@ function Canvas({
     return () => {
       clearInterval(handle);
     };
-  }, [instrument, scale, orders, ordersVersion, legend]);
+  }, [instrument, scale, orders, store, ordersVersion, triggersVersion, legend]);
   return (
     <>
       <div ref={el} className={styles.canvas} />
@@ -1768,21 +1746,27 @@ function Canvas({
       {tags.map((t) => {
         // Disabled as the Open orders Cancel is: no open session, a cancel
         // already sent, or the order over.
-        const pending = orders.pendingRequest('cancelOrder', t.id) !== undefined;
-        const ended = orders.orderEnded(t.id);
+        const trigger = t.trigger;
+        const pending =
+          trigger === null
+            ? orders.pendingRequest('cancelOrder', t.id) !== undefined
+            : orders.cancelTriggerPending(trigger.clOrdId);
+        const ended = trigger === null && orders.orderEnded(t.id);
         const open = orders.account.sessionState() === 'open';
+        // A trigger is cancelled only from the session that placed it.
+        const other = trigger !== null && trigger.session !== orders.account.currentSession();
         const label = ended ? 'Ended' : pending ? `Cancelling ${t.label.slice(7)}` : t.label;
         // The order line's label, outlined as the frames draw it, the cancel × inside on its right.
         return (
           <span
-            key={t.id.toString()}
+            key={t.key}
             className={styles.orderTag}
             data-side={t.side}
             data-edge={t.edge ?? undefined}
             title={
               t.edge === null
                 ? undefined
-                : `The order's price is ${t.edge} the chart's range: its line is not in view`
+                : `The ${trigger === null ? 'order' : 'trigger'}'s price is ${t.edge} the chart's range: its line is not in view`
             }
             style={{
               top: `${String(t.y - 10)}px`,
@@ -1796,11 +1780,18 @@ function Canvas({
               type="button"
               className={styles.cancelTag}
               aria-label={label}
-              title={open ? label : 'Open the order session to cancel'}
-              disabled={!open || pending || ended}
+              title={
+                !open
+                  ? 'Open the order session to cancel'
+                  : other
+                    ? `Placed by session ${String(trigger.session)}: cancel it there`
+                    : label
+              }
+              disabled={!open || pending || ended || other}
               data-state={pending ? 'cancelling' : undefined}
               onClick={() => {
-                orders.cancel(t.id);
+                if (trigger === null) orders.cancel(t.id);
+                else orders.cancelTrigger(trigger.clOrdId);
               }}
             >
               {pending ? '…' : '×'}
@@ -1841,6 +1832,57 @@ export function changeText(close: Ticks, base: Ticks, tick: PublishedDecimal): s
   const sign = diff > 0n ? '+' : diff < 0n ? '−' : '';
   const pct = ratioOf(abs, base, 100n, 2);
   return `${sign}${showPrice(abs, tick)} (${sign}${pct === null ? '—' : formatExact(pct, 2)}%)`;
+}
+
+/** An open order or trigger as the chart draws it: its line's price and its tag. */
+interface ChartOrder {
+  readonly key: string;
+  readonly id: bigint;
+  readonly side: string;
+  readonly price: Ticks;
+  /** The cancel button's name. */
+  readonly label: string;
+  /** The tag: "LMT BUY 5 @ 990.00", "SL SELL 1 @ 990.00". */
+  readonly text: string;
+  /** What cancels it when it is a trigger; `null` for an order. */
+  readonly trigger: { readonly clOrdId: bigint; readonly session: number } | null;
+}
+
+/** A `ChartOrder` whose tag has its place in the price pane. */
+interface PlacedOrder extends ChartOrder {
+  y: number;
+  readonly edge: OrderTagEdge;
+}
+
+/** The open orders and triggers on `i`, a trigger at its level. */
+function chartOrders(orders: OrdersClient, store: MarketStore, i: Instrument): ChartOrder[] {
+  const out: ChartOrder[] = [];
+  for (const o of orders.account.openOrders()) {
+    if (o.instrument !== i.id || typeof o.side !== 'string') continue;
+    const what = `${showQuantity(o.leaves, i.lot)} @ ${showPrice(o.price, i.tick)}`;
+    out.push({
+      key: `o${o.orderId.toString()}`,
+      id: o.orderId,
+      side: o.side,
+      price: o.price,
+      label: `Cancel ${o.side} ${what}`,
+      text: `LMT ${o.side.toUpperCase()} ${what}`,
+      trigger: null,
+    });
+  }
+  for (const t of orders.account.openTriggers()) {
+    if (t.instrument !== i.id || typeof t.side !== 'string') continue;
+    out.push({
+      key: `t${t.triggerId.toString()}`,
+      id: t.triggerId,
+      side: t.side,
+      price: t.level,
+      label: cancelName(store, t),
+      text: `${triggerShort(t)} ${t.side.toUpperCase()} ${showQuantity(t.qty, i.lot)} @ ${showPrice(t.level, i.tick)}`,
+      trigger: { clOrdId: t.clOrdId, session: t.session },
+    });
+  }
+  return out;
 }
 
 /** Where an order's price is against the price pane's range: in it (`null`), above or below. */
