@@ -48,12 +48,12 @@ export function triggerName(market: MarketStore, r: TriggerShape): string {
 
 /**
  * What a trigger is in two to four letters: a reduce-only one is its
- * position's TP or SL; one that may open a position, a STOP or a TP.
+ * position's TP or SL; one that may open a position, a STP or a TP.
  */
 export function triggerShort(r: TriggerShape): string {
   if (typeof r.side !== 'string' || typeof r.op !== 'string') return 'TRIGGER';
   if (r.op !== triggerOp('stop', r.side)) return 'TP';
-  return r.reduceOnly ? 'SL' : 'STOP';
+  return r.reduceOnly ? 'SL' : 'STP';
 }
 
 /** The open triggers that protect a position of `lots` (signed) on `i`: the take profits first. */
@@ -77,6 +77,18 @@ export function protectionText(
   const own = protecting(i, lots, triggers);
   if (own.length === 0) return null;
   return own.map((t) => `${triggerShort(t)} ${showPrice(t.level, i.tick)}`).join(' · ');
+}
+
+/** Those as the TP / SL column shows them, "1,010.00 / 990.00", or `null` with none. */
+export function protectionLevels(i: Instrument, own: readonly TriggerShape[]): string | null {
+  if (own.length === 0) return null;
+  const first = (kind: string) => {
+    const t = own.find((x) => triggerShort(x) === kind);
+    return t === undefined ? null : showPrice(t.level, i.tick);
+  };
+  const [tp, sl] = [first('TP'), first('SL')];
+  const more = own.length - (tp === null ? 0 : 1) - (sl === null ? 0 : 1);
+  return `${tp ?? '—'} / ${sl ?? '—'}${more > 0 ? ` +${String(more)}` : ''}`;
 }
 
 /** A trigger's Cancel name: "Cancel sell stop XYZ-PERP at 1,030.00". */

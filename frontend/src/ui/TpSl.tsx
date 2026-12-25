@@ -15,18 +15,29 @@ import { createPortal } from 'react-dom';
 import type { OrdersClient, TriggerTicket } from '../client/orders';
 import type { Instrument, MarketStore } from '../store/market';
 import {
+  exact,
+  exactInt,
+  exactMul,
+  exactSub,
   formatQuantity,
+  formatSimClock,
+  MONEY_DECIMALS,
   parsePrice,
   parseQuantity,
+  priceDecimals,
+  showExact,
+  shownSign,
   showPrice,
   showQuantity,
+  showSignedMoney,
   UnitsError,
+  type Exact,
   type Lots,
   type Ticks,
 } from '../units';
 import { priceProblem, qtyShapeProblem, tpSlLevelsProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
-import type { TriggerSource } from '../wire/orders';
+import type { TriggerRow, TriggerSource } from '../wire/orders';
 import { ConfirmBar } from './ConfirmBar';
 import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
@@ -34,7 +45,15 @@ import { useStoreKey } from './hooks';
 import { loopTab, tabStops, usePopover } from './popover';
 import { triggerOp, useAccountKey, useOrdersVersion } from './StopTab';
 import { acrossText, showValue, sourceValue, triggerCrossed } from './triggerCross';
-import { cancelName, protecting, rejectText, triggerShort } from './triggerText';
+import {
+  cancelName,
+  protecting,
+  protectionLevels,
+  protectionText,
+  rejectText,
+  triggerShort,
+} from './triggerText';
+import { signTone } from './tone';
 import popover from './popover.module.css';
 import ui from './ui.module.css';
 
@@ -430,10 +449,15 @@ export function TpSlFields({
  * field's problem) grows it downward and never moves the fields under the
  * pointer (QA 47).
  */
+const TPSL_WIDTH = 266;
+/** With the open pair to edit. */
+const TPSL_EDIT_WIDTH = 420;
+
 export function tpSlPlace(
   r: Pick<DOMRect, 'top' | 'bottom' | 'right'>,
   win: { readonly innerWidth: number; readonly innerHeight: number },
   height: number | null = null,
+  width: number = TPSL_WIDTH,
 ): CSSProperties {
   const below = win.innerHeight - r.bottom - 12;
   const above = r.top - 12;
@@ -441,10 +465,11 @@ export function tpSlPlace(
   const box = {
     position: 'fixed',
     left: 'auto',
-    right: Math.max(8, win.innerWidth - r.right),
+    // Its right edge under the button's, and its left inside the window.
+    right: Math.max(8, Math.min(win.innerWidth - r.right, win.innerWidth - width - 8)),
     // The padding and border are in its size: on a phone its end was past the window.
     boxSizing: 'border-box',
-    width: 266,
+    width,
     maxWidth: 'calc(100vw - 16px)',
     overflowY: 'auto',
     padding: 12,
@@ -461,8 +486,8 @@ export function tpSlPlace(
   return { ...box, top, bottom: 'auto', maxHeight: Math.max(120, win.innerHeight - top - 8) };
 }
 
-const placeFor = (r: DOMRect, height: number | null = null): CSSProperties =>
-  tpSlPlace(r, window, height);
+const placeFor = (r: DOMRect, height: number | null, width: number): CSSProperties =>
+  tpSlPlace(r, window, height, width);
 
 /** True when `el` is in the window and not scrolled out of a clipping ancestor. */
 function inView(el: HTMLElement): boolean {
@@ -517,80 +542,399 @@ function GoneWatch({
   return <span ref={mark} hidden />;
 }
 
+/** Cancels one open trigger of the dialog; another session's is that session's to cancel. */
+function CancelLeg({
+  orders,
+  market,
+  t,
+  children,
+  tone,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  t: TriggerRow;
+  children: string;
+  tone: string | undefined;
+}) {
+  const own = t.session === orders.account.currentSession();
+  const pending = orders.cancelTriggerPending(t.clOrdId);
+  return (
+    <button
+      type="button"
+      className={`${ui.button} ${tone ?? ''} ${ui.small}`}
+      aria-disabled={!own || pending}
+      disabled={!own}
+      aria-label={cancelName(market, t)}
+      title={
+        own ? 'Cancel this trigger' : `Placed by session ${String(t.session)}: cancel it there`
+      }
+      onClick={() => {
+        if (!pending) orders.cancelTrigger(t.clOrdId);
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
 /**
- * The triggers that already protect the position, each with its Cancel:
- * without them a second pair was placed over the first by mistake.
+ * The triggers that already protect the position when they are not one
+ * pair to edit (several of a kind, a limit child, another session's), each
+ * with its Cancel, over the fields of a new one.
  */
 function Existing({
   orders,
   market,
   instrument: i,
+  rows,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  instrument: Instrument;
+  rows: readonly TriggerRow[];
+}) {
+  return (
+    <div role="group" aria-label="open TP/SL" className={popover.existing}>
+      <ul>
+        {rows.map((t) => (
+          <li key={t.triggerId.toString()}>
+            <span className={ui.num}>
+              {triggerShort(t)} {showPrice(t.level, i.tick)} × {showQuantity(t.qty, i.lot)}
+            </span>
+            <CancelLeg orders={orders} market={market} t={t} tone={ui.dangerOutline}>
+              Cancel
+            </CancelLeg>
+          </li>
+        ))}
+      </ul>
+      <span className={ui.caption}>
+        A new TP/SL is added to these: cancel them to replace them.
+      </span>
+    </div>
+  );
+}
+
+/** The open TP and SL as one pair to edit, or `null` when they are not. */
+export function editablePair(
+  rows: readonly TriggerRow[],
+  session: number | null,
+): { readonly tp: TriggerRow | null; readonly sl: TriggerRow | null } | null {
+  const tps = rows.filter((t) => triggerShort(t) === 'TP');
+  const sls = rows.filter((t) => triggerShort(t) === 'SL');
+  if (rows.length === 0 || tps.length > 1 || sls.length > 1) return null;
+  // A limit child would become a market one, and another session's cannot be cancelled.
+  if (
+    !rows.every(
+      (t) => t.session === session && t.ordType === 'market' && typeof t.source === 'string',
+    )
+  )
+    return null;
+  return { tp: tps[0] ?? null, sl: sls[0] ?? null };
+}
+
+/**
+ * What closing up to `qty` lots at `level` makes against the average entry,
+ * before fees and slippage: the child fills at the book's price.
+ */
+export function legEstimate(
+  i: Instrument,
+  lots: bigint,
+  qty: bigint,
+  level: Ticks,
+  entry: Exact,
+): Exact {
+  const size = lots < 0n ? -lots : lots;
+  const closed = qty > size ? size : qty;
+  const move = exactSub(exactMul(exactInt(level), exact(i.tick)), entry);
+  const units = exactMul(
+    exactMul(exactInt(lots < 0n ? -closed : closed), exact(i.lot)),
+    exact(i.contractSize),
+  );
+  return exactMul(move, units);
+}
+
+/** One level's text: as typed since it opened on that trigger, else the trigger's level. */
+interface Typed {
+  readonly of: bigint | null;
+  readonly text: string;
+}
+
+/**
+ * The position's open pair, each level in its field: a new price places
+ * new triggers and cancels these once the venue accepts them (it has no
+ * change of a trigger). An empty side can be added.
+ */
+function EditFields({
+  orders,
+  market,
+  instrument: i,
   lots,
-  panel,
+  entry,
+  pair,
+  onClose,
 }: {
   orders: OrdersClient;
   market: MarketStore;
   instrument: Instrument;
   lots: bigint;
-  panel: RefObject<HTMLDivElement | null>;
+  entry: Exact | null;
+  pair: { readonly tp: TriggerRow | null; readonly sl: TriggerRow | null };
+  onClose: () => void;
 }) {
-  useAccountKey(orders, 'triggers');
-  const rows = protecting(i, lots, orders.account.openTriggers());
-  const list = useRef<HTMLUListElement>(null);
-  // A cancelled row leaves with its focused Cancel: the focus stays in the dialog.
-  const had = useRef(false);
-  useEffect(() => {
-    if (!had.current || document.activeElement !== document.body) return;
-    had.current = false;
-    (
-      list.current?.querySelector<HTMLElement>('button:not(:disabled)') ??
-      panel.current?.querySelector('input')
-    )?.focus();
-  }, [rows.length, panel]);
-  if (rows.length === 0) return null;
+  useStoreKey(market, `trades:${String(i.id)}`);
+  useStoreKey(market, `mark:${String(i.id)}`);
+  const ids = useId();
+  const [typed, setTyped] = useState<{ readonly tp: Typed | null; readonly sl: Typed | null }>({
+    tp: null,
+    sl: null,
+  });
+  const [confirm, setConfirm] = useState<string[] | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const save = useRef<HTMLButtonElement>(null);
+  const size = lots < 0n ? -lots : lots;
+  const leg = (kind: 'tp' | 'sl') => {
+    const t = pair[kind];
+    const was = t === null ? '' : showPrice(t.level, i.tick);
+    const own = typed[kind];
+    const text = own !== null && own.of === (t?.triggerId ?? null) ? own.text : was;
+    // A side being added closes as much as the other one.
+    const asked = t?.qty ?? pair.tp?.qty ?? pair.sl?.qty ?? size;
+    const qty = asked > size ? size : asked;
+    const other = kind === 'tp' ? pair.sl : pair.tp;
+    const source = (t?.source ?? other?.source ?? 'mark') as TriggerSource;
+    const name = kind === 'tp' ? 'Take profit' : 'Stop loss';
+    const problem =
+      text.trim() === ''
+        ? t === null
+          ? null
+          : `Enter a price, or Cancel ${kind.toUpperCase()}`
+        : tpSlPriceProblem(i, text);
+    const level = text.trim() === '' || problem !== null ? null : parsePrice(text, i.tick);
+    return {
+      kind,
+      t,
+      text,
+      qty,
+      source,
+      name,
+      problem,
+      level,
+      changed: level !== null && level !== t?.level,
+    };
+  };
+  const legs = [leg('tp'), leg('sl')];
+  const bad = legs.find((l) => l.problem !== null);
+  const changed = legs.some((l) => l.changed);
+  const tickets: TriggerTicket[] = [];
+  let refused: string | null = null;
+  if (bad === undefined && changed) {
+    for (const l of legs) {
+      if (l.level === null) continue;
+      const q = formatQuantity(l.qty as Lots, i.lot);
+      const t = tpSlTickets(
+        i,
+        lots,
+        l.kind === 'tp' ? l.text : '',
+        l.kind === 'sl' ? l.text : '',
+        l.source,
+        q,
+      );
+      if (typeof t === 'string') refused = t;
+      else tickets.push(...t);
+    }
+  }
+  const shut = triggerClosed(i.status);
+  const live =
+    orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
+  const waiting = orders.pending('placeTrigger');
+  const why = !live
+    ? (shut ?? 'Open the order session first')
+    : bad !== undefined
+      ? (bad.problem?.replace(/^Price\b/, `${bad.name} price`) ?? null)
+      : (refused ?? (changed ? null : 'Change a price to save'));
+  const across = why === null ? legsAcross(market, i, tickets) : [];
+  const old = [pair.tp, pair.sl].filter((t): t is TriggerRow => t !== null);
+  const send = () => {
+    setConfirm(null);
+    if (
+      orders.replaceTriggers(
+        old.map((t) => t.clOrdId),
+        tickets,
+      )
+    )
+      onClose();
+    else
+      setNote('Not sent: no open session, or a placement is pending. Your TP/SL stays as it was');
+  };
+  const mark = sourceValue(market, i, 'mark');
+  const sources = [...new Set(legs.map((l) => l.source))].join(' or the ');
   return (
-    <div role="group" aria-label="open TP/SL" className={popover.existing}>
-      <ul
-        ref={list}
-        onFocus={() => {
-          had.current = true;
-        }}
-        onBlur={(e) => {
-          if (e.relatedTarget !== null) had.current = false;
-        }}
-      >
-        {rows.map((t) => {
-          const own = t.session === orders.account.currentSession();
-          const pending = orders.cancelTriggerPending(t.clOrdId);
-          return (
-            <li key={t.triggerId.toString()}>
-              <span className={ui.num}>
-                {triggerShort(t)} {showPrice(t.level, i.tick)} × {showQuantity(t.qty, i.lot)}
+    <div
+      role="group"
+      aria-label={`edit TP/SL ${i.symbol}`}
+      className={popover.edit}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
+        e.preventDefault();
+        save.current?.click();
+      }}
+    >
+      <p className={`${ui.caption} ${ui.secondary}`}>
+        {lots > 0n ? 'Long' : 'Short'}{' '}
+        <span className={ui.num}>{showQuantity(size as Lots, i.lot)}</span>
+        {entry !== null && (
+          <>
+            {' '}
+            · entry <span className={ui.num}>{showExact(entry, priceDecimals(i.tick))}</span>
+          </>
+        )}
+        {mark !== null && (
+          <>
+            {' '}
+            · mark <span className={ui.num}>{showValue(mark, i)}</span>
+          </>
+        )}
+      </p>
+      {legs.map((l) => {
+        const id = `${ids}-${l.kind}`;
+        const set =
+          l.t === null
+            ? null
+            : (orders.account
+                .triggerEvents()
+                .find((n) => n.what === 'accepted' && n.triggerId === l.t?.triggerId)?.t ?? null);
+        const est =
+          l.level === null || entry === null ? null : legEstimate(i, lots, l.qty, l.level, entry);
+        return (
+          <div key={l.kind} className={ui.field}>
+            <label className={ui.fieldLabel} htmlFor={id}>
+              <span>{l.name} · trigger</span>
+              <span className={ui.fieldHint}>
+                {l.t === null
+                  ? 'Not set'
+                  : set === null
+                    ? 'Active'
+                    : `Set at ${formatSimClock(set).slice(0, 8)} · active`}
               </span>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
-                aria-disabled={!own || pending}
-                disabled={!own}
-                aria-label={cancelName(market, t)}
-                title={
-                  own
-                    ? 'Cancel this trigger'
-                    : `Placed by session ${String(t.session)}: cancel it there`
-                }
-                onClick={() => {
-                  if (!pending) orders.cancelTrigger(t.clOrdId);
+            </label>
+            <span className={ui.inputBox}>
+              <input
+                id={id}
+                aria-label={`${l.name.toLowerCase()} price`}
+                inputMode="decimal"
+                aria-invalid={l.problem !== null}
+                aria-describedby={`${id}-line`}
+                value={l.text}
+                onChange={(e) => {
+                  setNote(null);
+                  setConfirm(null);
+                  setTyped({
+                    ...typed,
+                    [l.kind]: { of: l.t?.triggerId ?? null, text: e.target.value },
+                  });
                 }}
+              />
+            </span>
+            <span className={popover.legLine}>
+              <span
+                id={`${id}-line`}
+                className={`${ui.caption} ${l.problem === null ? ui.secondary : ui.fieldError}`}
+                aria-live="polite"
               >
-                Cancel
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <span className={ui.caption}>
-        A new TP/SL is added to these: cancel them to replace them.
-      </span>
+                {l.problem ??
+                  (l.level === null ? null : (
+                    <>
+                      Up to <span className={ui.num}>{showQuantity(l.qty as Lots, i.lot)}</span>
+                      {est !== null && (
+                        <>
+                          {' '}
+                          ·{' '}
+                          <span
+                            className={`${ui.num} ${signTone(shownSign(est, MONEY_DECIMALS))}`}
+                            title="Estimated at the level, before fees and slippage"
+                          >
+                            ≈ {showSignedMoney(est)} USDC
+                          </span>
+                        </>
+                      )}
+                    </>
+                  ))}
+              </span>
+              {l.t !== null && (
+                <CancelLeg orders={orders} market={market} t={l.t} tone={ui.ghostButton}>
+                  {l.kind === 'tp' ? 'Cancel TP' : 'Cancel SL'}
+                </CancelLeg>
+              )}
+            </span>
+          </div>
+        );
+      })}
+      <p className={`${ui.caption} ${ui.secondary}`}>
+        A trigger sends a market order, reduce only, when the {sources} crosses its level. The fill
+        is at the book price, before fees. Saving a new price places a new trigger and cancels this
+        one.
+      </p>
+      {across.length > 0 && confirm === null && (
+        <strong className={ui.noticeError} role="alert">
+          <Icon name="warning" size={12} /> {acrossText(tickets[0]?.source ?? 'mark')}:{' '}
+          {across.join('; ')}.
+        </strong>
+      )}
+      {confirm !== null ? (
+        <ConfirmBar
+          text={acrossText(tickets[0]?.source ?? 'mark')}
+          detail={confirm}
+          action="Save anyway"
+          openerRef={save}
+          onConfirm={send}
+          onCancel={() => {
+            setConfirm(null);
+          }}
+        />
+      ) : (
+        <div className={popover.editFoot}>
+          {old.length === 2 && (
+            <button
+              type="button"
+              className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
+              disabled={!live}
+              onClick={() => {
+                for (const t of old) orders.cancelTrigger(t.clOrdId);
+              }}
+            >
+              Cancel both
+            </button>
+          )}
+          <span className={ui.spacer} />
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            onClick={onClose}
+          >
+            Close
+          </button>
+          <button
+            ref={save}
+            type="button"
+            className={`${ui.button} ${ui.small}`}
+            disabled={why !== null}
+            aria-disabled={why !== null || waiting}
+            title={why ?? undefined}
+            onClick={() => {
+              if (why !== null || waiting) return;
+              if (across.length > 0) setConfirm(across);
+              else send();
+            }}
+          >
+            Save changes
+          </button>
+        </div>
+      )}
+      {note !== null && (
+        <span className={ui.caption} role="status">
+          {note}
+        </span>
+      )}
     </div>
   );
 }
@@ -601,6 +945,7 @@ export function TpSl({
   instrument: i,
   lots,
   source = 'mark',
+  entry = null,
   onGone,
 }: {
   orders: OrdersClient;
@@ -608,6 +953,8 @@ export function TpSl({
   instrument: Instrument;
   lots: bigint;
   source?: TriggerSource;
+  /** The average entry, for a level's estimate; `null` when not known. */
+  entry?: Exact | null;
   /** The position closed while the open dialog held the focus. */
   onGone?: () => void;
 }) {
@@ -616,6 +963,7 @@ export function TpSl({
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const shutId = useId();
+  const levelsId = useId();
   // Set when the user (or a scroll) closes it; a dialog that goes without
   // it went with its position.
   const closing = useRef(false);
@@ -629,9 +977,23 @@ export function TpSl({
   usePopover(at !== null, close, button, panel);
   const open = at !== null;
   // The first price, not the Cancel of an open trigger above it.
+  useAccountKey(orders, 'triggers');
+  const rows = protecting(i, lots, orders.account.openTriggers());
+  const pair = editablePair(rows, orders.account.currentSession());
+  const width = pair === null ? TPSL_WIDTH : TPSL_EDIT_WIDTH;
+  const shape = useRef(width);
+  useLayoutEffect(() => {
+    shape.current = width;
+  });
   useEffect(() => {
     if (open) panel.current?.querySelector('input')?.focus();
   }, [open]);
+  // A Cancel leaves with its trigger: the focus stays in the dialog.
+  useEffect(() => {
+    if (open && document.activeElement === document.body) {
+      panel.current?.querySelector('input')?.focus();
+    }
+  }, [open, rows.length]);
   // The height it opened with, above its button: its top stays where that
   // put it (`tpSlPlace`).
   const opened = useRef<number | null>(null);
@@ -644,7 +1006,7 @@ export function TpSl({
     const b = button.current;
     if (p === null || b === null || opened.current !== null) return;
     opened.current = p.offsetHeight;
-    setAt(placeFor(b.getBoundingClientRect(), opened.current));
+    setAt(placeFor(b.getBoundingClientRect(), opened.current, shape.current));
   }, [open, setAt]);
   useEffect(() => {
     if (!open) return;
@@ -656,7 +1018,7 @@ export function TpSl({
         if (had) b?.focus({ preventScroll: true });
         return;
       }
-      setAt(placeFor(b.getBoundingClientRect(), opened.current));
+      setAt(placeFor(b.getBoundingClientRect(), opened.current, shape.current));
     };
     // Capture: a scroll of any panel moves the row.
     window.addEventListener('scroll', follow, true);
@@ -671,13 +1033,14 @@ export function TpSl({
   const live =
     orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
   const refusal = orders.pairRefusal();
+  const moveRefusal = orders.moveRefusal();
   if (lots === 0n) return null;
   return (
     <>
       <button
         ref={button}
         type="button"
-        className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+        className={`${ui.button} ${ui.ghostButton} ${ui.small} ${rows.length === 0 ? '' : ui.num}`}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`TP/SL ${i.symbol} position`}
@@ -685,12 +1048,12 @@ export function TpSl({
         // (a disabled button can't be reached, nor its title read).
         aria-disabled={!live}
         disabled={!live && shut === null}
-        aria-describedby={shut === null ? undefined : shutId}
+        aria-describedby={shut === null ? levelsId : `${levelsId} ${shutId}`}
         data-shut={shut === null ? undefined : ''}
         title="Take profit and stop loss: reduce-only market triggers, one cancels the other; each closes up to the position at fire time"
         onClick={(e) => {
           if (!live) return;
-          setAt(open ? null : placeFor(e.currentTarget.getBoundingClientRect()));
+          setAt(open ? null : placeFor(e.currentTarget.getBoundingClientRect(), null, width));
         }}
         onKeyDown={(e) => {
           // Open, the dialog is next in the tab order (it is drawn at the end of the page).
@@ -701,8 +1064,17 @@ export function TpSl({
           first.focus();
         }}
       >
-        TP/SL
+        {protectionLevels(i, rows) ?? 'Add'}
       </button>
+      {/* Always there, so a pair just placed is announced. */}
+      <span id={levelsId} className={ui.srOnly} aria-live="polite">
+        {protectionText(i, lots, rows)}
+      </span>
+      {moveRefusal !== null && moveRefusal.instrument === i.id && (
+        <span className={ui.caption} role="status">
+          TP/SL not changed: {rejectText(moveRefusal.reason)}. The earlier levels stay
+        </span>
+      )}
       {refusal !== null && refusal.instrument === i.id && (
         <span className={ui.caption} role="status">
           {pairRefusalText(refusal.reason)}
@@ -728,19 +1100,38 @@ export function TpSl({
             }}
           >
             <GoneWatch closing={closing} onGone={onGone} />
-            <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL {i.symbol}</p>
-            <Existing orders={orders} market={market} instrument={i} lots={lots} panel={panel} />
-            <TpSlFields
-              orders={orders}
-              market={market}
-              instrument={i}
-              lots={lots}
-              source={source}
-              onSent={() => {
-                setAt(null);
-                button.current?.focus();
-              }}
-            />
+            <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL · {i.symbol}</p>
+            {pair !== null ? (
+              <EditFields
+                orders={orders}
+                market={market}
+                instrument={i}
+                lots={lots}
+                entry={entry}
+                pair={pair}
+                onClose={() => {
+                  setAt(null);
+                  button.current?.focus();
+                }}
+              />
+            ) : (
+              <>
+                {rows.length > 0 && (
+                  <Existing orders={orders} market={market} instrument={i} rows={rows} />
+                )}
+                <TpSlFields
+                  orders={orders}
+                  market={market}
+                  instrument={i}
+                  lots={lots}
+                  source={source}
+                  onSent={() => {
+                    setAt(null);
+                    button.current?.focus();
+                  }}
+                />
+              </>
+            )}
           </div>,
           document.body,
         )}

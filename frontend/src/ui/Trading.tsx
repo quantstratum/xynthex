@@ -141,7 +141,6 @@ import ui from './ui.module.css';
 import { rejectText, rejectTitle } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
-import { protectionText } from './triggerText';
 import { accountTimeline, TimelineList } from './AccountTimeline';
 import { liquidationNotice } from './liquidation';
 import { StopTab } from './StopTab';
@@ -2976,7 +2975,7 @@ function PositionRow({
   useStoreKey(market, `instrument:${id}`);
   // The figures come from the collateral view's row (QA 37 N10), in both layouts.
   useAccount(orders.account, 'collateral');
-  useAccount(orders.account, 'triggers');
+  const tpSlFirst = useCompact();
   const i = lookup(market, id);
   if (i === null) {
     return (
@@ -2985,7 +2984,7 @@ function PositionRow({
         {wide && <td />}
         <td />
         <td>{lots.toString()}</td>
-        <td colSpan={wide ? 9 : 6} />
+        <td colSpan={wide ? 9 : 7} />
       </tr>
     );
   }
@@ -3006,24 +3005,26 @@ function PositionRow({
   const missing =
     'Not in the last collateral view, and fills before this client connected, or before a replay gap, are missing';
   const pnl = (v: Exact | null) => (v === null ? '—' : signed(v, cash));
-  const protection = protectionText(i, lots, orders.account.openTriggers());
+  const tpSl = !wide && (
+    <td className={styles.tpSlCell}>
+      <TpSl
+        orders={orders}
+        market={market}
+        instrument={i}
+        lots={lots}
+        entry={avg?.shown ?? null}
+        onGone={() => onTpSlGone?.(i.symbol)}
+      />
+    </td>
+  );
   return (
     <tr
       onFocus={() => {
         onRowFocus?.(id);
       }}
     >
-      <td className={ui.text}>
-        {i.symbol}
-        {/* Always there, so a pair just placed is announced. */}
-        <span
-          className={`${ui.caption} ${ui.num} ${ui.secondary} ${styles.protection}`}
-          aria-live="polite"
-          title="Open take profit and stop loss triggers: cancel them in Open orders or on the chart"
-        >
-          {protection}
-        </span>
-      </td>
+      <td className={ui.text}>{i.symbol}</td>
+      {tpSlFirst && tpSl}
       {wide && (
         <td>
           <span className={`${ui.badge} ${styles.kindBadge}`}>
@@ -3069,16 +3070,8 @@ function PositionRow({
           <LiquidationPrice account={orders.account} market={market} only={id} />
         </td>
       )}
+      {!tpSlFirst && tpSl}
       <td className={styles.actions} data-sticky="end">
-        {!wide && (
-          <TpSl
-            orders={orders}
-            market={market}
-            instrument={i}
-            lots={lots}
-            onGone={() => onTpSlGone?.(i.symbol)}
-          />
-        )}{' '}
         {onClose !== undefined && lots !== 0n && (
           <button
             type="button"
@@ -3204,6 +3197,15 @@ export function Positions({
     },
     [ids],
   );
+  const tpSlFirst = useCompact();
+  const tpSlHead = !wide && (
+    <th
+      className={styles.tpSlCell}
+      title="Take profit and stop loss: reduce-only market triggers, one cancels the other"
+    >
+      TP / SL
+    </th>
+  );
   return (
     <section aria-label="positions" ref={section} tabIndex={-1}>
       <p className={ui.srOnly} aria-live="polite">
@@ -3219,6 +3221,8 @@ export function Positions({
           <thead>
             <tr>
               <th>Instrument</th>
+              {/* In a narrow panel by the name: at the end it was under the Close column. */}
+              {tpSlFirst && tpSlHead}
               {wide && <th className={styles.sideCell}>Kind</th>}
               <th className={styles.sideCell}>Side</th>
               <th>Size</th>
@@ -3246,6 +3250,7 @@ export function Positions({
                   Liq. price
                 </th>
               )}
+              {!tpSlFirst && tpSlHead}
               <th data-sticky="end">
                 <span className={ui.srOnly}>Actions</span>
               </th>
@@ -4175,12 +4180,13 @@ export function farPriceNote(
   };
 }
 
-type Tab = 'positions' | 'orders' | 'fills' | 'history' | 'events';
+type Tab = 'positions' | 'orders' | 'triggers' | 'fills' | 'history' | 'events';
 
 /** The account panel's tabs, in order. */
 const ACCOUNT_TABS: readonly { readonly id: Tab; readonly label: string }[] = [
   { id: 'positions', label: 'Positions' },
   { id: 'orders', label: 'Open orders' },
+  { id: 'triggers', label: 'Triggers' },
   { id: 'fills', label: 'Fills' },
   { id: 'history', label: 'Order history' },
   { id: 'events', label: 'Account events' },
@@ -4297,7 +4303,8 @@ function AccountSummary({
         upnl === null ? '—' : signed(upnl, MONEY_DECIMALS),
         upnl === null ? '' : tone(upnl, MONEY_DECIMALS),
       )}
-      {item('Open orders', String(a.openOrders().length + a.openTriggers().length))}
+      {item('Open orders', String(a.openOrders().length))}
+      {item('Triggers', String(a.openTriggers().length))}
       {item('Equity', c === null || d === null ? '—' : showMoney(c.equity, d))}
       {item(
         'Available',
@@ -4438,8 +4445,8 @@ export function AccountTabs({
   const count = (n: number) => <span className={ui.tabCount}>{n}</span>;
   const counts: Record<Tab, number | null> = {
     positions: positions.length,
-    // The tab lists the triggers too: a stop or a TP/SL just placed counts.
-    orders: openOrders.length + a.openTriggers().length,
+    orders: openOrders.length,
+    triggers: keep(a.openTriggers()).length,
     fills: keep(a.fillList()).length,
     history: keep(a.orderHistory()).length,
     events: null,
@@ -4644,7 +4651,9 @@ export function AccountTabs({
               silent={note === null ? undefined : bulkIds}
             />
           )}
-          {tab === 'orders' && <OpenTriggers orders={orders} market={market} />}
+          {tab === 'triggers' && (
+            <OpenTriggers orders={orders} market={market} only={filter} inTab />
+          )}
           {tab === 'fills' && <Fills orders={orders} market={market} only={filter} />}
           {tab === 'history' && <OrderHistory orders={orders} market={market} only={filter} />}
           {tab === 'events' && <AccountEvents orders={orders} market={market} only={filter} />}
