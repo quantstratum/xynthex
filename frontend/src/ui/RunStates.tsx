@@ -826,34 +826,37 @@ export function StartingOverlay({
             </span>
           </span>
         </div>
-        <p className={`${ui.num} ${styles.headSub}`} role="timer" aria-label="start countdown">
-          {next || status?.startWall !== undefined
-            ? startCountdown(
-                status,
-                nowMs,
-                since !== null && since.key === waitKey ? since.at : null,
-              )
-            : 'Loading the market'}
-        </p>
-        {status?.waitingFor === 'verification' && (
-          <p className={`${ui.caption} ${ui.secondary}`}>{waitingText(status.waitingOn)}</p>
-        )}
-        <ol className={styles.checklist} aria-label="start steps">
-          {steps.map(([state, label, detail]) => (
-            <li key={label} data-step={state}>
-              <span className={styles.mark} aria-hidden="true">
-                {state === 'done' ? '✓' : state === 'now' ? '•' : '·'}
-              </span>
-              <span className={`${ui.label} ${styles.stepLabel}`}>{label}</span>
-              {detail !== null && (
-                <span className={`${ui.num} ${styles.stepDetail}`}>{detail}</span>
-              )}
-              <span className={styles.srOnly}>
-                {state === 'done' ? ' (done)' : state === 'now' ? ' (in progress)' : ' (to do)'}
-              </span>
-            </li>
-          ))}
-        </ol>
+        {/* As the sealing dialog's: it scrolls on a low screen, the title and the bar stay (QA N93, N94). */}
+        <div className={styles.scroll} tabIndex={0} role="group" aria-label="start progress">
+          <p className={`${ui.num} ${styles.headSub}`} role="timer" aria-label="start countdown">
+            {next || status?.startWall !== undefined
+              ? startCountdown(
+                  status,
+                  nowMs,
+                  since !== null && since.key === waitKey ? since.at : null,
+                )
+              : 'Loading the market'}
+          </p>
+          {status?.waitingFor === 'verification' && (
+            <p className={`${ui.caption} ${ui.secondary}`}>{waitingText(status.waitingOn)}</p>
+          )}
+          <ol className={styles.checklist} aria-label="start steps">
+            {steps.map(([state, label, detail]) => (
+              <li key={label} data-step={state}>
+                <span className={styles.mark} aria-hidden="true">
+                  {state === 'done' ? '✓' : state === 'now' ? '•' : '·'}
+                </span>
+                <span className={`${ui.label} ${styles.stepLabel}`}>{label}</span>
+                {detail !== null && (
+                  <span className={`${ui.num} ${styles.stepDetail}`}>{detail}</span>
+                )}
+                <span className={styles.srOnly}>
+                  {state === 'done' ? ' (done)' : state === 'now' ? ' (in progress)' : ' (to do)'}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
         <span
           className={styles.startBar}
           role="progressbar"

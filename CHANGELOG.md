@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.53] - 2026-12-25
+
+### Fixed
+
+- The starting dialog keeps its progress bar in view on a low screen, and the keyboard scrolls its
+  steps (QA N93, N94).
+- The dialogs of a run's end and start keep 16 px at the sides at every width.
+
 ## [1.2.52] - 2026-12-25
 
 ### Fixed
