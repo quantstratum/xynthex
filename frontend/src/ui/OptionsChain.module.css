@@ -907,3 +907,26 @@
     min-height: 24px;
   }
 }
+
+/* Printed, the panels are as tall as the charts drawn in them (QA N67),
+   and the smile stays on one page with its legend. */
+@media print {
+  .lower {
+    flex: none;
+    grid-template-rows: none;
+  }
+  .smile {
+    break-inside: avoid;
+  }
+  .smileBody,
+  .smileChart > .chartHost,
+  .term > .termChart {
+    flex: none;
+    min-height: 0;
+  }
+  .termRows,
+  .smileStats {
+    flex: none;
+    overflow-y: visible;
+  }
+}

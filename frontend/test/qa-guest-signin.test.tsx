@@ -149,7 +149,7 @@ describe('Sign in again later: a temporary account makes its sign-in token', () 
     fakeAuth({ refuse: true });
     render(<Harness initial={guest} />);
     fireEvent.click(screen.getByRole('button', { name: 'Create sign-in token' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('rate limited');
+    expect((await screen.findByRole('alert')).textContent).toContain('Too many requests');
     expect(screen.queryByRole('region', { name: 'sign-in token' })).toBeNull();
   });
 

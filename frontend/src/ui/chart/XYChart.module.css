@@ -8,3 +8,11 @@
 .host * {
   max-width: 100%;
 }
+/* Printed, the plot keeps the size it was drawn at on screen (no observer
+   runs before the page is captured), so its box takes the plot's height
+   instead of the plot running over what follows (QA N67). */
+@media print {
+  .host[data-fill] {
+    position: static !important;
+  }
+}
