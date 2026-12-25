@@ -2,7 +2,7 @@
 // Cancel on the connecting card called the logout: for a temporary
 // account that deleted it, with no confirm. Cancel now stops connecting
 // only; the cookie session stays and the login resumes it.
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthUser } from '../src/client/auth';
 import { resumeLabel, Root } from '../src/main';
@@ -34,9 +34,14 @@ class SilentSocket {
 }
 
 let calls: { method: string; url: string }[] = [];
+/** A venue that restarts: how many token requests its proxy answers 502. */
+let down = 0;
+let signedIn = true;
 
 beforeEach(() => {
   calls = [];
+  down = 0;
+  signedIn = true;
   vi.stubGlobal('WebSocket', SilentSocket);
   vi.stubGlobal(
     'fetch',
@@ -54,7 +59,15 @@ beforeEach(() => {
           sbeOeEndpoint: '',
           sbeMdEndpoint: '',
         });
-      if (url === '/auth/me') return json(guest);
+      if (url === '/auth/me') return signedIn ? json(guest) : json({ error: 'not signed in' }, 401);
+      if (url === '/auth/guest') {
+        signedIn = true;
+        return json(guest, 201);
+      }
+      if (url === '/auth/gateway-token' && down > 0) {
+        down -= 1;
+        return json({ error: 'gateway unavailable' }, 502);
+      }
       if (url === '/auth/gateway-token')
         return json({
           token: 'gw-token',
@@ -69,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -99,5 +113,58 @@ describe("Cancel on the connecting card keeps a guest's account", () => {
     expect(resumeLabel({ ...guest, kind: 'google', email: 'someone@example.test' })).toBe(
       'Continue as someone@example.test',
     );
+  });
+});
+
+describe('N87: the venue restarts while a guest signs in', () => {
+  const guestPosts = () => calls.filter((c) => c.url === '/auth/guest').length;
+  const pass = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  const signIn = async () => {
+    vi.useFakeTimers();
+    signedIn = false;
+    render(<Root />);
+    await pass(0);
+    fireEvent.click(screen.getByRole('button', { name: /Continue with Temporary Account/ }));
+    await pass(0);
+  };
+
+  it('asks for the token again, and enters the account it made', async () => {
+    down = 3;
+    await signIn();
+    expect(screen.queryByRole('region', { name: 'connecting' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await pass(3_000);
+    expect(screen.getByRole('region', { name: 'connecting' })).toBeTruthy();
+    expect(guestPosts()).toBe(1);
+  });
+
+  it('gives up in words, and the next click resumes the same account', async () => {
+    down = 1_000;
+    await signIn();
+    await pass(25_000);
+    expect(screen.getByRole('alert').textContent).toBe(
+      'The venue does not answer: it may be restarting. Try again in a few seconds.',
+    );
+    expect(screen.queryByRole('button', { name: /Continue with Temporary Account/ })).toBeNull();
+    down = 0;
+    fireEvent.click(screen.getByRole('button', { name: resumeLabel(guest) }));
+    await pass(0);
+    expect(screen.getByRole('region', { name: 'connecting' })).toBeTruthy();
+    expect(guestPosts()).toBe(1);
+  });
+
+  it('a reload during the restart waits for it, with no other account on offer', async () => {
+    vi.useFakeTimers();
+    down = 2;
+    render(<Root />);
+    await pass(0);
+    expect(screen.getByRole('button', { name: 'Resuming…' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /temporary account/i })).toBeNull();
+    await pass(2_000);
+    expect(screen.getByRole('region', { name: 'connecting' })).toBeTruthy();
   });
 });

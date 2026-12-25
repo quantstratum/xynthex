@@ -1161,19 +1161,12 @@ function KeyRows({
           {k.label}
         </td>
         {cell(
-          <span
-            className={k.role === 'market_maker' ? ui.badge : `${ui.badge} ${styles.badgeNeutral}`}
-          >
-            {k.role === 'market_maker' ? 'MM' : roleText(k.role)}
-          </span>,
+          <span className={ui.badge}>{k.role === 'market_maker' ? 'MM' : roleText(k.role)}</span>,
         )}
         <td className={ui.text}>
           <span className={styles.scopes}>
             {SCOPES.filter((s) => k.scopes.includes(s)).map((s) => (
-              <span
-                key={s}
-                className={s === 'account' ? ui.badge : `${ui.badge} ${styles.badgeNeutral}`}
-              >
+              <span key={s} className={ui.badge}>
                 {SCOPE_TEXT[s]}
               </span>
             ))}
@@ -1187,7 +1180,7 @@ function KeyRows({
             <button
               ref={revoke}
               type="button"
-              className={`${ui.button} ${ui.small} ${styles.ghost}`}
+              className={`${ui.button} ${ui.small} ${ui.ghostButton}`}
               aria-label={`Revoke ${k.label}`}
               disabled={busy}
               onClick={onAsk}
@@ -1248,14 +1241,14 @@ function RevokeConfirm({
         <button
           ref={cancel}
           type="button"
-          className={`${ui.button} ${ui.small} ${styles.ghost}`}
+          className={`${ui.button} ${ui.small} ${ui.ghostButton}`}
           onClick={onCancel}
         >
           Cancel
         </button>
         <button
           type="button"
-          className={`${ui.button} ${ui.small} ${ui.sellButton}`}
+          className={`${ui.button} ${ui.small} ${ui.dangerButton}`}
           onClick={onConfirm}
         >
           Revoke
