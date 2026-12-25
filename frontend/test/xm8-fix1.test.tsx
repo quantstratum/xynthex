@@ -2717,6 +2717,13 @@ describe('review: the overlays are modal', () => {
     expect(body).not.toBeNull();
     expect(body?.contains(screen.getByLabelText('positions'))).toBe(true);
     expect(body?.contains(screen.getByRole('banner'))).toBe(false);
+    // The ticket is inert: no link offers to go there.
+    expect(screen.queryByText('Skip to order ticket')).toBeNull();
+    // The answers are out of the part that scrolls: in view on a low screen (QA N92).
+    const summary = within(dialog).getByRole('group', { name: 'run summary' });
+    expect(summary.contains(within(dialog).getByRole('button', { name: /notify me/i }))).toBe(
+      false,
+    );
   });
 });
 
