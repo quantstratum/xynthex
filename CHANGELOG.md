@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.56] - 2026-12-25
+
 ### Fixed
 
 - The button that opens a position's TP/SL looks like one again, with its levels or without, and says
