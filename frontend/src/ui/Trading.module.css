@@ -104,12 +104,20 @@ table.positionsTable td {
 table.positionsTable td[data-sticky='end'] button {
   padding-inline: 6px;
 }
-/* A position's open TP and SL, under its instrument. */
-.protection {
-  display: block;
+/* The TP / SL column: "1,008.00 / 992.00", or Add. */
+table.positionsTable .tpSlCell {
+  text-align: left;
+  white-space: nowrap;
 }
-.protection:empty {
-  display: none;
+/* Flat, with no side under it: on the row's line, its text under the heading's. */
+table.positionsTable .tpSlCell > button {
+  margin: 0 0 0 -4px;
+  padding-inline: 4px;
+}
+@media (width >= 1440px) {
+  table.positionsTable .tpSlCell {
+    min-width: 128px;
+  }
 }
 .account {
   height: 100%;

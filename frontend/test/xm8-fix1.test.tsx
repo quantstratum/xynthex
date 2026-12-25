@@ -960,12 +960,12 @@ describe('the account tabs', () => {
       [...container.querySelectorAll('[aria-controls]')].map((e) =>
         e.getAttribute('aria-controls'),
       );
-    expect(screen.getAllByRole('tab')).toHaveLength(5);
+    expect(screen.getAllByRole('tab')).toHaveLength(6);
     expect(controls()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: /^Expand/ }));
     const { id } = screen.getByRole('tabpanel');
-    // The five tabs and Collapse.
-    expect(controls()).toEqual([id, id, id, id, id, id]);
+    // The six tabs and Collapse.
+    expect(controls()).toEqual([id, id, id, id, id, id, id]);
     fireEvent.click(screen.getByRole('button', { name: /^Collapse/ }));
     expect(controls()).toEqual([]);
   });

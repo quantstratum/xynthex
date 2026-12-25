@@ -246,6 +246,15 @@ export class OrdersClient {
   private partners = new Map<bigint, { partner: bigint; instrument: InstrumentId }>();
   /** The pair that last lost a leg at the venue: its instrument and the reason; `null` when none. */
   private lastPairRefusal: { instrument: InstrumentId; reason: string } | null = null;
+  /** Triggers placed in place of others, which are cancelled once all of these are accepted. */
+  private move: {
+    readonly instrument: InstrumentId;
+    readonly placed: readonly bigint[];
+    readonly waiting: Set<bigint>;
+    readonly old: readonly bigint[];
+  } | null = null;
+  /** The venue refused the last change of a TP/SL: the earlier triggers stay. */
+  private lastMoveRefusal: { instrument: InstrumentId; reason: string } | null = null;
   private openRequest: number | null = null;
   private readonly requests = new Map<string, RequestEntry>();
   /** Requests sent so far (new, cancel, replace): a view can tell a later action from its own. */
@@ -809,6 +818,8 @@ export class OrdersClient {
     this.nextClOrd = 1n;
     this.partners.clear();
     this.lastPairRefusal = null;
+    this.move = null;
+    this.lastMoveRefusal = null;
     this.account.opening();
     this.openTimer = this.timers.setTimeout(() => {
       this.openTimer = null;
@@ -1149,6 +1160,48 @@ export class OrdersClient {
   }
 
   /**
+   * One or two triggers in place of `old` (client ids of this session): the
+   * venue has no change of a trigger. The new ones go first and the old are
+   * cancelled when every new one is accepted, so the position is never
+   * without its stop, and a refusal leaves the old as they were. Both rest
+   * for a moment: reduce only, they never close more than the position.
+   */
+  replaceTriggers(old: readonly bigint[], tickets: readonly TriggerTicket[]): boolean {
+    const [a, b, ...rest] = tickets;
+    if (a === undefined || rest.length > 0 || !tickets.every((t) => t.reduceOnly)) return false;
+    const first = this.nextClOrd;
+    const sent = b === undefined ? this.placeTrigger(a) !== null : this.placeOco(a, b) === 2;
+    if (!sent) return false;
+    const placed = b === undefined ? [first] : [first, first + 1n];
+    this.lastMoveRefusal = null;
+    this.move = { instrument: a.instrument, placed, waiting: new Set(placed), old };
+    return true;
+  }
+
+  /** Why the last change of a TP/SL was refused, or `null`. */
+  moveRefusal(): { readonly instrument: InstrumentId; readonly reason: string } | null {
+    return this.lastMoveRefusal;
+  }
+
+  private moveAccepted(clOrdId: bigint): void {
+    const m = this.move;
+    if (m === null || !m.waiting.delete(clOrdId) || m.waiting.size > 0) return;
+    this.move = null;
+    for (const id of m.old) this.cancelTrigger(id);
+  }
+
+  /** A new trigger was refused: the other new one goes, the old ones stay. */
+  private moveRefused(clOrdId: bigint, reason: string): boolean {
+    const m = this.move;
+    if (m === null || !m.waiting.has(clOrdId)) return false;
+    this.move = null;
+    this.lastMoveRefusal = { instrument: m.instrument, reason };
+    for (const id of m.placed) if (id !== clOrdId) this.cancelTrigger(id);
+    this.changed();
+    return true;
+  }
+
+  /**
    * Place triggers again with fresh client ids (XM8-15b): each group whole,
    * two as an OCO pair, one alone. Per group, the client ids sent, or why
    * it was not sent.
@@ -1433,6 +1486,7 @@ export class OrdersClient {
       if (r !== undefined && r.kind === 'placeTrigger' && r.state === 'pending') {
         this.requests.set(r.reqId, { ...r, state: 'rejected', reason: m.reason });
         if (r.session !== null) this.account.placeFailed(r.session, r.clOrdId, m.reason);
+        this.moveRefused(r.clOrdId, m.reason);
         this.cancelStrays();
       }
       // The run is sealing or sealed (gateway.md 13.8.2), on any request.
@@ -1580,6 +1634,7 @@ export class OrdersClient {
           'rejected',
           withText(order.reason, order.text),
         );
+        if (r?.kind === 'placeTrigger') this.moveRefused(r.clOrdId, reason);
         break;
       }
       case 'triggerAccepted':
@@ -1587,7 +1642,10 @@ export class OrdersClient {
         // A placed leg is no longer refusable as a placement: a later
         // rejection of it is a refused cancel. Its partner keeps its entry,
         // so a refused partner still cancels this leg.
-        if (!order.replayed) this.partners.delete(order.clOrdId);
+        if (!order.replayed) {
+          this.partners.delete(order.clOrdId);
+          this.moveAccepted(order.clOrdId);
+        }
         break;
       case 'triggerRejected': {
         const reason = typeof order.reason === 'string' ? order.reason : order.reason.unknown;
@@ -1599,8 +1657,11 @@ export class OrdersClient {
           this.partners.delete(order.clOrdId);
           this.partners.delete(pair.partner);
           this.cancelTrigger(pair.partner);
-          this.lastPairRefusal = { instrument: pair.instrument, reason };
+          if (!this.moveRefused(order.clOrdId, reason))
+            this.lastPairRefusal = { instrument: pair.instrument, reason };
           this.changed();
+        } else if (!order.replayed) {
+          this.moveRefused(order.clOrdId, reason);
         }
         break;
       }
@@ -1618,7 +1679,10 @@ export class OrdersClient {
         break;
       case 'sessionClosed':
         // The session ended: its pending requests are unconfirmed (P1).
-        if (!order.replayed) this.unconfirm(order.session);
+        if (!order.replayed) {
+          this.unconfirm(order.session);
+          this.move = null;
+        }
         if (!order.replayed && order.closeReason === 'takenOver') this.wasTakenOver();
         this.changed();
         break;

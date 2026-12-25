@@ -9,7 +9,7 @@ import type { LostTrigger, TriggerNote, TriggerShape } from '../store/account';
 import type { MarketStore } from '../store/market';
 import { formatQuantity, showPrice } from '../units';
 import type { TriggerRow } from '../wire/orders';
-import type { Unknown } from '../wire/messages';
+import type { InstrumentId, Unknown } from '../wire/messages';
 import { ConfirmBar } from './ConfirmBar';
 import { useStoreKey } from './hooks';
 import { sideBadge } from './sideBadge';
@@ -93,11 +93,22 @@ function firedText(market: MarketStore, n: TriggerNote): string {
   return `fired ${shown} of ${formatQuantity(n.row.qty, lot)}${clip}`;
 }
 
-export function OpenTriggers({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
+export function OpenTriggers({
+  orders,
+  market,
+  only = null,
+  inTab = false,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  only?: InstrumentId | null;
+  /** In a tab of its own, which names it: the heading is for screen readers. */
+  inTab?: boolean;
+}) {
   useOrdersVersion(orders);
   useAccountKey(orders, 'triggers');
   useAccountKey(orders, 'session');
-  const rows = orders.account.openTriggers();
+  const rows = orders.account.openTriggers().filter((t) => only === null || t.instrument === only);
   const notes = orders.account.triggerEvents().slice(0, 5);
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -126,7 +137,7 @@ export function OpenTriggers({ orders, market }: { orders: OrdersClient; market:
       }}
     >
       {/* The open triggers have their own h2, as each Portfolio panel. */}
-      <div className={`${ui.tabs} ${ui.flush}`}>
+      <div className={inTab ? ui.srOnly : `${ui.tabs} ${ui.flush}`}>
         <h2 ref={heading} tabIndex={-1} className={`${ui.tab} ${ui.tabHeading}`}>
           Open triggers
         </h2>
