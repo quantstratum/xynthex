@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.39] - 2026-12-25
+
 ### Added
 
 - On a phone the Trade screen keeps Buy and Sell at the bottom of the page: they lead to the order ticket with that side chosen, and go while the ticket is in view.
