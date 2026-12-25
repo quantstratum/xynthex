@@ -14,10 +14,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import { impliedVol, MIN_TIME_VALUE } from '../src/store/black76';
-import { derivedOf, MARK_TITLE, shownOf, SMILE_TITLE } from '../src/store/greeks';
+import { derivedOf, MARK_TITLE, PAIR_TITLE, shownOf, SMILE_TITLE } from '../src/store/greeks';
 import type { Instrument, MarketStore } from '../src/store/market';
 import { ivAtStrike } from '../src/store/volMath';
-import { OptionsChain } from '../src/ui/OptionsChain';
+import { atmIv, OptionsChain } from '../src/ui/OptionsChain';
 import { positionDelta } from '../src/ui/Trading';
 import { formatGeometry, publishedFromWire } from '../src/units';
 import { definition, FakeNet, FakeTimers, released } from './fake';
@@ -157,12 +157,41 @@ describe('the wings show smile values on both legs (QA 83)', () => {
     expect(put?.model).toBe(true);
     expect(formatGeometry(put?.delta, 2)).toBe('-1.00');
   });
-  it('near the money each leg keeps the IV of its own mark', () => {
-    for (const pc of ['Call', 'Put'] as const) {
-      const d = shown(s, 1000, pc);
-      expect(d?.model).toBe(false);
-      expect(d?.iv).toBe(derivedOf(s, at(1000, pc), p(FORWARD), NOW)?.iv);
+  it("both legs of a strike show the out of the money option's IV", () => {
+    // The forward is 1007.03: the put is out of the money at 1000, the call at 1010.
+    for (const [k, otm, itm] of [
+      [1000, 'Put', 'Call'],
+      [1010, 'Call', 'Put'],
+    ] as const) {
+      const iv = derivedOf(s, at(k, otm), p(FORWARD), NOW)?.iv;
+      expect(iv).toBeDefined();
+      expect(derivedOf(s, at(k, itm), p(FORWARD), NOW)?.iv).not.toBe(iv);
+      expect(shown(s, k, otm)).toMatchObject({ iv, model: false, paired: false });
+      expect(shown(s, k, itm)).toMatchObject({ iv, model: false, paired: true });
+      expect((shown(s, k, 'Call')?.delta ?? 0) - (shown(s, k, 'Put')?.delta ?? 0)).toBeCloseTo(
+        1,
+        12,
+      );
     }
+  });
+  it('with no IV on the out of the money option, the other keeps its own', () => {
+    const half = market({ ...MARKS, 1000: ['11.388434', null] });
+    expect(shown(half, 1000, 'Call')).toMatchObject({
+      iv: derivedOf(half, at(1000, 'Call'), p(FORWARD), NOW)?.iv,
+      model: false,
+      paired: false,
+    });
+  });
+  it("the ATM IV is the ATM row's", () => {
+    const rows = STRIKES.map((k) => ({
+      strike: p(String(k)),
+      call: at(k, 'Call') ?? null,
+      put: at(k, 'Put') ?? null,
+    }));
+    const atm = atmIv(s, rows, p(FORWARD), NOW);
+    // 1010 is the nearest strike to the forward.
+    expect(atm).toBe(shown(s, 1010, 'Call')?.iv);
+    expect(atm).toBe(shown(s, 1010, 'Put')?.iv);
   });
   it('no IV anywhere in the expiry: "—" on both legs, never one side only', () => {
     const none = market({ 940: ['67.027395', '0.000000'], 950: ['57.031632', null] });
@@ -308,7 +337,8 @@ describe('the chain cells (QA 83)', () => {
     expect(ivs[0]).toBe(ivs[1]);
     const atm = row('990');
     expect(atm.some((td) => td.dataset.model === 'true')).toBe(false);
-    expect(atm.filter((td) => td.title === MARK_TITLE).length).toBe(10);
+    expect(atm.filter((td) => td.title === MARK_TITLE).length).toBe(5);
+    expect(atm.filter((td) => td.title === PAIR_TITLE).length).toBe(5);
     // The contract panel of the 940 call: the same smile values, set apart.
     const panel = within(screen.getByRole('region', { name: 'contract' }));
     const tiles = panel.getAllByTitle(SMILE_TITLE);

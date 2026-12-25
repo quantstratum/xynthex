@@ -71,12 +71,6 @@ export function riskReversal(
 export const volPoints = (iv: number | null | undefined): number | null =>
   iv === null || iv === undefined ? null : iv * 100;
 
-/** The mean of the IVs there are (the ATM call and put), or null with none. */
-export function meanIv(ivs: readonly (number | null | undefined)[]): number | null {
-  const v = ivs.filter((x): x is number => x !== null && x !== undefined);
-  return v.length === 0 ? null : v.reduce((a, b) => a + b, 0) / v.length;
-}
-
 /**
  * The skew at one strike in volatility points, call IV less put IV: the
  * same convention as the risk reversal (call less put).

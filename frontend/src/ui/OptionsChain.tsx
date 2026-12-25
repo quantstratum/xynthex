@@ -35,8 +35,15 @@ import {
 import type { MarketClient } from '../client/market';
 import type { OrdersClient } from '../client/orders';
 import type { Derived } from '../store/black76';
-import { deriveCached, derivedOf, shownOf, shownTitle, type Shown } from '../store/greeks';
-import { formatAxis, meanIv, skewPoints, skewRange, volChange, volPoints } from '../store/volMath';
+import {
+  deriveCached,
+  derivedOf,
+  otherLeg,
+  shownOf,
+  shownTitle,
+  type Shown,
+} from '../store/greeks';
+import { formatAxis, skewPoints, skewRange, volChange, volPoints } from '../store/volMath';
 import {
   atmIndex,
   atmWithBand,
@@ -533,6 +540,9 @@ function ContractPanel({
 }) {
   useStoreKey(store, `book:${i.id}`);
   useStoreKey(store, `mark:${i.id}`);
+  // An in the money contract's IV is the one of the strike's other option.
+  const other = otherLeg(store, i)?.id;
+  useStoreKey(store, other === undefined ? 'none' : `mark:${other}`);
   const top = store.top(i.id);
   const mark = store.mark(i.id);
   // As the chain's cells: from the smile when the mark has no IV (QA 83).
@@ -648,7 +658,7 @@ function ContractPanel({
   );
 }
 
-/** ATM IV of an expiry (the mean of its ATM call and put IVs where both exist). */
+/** ATM IV of an expiry, as its chain row shows it: the out of the money option's, else the other's. */
 export function atmIv(
   store: MarketStore,
   rows: readonly ChainRow[],
@@ -661,10 +671,9 @@ export function atmIv(
   );
   const r = rows[at];
   if (r === undefined) return null;
-  return meanIv([
-    derivedOf(store, r.call, forward, now)?.iv,
-    derivedOf(store, r.put, forward, now)?.iv,
-  ]);
+  const call = derivedOf(store, r.call, forward, now)?.iv ?? null;
+  const put = derivedOf(store, r.put, forward, now)?.iv ?? null;
+  return inTheMoney('call', r.strike, forward) ? (put ?? call) : (call ?? put);
 }
 
 /**
@@ -811,17 +820,12 @@ const Smile = memo(function Smile({
   }
   const atm = atmIv(store, rows, forward, now);
   const { rr, bf } = riskReversal(calls, puts, atm);
-  // The selected contract's own IV (call or put), marked on the smile.
+  // The selected contract, marked on the smile at its strike's IV.
   const selRow = sr.find((r) => {
     const c = rows.find((x) => x.strike === r.strike);
     return selected !== null && (c?.call?.id === selected || c?.put?.id === selected);
   });
-  const selIv =
-    selRow === undefined
-      ? null
-      : rows.find((x) => x.strike === selRow.strike)?.call?.id === selected
-        ? selRow.callIv
-        : selRow.putIv;
+  const selIv = selRow?.mark?.iv ?? selRow?.callIv ?? selRow?.putIv ?? null;
   const point =
     selRow !== undefined && selIv !== null
       ? { x: geometryOf(selRow.strike), y: volPoints(selIv) ?? 0 }
@@ -1033,7 +1037,7 @@ const Smile = memo(function Smile({
           {tab === 'skew' && (
             <div className={styles.chartHost}>
               <XYChart
-                label={`IV skew for ${label}: call IV minus put IV by strike, in vol points (as the risk reversal)`}
+                label={`IV skew for ${label}: call IV minus put IV by strike, each from its own mark, in vol points (as the risk reversal)`}
                 x={x}
                 height="fill"
                 markX={forward === null ? null : geometryOf(forward)}
@@ -1117,8 +1121,9 @@ const Smile = memo(function Smile({
           <div>
             <dt className={ui.srOnly}>How these are worked out</dt>
             <dd className={styles.note}>
-              IV and greeks: inverted from mark with Black-76 using optionForward and time to
-              expiry, until the venue publishes them. Run open: the first marks this client saw.
+              IV and greeks: inverted with Black-76 from the mark of each strike's out of the money
+              option, using optionForward and time to expiry, until the venue publishes them. Run
+              open: the first marks this client saw.
             </dd>
           </div>
         </dl>
@@ -1737,7 +1742,7 @@ export function OptionsChain({
             ))}
             <span
               className={`${ui.badge} ${styles.derivedBadge}`}
-              title="IV and greeks are derived in the client (Black-76 on the mark; in italic, at the smile IV of the strike where the mark has none); open interest comes from the feed"
+              title="IV and greeks are derived in the client (Black-76 on the mark of each strike's out of the money option; in italic, at the smile IV of the strike where the mark has none); open interest comes from the feed"
             >
               Greeks · IV: derived
             </span>

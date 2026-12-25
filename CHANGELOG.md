@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.40] - 2026-12-25
+
+### Changed
+
+- The Chain shows one IV a strike: the one its out of the money option's mark gives, on the call and the put, and the greeks of both at that IV. An in the money mark is mostly intrinsic value, so its own IV moved with the last tick of the price. The contract panel, the ATM IV and the positions' delta follow; the Skew tab still compares the two options, each from its own mark.
+
 ## [1.2.39] - 2026-12-25
 
 ### Added
