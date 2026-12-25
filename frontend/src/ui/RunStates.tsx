@@ -430,6 +430,10 @@ export const AFTER_RELOAD = 'n/a after reload';
 const AFTER_RELOAD_TITLE =
   'Not available after a reload: this page did not see the run end, and the stream does not send it again';
 
+/** A stream's last fault is only that the run ended, which the page says already. */
+const isRunEnd = (fault: string): boolean =>
+  isSealRefusal(fault.replace(/^(server error|refused before welcome): /, ''));
+
 /** What the sealing modal says of the account in the ended run. */
 interface EndedAccount {
   readonly trading: boolean;
@@ -778,30 +782,23 @@ export function StartingOverlay({
   const book = selected !== null && store.instrumentState(selected) === 'live';
   const trading = orders.accountId() !== null;
   const account = trading && orders.account.hasSnapshot();
-  const order: [boolean, string, string][] = [
-    [socket, 'Socket open', `${location.protocol === 'https:' ? 'wss' : 'ws'}://…/ws`],
+  const listed = store.instrumentList().length;
+  // What each step found, in words of the market and not of the protocol.
+  const order: [boolean, string, string | null][] = [
+    [socket, 'Connected', null],
     [
       hello,
-      'hello sent',
-      `account token · ${w?.account === null ? 'operator' : `acct ${String(w?.account ?? '…')}`}`,
+      'Signed in',
+      w === null ? null : w.account === null ? 'operator' : `acct ${String(w.account)}`,
     ],
-    [
-      welcomed,
-      'welcome',
-      w === null
-        ? 'runId …'
-        : `runId ${shortRunId(w.runId)} · cashDecimals ${String(w.cashDecimals)}`,
-    ],
-    [
-      defs,
-      'Instrument definitions',
-      `${String(store.instrumentList().length)} · until definitionsEnd`,
-    ],
-    [book, 'Book snapshots', 'subscribe scope instruments'],
+    [welcomed, 'Run found', w === null ? null : shortRunId(w.runId)],
+    // The stream does not say how many will come: only those in are counted.
+    [defs, 'Instruments', listed === 0 ? null : String(listed)],
+    [book, 'Order books', null],
   ];
-  if (trading) order.push([account, 'Account snapshot', 'openSession · subscribe account']);
+  if (trading) order.push([account, 'Account', null]);
   const firstOpen = order.findIndex(([d]) => !d);
-  const steps = order.map(([d, label, detail], n): [Step, string, string] => [
+  const steps = order.map(([d, label, detail], n): [Step, string, string | null] => [
     d ? 'done' : n === firstOpen ? 'now' : 'todo',
     label,
     detail,
@@ -826,7 +823,7 @@ export function StartingOverlay({
               {next ? 'Next run is starting' : 'Connecting to the run'}
             </span>
             <span className={`${ui.num} ${styles.headSub} ${styles.startingText}`}>
-              run {w === null ? '…' : shortRunId(w.runId)} · protocol {String(w?.protocol ?? 1)}
+              run {w === null ? '…' : shortRunId(w.runId)}
             </span>
           </span>
         </div>
@@ -849,7 +846,9 @@ export function StartingOverlay({
                 {state === 'done' ? '✓' : state === 'now' ? '•' : '·'}
               </span>
               <span className={`${ui.label} ${styles.stepLabel}`}>{label}</span>
-              <span className={`${ui.num} ${styles.stepDetail}`}>{detail}</span>
+              {detail !== null && (
+                <span className={`${ui.num} ${styles.stepDetail}`}>{detail}</span>
+              )}
               <span className={styles.srOnly}>
                 {state === 'done' ? ' (done)' : state === 'now' ? ' (in progress)' : ' (to do)'}
               </span>
@@ -1150,7 +1149,7 @@ export function ReconnectBanner({
           {cod ?? ''}
           {ownTriggers > 0 &&
             ` The order session's ${String(ownTriggers)} stops and TP/SL are cancelled when it closes; they are listed to place again after the reconnect.`}
-          {fault !== null && ` Last fault: ${fault}.`}
+          {fault !== null && !isRunEnd(fault) && ` Last fault: ${fault}.`}
         </span>
       </span>
       <button

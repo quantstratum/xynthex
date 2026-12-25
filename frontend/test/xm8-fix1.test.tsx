@@ -743,7 +743,11 @@ describe('run states', () => {
     render(<StartingOverlay market={market} orders={orders} selected={null} />);
     const steps = screen.getAllByRole('listitem').map((li) => li.dataset.step);
     expect(steps.slice(0, 4)).toEqual(['done', 'done', 'done', 'now']);
-    expect(screen.getByText('run c91e · protocol 1')).toBeTruthy();
+    expect(screen.getByText('run c91e')).toBeTruthy();
+    const card = screen.getByRole('dialog').textContent;
+    expect(card).toMatch(/Connected.*Signed in.*Run found.*Instruments.*Order books/);
+    // Words of the market, not the protocol's messages.
+    expect(card).not.toMatch(/hello|welcome|runId|cashDecimals|definitionsEnd|subscribe|protocol/);
   });
 
   it('the starting card says when the run waits for a verification (XM8-21)', () => {

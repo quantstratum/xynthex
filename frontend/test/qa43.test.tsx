@@ -10,7 +10,7 @@ import { OrdersClient } from '../src/client/orders';
 import { runBars, type Candle } from '../src/store/candles';
 import { onlyLastBar, type Pushed } from '../src/ui/chart/CandleChart';
 import { OptionsChain } from '../src/ui/OptionsChain';
-import { SealingModal } from '../src/ui/RunStates';
+import { ReconnectBanner, SealingModal } from '../src/ui/RunStates';
 import type { Lots, Ticks } from '../src/units';
 import { definition, FakeNet, FakeTimers } from './fake';
 
@@ -91,6 +91,26 @@ describe('T6: the gateway reason in the sealing dialog', () => {
     });
     render(<SealingModal market={market} orders={orders} selected={null} />);
     expect(screen.getByText('The gateway answered: Unsupported.')).toBeTruthy();
+  });
+});
+
+describe('T8: the last fault in the reconnect notice', () => {
+  const lost = (reason: string) => {
+    const { market, orders, ms } = pair();
+    act(() => {
+      ms.emit(refused(reason));
+      ms.drop();
+    });
+    render(<ReconnectBanner market={market} orders={orders} />);
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeTruthy();
+  };
+  it("the run's end is not a fault", () => {
+    lost('RunEnded:sealing');
+    expect(screen.queryByText(/Last fault/)).toBeNull();
+  });
+  it('another reason is said', () => {
+    lost('Unsupported');
+    expect(screen.getByText(/Last fault: server error: Unsupported\./)).toBeTruthy();
   });
 });
 
