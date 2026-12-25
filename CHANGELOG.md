@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.46] - 2026-12-25
+
 ### Fixed
 
 - Who signed in while a run was sealing was left without an order session in the next run, and could not open one by hand until a reload (QA N86).
