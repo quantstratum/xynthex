@@ -575,6 +575,12 @@ describe('QA 53: the smile metrics fit a 1440 x 757 screen', () => {
 // A TP/SL just placed closed its dialog and nothing else on the page
 // changed: no line on the chart, no count, no word in the row.
 describe('a placed TP/SL is in view', () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      {} as unknown as CanvasRenderingContext2D,
+    );
+  });
+
   const leg = (triggerId: string, op: string, level: string) => ({
     type: 'openTrigger',
     seq: '20',
