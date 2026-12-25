@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Modify, in the open orders, is as tall as Cancel beside it: 26 px, and 44 px on a phone to press (it was 16 px, QA N88).
+
+### Changed
+
+- On a phone a row's buttons are drawn 32 px high and still pressed over 44 px, so those of two rows no longer touch.
+- Buttons are in the interface font everywhere, and secondary ones stand out from a dialog.
+- Account events: only rejections, forced closes, liquidations and run changes are colored.
+
 ## [1.2.48] - 2026-12-25
 
 ### Fixed
