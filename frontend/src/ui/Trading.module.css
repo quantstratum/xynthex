@@ -680,9 +680,10 @@ table td.sideCell {
   align-items: stretch;
 }
 
-/* Open orders, as the frames draw them: Modify a text link, Cancel outlined in sell red. */
+/* A text link in a line: 24 px to press (QA N88), the line's height kept. */
 .linkButton {
-  padding: 0 6px;
+  margin-block: -4px;
+  padding: 4px 6px;
   border: 0;
   background: none;
   color: var(--accent-text);
@@ -695,6 +696,14 @@ table td.sideCell {
 .linkButton:disabled {
   color: var(--text-muted);
   cursor: default;
+}
+/* Open orders, as the frames draw them: Modify reads as a link, in a button
+   as tall as Cancel beside it (QA N88), Cancel outlined in the error color. */
+.modifyButton {
+  padding-inline: 6px;
+}
+.modifyButton:not(:disabled) {
+  color: var(--accent-text);
 }
 .cancelButton:not(:disabled) {
   border-color: var(--status-error);

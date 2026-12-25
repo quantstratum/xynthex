@@ -2414,7 +2414,7 @@ function OpenOrderRow({
         <button
           type="button"
           ref={modify}
-          className={styles.linkButton}
+          className={`${ui.button} ${ui.ghostButton} ${ui.small} ${styles.modifyButton}`}
           aria-label={`modify ${o.orderId.toString()}`}
           disabled={!open || ended || replacing !== undefined || i === null || closed !== null}
           title={closed ?? undefined}
