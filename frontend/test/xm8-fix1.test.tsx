@@ -3161,7 +3161,7 @@ describe('delta review', () => {
         retryAt={timers.now() + 5_000}
       />,
     );
-    expect(screen.getByLabelText('retrying').textContent).toMatch(/next in 5 s$/);
+    expect(screen.getByLabelText('retrying').textContent).toMatch(/^Retrying in 5 s · attempt 1/);
   });
 
   it('spot is out of the Positions count and the total uPnL', () => {
