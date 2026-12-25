@@ -59,8 +59,12 @@ export const derivedNow = (store: MarketStore, i: Instrument | null | undefined)
       );
 
 /**
- * IV and greeks as shown (QA 83): from the mark when it has an implied
- * volatility, else `model`: Black-76 at the smile's IV for the strike.
+ * IV and greeks as shown: one IV a strike, the one its out of the money
+ * option's mark gives (`isOtm`), for the call and the put. The in the money
+ * mark is mostly intrinsic: a tick of it moves the IV it inverts to by
+ * far more than the market does, so the two legs of a strike disagreed.
+ * With no IV there, the leg's own mark, else `model` (QA 83): Black-76 at
+ * the smile's IV for the strike.
  *
  * A mark with no volatility (at or below intrinsic, zero, or under the
  * least time value: black76.ts) is common in the wings: a deep ITM call
@@ -74,13 +78,18 @@ export const derivedNow = (store: MarketStore, i: Instrument | null | undefined)
 export interface Shown extends Derived {
   /** The values are Black-76 at the smile's IV for the strike, not solved from the mark. */
   readonly model: boolean;
+  /** The IV is the one of the other option of the strike, the out of the money one. */
+  readonly paired: boolean;
 }
 
-/** The titles of a shown greek: from the mark, or from the smile. */
+/** The titles of a shown greek: from the mark, from the strike's other option, or from the smile. */
 export const MARK_TITLE = 'Derived: Black-76 on the mark and the forward';
 export const SMILE_TITLE =
   'Model: the mark has no implied volatility (at or below intrinsic, or too little time value); Black-76 at the smile IV for this strike';
-export const shownTitle = (d: Shown | null): string => (d?.model ? SMILE_TITLE : MARK_TITLE);
+export const PAIR_TITLE =
+  "Derived: Black-76 on the forward at the IV of this strike's out of the money option";
+export const shownTitle = (d: Shown | null): string =>
+  d?.model ? SMILE_TITLE : d?.paired ? PAIR_TITLE : MARK_TITLE;
 
 // The options of one expiry and underlying, by strike, kept per listing
 // (`instrumentList` keeps its array until the listing changes).
@@ -103,6 +112,23 @@ function expiryOptions(store: MarketStore, i: Instrument): readonly Instrument[]
   return groups.get(`${i.underlying ?? ''}|${i.expiry.toString()}`) ?? [];
 }
 
+/** Whether `i`'s mark gives its strike's IV: a call at or above the forward, a put below (ECON 6.6.1). */
+const isOtm = (i: Instrument & { kind: 'Option' }, forward: PublishedDecimal): boolean =>
+  i.putCall === 'Call'
+    ? compareDecimal(i.strike, forward) >= 0
+    : compareDecimal(i.strike, forward) < 0;
+
+/** The other option of `i`'s strike (its put or its call), or undefined. */
+export const otherLeg = (
+  store: MarketStore,
+  i: Instrument | null | undefined,
+): Instrument | undefined =>
+  i?.kind !== 'Option'
+    ? undefined
+    : expiryOptions(store, i).find(
+        (o) => o.kind === 'Option' && o.strike === i.strike && o.putCall !== i.putCall,
+      );
+
 /**
  * The smile's IV at `i`'s strike: per strike, the IV of the out of the
  * money leg's mark (the side the engine inverts, ECON 6.6.1; a call at or
@@ -120,10 +146,7 @@ export function smileIvAt(
   for (const o of expiryOptions(store, i)) {
     const iv = derivedOf(store, o, forward, now)?.iv ?? null;
     if (iv === null) continue;
-    const otm =
-      o.putCall === 'Call'
-        ? compareDecimal(o.strike, forward) >= 0
-        : compareDecimal(o.strike, forward) < 0;
+    const otm = isOtm(o, forward);
     const node = ivs.get(o.strike) ?? { otm: null, itm: null };
     ivs.set(o.strike, otm ? { ...node, otm: iv } : { ...node, itm: iv });
   }
@@ -135,23 +158,33 @@ export function smileIvAt(
   return ivAtStrike(nodes, solverNumber(exact(i.strike)));
 }
 
-/** IV and greeks of `i` as shown: from its mark, else from the smile (`model`); null as `derivedOf` with no smile. */
+/**
+ * IV and greeks of `i` as shown: at the IV of its strike's out of the money
+ * option, else from its mark, else from the smile (`model`); null as
+ * `derivedOf` with no smile.
+ */
 export function shownOf(
   store: MarketStore,
   i: Instrument | null | undefined,
   forward: PublishedDecimal | null,
   now: bigint | null,
 ): Shown | null {
-  const d = derivedOf(store, i, forward, now);
-  if (d !== null) return { ...d, model: false };
   if (i?.kind !== 'Option' || forward === null || now === null || i.expiry <= now) return null;
   // A strike with no mark yet is not shown as a model value: the chain
   // waits for the mark, as before.
   if (store.mark(i.id) === null) return null;
+  const at = (vol: number): Derived | null =>
+    deriveAtVol(exact(forward), exact(i.strike), vol, i.expiry - now, i.putCall === 'Call');
+  if (!isOtm(i, forward)) {
+    const strikeIv = derivedOf(store, otherLeg(store, i), forward, now)?.iv;
+    const p = strikeIv === undefined ? null : at(strikeIv);
+    if (p !== null) return { ...p, model: false, paired: true };
+  }
+  const d = derivedOf(store, i, forward, now);
+  if (d !== null) return { ...d, model: false, paired: false };
   const vol = smileIvAt(store, i, forward, now);
-  if (vol === null) return null;
-  const m = deriveAtVol(exact(forward), exact(i.strike), vol, i.expiry - now, i.putCall === 'Call');
-  return m === null ? null : { ...m, model: true };
+  const m = vol === null ? null : at(vol);
+  return m === null ? null : { ...m, model: true, paired: false };
 }
 
 /** `shownOf` with the forward and the time read from the store, as `derivedNow`. */
