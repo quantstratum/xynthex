@@ -1180,7 +1180,7 @@ function KeyRows({
             <button
               ref={revoke}
               type="button"
-              className={`${ui.button} ${ui.small} ${styles.ghost}`}
+              className={`${ui.button} ${ui.small} ${ui.ghostButton}`}
               aria-label={`Revoke ${k.label}`}
               disabled={busy}
               onClick={onAsk}
@@ -1241,14 +1241,14 @@ function RevokeConfirm({
         <button
           ref={cancel}
           type="button"
-          className={`${ui.button} ${ui.small} ${styles.ghost}`}
+          className={`${ui.button} ${ui.small} ${ui.ghostButton}`}
           onClick={onCancel}
         >
           Cancel
         </button>
         <button
           type="button"
-          className={`${ui.button} ${ui.small} ${ui.sellButton}`}
+          className={`${ui.button} ${ui.small} ${ui.dangerButton}`}
           onClick={onConfirm}
         >
           Revoke

@@ -122,8 +122,16 @@
   opacity: 0.5;
 }
 
-/* Buttons. */
+/* Buttons (Figma Button 4:177). A kind sets the fills; the states below
+   read them. The states add no specificity (:where), so a class of a view
+   that sets its own background keeps it in every state. */
 .button {
+  --fill: var(--accent-default);
+  --fill-hover: var(--accent-hover);
+  --fill-pressed: var(--accent-pressed);
+  --edge: transparent;
+  --edge-hover: transparent;
+  --sheen: var(--button-sheen);
   /* An <a> styled as a button is content-box by default: with .block its
      padding put it 24 px wider than the <button>s beside it. */
   box-sizing: border-box;
@@ -132,57 +140,99 @@
   justify-content: center;
   gap: var(--space-6);
   height: var(--size-control);
-  padding: 0 var(--space-12);
-  border: 1px solid transparent;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
   border-radius: var(--radius-sm);
-  background: var(--accent-default);
+  background: var(--fill);
+  box-shadow: inset 0 1px 0 var(--sheen);
   color: var(--text-on-accent);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 18px;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background-color 150ms,
+    box-shadow 150ms;
+}
+.button:where(:hover:not(:disabled, [data-shut])) {
+  border-color: var(--edge-hover);
+  background: var(--fill-hover);
+}
+.button:where(:active:not(:disabled, [data-shut])) {
+  background: var(--fill-pressed);
+  box-shadow: none;
+}
+/* The gap keeps the ring apart from the accent fill, close to its color. */
+.button:focus-visible {
+  outline-width: 2px;
 }
 .button:disabled,
 .button[data-shut] {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: 0.4;
+}
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
 }
 .secondaryButton {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
+  --fill: var(--bg-elevated);
+  --fill-hover: var(--bg-hover);
+  --fill-pressed: var(--bg-inset);
+  --edge: var(--border-default);
+  --edge-hover: var(--border-strong);
+  --sheen: transparent;
   color: var(--text-primary);
 }
 /* A quiet action beside a primary one (Figma Button Ghost): no fill, no border. */
 .ghostButton {
-  background: none;
-  border-color: transparent;
+  --fill: transparent;
+  --fill-hover: var(--bg-hover);
+  --fill-pressed: var(--bg-inset);
+  --sheen: transparent;
   color: var(--text-secondary);
 }
 .ghostButton:hover:not(:disabled) {
-  background: var(--bg-hover);
   color: var(--text-primary);
 }
 .small {
   height: var(--size-control-sm);
-  padding: 0 var(--space-8);
+  padding: 0 10px;
   font-size: 12px;
   font-weight: 500;
   line-height: 16px;
 }
 .buyButton {
-  background: var(--buy-default);
+  --fill: var(--buy-default);
+  --fill-hover: var(--buy-hover);
+  --fill-pressed: var(--buy-pressed);
   color: var(--text-on-side);
 }
 .sellButton {
-  background: var(--sell-default);
+  --fill: var(--sell-default);
+  --fill-hover: var(--sell-hover);
+  --fill-pressed: var(--sell-pressed);
+  color: var(--text-on-side);
+}
+/* What cannot be undone: the error color, never the sell one. */
+.dangerButton {
+  --fill: var(--status-error);
+  --fill-hover: var(--error-hover);
+  --fill-pressed: var(--error-pressed);
   color: var(--text-on-side);
 }
 .block {
   width: 100%;
 }
+/* The ticket, the login and dialogs. */
 .large {
   height: 40px;
+  padding: 0 16px;
+  gap: var(--space-8);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 /* Underline tabs (panel headers) and segment tabs (compact switches). */

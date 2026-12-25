@@ -104,6 +104,19 @@
   color-scheme: dark;
   --option-itm: #8f80ff24;
   --option-atm: #f5b83d;
+  /* Buttons: hover and pressed fills. The accent, and every fill in Light,
+     goes darker on hover, and the dark side fills press by 10 %, so the
+     text on them stays at least 4.5:1 (test/tokens.test.ts). */
+  --accent-hover: #6353dd;
+  --accent-pressed: #5c4dcf;
+  --buy-hover: #38c999;
+  --buy-pressed: #1fb080;
+  --sell-hover: #f5627b;
+  --sell-pressed: #dc4961;
+  --error-hover: #f5627b;
+  --error-pressed: #dc4961;
+  /* The light on the top edge of a filled button. */
+  --button-sheen: #ffffff24;
 }
 
 :root[data-theme='cvd'] {
@@ -126,6 +139,10 @@
      simulated deuteranopia and protanopia (test/tokens.test.ts). */
   --chart-ema-slow: #ad7373;
   --chart-vwap: #ffff66;
+  --buy-hover: #50a5ff;
+  --buy-pressed: #378ce6;
+  --sell-hover: #ffa933;
+  --sell-pressed: #e68f19;
 }
 
 :root[data-theme='light'] {
@@ -179,6 +196,14 @@
   --option-itm: #6e5cf61a;
   /* 5.2:1 for the ATM badge on its tint over the inset rows (#8b6205 gave 4.3). */
   --option-atm: #7a5604;
+  --accent-hover: #5140ca;
+  --accent-pressed: #4c3cbc;
+  --buy-hover: #097652;
+  --buy-pressed: #086e4c;
+  --sell-hover: #b82a46;
+  --sell-pressed: #ab2742;
+  --error-hover: #b22944;
+  --error-pressed: #a62740;
 }
 
 /* The names the views before XM8-02 use, on the new tokens. */

@@ -119,7 +119,7 @@ export function ConfirmBar({
         </button>
         <button
           type="button"
-          className={`${ui.button} ${ui.small} ${ui.sellButton}`}
+          className={`${ui.button} ${ui.small} ${ui.dangerButton}`}
           onClick={onConfirm}
         >
           {action}

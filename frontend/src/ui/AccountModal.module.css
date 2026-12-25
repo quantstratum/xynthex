@@ -337,15 +337,6 @@
   text-overflow: ellipsis;
 }
 /* A quiet button: no fill until hovered. */
-.ghost {
-  border-color: transparent;
-  background: none;
-  color: var(--text-secondary);
-}
-.ghost:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
 .confirmRow td {
   height: auto;
   padding: 0;
