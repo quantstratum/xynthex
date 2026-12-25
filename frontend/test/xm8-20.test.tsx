@@ -49,19 +49,17 @@ const media = (text: string, query: string, needle: string): string => {
   return '';
 };
 
-describe('the protocol mismatch card names what the gateway sent', () => {
-  it('"sent welcome with protocol 2"', () => {
+describe('the protocol mismatch card says which side is behind', () => {
+  it('the venue ahead: the page is older', () => {
     render(<TokenGate onToken={() => undefined} error="Unsupported" sentProtocol={2} />);
     const card = screen.getByRole('region', { name: 'protocol mismatch' });
-    expect(card.textContent).toMatch(
-      /This client speaks protocol 1; the gateway sent welcome with protocol 2\. Reload/,
-    );
+    expect(card.textContent).toMatch(/This page is older than the venue it connects to\. Reload/);
   });
 
-  it('without the number it keeps the short wording', () => {
-    render(<TokenGate onToken={() => undefined} error="Unsupported" />);
+  it('the venue behind: the page is not called older', () => {
+    render(<TokenGate onToken={() => undefined} error="Unsupported" sentProtocol={0} />);
     expect(screen.getByRole('region', { name: 'protocol mismatch' }).textContent).toMatch(
-      /the gateway does not\. Reload/,
+      /are of different versions\. Reload/,
     );
   });
 });
