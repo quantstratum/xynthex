@@ -32,9 +32,9 @@ import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
 import { useStoreKey } from './hooks';
 import { loopTab, tabStops, usePopover } from './popover';
-import { triggerOp, useOrdersVersion } from './StopTab';
+import { triggerOp, useAccountKey, useOrdersVersion } from './StopTab';
 import { acrossText, showValue, sourceValue, triggerCrossed } from './triggerCross';
-import { rejectText } from './triggerText';
+import { cancelName, protecting, rejectText, triggerShort } from './triggerText';
 import popover from './popover.module.css';
 import ui from './ui.module.css';
 
@@ -442,7 +442,9 @@ export function tpSlPlace(
     position: 'fixed',
     left: 'auto',
     right: Math.max(8, win.innerWidth - r.right),
-    width: 240,
+    // The padding and border are in its size: on a phone its end was past the window.
+    boxSizing: 'border-box',
+    width: 266,
     maxWidth: 'calc(100vw - 16px)',
     overflowY: 'auto',
     padding: 12,
@@ -515,6 +517,84 @@ function GoneWatch({
   return <span ref={mark} hidden />;
 }
 
+/**
+ * The triggers that already protect the position, each with its Cancel:
+ * without them a second pair was placed over the first by mistake.
+ */
+function Existing({
+  orders,
+  market,
+  instrument: i,
+  lots,
+  panel,
+}: {
+  orders: OrdersClient;
+  market: MarketStore;
+  instrument: Instrument;
+  lots: bigint;
+  panel: RefObject<HTMLDivElement | null>;
+}) {
+  useAccountKey(orders, 'triggers');
+  const rows = protecting(i, lots, orders.account.openTriggers());
+  const list = useRef<HTMLUListElement>(null);
+  // A cancelled row leaves with its focused Cancel: the focus stays in the dialog.
+  const had = useRef(false);
+  useEffect(() => {
+    if (!had.current || document.activeElement !== document.body) return;
+    had.current = false;
+    (
+      list.current?.querySelector<HTMLElement>('button:not(:disabled)') ??
+      panel.current?.querySelector('input')
+    )?.focus();
+  }, [rows.length, panel]);
+  if (rows.length === 0) return null;
+  return (
+    <div role="group" aria-label="open TP/SL" className={popover.existing}>
+      <ul
+        ref={list}
+        onFocus={() => {
+          had.current = true;
+        }}
+        onBlur={(e) => {
+          if (e.relatedTarget !== null) had.current = false;
+        }}
+      >
+        {rows.map((t) => {
+          const own = t.session === orders.account.currentSession();
+          const pending = orders.cancelTriggerPending(t.clOrdId);
+          return (
+            <li key={t.triggerId.toString()}>
+              <span className={ui.num}>
+                {triggerShort(t)} {showPrice(t.level, i.tick)} × {showQuantity(t.qty, i.lot)}
+              </span>
+              <button
+                type="button"
+                className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
+                aria-disabled={!own || pending}
+                disabled={!own}
+                aria-label={cancelName(market, t)}
+                title={
+                  own
+                    ? 'Cancel this trigger'
+                    : `Placed by session ${String(t.session)}: cancel it there`
+                }
+                onClick={() => {
+                  if (!pending) orders.cancelTrigger(t.clOrdId);
+                }}
+              >
+                Cancel
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <span className={ui.caption}>
+        A new TP/SL is added to these: cancel them to replace them.
+      </span>
+    </div>
+  );
+}
+
 export function TpSl({
   orders,
   market,
@@ -548,6 +628,10 @@ export function TpSl({
   }, [setAt]);
   usePopover(at !== null, close, button, panel);
   const open = at !== null;
+  // The first price, not the Cancel of an open trigger above it.
+  useEffect(() => {
+    if (open) panel.current?.querySelector('input')?.focus();
+  }, [open]);
   // The height it opened with, above its button: its top stays where that
   // put it (`tpSlPlace`).
   const opened = useRef<number | null>(null);
@@ -645,6 +729,7 @@ export function TpSl({
           >
             <GoneWatch closing={closing} onGone={onGone} />
             <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL {i.symbol}</p>
+            <Existing orders={orders} market={market} instrument={i} lots={lots} panel={panel} />
             <TpSlFields
               orders={orders}
               market={market}

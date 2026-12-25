@@ -25,6 +25,7 @@ import { CandleChart, lastBarOutOfView, stackTags } from '../src/ui/chart/Candle
 import { Fills, OrderHistory, simTimeTitle } from '../src/ui/Trading';
 import { capText, legsAcross, TpSl, tpSlPlace, tpSlQtyProblem, tpSlTickets } from '../src/ui/TpSl';
 import { showValue } from '../src/ui/triggerCross';
+import { protectionText, triggerShort } from '../src/ui/triggerText';
 import { definition, FakeNet, FakeTimers } from './fake';
 
 // What the chart was told: series options, price lines and their
@@ -568,5 +569,82 @@ describe('QA 53: the smile metrics fit a 1440 x 757 screen', () => {
     expect(rule('.smileStats > div:not(:last-child) > dd')).toMatch(/white-space: nowrap;/);
     // The note under them scrolls with the panel, never pushed past it unseen.
     expect(css).toMatch(/\.smileStats \{\s*min-height: 0;\s*overflow-y: auto;/);
+  });
+});
+
+// A TP/SL just placed closed its dialog and nothing else on the page
+// changed: no line on the chart, no count, no word in the row.
+describe('a placed TP/SL is in view', () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      {} as unknown as CanvasRenderingContext2D,
+    );
+  });
+
+  const leg = (triggerId: string, op: string, level: string) => ({
+    type: 'openTrigger',
+    seq: '20',
+    t: '20000',
+    status: 'open',
+    triggerId,
+    clOrdId: triggerId,
+    session: 3,
+    instrument: 42,
+    side: 'sell',
+    qty: '1',
+    source: 'mark',
+    op,
+    level,
+    ordType: 'market',
+    price: '0',
+    tif: '',
+    reduceOnly: true,
+    oco: '1',
+  });
+
+  it('the chart draws a line at each level, and takes it away with its trigger', () => {
+    const { orders, s } = session();
+    s.emit(leg('1', 'atOrAbove', '101000'));
+    s.emit(leg('2', 'atOrBelow', '99000'));
+    const from = seen.lines.length;
+    render(<CandleChart store={chartStore(5)} orders={orders} id={42} />);
+    const prices = () => seen.lines.slice(from).map((l) => l.options[0]?.['price']);
+    expect(prices()).toContain(1010);
+    expect(prices()).toContain(990);
+    const again = seen.lines.length;
+    act(() => {
+      s.emit({ ...leg('2', 'atOrBelow', '99000'), seq: '21', status: 'cancelled' });
+    });
+    const after = seen.lines.slice(again).map((l) => l.options[0]?.['price']);
+    expect(after).toContain(1010);
+    expect(after).not.toContain(990);
+  });
+
+  it('the dialog lists what is open, with its Cancel, and starts in the first price', () => {
+    const { orders, s } = session();
+    s.emit(leg('1', 'atOrAbove', '101000'));
+    s.emit(leg('2', 'atOrBelow', '99000'));
+    render(<TpSl orders={orders} market={market} instrument={perp} lots={1n} />);
+    fireEvent.click(screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' }));
+    const list = screen.getByRole('group', { name: 'open TP/SL' });
+    expect([...list.querySelectorAll('li > span')].map((x) => x.textContent)).toEqual([
+      'TP 1,010.00 × 1',
+      'SL 990.00 × 1',
+    ]);
+    expect(document.activeElement).toBe(screen.getByLabelText('take profit price'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sell stop XYZ-PERP at 990.00' }));
+    expect(sent(s, 'cancelTrigger')).toHaveLength(1);
+  });
+
+  it("the row's words: the take profits first, only what closes that position", () => {
+    const { orders, s } = session();
+    s.emit(leg('2', 'atOrBelow', '99000'));
+    s.emit(leg('3', 'atOrAbove', '101000'));
+    s.emit({ ...leg('4', 'atOrBelow', '98000'), reduceOnly: false });
+    const open = orders.account.openTriggers();
+    expect(protectionText(perp, 1n, open)).toBe('TP 1,010.00 · SL 990.00');
+    expect(protectionText(perp, -1n, open)).toBeNull();
+    expect(protectionText(perp, 0n, open)).toBeNull();
+    expect(open.map(triggerShort)).toEqual(['SL', 'TP', 'STOP']);
   });
 });
