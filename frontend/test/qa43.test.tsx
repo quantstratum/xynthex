@@ -128,6 +128,7 @@ describe('N74: the VWAP at a run change', () => {
     close: 1n as Ticks,
     volume: 1n as Lots,
     pq: 1n,
+    trades: 1,
   });
   it("before the run's first trade no bar is the run's", () => {
     const held = [bar(1_000_000_000n), bar(2_000_000_000n)];
