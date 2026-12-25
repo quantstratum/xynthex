@@ -336,10 +336,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.badgeNeutral {
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-}
 /* A quiet button: no fill until hovered. */
 .ghost {
   border-color: transparent;

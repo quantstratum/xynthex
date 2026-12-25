@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Badges that only inform (account, profile, instrument kind, liquidity) are neutral: the accent color is kept for the main action and what is active.
+
 ## [1.2.47] - 2026-12-25
 
 ### Fixed

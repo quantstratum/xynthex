@@ -1161,19 +1161,12 @@ function KeyRows({
           {k.label}
         </td>
         {cell(
-          <span
-            className={k.role === 'market_maker' ? ui.badge : `${ui.badge} ${styles.badgeNeutral}`}
-          >
-            {k.role === 'market_maker' ? 'MM' : roleText(k.role)}
-          </span>,
+          <span className={ui.badge}>{k.role === 'market_maker' ? 'MM' : roleText(k.role)}</span>,
         )}
         <td className={ui.text}>
           <span className={styles.scopes}>
             {SCOPES.filter((s) => k.scopes.includes(s)).map((s) => (
-              <span
-                key={s}
-                className={s === 'account' ? ui.badge : `${ui.badge} ${styles.badgeNeutral}`}
-              >
+              <span key={s} className={ui.badge}>
                 {SCOPE_TEXT[s]}
               </span>
             ))}
