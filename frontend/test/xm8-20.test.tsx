@@ -53,6 +53,7 @@ describe('the protocol mismatch card says which side is behind', () => {
   it('the venue ahead: the page is older', () => {
     render(<TokenGate onToken={() => undefined} error="Unsupported" sentProtocol={2} />);
     const card = screen.getByRole('region', { name: 'reload needed' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reload' }));
     expect(card.textContent).toMatch(/This page is older than the venue it connects to\. Reload/);
   });
 

@@ -200,7 +200,8 @@ export class MarketClient {
         const fresh = this.welcome !== null && this.welcome.runId !== w.runId;
         // Read the old symbols before the reset drops them.
         if (fresh) this.newRun();
-        if (fresh) this.store.reset();
+        // An end seen before the first welcome was of the run that refused the hello (QA N86).
+        if (fresh || (this.welcome === null && this.store.runEnded())) this.store.reset();
         this.welcome = w;
         if (fresh) for (const l of this.runListeners) l(w.runId);
         // The welcome itself is news to the views (the gate leaves on it):
