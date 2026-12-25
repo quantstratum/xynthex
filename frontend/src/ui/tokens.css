@@ -115,6 +115,8 @@
   --sell-pressed: #dc4961;
   --error-hover: #f5627b;
   --error-pressed: #dc4961;
+  --secondary-hover: #2d323a;
+  --secondary-pressed: #191d24;
   /* The light on the top edge of a filled button. */
   --button-sheen: #ffffff24;
 }
@@ -204,6 +206,9 @@
   --sell-pressed: #ab2742;
   --error-hover: #b22944;
   --error-pressed: #a62740;
+  /* Darker, as the other fills in Light: 6 % of white does not show on it. */
+  --secondary-hover: #dee0e3;
+  --secondary-pressed: #d0d1d5;
 }
 
 /* The names the views before XM8-02 use, on the new tokens. */

@@ -16,7 +16,9 @@ function block(selector: RegExp): Record<string, string> {
   const start = m.index + m[0].length;
   const body = css.slice(start, css.indexOf('}', start));
   const out: Record<string, string> = {};
-  for (const [, name, value] of body.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b/g)) {
+  for (const [, name, value] of body.matchAll(
+    /--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?)\b/g,
+  )) {
     if (name !== undefined && value !== undefined) out[name] = value.toLowerCase();
   }
   return out;
@@ -73,6 +75,8 @@ const ON_FILL: [string, string][] = [
   ]),
   ['text-on-accent', 'accent-hover'],
   ['text-on-accent', 'accent-pressed'],
+  ['text-primary', 'secondary-hover'],
+  ['text-primary', 'secondary-pressed'],
 ];
 
 const MACHADO = {
@@ -123,6 +127,22 @@ describe('design tokens', () => {
       }
     }
     expect(fails).toEqual([]);
+  });
+
+  it('error and sealing text is at least 4.5:1 on its own subtle fill, over the panel', () => {
+    for (const [name, t] of Object.entries(themes))
+      for (const k of ['status-error', 'status-sealing']) {
+        const fill = t[`${k}-subtle`] ?? '';
+        const under = t['bg-panel'] ?? '';
+        expect(fill, `${name} ${k}-subtle`).toMatch(/^#[0-9a-f]{8}$/);
+        const byte = (hex: string, i: number) => parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
+        const alpha = byte(fill, 3) / 255;
+        const over = [0, 1, 2]
+          .map((i) => Math.round(byte(fill, i) * alpha + byte(under, i) * (1 - alpha)))
+          .map((v) => v.toString(16).padStart(2, '0'))
+          .join('');
+        expect(contrast(t[k] ?? '', `#${over}`), `${name} ${k}`).toBeGreaterThanOrEqual(4.5);
+      }
   });
 
   it('chart lines are at least 3:1 on the panel (WCAG 1.4.11)', () => {

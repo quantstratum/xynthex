@@ -44,7 +44,7 @@ const REJECTED = {
 export interface TimelineEvent {
   readonly t: bigint | null;
   readonly kind: string;
-  readonly tone: 'buy' | 'sell' | 'neutral';
+  readonly tone: 'error' | 'sealing' | 'neutral';
   readonly detail: string;
   /** A longer text for the detail's title (a reject's reason in plain words). */
   readonly title?: string | undefined;
@@ -109,7 +109,7 @@ export function accountTimeline(
     out.push({
       t: r.t,
       kind: REJECTED[r.kind],
-      tone: 'sell',
+      tone: 'error',
       key: n === 0 ? base : `${base}#${String(n)}`,
       instrument: r.instrument ?? null,
       detail: `${typeof r.reason === 'string' ? rejectLine(r.reason, r.text) : `unknown ${r.reason.unknown}`}${r.orderId === 0n ? '' : ` · order ${r.orderId.toString()}`}`,
@@ -131,7 +131,7 @@ export function accountTimeline(
     out.push({
       t: x.t,
       kind: 'ADL close',
-      tone: 'sell',
+      tone: 'error',
       key: `a${x.acctSeq.toString()}`,
       instrument: x.instrument,
       detail: adlText(x, i, d),
@@ -143,7 +143,7 @@ export function accountTimeline(
     out.push({
       t: n.t,
       kind: 'Trigger cancelled',
-      tone: n.reason === 'requested' ? 'neutral' : 'sell',
+      tone: n.reason === 'requested' ? 'neutral' : 'error',
       key: `tc${n.acctSeq.toString()}`,
       instrument: n.row?.instrument ?? null,
       detail: noteText(market, n),
@@ -160,7 +160,7 @@ export function accountTimeline(
     out.push({
       t: market.runStatus()?.startT ?? null,
       kind: 'Run change',
-      tone: (change.held?.unprotected ?? 0) > 0 ? 'sell' : 'neutral',
+      tone: 'sealing',
       key: `rc${change.from}`,
       instrument: null,
       detail: `run ${shortRunId(change.from)} ended: ${ended}`,
@@ -171,7 +171,7 @@ export function accountTimeline(
     out.push({
       t: liq.t,
       kind: 'Liquidation',
-      tone: 'sell',
+      tone: 'error',
       key: 'liq',
       instrument: null,
       detail: liquidationText(liq),

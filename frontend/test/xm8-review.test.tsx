@@ -9,6 +9,7 @@ import { publishedFromWire, type Lots, type Ticks } from '../src/units';
 import { NavRail, StreamIndicator } from '../src/ui/Shell';
 import { TokenGate } from '../src/ui/TokenGate';
 import { Collateral, OpenOrders, Positions, TicketPanel } from '../src/ui/Trading';
+import ui from '../src/ui/ui.module.css';
 import { FakeNet, FakeTimers, SEND, type FakeSocket } from './fake';
 
 afterEach(cleanup);
@@ -252,6 +253,9 @@ describe('H2, N3: Modify sends replaceOrder, not while entry is closed', () => {
     });
     render(<OpenOrders orders={orders} market={m.store} phase="sealing" />);
     const modify = screen.getByLabelText<HTMLButtonElement>('modify 5001');
+    // A button of the kit, as tall as Cancel (QA N88).
+    expect(modify.className).toContain(ui.button);
+    expect(modify.className).toContain(ui.small);
     expect(modify.disabled).toBe(true);
     expect(modify.title).toMatch(/run is sealing/);
     s.emit({ type: 'runEnded', feedSeq: '9' });

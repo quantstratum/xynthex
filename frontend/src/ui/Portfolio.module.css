@@ -242,17 +242,13 @@
   letter-spacing: 0.6px;
   text-transform: uppercase;
 }
-.eventChip[data-tone='sell'] {
-  background: var(--sell-subtle);
-  color: var(--sell-text);
+.eventChip[data-tone='error'] {
+  background: var(--status-error-subtle);
+  color: var(--status-error);
 }
-.eventChip[data-tone='buy'] {
-  background: var(--buy-subtle);
-  color: var(--buy-text);
-}
-.eventChip[data-tone='neutral'] {
-  background: var(--accent-subtle);
-  color: var(--accent-text);
+.eventChip[data-tone='sealing'] {
+  background: var(--status-sealing-subtle);
+  color: var(--status-sealing);
 }
 .timelineDetail {
   display: block;
