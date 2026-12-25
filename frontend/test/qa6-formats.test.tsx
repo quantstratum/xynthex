@@ -127,7 +127,7 @@ describe('QA 36: the balance cards never cut a money value', () => {
     ]);
     // Row 1 is the label and the unit; row 2 the amount and nothing else.
     const [head, value] = [...(cards[0]?.children ?? [])];
-    expect(head?.textContent).toBe('EquityUSDC');
+    expect(head?.textContent).toBe('Equity · USDC');
     expect(value?.textContent).toBe('10,099,232.16');
     expect(value?.getAttribute('title')).toBeNull();
   });

@@ -1398,8 +1398,9 @@ export class OrdersClient {
     if (m.type === 'error') {
       if (m.id !== null && m.id === this.openRequest) this.logonFailed(m.reason);
       // The hub was busy (QA N68): the account view is asked for again.
-      if (m.id !== null && m.id === this.accountRequest && autoRetried(m.reason)) {
-        this.retryAccount(this.accountWait);
+      if (m.id !== null && m.id === this.accountRequest) {
+        if (autoRetried(m.reason)) this.retryAccount(this.accountWait);
+        else this.clearAccountTimer();
       }
       // A trigger placement the gateway refused never reaches the venue.
       const r = m.id === null ? undefined : this.requests.get(String(m.id));
