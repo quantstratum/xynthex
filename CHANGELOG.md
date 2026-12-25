@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.55] - 2026-12-25
+
 ### Added
 
 - A level of an open TP/SL can be changed from its dialog, and a missing side added. The new triggers
