@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.49] - 2026-12-25
+
 ### Fixed
 
 - Modify, in the open orders, is as tall as Cancel beside it: 26 px, and 44 px on a phone to press (it was 16 px, QA N88).
