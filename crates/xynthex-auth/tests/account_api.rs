@@ -122,6 +122,57 @@ fn payload(token: &str) -> Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(p).expect("b64")).expect("json")
 }
 
+/// QA N86: `serve` restarts between two runs. A guest who signs up then is
+/// opened once `serve` answers again; one who signed out meanwhile is not.
+#[tokio::test]
+async fn an_account_open_serve_did_not_answer_is_repeated() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    type Shared = Arc<(AtomicBool, Mutex<Vec<u64>>)>;
+    async fn open(State(s): State<Shared>, Json(body): Json<Value>) -> StatusCode {
+        if s.0.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+        let id = body["account_id"].as_u64().expect("account_id");
+        s.1.lock().expect("opened").push(id);
+        StatusCode::ACCEPTED
+    }
+    let shared: Shared = Arc::new((AtomicBool::new(true), Mutex::default()));
+    let app = axum::Router::new()
+        .route("/api/v1/admin/account/open", axum::routing::post(open))
+        .with_state(Arc::clone(&shared));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let serve = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let (base, _) = spawn(&serve).await;
+    let gone = guest(&base).await;
+    let stays = guest(&base).await;
+    let (_, me) = call(&base, Method::GET, "/auth/me", &Auth::Cookie(&stays), None).await;
+    let account = me["accountId"].as_u64().expect("accountId");
+    let (code, _) = call(
+        &base,
+        Method::POST,
+        "/auth/logout",
+        &Auth::Cookie(&gone),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(shared.1.lock().expect("opened").is_empty());
+    shared.0.store(false, Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while shared.1.lock().expect("opened").is_empty() {
+        assert!(std::time::Instant::now() < deadline, "not opened again");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // Both waits are over by now: only the guest who stayed was opened, once.
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    assert_eq!(*shared.1.lock().expect("opened"), [account]);
+}
+
 async fn guest(base: &str) -> String {
     let resp = reqwest::Client::new()
         .post(format!("{base}/auth/guest"))

@@ -1896,6 +1896,9 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     // why, until one is. A verifier is kept alive meanwhile; a stop ends
     // the hold at once, with no run directory.
     let mut held_speed = None;
+    // The accounts opened meanwhile: this run read the kept ones before the
+    // hold, so they are opened as it starts (QA N86).
+    let mut held_opens = Vec::new();
     if let Some(past) = gw.past_runs.clone()
         && gw.seal == SealMode::Close
     {
@@ -1933,7 +1936,8 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
                 }
                 // The console's speed change: the run starts at it.
                 Some(Control::Speed(k)) => held_speed = Some(k),
-                Some(Control::AccountOpen(_) | Control::AccountAdjust(_)) | None => {}
+                Some(Control::AccountOpen(open)) => held_opens.push(open),
+                Some(Control::AccountAdjust(_)) | None => {}
             }
         }
         run_state.set_waiting(false);
@@ -1987,6 +1991,9 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     let mut early: Option<EarlyEnd> = None;
     if let Some(k) = held_speed {
         let _ = operator.try_speed_change(k);
+    }
+    for open in held_opens {
+        let _ = operator.try_account_open(open);
     }
     while !started.driver_finished() {
         if let Some(v) = verifier.as_mut() {
@@ -3005,8 +3012,9 @@ impl ServeControl {
         if self.sealed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(xynthex_ws::RunControlRefused::RunEnded);
         }
-        // Holding for a verification: there is no run to control yet.
-        if self.state.waiting() {
+        // Holding for a verification: there is no run to control yet. An
+        // account's open is taken: the hold keeps it for the run's start.
+        if self.state.waiting() && !matches!(c, Control::AccountOpen(_)) {
             return Err(xynthex_ws::RunControlRefused::WaitingForVerification);
         }
         self.tx
@@ -3970,6 +3978,15 @@ mod tests {
             Err(RunControlRefused::WaitingForVerification)
         );
         assert!(rx.try_recv().is_err());
+        // An account's open is taken: the hold keeps it for the start (QA N86).
+        let open = xynthex_core::venue::AccountOpen {
+            account: AccountId(100_000),
+            max_sessions: 1,
+            cash: 1,
+            base: 0,
+        };
+        assert_eq!(control.open_account(open), Ok(()));
+        assert_eq!(rx.try_recv(), Ok(Control::AccountOpen(open)));
         state.set_waiting(false);
         assert_eq!(control.stop(), Ok(()));
         assert_eq!(rx.try_recv(), Ok(Control::Stop));
