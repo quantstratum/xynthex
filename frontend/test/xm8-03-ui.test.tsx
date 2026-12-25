@@ -315,7 +315,8 @@ describe('the Chain before the definitions are in', () => {
     expect(screen.queryByText('No options listed in this run.')).toBeNull();
     const sub = (c.ms.sent as { type: string; id: number }[]).find((m) => m.type === 'subscribe');
     act(() => {
-      c.ms.emit({ type: 'definitionsEnd', id: sub?.id ?? 0, defSeq: '0' });
+      c.ms.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1));
+      c.ms.emit({ type: 'definitionsEnd', id: sub?.id ?? 0, defSeq: '1' });
     });
     expect(screen.getByText('No options listed in this run.')).toBeTruthy();
     expect(screen.queryByText('Loading the instruments…')).toBeNull();

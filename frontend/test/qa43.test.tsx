@@ -62,12 +62,12 @@ function pair() {
     },
     liquidation: null,
   });
-  return { market, orders, ms, os };
+  return { market, orders, ms };
 }
 
 describe('N75: the sealing summary keeps the ended run', () => {
   it('the orders stream in the next run first: the figures stay', () => {
-    const { market, orders, ms, os } = pair();
+    const { market, orders, ms } = pair();
     act(() => {
       ms.emit(refused('RunEnded:sealing'));
     });
@@ -75,7 +75,8 @@ describe('N75: the sealing summary keeps the ended run', () => {
     const equity = () => screen.getByText('Equity').nextSibling?.textContent;
     expect(equity()).toBe('10,123,528.27');
     act(() => {
-      os.emit(welcome('r2'));
+      // The next run was seen live: the ended run's account goes now.
+      orders.newRun('r2');
     });
     expect(orders.account.collateralView()).toBeNull();
     expect(equity()).toBe('10,123,528.27');
@@ -86,10 +87,10 @@ describe('T6: the gateway reason in the sealing dialog', () => {
   it('another reason than the run end is said', () => {
     const { market, orders, ms } = pair();
     act(() => {
-      ms.emit(refused('NotAuthorized'));
+      ms.emit(refused('Unsupported'));
     });
     render(<SealingModal market={market} orders={orders} selected={null} />);
-    expect(screen.getByText('The gateway answered: NotAuthorized.')).toBeTruthy();
+    expect(screen.getByText('The gateway answered: Unsupported.')).toBeTruthy();
   });
 });
 
