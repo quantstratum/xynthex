@@ -13,6 +13,7 @@ import {
   VERSION_CHECK_MS,
   type VersionEnv,
 } from '../src/ui/newVersion';
+import ui from '../src/ui/ui.module.css';
 
 const CSS = '/assets/index-CCCC.css';
 
@@ -145,6 +146,8 @@ describe('the new version notice', () => {
     // Never by itself, however long the tab stays.
     await tick(VERSION_CHECK_MS * 10);
     expect(onReload).not.toHaveBeenCalled();
+    // QA N79: the app's primary button, whose text is readable on its fill.
+    expect(screen.getByRole('button', { name: 'Reload' }).className).toContain(ui.button);
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     expect(onReload).toHaveBeenCalledTimes(1);
   });

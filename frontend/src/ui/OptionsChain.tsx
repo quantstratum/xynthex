@@ -1563,16 +1563,12 @@ export function CompactChain({
                 onTrade={onTrade}
               />
             ))}
-            {shown.length === 0 && rows.length > 0 && (
-              <tr>
-                <td colSpan={7} className={ui.muted}>
-                  Waiting for the forward to place the strikes.
-                </td>
-              </tr>
-            )}
           </tbody>
         </table>
       </div>
+      {shown.length === 0 && rows.length > 0 && (
+        <p className={ui.empty}>Waiting for the forward to place the strikes.</p>
+      )}
     </section>
   );
 }
@@ -1821,16 +1817,12 @@ export function OptionsChain({
                     onTrade={onTrade}
                   />
                 ))}
-                {shown.length === 0 && rows.length > 0 && (
-                  <tr>
-                    <td colSpan={colCount * 2 + 1} className={ui.muted}>
-                      Waiting for the forward to place the strikes.
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
           </div>
+          {shown.length === 0 && rows.length > 0 && (
+            <p className={ui.empty}>Waiting for the forward to place the strikes.</p>
+          )}
           <div className={styles.legendRow}>
             <span>
               <span className={styles.swatch} data-kind="itm" />

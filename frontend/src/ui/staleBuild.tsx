@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from 'react';
 import styles from './StaleBuild.module.css';
+import ui from './ui.module.css';
 
 /**
  * QA 89: a tab opened before a deploy asks for chunks the new release no
@@ -132,7 +133,7 @@ export class StaleBuildBoundary extends Component<BoundaryProps, BoundaryState> 
         <p className={styles.text}>
           This page could not load part of the app. Reload to get the new version.
         </p>
-        <button type="button" className={styles.reload} onClick={reload}>
+        <button type="button" className={ui.button} onClick={reload}>
           Reload
         </button>
       </div>
