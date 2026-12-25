@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.41] - 2026-12-25
+
 ### Changed
 
 - The sealing screen no longer repeats the gateway's reason when it only says that the run ended, and the account menu's note on logging out goes while its confirmation is open.
