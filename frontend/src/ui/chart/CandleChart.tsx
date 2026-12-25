@@ -508,10 +508,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
   const run = useMemo(() => {
     if (scale === null) return [];
     const own = new Map(
-      aggregate(runBars(store.candles(id), firstT ?? 0n), tf).map((b) => [
-        b.t,
-        barGeometry(b, scale),
-      ]),
+      aggregate(runBars(store.candles(id), firstT), tf).map((b) => [b.t, barGeometry(b, scale)]),
     );
     return bars.map((b) => own.get(b.t) ?? { pq: 0, volume: 0 });
   }, [store, id, tf, scale, firstT, bars]);
@@ -788,6 +785,7 @@ export function CandleChart({ store, orders, id }: CandleChartProps) {
                   kind={kind}
                   tf={tf}
                   shape={shape}
+                  runFrom={firstT}
                   onOlder={older}
                   orders={orders}
                   store={store}
@@ -822,6 +820,7 @@ interface CanvasProps {
   readonly kind: ChartKind;
   readonly tf: Timeframe;
   readonly shape: number;
+  readonly runFrom: bigint | undefined;
   /** The chart scrolled back to its oldest bars: older ones may be read. */
   readonly onOlder: () => void;
   readonly orders: OrdersClient;
@@ -1025,13 +1024,26 @@ function PositionLegend({
 export const OLDER_AT_BARS = 50;
 
 /** What the last data push covered: an update of the last bar is enough while these hold. */
-interface Pushed {
+export interface Pushed {
   readonly tf: Timeframe;
   readonly shape: number;
   readonly first: number | undefined;
   readonly n: number;
   readonly panes: string;
+  /** The run's first trade: another one moves the VWAP of every bar (QA N74). */
+  readonly runFrom: bigint | undefined;
 }
+
+/** Whether only the last bar, and one new at most, differ from what the chart holds. */
+export const onlyLastBar = (was: Pushed | null, now: Pushed): was is Pushed =>
+  was !== null &&
+  was.tf === now.tf &&
+  was.shape === now.shape &&
+  was.first === now.first &&
+  was.panes === now.panes &&
+  was.runFrom === now.runFrom &&
+  was.n > 0 &&
+  (now.n === was.n || now.n === was.n + 1);
 
 /**
  * QA N22: the bars fitted to the time scale's width (`fitBarSpacing`) when
@@ -1060,6 +1072,7 @@ function Canvas({
   kind,
   tf,
   shape,
+  runFrom,
   onOlder,
   orders,
   store,
@@ -1421,18 +1434,10 @@ function Canvas({
     if (x === null) return;
     const p = palette;
     const panes = `${x.rsi === null ? '' : 'r'}${x.macd === null ? '' : 'm'}`;
-    const now: Pushed = { tf, shape, first: g[0]?.time, n: g.length, panes };
+    const now: Pushed = { tf, shape, first: g[0]?.time, n: g.length, panes, runFrom };
     // Before the data: the range change it causes reads it.
     barCount.current = g.length;
     const was = pushed.current;
-    const incremental =
-      was !== null &&
-      was.tf === now.tf &&
-      was.shape === now.shape &&
-      was.first === now.first &&
-      was.panes === now.panes &&
-      was.n > 0 &&
-      (now.n === was.n || now.n === was.n + 1);
     pushed.current = now;
     // The MACD value tags move with the data: its tick labels follow, once drawn.
     scheduleMacdTicks(h, macdKey, macdFrame);
@@ -1473,7 +1478,7 @@ function Canvas({
     if (x.macd !== null) {
       lineSeries.push([x.macd.macd, lines.macd.macd], [x.macd.signal, lines.macd.signal]);
     }
-    if (!incremental) {
+    if (!onlyLastBar(was, now)) {
       x.candles.setData(g.map(bar));
       x.closeLine.setData(g.map((b) => ({ time: ts(b.time), value: b.close })));
       x.volume.setData(g.map(vol));
@@ -1508,7 +1513,7 @@ function Canvas({
       }
     }
     fitBars(x, tf, g.length, lastFit);
-  }, [g, lines, tf, shape, on, palette]);
+  }, [g, lines, tf, shape, runFrom, on, palette]);
 
   // Your open orders as price lines.
   useEffect(() => {

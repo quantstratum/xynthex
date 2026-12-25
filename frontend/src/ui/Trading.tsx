@@ -1447,7 +1447,9 @@ function SessionRefusal({
     // As ConnectionClosed: the state announced, the countdown not.
     <p>
       <span role="status" aria-label="session busy">
-        Session busy ({reason}): {busyCause(reason)}.
+        {reason === 'UnknownAccount'
+          ? 'New account: the venue is still opening it.'
+          : `Session busy (${reason}): ${busyCause(reason)}.`}
       </span>{' '}
       {orders.busyRetrying() ? (
         // QA 52: retried by itself, with Retry as the manual fallback.

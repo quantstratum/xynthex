@@ -79,6 +79,10 @@
   color: var(--text-secondary);
 }
 
+.refusal {
+  margin: 0;
+}
+
 .progress {
   display: flex;
   flex-direction: column;

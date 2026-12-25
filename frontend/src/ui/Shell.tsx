@@ -509,9 +509,11 @@ function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint 
     <span className={styles.chainTicker}>
       <span className={styles.chainTitle}>
         <strong>{under} Options</strong>
-        <span className={ui.badge}>
-          {String(expiries.length)} expir{expiries.length === 1 ? 'y' : 'ies'}
-        </span>
+        {list.length > 0 && (
+          <span className={ui.badge}>
+            {String(expiries.length)} expir{expiries.length === 1 ? 'y' : 'ies'}
+          </span>
+        )}
       </span>
       {/* Titles as on screen (the accessible name), as the instrument header's. */}
       <Stat
@@ -1122,11 +1124,14 @@ function AccountMenu({
               openerRef={logoutItem}
             />
           )}
-          <span className={`${ui.caption} ${ui.muted} ${styles.menuNote}`}>
-            Logging out closes both connections and forgets the token in this tab.
-            {cod === 'on' &&
-              ' With cancel on disconnect on, the venue cancels your resting orders.'}
-          </span>
+          {/* The confirm says what its log out does. */}
+          {!confirmLogout && (
+            <span className={`${ui.caption} ${ui.muted} ${styles.menuNote}`}>
+              Logging out closes both connections and forgets the token in this tab.
+              {cod === 'on' &&
+                ' With cancel on disconnect on, the venue cancels your resting orders.'}
+            </span>
+          )}
         </div>
       )}
     </div>

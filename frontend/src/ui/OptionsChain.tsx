@@ -1418,9 +1418,10 @@ export function CompactChain({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is the store's change signal
   const list = useMemo(() => store.instrumentList(), [store, version]);
   useStoreKey(store, 'connection');
-  // Until the definitions are live, an empty list means "not in yet".
+  // Until the definitions are live, an empty list means "not in yet"; so
+  // does no instrument at all, while a run starts (QA N76).
   const empty =
-    store.definitionsState() === 'live'
+    store.definitionsState() === 'live' && list.length > 0
       ? 'No options listed in this run.'
       : 'Loading the instruments…';
   const expiries = useMemo(() => optionExpiries(list), [list]);
@@ -1609,9 +1610,10 @@ export function OptionsChain({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is the store's change signal
   const list = useMemo(() => store.instrumentList(), [store, version]);
   useStoreKey(store, 'connection');
-  // Until the definitions are live, an empty list means "not in yet".
+  // Until the definitions are live, an empty list means "not in yet"; so
+  // does no instrument at all, while a run starts (QA N76).
   const empty =
-    store.definitionsState() === 'live'
+    store.definitionsState() === 'live' && list.length > 0
       ? 'No options listed in this run.'
       : 'Loading the instruments…';
   const expiries = useMemo(() => optionExpiries(list), [list]);

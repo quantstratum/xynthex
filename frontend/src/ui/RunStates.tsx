@@ -11,6 +11,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
+import { isSealRefusal } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import type { HeldAtEnd, OrdersClient } from '../client/orders';
 import { wallNow } from '../client/serverClock';
@@ -241,7 +242,11 @@ export const fillsFileName = (runId: string): string =>
 
 /** Download this run's fills as CSV (fields through `csvField`). */
 export function downloadFillsCsv(orders: OrdersClient, market: MarketStore, runId: string): void {
-  const blob = new Blob([fillsCsv(orders, market)], { type: 'text/csv' });
+  saveFillsCsv(fillsCsv(orders, market), runId);
+}
+
+function saveFillsCsv(csv: string, runId: string): void {
+  const blob = new Blob([csv], { type: 'text/csv' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -425,6 +430,50 @@ export const AFTER_RELOAD = 'n/a after reload';
 const AFTER_RELOAD_TITLE =
   'Not available after a reload: this page did not see the run end, and the stream does not send it again';
 
+/** What the sealing modal says of the account in the ended run. */
+interface EndedAccount {
+  readonly trading: boolean;
+  readonly loaded: boolean;
+  readonly fills: number;
+  readonly total: RunRealizedTotal;
+  readonly view: ReturnType<OrdersClient['account']['collateralView']>;
+  readonly decimals: number | null;
+}
+
+/**
+ * The ended run's account while the modal is open (QA N75): the orders
+ * stream may enter the next run before the market stream, and its account
+ * is emptied then. What was last held of `runId` is kept, its fills too.
+ */
+function useEndedAccount(
+  orders: OrdersClient,
+  store: MarketStore,
+  runId: string,
+): EndedAccount & { readonly csv: () => string } {
+  const a = orders.account;
+  const theirs = orders.runId();
+  const left = runId !== '' && theirs !== null && (theirs !== runId || a.awaitingRun());
+  const now: EndedAccount = {
+    trading: orders.accountId() !== null,
+    loaded: a.historyLoaded(),
+    fills: a.ledgerCount(),
+    total: runRealizedTotal(orders, store),
+    view: a.collateralView(),
+    decimals: a.decimals(),
+  };
+  const [kept, setKept] = useState<(EndedAccount & { readonly text: string }) | null>(null);
+  useEffect(() => {
+    if (left) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a copy of an outside store, before it is emptied
+    setKept({ ...now, text: now.fills === 0 ? '' : fillsCsv(orders, store) });
+    // The copy follows what the figures and the fills come from.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [left, now.fills, now.view, now.loaded, orders, store]);
+  return left && kept !== null
+    ? { ...kept, csv: () => kept.text }
+    : { ...now, csv: () => fillsCsv(orders, store) };
+}
+
 /** The sealing modal (Figma Run state · Sealing). */
 export function SealingModal({
   market,
@@ -454,7 +503,9 @@ export function SealingModal({
   useAccountKey(orders, 'events');
   useStoreKey(store, 'connection');
   const fault = market.lastFault() ?? orders.lastFault();
-  const refusal = fault?.startsWith('server error: ') ? fault.slice('server error: '.length) : null;
+  const answer = fault?.startsWith('server error: ') ? fault.slice('server error: '.length) : null;
+  // The run's end is what this dialog says already: only another reason is news.
+  const refusal = answer === null || isSealRefusal(answer) ? null : answer;
   useAccountKey(orders, 'collateral');
   // Elapsed since the trading window's wall end (runStatus.endWall) when the
   // backend sends it, else since this client saw the seal. No duration is
@@ -489,16 +540,14 @@ export function SealingModal({
   const sealingFor =
     fromEnd !== null && !fromEnd.ahead ? fromEnd.text : formatClock(market.now() - since);
   const mark = selected === null ? null : store.mark(selected);
-  const c = orders.account.collateralView();
-  const d = orders.account.decimals();
-  // The run's total, else the open positions' (QA 39 N14), else not known (QA 41).
-  const total = runRealizedTotal(orders, store);
+  const account = useEndedAccount(orders, store, runId);
+  // The total: the run's, else the open positions' (QA 39 N14), else not known (QA 41).
+  const { trading, total, view: c, decimals: d } = account;
   const rpnl = total.kind === 'unknown' ? null : total.value;
   // Painted by the value as shown (QA 40 N17), as the Positions rows and the
   // Portfolio card: a loss under half a cent reads 0.00 and is not red.
   const rpnlSign = rpnl === null ? 0 : shownSign(rpnl, MONEY_DECIMALS);
   const i = selected === null ? undefined : store.instrument(selected);
-  const trading = orders.accountId() !== null;
   return (
     <div className={styles.overlay}>
       <section
@@ -526,8 +575,12 @@ export function SealingModal({
             : `The ${String(tradingMinutes)} minute trading window`}{' '}
           is over and the run is being sealed. No orders are accepted until the next run starts;
           this page reconnects to it by itself.
-          {refusal !== null && ` The gateway answered: ${refusal}.`}
         </p>
+        {refusal !== null && (
+          <p className={`${ui.caption} ${ui.secondary} ${styles.refusal}`}>
+            The gateway answered: {refusal}.
+          </p>
+        )}
         <div className={styles.progress}>
           <div className={ui.row}>
             <span
@@ -558,11 +611,9 @@ export function SealingModal({
           </Tile>
           <Tile
             label="Fills"
-            {...(trading && !orders.account.historyLoaded() ? { title: HISTORY_NOT_LOADED } : {})}
+            {...(trading && !account.loaded ? { title: HISTORY_NOT_LOADED } : {})}
           >
-            {trading && orders.account.historyLoaded()
-              ? String(orders.account.ledgerCount())
-              : none}
+            {trading && account.loaded ? String(account.fills) : none}
           </Tile>
           <Tile
             label={total.kind === 'open' ? 'rPnL, open positions only' : 'rPnL'}
@@ -601,9 +652,9 @@ export function SealingModal({
           <button
             type="button"
             className={`${ui.button} ${ui.secondaryButton}`}
-            disabled={!trading || orders.account.ledgerCount() === 0}
+            disabled={!trading || account.fills === 0}
             onClick={() => {
-              downloadFillsCsv(orders, store, runId);
+              saveFillsCsv(account.csv(), runId);
             }}
           >
             Export fills CSV

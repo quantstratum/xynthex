@@ -408,10 +408,11 @@ export interface Totals {
 
 /**
  * The run's own bars (XM9-M1b): those from the second of its first trade,
- * `firstT`. Bars of earlier runs, held from the history store, are left
- * out of the run's figures (the VWAP, the change).
+ * `firstT` (undefined: none yet, QA N74). Bars of earlier runs, held from
+ * the history store, are left out of the run's figures (the VWAP, the change).
  */
-export function runBars(base: readonly Candle[], firstT: bigint): readonly Candle[] {
+export function runBars(base: readonly Candle[], firstT: bigint | undefined): readonly Candle[] {
+  if (firstT === undefined) return [];
   const from = bucket(firstT, secondsToNs(1));
   const i = base.findIndex((c) => c.t >= from);
   return i < 0 ? [] : base.slice(i);

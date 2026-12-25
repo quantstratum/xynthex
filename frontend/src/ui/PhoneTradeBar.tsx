@@ -33,7 +33,7 @@ export function PhoneTradeBar({
   return (
     <>
       <div className={styles.room} />
-      <div className={styles.bar} role="group" aria-label="go to the order ticket">
+      <section className={styles.bar} aria-label="go to the order ticket">
         <button
           type="button"
           className={`${ui.button} ${ui.buyButton}`}
@@ -52,7 +52,7 @@ export function PhoneTradeBar({
         >
           Sell
         </button>
-      </div>
+      </section>
     </>
   );
 }
