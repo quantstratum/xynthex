@@ -569,84 +569,87 @@ export function SealingModal({
             </span>
           </span>
         </div>
-        <p className={styles.body}>
-          {tradingMinutes === null
-            ? 'The trading window'
-            : `The ${String(tradingMinutes)} minute trading window`}{' '}
-          is over and the run is being sealed. No orders are accepted until the next run starts;
-          this page reconnects to it by itself.
-        </p>
-        {refusal !== null && (
-          <p className={`${ui.caption} ${ui.secondary} ${styles.refusal}`}>
-            The gateway answered: {refusal}.
+        {/* It scrolls on a low screen: a Tab stop with a name (Safari does not make one). */}
+        <div className={styles.scroll} tabIndex={0} role="group" aria-label="run summary">
+          <p className={styles.body}>
+            {tradingMinutes === null
+              ? 'The trading window'
+              : `The ${String(tradingMinutes)} minute trading window`}{' '}
+            is over and the run is being sealed. No orders are accepted until the next run starts;
+            this page reconnects to it by itself.
           </p>
-        )}
-        <div className={styles.progress}>
-          <div className={ui.row}>
-            <span
-              className={`${ui.num} ${styles.elapsed}`}
-              title={
-                fromEnd !== null && !fromEnd.ahead
-                  ? 'Since the trading window ended'
-                  : 'Since this page saw the seal'
-              }
-            >
-              Sealing for {sealingFor}
+          {refusal !== null && (
+            <p className={`${ui.caption} ${ui.secondary} ${styles.refusal}`}>
+              The gateway answered: {refusal}.
+            </p>
+          )}
+          <div className={styles.progress}>
+            <div className={ui.row}>
+              <span
+                className={`${ui.num} ${styles.elapsed}`}
+                title={
+                  fromEnd !== null && !fromEnd.ahead
+                    ? 'Since the trading window ended'
+                    : 'Since this page saw the seal'
+                }
+              >
+                Sealing for {sealingFor}
+              </span>
+            </div>
+            {/* How long a seal takes depends on the host and the run: no scale, no value. */}
+            <span className={styles.sealBar} role="progressbar" aria-label="sealing">
+              <span className={styles.sealSweep} />
             </span>
           </div>
-          {/* How long a seal takes depends on the host and the run: no scale, no value. */}
-          <span className={styles.sealBar} role="progressbar" aria-label="sealing">
-            <span className={styles.sealSweep} />
-          </span>
-        </div>
-        <div className={styles.tiles}>
-          <Tile label="Final mark">
-            {mark === null || i === undefined ? (
-              none
-            ) : (
-              <span title={formatPublished(mark)}>
-                {showPublished(mark, priceDecimals(i.tick))}
-              </span>
-            )}
-          </Tile>
-          <Tile
-            label="Fills"
-            {...(trading && !account.loaded ? { title: HISTORY_NOT_LOADED } : {})}
-          >
-            {trading && account.loaded ? String(account.fills) : none}
-          </Tile>
-          <Tile
-            label={total.kind === 'open' ? 'rPnL, open positions only' : 'rPnL'}
-            title={
-              total.kind === 'open'
-                ? OPEN_ONLY_TITLE
-                : total.kind === 'unknown'
-                  ? total.why
-                  : "Net of fees, before funding; 'n/a' when this page missed part of the run's fills"
-            }
-          >
-            {total.kind === 'unknown' ? (
-              reloaded ? (
+          <div className={styles.tiles}>
+            <Tile label="Final mark">
+              {mark === null || i === undefined ? (
                 none
               ) : (
-                <span title={total.why}>{NOT_KNOWN}</span>
-              )
-            ) : (
-              <span
-                className={rpnlSign > 0 ? ui.buy : rpnlSign < 0 ? ui.sell : ''}
-                title={formatExact(total.value)}
-              >
-                {showSignedMoney(total.value)}
-              </span>
-            )}
-          </Tile>
-          <Tile label="Equity">
-            {c === null || d === null ? (
-              none
-            ) : (
-              <span title={formatQuanta(c.equity, d)}>{showMoney(c.equity, d)}</span>
-            )}
-          </Tile>
+                <span title={formatPublished(mark)}>
+                  {showPublished(mark, priceDecimals(i.tick))}
+                </span>
+              )}
+            </Tile>
+            <Tile
+              label="Fills"
+              {...(trading && !account.loaded ? { title: HISTORY_NOT_LOADED } : {})}
+            >
+              {trading && account.loaded ? String(account.fills) : none}
+            </Tile>
+            <Tile
+              label={total.kind === 'open' ? 'rPnL, open positions only' : 'rPnL'}
+              title={
+                total.kind === 'open'
+                  ? OPEN_ONLY_TITLE
+                  : total.kind === 'unknown'
+                    ? total.why
+                    : "Net of fees, before funding; 'n/a' when this page missed part of the run's fills"
+              }
+            >
+              {total.kind === 'unknown' ? (
+                reloaded ? (
+                  none
+                ) : (
+                  <span title={total.why}>{NOT_KNOWN}</span>
+                )
+              ) : (
+                <span
+                  className={rpnlSign > 0 ? ui.buy : rpnlSign < 0 ? ui.sell : ''}
+                  title={formatExact(total.value)}
+                >
+                  {showSignedMoney(total.value)}
+                </span>
+              )}
+            </Tile>
+            <Tile label="Equity">
+              {c === null || d === null ? (
+                none
+              ) : (
+                <span title={formatQuanta(c.equity, d)}>{showMoney(c.equity, d)}</span>
+              )}
+            </Tile>
+          </div>
         </div>
         <div className={ui.dialogActions}>
           <button

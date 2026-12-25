@@ -402,6 +402,13 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+@media (width < 560px) {
+  .unknown {
+    padding: 16px;
+  }
 }
 .column {
   /* The containing block of what is absolutely placed inside (screen

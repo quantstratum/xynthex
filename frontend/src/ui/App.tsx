@@ -231,6 +231,8 @@ export function App({
   const extra = { runPhase: store.runStatus()?.phase, publicPhase: publicStatus?.phase ?? null };
   const reached = runPhase({ ...input, ...extra });
   const phase = runPhase({ ...input, ...extra, liveBefore: market.liveBefore() });
+  // A run's end or start covers the app with its dialog.
+  const covered = phase === 'sealing' || phase === 'starting';
   const holding = useStartingHold(phase);
   const compact = useCompact();
   const phone = usePhone();
@@ -349,8 +351,9 @@ export function App({
 
   return (
     <div className={styles.app} data-focus-root>
-      {/* The first Tab stop on Trade: past the bars and the chart, to the ticket. */}
-      {view === 'trade' && trading && instrument !== undefined && (
+      {/* The first Tab stop on Trade: past the bars and the chart, to the ticket.
+          Not under a run's dialog: the ticket is inert there. */}
+      {view === 'trade' && trading && instrument !== undefined && !covered && (
         <a
           href="#order-ticket"
           className={ui.skipLink}
@@ -424,7 +427,7 @@ export function App({
         {phase !== 'sealing' && <LostTriggers orders={orders} market={market.store} />}
       </div>
       {/* Under a modal overlay the app is inert: no focus, no clicks (the top bar stays, for logout). */}
-      <div className={styles.body} inert={phase === 'sealing' || phase === 'starting'}>
+      <div className={styles.body} inert={covered}>
         <NavRail view={view} onView={setView} />
         {view === 'chain' ? (
           <OptionsChain
