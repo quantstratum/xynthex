@@ -64,13 +64,76 @@ export interface AdminBotConfig {
   readonly updated_at: number;
 }
 
+/**
+ * A request to the auth service that failed, in words for the user (QA
+ * N66). `unsure`: no answer of the service itself came back, so what was
+ * asked may have been done.
+ */
+export class AuthRequestError extends Error {
+  constructor(
+    message: string,
+    readonly unsure = false,
+  ) {
+    super(message);
+    this.name = 'AuthRequestError';
+  }
+}
+
+/** How long a request waits for its answer. */
+export const AUTH_TIMEOUT_MS = 15_000;
+
+/** One request to the auth service, given up after `AUTH_TIMEOUT_MS`. */
+async function request<T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => {
+    ctrl.abort();
+  }, AUTH_TIMEOUT_MS);
+  try {
+    return await read(
+      await fetch(url, { ...init, credentials: 'same-origin', signal: ctrl.signal }),
+    );
+  } catch (e) {
+    if (e instanceof AuthRequestError) throw e;
+    // The browser's own words ("Failed to fetch") say nothing to the user.
+    throw new AuthRequestError(
+      'The service did not answer. Check your connection and try again.',
+      true,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** An answer's JSON, or an `AuthRequestError`: a proxy's error page is not JSON. */
 async function readJson<T>(res: Response): Promise<T> {
-  const data = (await res.json()) as T & { error?: string };
+  const text = await res.text();
+  let data: (T & { error?: unknown }) | null;
+  try {
+    data = JSON.parse(text) as (T & { error?: unknown }) | null;
+  } catch {
+    data = null;
+  }
+  if (res.status === 429) {
+    const wait = res.headers.get('Retry-After') ?? '';
+    throw new AuthRequestError(
+      `Too many requests. Try again in ${/^\d{1,5}$/.test(wait) ? `${wait} s` : 'a moment'}.`,
+    );
+  }
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${String(res.status)}`);
+    if (typeof data?.error === 'string') throw new AuthRequestError(data.error);
+    throw new AuthRequestError(
+      `The service is not available (HTTP ${String(res.status)}). Try again in a moment.`,
+      res.status >= 500,
+    );
+  }
+  if (data === null) {
+    throw new AuthRequestError('The service sent an answer this page cannot read.', true);
   }
   return data;
 }
+
+const requestJson = <T>(url: string, init: RequestInit = {}): Promise<T> =>
+  request(url, init, (res) => readJson<T>(res));
 
 /** Reads public auth capabilities, or `null` when `xynthex-auth` is not deployed. */
 export async function fetchAuthConfig(): Promise<AuthPublicConfig | null> {
@@ -111,19 +174,21 @@ export async function fetchMe(): Promise<AuthUser | null> {
 
 /** Creates an ephemeral 24-hour guest account and sets the session cookie. */
 export async function startGuestAccount(): Promise<AuthUser> {
-  const res = await fetch('/auth/guest', {
-    method: 'POST',
-    credentials: 'same-origin',
-  });
-  return readJson<AuthUser>(res);
+  return requestJson<AuthUser>('/auth/guest', { method: 'POST' });
 }
 
-/** Ends the web session; deletes temporary guest accounts immediately. */
-export async function logoutAuth(): Promise<void> {
+/**
+ * Ends the web session; deletes temporary guest accounts immediately.
+ * `false` when the session still stands, or nothing says it does not (QA
+ * N61): the cookie would open the account again on a reload.
+ */
+export async function logoutAuth(): Promise<boolean> {
   try {
-    await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    await requestJson<{ ok: boolean }>('/auth/logout', { method: 'POST' });
+    return true;
   } catch {
-    // Best-effort cleanup on logout.
+    // Done, perhaps, with its answer lost.
+    return (await checkSession()) === 'gone';
   }
 }
 
@@ -134,17 +199,12 @@ export async function mintGatewayToken(): Promise<{
   readonly senderCompId: string;
   readonly expiresAt: number;
 }> {
-  const res = await fetch('/auth/gateway-token', {
-    method: 'POST',
-    credentials: 'same-origin',
-  });
-  return readJson(res);
+  return requestJson('/auth/gateway-token', { method: 'POST' });
 }
 
 /** Lists active API keys for the signed-in user. */
 export async function listApiKeys(): Promise<readonly ApiKeyInfo[]> {
-  const res = await fetch('/auth/api-keys', { credentials: 'same-origin' });
-  const data = await readJson<{ keys: ApiKeyInfo[] }>(res);
+  const data = await requestJson<{ keys: ApiKeyInfo[] }>('/auth/api-keys');
   return data.keys;
 }
 
@@ -160,24 +220,20 @@ export async function createApiKey(
   scopes: readonly KeyScope[] = ['trade'],
   ttlDays?: number,
 ): Promise<CreatedApiKey> {
-  const res = await fetch('/auth/api-keys', {
+  return requestJson<CreatedApiKey>('/auth/api-keys', {
     method: 'POST',
-    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(
       ttlDays === undefined ? { label, role, scopes } : { label, role, scopes, ttl_days: ttlDays },
     ),
   });
-  return readJson<CreatedApiKey>(res);
 }
 
 /** Revokes an API key by ID (`jti`) across all gateway protocols. */
 export async function revokeApiKey(id: string): Promise<void> {
-  const res = await fetch(`/auth/api-keys/${encodeURIComponent(id)}`, {
+  await requestJson<{ revoked: boolean }>(`/auth/api-keys/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    credentials: 'same-origin',
   });
-  await readJson<{ revoked: boolean }>(res);
 }
 
 /** Updates trading role or cancel-on-disconnect preference. */
@@ -185,31 +241,26 @@ export async function updateAccountPrefs(prefs: {
   readonly role?: 'retail' | 'market_maker';
   readonly cancel_on_disconnect?: boolean;
 }): Promise<AuthUser> {
-  const res = await fetch('/auth/account', {
+  return requestJson<AuthUser>('/auth/account', {
     method: 'PATCH',
-    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(prefs),
   });
-  return readJson<AuthUser>(res);
 }
 
 /** Deposits additional USDC (micro-USDC quanta) and/or XYZ lots into the live market. */
 export async function depositFunds(cash: bigint, base: bigint): Promise<void> {
-  const res = await fetch('/auth/deposit', {
+  await requestJson<{ accepted: boolean }>('/auth/deposit', {
     method: 'POST',
-    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     // Quanta as JSON integers, exact (each at most 10^15 on the service).
     body: `{"cash":${cash.toString()},"base":${base.toString()}}`,
   });
-  await readJson<{ accepted: boolean }>(res);
 }
 
 /** Reads admin liquidity bot configuration (admins only). */
 export async function fetchAdminConfig(): Promise<AdminBotConfig> {
-  const res = await fetch('/auth/admin/config', { credentials: 'same-origin' });
-  return readJson<AdminBotConfig>(res);
+  return requestJson<AdminBotConfig>('/auth/admin/config');
 }
 
 /** Updates admin liquidity bot configuration (admins only). */
@@ -218,11 +269,9 @@ export async function saveAdminConfig(
   takers: number,
   applyNow: boolean,
 ): Promise<AdminBotConfig> {
-  const res = await fetch('/auth/admin/config', {
+  return requestJson<AdminBotConfig>('/auth/admin/config', {
     method: 'PUT',
-    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ makers, takers, apply_now: applyNow }),
   });
-  return readJson<AdminBotConfig>(res);
 }

@@ -292,6 +292,7 @@ export function XYChart({
       className={styles.host}
       role="img"
       aria-label={label}
+      data-fill={height === 'fill' ? '' : undefined}
       style={height === 'fill' ? { position: 'absolute', inset: 0 } : { height }}
     />
   );

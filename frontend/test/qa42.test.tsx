@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+// QA batch 81. N61: a log out whose request failed showed the login as if
+// done, while the cookie session stood and a reload entered the account
+// again. N66: the browser's own errors reached the user.
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AUTH_TIMEOUT_MS,
+  AuthRequestError,
+  depositFunds,
+  startGuestAccount,
+  type AuthUser,
+} from '../src/client/auth';
+import { logoutFailed, resumeLabel, Root } from '../src/main';
+
+vi.mock('../src/ui/App', () => ({
+  App: ({ onLogout }: { onLogout: () => void }) => (
+    <button type="button" onClick={onLogout}>
+      leave
+    </button>
+  ),
+}));
+
+const guest: AuthUser = {
+  id: 'u1',
+  accountId: 100006,
+  senderCompId: 'ACC100006',
+  kind: 'guest',
+  email: null,
+  displayName: null,
+  role: 'retail',
+  cancelOnDisconnect: true,
+  isAdmin: false,
+  expiresAt: 1_797_328_800,
+};
+
+const welcome = {
+  type: 'welcome',
+  protocol: 1,
+  feed: 1,
+  heartbeatMs: 0,
+  account: 100006,
+  runId: 'r1',
+  cashDecimals: 6,
+  xyzQuantum: '0.001',
+};
+
+/** A socket that opens and is welcomed at its first message. */
+class WelcomingSocket {
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  private welcomed = false;
+  constructor() {
+    setTimeout(() => this.onopen?.(), 0);
+  }
+  send(): void {
+    if (this.welcomed) return;
+    this.welcomed = true;
+    setTimeout(() => this.onmessage?.({ data: JSON.stringify(welcome) }), 0);
+  }
+  close(): void {
+    // Nothing to close.
+  }
+}
+
+const json = (body: unknown, status = 200) =>
+  Promise.resolve(new Response(JSON.stringify(body), { status }));
+const badGateway = () => Promise.resolve(new Response('<html>bad</html>', { status: 502 }));
+const offline = () => Promise.reject(new TypeError('Failed to fetch'));
+
+let answers: Record<string, () => Promise<Response>> = {};
+let calls: string[] = [];
+
+beforeEach(() => {
+  calls = [];
+  answers = {
+    '/auth/config': () =>
+      json({
+        googleEnabled: false,
+        guestEnabled: true,
+        apiOrigin: '',
+        fixEndpoint: '',
+        sbeOeEndpoint: '',
+        sbeMdEndpoint: '',
+      }),
+    '/auth/me': () => json(guest),
+    '/auth/gateway-token': () =>
+      json({
+        token: 'gw-token',
+        accountId: guest.accountId,
+        senderCompId: guest.senderCompId,
+        expiresAt: Math.floor(Date.now() / 1000) + 900,
+      }),
+    '/auth/logout': () => json({ ok: true }),
+  };
+  vi.stubGlobal('WebSocket', WelcomingSocket);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) => {
+      calls.push(url);
+      return answers[url]?.() ?? json({ error: 'not here' }, 404);
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const leave = async () => {
+  render(<Root />);
+  fireEvent.click(await screen.findByRole('button', { name: 'leave' }));
+};
+
+describe('a log out the service did not confirm (QA N61)', () => {
+  it.each([
+    ['a proxy error', badGateway],
+    ['a rate limit', () => json({ error: 'rate limited' }, 429)],
+    ['no network', offline],
+  ])('%s: says the account stands, and offers to try again', async (_, answer) => {
+    answers['/auth/logout'] = answer;
+    await leave();
+    expect(await screen.findByText(logoutFailed(guest))).toBeTruthy();
+    expect(screen.getByRole('button', { name: resumeLabel(guest) })).toBeTruthy();
+    answers['/auth/logout'] = () => json({ ok: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Log out again' }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Log out again' })).toBeNull();
+      expect(screen.queryByText('Logging out…')).toBeNull();
+    });
+    expect(screen.queryByRole('button', { name: resumeLabel(guest) })).toBeNull();
+    expect(calls.filter((c) => c === '/auth/logout')).toHaveLength(2);
+  });
+
+  it('done with its answer lost: the login, with no warning', async () => {
+    answers['/auth/logout'] = () => {
+      answers['/auth/me'] = () => json({ error: 'no session' }, 401);
+      return offline();
+    };
+    await leave();
+    await vi.waitFor(() => {
+      expect(calls.filter((c) => c === '/auth/me')).toHaveLength(2);
+      expect(screen.queryByText('Logging out…')).toBeNull();
+    });
+    expect(screen.queryByText(logoutFailed(guest))).toBeNull();
+    expect(screen.queryByRole('button', { name: resumeLabel(guest) })).toBeNull();
+  });
+});
+
+describe('errors of the auth service in plain words (QA N66)', () => {
+  const failed = async (p: Promise<unknown>): Promise<AuthRequestError> => {
+    const e: unknown = await p.then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect(e).toBeInstanceOf(AuthRequestError);
+    return e as AuthRequestError;
+  };
+
+  it("a proxy's page, no network and a rate limit", async () => {
+    answers['/auth/guest'] = badGateway;
+    expect((await failed(startGuestAccount())).message).toBe(
+      'The service is not available (HTTP 502). Try again in a moment.',
+    );
+    answers['/auth/guest'] = offline;
+    expect((await failed(startGuestAccount())).message).toBe(
+      'The service did not answer. Check your connection and try again.',
+    );
+    answers['/auth/guest'] = () =>
+      Promise.resolve(new Response('slow down', { status: 429, headers: { 'Retry-After': '7' } }));
+    expect((await failed(startGuestAccount())).message).toBe(
+      'Too many requests. Try again in 7 s.',
+    );
+    answers['/auth/guest'] = () => json({ error: 'rate limited' }, 429);
+    expect((await failed(startGuestAccount())).message).toBe(
+      'Too many requests. Try again in a moment.',
+    );
+  });
+
+  it("the service's own reason stays, and only a lost answer is unsure", async () => {
+    answers['/auth/deposit'] = () => json({ error: 'the market is sealing' }, 409);
+    const refused = await failed(depositFunds(1n, 0n));
+    expect([refused.message, refused.unsure]).toEqual(['the market is sealing', false]);
+    answers['/auth/deposit'] = offline;
+    expect((await failed(depositFunds(1n, 0n))).unsure).toBe(true);
+  });
+
+  it('a request with no answer is given up', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      (_: string, init: RequestInit) =>
+        new Promise((__, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        }),
+    );
+    const e = failed(startGuestAccount());
+    await act(() => vi.advanceTimersByTimeAsync(AUTH_TIMEOUT_MS));
+    expect((await e).unsure).toBe(true);
+  });
+});

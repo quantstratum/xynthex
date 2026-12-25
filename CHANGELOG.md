@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A log out whose request failed showed the login as if done, while the account stood and a reload entered it again (QA N61). The login now says that the account is still open, with a button to log out again and one to resume it.
+- `POST /auth/logout` answered 200 and cleared the cookie when the account store failed: it answers 500 and keeps the cookie, so the log out can be sent again.
+- Creating a temporary account, a key, a deposit or a change of profile showed the browser's own error when the service did not answer (QA N66). They now say what happened in plain words, how long to wait after too many requests, and that a deposit with no answer may have been made. A request with no answer is given up after 15 s.
+- Printed in portrait, the Chain's IV chart ran over its figures and the term structure (QA N67).
+- An API key's label takes no characters that change the direction of the text.
+
 ## [1.2.37] - 2026-12-24
 
 ### Fixed

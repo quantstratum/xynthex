@@ -8,6 +8,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import {
+  AuthRequestError,
   createApiKey,
   depositFunds,
   fetchAdminConfig,
@@ -345,7 +346,10 @@ export function AccountModal({
       setDepositStatus({ text: depositText(send.usdc, send.base, quantum), tone: 'ok' });
     } catch (err) {
       setDepositStatus({
-        text: `Deposit failed: ${err instanceof Error ? err.message : 'no answer'}.`,
+        text:
+          err instanceof AuthRequestError && err.unsure
+            ? 'Deposit not confirmed: the service did not answer. Check the balance before sending it again.'
+            : `Deposit failed: ${err instanceof Error ? err.message.replace(/\.$/, '') : 'no answer'}.`,
         tone: 'error',
       });
     } finally {

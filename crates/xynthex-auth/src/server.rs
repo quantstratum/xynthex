@@ -549,14 +549,21 @@ async fn create_guest(State(state): State<AppState>) -> Response {
     description = "Ends the session and clears the cookie. A guest account is deleted and its tokens revoked. Answers 200 with or without a session.",
     responses(
         (status = 200, description = "Signed out.", body = shapes::LoggedOut, headers(("Set-Cookie" = String, description = "Clears `xynthex_session`."))),
+        (status = 500, description = "The account store failed: the session stands and the cookie is kept.", body = shapes::AuthError, example = json!({"error": "logout failed"})),
     ),
     security((), ("session" = [])),
 )]
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let now = now_unix_secs();
-    if let Some(raw) = extract_session_cookie(&headers)
-        && let Ok(Some(guest_acc)) = state.db.logout_session(&raw, now)
-    {
+    let ended = match extract_session_cookie(&headers) {
+        Some(raw) => state.db.logout_session(&raw, now),
+        None => Ok(None),
+    };
+    // The session stands: the cookie stays, to try again.
+    let Ok(guest) = ended else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "logout failed");
+    };
+    if let Some(guest_acc) = guest {
         // Every token of a guest expires by its expiry, at most a day on.
         state
             .notify_serve_revoke(
@@ -573,6 +580,15 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
         resp.headers_mut().insert(header::SET_COOKIE, val);
     }
     resp
+}
+
+/// Whether `c` changes the direction of the text around it (the Unicode
+/// `Bidi_Control` characters): a label with one reads as another.
+fn is_text_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 #[utoipa::path(
@@ -764,7 +780,7 @@ async fn list_api_keys(State(state): State<AppState>, headers: HeaderMap) -> Res
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateApiKeyBody {
-    /// A label, 1 to 64 characters after trimming, none a control character.
+    /// A label, 1 to 64 characters after trimming, none a control or text direction character.
     #[schema(example = "bot-1")]
     label: String,
     /// The key's role; default the account's. `admin` mints a `retail` key.
@@ -795,7 +811,7 @@ struct CreateApiKeyBody {
     request_body = CreateApiKeyBody,
     responses(
         (status = 201, description = "The new key and its token.", body = shapes::CreatedApiKey),
-        (status = 400, description = "The label is empty, longer than 64 characters or holds a control character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "label must be 1..=64 chars"})),
+        (status = 400, description = "The label is empty, longer than 64 characters or holds a control or text direction character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "label must be 1..=64 chars"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope, or asks for a scope it lacks.", body = shapes::AuthError, example = json!({"error": "a key cannot mint a scope it lacks"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
@@ -819,10 +835,13 @@ async fn create_api_key(
     if label.is_empty() || label.len() > 64 {
         return json_err(StatusCode::BAD_REQUEST, "label must be 1..=64 chars");
     }
-    if label.chars().any(char::is_control) {
+    if label
+        .chars()
+        .any(|c| c.is_control() || is_text_direction(c))
+    {
         return json_err(
             StatusCode::BAD_REQUEST,
-            "label must not hold control characters",
+            "label must not hold control or text direction characters",
         );
     }
     let mut scopes = body.scopes.unwrap_or_else(default_scopes);
@@ -1489,15 +1508,17 @@ mod tests {
         assert_eq!(api_claims.role, AccountRole::MarketMaker);
         assert_eq!(api_claims.kind, TokenKind::ApiKey);
 
-        // A control character in the label is refused.
-        let refused = client
-            .post(format!("{base}/auth/api-keys"))
-            .header(header::COOKIE, &cookie)
-            .json(&json!({ "label": "bot\u{0}1" }))
-            .send()
-            .await
-            .expect("answer");
-        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        // A control or text direction character in the label is refused.
+        for label in ["bot\u{0}1", "bot\u{202e}1", "bot\u{2066}1"] {
+            let refused = client
+                .post(format!("{base}/auth/api-keys"))
+                .header(header::COOKIE, &cookie)
+                .json(&json!({ "label": label }))
+                .send()
+                .await
+                .expect("answer");
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        }
 
         // The list tells keys apart by their created time and the token's
         // last four characters, and never returns the token itself.

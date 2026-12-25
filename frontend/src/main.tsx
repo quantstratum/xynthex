@@ -167,6 +167,13 @@ export function resumeLabel(user: AuthUser): string {
     : `Continue as ${user.email ?? `account ${String(user.accountId)}`}`;
 }
 
+/** What the login says when a log out is not confirmed (QA N61). */
+export function logoutFailed(user: AuthUser): string {
+  return user.kind === 'guest'
+    ? `Temporary account ${String(user.accountId)} was not deleted: the service did not confirm the log out. It is still open in this browser, and a reload enters it again.`
+    : `You are still signed in as ${user.email ?? `account ${String(user.accountId)}`}: the service did not confirm the log out. A reload enters the account again.`;
+}
+
 export function Root() {
   const [clients, setClients] = useState<Clients | null>(initialClients);
   const [authConfig, setAuthConfig] = useState<AuthPublicConfig | null>(null);
@@ -178,6 +185,8 @@ export function Root() {
   // A Cancel on the connecting card kept the cookie session: the login
   // offers to resume it.
   const [resumable, setResumable] = useState(false);
+  // A log out on its way, or not confirmed: the cookie session may stand.
+  const [logout, setLogout] = useState<'sending' | 'failed' | null>(null);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -247,11 +256,19 @@ export function Root() {
     // And the route: the next session starts on the default screen, not on
     // an instrument this one chose.
     clearRoute(history, location);
-    if (authUser !== null) {
-      void logoutAuth();
-      setAuthUser(null);
-    }
+    if (authUser !== null) endSession();
     setClients(null);
+  };
+  // The account is gone only when the service says so (QA N61).
+  const endSession = () => {
+    setLogout('sending');
+    setResumable(false);
+    setAuthError(null);
+    void logoutAuth().then((done) => {
+      setLogout(done ? null : 'failed');
+      setResumable(!done);
+      if (done) setAuthUser(null);
+    });
   };
   // Cancel on the connecting card stops connecting, nothing more: it never
   // ends the cookie session (a guest's logout deletes the account, with no
@@ -264,6 +281,7 @@ export function Root() {
     setResumable(authUser !== null);
   };
   const handleGuestLogin = () => {
+    setLogout(null);
     setResumable(false);
     setAuthBusy(true);
     setAuthError(null);
@@ -285,6 +303,7 @@ export function Root() {
   // "Try again" of a cookie session refused for good: a new token from the
   // session cookie, never a paste; the login only when the session is gone.
   const renewSession = () => {
+    setLogout(null);
     setResumable(false);
     setAuthBusy(true);
     setAuthError(null);
@@ -339,12 +358,20 @@ export function Root() {
               ? { label: resumeLabel(authUser), onResume: renewSession }
               : undefined
           }
+          logout={
+            logout === null || authUser === null
+              ? undefined
+              : logout === 'sending'
+                ? { sending: true, text: 'Logging out…' }
+                : { sending: false, text: logoutFailed(authUser), onRetry: endSession }
+          }
           authConfig={authConfig}
           authLoading={!authLoaded}
           onGuestLogin={handleGuestLogin}
           authBusy={authBusy}
           authError={authError}
           onToken={(token, choice) => {
+            setLogout(null);
             setResumable(false);
             stopClients(clients);
             setClients(connect(token, choice, authConfig?.apiOrigin ?? ''));
