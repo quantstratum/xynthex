@@ -759,18 +759,27 @@
   line-height: 16px;
   color: var(--text-primary);
 }
-.steps li::before {
-  content: '';
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
+.stepMark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
   background: var(--bg-hover);
+  color: var(--text-muted);
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 14px;
 }
-.steps li[data-step='done']::before {
-  background: var(--status-live);
+.steps li[data-step='done'] .stepMark {
+  background: var(--status-live-subtle);
+  color: var(--status-live);
 }
-.steps li[data-step='now']::before {
-  background: var(--status-starting);
+.steps li[data-step='now'] .stepMark {
+  background: var(--status-starting-subtle);
+  color: var(--status-starting);
 }
 .steps li[data-step='todo'] {
   color: var(--text-muted);

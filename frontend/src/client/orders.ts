@@ -325,9 +325,11 @@ export class OrdersClient {
    * over or the venue refuses it for good. A welcome of run `from` again
    * reopens nothing (ADR 0015) and keeps it (QA N45): while a run seals, the
    * gateway still welcomes a reconnect into it before it says
-   * `RunEnded:sealing`.
+   * `RunEnded:sealing`. `from` is `null` for a Connect refused because the
+   * run was ending (QA N86): this client knows no run yet, so the first one
+   * that is live opens it.
    */
-  private resumeSession: { readonly from: string; readonly cod: Cod } | null = null;
+  private resumeSession: { readonly from: string | null; readonly cod: Cod } | null = null;
   /** The run the app saw go live (`runLive`), or `null` before one. */
   private liveRun: string | null = null;
   /** This stream's own `runStatus` said its run is live. */
@@ -343,6 +345,13 @@ export class OrdersClient {
     const st = this.account.sessionState();
     if (st !== 'open' && (st !== 'opening' || this.resumeSession !== null)) return;
     this.resumeSession = { from: this.welcome.runId, cod: this.lastCod };
+  }
+
+  /** A run that refused or ended a Connect carried over from no run known is not the one to open it in. */
+  private noteCarriedEnd(): void {
+    const r = this.resumeSession;
+    if (r !== null && r.from === null && this.welcome !== null)
+      this.resumeSession = { ...r, from: this.welcome.runId };
   }
 
   /**
@@ -457,6 +466,10 @@ export class OrdersClient {
           this.requests.clear();
           this.ended.clear();
           this.clearRefusal();
+        } else if (this.welcome === null && this.account.runEnded()) {
+          // The end was of the run that refused this client's hello, not of
+          // this one: kept, no session could be opened in it (QA N86).
+          this.account.reset();
         }
         this.welcome = w;
         this.streamLive = false;
@@ -517,7 +530,12 @@ export class OrdersClient {
         this.changed();
       },
       onRefusal: (reason) => {
-        if (isSealRefusal(reason)) this.runOver();
+        if (!isSealRefusal(reason)) return;
+        this.runOver();
+        // The user's Connect goes on in the next run (QA N86): the loss that
+        // follows drops the intent.
+        if (this.openOnWelcome !== null)
+          this.resumeSession = { from: this.welcome?.runId ?? null, cod: this.openOnWelcome };
       },
       onHandshake: () => {
         this.changed();
@@ -812,7 +830,10 @@ export class OrdersClient {
    */
   private logonFailed(reason: string): void {
     // The run ended under the open: it goes on in the next run.
-    if (isSealRefusal(reason)) this.noteOpenAtEnd();
+    if (isSealRefusal(reason)) {
+      this.noteOpenAtEnd();
+      this.noteCarriedEnd();
+    }
     this.openRequest = null;
     this.clearOpenTimer();
     this.refusal = reason;
@@ -912,6 +933,7 @@ export class OrdersClient {
   private runOver(): void {
     // The session the run ends with goes on in the next run.
     this.noteOpenAtEnd();
+    this.noteCarriedEnd();
     this.account.endRun();
     this.clearRefusal();
     this.changed();

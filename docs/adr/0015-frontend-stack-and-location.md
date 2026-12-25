@@ -312,7 +312,9 @@ Choices this ADR left open, made by XM4-17 (the MR states them too):
   is kept, whatever the sockets do meanwhile (QA N45), until a session
   opens, the user closes it, another tab takes it over or the venue
   refuses it for good. Busy refusals are retried with backoff, never as
-  a takeover; `SessionLimit` ends it after six retries. A reconnect into
+  a takeover; `SessionLimit` ends it after six retries. A Connect
+  refused because the run was ending is such a wish too (QA N86): the
+  first run seen live opens it. A reconnect into
   the same run still reopens nothing.
 - **The ticket** turns text into ticks and lots with `units.parsePrice`
   and `units.parseQuantity` and sends nothing when the text is not a

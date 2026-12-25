@@ -299,6 +299,76 @@ describe('N45: the order session goes on into the next run, whatever the order o
     reopens(r, r.connect(B), 'off');
   });
 
+  describe('N86: Connect while the run seals', () => {
+    const until = (net: FakeNet, timers: FakeTimers) => {
+      const n = net.sockets.length;
+      for (let i = 0; i < 2000 && net.sockets.length === n; i++) timers.advance(100);
+      expect(net.sockets.length).toBe(n + 1);
+      return net.last();
+    };
+    const joining = (reason: string) => {
+      const net = new FakeNet();
+      const timers = new FakeTimers();
+      const orders = new OrdersClient({ url: 'u', token: 't', socket: net.factory, timers });
+      orders.openSessionOnWelcome('off');
+      orders.start();
+      const next = (run: string) => {
+        const s = until(net, timers);
+        s.open();
+        s.emit(welcome(run));
+        return s;
+      };
+      const first = net.last();
+      first.open();
+      first.emit({ type: 'error', reason });
+      return { orders, next };
+    };
+    it('refused before any welcome: the first live run opens it, with its choice', () => {
+      const { orders, next } = joining('RunEnded:sealing');
+      const s = next(B);
+      expect(orders.account.runEnded()).toBe(false);
+      expect(opens(s)).toHaveLength(0);
+      orders.runLive(B);
+      expect(opens(s)).toMatchObject([{ cod: 'off' }]);
+    });
+    it('welcomed into the run that seals and refused again: not opened there, but in the next', () => {
+      const { orders, next } = joining('RunEnded:sealing');
+      const old = next(A);
+      orders.runLive(A);
+      expect(opens(old)).toHaveLength(1);
+      old.emit({ type: 'error', id: opens(old)[0]?.id, reason: 'RunEnded:sealing' });
+      const again = next(A);
+      orders.runLive(A);
+      expect(opens(again)).toHaveLength(0);
+      again.emit(runEnded);
+      again.drop();
+      const s = next(B);
+      orders.runLive(B);
+      expect(opens(s)).toHaveLength(1);
+    });
+    it('another refusal carries nothing over', () => {
+      const { orders, next } = joining('IngressFull:hub');
+      const s = next(B);
+      orders.runLive(B);
+      expect(opens(s)).toHaveLength(0);
+      // By hand it opens.
+      expect(orders.openSession('on')).toBe(true);
+    });
+    it('the market stream refused before its first welcome is not ended in the next run', () => {
+      const net = new FakeNet();
+      const timers = new FakeTimers();
+      const market = new MarketClient({ url: 'u', token: 't', socket: net.factory, timers });
+      market.start();
+      net.last().open();
+      net.last().emit({ type: 'error', reason: 'RunEnded:sealing' });
+      expect(market.store.runEnded()).toBe(true);
+      const s = until(net, timers);
+      s.open();
+      s.emit(welcome(B));
+      expect(market.store.runEnded()).toBe(false);
+    });
+  });
+
   it('a final refusal ends it', () => {
     const r = trading();
     r.end();

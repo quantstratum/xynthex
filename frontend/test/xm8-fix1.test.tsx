@@ -234,11 +234,11 @@ describe('the login card', () => {
       li.dataset.step,
     ]);
     expect(steps).toEqual([
-      ['Connected', 'done'],
+      ['✓Connected (done)', 'done'],
       // The token is sent, not accepted yet.
-      ['Signed in', 'now'],
-      ['Run found', 'todo'],
-      ['Instruments', 'todo'],
+      ['•Signed in (in progress)', 'now'],
+      ['·Run found (to do)', 'todo'],
+      ['·Instruments (to do)', 'todo'],
     ]);
   });
 
@@ -2693,6 +2693,9 @@ describe('review: the connecting card', () => {
       <TokenGate onToken={() => undefined} error={null} connecting fault={fault} attempt={2} />,
     );
     expect(screen.getByLabelText('retrying').textContent).toBe(`Retrying · attempt 2${cause}`);
+    // Announced without the countdown.
+    const said = `Retrying, attempt 2.${cause === '' ? '' : ` ${cause}`}`;
+    expect(screen.getByText(said, { selector: '[role="status"]' })).toBeTruthy();
   });
 });
 
