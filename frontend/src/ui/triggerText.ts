@@ -82,13 +82,21 @@ export function protectionText(
 /** Those as the TP / SL column shows them, "1,010.00 / 990.00", or `null` with none. */
 export function protectionLevels(i: Instrument, own: readonly TriggerShape[]): string | null {
   if (own.length === 0) return null;
+  // Of several, the one the price meets first.
   const first = (kind: string) => {
-    const t = own.find((x) => triggerShort(x) === kind);
+    const t = own
+      .filter((x) => triggerShort(x) === kind)
+      .reduce<TriggerShape | undefined>(
+        (a, x) =>
+          a === undefined || (x.op === 'atOrAbove' ? x.level < a.level : x.level > a.level) ? x : a,
+        undefined,
+      );
     return t === undefined ? null : showPrice(t.level, i.tick);
   };
   const [tp, sl] = [first('TP'), first('SL')];
   const more = own.length - (tp === null ? 0 : 1) - (sl === null ? 0 : 1);
-  return `${tp ?? '—'} / ${sl ?? '—'}${more > 0 ? ` +${String(more)}` : ''}`;
+  // On a phone it breaks after the slash only.
+  return `${tp ?? '—'}\u00a0/ ${sl ?? '—'}${more > 0 ? `\u00a0+${String(more)}` : ''}`;
 }
 
 /** A trigger's Cancel name: "Cancel sell stop XYZ-PERP at 1,030.00". */

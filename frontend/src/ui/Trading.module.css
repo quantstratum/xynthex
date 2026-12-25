@@ -114,6 +114,16 @@ table.positionsTable .tpSlCell > button {
   margin: 0 0 0 -4px;
   padding-inline: 4px;
 }
+/* One level over the other on a phone, so the side and the size stay in view. */
+@media (width < 760px) {
+  table.positionsTable .tpSlCell > button {
+    width: min-content;
+    height: auto;
+    min-height: var(--size-control-sm);
+    text-align: left;
+    white-space: normal;
+  }
+}
 @media (width >= 1440px) {
   table.positionsTable .tpSlCell {
     min-width: 128px;

@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On a phone the TP and SL of a position are one over the other, so its side and size stay in view
+  (QA N97). With several of a kind, the one nearest the price is shown with "+n".
+
 ## [1.2.55] - 2026-12-25
 
 ### Added

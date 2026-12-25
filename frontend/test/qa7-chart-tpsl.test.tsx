@@ -672,7 +672,7 @@ describe('a placed TP/SL is in view', () => {
 
   it('the button has the levels; the dialog opens on them, in the first price', () => {
     const { button, s } = open();
-    expect(button.textContent).toBe('1,010.00 / 990.00');
+    expect(button.textContent).toBe('1,010.00\u00a0/ 990.00');
     expect(field('take profit price').value).toBe('1,010.00');
     expect(field('stop loss price').value).toBe('990.00');
     expect(document.activeElement).toBe(field('take profit price'));
@@ -728,7 +728,9 @@ describe('a placed TP/SL is in view', () => {
   });
 
   it('several of a kind are listed over the form of a new one', () => {
-    open([leg('3', 'atOrBelow', '98000')]);
+    const { button } = open([leg('3', 'atOrBelow', '98000')]);
+    // The stop the price meets first, and how many more.
+    expect(button.textContent).toBe('1,010.00\u00a0/ 990.00\u00a0+1');
     const list = screen.getByRole('group', { name: 'open TP/SL' });
     expect([...list.querySelectorAll('li > span')].map((x) => x.textContent)).toEqual([
       'TP 1,010.00 × 1',
