@@ -688,16 +688,13 @@ describe('a placed TP/SL is in view', () => {
     ]);
     expect(placed[0]?.['oco']).toBe(placed[1]?.['oco']);
     const accept = (k: number) => {
-      const {
-        type: _,
-        seq: __,
-        t: ___,
-        status: ____,
-        clOrdId: _____,
-        ...row
-      } = leg(String(10 + k), k === 0 ? 'atOrAbove' : 'atOrBelow', k === 0 ? '101000' : '99500');
+      const row = leg(
+        String(10 + k),
+        k === 0 ? 'atOrAbove' : 'atOrBelow',
+        k === 0 ? '101000' : '99500',
+      );
       act(() => {
-        s.emit({ type: 'triggerAccepted', ...row, ...answer(placed[k] ?? {}, k + 1, {}) });
+        s.emit({ ...row, ...answer(placed[k] ?? {}, k + 1, {}), type: 'triggerAccepted' });
       });
     };
     accept(0);
