@@ -73,6 +73,8 @@ const ON_FILL: [string, string][] = [
   ]),
   ['text-on-accent', 'accent-hover'],
   ['text-on-accent', 'accent-pressed'],
+  ['text-primary', 'secondary-hover'],
+  ['text-primary', 'secondary-pressed'],
 ];
 
 const MACHADO = {

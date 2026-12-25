@@ -583,7 +583,7 @@ describe('N42: the run change notice counts the stops and take profits', () => {
       runStatus: () => ({ startT: 5n }),
     } as unknown as MarketStore;
     expect(accountTimeline(orders, market)).toMatchObject([
-      { t: 5n, kind: 'Run change', tone: 'sell', detail: `run aaaa·1111 ended: ${ended}` },
+      { t: 5n, kind: 'Run change', tone: 'sealing', detail: `run aaaa·1111 ended: ${ended}` },
     ]);
   });
 });

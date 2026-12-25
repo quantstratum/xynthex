@@ -146,6 +146,8 @@
   background: var(--fill);
   box-shadow: inset 0 1px 0 var(--sheen);
   color: var(--text-on-accent);
+  /* Its own: a table's cells are in the number font. */
+  font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 500;
   line-height: 18px;
@@ -181,10 +183,10 @@
   }
 }
 .secondaryButton {
-  --fill: var(--bg-elevated);
-  --fill-hover: var(--bg-hover);
-  --fill-pressed: var(--bg-inset);
-  --edge: var(--border-default);
+  --fill: var(--bg-hover);
+  --fill-hover: var(--secondary-hover);
+  --fill-pressed: var(--secondary-pressed);
+  --edge: var(--border-strong);
   --edge-hover: var(--border-strong);
   --sheen: transparent;
   color: var(--text-primary);
@@ -710,8 +712,23 @@ td:has(> .badge) {
 @media (width < 760px) {
   .buyButton,
   .sellButton,
-  .dangerButton,
-  .table [data-sticky='end'] .button {
+  .dangerButton {
     min-height: 44px;
+  }
+  /* A row's own: drawn 32 px high, so two rows' buttons stand apart, and
+     pressed over the row's 44 px. */
+  .table td[data-sticky='end'] {
+    height: 44px;
+  }
+  .table [data-sticky='end'] .button {
+    position: relative;
+    height: 32px;
+    min-height: 0;
+  }
+  .table [data-sticky='end'] .button::after {
+    position: absolute;
+    /* From inside the 1 px border: 30 px and 7 a side. */
+    inset: -7px 0;
+    content: '';
   }
 }
