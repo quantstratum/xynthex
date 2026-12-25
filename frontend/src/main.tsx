@@ -6,6 +6,7 @@ import {
   fetchMe,
   logoutAuth,
   mintGatewayToken,
+  mintWhenBack,
   startGuestAccount,
   type AuthPublicConfig,
   type AuthUser,
@@ -118,8 +119,9 @@ async function connectCookie(
   user: AuthUser,
   apiOrigin: string,
   aborted: () => boolean = () => false,
+  onWait: () => void = () => undefined,
 ): Promise<Clients | null> {
-  const minted = await mintGatewayToken();
+  const minted = await mintWhenBack(aborted, onWait);
   if (aborted()) return null;
   return connect(
     minted.token,
@@ -199,11 +201,19 @@ export function Root() {
       setAuthUser(user);
       if (initialClients !== null) return;
       try {
-        const next = await connectCookie(user, cfg?.apiOrigin ?? '', isAborted);
+        const next = await connectCookie(user, cfg?.apiOrigin ?? '', isAborted, () => {
+          // The account is there: the login says it goes on, and offers no other.
+          setAuthBusy(true);
+          setResumable(true);
+        });
         if (next === null) return;
+        setAuthBusy(false);
+        setResumable(false);
         setClients(next);
       } catch (e) {
         if (!isAborted()) {
+          setAuthBusy(false);
+          setResumable(true);
           setAuthError(e instanceof Error ? e.message : 'Failed to start trading session');
         }
       }
@@ -288,6 +298,7 @@ export function Root() {
     setResumable(false);
     setAuthBusy(true);
     setAuthError(null);
+    let made = false;
     void (pending ? logoutAuth() : Promise.resolve(true))
       .then(async (done) => {
         if (!done) {
@@ -298,12 +309,15 @@ export function Root() {
         setLogout(null);
         const user = await startGuestAccount();
         setAuthUser(user);
+        // Should the token fail, the login resumes this account (QA N87).
+        made = true;
         const next = await connectCookie(user, authConfig?.apiOrigin ?? '');
         if (next === null) return;
         stopClients(clients);
         setClients(next);
       })
       .catch((e: unknown) => {
+        setResumable(made);
         setAuthError(e instanceof Error ? e.message : 'Failed to create guest account');
       })
       .finally(() => {
@@ -336,6 +350,8 @@ export function Root() {
       setClients(next);
     })()
       .catch((e: unknown) => {
+        // Shown only while an account is known.
+        setResumable(true);
         setAuthError(e instanceof Error ? e.message : 'Failed to renew the trading session');
       })
       .finally(() => {
@@ -377,7 +393,13 @@ export function Root() {
           }
           authConfig={authConfig}
           authLoading={!authLoaded}
-          onGuestLogin={handleGuestLogin}
+          onGuestLogin={
+            // An account made but not entered yet: resumed, never left for
+            // another one (QA N87).
+            resumable && authUser?.kind === 'guest' && (authError !== null || authBusy)
+              ? undefined
+              : handleGuestLogin
+          }
           authBusy={authBusy}
           authError={authError}
           onToken={(token, choice) => {

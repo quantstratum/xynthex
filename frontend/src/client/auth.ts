@@ -120,6 +120,13 @@ async function readJson<T>(res: Response): Promise<T> {
     );
   }
   if (!res.ok) {
+    // The proxy's own answer while the service is down, as at a release (QA N87).
+    if (res.status >= 500 && data?.error === 'gateway unavailable') {
+      throw new AuthRequestError(
+        'The venue does not answer: it may be restarting. Try again in a few seconds.',
+        true,
+      );
+    }
     if (typeof data?.error === 'string') throw new AuthRequestError(data.error);
     throw new AuthRequestError(
       `The service is not available (HTTP ${String(res.status)}). Try again in a moment.`,
@@ -200,6 +207,32 @@ export async function mintGatewayToken(): Promise<{
   readonly expiresAt: number;
 }> {
   return requestJson('/auth/gateway-token', { method: 'POST' });
+}
+
+/** How often, and for how long, a token no service answered for is asked again. */
+const MINT_RETRY_MS = 1_000;
+const MINT_RETRY_FOR_MS = 20_000;
+
+/**
+ * `mintGatewayToken`, asked again while nothing answers: a venue that
+ * restarts is back in seconds (QA N87). `onWait` is called at the first
+ * failure; `aborted` ends it.
+ */
+export async function mintWhenBack(
+  aborted: () => boolean,
+  onWait: () => void,
+): Promise<Awaited<ReturnType<typeof mintGatewayToken>>> {
+  const until = Date.now() + MINT_RETRY_FOR_MS;
+  for (let first = true; ; first = false) {
+    try {
+      return await mintGatewayToken();
+    } catch (e) {
+      const again = e instanceof AuthRequestError && e.unsure && Date.now() < until;
+      if (!again || aborted()) throw e;
+      if (first) onWait();
+      await new Promise((r) => setTimeout(r, MINT_RETRY_MS));
+    }
+  }
 }
 
 /** Lists active API keys for the signed-in user. */
