@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.42] - 2026-12-25
+
 ### Fixed
 
 - The Reload button of the new version notice, and of the page shown when part of the app cannot load, had its text in the color of its fill (QA N79).
