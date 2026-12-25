@@ -80,6 +80,11 @@ pub struct PublicEndpoints {
     pub sbe_md_endpoint: String,
 }
 
+/// How often an account open `serve` did not answer is repeated, and how
+/// many times: a minute, longer than `serve` takes from one run to the next.
+const OPEN_RETRY_EVERY: Duration = Duration::from_millis(500);
+const OPEN_RETRIES: u32 = 120;
+
 /// Runtime configuration for the `xynthex-auth` HTTP server.
 #[derive(Clone)]
 pub struct AuthServerConfig {
@@ -189,9 +194,38 @@ impl AppState {
         accounts.len()
     }
 
+    /// Asks `serve` to open the user's account. Between two runs `serve`
+    /// restarts and nobody answers: the open is then repeated in the
+    /// background until it is answered, for `OPEN_RETRIES` times at most
+    /// (QA N86), unless the account is deleted meanwhile.
     async fn notify_serve_open(&self, user: &UserRecord) {
-        let (Some(base), Some(op)) = (&self.cfg.serve_url, &self.cfg.operator_token) else {
+        if self.post_serve_open(user).await {
             return;
+        }
+        let (state, id) = (self.clone(), user.id.clone());
+        tokio::spawn(async move {
+            for _ in 0..OPEN_RETRIES {
+                tokio::time::sleep(OPEN_RETRY_EVERY).await;
+                // A guest signed out meanwhile must not be opened again.
+                let Ok(Some(user)) = state.db.get_user(&id) else {
+                    return;
+                };
+                if state.post_serve_open(&user).await {
+                    return;
+                }
+            }
+            eprintln!(
+                "xynthex-auth: serve did not answer an account open; the next token asks again"
+            );
+        });
+    }
+
+    /// One `admin/account/open`: `false` when it is worth repeating (no
+    /// answer, or a 5xx). A 409 (the run is over) is an answer: `serve`
+    /// keeps the account for the next run.
+    async fn post_serve_open(&self, user: &UserRecord) -> bool {
+        let (Some(base), Some(op)) = (&self.cfg.serve_url, &self.cfg.operator_token) else {
+            return true;
         };
         let url = format!("{}/api/v1/admin/account/open", base.trim_end_matches('/'));
         let max_sessions: u32 = match user.role {
@@ -205,7 +239,10 @@ impl AppState {
             "max_sessions": max_sessions,
             "cancel_on_disconnect": user.cancel_on_disconnect,
         });
-        let _ = self.http.post(url).bearer_auth(op).json(&body).send().await;
+        match self.http.post(url).bearer_auth(op).json(&body).send().await {
+            Ok(resp) => !resp.status().is_server_error(),
+            Err(_) => false,
+        }
     }
 
     async fn notify_serve_adjust(

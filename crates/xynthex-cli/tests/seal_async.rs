@@ -23,18 +23,23 @@ use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
 use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_driver::scheduler::{Afap, Speed, SystemWall};
 use xynthex_gateway::diag::Protocol;
+use xynthex_scenarios::account_carry::ACCOUNT_CARRY_FILE;
 use xynthex_scenarios::rfull::{RFullConfig, run_with_mode};
 use xynthex_scenarios::run_files::fingerprint_input;
 use xynthex_scenarios::seal_async::{
     PENDING, PENDING_XM, UNVERIFIABLE, Verified, close, commit, verify,
 };
-use xynthex_scenarios::serve::{Control, GatewayConfig, SealMode, ServeConfig, serve, serve_with};
+use xynthex_scenarios::serve::{
+    ACCOUNTS_FILE, CARRY_FILE, Control, GatewayConfig, SealMode, ServeConfig, serve, serve_with,
+};
 use xynthex_tape::Manifest;
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::status::PastRuns;
 
 const EXT: AccountId = AccountId(100);
 const OPERATOR: &str = "op-token-0123456789abcdefghij";
+/// An account opened while a run holds.
+const GUEST: u32 = 100_000;
 
 /// What a verifier running beside a paced run may add to the lag the same
 /// run has with nothing beside it (test 9): a bound on the difference, as
@@ -313,6 +318,8 @@ fn a_closed_run_ends_at_once_and_the_status_shows_the_previous_verifying() {
 /// What the probe of a hold saw.
 struct Held {
     waiting: serde_json::Value,
+    /// The answer to an account's open sent while it held.
+    open: (u16, serde_json::Value),
     stop: (u16, serde_json::Value),
     /// The oldest run was sealed or unverifiable when the run went live.
     done_first: bool,
@@ -337,6 +344,8 @@ fn hold_then_start(runs: &Path, a: &Path, b: &Path, verifier: Vec<String>) -> He
     let mut cfg = config(runs, "20270101T000200Z", 600, Some(b.to_path_buf()));
     let addr = free_addr();
     cfg.gateway.listeners = vec![(Protocol::Ws, addr)];
+    cfg.continuity.carry = Some(runs.join(CARRY_FILE));
+    cfg.continuity.accounts = Some(runs.join(ACCOUNTS_FILE));
     let gate = runs.join("hold-seen");
     let mut gated = vec![
         "sh".to_owned(),
@@ -351,10 +360,19 @@ fn hold_then_start(runs: &Path, a: &Path, b: &Path, verifier: Vec<String>) -> He
     let probe = std::thread::spawn(move || {
         let tx = StopOnDrop(tx);
         let deadline = Instant::now() + Duration::from_secs(120);
-        let (waiting, stop) = loop {
+        let (waiting, open, stop) = loop {
             if let Some(v) = status(addr)
                 && v["waitingFor"] == "verification"
             {
+                let body = format!(r#"{{"account_id":{GUEST},"cash":5,"base":0}}"#);
+                let open = http(
+                    addr,
+                    &format!(
+                        "POST /api/v1/admin/account/open HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {OPERATOR}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .unwrap();
                 let stop = http(
                     addr,
                     &format!(
@@ -363,7 +381,7 @@ fn hold_then_start(runs: &Path, a: &Path, b: &Path, verifier: Vec<String>) -> He
                 )
                 .unwrap();
                 std::fs::write(&gate, b"").unwrap();
-                break (v, stop);
+                break (v, open, stop);
             }
             assert!(Instant::now() < deadline, "never saw the hold");
             std::thread::sleep(Duration::from_millis(20));
@@ -374,6 +392,7 @@ fn hold_then_start(runs: &Path, a: &Path, b: &Path, verifier: Vec<String>) -> He
         drop(tx);
         Held {
             waiting,
+            open,
             stop,
             done_first,
         }
@@ -404,6 +423,13 @@ fn the_backlog_cap_holds_says_why_and_a_kept_verifier_lets_the_run_start() {
         body.to_string().contains("waiting for verification of run"),
         "{body}"
     );
+    // An account opened meanwhile is in the run from its start (QA N86).
+    let (code, body) = &held.open;
+    assert_eq!(*code, 202, "{body}");
+    let carry = std::fs::read_to_string(runs.join(ACCOUNT_CARRY_FILE)).unwrap();
+    let carry: serde_json::Value = serde_json::from_str(&carry).unwrap();
+    let accounts = carry["accounts"].as_array().unwrap();
+    assert!(accounts.iter().any(|a| a["account"] == GUEST), "{carry}");
     // The run went live only once the oldest run was verified.
     assert!(held.done_first, "live before the verification");
     assert!(a.join("manifest.xm").is_file());
