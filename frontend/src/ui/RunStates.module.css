@@ -42,6 +42,10 @@
 .scroll > * {
   flex: none;
 }
+.sealing,
+.starting {
+  max-width: calc(100vw - 32px);
+}
 .sealing {
   width: 560px;
   border-color: var(--status-sealing);
@@ -215,6 +219,7 @@
   clip-path: inset(50%);
 }
 .startBar {
+  flex: none;
   position: relative;
   height: 6px;
   border-radius: 3px;
@@ -333,7 +338,6 @@
     flex: 1 1 0;
     width: auto;
     min-width: 0;
-    max-width: calc(100vw - 32px);
     margin: 0 16px;
   }
   .headText {
