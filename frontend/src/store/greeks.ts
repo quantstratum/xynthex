@@ -112,11 +112,9 @@ function expiryOptions(store: MarketStore, i: Instrument): readonly Instrument[]
   return groups.get(`${i.underlying ?? ''}|${i.expiry.toString()}`) ?? [];
 }
 
-/** Whether `i`'s mark gives its strike's IV: a call at or above the forward, a put below (ECON 6.6.1). */
-const isOtm = (i: Instrument & { kind: 'Option' }, forward: PublishedDecimal): boolean =>
-  i.putCall === 'Call'
-    ? compareDecimal(i.strike, forward) >= 0
-    : compareDecimal(i.strike, forward) < 0;
+/** Whether an option's mark gives its strike's IV: a call at or above the forward, a put below (ECON 6.6.1). */
+const isOtm = (call: boolean, strike: PublishedDecimal, forward: PublishedDecimal): boolean =>
+  call ? compareDecimal(strike, forward) >= 0 : compareDecimal(strike, forward) < 0;
 
 /** The other option of `i`'s strike (its put or its call), or undefined. */
 export const otherLeg = (
@@ -146,7 +144,7 @@ export function smileIvAt(
   for (const o of expiryOptions(store, i)) {
     const iv = derivedOf(store, o, forward, now)?.iv ?? null;
     if (iv === null) continue;
-    const otm = isOtm(o, forward);
+    const otm = isOtm(o.putCall === 'Call', o.strike, forward);
     const node = ivs.get(o.strike) ?? { otm: null, itm: null };
     ivs.set(o.strike, otm ? { ...node, otm: iv } : { ...node, itm: iv });
   }
@@ -175,7 +173,7 @@ export function shownOf(
   if (store.mark(i.id) === null) return null;
   const at = (vol: number): Derived | null =>
     deriveAtVol(exact(forward), exact(i.strike), vol, i.expiry - now, i.putCall === 'Call');
-  if (!isOtm(i, forward)) {
+  if (!isOtm(i.putCall === 'Call', i.strike, forward)) {
     const strikeIv = derivedOf(store, otherLeg(store, i), forward, now)?.iv;
     const p = strikeIv === undefined ? null : at(strikeIv);
     if (p !== null) return { ...p, model: false, paired: true };
