@@ -1764,7 +1764,7 @@ function Shortcuts({
   const item = (label: string, value: string | null, title: string | null = null) => (
     <button
       type="button"
-      className={ui.chip}
+      className={`${ui.chip} ${ui.chipWord}`}
       disabled={value === null || disabled}
       title={value === null ? `${label}: none yet` : (title ?? `${label} ${value}`)}
       onClick={() => {

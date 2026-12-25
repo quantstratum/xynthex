@@ -538,7 +538,7 @@ function PositionsPanel({
             <button
               key={k}
               type="button"
-              className={ui.chip}
+              className={`${ui.chip} ${ui.chipWord}`}
               aria-pressed={kinds === k}
               onClick={() => {
                 setKinds(k);
@@ -635,12 +635,15 @@ function FillsPanel({ market, orders }: { market: MarketClient; orders: OrdersCl
         <Tab on label="Fills" count={n} />
         <span className={ui.spacer} />
         {/* What the list covers, not a filter: the client holds this run's fills only. */}
-        <span className={ui.chip} title="Fills of this run, as reported to this client">
+        <span
+          className={`${ui.caption} ${ui.secondary}`}
+          title="Fills of this run, as reported to this client"
+        >
           This run
         </span>
         <button
           type="button"
-          className={ui.chip}
+          className={`${ui.chip} ${ui.chipWord}`}
           disabled={orders.account.ledgerCount() === 0}
           aria-describedby={provisionalId}
           onClick={() => {

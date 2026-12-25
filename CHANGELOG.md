@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Portfolio's filters, "This run" and Export CSV, and the ticket's price shortcuts, are in the interface font: the number font is for figures and ids.
+- Modify, in the open orders, is gray: the accent color is kept for the main action and what is active.
+
 ## [1.2.49] - 2026-12-25
 
 ### Fixed

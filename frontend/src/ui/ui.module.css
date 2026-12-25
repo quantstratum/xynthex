@@ -110,6 +110,10 @@
   cursor: pointer;
   white-space: nowrap;
 }
+/* A chip that says a word: the number font is for figures and ids. */
+.chipWord {
+  font-family: var(--font-ui);
+}
 .chip:hover {
   background: var(--bg-hover);
 }

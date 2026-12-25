@@ -697,13 +697,10 @@ table td.sideCell {
   color: var(--text-muted);
   cursor: default;
 }
-/* Open orders, as the frames draw them: Modify reads as a link, in a button
-   as tall as Cancel beside it (QA N88), Cancel outlined in the error color. */
+/* Open orders: Modify is a quiet button as tall as Cancel beside it (QA
+   N88), Cancel outlined in the error color. */
 .modifyButton {
   padding-inline: 6px;
-}
-.modifyButton:not(:disabled) {
-  color: var(--accent-text);
 }
 /* No fill of its own: the error color is not readable (4.5:1) on the
    secondary button's hover and pressed fills. */
