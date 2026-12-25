@@ -1694,7 +1694,6 @@ export function OptionsChain({
     );
   }
   const contract = sel?.kind === 'Option' && contractOpen ? sel : undefined;
-  const colCount = columns.length + 3;
   return (
     <main className={styles.screen} aria-label="options chain">
       <div className={styles.mainColumn}>
