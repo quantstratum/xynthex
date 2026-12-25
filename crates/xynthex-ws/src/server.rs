@@ -124,7 +124,8 @@ pub trait RunControl: Send + Sync + 'static {
         Err(RunControlRefused::RunEnded)
     }
 
-    /// An account `admin/account/open` queued (ADR 0019), with its session
+    /// An account `admin/account/open` queued (ADR 0019), or one asked for
+    /// when the run was over already (QA N86), with its session
     /// terms (`max_sessions` is its interactive sessions: each run adds the
     /// REST slot, ADR 0022) and feed: kept for the runs after this one, which declare it
     /// from their start, so a client that reconnects to the next run with
@@ -3029,7 +3030,10 @@ async fn rest_admin_account_open(
         orders.registry.register_account(ext);
     }
     let answer = control.open_account(open);
-    if answer.is_ok() {
+    // Kept too when this run is over: it takes no account any more, and the
+    // next run declares it from its start. Not kept, who signed up while a
+    // run sealed had no account in the next one (QA N86).
+    if matches!(answer, Ok(()) | Err(RunControlRefused::RunEnded)) {
         control.keep_account(&xynthex_gateway::registry::ExternalAccount {
             max_sessions: interactive,
             ..ext

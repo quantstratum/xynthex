@@ -41,6 +41,22 @@ impl RunControl for Control {
         self.calls.lock().expect("lock").push("stop".to_owned());
         self.answer.lock().expect("lock").map_or(Ok(()), Err)
     }
+    fn open_account(
+        &self,
+        open: xynthex_core::venue::AccountOpen,
+    ) -> Result<(), RunControlRefused> {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push(format!("open {}", open.account.0));
+        self.answer.lock().expect("lock").map_or(Ok(()), Err)
+    }
+    fn keep_account(&self, account: &xynthex_gateway::registry::ExternalAccount) {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push(format!("keep {}", account.account.0));
+    }
     fn keep_revocation(&self, jti: Option<&str>, account: Option<AccountId>, until: Option<u64>) {
         self.calls
             .lock()
@@ -171,6 +187,29 @@ fn the_operator_controls_the_run_and_every_refusal_has_its_reason() {
     // No control: 404.
     let s = server(None);
     assert_eq!(post(s.addr(), "/api/v1/run/stop", Some("op"), "").0, 404);
+    s.stop();
+}
+
+/// QA N86: an account opened when the run is over is refused (409) and
+/// kept all the same, so the next run declares it; one that could not be
+/// queued is not kept (the caller asks again).
+#[test]
+fn an_account_opened_as_the_run_ends_is_kept_for_the_next() {
+    let control = Arc::new(Control::default());
+    let s = server(Some(Arc::clone(&control) as Arc<dyn RunControl>));
+    let open = |account: u32| {
+        let body = format!(r#"{{"account_id":{account},"cash":5,"base":0,"max_sessions":1}}"#);
+        post(s.addr(), "/api/v1/admin/account/open", Some("op"), &body).0
+    };
+    assert_eq!(open(1), 202);
+    *control.answer.lock().expect("lock") = Some(RunControlRefused::RunEnded);
+    assert_eq!(open(2), 409);
+    *control.answer.lock().expect("lock") = Some(RunControlRefused::IngressFull);
+    assert_eq!(open(3), 503);
+    assert_eq!(
+        *control.calls.lock().expect("lock"),
+        ["open 1", "keep 1", "open 2", "keep 2", "open 3"]
+    );
     s.stop();
 }
 
