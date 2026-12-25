@@ -442,7 +442,9 @@ export function tpSlPlace(
     position: 'fixed',
     left: 'auto',
     right: Math.max(8, win.innerWidth - r.right),
-    width: 240,
+    // The padding and border are in its size: on a phone its end was past the window.
+    boxSizing: 'border-box',
+    width: 266,
     maxWidth: 'calc(100vw - 16px)',
     overflowY: 'auto',
     padding: 12,
