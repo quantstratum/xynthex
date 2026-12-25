@@ -27,7 +27,7 @@ const welcome = (runId: string) => ({
   cashDecimals: 6,
   xyzQuantum: '0.001',
 });
-const refused = (reason: string) => ({ type: 'error', id: null, reason });
+const refused = (reason: string) => ({ type: 'error', reason });
 
 function pair() {
   const net = new FakeNet();
