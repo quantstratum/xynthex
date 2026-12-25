@@ -97,6 +97,13 @@ export const SESSION_GONE = 'SessionGone';
 export const isSealRefusal = (reason: string): boolean =>
   reason === 'RunEnded' || reason.startsWith('RunEnded:');
 
+/** The reason the gateway gave in a fault, or `null` for a fault of the connection itself. */
+export const gatewayReason = (fault: string): string | null =>
+  /^(?:server error|refused before welcome): (.*)$/s.exec(fault)?.[1] ?? null;
+
+/** A stream's last fault is only that the run ended, which the page says already. */
+export const isRunEndFault = (fault: string): boolean => isSealRefusal(gatewayReason(fault) ?? '');
+
 /** How far the handshake of the current attempt got (the connecting card's steps). */
 export type Handshake = 'idle' | 'socket' | 'hello' | 'welcomed';
 /** Faults that only a healthy period clears (not an answered request). */

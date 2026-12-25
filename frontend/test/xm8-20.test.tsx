@@ -52,13 +52,13 @@ const media = (text: string, query: string, needle: string): string => {
 describe('the protocol mismatch card says which side is behind', () => {
   it('the venue ahead: the page is older', () => {
     render(<TokenGate onToken={() => undefined} error="Unsupported" sentProtocol={2} />);
-    const card = screen.getByRole('region', { name: 'protocol mismatch' });
+    const card = screen.getByRole('region', { name: 'reload needed' });
     expect(card.textContent).toMatch(/This page is older than the venue it connects to\. Reload/);
   });
 
   it('the venue behind: the page is not called older', () => {
     render(<TokenGate onToken={() => undefined} error="Unsupported" sentProtocol={0} />);
-    expect(screen.getByRole('region', { name: 'protocol mismatch' }).textContent).toMatch(
+    expect(screen.getByRole('region', { name: 'reload needed' }).textContent).toMatch(
       /are of different versions\. Reload/,
     );
   });

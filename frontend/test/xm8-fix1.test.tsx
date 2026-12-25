@@ -2680,8 +2680,19 @@ describe('review: the connecting card', () => {
       />,
     );
     expect(screen.getByLabelText('retrying').textContent).toMatch(
-      /^Last fault: refused before welcome: SessionLimit\. Attempt 3 · next in [34] s$/,
+      /^Retrying in [34] s · attempt 3The gateway gave the reason SessionLimit\.$/,
     );
+  });
+
+  it.each([
+    ['refused before welcome: RunEnded:sealing', ''],
+    ['no welcome', 'The gateway did not answer.'],
+    ['gateway token not renewed', 'The connection failed: gateway token not renewed.'],
+  ])('the cause of a retry: %s', (fault, cause) => {
+    render(
+      <TokenGate onToken={() => undefined} error={null} connecting fault={fault} attempt={2} />,
+    );
+    expect(screen.getByLabelText('retrying').textContent).toBe(`Retrying · attempt 2${cause}`);
   });
 });
 
@@ -3150,7 +3161,7 @@ describe('delta review', () => {
         retryAt={timers.now() + 5_000}
       />,
     );
-    expect(screen.getByLabelText('retrying').textContent).toMatch(/next in 5 s$/);
+    expect(screen.getByLabelText('retrying').textContent).toMatch(/^Retrying in 5 s · attempt 1/);
   });
 
   it('spot is out of the Positions count and the total uPnL', () => {
