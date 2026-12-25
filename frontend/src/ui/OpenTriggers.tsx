@@ -49,7 +49,7 @@ function Row({ orders, market, t }: { orders: OrdersClient; market: MarketStore;
       <td data-sticky="end">
         <button
           type="button"
-          className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+          className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
           // Not disabled while pending: the focus stays on it until the row goes.
           aria-disabled={!own || pending}
           disabled={!own}
