@@ -80,3 +80,21 @@
   letter-spacing: 0.2px;
   white-space: normal;
 }
+/* The TP/SL dialog's open triggers, over its fields. */
+.existing {
+  margin: 8px 0 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-default);
+}
+.existing ul {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.existing li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}

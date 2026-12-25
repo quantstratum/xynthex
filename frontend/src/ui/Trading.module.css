@@ -104,6 +104,13 @@ table.positionsTable td {
 table.positionsTable td[data-sticky='end'] button {
   padding-inline: 6px;
 }
+/* A position's open TP and SL, under its instrument. */
+.protection {
+  display: block;
+}
+.protection:empty {
+  display: none;
+}
 .account {
   height: 100%;
 }
