@@ -77,8 +77,9 @@ export function About() {
           Xynthex is an open-source exchange simulator by{' '}
           <a href="https://quantstratum.com">QuantStratum</a>, written in Rust. It runs a live
           market where automated market makers and takers trade in timed runs, and you can trade
-          against them from the browser or with your own software. The market is simulated: XYZ is
-          not a real asset and balances have no monetary value.
+          against them from the browser or with your own software. Balances and positions carry on
+          from one run to the next; open orders and triggers end with each run. The market is
+          simulated: XYZ is not a real asset and balances have no monetary value.
         </p>
       </div>
       <dl className={styles.topics}>

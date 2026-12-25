@@ -895,7 +895,12 @@
   box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
   white-space: normal;
 }
-.accountMenu > button {
+.menuItems {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.menuItems > button {
   height: 30px;
   padding: 0 8px;
   border: 0;
@@ -907,8 +912,8 @@
   text-align: left;
   cursor: pointer;
 }
-.accountMenu > button:hover,
-.accountMenu > button:focus-visible {
+.menuItems > button:hover,
+.menuItems > button:focus-visible {
   background: var(--bg-hover);
 }
 .menuHead {

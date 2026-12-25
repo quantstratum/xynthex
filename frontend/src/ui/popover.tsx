@@ -34,8 +34,11 @@ export function usePopover(
         return;
       }
       // A menu's items: the arrows, Home and End move between them.
-      const el = panel.current;
-      if (el?.getAttribute('role') !== 'menu' || !el.contains(document.activeElement)) return;
+      const el =
+        panel.current?.getAttribute('role') === 'menu'
+          ? panel.current
+          : (panel.current?.querySelector('[role="menu"]') ?? null);
+      if (el === null || !el.contains(document.activeElement)) return;
       const items = [...el.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)')];
       if (items.length === 0) return;
       const at = items.indexOf(document.activeElement as HTMLElement);

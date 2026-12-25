@@ -199,7 +199,7 @@ describe('the login card', () => {
     expect(screen.getByLabelText<HTMLSelectElement>('Gateway').value).toMatch(/· WS\/REST$/);
     expect(screen.getByText(/one perpetual, dated futures and eight option chains/)).toBeTruthy();
     // The seal's length depends on the host and the run: no fixed range.
-    expect(screen.getByText('sealing, usually').nextSibling?.textContent).toBe('under 30 min');
+    expect(screen.getByText('between runs, usually').nextSibling?.textContent).toBe('under 30 min');
     expect(document.body.textContent).not.toMatch(/25.40 min/);
     expect(screen.getByText('647')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Account token'), { target: { value: ' tok ' } });

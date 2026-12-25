@@ -28,27 +28,31 @@ export function PhoneTradeBar({
       seen.disconnect();
     };
   }, [ticketId]);
-  if (ticketShown) return null;
+  // The room under the page stays, so nothing moves as the bar comes and goes.
+  if (ticketShown) return <div className={styles.room} />;
   return (
-    <div className={styles.bar} role="group" aria-label="go to the order ticket">
-      <button
-        type="button"
-        className={`${ui.button} ${ui.buyButton}`}
-        onClick={() => {
-          onSide('buy');
-        }}
-      >
-        Buy
-      </button>
-      <button
-        type="button"
-        className={`${ui.button} ${ui.sellButton}`}
-        onClick={() => {
-          onSide('sell');
-        }}
-      >
-        Sell
-      </button>
-    </div>
+    <>
+      <div className={styles.room} />
+      <div className={styles.bar} role="group" aria-label="go to the order ticket">
+        <button
+          type="button"
+          className={`${ui.button} ${ui.buyButton}`}
+          onClick={() => {
+            onSide('buy');
+          }}
+        >
+          Buy
+        </button>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.sellButton}`}
+          onClick={() => {
+            onSide('sell');
+          }}
+        >
+          Sell
+        </button>
+      </div>
+    </>
   );
 }

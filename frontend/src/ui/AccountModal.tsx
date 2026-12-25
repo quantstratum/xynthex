@@ -749,7 +749,7 @@ export function AccountModal({
                           key={text}
                           type="button"
                           className={ui.chip}
-                          aria-label={`Add ${String(by)} USDC`}
+                          aria-label={`${text} USDC`}
                           // Only on a whole number: never over text that is not one (QA 73).
                           disabled={stepAmount(usdcInput, by) === null}
                           onClick={() => {

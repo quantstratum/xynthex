@@ -142,6 +142,11 @@ const REQ_MAX = (1n << 64n) - 1n;
 export const OPEN_TIMEOUT_MS = 15_000;
 /** The wait before Open is offered again after a busy refusal (ms). */
 export const BUSY_BACKOFF_MS = 30_000;
+/** The first wait before asking again for an account view the busy hub refused (ms), doubling after each. */
+export const ACCOUNT_RETRY_MS = 1_000;
+/** How long an account view may take before it is asked for again, and the longest wait between tries (ms). */
+export const ACCOUNT_ANSWER_MS = 10_000;
+
 /** The first automatic retry after an `IngressFull` logon refusal (ms), doubling after each. */
 export const BUSY_RETRY_BASE_MS = 2_000;
 /** The longest wait between automatic retries (ms). */
@@ -431,6 +436,11 @@ export class OrdersClient {
     this.connection.reset();
   }
 
+  /** The last account subscription's id, its next retry's wait, and the timer of either. */
+  private accountRequest: number | null = null;
+  private accountWait = ACCOUNT_RETRY_MS;
+  private accountTimer: unknown = null;
+
   constructor(options: ConnectionOptions) {
     this.timers = options.timers;
     this.connection = new Connection(options, {
@@ -450,7 +460,8 @@ export class OrdersClient {
         this.account.setEconomics(w.economics ?? null);
         // Watching the account sends no core input (13.8.4, D6).
         if (w.account !== null) {
-          this.send({ type: 'subscribe', id: this.nextId++, scope: 'account' });
+          this.accountWait = ACCOUNT_RETRY_MS;
+          this.watchAccount();
         }
         const intent = this.openOnWelcome;
         const takeover = this.openTakeover;
@@ -483,6 +494,7 @@ export class OrdersClient {
           if (this.account.sessionState() !== 'none') this.account.closed();
           this.openRequest = null;
           this.clearOpenTimer();
+          this.clearAccountTimer();
           this.lastThrough = null;
           this.replayReq = null;
           this.unconfirm(null);
@@ -513,8 +525,35 @@ export class OrdersClient {
     this.connection.start();
   }
 
+  /**
+   * Ask for the account view (balances, positions, open orders). With no
+   * snapshot after `ACCOUNT_ANSWER_MS` it is asked for again (QA N68): the
+   * server refuses a second view, so a late first answer is not doubled.
+   */
+  private watchAccount(): void {
+    this.accountRequest = this.nextId++;
+    this.send({ type: 'subscribe', id: this.accountRequest, scope: 'account' });
+    this.retryAccount(ACCOUNT_ANSWER_MS);
+  }
+
+  private retryAccount(ms: number): void {
+    this.clearAccountTimer();
+    this.accountTimer = this.timers.setTimeout(() => {
+      this.accountTimer = null;
+      this.accountWait = Math.min(this.accountWait * 2, ACCOUNT_ANSWER_MS);
+      this.watchAccount();
+    }, ms);
+  }
+
+  private clearAccountTimer(): void {
+    if (this.accountTimer === null) return;
+    this.timers.clearTimeout(this.accountTimer);
+    this.accountTimer = null;
+  }
+
   stop(): void {
     this.clearOpenTimer();
+    this.clearAccountTimer();
     this.clearBusyTimer();
     this.connection.stop();
   }
@@ -1358,6 +1397,10 @@ export class OrdersClient {
     }
     if (m.type === 'error') {
       if (m.id !== null && m.id === this.openRequest) this.logonFailed(m.reason);
+      // The hub was busy (QA N68): the account view is asked for again.
+      if (m.id !== null && m.id === this.accountRequest && autoRetried(m.reason)) {
+        this.retryAccount(this.accountWait);
+      }
       // A trigger placement the gateway refused never reaches the venue.
       const r = m.id === null ? undefined : this.requests.get(String(m.id));
       if (r !== undefined && r.kind === 'placeTrigger' && r.state === 'pending') {
@@ -1382,6 +1425,7 @@ export class OrdersClient {
       throw e;
     }
     if (order === null) return;
+    if (order.type === 'accountSnapshot') this.clearAccountTimer();
     // A cancel reject that answers a known cancel attaches to it instead of
     // being listed as a separate rejection (P5).
     if (order.type === 'cancelRejected') {

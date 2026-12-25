@@ -3607,7 +3607,7 @@ export function Fills({
           <thead>
             <tr>
               <th>Sim time</th>
-              <th>Instrument</th>
+              <th className={ui.text}>Instrument</th>
               <th className={styles.sideCell}>Side</th>
               <th>Price</th>
               <th>Qty</th>
@@ -3824,7 +3824,7 @@ export function OrderHistory({
           <thead>
             <tr>
               <th title="The time of the order's last event (sim time)">Last update</th>
-              <th>Instrument</th>
+              <th className={ui.text}>Instrument</th>
               <th className={styles.sideCell}>Side</th>
               <th className={styles.sideCell}>Type</th>
               <th>Price</th>

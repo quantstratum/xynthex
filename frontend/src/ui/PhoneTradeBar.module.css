@@ -1,3 +1,7 @@
+/* The page ends above the bar. */
+.room {
+  height: calc(56px + env(safe-area-inset-bottom));
+}
 /* 56 px with its 44 px buttons, over the phone's home indicator. */
 .bar {
   position: fixed;
@@ -17,6 +21,7 @@
   background: var(--bg-panel);
 }
 @media print {
+  .room,
   .bar {
     display: none;
   }
