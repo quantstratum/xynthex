@@ -15,6 +15,7 @@ import type { Candle } from '../src/store/candles';
 import type { Instrument, MarketStore } from '../src/store/market';
 import {
   exact,
+  formatExact,
   formatSimClock,
   formatSimTime,
   publishedFromWire,
@@ -23,7 +24,15 @@ import {
 } from '../src/units';
 import { CandleChart, lastBarOutOfView, stackTags } from '../src/ui/chart/CandleChart';
 import { Fills, OrderHistory, simTimeTitle } from '../src/ui/Trading';
-import { capText, legsAcross, TpSl, tpSlPlace, tpSlQtyProblem, tpSlTickets } from '../src/ui/TpSl';
+import {
+  capText,
+  legEstimate,
+  legsAcross,
+  TpSl,
+  tpSlPlace,
+  tpSlQtyProblem,
+  tpSlTickets,
+} from '../src/ui/TpSl';
 import { showValue } from '../src/ui/triggerCross';
 import { protectionText, triggerShort } from '../src/ui/triggerText';
 import { definition, FakeNet, FakeTimers } from './fake';
@@ -228,6 +237,11 @@ describe('QA 47: the TP/SL popover', () => {
     expect(tpSlPlace({ top: 100, bottom: 120, right: 900 }, win, 300)).toMatchObject({
       top: 124,
       bottom: 'auto',
+    });
+    // Taller than the room under it: up, to end inside the window.
+    expect(tpSlPlace({ top: 400, bottom: 420, right: 300 }, win, 500, 420)).toMatchObject({
+      top: win.innerHeight - 508,
+      maxHeight: 500,
     });
   });
 
@@ -620,20 +634,119 @@ describe('a placed TP/SL is in view', () => {
     expect(after).not.toContain(990);
   });
 
-  it('the dialog lists what is open, with its Cancel, and starts in the first price', () => {
+  const open = (extra: object[] = []) => {
     const { orders, s } = session();
     s.emit(leg('1', 'atOrAbove', '101000'));
     s.emit(leg('2', 'atOrBelow', '99000'));
-    render(<TpSl orders={orders} market={market} instrument={perp} lots={1n} />);
-    fireEvent.click(screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' }));
+    for (const x of extra) s.emit(x);
+    render(
+      <TpSl
+        orders={orders}
+        market={market}
+        instrument={perp}
+        lots={1n}
+        entry={exact(publishedFromWire('1000'))}
+      />,
+    );
+    const button = screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' });
+    fireEvent.click(button);
+    return { orders, s, button };
+  };
+  const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+  const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
+  const answer = (m: object, n: number, extra: object) => {
+    const p = m as { reqId: string; clOrdId: string };
+    return {
+      acctSeq: String(n),
+      seq: String(30 + n),
+      index: 0,
+      t: '30000',
+      replayed: false,
+      reqRef: p.reqId,
+      reqSession: 3,
+      session: 3,
+      clOrdId: p.clOrdId,
+      ...extra,
+    };
+  };
+
+  it('the button has the levels; the dialog opens on them, in the first price', () => {
+    const { button, s } = open();
+    expect(button.textContent).toBe('1,010.00 / 990.00');
+    expect(field('take profit price').value).toBe('1,010.00');
+    expect(field('stop loss price').value).toBe('990.00');
+    expect(document.activeElement).toBe(field('take profit price'));
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sell stop XYZ-PERP at 990.00' }));
+    expect(sent(s, 'cancelTrigger')).toHaveLength(1);
+  });
+
+  it('a new price places the pair again and cancels the old once both are accepted', () => {
+    const { s } = open();
+    fireEvent.change(field('stop loss price'), { target: { value: '995' } });
+    fireEvent.click(saveButton());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const placed = sent(s, 'placeTrigger') as unknown as Record<string, unknown>[];
+    expect(placed.map((m) => [m['op'], m['level'], m['reduceOnly']])).toEqual([
+      ['atOrAbove', '101000', true],
+      ['atOrBelow', '99500', true],
+    ]);
+    expect(placed[0]?.['oco']).toBe(placed[1]?.['oco']);
+    const accept = (k: number) => {
+      const row = leg(
+        String(10 + k),
+        k === 0 ? 'atOrAbove' : 'atOrBelow',
+        k === 0 ? '101000' : '99500',
+      );
+      act(() => {
+        s.emit({ ...row, ...answer(placed[k] ?? {}, k + 1, {}), type: 'triggerAccepted' });
+      });
+    };
+    accept(0);
+    // One is not enough: the position keeps its old stop.
+    expect(sent(s, 'cancelTrigger')).toEqual([]);
+    accept(1);
+    expect(
+      sent(s, 'cancelTrigger').map((m) => (m as unknown as { clOrdId: string }).clOrdId),
+    ).toEqual(['1', '2']);
+  });
+
+  it('refused, the old levels stay and the row says so', () => {
+    const { s } = open();
+    fireEvent.change(field('stop loss price'), { target: { value: '995' } });
+    fireEvent.click(saveButton());
+    const placed = sent(s, 'placeTrigger') as unknown as Record<string, unknown>[];
+    act(() => {
+      s.emit({ type: 'triggerRejected', reason: 'invalid', ...answer(placed[1] ?? {}, 1, {}) });
+    });
+    const cancelled = sent(s, 'cancelTrigger').map(
+      (m) => (m as unknown as { clOrdId: string }).clOrdId,
+    );
+    // Only the other new one, never the old pair.
+    expect(cancelled).toEqual([placed[0]?.['clOrdId']]);
+    expect(screen.getByText(/^TP\/SL not changed: .*The earlier levels stay$/)).toBeTruthy();
+  });
+
+  it('several of a kind are listed over the form of a new one', () => {
+    open([leg('3', 'atOrBelow', '98000')]);
     const list = screen.getByRole('group', { name: 'open TP/SL' });
     expect([...list.querySelectorAll('li > span')].map((x) => x.textContent)).toEqual([
       'TP 1,010.00 × 1',
       'SL 990.00 × 1',
+      'SL 980.00 × 1',
     ]);
-    expect(document.activeElement).toBe(screen.getByLabelText('take profit price'));
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel sell stop XYZ-PERP at 990.00' }));
-    expect(sent(s, 'cancelTrigger')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Place TP/SL' })).toBeTruthy();
+  });
+
+  it('the estimate closes at most the position, and a short gains as it falls', () => {
+    const at = (lots: bigint, qty: bigint, level: bigint) =>
+      formatExact(
+        legEstimate(perp, lots, qty, level as Ticks, exact(publishedFromWire('1000'))),
+        2,
+      );
+    expect(at(2n, 5n, 101_000n)).toBe('20.00');
+    expect(at(-2n, 1n, 99_000n)).toBe('10.00');
+    expect(at(2n, 2n, 99_000n)).toBe('-20.00');
   });
 
   it("the row's words: the take profits first, only what closes that position", () => {
@@ -645,6 +758,6 @@ describe('a placed TP/SL is in view', () => {
     expect(protectionText(perp, 1n, open)).toBe('TP 1,010.00 · SL 990.00');
     expect(protectionText(perp, -1n, open)).toBeNull();
     expect(protectionText(perp, 0n, open)).toBeNull();
-    expect(open.map(triggerShort)).toEqual(['SL', 'TP', 'STOP']);
+    expect(open.map(triggerShort)).toEqual(['SL', 'TP', 'STP']);
   });
 });

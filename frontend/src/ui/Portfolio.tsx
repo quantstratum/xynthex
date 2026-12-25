@@ -570,7 +570,7 @@ function OrdersPanel({
   useAccount(orders.account, 'orders');
   useAccount(orders.account, 'triggers');
   useAccount(orders.account, 'events');
-  const [tab, setTab] = useState<'open' | 'history'>('open');
+  const [tab, setTab] = useState<'open' | 'triggers' | 'history'>('open');
   const panel = useId();
   return (
     <section className={`${ui.panel} ${styles.panel}`} aria-label="orders">
@@ -585,10 +585,19 @@ function OrdersPanel({
           <Tab
             on={tab === 'open'}
             label="Open orders"
-            count={orders.account.openOrders().length + orders.account.openTriggers().length}
+            count={orders.account.openOrders().length}
             panel={panel}
             onClick={() => {
               setTab('open');
+            }}
+          />
+          <Tab
+            on={tab === 'triggers'}
+            label="Triggers"
+            count={orders.account.openTriggers().length}
+            panel={panel}
+            onClick={() => {
+              setTab('triggers');
             }}
           />
           <Tab
@@ -606,17 +615,11 @@ function OrdersPanel({
           <Bulk orders={orders} market={market} kind="cancel" phase={phase} match={() => true} />
         )}
       </div>
-      <div
-        id={panel}
-        role="tabpanel"
-        className={styles.tableScroll}
-        aria-label={tab === 'open' ? 'orders: open' : 'orders: history'}
-      >
+      <div id={panel} role="tabpanel" className={styles.tableScroll} aria-label={`orders: ${tab}`}>
         {tab === 'open' ? (
-          <>
-            <OpenOrders orders={orders} market={market} phase={phase} wide />
-            <OpenTriggers orders={orders} market={market} />
-          </>
+          <OpenOrders orders={orders} market={market} phase={phase} wide />
+        ) : tab === 'triggers' ? (
+          <OpenTriggers orders={orders} market={market} inTab />
         ) : (
           <OrderHistory orders={orders} market={market} />
         )}

@@ -295,7 +295,7 @@
   border: 1px solid var(--tone);
   border-radius: 3px;
   background: var(--bg-panel);
-  color: var(--tone);
+  color: var(--tone-text);
   font-size: 11px;
   line-height: 18px;
   white-space: nowrap;
@@ -315,9 +315,15 @@
 }
 .orderTag[data-side='buy'] {
   --tone: var(--buy-default);
+  --tone-text: var(--buy-text);
 }
 .orderTag[data-side='sell'] {
   --tone: var(--sell-default);
+  --tone-text: var(--sell-text);
+}
+.orderTag[data-side='neutral'] {
+  --tone: var(--text-secondary);
+  --tone-text: var(--text-primary);
 }
 .cancelTag {
   width: 16px;

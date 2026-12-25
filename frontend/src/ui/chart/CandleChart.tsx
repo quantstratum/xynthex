@@ -848,6 +848,8 @@ interface Palette {
   readonly emaSlow: string;
   readonly accent: string;
   readonly secondary: string;
+  readonly primary: string;
+  readonly hover: string;
   readonly font: string;
 }
 
@@ -900,6 +902,8 @@ function readPalette(): Palette {
     emaSlow: v('--chart-ema-slow', '#33c7e0'),
     accent: v('--accent-text', '#b3a8ff'),
     secondary: v('--text-secondary', '#b3b9c4'),
+    primary: v('--text-primary', '#f5f6f8'),
+    hover: v('--bg-hover', '#20252d'),
     font: v('--font-num', 'monospace'),
   };
 }
@@ -1527,9 +1531,13 @@ function Canvas({
       made.push(
         x.candles.createPriceLine({
           price: priceGeometry(o.price, scale),
-          color: o.side === 'buy' ? palette.buy : palette.sell,
-          // A trigger rests off the book: longer dashes than an order's.
-          lineStyle: o.trigger === null ? LineStyle.Dashed : LineStyle.LargeDashed,
+          color:
+            o.tone === 'buy' ? palette.buy : o.tone === 'sell' ? palette.sell : palette.secondary,
+          // By the stroke, not the color alone: an order dashed, a trigger solid.
+          lineStyle: o.trigger === null ? LineStyle.Dashed : LineStyle.Solid,
+          ...(o.tone === 'neutral'
+            ? { axisLabelColor: palette.hover, axisLabelTextColor: palette.primary }
+            : {}),
           lineWidth: 1,
           axisLabelVisible: true,
           // The label is HTML (outlined, with its cancel ×): see the tags below.
@@ -1761,7 +1769,7 @@ function Canvas({
           <span
             key={t.key}
             className={styles.orderTag}
-            data-side={t.side}
+            data-side={t.tone}
             data-edge={t.edge ?? undefined}
             title={
               t.edge === null
@@ -1838,7 +1846,8 @@ export function changeText(close: Ticks, base: Ticks, tick: PublishedDecimal): s
 interface ChartOrder {
   readonly key: string;
   readonly id: bigint;
-  readonly side: string;
+  /** Its colors: an order's by its side; a take profit buy, a stop loss sell, a stop neutral. */
+  readonly tone: 'buy' | 'sell' | 'neutral';
   readonly price: Ticks;
   /** The cancel button's name. */
   readonly label: string;
@@ -1863,7 +1872,7 @@ function chartOrders(orders: OrdersClient, store: MarketStore, i: Instrument): C
     out.push({
       key: `o${o.orderId.toString()}`,
       id: o.orderId,
-      side: o.side,
+      tone: o.side,
       price: o.price,
       label: `Cancel ${o.side} ${what}`,
       text: `LMT ${o.side.toUpperCase()} ${what}`,
@@ -1872,13 +1881,14 @@ function chartOrders(orders: OrdersClient, store: MarketStore, i: Instrument): C
   }
   for (const t of orders.account.openTriggers()) {
     if (t.instrument !== i.id || typeof t.side !== 'string') continue;
+    const kind = triggerShort(t);
     out.push({
       key: `t${t.triggerId.toString()}`,
       id: t.triggerId,
-      side: t.side,
+      tone: kind === 'TP' ? 'buy' : kind === 'SL' ? 'sell' : 'neutral',
       price: t.level,
       label: cancelName(store, t),
-      text: `${triggerShort(t)} ${t.side.toUpperCase()} ${showQuantity(t.qty, i.lot)} @ ${showPrice(t.level, i.tick)}`,
+      text: `${kind} ${t.side.toUpperCase()} ${showQuantity(t.qty, i.lot)} @ ${showPrice(t.level, i.tick)}`,
       trigger: { clOrdId: t.clOrdId, session: t.session },
     });
   }

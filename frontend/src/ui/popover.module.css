@@ -98,3 +98,41 @@
   gap: 8px;
   font-size: 12px;
 }
+/* The TP/SL dialog on an open pair: each level in its field. */
+.edit {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.edit p {
+  margin: 0;
+}
+/* A position's levels on the button that opens it. */
+button.levels {
+  color: var(--text-primary);
+  font-family: var(--font-num);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.legLine > button {
+  margin: 0;
+}
+.legLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+}
+.editFoot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+/* As a dialog's answers on a phone: one under the other, the main one first. */
+@media (width < 560px) {
+  .editFoot {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+}

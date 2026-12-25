@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A level of an open TP/SL can be changed from its dialog, and a missing side added. The new triggers
+  are placed first and the old ones cancelled once the venue accepts them; if it refuses, the old
+  ones stay.
+- Triggers have a tab of their own, in Trade and in Portfolio, with their count.
+
+### Changed
+
+- The TP/SL of a position is a column of its own, "1,010.00 / 990.00" or Add, and opens the dialog.
+- On the chart a trigger's line is solid and an order's dashed; a take profit takes the buy color, a
+  stop loss the sell one and a stop neither.
+
 ## [1.2.54] - 2026-12-25
 
 ### Fixed

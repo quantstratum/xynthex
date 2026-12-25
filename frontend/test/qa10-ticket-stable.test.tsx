@@ -291,7 +291,7 @@ describe('61: the account tab row shows whole tabs only', () => {
     // jsdom lays nothing out: every tab is in the row, and no "+N".
     const { orders, market } = trading();
     render(<AccountTabs orders={orders} market={market.store} selected={42} />);
-    expect(screen.getAllByRole('tab')).toHaveLength(5);
+    expect(screen.getAllByRole('tab')).toHaveLength(6);
     expect(screen.queryByRole('button', { name: /more tabs/ })).toBeNull();
     expect(document.querySelector('[data-cut]')).toBeNull();
   });
