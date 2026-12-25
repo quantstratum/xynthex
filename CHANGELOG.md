@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The login's connecting, rejected token and version mismatch cards speak of the venue and not of the protocol. "Signed in" is ticked when the venue accepts the token, not when it is sent, there and on the card shown while a run starts.
+
 ## [1.2.43] - 2026-12-25
 
 ### Changed

@@ -234,10 +234,11 @@ describe('the login card', () => {
       li.dataset.step,
     ]);
     expect(steps).toEqual([
-      ['Socket open', 'done'],
-      ['hello · protocol 1', 'done'],
-      ['Waiting for welcome', 'now'],
-      ['Loading instruments', 'todo'],
+      ['Connected', 'done'],
+      // The token is sent, not accepted yet.
+      ['Signed in', 'now'],
+      ['Run found', 'todo'],
+      ['Instruments', 'todo'],
     ]);
   });
 
@@ -269,7 +270,7 @@ describe('the login card', () => {
   it('the rejected state uses the design copy', () => {
     render(<TokenGate onToken={() => undefined} error="NotAuthorized" />);
     expect(screen.getByRole('alert').textContent).toMatch(
-      /Token not accepted.*The gateway answered error · reason NotAuthorized\. Check the token/,
+      /Token not accepted.*The venue did not accept this token\. Check it, or ask the operator/,
     );
   });
 });
