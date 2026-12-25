@@ -313,6 +313,11 @@
   border-bottom: 1px solid var(--border-subtle);
   gap: 0;
 }
+/* Wrapped under the tabs (a phone), a panel's action keeps to the right. */
+.tabs > .button {
+  margin-top: 2px;
+  margin-left: auto;
+}
 .tabs.flush {
   /* A heading over a table: its text on the table's first column. */
   padding-inline: 0;

@@ -227,6 +227,10 @@
   /* Darker, as the other fills in Light: 6 % of white does not show on it. */
   --secondary-hover: #dee0e3;
   --secondary-pressed: #d0d1d5;
+  /* Softer than in the dark themes, where it falls on black: on white it
+     was a smear around each key. */
+  --key-shadow: #00000033;
+  --key-hollow: #0000001a;
   --key-face-side: var(--key-face-white-text);
   --key-face-side-pressed: var(--key-face-white-text-pressed);
 }

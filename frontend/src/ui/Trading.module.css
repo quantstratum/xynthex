@@ -679,7 +679,7 @@ table td.sideCell {
 }
 .collapse {
   float: right;
-  margin: 4px 8px;
+  margin: 4px 8px 10px;
 }
 
 .tabGroup {
@@ -773,7 +773,7 @@ table td.sideCell {
 .accountActions {
   display: flex;
   flex: none;
-  gap: 8px;
+  gap: 12px;
   align-items: center;
   margin-left: 8px;
   white-space: nowrap;
