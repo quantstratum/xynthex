@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.45] - 2026-12-25
+
+### Changed
+
+- The login's version card is titled "Reload needed", and its connecting card says when it tries again and why in words of the venue; a run that ended is not given as a cause.
+
 ## [1.2.44] - 2026-12-25
 
 ### Changed
