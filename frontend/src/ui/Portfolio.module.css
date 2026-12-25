@@ -199,6 +199,7 @@
 .chips {
   display: inline-flex;
   gap: 4px;
+  margin-right: 8px;
 }
 .confirm {
   position: absolute;
