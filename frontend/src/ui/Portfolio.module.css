@@ -287,6 +287,28 @@
   }
 }
 
+/* A phone: the filters and Close all share the row under the title, one at
+   each end. */
+@media (width < 760px) {
+  .positionTabs {
+    flex-wrap: wrap;
+  }
+  /* The spacer after the title ends its row. */
+  .positionTabs > :nth-child(2) {
+    flex: none;
+    width: 100%;
+    height: 0;
+  }
+  .positionTabs .chips {
+    flex-wrap: nowrap;
+    margin-right: auto;
+  }
+  .positionTabs > button {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+
 /* A table may be wider than its panel (at 1280 px the open orders are
    20 px too wide; at 1440 px a position with seven figure PnL is 80 px
    too wide, QA 38 N12): the orders, positions and fills tables scroll

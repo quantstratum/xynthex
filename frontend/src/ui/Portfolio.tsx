@@ -530,7 +530,7 @@ function PositionsPanel({
     .filter((p) => isPosition(p, market) && match(market.instrument(p.instrument))).length;
   return (
     <section className={`${ui.panel} ${styles.panel}`} aria-label="positions panel">
-      <div className={ui.tabs}>
+      <div className={`${ui.tabs} ${styles.positionTabs}`}>
         <Tab on label="Positions" count={count} />
         <span className={ui.spacer} />
         <span role="group" aria-label="kind" className={styles.chips}>

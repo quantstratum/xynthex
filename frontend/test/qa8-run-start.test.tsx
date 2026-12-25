@@ -282,6 +282,18 @@ describe('QA 52 b: IngressFull at the open is retried by itself', () => {
     expect(opens(s2).length).toBe(1);
   });
 
+  it('an account the venue does not have yet: opened by itself a moment later', () => {
+    const { net, timers, orders, reconnect } = refusedOnce();
+    const s = reconnect();
+    timers.advance(busyRetryMs(0, 0.5));
+    s.emit({ type: 'error', reason: 'UnknownAccount', id: opens(s).at(-1)?.id });
+    expect(orders.busyRetrying()).toBe(true);
+    const next = reconnect();
+    expect(net.last()).toBe(next);
+    timers.advance(busyRetryMs(1, 0.5));
+    expect(opens(next).map((m) => m.cod)).toEqual(['on']);
+  });
+
   it('SessionLimit is not retried by itself', () => {
     const net = new FakeNet();
     const timers = new FakeTimers();

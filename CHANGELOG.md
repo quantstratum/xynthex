@@ -8,6 +8,22 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.41] - 2026-12-25
+
+### Changed
+
+- The sealing screen no longer repeats the gateway's reason when it only says that the run ended, and the account menu's note on logging out goes while its confirmation is open.
+- On a phone, Close all shares the row of the position filters in Portfolio, and every confirmation has 44 px buttons (QA N77).
+
+### Fixed
+
+- A new account's order session could be refused with `UnknownAccount` when it opened before the venue had taken the account, and had to be opened by hand: the page now opens it by itself.
+- After a run change the VWAP line kept a false spike on the last bar of the earlier run, and its value counted the earlier runs until the first trade (QA N74).
+- The sealing screen lost its fills, realized PnL, equity and CSV when the orders connection entered the next run before the market one (QA N75).
+- The Chain said that the run lists no options while the run was starting (QA N76).
+- On a phone the buttons that confirm the revoke of an API key were out of view (QA N73).
+- The phone's Buy and Sell bar is a region of its own for screen readers (QA N78).
+
 ## [1.2.40] - 2026-12-25
 
 ### Changed

@@ -253,14 +253,10 @@ table td.sideCell {
   flex: none;
   gap: 6px;
 }
-/* On a phone both answers are as tall as the actions they confirm; not over
-   a ticket, whose confirm is compact (below). */
+/* On a phone both answers are as tall as the actions they confirm. */
 @media (width < 760px) {
   .confirmActions button {
     min-height: 44px;
-  }
-  .confirm.confirmOver .confirmActions button {
-    min-height: 0;
   }
 }
 /* A ticket's confirm (a far limit, a trigger already across) over the
@@ -311,6 +307,13 @@ table td.sideCell {
 }
 .confirm.confirmOver.confirmRow button {
   padding: 0 6px;
+}
+/* On a phone the page scrolls: the confirm is as tall as its 44 px buttons. */
+@media (width < 760px) {
+  .confirm.confirmOver,
+  .confirm.confirmOver.confirmRow {
+    height: auto;
+  }
 }
 .runRealized {
   margin: 0;
