@@ -116,6 +116,10 @@ button.levels {
 }
 /* On a phone, one level over the other. */
 @media (width < 760px) {
+  button.levels {
+    flex-direction: column;
+    gap: 0;
+  }
   .slash {
     display: block;
     height: 0;

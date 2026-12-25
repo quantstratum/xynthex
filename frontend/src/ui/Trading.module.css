@@ -110,13 +110,14 @@ table.positionsTable .tpSlCell {
   white-space: nowrap;
 }
 table.positionsTable .tpSlCell > button {
-  padding-inline: 6px;
+  padding-inline: 8px;
 }
 /* One level over the other on a phone, so the side and the size stay in view. */
 @media (width < 760px) {
   table.positionsTable .tpSlCell > button {
     height: auto;
     min-height: var(--size-control-sm);
+    padding-inline: 6px;
   }
 }
 @media (width >= 1440px) {
