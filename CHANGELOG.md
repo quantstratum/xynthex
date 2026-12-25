@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.50] - 2026-12-25
+
 ### Fixed
 
 - An order with no answer shows its warning whole, in a notice over Send with Dismiss beside it: sending again can create a second order. It was cut to one line (QA N89).
