@@ -5,6 +5,9 @@ import styles from './Trading.module.css';
 import ui from './ui.module.css';
 
 /** The in-app confirm of a risky action: the safe answer (Keep) has the focus. */
+const current = (r: RefObject<HTMLElement | null> | undefined): HTMLElement | null =>
+  r?.current ?? null;
+
 export function ConfirmBar({
   text,
   short,
@@ -67,13 +70,15 @@ export function ConfirmBar({
     return () => {
       const now = document.activeElement;
       if (now !== null && now !== document.body) return;
+      // The bar took the opener's place: it is a new element now (QA N101).
+      const back = current(openerRef) ?? opener;
       if (
-        opener instanceof HTMLElement &&
-        opener !== document.body &&
-        opener.isConnected &&
-        !(opener as HTMLButtonElement).disabled
+        back instanceof HTMLElement &&
+        back !== document.body &&
+        back.isConnected &&
+        !(back as HTMLButtonElement).disabled
       )
-        opener.focus({ preventScroll: true });
+        back.focus({ preventScroll: true });
     };
   }, [openerRef]);
   return (

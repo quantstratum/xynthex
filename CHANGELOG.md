@@ -8,6 +8,20 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The button that opens a position's TP/SL looks like one again, with its levels or without, and says
+  TP/SL when there are none (QA N98).
+- A TP/SL change the venue refuses is said whole in the position's row, with the gateway's reasons in
+  words (QA N99).
+- With the TP/SL dialog open, a level that fires is said there, and the quantity of a new pair follows
+  the position until it is typed in (QA N100).
+- Keep on "Save anyway" gives the focus back to Save changes (QA N101), and the TP/SL buttons' names
+  start with what they show (QA N102).
+- The TP/SL dialog has the position's side, size, entry and mark under its title with no levels too.
+- On a phone the TP and SL of a position are one over the other, so its side and size stay in view
+  (QA N97). With several of a kind, the one nearest the price is shown with "+n".
+
 ## [1.2.55] - 2026-12-25
 
 ### Added
