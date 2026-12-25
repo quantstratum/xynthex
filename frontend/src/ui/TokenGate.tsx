@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react';
-import type { Handshake } from '../client/connection';
+import { gatewayReason, isRunEndFault, type Handshake } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import { PROTOCOL_VERSION } from '../wire/messages';
 import type { Cod } from '../wire/orders';
@@ -24,6 +24,17 @@ const isMismatch = (reason: string): boolean => reason === 'Unsupported';
 
 /** The gateway refused this token (13.8.1); any other reason is not about the token. */
 const isTokenRefused = (reason: string): boolean => reason === 'NotAuthorized';
+
+/** Why the connecting card tries again, or `null` when the run only ended. */
+function retryCause(fault: string | null): string | null {
+  if (fault === null || fault === 'no welcome' || fault.startsWith('stale:'))
+    return 'The gateway did not answer.';
+  if (isRunEndFault(fault)) return null;
+  const reason = gatewayReason(fault);
+  return reason === null
+    ? `The connection failed: ${fault}.`
+    : `The gateway gave the reason ${reason}.`;
+}
 
 /**
  * The connecting card's props from the market client: the handshake, the
@@ -268,8 +279,8 @@ export function TokenGate({
   let card;
   if (error !== null && isMismatch(error)) {
     card = (
-      <section className={styles.card} data-state="mismatch" aria-label="protocol mismatch">
-        <span className={`${ui.overline} ${ui.muted}`}>Protocol mismatch</span>
+      <section className={styles.card} data-state="mismatch" aria-label="reload needed">
+        <span className={`${ui.overline} ${ui.muted}`}>Reload needed</span>
         <p className={styles.cardText}>
           {/* A venue behind the page (a release half out) is not said to be ahead of it. */}
           {sentProtocol !== null && sentProtocol < PROTOCOL_VERSION
@@ -299,6 +310,7 @@ export function TokenGate({
       [false, 'Instruments'],
     ];
     const now = steps.findIndex(([d]) => !d);
+    const cause = retryCause(fault);
     card = (
       <section className={styles.card} data-state="connecting" aria-label="connecting">
         <span className={`${ui.overline} ${ui.muted}`}>Connecting</span>
@@ -311,11 +323,18 @@ export function TokenGate({
         </ol>
         {(fault !== null || attempt > 0) && (
           <p className={`${ui.notice} ${ui.caption}`} role="status" aria-label="retrying">
-            {fault === null ? 'The gateway did not answer.' : `Last fault: ${fault}.`}{' '}
-            {`Attempt ${String(Math.max(1, attempt))}`}
-            {retryAt === null
-              ? ''
-              : ` · next in ${String(Math.max(0, Math.ceil((retryAt - clock) / 1000)))} s`}
+            <span>
+              {retryAt === null
+                ? 'Retrying'
+                : `Retrying in ${String(Math.max(0, Math.ceil((retryAt - clock) / 1000)))} s`}
+              {` · attempt ${String(Math.max(1, attempt))}`}
+              {cause !== null && (
+                <>
+                  <br />
+                  <span className={ui.secondary}>{cause}</span>
+                </>
+              )}
+            </span>
           </p>
         )}
         <button

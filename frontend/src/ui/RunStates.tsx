@@ -11,7 +11,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { isSealRefusal } from '../client/connection';
+import { isRunEndFault, isSealRefusal } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import type { HeldAtEnd, OrdersClient } from '../client/orders';
 import { wallNow } from '../client/serverClock';
@@ -429,10 +429,6 @@ export const OPEN_ONLY_TITLE =
 export const AFTER_RELOAD = 'n/a after reload';
 const AFTER_RELOAD_TITLE =
   'Not available after a reload: this page did not see the run end, and the stream does not send it again';
-
-/** A stream's last fault is only that the run ended, which the page says already. */
-const isRunEnd = (fault: string): boolean =>
-  isSealRefusal(fault.replace(/^(server error|refused before welcome): /, ''));
 
 /** What the sealing modal says of the account in the ended run. */
 interface EndedAccount {
@@ -1149,7 +1145,7 @@ export function ReconnectBanner({
           {cod ?? ''}
           {ownTriggers > 0 &&
             ` The order session's ${String(ownTriggers)} stops and TP/SL are cancelled when it closes; they are listed to place again after the reconnect.`}
-          {fault !== null && !isRunEnd(fault) && ` Last fault: ${fault}.`}
+          {fault !== null && !isRunEndFault(fault) && ` Last fault: ${fault}.`}
         </span>
       </span>
       <button
