@@ -464,10 +464,11 @@ function useEndedAccount(
   const [kept, setKept] = useState<(EndedAccount & { readonly text: string }) | null>(null);
   useEffect(() => {
     if (left) return;
-    if (kept?.fills === now.fills && kept.view === now.view && kept.loaded === now.loaded) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- a copy of an outside store, before it is emptied
     setKept({ ...now, text: now.fills === 0 ? '' : fillsCsv(orders, store) });
-  });
+    // The copy follows what the figures and the fills come from.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [left, now.fills, now.view, now.loaded, orders, store]);
   return left && kept !== null
     ? { ...kept, csv: () => kept.text }
     : { ...now, csv: () => fillsCsv(orders, store) };
