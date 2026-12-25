@@ -707,6 +707,7 @@ td:has(> .badge) {
 @media (width < 760px) {
   .buyButton,
   .sellButton,
+  .dangerButton,
   .table [data-sticky='end'] .button {
     min-height: 44px;
   }

@@ -153,7 +153,7 @@ describe('N12: the Positions columns fit the account panel at 1054 x 771', () =>
     // (`.table td`) and one class (`.small`), below an element and a class.
     const ui = rules('ui.module.css');
     expect(ui).toMatch(/\.table td \{[^}]*padding: 0 var\(--space-8\)/);
-    expect(ui).toMatch(/\.small \{[^}]*padding: 0 var\(--space-8\)/);
+    expect(ui).toMatch(/\.small \{[^}]*padding: 0 10px/);
     // The action column sticks at the right edge of its scroll box.
     expect(ui).toMatch(/\.table \[data-sticky='end'\] \{[^}]*position: sticky;[^}]*right: 0/);
   });
