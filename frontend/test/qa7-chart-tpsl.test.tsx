@@ -620,6 +620,22 @@ describe('a placed TP/SL is in view', () => {
     expect(after).not.toContain(990);
   });
 
+  it('the dialog lists what is open, with its Cancel, and starts in the first price', () => {
+    const { orders, s } = session();
+    s.emit(leg('1', 'atOrAbove', '101000'));
+    s.emit(leg('2', 'atOrBelow', '99000'));
+    render(<TpSl orders={orders} market={market} instrument={perp} lots={1n} />);
+    fireEvent.click(screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' }));
+    const list = screen.getByRole('group', { name: 'open TP/SL' });
+    expect([...list.querySelectorAll('li > span')].map((x) => x.textContent)).toEqual([
+      'TP 1,010.00 × 1',
+      'SL 990.00 × 1',
+    ]);
+    expect(document.activeElement).toBe(screen.getByLabelText('take profit price'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sell stop XYZ-PERP at 990.00' }));
+    expect(sent(s, 'cancelTrigger')).toHaveLength(1);
+  });
+
   it("the row's words: the take profits first, only what closes that position", () => {
     const { orders, s } = session();
     s.emit(leg('2', 'atOrBelow', '99000'));

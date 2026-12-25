@@ -56,23 +56,27 @@ export function triggerShort(r: TriggerShape): string {
   return r.reduceOnly ? 'SL' : 'STOP';
 }
 
-/**
- * The open triggers that protect a position of `lots` (signed) on `i`:
- * "TP 1,010.00 · SL 990.00", the take profits first, or `null` with none.
- */
+/** The open triggers that protect a position of `lots` (signed) on `i`: the take profits first. */
+export function protecting<T extends TriggerShape>(
+  i: Instrument,
+  lots: bigint,
+  triggers: readonly T[],
+): T[] {
+  if (lots === 0n) return [];
+  const closing = lots > 0n ? 'sell' : 'buy';
+  const own = triggers.filter((t) => t.instrument === i.id && t.reduceOnly && t.side === closing);
+  return ['TP', 'SL'].flatMap((k) => own.filter((t) => triggerShort(t) === k));
+}
+
+/** Those in words, "TP 1,010.00 · SL 990.00", or `null` with none. */
 export function protectionText(
   i: Instrument,
   lots: bigint,
   triggers: readonly TriggerShape[],
 ): string | null {
-  const closing = lots > 0n ? 'sell' : 'buy';
-  const own = triggers.filter(
-    (t) => lots !== 0n && t.instrument === i.id && t.reduceOnly && t.side === closing,
-  );
-  const of = (kind: string) =>
-    own.filter((t) => triggerShort(t) === kind).map((t) => `${kind} ${showPrice(t.level, i.tick)}`);
-  const all = [...of('TP'), ...of('SL')];
-  return all.length === 0 ? null : all.join(' · ');
+  const own = protecting(i, lots, triggers);
+  if (own.length === 0) return null;
+  return own.map((t) => `${triggerShort(t)} ${showPrice(t.level, i.tick)}`).join(' · ');
 }
 
 /** A trigger's Cancel name: "Cancel sell stop XYZ-PERP at 1,030.00". */
