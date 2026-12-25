@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.51] - 2026-12-25
+
+### Fixed
+
+- "Notify me when live" stays inside the sealing dialog on a phone: a dialog's buttons go one under the other there, and the line under its title wraps (QA N90).
+
+### Changed
+
+- Cancel all, in Trade's open orders, is outlined in the error color, as in Portfolio.
+
 ## [1.2.50] - 2026-12-25
 
 ### Fixed

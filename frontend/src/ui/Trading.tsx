@@ -4517,7 +4517,7 @@ export function AccountTabs({
               stays in its name and its tooltip. */}
           <button
             type="button"
-            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            className={`${ui.button} ${bulk.kind === 'cancel' ? ui.dangerOutline : ui.secondaryButton} ${ui.small}`}
             disabled={bulk.disabled}
             aria-label={bulk.label}
             title={bulk.why === undefined ? bulk.full : `${bulk.full}: ${bulk.why}`}

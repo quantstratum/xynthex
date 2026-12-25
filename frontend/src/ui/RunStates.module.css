@@ -139,10 +139,6 @@
   white-space: nowrap;
 }
 
-.actions {
-  display: flex;
-  gap: 8px;
-}
 .ghost[aria-pressed='true'] {
   color: var(--accent-text);
 }
@@ -323,5 +319,12 @@
     min-width: 0;
     max-width: calc(100vw - 32px);
     margin: 0 16px;
+  }
+  .headText {
+    min-width: 0;
+  }
+  .headText,
+  .headText .headSub {
+    white-space: normal;
   }
 }

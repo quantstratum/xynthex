@@ -301,6 +301,21 @@
   white-space: normal;
 }
 
+/* A dialog's or a card's answers: in a row, and on a phone one under the
+   other, as wide as the dialog, the main one first (QA N90). */
+.dialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+@media (width < 560px) {
+  .dialogActions {
+    flex-direction: column;
+    align-items: stretch;
+    align-self: stretch;
+  }
+}
+
 /* Underline tabs (panel headers) and segment tabs (compact switches). */
 .tabs {
   display: flex;

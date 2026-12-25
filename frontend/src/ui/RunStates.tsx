@@ -648,7 +648,7 @@ export function SealingModal({
             )}
           </Tile>
         </div>
-        <div className={styles.actions}>
+        <div className={ui.dialogActions}>
           <button
             type="button"
             className={`${ui.button} ${ui.secondaryButton}`}
