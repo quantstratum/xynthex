@@ -320,4 +320,11 @@
     max-width: calc(100vw - 32px);
     margin: 0 16px;
   }
+  .headText {
+    min-width: 0;
+  }
+  .headText,
+  .headText .headSub {
+    white-space: normal;
+  }
 }

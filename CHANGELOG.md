@@ -10,7 +10,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- "Notify me when live" stays inside the sealing dialog on a phone: a dialog's buttons go one under the other there (QA N90).
+- "Notify me when live" stays inside the sealing dialog on a phone: a dialog's buttons go one under the other there, and the line under its title wraps (QA N90).
 
 ### Changed
 
