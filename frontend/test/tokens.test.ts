@@ -129,6 +129,25 @@ describe('design tokens', () => {
     expect(fails).toEqual([]);
   });
 
+  it('text on a key is at least 4.5:1 where its face is darkest under it', () => {
+    // The face's light ends over the text (30 %); its shade is 3.2 % of black at the text's foot (66 %).
+    expect(css).toMatch(
+      /--key-face: linear-gradient\(180deg, #ffffff1a 0%, #ffffff00 30%, #00000000 50%/,
+    );
+    const shade = (hex: string) =>
+      `#${[1, 3, 5]
+        .map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - 0.032)))
+        .map((v) => v.toString(16).padStart(2, '0'))
+        .join('')}`;
+    // Pressed, a key has no face.
+    for (const [name, t] of Object.entries(themes))
+      for (const [fg, bg] of ON_FILL.filter(([, b]) => !b.endsWith('-pressed')))
+        expect(
+          contrast(t[fg] ?? '', shade(t[bg] ?? '')),
+          `${name} ${fg} on ${bg}`,
+        ).toBeGreaterThanOrEqual(4.5);
+  });
+
   it('error and sealing text is at least 4.5:1 on its own subtle fill, over the panel', () => {
     for (const [name, t] of Object.entries(themes))
       for (const k of ['status-error', 'status-sealing']) {

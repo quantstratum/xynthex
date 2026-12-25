@@ -2696,7 +2696,7 @@ function CancelCell({
     <>
       <button
         type="button"
-        className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.cancelButton}`}
+        className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
         aria-label={`cancel ${orderId.toString()}`}
         disabled={!open || pending !== undefined || ended}
         onClick={(e) => {

@@ -430,7 +430,7 @@ function Bulk({
     <>
       <button
         type="button"
-        className={`${ui.button} ${ui.small} ${kind === 'cancel' ? styles.danger : ui.secondaryButton}`}
+        className={`${ui.button} ${ui.small} ${kind === 'cancel' ? ui.dangerOutline : ui.secondaryButton}`}
         disabled={why !== undefined}
         title={why}
         onClick={(e) => {

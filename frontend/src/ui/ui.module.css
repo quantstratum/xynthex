@@ -136,6 +136,11 @@
   --edge: transparent;
   --edge-hover: transparent;
   --sheen: var(--button-sheen);
+  --face: var(--key-face);
+  --relief:
+    inset 0 1px 0 var(--sheen), inset 0 -3px 0 var(--key-lip), 0 2px 0 var(--key-side),
+    0 3px 4px var(--key-shadow);
+  --relief-pressed: var(--key-pressed);
   /* An <a> styled as a button is content-box by default: with .block its
      padding put it 24 px wider than the <button>s beside it. */
   box-sizing: border-box;
@@ -146,31 +151,36 @@
   height: var(--size-control);
   padding: 0 14px;
   border: 1px solid var(--edge);
-  border-radius: var(--radius-sm);
-  background: var(--fill);
-  box-shadow: inset 0 1px 0 var(--sheen);
+  border-radius: var(--radius-key);
+  background: var(--face) var(--fill);
+  box-shadow: var(--relief);
   color: var(--text-on-accent);
   /* Its own: a table's cells are in the number font. */
   font-family: var(--font-ui);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 18px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
+  /* Short, as a key's stroke. */
   transition:
-    background-color 150ms,
-    box-shadow 150ms;
+    background-color 80ms,
+    box-shadow 80ms,
+    transform 80ms;
 }
 /* Not on a touch screen, where the last button tapped would stay hovered. */
 @media (hover: hover) {
   .button:where(:hover:not(:disabled, [data-shut])) {
     border-color: var(--edge-hover);
-    background: var(--fill-hover);
+    background-color: var(--fill-hover);
   }
 }
 .button:where(:active:not(:disabled, [data-shut])) {
   background: var(--fill-pressed);
-  box-shadow: none;
+  box-shadow: var(--relief-pressed);
+  transform: translateY(1px);
 }
 /* The gap keeps the ring apart from the accent fill, close to its color. */
 .button:focus-visible {
@@ -178,6 +188,7 @@
 }
 .button:disabled,
 .button[data-shut] {
+  box-shadow: none;
   cursor: not-allowed;
   opacity: 0.4;
 }
@@ -192,15 +203,17 @@
   --fill-pressed: var(--secondary-pressed);
   --edge: var(--border-strong);
   --edge-hover: var(--border-strong);
-  --sheen: transparent;
+  --sheen: var(--button-sheen-quiet);
   color: var(--text-primary);
 }
-/* A quiet action beside a primary one (Figma Button Ghost): no fill, no border. */
+/* A quiet action beside a primary one (Figma Button Ghost): flat, no fill, no border. */
 .ghostButton {
+  --face: none;
+  --relief: none;
+  --relief-pressed: none;
   --fill: transparent;
   --fill-hover: var(--bg-hover);
   --fill-pressed: var(--bg-inset);
-  --sheen: transparent;
   color: var(--text-secondary);
 }
 .ghostButton:hover:not(:disabled) {
@@ -210,7 +223,6 @@
   height: var(--size-control-sm);
   padding: 0 10px;
   font-size: 12px;
-  font-weight: 500;
   line-height: 16px;
 }
 .buyButton {
@@ -232,6 +244,19 @@
   --fill-pressed: var(--error-pressed);
   color: var(--text-on-side);
 }
+/* What cancels, in a row or a panel's header: the last step is dangerButton.
+   No fill of its own: the error color is not readable (4.5:1) on the
+   secondary button's. */
+.dangerOutline {
+  --face: none;
+  --fill: transparent;
+  --fill-hover: var(--status-error-subtle);
+  --fill-pressed: var(--status-error-subtle);
+  --edge: var(--status-error);
+  --edge-hover: var(--status-error);
+  --sheen: var(--button-sheen-outline);
+  color: var(--status-error);
+}
 .block {
   width: 100%;
 }
@@ -241,7 +266,11 @@
   padding: 0 16px;
   gap: var(--space-8);
   font-size: 14px;
-  font-weight: 600;
+  /* A long order (its quantity, symbol and price) takes two lines in the
+     same height, never cut. */
+  line-height: 16px;
+  text-align: center;
+  white-space: normal;
 }
 
 /* Underline tabs (panel headers) and segment tabs (compact switches). */

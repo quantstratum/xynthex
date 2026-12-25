@@ -580,6 +580,9 @@
    #131314 fill, #8e918f border, #e3e3e3 text, the multicolour G. */
 .googleButton {
   --sheen: transparent;
+  /* The words as Google writes them. */
+  letter-spacing: normal;
+  text-transform: none;
   gap: 10px;
   border-color: #8e918f;
   background: #131314;

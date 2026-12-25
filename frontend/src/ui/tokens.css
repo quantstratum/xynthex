@@ -93,6 +93,8 @@
   --space-8: 8px;
   --space-12: 12px;
   --radius-xs: 2px;
+  /* A button's key. */
+  --radius-key: 3px;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 12px;
@@ -118,7 +120,18 @@
   --secondary-hover: #2d323a;
   --secondary-pressed: #191d24;
   /* The light on the top edge of a filled button. */
-  --button-sheen: #ffffff24;
+  --button-sheen: #ffffff52;
+  --button-sheen-quiet: #ffffff24;
+  --button-sheen-outline: #ffffff0f;
+  /* A button is a terminal's key. Its face is lit from above, and the light
+     ends over the text: under it, white on the accent or on Light's buy
+     would fall under 4.5:1. */
+  --key-face: linear-gradient(180deg, #ffffff1a 0%, #ffffff00 30%, #00000000 50%, #0000001a 100%);
+  /* Its lower edge, its side and its shadow; and pressed down. */
+  --key-lip: #0000006b;
+  --key-side: #000000bf;
+  --key-shadow: #00000059;
+  --key-pressed: inset 0 2px 2px #00000080;
 }
 
 :root[data-theme='cvd'] {

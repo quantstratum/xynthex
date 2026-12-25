@@ -698,19 +698,9 @@ table td.sideCell {
   cursor: default;
 }
 /* Open orders: Modify is a quiet button as tall as Cancel beside it (QA
-   N88), Cancel outlined in the error color. */
+   N88). */
 .modifyButton {
   padding-inline: 6px;
-}
-/* No fill of its own: the error color is not readable (4.5:1) on the
-   secondary button's hover and pressed fills. */
-.cancelButton:not(:disabled) {
-  --fill: transparent;
-  --fill-hover: var(--status-error-subtle);
-  --fill-pressed: var(--status-error-subtle);
-  --edge: var(--status-error);
-  --edge-hover: var(--status-error);
-  color: var(--status-error);
 }
 
 /* The account tab bar at any width (QA 41, 61): the tabs and their "+N"

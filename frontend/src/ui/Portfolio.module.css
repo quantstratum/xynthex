@@ -200,15 +200,6 @@
   display: inline-flex;
   gap: 4px;
 }
-.danger {
-  --fill: transparent;
-  --fill-hover: var(--status-error-subtle);
-  --fill-pressed: var(--status-error-subtle);
-  --edge: var(--status-error);
-  --edge-hover: var(--status-error);
-  --sheen: transparent;
-  color: var(--status-error);
-}
 .confirm {
   position: absolute;
   z-index: 3;
