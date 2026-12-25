@@ -209,6 +209,8 @@ describe('a temporary account asks before logging out deletes it', () => {
     expect(within(confirm).getByText('Delete this temporary account?')).toBeTruthy();
     // A menu holds its items only (QA N69).
     expect(confirm.closest('[role="menu"]')).toBeNull();
+    // It says what the log out does: the general note would say it twice.
+    expect(screen.queryByText(/Logging out closes both connections/)).toBeNull();
     expect(within(confirm).getByText(GUEST_LOGOUT_DETAIL)).toBeTruthy();
     // QA batch 34: closing the tab keeps the guest signed in by its cookie
     // (renewed with each gateway token, 24 hours), and the text says so.

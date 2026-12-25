@@ -310,6 +310,8 @@
 }
 
 .tableBox {
+  /* The revoke's confirm is as wide as the part of the table in view. */
+  container-type: inline-size;
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -354,8 +356,12 @@
   white-space: normal;
 }
 .confirm {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
+  width: 100cqi;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
@@ -376,6 +382,11 @@
   display: flex;
   flex: none;
   gap: 6px;
+}
+@media (width < 760px) {
+  .confirmActions button {
+    min-height: 44px;
+  }
 }
 
 .empty {

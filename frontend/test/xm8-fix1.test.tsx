@@ -1376,9 +1376,8 @@ describe('the seal: errors after the welcome', () => {
       }),
     ).toBe('sealing');
     render(<SealingModal market={market} orders={orders} selected={null} />);
-    expect(screen.getByRole('dialog').textContent).toMatch(
-      /The gateway answered: RunEnded:sealing\./,
-    );
+    // The dialog says the run is over: the reason would only repeat it.
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/The gateway answered/);
     // The server closes; the client retries with backoff.
     act(() => {
       ms.drop();
