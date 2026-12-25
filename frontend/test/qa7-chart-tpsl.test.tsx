@@ -238,6 +238,11 @@ describe('QA 47: the TP/SL popover', () => {
       top: 124,
       bottom: 'auto',
     });
+    // Taller than the room under it: up, to end inside the window.
+    expect(tpSlPlace({ top: 400, bottom: 420, right: 300 }, win, 500, 420)).toMatchObject({
+      top: win.innerHeight - 508,
+      maxHeight: 500,
+    });
   });
 
   it('the warning appears under the fields; the dialog keeps its top', () => {

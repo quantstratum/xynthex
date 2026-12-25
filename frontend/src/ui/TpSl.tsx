@@ -441,6 +441,10 @@ export function TpSlFields({
   );
 }
 
+const TPSL_WIDTH = 266;
+/** With the open pair to edit. */
+const TPSL_EDIT_WIDTH = 420;
+
 /**
  * Where the popover goes for its button: below, or above near the bottom;
  * never past the window. Above, it is first laid out from its bottom edge
@@ -449,10 +453,6 @@ export function TpSlFields({
  * field's problem) grows it downward and never moves the fields under the
  * pointer (QA 47).
  */
-const TPSL_WIDTH = 266;
-/** With the open pair to edit. */
-const TPSL_EDIT_WIDTH = 420;
-
 export function tpSlPlace(
   r: Pick<DOMRect, 'top' | 'bottom' | 'right'>,
   win: { readonly innerWidth: number; readonly innerHeight: number },
@@ -474,7 +474,13 @@ export function tpSlPlace(
     overflowY: 'auto',
     padding: 12,
   } as const;
-  if (!up) return { ...box, top: r.bottom + 4, bottom: 'auto', maxHeight: Math.max(120, below) };
+  if (!up) {
+    // Taller than the room under its button: up over the row, so its buttons are in view.
+    const under = r.bottom + 4;
+    const top =
+      height === null ? under : Math.max(8, Math.min(under, win.innerHeight - 8 - height));
+    return { ...box, top, bottom: 'auto', maxHeight: Math.max(120, win.innerHeight - top - 8) };
+  }
   if (height === null)
     return {
       ...box,
@@ -1005,7 +1011,8 @@ export function TpSl({
     const p = panel.current;
     const b = button.current;
     if (p === null || b === null || opened.current !== null) return;
-    opened.current = p.offsetHeight;
+    // Its whole content, with its border, though it opened cut.
+    opened.current = Math.max(p.offsetHeight, p.scrollHeight + 2);
     setAt(placeFor(b.getBoundingClientRect(), opened.current, shape.current));
   }, [open, setAt]);
   useEffect(() => {
