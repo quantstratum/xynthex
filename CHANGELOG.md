@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.47] - 2026-12-25
+
 ### Fixed
 
 - An account created while the venue changes runs exists in the next run: it was lost, and its owner could not trade until a new token was issued (QA N86).
