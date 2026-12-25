@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.53] - 2026-12-25
+
 ### Fixed
 
 - The starting dialog keeps its progress bar in view on a low screen, and the keyboard scrolls its
