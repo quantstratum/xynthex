@@ -80,9 +80,29 @@
   letter-spacing: 0.2px;
   white-space: normal;
 }
+/* The TP/SL dialog's title, the position and what fired. */
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+.head p {
+  margin: 0;
+}
+.head [role='status']:empty {
+  display: none;
+}
+/* Why a TP/SL was not placed or changed: whole, under the row's button. */
+.refusal {
+  display: block;
+  width: 136px;
+  margin-top: 8px;
+  white-space: normal;
+}
 /* The TP/SL dialog's open triggers, over its fields. */
 .existing {
-  margin: 8px 0 12px;
+  margin: 0 0 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border-default);
 }
@@ -113,6 +133,18 @@ button.levels {
   font-family: var(--font-num);
   font-weight: 500;
   letter-spacing: 0;
+}
+/* On a phone, one level over the other. */
+@media (width < 760px) {
+  button.levels {
+    flex-direction: column;
+    gap: 0;
+  }
+  .slash {
+    display: block;
+    height: 0;
+    overflow: hidden;
+  }
 }
 .legLine > button {
   margin: 0;

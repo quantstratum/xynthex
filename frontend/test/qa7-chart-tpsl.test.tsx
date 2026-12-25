@@ -5,7 +5,7 @@
 // (48); the last price's pill is the newest bar's close and a scroll to
 // real time button shows when it is out of view (49); no disabled drawing
 // tools (50); Fills and Order history show the time only (51).
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -648,7 +648,7 @@ describe('a placed TP/SL is in view', () => {
         entry={exact(publishedFromWire('1000'))}
       />,
     );
-    const button = screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' });
+    const button = screen.getByRole('button', { name: /TP\/SL XYZ-PERP position$/ });
     fireEvent.click(button);
     return { orders, s, button };
   };
@@ -677,7 +677,7 @@ describe('a placed TP/SL is in view', () => {
     expect(field('stop loss price').value).toBe('990.00');
     expect(document.activeElement).toBe(field('take profit price'));
     expect(saveButton().disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel sell stop XYZ-PERP at 990.00' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel SL, XYZ-PERP at 990.00' }));
     expect(sent(s, 'cancelTrigger')).toHaveLength(1);
   });
 
@@ -727,8 +727,73 @@ describe('a placed TP/SL is in view', () => {
     expect(screen.getByText(/^TP\/SL not changed: .*The earlier levels stay$/)).toBeTruthy();
   });
 
+  it('with no levels the button says TP/SL, and is a key like Close (QA N98)', () => {
+    const { orders } = session();
+    render(<TpSl orders={orders} market={market} instrument={perp} lots={1n} />);
+    const button = screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' });
+    expect(button.textContent).toBe('TP/SL');
+    expect(button.className).toMatch(/secondaryButton/);
+  });
+
+  it('Keep on "Save anyway" gives the focus back to Save (QA N101)', () => {
+    open();
+    fireEvent.change(field('take profit price'), { target: { value: '900' } });
+    fireEvent.click(saveButton());
+    const keep = screen.queryByRole('button', { name: 'Keep' });
+    if (keep === null) throw new Error('no confirm');
+    fireEvent.click(keep);
+    expect(document.activeElement).toBe(saveButton());
+  });
+
+  it('the button is named by its levels first (QA N102)', () => {
+    const { button } = open();
+    expect(button.getAttribute('aria-label')).toBe('1,010.00 / 990.00, TP/SL XYZ-PERP position');
+  });
+
+  it('the quantity follows the position until it is typed in (QA N100)', () => {
+    const { orders } = session();
+    const at = (lots: bigint) => (
+      <TpSl orders={orders} market={market} instrument={perp} lots={lots} />
+    );
+    const { rerender } = render(at(5n));
+    fireEvent.click(screen.getByRole('button', { name: 'TP/SL XYZ-PERP position' }));
+    expect(field('TP/SL quantity').value).toBe('5');
+    rerender(at(3n));
+    expect(field('TP/SL quantity').value).toBe('3');
+    fireEvent.change(field('TP/SL quantity'), { target: { value: '2' } });
+    rerender(at(4n));
+    expect(field('TP/SL quantity').value).toBe('2');
+  });
+
+  it('a level that fires while it is open is said (QA N100)', () => {
+    const { s } = open();
+    act(() => {
+      s.emit({
+        type: 'triggerFired',
+        acctSeq: '40',
+        seq: '40',
+        index: 0,
+        t: '40000',
+        replayed: false,
+        session: 3,
+        triggerId: '1',
+        clOrdId: '1',
+        instrument: 42,
+        side: 'sell',
+        qty: '1',
+        orderId: '77',
+        childClOrdId: '78',
+      });
+    });
+    expect(
+      within(screen.getByRole('dialog')).getByText(/^TP 1,010\.00 fired while this was open/),
+    ).toBeTruthy();
+  });
+
   it('several of a kind are listed over the form of a new one', () => {
-    open([leg('3', 'atOrBelow', '98000')]);
+    const { button } = open([leg('3', 'atOrBelow', '98000')]);
+    // The stop the price meets first, and how many more.
+    expect(button.textContent).toBe('1,010.00 / 990.00 +1');
     const list = screen.getByRole('group', { name: 'open TP/SL' });
     expect([...list.querySelectorAll('li > span')].map((x) => x.textContent)).toEqual([
       'TP 1,010.00 × 1',

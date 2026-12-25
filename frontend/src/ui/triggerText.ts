@@ -14,6 +14,11 @@ const REJECTED: Record<string, string> = {
   notOwner: 'it belongs to another order session',
   session: 'no order session is open',
   quantityOutOfRange: "the quantity is outside the instrument's min and max order size",
+  // The gateway's own, before the venue.
+  InvalidPrice: 'the price is not valid',
+  InvalidQuantity: 'the quantity is not valid',
+  InvalidClOrdId: 'its client id is not valid',
+  Unsupported: 'the venue does not take this kind of trigger',
 };
 
 const CANCELLED: Record<string, string> = {
@@ -82,8 +87,15 @@ export function protectionText(
 /** Those as the TP / SL column shows them, "1,010.00 / 990.00", or `null` with none. */
 export function protectionLevels(i: Instrument, own: readonly TriggerShape[]): string | null {
   if (own.length === 0) return null;
+  // Of several, the one the price meets first.
   const first = (kind: string) => {
-    const t = own.find((x) => triggerShort(x) === kind);
+    const t = own
+      .filter((x) => triggerShort(x) === kind)
+      .reduce<TriggerShape | undefined>(
+        (a, x) =>
+          a === undefined || (x.op === 'atOrAbove' ? x.level < a.level : x.level > a.level) ? x : a,
+        undefined,
+      );
     return t === undefined ? null : showPrice(t.level, i.tick);
   };
   const [tp, sl] = [first('TP'), first('SL')];
