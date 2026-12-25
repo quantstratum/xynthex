@@ -21,34 +21,14 @@
   white-space: nowrap;
 }
 
-.reload,
-.dismiss {
-  padding: 3px 10px;
-  border-radius: var(--radius-md);
-  font: inherit;
-  cursor: pointer;
-}
-
-.reload {
-  border: 1px solid var(--border-strong);
-  background: var(--accent);
-  color: var(--accent-text);
-}
-
-.dismiss {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-}
-
-.dismiss:hover {
-  color: var(--fg);
-}
-
-.reload:focus-visible,
-.dismiss:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+/* A phone: above the Buy and Sell bar (56 px, PhoneTradeBar), with its 44 px buttons. */
+@media (width < 760px) {
+  .notice {
+    bottom: calc(56px + var(--space-8) + env(safe-area-inset-bottom));
+  }
+  .notice button {
+    min-height: 44px;
+  }
 }
 
 @media print {
