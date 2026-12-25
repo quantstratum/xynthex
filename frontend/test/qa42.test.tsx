@@ -11,7 +11,11 @@ import {
   startGuestAccount,
   type AuthUser,
 } from '../src/client/auth';
+import { ACCOUNT_ANSWER_MS, ACCOUNT_RETRY_MS, OrdersClient } from '../src/client/orders';
 import { logoutFailed, resumeLabel, Root } from '../src/main';
+import { PhoneTradeBar } from '../src/ui/PhoneTradeBar';
+import ui from '../src/ui/ui.module.css';
+import { FakeNet, FakeTimers } from './fake';
 
 vi.mock('../src/ui/App', () => ({
   App: ({ onLogout }: { onLogout: () => void }) => (
@@ -43,6 +47,17 @@ const welcome = {
   runId: 'r1',
   cashDecimals: 6,
   xyzQuantum: '0.001',
+};
+
+const snapshot = {
+  type: 'accountSnapshot',
+  id: 1,
+  seq: '9',
+  t: '1',
+  orders: [],
+  positions: [],
+  collateral: null,
+  liquidation: null,
 };
 
 /** A socket that opens and is welcomed at its first message. */
@@ -135,6 +150,33 @@ describe('a log out the service did not confirm (QA N61)', () => {
     expect(calls.filter((c) => c === '/auth/logout')).toHaveLength(2);
   });
 
+  it('a new temporary account waits for the old one to be deleted (QA N72)', async () => {
+    answers['/auth/logout'] = badGateway;
+    answers['/auth/guest'] = () => json({ ...guest, id: 'u2', accountId: 100007 });
+    await leave();
+    await screen.findByText(logoutFailed(guest));
+    const start = () =>
+      screen.getByRole('button', { name: 'Continue with Temporary Account (24h)' });
+    // One primary action: the log out.
+    expect(start().className).toContain(ui.secondaryButton);
+    expect(screen.getByRole('button', { name: 'Log out again' }).className).not.toContain(
+      ui.secondaryButton,
+    );
+    fireEvent.click(start());
+    await vi.waitFor(() => {
+      expect(calls.filter((c) => c === '/auth/logout')).toHaveLength(2);
+      expect(screen.getByText(logoutFailed(guest))).toBeTruthy();
+    });
+    expect(calls).not.toContain('/auth/guest');
+    answers['/auth/logout'] = () => json({ ok: true });
+    await vi.waitFor(() => {
+      expect(start().hasAttribute('disabled')).toBe(false);
+    });
+    fireEvent.click(start());
+    expect(await screen.findByRole('button', { name: 'leave' })).toBeTruthy();
+    expect(calls.indexOf('/auth/guest')).toBeGreaterThan(calls.lastIndexOf('/auth/logout'));
+  });
+
   it('done with its answer lost: the login, with no warning', async () => {
     answers['/auth/logout'] = () => {
       answers['/auth/me'] = () => json({ error: 'no session' }, 401);
@@ -202,5 +244,88 @@ describe('errors of the auth service in plain words (QA N66)', () => {
     const e = failed(startGuestAccount());
     await act(() => vi.advanceTimersByTimeAsync(AUTH_TIMEOUT_MS));
     expect((await e).unsure).toBe(true);
+  });
+});
+
+describe('an account view that did not come (QA N68)', () => {
+  const connect = () => {
+    const net = new FakeNet();
+    const timers = new FakeTimers();
+    const orders = new OrdersClient({ url: 'u', token: 't', socket: net.factory, timers });
+    orders.start();
+    net.last().open();
+    net.last().emit(welcome);
+    const asked = () =>
+      net
+        .last()
+        .sent.map((m) => m as { type: string; id: number })
+        .filter((m) => m.type === 'subscribe');
+    return { net, timers, orders, asked };
+  };
+
+  it('refused by a busy hub, it is asked for again, waiting longer each time', () => {
+    const { net, timers, asked } = connect();
+    expect(asked()).toHaveLength(1);
+    const refuse = () => {
+      net.last().emit({ type: 'error', id: asked().at(-1)?.id, reason: 'IngressFull:hub' });
+    };
+    refuse();
+    timers.advance(ACCOUNT_RETRY_MS);
+    expect(asked()).toHaveLength(2);
+    refuse();
+    timers.advance(ACCOUNT_RETRY_MS);
+    expect(asked()).toHaveLength(2);
+    timers.advance(ACCOUNT_RETRY_MS);
+    expect(asked()).toHaveLength(3);
+  });
+
+  it('with no answer it is asked for again, and a stopped client asks no more', () => {
+    const { timers, orders, asked } = connect();
+    timers.advance(ACCOUNT_ANSWER_MS);
+    expect(asked()).toHaveLength(2);
+    orders.stop();
+    timers.advance(ACCOUNT_ANSWER_MS * 3);
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('once here it is not asked for again', () => {
+    const { net, timers, asked } = connect();
+    net.last().emit(snapshot);
+    timers.advance(ACCOUNT_ANSWER_MS * 3);
+    expect(asked()).toHaveLength(1);
+  });
+});
+
+describe("the phone's Buy and Sell", () => {
+  it('lead to the ticket on their side, and go while it is in view', () => {
+    let seen: (entries: { isIntersecting: boolean }[]) => void = () => undefined;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: typeof seen) {
+          seen = cb;
+        }
+        observe(): void {
+          // Told by the test.
+        }
+        disconnect(): void {
+          // Nothing held.
+        }
+      },
+    );
+    const onSide = vi.fn();
+    render(
+      <>
+        <section id="ticket" />
+        <PhoneTradeBar ticketId="ticket" onSide={onSide} />
+      </>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Buy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sell' }));
+    expect(onSide.mock.calls).toEqual([['buy'], ['sell']]);
+    act(() => {
+      seen([{ isIntersecting: true }]);
+    });
+    expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
   });
 });

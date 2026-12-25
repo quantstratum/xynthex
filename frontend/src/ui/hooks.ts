@@ -245,6 +245,11 @@ export function useCompact(): boolean {
   return useMedia(COMPACT);
 }
 
+/** Whether the panels stack and the page scrolls (App.module.css, under 760 px). */
+export function usePhone(): boolean {
+  return useMedia('(width < 760px)');
+}
+
 /** Between `beforeprint` and `afterprint` (a print dialog's preview). */
 let printEvent = false;
 

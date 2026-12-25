@@ -493,6 +493,18 @@ impl Hub {
         }
     }
 
+    /// An account the edge registered whose open is not committed yet: its
+    /// client may ask for its views first (QA N68), and they must reach it
+    /// from the first one on, so its feed is known from now.
+    fn await_views(&mut self, account: AccountId) {
+        if let Some(registry) = &self.registry
+            && let Some(known) = registry.account(account)
+            && self.feeds.contains_key(&known.feed.0)
+        {
+            let _ = self.held.add_account(account, known.feed.0);
+        }
+    }
+
     /// The driver ended without a seal (its end dropped): the registry
     /// answers every pending logon with `RunEnded` and refuses new ones.
     pub fn on_driver_gone(&mut self) {
@@ -519,6 +531,7 @@ impl Hub {
                 let _ = reply.try_send(self.feeds.get_mut(&feed).map(FeedView::snapshot));
             }
             HubRequest::AccountViews { proof, queue } => {
+                self.await_views(proof.account());
                 self.held.subscribe(proof.account(), queue);
             }
             HubRequest::AccountRecords { proof, queue } => {
@@ -611,6 +624,7 @@ impl Hub {
             }
             Err(why)
         };
+        self.await_views(account);
         let Some(registry) = &self.registry else {
             return refuse(SnapshotRefused::NoStore, views);
         };
@@ -1245,6 +1259,51 @@ mod tests {
         hub.on_notice(&release(3));
         let live: Vec<i128> = views.drain().iter().map(|h| h.view.equity).collect();
         assert_eq!(live, [7]);
+        // A second account's client asks before its open is committed (QA
+        // N68): no collateral yet, and its first view reaches it.
+        assert!(registry.register_account(ExternalAccount {
+            account: AccountId(44),
+            cash: CashQ(5),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions: 2,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }));
+        let early = Credentials::new([(AccountId(44), b"early".to_vec())])
+            .expect("credentials")
+            .authenticate(AccountId(44), b"early")
+            .expect("proof")
+            .view_proof();
+        let views = Outbound::new(ConnectionKind::Subscriber, 8, || {});
+        let (tx, rx) = sync_channel(1);
+        hub.on_request(HubRequest::AccountSnapshot {
+            proof: early,
+            queue: Outbound::new(ConnectionKind::Subscriber, 8, || {}),
+            views: Some(views.clone()),
+            reply: tx,
+        });
+        let snap = rx.try_recv().expect("answered").expect("a snapshot");
+        assert!(snap.collateral.is_none());
+        let mut first = view(9);
+        if let VenueOutput::Collateral(c) = &mut first {
+            c.account = AccountId(44);
+        }
+        hub.on_notice(&committed(
+            4,
+            vec![
+                VenueOutput::AccountOpened(AccountOpen {
+                    account: AccountId(44),
+                    max_sessions: 2,
+                    cash: 5,
+                    base: 0,
+                }),
+                first,
+            ],
+        ));
+        hub.on_notice(&release(4));
+        let live: Vec<i128> = views.drain().iter().map(|h| h.view.equity).collect();
+        assert_eq!(live, [9]);
         // A second open of the same account changes nothing.
         let mut held = HeldViews::new([(GUEST, 1)], 4);
         assert!(!held.add_account(GUEST, 2));

@@ -3200,22 +3200,30 @@ export function Positions({
               {wide && <th className={styles.sideCell}>Kind</th>}
               <th className={styles.sideCell}>Side</th>
               <th>Size</th>
-              <th>Avg entry</th>
+              <th title="Average entry price at the last collateral view (from the fills without it)">
+                Avg entry
+              </th>
               <th>Mark</th>
               <th>Notional</th>
-              <th title="Unrealized PnL">uPnL</th>
+              <th title="Unrealized PnL at the last collateral view (from the fills and the mark without it)">
+                uPnL
+              </th>
               <th title={RPNL_NET_TITLE}>rPnL net</th>
               {wide && (
-                <th title="Options: Black-76 delta (derived) times size; linear: the size">
+                <th title="Options: Black-76 delta on the option's mark and forward (derived) times size; linear: the size">
                   Delta
                 </th>
               )}
               {wide && (
-                <th title="Initial margin of the position at the last collateral view (M2 rule)">
+                <th title="Initial margin of the position at the last collateral view (M2 rule); under the scenario rule the account is margined as one portfolio, with no split by position">
                   IM
                 </th>
               )}
-              {wide && <th>Liq. price</th>}
+              {wide && (
+                <th title="Estimated for a single futures or perpetual position, as if it were the account's only one">
+                  Liq. price
+                </th>
+              )}
               <th data-sticky="end">
                 <span className={ui.srOnly}>Actions</span>
               </th>
@@ -3599,7 +3607,7 @@ export function Fills({
           <thead>
             <tr>
               <th>Sim time</th>
-              <th>Instrument</th>
+              <th className={ui.text}>Instrument</th>
               <th className={styles.sideCell}>Side</th>
               <th>Price</th>
               <th>Qty</th>
@@ -3816,7 +3824,7 @@ export function OrderHistory({
           <thead>
             <tr>
               <th title="The time of the order's last event (sim time)">Last update</th>
-              <th>Instrument</th>
+              <th className={ui.text}>Instrument</th>
               <th className={styles.sideCell}>Side</th>
               <th className={styles.sideCell}>Type</th>
               <th>Price</th>

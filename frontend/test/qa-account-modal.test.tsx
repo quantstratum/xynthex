@@ -216,9 +216,9 @@ describe('6b: the modal reads as a panel with a clear task', () => {
       });
     });
     const cards = screen.getByRole('region', { name: 'Balance' }).textContent;
-    expect(cards).toContain('EquityUSDC1,234.56');
-    expect(cards).toContain('AvailableUSDC1,000.00');
-    expect(cards).toContain('XYZ balanceXYZ2.500');
+    expect(cards).toContain('Equity · USDC1,234.56');
+    expect(cards).toContain('Available · USDC1,000.00');
+    expect(cards).toContain('XYZ balance · XYZ2.500');
   });
 
   it('deposit fields in the kit input with their units, quick adds, and the help on what a deposit does', async () => {
@@ -233,8 +233,8 @@ describe('6b: the modal reads as a panel with a clear task', () => {
     const [, helpId] = (usdc.getAttribute('aria-describedby') ?? '').split(' ');
     const help = document.getElementById(helpId ?? '');
     expect(help?.textContent).toBe(DEPOSIT_HELP);
-    fireEvent.click(screen.getByRole('button', { name: 'Add 10000 USDC' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add 1000000 USDC' }));
+    fireEvent.click(screen.getByRole('button', { name: '+10k USDC' }));
+    fireEvent.click(screen.getByRole('button', { name: '+1M USDC' }));
     expect(usdc.value).toBe('1010000');
     fireEvent.click(screen.getByRole('button', { name: 'lots up' }));
     fireEvent.click(screen.getByRole('button', { name: 'lots down' }));
@@ -248,7 +248,7 @@ describe('6b: the modal reads as a panel with a clear task', () => {
     });
     // The result line clears once an amount is edited (QA 72: it replaced
     // the dismissable banner that pushed the form down).
-    fireEvent.click(screen.getByRole('button', { name: 'Add 10000 USDC' }));
+    fireEvent.click(screen.getByRole('button', { name: '+10k USDC' }));
     expect(screen.queryByText(/Deposit accepted/)).toBeNull();
   });
 });

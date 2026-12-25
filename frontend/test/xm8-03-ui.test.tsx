@@ -1108,7 +1108,7 @@ describe('one name per concept', () => {
     expect(within(p).queryByText('rPnL this run')).toBeNull();
     expect(within(p).queryByText('Maintenance')).toBeNull();
     for (const th of within(p).getAllByText('uPnL', { selector: 'th' }))
-      expect(th.getAttribute('title')).toBe('Unrealized PnL');
+      expect(th.getAttribute('title')).toMatch(/^Unrealized PnL/);
   });
 
   it('the rail keeps the design\'s "Acct" and names the screen it opens', async () => {

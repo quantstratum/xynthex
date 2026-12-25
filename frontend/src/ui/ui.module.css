@@ -651,3 +651,12 @@ td:has(> .badge) {
   min-height: 14px;
   white-space: normal;
 }
+
+/* On a phone the actions that trade, close or cancel are 44 px high. */
+@media (width < 760px) {
+  .buyButton,
+  .sellButton,
+  .table [data-sticky='end'] .button {
+    min-height: 44px;
+  }
+}

@@ -194,19 +194,21 @@ function topBar(guestAccount: boolean) {
     />,
   );
   fireEvent.click(screen.getByText('Acct 7'));
-  return { onLogout, item: screen.getByRole('menuitem', { name: 'Log out or change token' }) };
+  const name = guestAccount ? 'Log out and delete account' : 'Log out or change token';
+  return { onLogout, item: screen.getByRole('menuitem', { name }) };
 }
 
 describe('a temporary account asks before logging out deletes it', () => {
   it('the logout asks first; Keep keeps the account and gives the focus back', () => {
     const { onLogout, item } = topBar(true);
-    expect(screen.getByText(/It deletes this temporary account\./)).toBeTruthy();
     fireEvent.click(item);
     expect(onLogout).not.toHaveBeenCalled();
     const confirm = screen.getByRole('alertdialog', {
       name: 'Log out and delete the temporary account',
     });
     expect(within(confirm).getByText('Delete this temporary account?')).toBeTruthy();
+    // A menu holds its items only (QA N69).
+    expect(confirm.closest('[role="menu"]')).toBeNull();
     expect(within(confirm).getByText(GUEST_LOGOUT_DETAIL)).toBeTruthy();
     // QA batch 34: closing the tab keeps the guest signed in by its cookie
     // (renewed with each gateway token, 24 hours), and the text says so.
@@ -238,7 +240,6 @@ describe('a temporary account asks before logging out deletes it', () => {
 
   it('another account logs out at once, with no confirm', () => {
     const { onLogout, item } = topBar(false);
-    expect(screen.queryByText(/It deletes this temporary account\./)).toBeNull();
     fireEvent.click(item);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(onLogout).toHaveBeenCalledTimes(1);

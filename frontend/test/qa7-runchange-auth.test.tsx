@@ -22,6 +22,7 @@ import { OrdersClient } from '../src/client/orders';
 import type { StatusRead } from '../src/client/status';
 import type { Timers } from '../src/client/transport';
 import { heldText, RunChangeNotice } from '../src/ui/RunStates';
+import { About } from '../src/ui/Landing';
 import { TokenGate } from '../src/ui/TokenGate';
 import { FakeNet, FakeTimers, type FakeSocket } from './fake';
 
@@ -238,14 +239,17 @@ describe('QA 45 end to end: a run change outlives the token', () => {
     const { net, ms, os, orders } = signedIn(tokens);
     expect(helloToken(ms)).toBe('tok-1');
     expect(orders.account.sessionState()).toBe('open');
-    const before = sent(os).length;
+    const before = [...sent(os)];
     wall.advance(TTL_S * 1000 * 0.8);
     await flush();
     expect(tokens.current()).toBe('tok-2');
     // Nothing on the wire: the token only counts at the next hello.
     expect(net.sockets.length).toBe(2);
     expect(ms.closed || os.closed).toBe(false);
-    expect(sent(os).length).toBe(before);
+    // Only the account view is asked for again: this server never answers it.
+    const other = (list: ReturnType<typeof sent>) =>
+      list.filter((m) => m.type !== 'subscribe').length;
+    expect(other(sent(os))).toBe(other(before));
     expect(orders.account.sessionState()).toBe('open');
     // The next connection sends the renewed token.
     ms.drop();
@@ -413,19 +417,12 @@ describe('QA 45: the refused gate of a cookie session', () => {
 });
 
 describe('QA 46: a run change says what does not carry over', () => {
-  it('the landing says the market and the accounts continue, orders do not', () => {
-    render(<TokenGate onToken={() => undefined} error={null} readPublicStatus={never} />);
+  it('the login page says that balances and positions continue, orders do not', () => {
+    render(<About />);
     const text = document.body.textContent;
     expect(text).not.toMatch(/picks up where the last one ended/);
     expect(text).toMatch(
-      /Prices, balances and open positions carry on from one run to the next; open orders and triggers end with each run\./,
-    );
-  });
-
-  it('the landing says expiries settle inside a run (ADR 0025)', () => {
-    render(<TokenGate onToken={() => undefined} error={null} readPublicStatus={never} />);
-    expect(document.body.textContent).toMatch(
-      /Futures and options that expire during a run settle at the expiry: their positions close at the settlement price and their orders end\./,
+      /Balances and positions carry on from one run to the next; open orders and triggers end with each run\./,
     );
   });
 

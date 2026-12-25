@@ -358,7 +358,10 @@
 .paneLegend {
   position: absolute;
   z-index: 2;
-  left: 8px;
+  left: 4px;
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--bg-panel) 85%, transparent);
   color: var(--text-secondary);
   font-size: 11px;
   line-height: 14px;

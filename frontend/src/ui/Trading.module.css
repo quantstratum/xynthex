@@ -253,6 +253,16 @@ table td.sideCell {
   flex: none;
   gap: 6px;
 }
+/* On a phone both answers are as tall as the actions they confirm; not over
+   a ticket, whose confirm is compact (below). */
+@media (width < 760px) {
+  .confirmActions button {
+    min-height: 44px;
+  }
+  .confirm.confirmOver .confirmActions button {
+    min-height: 0;
+  }
+}
 /* A ticket's confirm (a far limit, a trigger already across) over the
    rows above its submit, out of the flow (QA 64): the ticket keeps its
    height, so no control moves under the pointer, and the submit stays
