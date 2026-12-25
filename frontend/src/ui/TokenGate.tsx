@@ -108,7 +108,11 @@ export function TokenGate({
   authLoading = false,
   onRenew,
   resume,
+  logout,
 }: {
+  /** A log out on its way, or one the service did not confirm (QA N61), with its retry. */
+  logout?:
+    { readonly sending: boolean; readonly text: string; readonly onRetry?: () => void } | undefined;
   /**
    * A cookie session kept after a Cancel on the connecting card: the login
    * resumes it (a new temporary account would leave the old one behind).
@@ -356,6 +360,26 @@ export function TokenGate({
             <Icon name="chevron-down" />
           </span>
         </div>
+        {logout !== undefined && (
+          <div className={ui.field}>
+            <span
+              className={logout.sending ? ui.caption : `${ui.caption} ${styles.error}`}
+              role={logout.sending ? 'status' : 'alert'}
+            >
+              {logout.text}
+            </span>
+            {logout.onRetry !== undefined && (
+              <button
+                type="button"
+                className={`${ui.button} ${ui.block} ${ui.large}`}
+                disabled={authBusy}
+                onClick={logout.onRetry}
+              >
+                Log out again
+              </button>
+            )}
+          </div>
+        )}
         {resume !== undefined && (
           <div className={ui.field}>
             <button
@@ -377,7 +401,7 @@ export function TokenGate({
               <button
                 type="button"
                 className={`${ui.button} ${ui.block} ${ui.large}`}
-                disabled={authBusy || authLoading}
+                disabled={authBusy || authLoading || logout?.sending === true}
                 onClick={onGuestLogin}
               >
                 {authBusy ? 'Creating temporary account…' : 'Continue with Temporary Account (24h)'}
