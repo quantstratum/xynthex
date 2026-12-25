@@ -104,24 +104,19 @@ table.positionsTable td {
 table.positionsTable td[data-sticky='end'] button {
   padding-inline: 6px;
 }
-/* The TP / SL column: "1,008.00 / 992.00", or Add. */
+/* The TP / SL column: "1,008.00 / 992.00", or TP/SL, on a key like Close's. */
 table.positionsTable .tpSlCell {
   text-align: left;
   white-space: nowrap;
 }
-/* Flat, with no side under it: on the row's line, its text under the heading's. */
 table.positionsTable .tpSlCell > button {
-  margin: 0 0 0 -4px;
-  padding-inline: 4px;
+  padding-inline: 6px;
 }
 /* One level over the other on a phone, so the side and the size stay in view. */
 @media (width < 760px) {
   table.positionsTable .tpSlCell > button {
-    width: min-content;
     height: auto;
     min-height: var(--size-control-sm);
-    text-align: left;
-    white-space: normal;
   }
 }
 @media (width >= 1440px) {

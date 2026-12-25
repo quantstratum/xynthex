@@ -95,8 +95,7 @@ export function protectionLevels(i: Instrument, own: readonly TriggerShape[]): s
   };
   const [tp, sl] = [first('TP'), first('SL')];
   const more = own.length - (tp === null ? 0 : 1) - (sl === null ? 0 : 1);
-  // On a phone it breaks after the slash only.
-  return `${tp ?? '—'}\u00a0/ ${sl ?? '—'}${more > 0 ? `\u00a0+${String(more)}` : ''}`;
+  return `${tp ?? '—'} / ${sl ?? '—'}${more > 0 ? ` +${String(more)}` : ''}`;
 }
 
 /** A trigger's Cancel name: "Cancel sell stop XYZ-PERP at 1,030.00". */

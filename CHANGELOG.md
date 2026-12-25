@@ -10,6 +10,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The button that opens a position's TP/SL looks like one again, with its levels or without, and says
+  TP/SL when there are none (QA N98).
 - On a phone the TP and SL of a position are one over the other, so its side and size stay in view
   (QA N97). With several of a kind, the one nearest the price is shown with "+n".
 

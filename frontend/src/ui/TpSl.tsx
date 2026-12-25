@@ -986,6 +986,7 @@ export function TpSl({
   useAccountKey(orders, 'triggers');
   const rows = protecting(i, lots, orders.account.openTriggers());
   const pair = editablePair(rows, orders.account.currentSession());
+  const levels = protectionLevels(i, rows)?.split(' / ') ?? null;
   const width = pair === null ? TPSL_WIDTH : TPSL_EDIT_WIDTH;
   const shape = useRef(width);
   useLayoutEffect(() => {
@@ -1047,7 +1048,7 @@ export function TpSl({
       <button
         ref={button}
         type="button"
-        className={`${ui.button} ${ui.ghostButton} ${ui.small} ${rows.length === 0 ? '' : popover.levels}`}
+        className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${rows.length === 0 ? '' : popover.levels}`}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`TP/SL ${i.symbol} position`}
@@ -1071,7 +1072,15 @@ export function TpSl({
           first.focus();
         }}
       >
-        {protectionLevels(i, rows) ?? 'Add'}
+        {levels === null ? (
+          'TP/SL'
+        ) : (
+          <>
+            {levels[0]}
+            <span className={popover.slash}> / </span>
+            {levels[1]}
+          </>
+        )}
       </button>
       {/* Always there, so a pair just placed is announced. */}
       <span id={levelsId} className={ui.srOnly} aria-live="polite">

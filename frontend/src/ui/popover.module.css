@@ -114,6 +114,14 @@ button.levels {
   font-weight: 500;
   letter-spacing: 0;
 }
+/* On a phone, one level over the other. */
+@media (width < 760px) {
+  .slash {
+    display: block;
+    height: 0;
+    overflow: hidden;
+  }
+}
 .legLine > button {
   margin: 0;
 }
