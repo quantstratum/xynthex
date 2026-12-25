@@ -255,9 +255,13 @@ export function TokenGate({
   // The refusal this field was edited after: the field is invalid until the
   // user edits it (a new submit starts clean).
   const [editedAfter, setEditedAfter] = useState<string | null>(null);
+  const reloadButton = useRef<HTMLButtonElement>(null);
   // A refusal brings the form back: the focus goes to the token, not the page.
+  // Another version: to Reload, which its reason describes (QA N84).
   useEffect(() => {
-    if (error !== null && !isMismatch(error)) field.current?.focus();
+    if (error === null) return;
+    if (isMismatch(error)) reloadButton.current?.focus();
+    else field.current?.focus();
   }, [error]);
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
@@ -281,7 +285,7 @@ export function TokenGate({
     card = (
       <section className={styles.card} data-state="mismatch" aria-label="reload needed">
         <span className={`${ui.overline} ${ui.muted}`}>Reload needed</span>
-        <p className={styles.cardText}>
+        <p id="reload-why" className={styles.cardText}>
           {/* A venue behind the page (a release half out) is not said to be ahead of it. */}
           {sentProtocol !== null && sentProtocol < PROTOCOL_VERSION
             ? 'This page and the venue it connects to are of different versions.'
@@ -289,7 +293,9 @@ export function TokenGate({
           Reload to get the current version.
         </p>
         <button
+          ref={reloadButton}
           type="button"
+          aria-describedby="reload-why"
           className={`${ui.button} ${ui.block} ${ui.large}`}
           onClick={() => {
             location.reload();
@@ -311,23 +317,36 @@ export function TokenGate({
     ];
     const now = steps.findIndex(([d]) => !d);
     const cause = retryCause(fault);
+    const again = fault !== null || attempt > 0;
+    const tries = `attempt ${String(Math.max(1, attempt))}`;
     card = (
       <section className={styles.card} data-state="connecting" aria-label="connecting">
         <span className={`${ui.overline} ${ui.muted}`}>Connecting</span>
         <ol className={styles.steps}>
+          {/* The marks and words of the run's starting card: never the color alone (QA N83). */}
           {steps.map(([done, label], n) => (
             <li key={label} data-step={done ? 'done' : n === now ? 'now' : 'todo'}>
+              <span className={styles.stepMark} aria-hidden="true">
+                {done ? '✓' : n === now ? '•' : '·'}
+              </span>
               {label}
+              <span className={ui.srOnly}>
+                {done ? ' (done)' : n === now ? ' (in progress)' : ' (to do)'}
+              </span>
             </li>
           ))}
         </ol>
-        {(fault !== null || attempt > 0) && (
-          <p className={`${ui.notice} ${ui.caption}`} role="status" aria-label="retrying">
+        {/* Said once an attempt: the countdown ticks outside the live region (QA N85). */}
+        <span className={ui.srOnly} role="status">
+          {again ? `Retrying, ${tries}.${cause === null ? '' : ` ${cause}`}` : ''}
+        </span>
+        {again && (
+          <div className={`${ui.notice} ${ui.caption}`} role="group" aria-label="retrying">
             <span>
               {retryAt === null
                 ? 'Retrying'
                 : `Retrying in ${String(Math.max(0, Math.ceil((retryAt - clock) / 1000)))} s`}
-              {` · attempt ${String(Math.max(1, attempt))}`}
+              {` · ${tries}`}
               {cause !== null && (
                 <>
                   <br />
@@ -335,7 +354,7 @@ export function TokenGate({
                 </>
               )}
             </span>
-          </p>
+          </div>
         )}
         <button
           type="button"
