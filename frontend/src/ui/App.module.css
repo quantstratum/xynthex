@@ -579,15 +579,20 @@
 /* Sign in with Google in Google's dark theme (branding guidelines):
    #131314 fill, #8e918f border, #e3e3e3 text, the multicolour G. */
 .googleButton {
+  --face: none;
+  --face-pressed: none;
+  --fill: #131314;
+  --fill-hover: #1f1f20;
+  --fill-pressed: #131314;
+  --edge: #8e918f;
+  --edge-hover: #8e918f;
   --sheen: transparent;
   gap: 10px;
-  border-color: #8e918f;
-  background: #131314;
   color: #e3e3e3;
+  /* The words as Google writes them. */
+  letter-spacing: normal;
   text-decoration: none;
-}
-.googleButton:hover:not(:disabled) {
-  background: #1f1f20;
+  text-transform: none;
 }
 /* "or use an account token": a rule with its words in the middle. */
 .orRule {

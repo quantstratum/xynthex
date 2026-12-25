@@ -251,7 +251,7 @@ table td.sideCell {
 .confirmActions {
   display: flex;
   flex: none;
-  gap: 6px;
+  gap: 12px;
 }
 /* On a phone both answers are as tall as the actions they confirm. */
 @media (width < 760px) {
@@ -305,8 +305,19 @@ table td.sideCell {
 .confirm.confirmOver.confirmRow .confirmActions {
   gap: 4px;
 }
+/* Low keys, with no hollow: the bar is 30 px. Not in capitals, which cut
+   "Already across." beside them. */
 .confirm.confirmOver.confirmRow button {
+  --relief: inset 0 1px 0 var(--sheen), 0 2px 0 var(--side);
+  --relief-pressed: inset 0 1px 0 var(--sheen);
+  margin-bottom: 0;
   padding: 0 6px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.confirm.confirmOver.confirmRow button:active {
+  transform: translateY(2px);
 }
 /* On a phone the page scrolls: the confirm is as tall as its 44 px buttons. */
 @media (width < 760px) {
@@ -321,7 +332,7 @@ table td.sideCell {
 }
 /* The ticket's last result (QA 59): one line, kept when empty, so the
    ticket's height never changes with what it says; the rest is in the
-   line's title. A Dismiss of an unanswered order sits at its end. */
+   line's title. */
 .statusLine {
   display: flex;
   flex: none;
@@ -340,9 +351,21 @@ table td.sideCell {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.statusLine > button {
-  flex: none;
-  padding: 0 2px;
+/* An order with no answer: what to do, in full, over the rows above Send and
+   out of the flow, so no control moves (QA N89). */
+.noAnswerOver {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 2;
+  background:
+    linear-gradient(var(--status-sealing-subtle), var(--status-sealing-subtle)), var(--bg-panel);
+  box-shadow: 0 0 0 1px var(--border-default);
+}
+.noAnswerText {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 /* The ticket's fields, as one group the closed market disables. */
 .ticketFields {
@@ -672,7 +695,7 @@ table td.sideCell {
 }
 .collapse {
   float: right;
-  margin: 4px 8px;
+  margin: 4px 8px 10px;
 }
 
 .tabGroup {
@@ -697,23 +720,10 @@ table td.sideCell {
   color: var(--text-muted);
   cursor: default;
 }
-/* Open orders, as the frames draw them: Modify reads as a link, in a button
-   as tall as Cancel beside it (QA N88), Cancel outlined in the error color. */
+/* Open orders: Modify is a quiet button as tall as Cancel beside it (QA
+   N88). */
 .modifyButton {
   padding-inline: 6px;
-}
-.modifyButton:not(:disabled) {
-  color: var(--accent-text);
-}
-/* No fill of its own: the error color is not readable (4.5:1) on the
-   secondary button's hover and pressed fills. */
-.cancelButton:not(:disabled) {
-  --fill: transparent;
-  --fill-hover: var(--status-error-subtle);
-  --fill-pressed: var(--status-error-subtle);
-  --edge: var(--status-error);
-  --edge-hover: var(--status-error);
-  color: var(--status-error);
 }
 
 /* The account tab bar at any width (QA 41, 61): the tabs and their "+N"
@@ -779,7 +789,7 @@ table td.sideCell {
 .accountActions {
   display: flex;
   flex: none;
-  gap: 8px;
+  gap: 12px;
   align-items: center;
   margin-left: 8px;
   white-space: nowrap;

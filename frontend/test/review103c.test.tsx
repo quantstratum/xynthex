@@ -2,7 +2,7 @@
 // !103 follow-up notes 1 to 4 (approval of 6c2666a); after the !103 re-review: P1 to P3, P5, P7 to P9, and the three mutations
 // that survived (cancel without the session guard, StreamNote's
 // disconnected note, the reqSession check).
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NO_ANSWER_MS, OrdersClient } from '../src/client/orders';
 import type { Instrument, MarketStore } from '../src/store/market';
@@ -136,10 +136,15 @@ describe('note 1: Dismiss says the order may still be live', () => {
     fireEvent.click(screen.getByRole('button', { name: SEND }));
     wait(timers, s);
     fireEvent.change(screen.getByLabelText('price'), { target: { value: '1500.5' } });
-    expect(screen.getByRole('status').textContent).toMatch(
+    // Whole, in a notice of its own, not at the end of the cut status line (QA N89).
+    const notice = screen.getByRole('alert');
+    expect(notice.textContent).toMatch(
       /may still be live.*sending\s+again can create a second order/s,
     );
-    expect(screen.getByText('Dismiss')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).not.toMatch(/may still be live/);
+    fireEvent.click(within(notice).getByText('Dismiss'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(orders.pendingRequest('newOrder')).toBeUndefined();
   });
 });
 

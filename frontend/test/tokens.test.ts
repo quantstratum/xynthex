@@ -129,6 +129,29 @@ describe('design tokens', () => {
     expect(fails).toEqual([]);
   });
 
+  it('a key face never takes contrast from its text: the light or the shade stays in a corner', () => {
+    // ON_FILL checks the text on the bare fills; under white text the light ends at 10 %, under black
+    // text the shade begins at 90 % (the reverse when pressed).
+    expect(css).toMatch(
+      /--key-face-white-text: linear-gradient\(145deg, #ffffff29, #00000000 10%,/,
+    );
+    expect(css).toMatch(
+      /--key-face-black-text: linear-gradient\(145deg, #ffffff29, #00000000 90%,/,
+    );
+    expect(css).toMatch(
+      /--key-face-white-text-pressed: linear-gradient\(145deg, #00000024, #00000000 90%,/,
+    );
+    expect(css).toMatch(
+      /--key-face-black-text-pressed: linear-gradient\(145deg, #00000024, #00000000 10%,/,
+    );
+    const white = (t: Record<string, string>) => contrast(t['text-on-side'] ?? '', '#ffffff') < 1.1;
+    expect(Object.entries(themes).map(([name, t]) => [name, white(t)])).toEqual([
+      ['dark', false],
+      ['cvd', false],
+      ['light', true],
+    ]);
+  });
+
   it('error and sealing text is at least 4.5:1 on its own subtle fill, over the panel', () => {
     for (const [name, t] of Object.entries(themes))
       for (const k of ['status-error', 'status-sealing']) {
