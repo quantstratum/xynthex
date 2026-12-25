@@ -782,6 +782,10 @@ describe('run states', () => {
     expect(screen.getByRole('dialog', { name: 'Connecting to the run' })).toBeTruthy();
     rerender(card(at('starting')));
     expect(screen.getByRole('dialog', { name: 'Next run is starting' })).toBeTruthy();
+    // The bar is out of the part that scrolls, which the keyboard reaches (QA N93, N94).
+    const steps = screen.getByRole('group', { name: 'start progress' });
+    expect(steps.tabIndex).toBe(0);
+    expect(steps.contains(screen.getByRole('progressbar', { name: 'steps done' }))).toBe(false);
     act(() => {
       ms.open();
       ms.emit(welcome('c91e'));
