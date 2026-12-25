@@ -705,8 +705,14 @@ table td.sideCell {
 .modifyButton:not(:disabled) {
   color: var(--accent-text);
 }
+/* No fill of its own: the error color is not readable (4.5:1) on the
+   secondary button's hover and pressed fills. */
 .cancelButton:not(:disabled) {
-  border-color: var(--status-error);
+  --fill: transparent;
+  --fill-hover: var(--status-error-subtle);
+  --fill-pressed: var(--status-error-subtle);
+  --edge: var(--status-error);
+  --edge-hover: var(--status-error);
   color: var(--status-error);
 }
 
