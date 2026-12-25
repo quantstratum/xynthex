@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Reload button of the new version notice, and of the page shown when part of the app cannot load, had its text in the color of its fill (QA N79).
+- On a phone the new version notice covered the Buy and Sell bar; it now sits above it, with 44 px buttons (QA N80).
+- The Chain's "Waiting for the forward to place the strikes." was off to the right and under the scroll bar on a narrow window (QA N81).
+
 ## [1.2.41] - 2026-12-25
 
 ### Changed

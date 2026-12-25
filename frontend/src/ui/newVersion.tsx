@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import styles from './NewVersion.module.css';
+import ui from './ui.module.css';
 
 /**
  * A tab left open keeps the bundle it loaded after a deploy until it is
@@ -182,12 +183,12 @@ export function NewVersionNotice({ env = BROWSER_ENV, everyMs, onReload }: NewVe
   return (
     <div className={styles.notice} role="status">
       <span className={styles.text}>A new version is available</span>
-      <button type="button" className={styles.reload} onClick={reload}>
+      <button type="button" className={`${ui.button} ${ui.small}`} onClick={reload}>
         Reload
       </button>
       <button
         type="button"
-        className={styles.dismiss}
+        className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
         onClick={() => {
           setDismissed(found);
         }}

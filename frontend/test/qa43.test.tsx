@@ -12,7 +12,7 @@ import { onlyLastBar, type Pushed } from '../src/ui/chart/CandleChart';
 import { OptionsChain } from '../src/ui/OptionsChain';
 import { SealingModal } from '../src/ui/RunStates';
 import type { Lots, Ticks } from '../src/units';
-import { FakeNet, FakeTimers } from './fake';
+import { definition, FakeNet, FakeTimers } from './fake';
 
 afterEach(cleanup);
 
@@ -117,6 +117,18 @@ describe('N76: the Chain while a run starts', () => {
     );
     expect(screen.getByText('Loading the instruments…')).toBeTruthy();
     expect(screen.queryByText(/No options listed/)).toBeNull();
+    // QA N81: then the strikes with no forward yet, said outside the wide table.
+    act(() => {
+      ms.emit(
+        definition(5, 'XYZ-20270326-2000-C', 'Option', 1, {
+          expiry: String(BigInt(E) + 86_400_000_000_000n),
+          strike: '2000',
+          putCall: 'Call',
+        }),
+      );
+    });
+    const note = screen.getByText('Waiting for the forward to place the strikes.');
+    expect(note.closest('table')).toBeNull();
   });
 });
 
