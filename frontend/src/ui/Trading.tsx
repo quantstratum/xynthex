@@ -105,7 +105,7 @@ import type {
   Tif,
 } from '../wire/orders';
 import { bandEdge, beyondBand } from '../store/priceBand';
-import { useCompact, usePrinting, useStoreKey, useStoreKeys } from './hooks';
+import { useCompact, useNarrowPositions, usePrinting, useStoreKey, useStoreKeys } from './hooks';
 import { instrumentBand, TicketNote } from './TicketNote';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
@@ -2975,7 +2975,7 @@ function PositionRow({
   useStoreKey(market, `instrument:${id}`);
   // The figures come from the collateral view's row (QA 37 N10), in both layouts.
   useAccount(orders.account, 'collateral');
-  const tpSlFirst = useCompact();
+  const tpSlFirst = useNarrowPositions();
   const i = lookup(market, id);
   if (i === null) {
     return (
@@ -3197,7 +3197,7 @@ export function Positions({
     },
     [ids],
   );
-  const tpSlFirst = useCompact();
+  const tpSlFirst = useNarrowPositions();
   const tpSlHead = !wide && (
     <th
       className={styles.tpSlCell}

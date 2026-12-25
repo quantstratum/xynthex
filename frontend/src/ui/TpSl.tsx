@@ -1040,7 +1040,7 @@ export function TpSl({
       <button
         ref={button}
         type="button"
-        className={`${ui.button} ${ui.ghostButton} ${ui.small} ${rows.length === 0 ? '' : ui.num}`}
+        className={`${ui.button} ${ui.ghostButton} ${ui.small} ${rows.length === 0 ? '' : popover.levels}`}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`TP/SL ${i.symbol} position`}
