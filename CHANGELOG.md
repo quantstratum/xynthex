@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On a phone the "Connecting to the run" card had no margins and cut the run's id; it shows the short id and its details wrap (QA N82).
+
 ## [1.2.42] - 2026-12-25
 
 ### Fixed

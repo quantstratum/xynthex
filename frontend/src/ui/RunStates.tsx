@@ -788,7 +788,9 @@ export function StartingOverlay({
     [
       welcomed,
       'welcome',
-      w === null ? 'runId …' : `runId ${w.runId} · cashDecimals ${String(w.cashDecimals)}`,
+      w === null
+        ? 'runId …'
+        : `runId ${shortRunId(w.runId)} · cashDecimals ${String(w.cashDecimals)}`,
     ],
     [
       defs,

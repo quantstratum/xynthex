@@ -325,4 +325,10 @@
     max-width: calc(100vw - 32px);
     margin: 0 16px;
   }
+  /* A step's detail wraps rather than widen the card (QA N82). */
+  .stepDetail {
+    min-width: 0;
+    text-align: right;
+    white-space: normal;
+  }
 }
