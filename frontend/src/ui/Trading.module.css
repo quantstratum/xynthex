@@ -305,12 +305,16 @@ table td.sideCell {
 .confirm.confirmOver.confirmRow .confirmActions {
   gap: 4px;
 }
-/* Low keys, with no hollow: the bar is 30 px. */
+/* Low keys, with no hollow: the bar is 30 px. Not in capitals, which cut
+   "Already across." beside them. */
 .confirm.confirmOver.confirmRow button {
   --relief: inset 0 1px 0 var(--sheen), 0 2px 0 var(--side);
   --relief-pressed: inset 0 1px 0 var(--sheen);
   margin-bottom: 0;
   padding: 0 6px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
 }
 .confirm.confirmOver.confirmRow button:active {
   transform: translateY(2px);

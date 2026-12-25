@@ -2167,7 +2167,7 @@ const EARLIER_KEPT = 3;
 
 /** What the ticket's status line adds to an order with no answer after the wait. */
 const NO_ANSWER_NOTE =
-  'No answer yet: the order may still be live. Check the open orders before you dismiss this: sending again can create a second order.';
+  'The order may still be live. Check the open orders: sending again can create a second order.';
 
 /**
  * An accepted order's fills as the ticket says them, from this run's fills
