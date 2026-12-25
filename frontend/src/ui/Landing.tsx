@@ -27,7 +27,7 @@ export function Pitch({ endpoints }: { endpoints: readonly Endpoint[] }) {
           [
             ['647', 'order books'],
             ['20 min', 'each run'],
-            ['under 30 min', 'between runs, usually'],
+            ['under 30 min', 'to verify a run, usually'],
           ] as const
         ).map(([value, label]) => (
           <div key={label}>

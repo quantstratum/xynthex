@@ -14,7 +14,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The login shows one main button at a time: what the page would do next (resume the account, start a temporary one or connect). Its text is one sentence shorter in each block, and its figures are the length of a run and the wait between runs.
+- The login shows one main button at a time: what the page would do next (resume the account, start a temporary one or connect). Its text is one sentence shorter in each block, and its figures say what they are: the length of a run and the time to verify one.
 - The account window, the sealing screen and the run change notice drop decorative icons, capitals and colours. Balances are in one row, and the Revoke column of the API keys stays in view when the table scrolls.
 - The account menu says in one line whether the order session is open and what happens to its orders on a disconnect, and names a temporary account's log out for what it does: "Log out and delete account".
 - The RSI and MACD legends have a background, so the lines do not run through their figures.
@@ -22,6 +22,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A new account could show "—" for its balances until a reload: its page asked for them before the market had opened the account, and the gateway never sent them after (QA N68).
 - When the busy market refused the account's subscription, or did not answer it, the balances stayed "—" until a reload (QA N68). The page asks again by itself, waiting longer each time.
 - Starting a temporary account after a log out that failed left the old account open and undeleted (QA N72). It is logged out first, and the warning stays if that fails.
 - The confirmation of a log out was inside the menu for screen readers, which holds only its items (QA N69), and the quick deposit buttons were not named by their text (QA N70).
