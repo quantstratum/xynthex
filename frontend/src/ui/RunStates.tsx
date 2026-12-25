@@ -776,7 +776,7 @@ export function StartingOverlay({
   const w = market.welcomeMessage();
   const hs = market.handshake();
   const socket = hs !== 'idle';
-  const hello = hs === 'hello' || hs === 'welcomed';
+  // The welcome is what accepts the token.
   const welcomed = hs === 'welcomed';
   const defs = store.definitionsState() === 'live';
   const book = selected !== null && store.instrumentState(selected) === 'live';
@@ -787,7 +787,7 @@ export function StartingOverlay({
   const order: [boolean, string, string | null][] = [
     [socket, 'Connected', null],
     [
-      hello,
+      welcomed,
       'Signed in',
       w === null ? null : w.account === null ? 'operator' : `acct ${String(w.account)}`,
     ],

@@ -271,11 +271,11 @@ export function TokenGate({
       <section className={styles.card} data-state="mismatch" aria-label="protocol mismatch">
         <span className={`${ui.overline} ${ui.muted}`}>Protocol mismatch</span>
         <p className={styles.cardText}>
-          This client speaks protocol {PROTOCOL_VERSION};{' '}
-          {sentProtocol === null
-            ? 'the gateway does not.'
-            : `the gateway sent welcome with protocol ${String(sentProtocol)}.`}{' '}
-          Reload to get the matching frontend build.
+          {/* A venue behind the page (a release half out) is not said to be ahead of it. */}
+          {sentProtocol !== null && sentProtocol < PROTOCOL_VERSION
+            ? 'This page and the venue it connects to are of different versions.'
+            : 'This page is older than the venue it connects to.'}{' '}
+          Reload to get the current version.
         </p>
         <button
           type="button"
@@ -290,12 +290,13 @@ export function TokenGate({
     );
   } else if (connecting && error === null) {
     const socket = handshake !== 'idle';
-    const hello = handshake === 'hello' || handshake === 'welcomed';
+    // The welcome is what accepts the token, and it names the run.
+    const welcomed = handshake === 'welcomed';
     const steps: [boolean, string][] = [
-      [socket, 'Socket open'],
-      [hello, `hello · protocol ${String(PROTOCOL_VERSION)}`],
-      [false, 'Waiting for welcome'],
-      [false, 'Loading instruments'],
+      [socket, 'Connected'],
+      [welcomed, 'Signed in'],
+      [welcomed, 'Run found'],
+      [false, 'Instruments'],
     ];
     const now = steps.findIndex(([d]) => !d);
     card = (
@@ -551,8 +552,8 @@ export function TokenGate({
                 {tokenRefused && revoked !== null ? (
                   <>
                     {cookie
-                      ? `Your session's token was refused when reconnecting (reason ${error}), and so was a renewed one.`
-                      : `Your token was refused when reconnecting (reason ${error}): it has expired or was revoked.`}{' '}
+                      ? "Your session's token was refused when reconnecting, and so was a renewed one."
+                      : 'Your token was refused when reconnecting: it has expired or was revoked.'}{' '}
                     {revoked.hadSession
                       ? revoked.cod === 'on'
                         ? 'Your order session has ended; with Cancel on disconnect on, the venue cancels your resting orders. '
@@ -566,12 +567,11 @@ export function TokenGate({
                   </>
                 ) : (
                   <>
-                    The gateway answered error · reason {error}.{' '}
                     {tokenRefused
                       ? cookie
-                        ? "Try again to renew your session's token."
-                        : 'Check the token or ask the operator for a new one.'
-                      : 'The gateway gave this reason; the token may still be good.'}
+                        ? "The venue did not accept your session's token. Try again to renew it."
+                        : 'The venue did not accept this token. Check it, or ask the operator for a new one.'
+                      : `The gateway gave the reason ${error}; the token may still be good.`}
                   </>
                 )}
               </span>
