@@ -143,10 +143,6 @@
   display: flex;
   gap: 8px;
 }
-.ghost {
-  background: none;
-  color: var(--text-secondary);
-}
 .ghost[aria-pressed='true'] {
   color: var(--accent-text);
 }

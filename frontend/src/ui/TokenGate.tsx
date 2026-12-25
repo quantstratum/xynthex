@@ -140,7 +140,7 @@ export function TokenGate({
   /** Public auth capabilities from `xynthex-auth`, if deployed. */
   authConfig?: AuthPublicConfig | null;
   /** Create a temporary 24h guest account and connect immediately. */
-  onGuestLogin?: () => void;
+  onGuestLogin?: (() => void) | undefined;
   /** True while creating a guest account or minting a gateway token. */
   authBusy?: boolean;
   /** Error message from public auth actions. */

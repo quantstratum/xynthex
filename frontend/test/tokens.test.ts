@@ -65,6 +65,14 @@ const ON_FILL: [string, string][] = [
   ['text-on-side', 'buy-default'],
   ['text-on-side', 'sell-default'],
   ['text-on-accent', 'accent-default'],
+  ['text-on-side', 'status-error'],
+  // Hover and pressed: a button's text stays readable in every state.
+  ...['buy', 'sell', 'error'].flatMap((k): [string, string][] => [
+    ['text-on-side', `${k}-hover`],
+    ['text-on-side', `${k}-pressed`],
+  ]),
+  ['text-on-accent', 'accent-hover'],
+  ['text-on-accent', 'accent-pressed'],
 ];
 
 const MACHADO = {

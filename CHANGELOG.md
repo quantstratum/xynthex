@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Signing in while the venue restarts waits for it, says what happens if it takes long, and resumes the temporary account already made instead of making another (QA N87).
+
+### Changed
+
+- Buttons answer to the pointer (hover and pressed), have one larger size for the ticket, the login and dialogs, and a clearer focus ring; a destructive action uses the error color, apart from Sell.
+- Badges that only inform (account, profile, instrument kind, liquidity) are neutral: the accent color is kept for the main action and what is active.
+
 ## [1.2.47] - 2026-12-25
 
 ### Fixed

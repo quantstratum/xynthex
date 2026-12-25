@@ -36,7 +36,7 @@ export function PhoneTradeBar({
       <section className={styles.bar} aria-label="go to the order ticket">
         <button
           type="button"
-          className={`${ui.button} ${ui.buyButton}`}
+          className={`${ui.button} ${ui.large} ${ui.buyButton}`}
           onClick={() => {
             onSide('buy');
           }}
@@ -45,7 +45,7 @@ export function PhoneTradeBar({
         </button>
         <button
           type="button"
-          className={`${ui.button} ${ui.sellButton}`}
+          className={`${ui.button} ${ui.large} ${ui.sellButton}`}
           onClick={() => {
             onSide('sell');
           }}

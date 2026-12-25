@@ -697,8 +697,8 @@ table td.sideCell {
   cursor: default;
 }
 .cancelButton:not(:disabled) {
-  border-color: var(--sell-default);
-  color: var(--sell-text);
+  border-color: var(--status-error);
+  color: var(--status-error);
 }
 
 /* The account tab bar at any width (QA 41, 61): the tabs and their "+N"

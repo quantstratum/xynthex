@@ -661,7 +661,7 @@ export function SealingModal({
           </button>
           <button
             type="button"
-            className={`${ui.button} ${styles.ghost}`}
+            className={`${ui.button} ${ui.ghostButton} ${styles.ghost}`}
             aria-pressed={armed}
             disabled={!canNotify()}
             title={

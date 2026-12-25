@@ -579,6 +579,7 @@
 /* Sign in with Google in Google's dark theme (branding guidelines):
    #131314 fill, #8e918f border, #e3e3e3 text, the multicolour G. */
 .googleButton {
+  --sheen: transparent;
   gap: 10px;
   border-color: #8e918f;
   background: #131314;
