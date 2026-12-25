@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.43] - 2026-12-25
+
 ### Changed
 
 - The card shown while a run starts names its steps in words of the market (Connected, Signed in, Run found, Instruments, Order books, Account), not of the protocol, and the reconnect notice no longer gives the run's end as a fault.
