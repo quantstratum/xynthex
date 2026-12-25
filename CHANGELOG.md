@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.52] - 2026-12-25
+
 ### Fixed
 
 - The dialogs of a run's end and start are centered, and fit a low screen: the text scrolls and the
