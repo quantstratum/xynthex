@@ -971,7 +971,7 @@ export function AccountModal({
                   />
                 </label>
               </div>
-              <div className={styles.row}>
+              <div className={ui.dialogActions}>
                 <button
                   type="button"
                   className={ui.button}

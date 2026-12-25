@@ -461,7 +461,7 @@ export function App({
             <p className={ui.secondary}>
               The link names an instrument this run does not list. Pick one, or go to the default.
             </p>
-            <span className={ui.row}>
+            <span className={ui.dialogActions}>
               {defaultId !== null && (
                 <button
                   type="button"
