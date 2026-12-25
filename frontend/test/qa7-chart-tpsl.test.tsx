@@ -672,7 +672,7 @@ describe('a placed TP/SL is in view', () => {
 
   it('the button has the levels; the dialog opens on them, in the first price', () => {
     const { button, s } = open();
-    expect(button.textContent).toBe('1,010.00 / 990.00');
+    expect(button.textContent).toBe('1,010.00 / 990.00, TP/SL XYZ-PERP position');
     expect(field('take profit price').value).toBe('1,010.00');
     expect(field('stop loss price').value).toBe('990.00');
     expect(document.activeElement).toBe(field('take profit price'));
@@ -747,7 +747,11 @@ describe('a placed TP/SL is in view', () => {
 
   it('the button is named by its levels first (QA N102)', () => {
     const { button } = open();
-    expect(button.getAttribute('aria-label')).toBe('1,010.00 / 990.00, TP/SL XYZ-PERP position');
+    // From its content: on a phone the slash is not seen, and a label with it was another name.
+    expect(button.hasAttribute('aria-label')).toBe(false);
+    expect(
+      screen.getByRole('button', { name: /^1,010\.00.*990\.00.*TP\/SL XYZ-PERP position$/ }),
+    ).toBe(button);
   });
 
   it('the quantity follows the position until it is typed in (QA N100)', () => {
@@ -793,7 +797,7 @@ describe('a placed TP/SL is in view', () => {
   it('several of a kind are listed over the form of a new one', () => {
     const { button } = open([leg('3', 'atOrBelow', '98000')]);
     // The stop the price meets first, and how many more.
-    expect(button.textContent).toBe('1,010.00 / 990.00 +1');
+    expect(button.textContent).toMatch(/^1,010\.00 \/ 990\.00 \+1,/);
     const list = screen.getByRole('group', { name: 'open TP/SL' });
     expect([...list.querySelectorAll('li > span')].map((x) => x.textContent)).toEqual([
       'TP 1,010.00 × 1',

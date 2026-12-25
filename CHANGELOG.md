@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On a phone the TP/SL button's name is what it shows (QA N102), and it is as tall as Close.
+
 ## [1.2.56] - 2026-12-25
 
 ### Fixed
