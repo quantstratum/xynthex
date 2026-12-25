@@ -139,10 +139,6 @@
   white-space: nowrap;
 }
 
-.actions {
-  display: flex;
-  gap: 8px;
-}
 .ghost[aria-pressed='true'] {
   color: var(--accent-text);
 }
