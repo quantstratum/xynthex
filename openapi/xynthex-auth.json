@@ -314,6 +314,19 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The account store failed: the session stands and the cookie is kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "logout failed"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -714,7 +727,7 @@
             }
           },
           "400": {
-            "description": "The label is empty, longer than 64 characters or holds a control character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.",
+            "description": "The label is empty, longer than 64 characters or holds a control or text direction character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1196,7 +1209,7 @@
         "properties": {
           "label": {
             "type": "string",
-            "description": "A label, 1 to 64 characters after trimming, none a control character.",
+            "description": "A label, 1 to 64 characters after trimming, none a control or text direction character.",
             "example": "bot-1"
           },
           "role": {
