@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The dialogs of a run's end and start are centered, and fit a low screen: the text scrolls and the
+  buttons stay in view (QA N92).
+- The card of an instrument that is not in the run keeps a margin (QA N91).
+- "Skip to order ticket" is not offered under those dialogs, where the ticket cannot be used.
+
 ## [1.2.51] - 2026-12-25
 
 ### Fixed
