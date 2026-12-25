@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.38] - 2026-12-25
+
 ### Fixed
 
 - A log out whose request failed showed the login as if done, while the account stood and a reload entered it again (QA N61). The login now says that the account is still open, with a button to log out again and one to resume it.
