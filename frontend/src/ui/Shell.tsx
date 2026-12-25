@@ -1054,9 +1054,10 @@ function AccountMenu({
               {account === null ? 'Operator token' : `Account ${account}`}
             </span>
             <span className={`${ui.caption} ${ui.muted}`}>
-              Order session {state}
-              {orders.account.currentSession() !== null && ` · ${orders.account.currentSession()}`}
-              {codText !== null && ` · cancel on disconnect ${codText}`}
+              Order session{' '}
+              {orders.account.currentSession() !== null && `${orders.account.currentSession()} `}
+              {state}
+              {codText !== null && ` · Orders cancel on disconnect: ${codText}`}
             </span>
           </span>
           {state === 'open' && (
@@ -1100,7 +1101,7 @@ function AccountMenu({
               onLogout?.();
             }}
           >
-            Log out or change token
+            {guest ? 'Log out and delete account' : 'Log out or change token'}
           </button>
           {confirmLogout && (
             <ConfirmBar
@@ -1120,7 +1121,6 @@ function AccountMenu({
           )}
           <span className={`${ui.caption} ${ui.muted} ${styles.menuNote}`}>
             Logging out closes both connections and forgets the token in this tab.
-            {guest && ' It deletes this temporary account.'}
             {cod === 'on' &&
               ' With cancel on disconnect on, the venue cancels your resting orders.'}
           </span>

@@ -37,17 +37,6 @@
   gap: 12px;
   padding: 20px 24px;
 }
-.avatar {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-full);
-  background: var(--accent-subtle);
-  color: var(--accent-text);
-}
 .headText {
   display: flex;
   flex: 1 1 auto;
@@ -168,29 +157,18 @@
 }
 
 .cards {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
 }
 .card {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-inset);
-}
-/* Row 1: the label, and the unit on the right. */
-.cardHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
 }
 /* Row 2: the amount alone (num/lg), never cut: up to CARD_FULL_CHARS it
-   fits the card; a longer one is shown compact. */
+   shows whole; a longer one is shown compact. */
 .cardValue {
   font-size: 16px;
   font-weight: 500;
@@ -340,6 +318,10 @@
 .keyTable th {
   background: var(--bg-inset);
 }
+/* Revoke stays at the table's right edge, on the dialog's colour. */
+.keyTable td[data-sticky='end'] {
+  background: var(--bg-elevated);
+}
 .keyTable tr:last-child td {
   border-bottom: 0;
 }
@@ -444,7 +426,6 @@
 }
 
 @media (width < 560px) {
-  .cards,
   .fields {
     grid-template-columns: minmax(0, 1fr);
   }

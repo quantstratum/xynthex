@@ -1751,6 +1751,12 @@ export function OptionsChain({
                 {formatExpiryShort(chosen)} expiry
               </caption>
               <thead>
+                {/* A phone's: each header names its side to screen readers already. */}
+                <tr className={styles.sideRow} aria-hidden="true">
+                  <th colSpan={columns.length + 3}>Calls</th>
+                  <th className={styles.strikeHead} data-sticky="both" />
+                  <th colSpan={columns.length + 3}>Puts</th>
+                </tr>
                 <tr>
                   {edgeOrder(columns).map((c) => (
                     <th key={`c${c}`} scope="col" aria-label={`call ${c}`}>

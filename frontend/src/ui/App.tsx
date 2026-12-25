@@ -15,6 +15,7 @@ import { Portfolio } from './Portfolio';
 import { LostTriggers } from './OpenTriggers';
 import {
   useCompact,
+  usePhone,
   usePublicStatus,
   useReconnectOnStart,
   useStartingHold,
@@ -39,6 +40,7 @@ import type { SettledRow } from '../wire/orders';
 import type { AuthPublicConfig, AuthUser } from '../client/auth';
 import { AccountModal } from './AccountModal';
 import { SiteFooter } from './SiteFooter';
+import { PhoneTradeBar } from './PhoneTradeBar';
 import { AccountTabs, Collateral, TicketPanel, useAccount, type Prefill } from './Trading';
 import styles from './App.module.css';
 import { browserReloadEnv, importOrReload } from './staleBuild';
@@ -231,6 +233,7 @@ export function App({
   const phase = runPhase({ ...input, ...extra, liveBefore: market.liveBefore() });
   const holding = useStartingHold(phase);
   const compact = useCompact();
+  const phone = usePhone();
   useEffect(() => {
     if (reached === 'live') market.noteLive();
     notifyIfLive(phase);
@@ -325,6 +328,16 @@ export function App({
       setPrefill(() => ({ n: nextPrefill(), id, side, price }));
     },
     [nextPrefill],
+  );
+  // The phone's Buy and Sell: the ticket, on that side.
+  const toTicket = useCallback(
+    (side: OrderSide) => {
+      if (selected !== null) setPrefill(() => ({ n: nextPrefill(), id: selected, side }));
+      const ticket = document.getElementById('order-ticket');
+      ticket?.focus({ preventScroll: true });
+      ticket?.scrollIntoView({ block: 'start' });
+    },
+    [selected, nextPrefill],
   );
   const trading = orders.accountId() !== null;
   const shownExpiry = chainExpiry(
@@ -615,6 +628,9 @@ export function App({
         )}
       </div>
       <SiteFooter compact />
+      {phone && view === 'trade' && trading && instrument !== undefined && phase !== 'sealing' && (
+        <PhoneTradeBar ticketId="order-ticket" onSide={toTicket} />
+      )}
     </div>
   );
 }

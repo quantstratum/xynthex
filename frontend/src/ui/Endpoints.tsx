@@ -105,7 +105,7 @@ export function Endpoints({
   return (
     <section className={`${styles.endpoints} ${className ?? ''}`} aria-label={title.toLowerCase()}>
       <span className={styles.endpointsHead}>
-        <span className={`${ui.overline} ${ui.muted}`}>{title}</span>
+        <span className={`${ui.label} ${ui.secondary}`}>{title}</span>
         <span className={`${ui.caption} ${ui.secondary}`}>{note}</span>
         {docs !== undefined && (
           <a className={styles.docs} href={docs} target="_blank" rel="noopener noreferrer">

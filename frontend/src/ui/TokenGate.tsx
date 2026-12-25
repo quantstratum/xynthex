@@ -335,6 +335,19 @@ export function TokenGate({
     const invalid = tokenRefused && described;
     // A cookie session's refusal: its token is renewed, never pasted.
     const cookie = onRenew !== undefined;
+    // One primary action on the card: the first that applies.
+    const primary =
+      logout?.onRetry !== undefined
+        ? 'logout'
+        : rejected
+          ? 'connect'
+          : resume !== undefined
+            ? 'resume'
+            : authLoading || (authConfig?.guestEnabled === true && onGuestLogin !== undefined)
+              ? 'guest'
+              : 'connect';
+    const look = (action: typeof primary) =>
+      `${ui.button} ${ui.block} ${ui.large}${action === primary ? '' : ` ${ui.secondaryButton}`}`;
     card = (
       <form
         className={styles.card}
@@ -371,7 +384,7 @@ export function TokenGate({
             {logout.onRetry !== undefined && (
               <button
                 type="button"
-                className={`${ui.button} ${ui.block} ${ui.large}`}
+                className={look('logout')}
                 disabled={authBusy}
                 onClick={logout.onRetry}
               >
@@ -384,7 +397,7 @@ export function TokenGate({
           <div className={ui.field}>
             <button
               type="button"
-              className={`${ui.button} ${ui.block} ${ui.large}`}
+              className={look('resume')}
               disabled={authBusy}
               onClick={resume.onResume}
             >
@@ -400,7 +413,7 @@ export function TokenGate({
             {(authLoading || (authConfig?.guestEnabled === true && onGuestLogin !== undefined)) && (
               <button
                 type="button"
-                className={`${ui.button} ${ui.block} ${ui.large}`}
+                className={look('guest')}
                 disabled={authBusy || authLoading || logout?.sending === true}
                 onClick={onGuestLogin}
               >
@@ -506,7 +519,7 @@ export function TokenGate({
           <span id="token-note" className={`${ui.caption} ${ui.muted}`}>
             {pasteHint
               ? 'The clipboard needs HTTPS here: press Ctrl+V or ⌘V in the field.'
-              : 'The account is read from welcome.account after hello.'}
+              : 'We find your account from the token.'}
           </span>
           {empty && (
             <span id="token-empty" className={`${ui.caption} ${styles.error}`} role="alert">
@@ -591,11 +604,7 @@ export function TokenGate({
           />
           Cancel my orders if I disconnect (COD)
         </label>
-        <button
-          type="submit"
-          className={`${ui.button} ${ui.block} ${ui.large}`}
-          disabled={rejected && cookie && authBusy}
-        >
+        <button type="submit" className={look('connect')} disabled={rejected && cookie && authBusy}>
           {rejected && cookie && authBusy
             ? 'Renewing the session…'
             : rejected

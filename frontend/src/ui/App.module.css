@@ -535,9 +535,8 @@
   margin: 0;
   color: var(--text-secondary);
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 22px;
-  letter-spacing: -0.1px;
 }
 .stats {
   display: flex;

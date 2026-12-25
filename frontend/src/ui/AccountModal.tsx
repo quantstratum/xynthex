@@ -478,7 +478,7 @@ export function AccountModal({
   );
 
   const sectionTitle = (id: string, text: string) => (
-    <h3 id={id} className={`${ui.overline} ${ui.muted} ${styles.h3}`}>
+    <h3 id={id} className={`${ui.label} ${ui.secondary} ${styles.h3}`}>
       {text}
     </h3>
   );
@@ -585,9 +585,6 @@ export function AccountModal({
         }}
       >
         <div className={styles.header}>
-          <span className={styles.avatar} aria-hidden="true">
-            <Icon name="user" size={18} />
-          </span>
           <div className={styles.headText}>
             <div className={styles.titleRow}>
               <h2 id={titleId} className={`${ui.title} ${styles.title}`}>
@@ -1038,22 +1035,21 @@ function Balance({ orders }: { orders: OrdersClient }) {
 export const CARD_FULL_CHARS = 13;
 
 function BalanceCards({ c }: { c: BalanceView | null }) {
-  // Two rows (Figma "Account", Balance): the label with the unit on the
-  // right, then the amount alone across the card. An amount longer than
+  // Two rows (Figma "Account", Balance): the label with its unit, then the
+  // amount alone, side by side with no box. An amount longer than
   // CARD_FULL_CHARS shows compact ("123.46M") with the full value in its
   // title and for screen readers: a money value is never cut.
-  const card = (label: string, value: string, unit: string, extra = '') => {
+  const card = (label: string, value: string, unit: string) => {
     const compact = compactShown(value, CARD_FULL_CHARS);
     return (
       <div className={styles.card}>
-        <span className={styles.cardHead}>
-          <span className={`${ui.caption} ${ui.muted}`}>{label}</span>
-          <span className={`${ui.overline} ${ui.muted}`}>{unit}</span>
+        <span className={`${ui.caption} ${ui.muted}`}>
+          {label} · {unit}
         </span>
         {compact === null ? (
-          <span className={`${ui.num} ${styles.cardValue} ${extra}`}>{value}</span>
+          <span className={`${ui.num} ${styles.cardValue}`}>{value}</span>
         ) : (
-          <span className={`${ui.num} ${styles.cardValue} ${extra}`} title={`${value} ${unit}`}>
+          <span className={`${ui.num} ${styles.cardValue}`} title={`${value} ${unit}`}>
             <span aria-hidden="true">{compact}</span>
             <span className={ui.srOnly}>{value}</span>
           </span>
@@ -1064,7 +1060,7 @@ function BalanceCards({ c }: { c: BalanceView | null }) {
   return (
     <div className={styles.cards}>
       {card('Equity', c?.equity ?? '—', 'USDC')}
-      {card('Available', c?.available ?? '—', 'USDC', ui.buy)}
+      {card('Available', c?.available ?? '—', 'USDC')}
       {card('XYZ balance', c?.xyz ?? '—', 'XYZ')}
     </div>
   );
@@ -1101,7 +1097,7 @@ function KeyTable({
             </th>
             <th className={ui.text}>Created</th>
             <th className={ui.text}>Expires</th>
-            <th>
+            <th data-sticky="end">
               <span className={ui.srOnly}>Actions</span>
             </th>
           </tr>
@@ -1186,7 +1182,7 @@ function KeyRows({
         <td className={styles.keyCell}>{k.suffix === '' ? '—' : `…${k.suffix}`}</td>
         {cell(relativeText(k.created_at, now), utcText(k.created_at))}
         {cell(relativeText(k.expires_at, now), utcText(k.expires_at))}
-        <td>
+        <td data-sticky="end">
           {!confirming && (
             <button
               ref={revoke}

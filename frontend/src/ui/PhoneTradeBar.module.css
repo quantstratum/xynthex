@@ -1,0 +1,23 @@
+/* 56 px with its 44 px buttons, over the phone's home indicator. */
+.bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  /* Over the panels, under the rail's preferences (9) and the top bar's menus (10). */
+  z-index: 8;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: var(--space-8);
+  height: calc(56px + env(safe-area-inset-bottom));
+  padding: 0 var(--space-12) env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+@media print {
+  .bar {
+    display: none;
+  }
+}
