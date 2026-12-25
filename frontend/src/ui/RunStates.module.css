@@ -321,7 +321,10 @@
 @media (width < 560px) {
   .sealing,
   .starting {
+    /* All the width between the margins, whatever the steps say. */
+    flex: 1 1 0;
     width: auto;
+    min-width: 0;
     max-width: calc(100vw - 32px);
     margin: 0 16px;
   }
