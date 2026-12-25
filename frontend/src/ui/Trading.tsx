@@ -820,6 +820,23 @@ export function TicketPanel({
   ]
     .filter((line) => line !== '')
     .join('\n');
+  // Whole, never cut to a line: it is read before a second order is sent (QA N89).
+  const noAnswerNotice = (className: string | undefined) =>
+    noAnswer !== undefined && (
+      <div className={`${ui.notice} ${className ?? ''}`} role="alert">
+        <Icon name="warning" size={14} />
+        <span className={styles.noAnswerText}>{NO_ANSWER_NOTE}</span>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
+          onClick={() => {
+            orders.dismiss(noAnswer.reqId);
+          }}
+        >
+          Dismiss
+        </button>
+      </div>
+    );
   // Read when clicked, so a stepper on an empty field starts from the market now.
   // Read at the click, not at render: the stream may have dropped since.
   const start = () => (market === undefined ? null : referencePrice(market, i, !buy));
@@ -1287,6 +1304,8 @@ export function TicketPanel({
                     )}
                   </p>
                 )}
+                {/* Over the rows above Send, as the confirm. */}
+                {closed === null && noAnswerNotice(styles.noAnswerOver)}
                 {/* Over the rows above Send, not in the flow: no control of the
                 ticket moves when it comes or goes (QA 64), and Send stays where
                 it was (a second click asks again, never sends). */}
@@ -1318,6 +1337,8 @@ export function TicketPanel({
         </fieldset>
         {!onStop && (
           <>
+            {/* The fieldset is disabled while entry is closed: Dismiss is out of it. */}
+            {closed !== null && noAnswerNotice(undefined)}
             {liqWarning !== null && open && (
               <p id={liqWarningId} className={`${ui.caption} ${ui.sell}`}>
                 {liqWarning}
@@ -1334,21 +1355,7 @@ export function TicketPanel({
               className={`${styles.statusLine} ${statusMuted ? ui.muted : ''}`}
               {...(statusTitle === '' ? {} : { title: statusTitle })}
             >
-              <span className={styles.statusText}>
-                {statusText}
-                {noAnswer !== undefined && ` ${NO_ANSWER_NOTE}`}
-              </span>
-              {noAnswer !== undefined && (
-                <button
-                  type="button"
-                  className={styles.linkButton}
-                  onClick={() => {
-                    orders.dismiss(noAnswer.reqId);
-                  }}
-                >
-                  Dismiss
-                </button>
-              )}
+              <span className={styles.statusText}>{statusText}</span>
             </p>
           </>
         )}
@@ -2160,7 +2167,7 @@ const EARLIER_KEPT = 3;
 
 /** What the ticket's status line adds to an order with no answer after the wait. */
 const NO_ANSWER_NOTE =
-  'No answer yet. The order may still be live: after Dismiss, sending again can create a second order; check the open orders first.';
+  'No answer yet: the order may still be live. Check the open orders before you dismiss this: sending again can create a second order.';
 
 /**
  * An accepted order's fills as the ticket says them, from this run's fills

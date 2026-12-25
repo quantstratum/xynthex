@@ -328,7 +328,7 @@ table td.sideCell {
 }
 /* The ticket's last result (QA 59): one line, kept when empty, so the
    ticket's height never changes with what it says; the rest is in the
-   line's title. A Dismiss of an unanswered order sits at its end. */
+   line's title. */
 .statusLine {
   display: flex;
   flex: none;
@@ -347,9 +347,21 @@ table td.sideCell {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.statusLine > button {
-  flex: none;
-  padding: 0 2px;
+/* An order with no answer: what to do, in full, over the rows above Send and
+   out of the flow, so no control moves (QA N89). */
+.noAnswerOver {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 2;
+  background:
+    linear-gradient(var(--status-sealing-subtle), var(--status-sealing-subtle)), var(--bg-panel);
+  box-shadow: 0 0 0 1px var(--border-default);
+}
+.noAnswerText {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 /* The ticket's fields, as one group the closed market disables. */
 .ticketFields {

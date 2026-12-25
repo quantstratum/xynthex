@@ -8,7 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An order with no answer shows its warning whole, in a notice over Send with Dismiss beside it: sending again can create a second order. It was cut to one line (QA N89).
+
 ### Changed
+
+- Cancel in the open triggers is outlined in the error color, as in the open orders.
 
 - Buttons look and move like physical keys: raised over a side of their color, in capitals, and pressed down under the pointer. An order too long for its button takes two lines.
 - Portfolio's filters, "This run" and Export CSV, and the ticket's price shortcuts, are in the interface font: the number font is for figures and ids.
