@@ -159,8 +159,11 @@ export const BUSY_RETRIES = 6;
  * the hub's backpressure, transient, and at a run start every client
  * reconnects at once. The open continues the user's own Connect or Open;
  * a reconnect still never opens a session by itself (ADR 0015).
+ * `UnknownAccount` too: a token's account is always registered, but the
+ * venue takes a new one a moment after its token is issued.
  */
-export const autoRetried = (reason: string): boolean => reason.startsWith('IngressFull');
+export const autoRetried = (reason: string): boolean =>
+  reason.startsWith('IngressFull') || reason === 'UnknownAccount';
 
 /**
  * The wait before automatic retry `n` (from 0): equal jitter under a cap,
@@ -174,11 +177,12 @@ export function busyRetryMs(n: number, random: number): number {
 
 /**
  * A logon refusal: `busy` when the slot or the edge is taken for now
- * (SessionLimit, IngressFull, a timeout) and a later try may work;
+ * (SessionLimit, IngressFull, a timeout) or the account is not in the
+ * venue yet (UnknownAccount), and a later try may work;
  * `final` for the rest (NotAuthorized and the like).
  */
 export function refusalKind(reason: string): 'busy' | 'final' {
-  return reason === 'SessionLimit' || reason.startsWith('IngressFull') || reason === 'Timeout'
+  return reason === 'SessionLimit' || reason === 'Timeout' || autoRetried(reason)
     ? 'busy'
     : 'final';
 }

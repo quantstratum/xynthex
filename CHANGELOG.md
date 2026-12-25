@@ -15,6 +15,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A new account's order session could be refused with `UnknownAccount` when it opened before the venue had taken the account, and had to be opened by hand: the page now opens it by itself.
 - After a run change the VWAP line kept a false spike on the last bar of the earlier run, and its value counted the earlier runs until the first trade (QA N74).
 - The sealing screen lost its fills, realized PnL, equity and CSV when the orders connection entered the next run before the market one (QA N75).
 - The Chain said that the run lists no options while the run was starting (QA N76).
