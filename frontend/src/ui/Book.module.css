@@ -201,7 +201,7 @@
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   width: 24px;
   height: 24px;
   padding: 0;
@@ -225,6 +225,12 @@
   width: 10px;
   height: 2px;
 }
+.viewToggle span[data-side='bid'] {
+  background: var(--buy-default);
+}
+.viewToggle span[data-side='ask'] {
+  background: var(--sell-default);
+}
 .group {
   height: 24px;
   /* The width is set from the longest option (groupWidth). */
@@ -247,6 +253,20 @@
   height: 4px;
   border-radius: 2px;
   background: linear-gradient(to right, var(--buy-default) var(--b), var(--sell-default) var(--b));
+}
+/* Forced colours drop backgrounds: the bars take the button's text colour,
+   and the imbalance is solid for the bids and striped for the asks. */
+@media (forced-colors: active) {
+  .viewToggle span[data-side] {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+  .imbalanceBar {
+    forced-color-adjust: none;
+    background:
+      linear-gradient(to right, CanvasText var(--b), transparent var(--b)),
+      repeating-linear-gradient(to right, CanvasText 0 1px, Canvas 1px 4px);
+  }
 }
 /* Its own 98 px always: in a short column the ladder gives up rows, the
    chart is never squeezed (it was cut at its foot). */

@@ -619,6 +619,25 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     resp
 }
 
+/// A character that shows nothing by itself: a label made of these alone
+/// is an empty row in the list of keys (QA N118).
+const fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200d}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+    )
+}
+
 /// Whether `c` changes the direction of the text around it (the Unicode
 /// `Bidi_Control` characters): a label with one reads as another.
 fn is_text_direction(c: char) -> bool {
@@ -824,7 +843,7 @@ struct CreateApiKeyBody {
     #[serde(default)]
     #[schema(value_type = Option<crate::openapi::Role>, nullable = false)]
     role: Option<AccountRole>,
-    /// Lifetime in days, clamped to 1 hour to 365 days; default 90. A key
+    /// Lifetime in days, 1 to 365 (0 is refused, more is capped); default 90. A key
     /// minted with an API key never outlives that key, nor a guest's its
     /// guest account: the answer's `capped` says when the key is shorter
     /// than asked. Also accepted as `ttlDays`.
@@ -848,7 +867,7 @@ struct CreateApiKeyBody {
     request_body = CreateApiKeyBody,
     responses(
         (status = 201, description = "The new key and its token.", body = shapes::CreatedApiKey),
-        (status = 400, description = "The label is empty, longer than 64 characters or holds a control or text direction character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "label must be 1..=64 chars"})),
+        (status = 400, description = "The label is empty, longer than 64 characters or holds a control or text direction character or no visible one, `ttl_days` is 0, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "label must be 1..=64 chars"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope, or asks for a scope it lacks.", body = shapes::AuthError, example = json!({"error": "a key cannot mint a scope it lacks"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
@@ -869,7 +888,7 @@ async fn create_api_key(
     let user = caller.user();
     let now = now_unix_secs();
     let label = body.label.trim();
-    if label.is_empty() || label.len() > 64 {
+    if label.is_empty() || label.chars().count() > 64 {
         return json_err(StatusCode::BAD_REQUEST, "label must be 1..=64 chars");
     }
     if label
@@ -880,6 +899,15 @@ async fn create_api_key(
             StatusCode::BAD_REQUEST,
             "label must not hold control or text direction characters",
         );
+    }
+    if label.chars().all(|c| c.is_whitespace() || is_invisible(c)) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "label must hold a visible character",
+        );
+    }
+    if body.ttl_days == Some(0) {
+        return json_err(StatusCode::BAD_REQUEST, "ttl_days must be 1 or more");
     }
     let mut scopes = body.scopes.unwrap_or_else(default_scopes);
     scopes.sort_unstable();
@@ -904,7 +932,7 @@ async fn create_api_key(
     let asked_secs = body
         .ttl_days
         .map_or(DEFAULT_API_KEY_TTL_SECS, |d| d.saturating_mul(86_400));
-    let ttl_secs = asked_secs.clamp(3_600, MAX_API_KEY_TTL_SECS);
+    let ttl_secs = asked_secs.min(MAX_API_KEY_TTL_SECS);
     let mut exp = now.saturating_add(ttl_secs);
     // Guests cannot mint keys outliving their guest window.
     if user.kind == UserKind::Guest {
@@ -919,7 +947,7 @@ async fn create_api_key(
     }
     // The cap is the policy, said in the answer (QA 93): the key ends
     // before the lifetime asked (or the default).
-    let capped = exp < now.saturating_add(asked_secs.max(3_600));
+    let capped = exp < now.saturating_add(asked_secs);
     let jti = Uuid::new_v4().to_string();
     let claims = SignedTokenClaims {
         sub: user.id.clone(),

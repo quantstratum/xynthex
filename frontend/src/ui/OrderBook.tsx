@@ -317,7 +317,7 @@ export function OrderBook({
   const stale = store.bookStale(id);
   const panel = useId();
   const i = store.instrument(id);
-  const view = (v: typeof show, label: string, rows: [string, string, string]) => (
+  const view = (v: typeof show, label: string, rows: readonly ('ask' | 'bid' | null)[]) => (
     <button
       type="button"
       className={`${styles.viewToggle} ${v === 'both' ? styles.viewFirst : ''}`}
@@ -329,7 +329,7 @@ export function OrderBook({
       }}
     >
       {rows.map((c, k) => (
-        <span key={k} style={{ background: `var(${c})` }} />
+        <span key={k} data-side={c ?? undefined} />
       ))}
     </button>
   );
@@ -362,9 +362,11 @@ export function OrderBook({
         {/* The trades have no sides to show nor levels to group (QA N106). */}
         {shown !== 'trades' && (
           <>
-            {view('both', 'show both sides', ['--sell-default', '--text-muted', '--buy-default'])}
-            {view('bids', 'show bids', ['--buy-default', '--buy-default', '--buy-default'])}
-            {view('asks', 'show asks', ['--sell-default', '--sell-default', '--sell-default'])}
+            {/* Told apart by shape, not by colour alone (QA D28): the bars are
+                where that side stands in the ladder. */}
+            {view('both', 'show both sides', ['ask', 'ask', null, 'bid', 'bid'])}
+            {view('bids', 'show bids', [null, null, null, 'bid', 'bid'])}
+            {view('asks', 'show asks', ['ask', 'ask', null, null, null])}
             <select
               className={`${ui.select} ${styles.group}`}
               style={{ width: groupWidth(groupLabels(i?.tick)) }}
