@@ -231,6 +231,25 @@
 .viewToggle span[data-side='ask'] {
   background: var(--sell-default);
 }
+/* The sides' icons and the grouping go together, at the right: beside the
+   tabs, or whole on a second line where they do not fit (QA D29). */
+.bookTools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+  padding-block: 4px;
+}
+/* Where the bar wraps, that line ends at the columns' 12 px (the bar has 4)
+   and stands 8 px under the tabs. */
+@media (width < 1024px) {
+  .bookTools {
+    padding-right: 8px;
+  }
+  .panel > :has(> .bookTools) {
+    row-gap: 4px;
+  }
+}
 .group {
   height: 24px;
   /* The width is set from the longest option (groupWidth). */

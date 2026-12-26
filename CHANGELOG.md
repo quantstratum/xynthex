@@ -10,6 +10,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Portfolio: the equity curve is a neutral line whether it rises or falls; only the change's figure has a
+  colour (design G8).
+- Order book: on a tablet and a phone the grouping stands beside the sides' icons, at the right of their
+  line, in line with the columns (design D29).
 - The API document says that `positionCount` of `GET /api/v1/account` is not known while `collateral` is
   null, the first seconds of a run (QA P9).
 - An API key that expires closes its open WebSocket, FIX and SBE sessions within about a second, as a

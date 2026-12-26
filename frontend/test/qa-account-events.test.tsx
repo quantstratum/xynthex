@@ -175,6 +175,8 @@ describe('19: Trade and Portfolio read the same account events', () => {
         leaves: '1',
         status: 'new',
         limit: '3000',
+        reqRef: '1',
+        reqSession: 3,
       });
     });
     now = 9_000_000_000n;
