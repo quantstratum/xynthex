@@ -899,3 +899,32 @@ table td.sideCell {
     display: none;
   }
 }
+/* Portfolio's table has three columns more: to 1536 px the levels stand one
+   over the other, so Close covers no column (QA N108). */
+@media (760px <= width < 1536px) {
+  table.positionsTable[data-wide] .tpSlCell {
+    min-width: 0;
+  }
+  table.positionsTable[data-wide] .tpSlCell > button {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+    height: auto;
+    min-height: var(--size-control-sm);
+    padding-inline: 6px;
+  }
+  table.positionsTable[data-wide] [data-slash] {
+    display: block;
+    height: 0;
+    overflow: hidden;
+  }
+}
+/* On a phone an order's actions stand one over the other, so its price and
+   quantity are in view beside them. */
+@media (width < 760px) {
+  .actions > button {
+    display: flex;
+    width: 100%;
+    margin: 6px 0;
+  }
+}

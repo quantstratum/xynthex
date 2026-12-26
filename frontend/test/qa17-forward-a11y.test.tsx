@@ -148,14 +148,13 @@ describe('75a: the ATM strike cell is described by the whole detail, index inclu
 describe('75b: the label and the ATM pill are at least 2 px apart by every box', () => {
   const s = css('OptionsChain.module.css');
 
-  it("the label's text is a block of the chip's 8 px (it was inline: 12 px)", () => {
+  it("the label's text is a block of its 14 px", () => {
     const tag = rule(s, '.forwardTag');
-    expect(tag).toMatch(/height: 8px;/);
-    expect(tag).toMatch(/overflow: hidden;/);
-    expect(tag).toMatch(/font: 600 9px\/8px var\(--font-num\);/);
+    expect(tag).toMatch(/height: 14px;/);
+    expect(tag).toMatch(/font: 500 11px\/14px var\(--font-num\);/);
     const text = rule(s, '.forwardText');
     expect(text).toMatch(/display: block;/);
-    expect(text).toMatch(/height: 8px;/);
+    expect(text).toMatch(/height: 14px;/);
     // The hidden detail sits inside the chip, not under it.
     const hidden = rule(s, '.forwardTag > .srOnly');
     expect(hidden).toMatch(/top: 0;/);
@@ -187,9 +186,4 @@ describe('75b: the label and the ATM pill are at least 2 px apart by every box',
       expect(kids[1]?.className).toMatch(/srOnly/);
     });
   }
-  // Measured in Chromium (Playwright, getBoundingClientRect) at 1440 x 757
-  // and 768 x 757, device scale 1 and 2, on the Chain view and the Trade
-  // strip, F 975.60, 976.64, 982.40 and 984.10: the chip, its text and its
-  // hidden detail are all 2.5 px from the pill (the text was 0.5 px), the
-  // pixels are the same as before, and every row keeps its top.
 });

@@ -190,11 +190,9 @@ describe('the login card', () => {
   it('has the design copy, the gateway select, both checkboxes and passes the choices', () => {
     const onToken = vi.fn();
     render(<TokenGate onToken={onToken} error={null} />);
-    expect(screen.getByLabelText('Account token')).toBeTruthy();
+    expect(screen.getByLabelText('API key')).toBeTruthy();
     expect(
-      screen.getByText(
-        'Start with a temporary account, sign in with Google, or paste an account token.',
-      ),
+      screen.getByText('Start with a temporary account, sign in with Google, or paste an API key.'),
     ).toBeTruthy();
     expect(screen.getByLabelText<HTMLSelectElement>('Gateway').value).toMatch(/· WS\/REST$/);
     expect(screen.getByText(/one perpetual, dated futures and eight option chains/)).toBeTruthy();
@@ -204,8 +202,8 @@ describe('the login card', () => {
     );
     expect(document.body.textContent).not.toMatch(/25.40 min/);
     expect(screen.getByText('647')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Account token'), { target: { value: ' tok ' } });
-    fireEvent.click(screen.getByLabelText(/Remember the pasted token in this tab/));
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: ' tok ' } });
+    fireEvent.click(screen.getByLabelText(/Remember the pasted key in this tab/));
     fireEvent.click(screen.getByText('Connect'));
     expect(onToken).toHaveBeenCalledWith('tok', { remember: false, cod: 'on' });
     fireEvent.click(screen.getByLabelText(/Cancel my orders if I disconnect/));
@@ -220,7 +218,7 @@ describe('the login card', () => {
       render(<TokenGate onToken={() => undefined} error={null} />);
       fireEvent.click(screen.getByText('Paste'));
       expect(screen.getByText(/clipboard needs HTTPS here/)).toBeTruthy();
-      expect(document.activeElement).toBe(screen.getByLabelText('Account token'));
+      expect(document.activeElement).toBe(screen.getByLabelText('API key'));
     } finally {
       if (had) Object.defineProperty(navigator, 'clipboard', had);
     }
@@ -244,7 +242,7 @@ describe('the login card', () => {
 
   it('a refused token: the focus is on the field, invalid and described by the error, until edited', () => {
     const { rerender } = render(<TokenGate onToken={() => undefined} error={null} />);
-    const field = () => screen.getByLabelText<HTMLInputElement>('Account token');
+    const field = () => screen.getByLabelText<HTMLInputElement>('API key');
     fireEvent.change(field(), { target: { value: 'abc' } });
     rerender(<TokenGate onToken={() => undefined} error="NotAuthorized" connecting />);
     expect(document.activeElement).toBe(field());
@@ -259,7 +257,7 @@ describe('the login card', () => {
 
   it('a refusal that is not about the token describes the field but does not mark it invalid', () => {
     const { rerender } = render(<TokenGate onToken={() => undefined} error={null} />);
-    const field = () => screen.getByLabelText<HTMLInputElement>('Account token');
+    const field = () => screen.getByLabelText<HTMLInputElement>('API key');
     fireEvent.change(field(), { target: { value: 'abc' } });
     rerender(<TokenGate onToken={() => undefined} error="TooManySessions" connecting />);
     expect(document.activeElement).toBe(field());
@@ -270,7 +268,7 @@ describe('the login card', () => {
   it('the rejected state uses the design copy', () => {
     render(<TokenGate onToken={() => undefined} error="NotAuthorized" />);
     expect(screen.getByRole('alert').textContent).toMatch(
-      /Token not accepted.*The venue did not accept this token\. Check it, or ask the operator/,
+      /API key not accepted.*The venue did not accept this API key\. Check it, or ask the operator/,
     );
   });
 });
@@ -1253,9 +1251,9 @@ describe('narrow panels wrap instead of spilling', () => {
       /@media \(width < 760px\) \{\s*\.panel\[data-expanded='true'\] \{\s*inset: 0 0 0 32px;/,
     );
   });
-  it('Portfolio cards: two line labels only where the badge wraps, two across under 600 px', () => {
+  it('Portfolio cards: one line labels, two across under 600 px', () => {
     const c = css('Portfolio.module.css');
-    expect(c).toMatch(/@container \(width < 150\.1px\) \{\s*\.cardLabel \{\s*min-height: 32px;/);
+    expect(c).not.toMatch(/@container \(width < 150/);
     expect(c).not.toMatch(/@media \(width < 1700px\)/);
     expect(c).toMatch(
       /@media \(width < 600px\) \{\s*\.cards \{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/,
@@ -2340,12 +2338,14 @@ describe('the clock before any runStatus', () => {
     ms.open();
     ms.emit(quiet());
     render(<Clock store={market.store} />);
-    expect(screen.getByText('wall lag — · k —')).toBeTruthy();
+    expect(screen.getByText('speed — lag —')).toBeTruthy();
     expect(screen.queryByText(/wall lag none/)).toBeNull();
     act(() => {
       ms.emit({ type: 'runStatus', k: '1', lagNs: '3000000', lateCount: '0', sealed: false });
     });
-    expect(screen.getByTitle('wall time, not simulated').textContent).toBe('k 1.00×  lag 3 ms');
+    expect(screen.getByTitle(/^Simulation speed against wall time/).textContent).toBe(
+      'speed 1.00×  lag 3 ms',
+    );
   });
 });
 

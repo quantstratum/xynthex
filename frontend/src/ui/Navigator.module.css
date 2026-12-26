@@ -9,7 +9,7 @@
   right: 0;
   height: var(--row);
   line-height: var(--row);
-  padding: 0 8px;
+  padding: 0 12px;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
@@ -21,7 +21,7 @@
   right: 0;
   height: var(--row);
   line-height: var(--row);
-  padding: 0 8px 0 16px;
+  padding: 0 12px;
   display: flex;
   justify-content: space-between;
   cursor: pointer;
@@ -42,15 +42,18 @@
   color: var(--muted);
   font-size: 12px;
 }
+.state {
+  padding: 0 12px;
+}
 .empty {
-  padding: 8px;
+  padding: 8px 12px;
   color: var(--muted);
 }
 .search {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 8px;
+  padding: 8px 12px;
   background: var(--bg-elevated, var(--bg));
 }
 .search input {

@@ -1105,7 +1105,7 @@ describe('one name per concept', () => {
     const p = screen.getByRole('main', { name: 'portfolio' });
     expect(within(p).getByText('Unrealized PnL')).toBeTruthy();
     expect(within(p).getByText('Maintenance margin')).toBeTruthy();
-    expect(within(p).getByText('Realized this run')).toBeTruthy();
+    expect(within(p).getByText('Realized · run')).toBeTruthy();
     expect(within(p).queryByText('rPnL this run')).toBeNull();
     expect(within(p).queryByText('Maintenance')).toBeNull();
     for (const th of within(p).getAllByText('uPnL', { selector: 'th' }))

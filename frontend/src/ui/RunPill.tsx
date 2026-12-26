@@ -106,7 +106,7 @@ export function RunStatePill({
     <span
       className={styles.runState}
       data-phase={phase}
-      title={runId === null ? undefined : `run id ${runId}`}
+      title={runId === null || mark ? undefined : `run id ${runId}`}
     >
       {/* The live region holds the phase only: the countdown ticks every second outside it. */}
       <span className={styles.runStatus} role="status" aria-label={`run ${phase}`}>

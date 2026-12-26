@@ -423,7 +423,7 @@ export function openPositionsRealized(orders: OrdersClient, market: MarketStore)
 
 /** What the open positions' total covers (QA 39 N14), said wherever it is shown. */
 export const OPEN_ONLY_TITLE =
-  "Open positions only, from the collateral view (rPnL net: realised minus fees, before funding): closed positions need the run's fills";
+  "Open positions only, from the latest margin data (rPnL net: realized PnL minus fees, before funding): closed positions need the run's fills";
 
 /** A summary card's value the stream gave before a reload and does not give again. */
 export const AFTER_RELOAD = 'n/a after reload';

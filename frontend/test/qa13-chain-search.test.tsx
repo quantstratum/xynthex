@@ -190,7 +190,7 @@ describe('68: the forward line is an overlay, no row moves when the forward cros
     // It covers strike cells only (no control), so it takes the pointer and
     // shows its own tooltip (QA 74: the pointer went through to a cell without one).
     expect(tag).not.toMatch(/pointer-events: none;/);
-    expect(tag).toMatch(/transform: translate\(-50%, calc\(50% \+ 0\.5px\)\);/);
+    expect(tag).toMatch(/transform: translateY\(calc\(50% \+ 0\.5px\)\);/);
     // The line is an inset shadow on the row's cells: no border, no height.
     expect(s).toMatch(
       /\.table tr\[data-forward-below='true'\] > td \{\s*box-shadow: inset 0 -1px 0 var\(--option-atm\);\s*\}/,

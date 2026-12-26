@@ -105,18 +105,18 @@ describe('Sign in again later: a temporary account makes its sign-in token', () 
     const first = render(<Harness initial={guest} />);
     const section = screen.getByRole('region', { name: 'Sign in again later' });
     expect(within(section).getByText(SIGN_IN_HELP)).toBeTruthy();
-    expect(within(section).getByRole('button', { name: 'Create sign-in token' })).toBeTruthy();
+    expect(within(section).getByRole('button', { name: 'Create API key' })).toBeTruthy();
     first.unmount();
     render(<Harness initial={google} />);
     expect(screen.queryByRole('region', { name: 'Sign in again later' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Create sign-in token' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create API key' })).toBeNull();
   });
 
   it('creates a trade key up to the guest end and shows its token once, with how to use it', async () => {
     const { calls } = fakeAuth();
     render(<Harness initial={guest} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Create sign-in token' }));
-    const box = await screen.findByRole('region', { name: 'sign-in token' });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    const box = await screen.findByRole('region', { name: 'API key to sign in' });
     // The web login needs the trade scope only; the life asked is the
     // longest a guest lasts idle, which the service caps at its end.
     expect(calls.filter((c) => c.method === 'POST')).toEqual([
@@ -133,31 +133,31 @@ describe('Sign in again later: a temporary account makes its sign-in token', () 
     ]);
     expect(within(box).getByText('eyJzdWIiOiJm.SIG-1-Zq7f')).toBeTruthy();
     expect(within(box).getByText('Shown once')).toBeTruthy();
-    expect(within(box).getByRole('button', { name: 'Copy token' })).toBeTruthy();
+    expect(within(box).getByRole('button', { name: 'Copy key' })).toBeTruthy();
     const text = within(box).getByText(signInText(END));
-    expect(text.textContent).toContain("login page's Account token field");
+    expect(text.textContent).toContain("login page's API key field");
     expect(text.textContent).toContain(utcText(END));
     expect(text.textContent).toContain('close the tab instead of logging out');
     // The key is in the API Keys list: its tab counts it.
     await waitFor(() => {
       expect(screen.getByRole('tab', { name: /^API Keys/ }).textContent).toBe('API Keys 1');
     });
-    expect(screen.getByRole('button', { name: 'Create another sign-in token' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Create another API key' })).toBeTruthy();
   });
 
   it('a refusal is said as an error and shows no token', async () => {
     fakeAuth({ refuse: true });
     render(<Harness initial={guest} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Create sign-in token' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Too many requests');
-    expect(screen.queryByRole('region', { name: 'sign-in token' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'API key to sign in' })).toBeNull();
   });
 
   it('a market maker guest gets a market maker token', async () => {
     const { calls } = fakeAuth();
     render(<Harness initial={{ ...guest, role: 'market_maker' }} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Create sign-in token' }));
-    await screen.findByRole('region', { name: 'sign-in token' });
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    await screen.findByRole('region', { name: 'API key to sign in' });
     expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ role: 'market_maker' });
   });
 });

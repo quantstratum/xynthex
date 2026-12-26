@@ -8,6 +8,34 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.58] - 2026-12-26
+
+### Changed
+
+- With no contract chosen, the options chain takes the whole width; the contract's panel comes with the
+  contract.
+- The forward's label stands at the right end of its line, off the strikes and the ATM mark.
+- The notice about past runs that could not be verified is in the run pill's menu; a dot marks the pill
+  until the menu is opened.
+- Expand and Collapse of the account panel are one button, always in the same place.
+- What signs you in is called an API key everywhere, and the texts say "margin data", "speed" and "Tap"
+  on a touch screen.
+- On a phone, the endpoints show their whole address, the open orders in Portfolio start with the
+  instrument, the side, the price and the quantity, and the chain's header names the screen, the index
+  and the forward.
+- On a tablet the sign in card comes before the endpoints.
+- Portfolio's cards keep each label on one line and their figures level; the margin of each instrument
+  has its own line.
+- The key form, the instrument picker and the ticket's fields are aligned; Export CSV looks like a
+  button.
+
+### Fixed
+
+- In Portfolio at 1440 px, Close no longer covers the liquidation price (QA N108), and on a phone it no
+  longer covers a refused TP/SL's text (QA N109).
+- Closing a contract while another expiry is shown leaves the focus on that expiry (QA N110).
+- The fills table can be scrolled with the keyboard in every browser (QA N111).
+
 ## [1.2.57] - 2026-12-26
 
 ### Added

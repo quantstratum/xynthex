@@ -249,7 +249,8 @@
 .newKey {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  /* The labels on one line: the controls under them differ in height. */
+  align-items: flex-start;
   gap: 12px;
 }
 .grow {
@@ -317,7 +318,8 @@
   border-radius: var(--radius-md);
 }
 /* The header row on the inset colour (the kit's sits on the panel colour). */
-.keyTable th {
+.keyTable th,
+.keyTable th[data-sticky='end'] {
   background: var(--bg-inset);
 }
 /* Revoke stays at the table's right edge, on the dialog's colour. */

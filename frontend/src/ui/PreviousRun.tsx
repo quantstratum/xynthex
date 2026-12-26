@@ -5,7 +5,6 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PreviousRun } from '../wire/messages';
-import { Icon } from './Icon';
 import { shortRunId } from './RunPill';
 import styles from './PreviousRun.module.css';
 import ui from './ui.module.css';
@@ -134,16 +133,36 @@ export function verificationNote(
   };
 }
 
+const SEEN_KEY = 'xynthex.runNoticeSeen';
+const readSeen = (): boolean => {
+  try {
+    return sessionStorage.getItem(SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 /**
- * The run pill's verification mark (Figma RunState Unverified, 14 px
- * warning): a button named as its popover's title, which opens the popover
- * on hover, focus or click; Escape or a click outside closes it.
+ * The run pill's menu (Figma RunVerificationPopover): a button over the
+ * whole pill, named as its popover's title, which opens the popover on
+ * hover, focus or click; Escape or a click outside closes it. A 6 px dot
+ * marks the pill until the menu was opened once in this browser session.
  */
 export function RunVerificationMark({ note }: { note: VerificationNote }) {
   const [open, setOpen] = useState(false);
+  const [seen, setSeen] = useState(readSeen);
   /** Opened by a click: it stays when the pointer leaves. */
   const pinned = useRef(false);
   const hovered = useRef(false);
+  const show = () => {
+    setOpen(true);
+    setSeen(true);
+    try {
+      sessionStorage.setItem(SEEN_KEY, '1');
+    } catch {
+      // No storage: the dot comes back with a reload.
+    }
+  };
   const wrap = useRef<HTMLSpanElement>(null);
   const id = useId();
   const close = useCallback(() => {
@@ -172,7 +191,7 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
       className={styles.wrap}
       onMouseEnter={() => {
         hovered.current = true;
-        setOpen(true);
+        show();
       }}
       onMouseLeave={() => {
         hovered.current = false;
@@ -187,7 +206,7 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onFocus={() => {
-          setOpen(true);
+          show();
         }}
         onBlur={() => {
           if (!hovered.current) close();
@@ -198,10 +217,10 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
             return;
           }
           pinned.current = true;
-          setOpen(true);
+          show();
         }}
       >
-        <Icon name="warning" size={14} />
+        {!seen && <span className={styles.unseen} data-testid="run-notice-dot" />}
       </button>
       {open && (
         <span id={id} role="tooltip" className={styles.popover}>
