@@ -944,9 +944,9 @@ table td.sideCell {
     display: none;
   }
 }
-/* The narrowest phones: tighter cells and keys, so the levels and an
-   order's price are whole beside Close and Cancel (QA N114). */
-@media (width < 360px) {
+/* Phones: tighter cells and keys, so the levels and an order's price and
+   quantity are whole beside Close and Cancel (QA N114, N115). */
+@media (width < 420px) {
   table.positionsTable td,
   table.positionsTable th,
   td:has(~ .actions),

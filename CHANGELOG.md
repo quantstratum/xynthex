@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- In Portfolio on a phone, Modify and Cancel no longer cover an order's quantity, nor Close a refused
+  TP/SL's text at 320 px (QA N115).
+
 ## [1.2.59] - 2026-12-26
 
 ### Changed
