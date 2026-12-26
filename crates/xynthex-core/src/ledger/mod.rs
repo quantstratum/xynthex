@@ -1011,6 +1011,15 @@ impl Ledger {
     /// [`LedgerError::InvalidInput`] if a sum is not zero (a ledger bug).
     pub fn check_zero_sum(&self) -> Result<()> {
         for asset in 0..2 {
+            // The sum in `i128`, exact while it does not overflow: it runs
+            // after every input of a run (QA N116). Past it, the wide sum.
+            let plain = self
+                .balances
+                .iter()
+                .try_fold(0_i128, |sum, b| sum.checked_add(b[asset]));
+            if plain == Some(0) {
+                continue;
+            }
             let terms: Vec<[Factor; 1]> = self
                 .balances
                 .iter()

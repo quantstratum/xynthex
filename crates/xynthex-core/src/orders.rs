@@ -408,6 +408,25 @@ pub struct OrderTable {
     /// The live reduce-only orders (issue #21): an index of `live`, kept
     /// by every write and rebuilt on restore, never recorded.
     reduce_only: BTreeSet<OrderId>,
+    /// The live orders by account, instrument and side, in `OrderId` order
+    /// within each: an index of `live` like `reduce_only`, so self-trade
+    /// prevention reads one account's side and not the whole table (QA
+    /// N116).
+    by_side: BTreeSet<SideKey>,
+}
+
+/// `(account, instrument, side rank, order)`.
+type SideKey = (AccountId, InstrumentId, u8, OrderId);
+
+const fn side_key(e: &OrderEntry) -> SideKey {
+    (e.account, e.instrument, side_rank(e.side), e.id)
+}
+
+const fn side_rank(side: Side) -> u8 {
+    match side {
+        Side::Buy => 0,
+        Side::Sell => 1,
+    }
 }
 
 impl OrderTable {
@@ -511,6 +530,7 @@ impl OrderTable {
             cl_ord_ids,
             last_order_id,
             reduce_only: BTreeSet::new(),
+            by_side: BTreeSet::new(),
         };
         for (_, entry) in live {
             table.insert(entry);
@@ -536,7 +556,27 @@ impl OrderTable {
         if entry.flags.reduce_only {
             self.reduce_only.insert(entry.id);
         }
-        self.live.insert(entry.id, entry);
+        if let Some(old) = self.live.insert(entry.id, entry) {
+            self.by_side.remove(&side_key(&old));
+        }
+        self.by_side.insert(side_key(&entry));
+    }
+
+    /// The live orders of `account` on `side` of `instrument`, in `OrderId`
+    /// order.
+    pub fn of_side(
+        &self,
+        account: AccountId,
+        instrument: InstrumentId,
+        side: Side,
+    ) -> impl Iterator<Item = &OrderEntry> {
+        let rank = side_rank(side);
+        self.by_side
+            .range(
+                (account, instrument, rank, OrderId(0))
+                    ..=(account, instrument, rank, OrderId(u64::MAX)),
+            )
+            .filter_map(|(_, _, _, id)| self.live.get(id))
     }
 
     /// The live reduce-only orders, in `OrderId` order (issue #21).
@@ -559,7 +599,9 @@ impl OrderTable {
     /// Removes a terminal order. Its `ClOrdId` stays used.
     pub(crate) fn remove(&mut self, id: OrderId) -> Option<OrderEntry> {
         self.reduce_only.remove(&id);
-        self.live.remove(&id)
+        let old = self.live.remove(&id)?;
+        self.by_side.remove(&side_key(&old));
+        Some(old)
     }
 
     /// The orders written since the last call (inserted, resized or
@@ -655,6 +697,51 @@ mod journal_tests {
         assert!(t.remove(OrderId(2)).is_some());
         assert!(t.remove(OrderId(2)).is_none());
         assert_eq!(t.take_dirty(), BTreeSet::from([OrderId(2)]));
+    }
+
+    /// `of_side` answers what a scan of the whole table does, in the same
+    /// order, after inserts, a replace of a live id, fills, removals and a
+    /// restore (QA N116).
+    #[test]
+    fn the_side_index_equals_a_scan() {
+        fn check(t: &OrderTable) {
+            for account in 6..9 {
+                for instrument in 3..5 {
+                    for side in [Side::Buy, Side::Sell] {
+                        let (a, i) = (AccountId(account), InstrumentId(instrument));
+                        let scan: Vec<_> = t
+                            .iter()
+                            .filter(|e| e.account == a && e.instrument == i && e.side == side)
+                            .copied()
+                            .collect();
+                        let index: Vec<_> = t.of_side(a, i, side).copied().collect();
+                        assert_eq!(index, scan);
+                    }
+                }
+            }
+            assert_eq!(t.by_side.len(), t.len());
+        }
+        let mut t = OrderTable::new();
+        for id in 1..=40 {
+            let mut e = entry(id, 6 + u32::try_from(id % 3).unwrap());
+            e.instrument = InstrumentId(3 + u32::try_from(id % 2).unwrap());
+            if id % 5 < 2 {
+                e.side = Side::Sell;
+            }
+            t.insert(e);
+        }
+        check(&t);
+        let mut moved = entry(4, 8);
+        moved.side = Side::Sell;
+        t.insert(moved);
+        assert!(t.set_leaves(OrderId(7), Lots(1)));
+        for id in [1, 4, 9, 40, 40] {
+            t.remove(OrderId(id));
+        }
+        check(&t);
+        assert_eq!(t.len(), 36);
+        let live = t.iter().map(|e| (e.id, *e)).collect();
+        check(&OrderTable::restored(live, BTreeMap::new(), 40));
     }
 
     /// The compacted client ids judge every id as the plain set of the
