@@ -58,11 +58,11 @@ describe('login card (QA batch 1)', () => {
   it('Connect with an empty token says so on the field and sends nothing', () => {
     const onToken = vi.fn();
     render(<TokenGate onToken={onToken} error={null} />);
-    const field = screen.getByLabelText<HTMLInputElement>('Account token');
+    const field = screen.getByLabelText<HTMLInputElement>('API key');
     fireEvent.change(field, { target: { value: '   ' } });
     fireEvent.click(screen.getByText('Connect'));
     expect(onToken).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toBe('Paste your account token.');
+    expect(screen.getByRole('alert').textContent).toBe('Paste your API key.');
     expect(field.getAttribute('aria-invalid')).toBe('true');
     expect(field.getAttribute('aria-describedby')).toBe('token-note token-empty');
     expect(document.activeElement).toBe(field);

@@ -85,9 +85,8 @@ function Card({
 }) {
   return (
     <div className={styles.card} title={title}>
-      <span className={styles.cardLabel} data-derived={derived}>
+      <span className={styles.cardLabel}>
         <span className={styles.cardLabelText}>{label}</span>
-        {derived && <span className={`${ui.badge} ${styles.derived}`}>Derived</span>}
       </span>
       <span
         className={`${styles.cardValue} ${tone === undefined ? '' : signTone(tone)}`}
@@ -97,6 +96,7 @@ function Card({
       </span>
       {note !== undefined && (
         <span className={styles.cardNote} title={note}>
+          {derived && 'Derived · '}
           {note}
         </span>
       )}
@@ -182,7 +182,7 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
         }
       />
       <Card
-        label="Realized this run"
+        label="Realized · run"
         derived
         value={rpnl === null ? NOT_KNOWN : showSignedMoney(rpnl)}
         tone={toneOf(rpnl)}
@@ -256,7 +256,7 @@ function EquityCurve({ orders }: { orders: OrdersClient }) {
         )}
       </div>
       {h.length < 2 ? (
-        <p className={ui.empty}>The curve starts with the next collateral update.</p>
+        <p className={ui.empty}>The curve starts with the next margin update.</p>
       ) : (
         <XYChart
           label="equity this run, by simulated time"
@@ -307,9 +307,9 @@ function ImByInstrument({
   return (
     <>
       {sorted.map((m, n) => (
-        <span key={m.instrument}>
-          {n > 0 && ' · '}
-          {market.instrument(m.instrument)?.symbol ?? String(m.instrument)} {showMoney(m.im, d)}
+        <span key={m.instrument} className={styles.imLine}>
+          <span>{market.instrument(m.instrument)?.symbol ?? String(m.instrument)}</span>{' '}
+          <span>{showMoney(m.im, d)}</span>
         </span>
       ))}
     </>
@@ -639,15 +639,12 @@ function FillsPanel({ market, orders }: { market: MarketClient; orders: OrdersCl
         <Tab on label="Fills" count={n} />
         <span className={ui.spacer} />
         {/* What the list covers, not a filter: the client holds this run's fills only. */}
-        <span
-          className={`${ui.caption} ${ui.secondary}`}
-          title="Fills of this run, as reported to this client"
-        >
+        <span className={ui.badge} title="Fills of this run, as reported to this client">
           This run
         </span>
         <button
           type="button"
-          className={`${ui.chip} ${ui.chipWord}`}
+          className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
           disabled={orders.account.ledgerCount() === 0}
           aria-describedby={provisionalId}
           onClick={() => {
@@ -657,7 +654,7 @@ function FillsPanel({ market, orders }: { market: MarketClient; orders: OrdersCl
           Export CSV
         </button>
         {/* The file name says it too (`-provisional.csv`). */}
-        <span id={provisionalId} className={`${ui.caption} ${ui.secondary}`}>
+        <span id={provisionalId} className={ui.badge}>
           Provisional
           <span className={ui.srOnly}>{`: ${PROVISIONAL_EXPORT}`}</span>
         </span>

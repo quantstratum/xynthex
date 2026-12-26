@@ -49,7 +49,7 @@ describe('portfolio figures', () => {
 
   it('the change percent is signed from the change, and "<0.01%" when it rounds to 0', () => {
     const tiny = equityChange([{ equity: 10_100_000_000_000n }, { equity: 10_099_715_860_000n }]);
-    expect(tiny && tiny.percent && showChangePercent(tiny.delta, tiny.percent)).toBe('-<0.01%');
+    expect(tiny && tiny.percent && showChangePercent(tiny.delta, tiny.percent)).toBe('<0.01%');
     const up = equityChange([{ equity: 25_000n }, { equity: 25_412n }]);
     expect(up && up.percent && showChangePercent(up.delta, up.percent)).toBe('+1.65%');
     const down = equityChange([{ equity: 25_000n }, { equity: 24_588n }]);

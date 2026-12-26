@@ -224,10 +224,11 @@
   color: var(--text-secondary);
   text-transform: uppercase;
 }
-.clock [title='wall time, not simulated'] {
+.clock [data-part='wall'] {
   color: var(--text-muted);
 }
 .runState {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -572,10 +573,11 @@
   letter-spacing: 0.2px;
 }
 /* "Connect your client": one row per protocol (design: EndpointRow). */
+/* Stacked, the card comes first and the endpoints under it, as wide. */
 .endpointsNarrow {
   display: none;
 }
-@media (width < 768px) {
+@media (width < 1000px) {
   .endpointsWide {
     display: none;
   }
@@ -1088,7 +1090,7 @@
   }
   /* At 1280 px the clock shows its time of day only: no k and lag line
      (under 1280 px it gives way entirely, see below). */
-  .clock [title='wall time, not simulated'] {
+  .clock [data-part='wall'] {
     display: none;
   }
 }
@@ -1164,7 +1166,6 @@
     padding: 0 8px;
   }
   .divider,
-  .chainTicker,
   .ticker,
   .selector > :nth-child(2),
   .accountName {
@@ -1534,5 +1535,36 @@
 @media (width < 560px) {
   .footerCompact .footerBy {
     display: none;
+  }
+}
+/* A phone's chain header: what the screen is, the index, and the forward
+   on a line of its own. */
+@media (width < 640px) {
+  .chainTicker {
+    flex: 1 1 auto;
+    flex-flow: column nowrap;
+    gap: 0;
+    min-width: 0;
+    height: auto;
+    overflow: hidden;
+  }
+  .chainTicker::before,
+  .chainTitle > :not(strong),
+  .chainTicker > :nth-child(n + 4) {
+    display: none;
+  }
+  .chainTitle {
+    height: 16px;
+    padding: 0;
+    background: none;
+    line-height: 16px;
+  }
+  .chainTicker > .stat {
+    flex-direction: row;
+    gap: 4px;
+    max-width: 100%;
+    overflow: hidden;
+    line-height: 14px;
+    white-space: nowrap;
   }
 }

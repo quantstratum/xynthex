@@ -450,7 +450,7 @@ function bothWithoutFills(rows: object[]) {
 const BOTH_ROWS = [viewRow(42, '200', '5000000', '1500000'), viewRow(43, '-100', '0', '510000')];
 
 describe('N14: the same sum on the Portfolio card and the sealing tile', () => {
-  const card = () => screen.getByText('Realized this run').closest('div');
+  const card = () => screen.getByText('Realized · run').closest('div');
 
   it('the Portfolio card: the sum, "open positions only", and the same title', () => {
     const { market, orders } = bothWithoutFills(BOTH_ROWS);

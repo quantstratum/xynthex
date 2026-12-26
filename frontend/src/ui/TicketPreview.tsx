@@ -601,7 +601,7 @@ export function TicketPreview({
             est={atMarket}
             {...(most === null || most === 'missing'
               ? atMarket && !empty
-                ? { value: '—', title: 'The collateral view or a mark is not here yet' }
+                ? { value: '—', title: 'The margin data or a mark is not here yet' }
                 : dash
               : {
                   value: showQuantity(most.qty as Lots, i.lot),
@@ -645,7 +645,7 @@ export function LiquidationPrice({
   const env = previewEnv(account, market);
   const c = account.collateralView();
   if (env === null || c === null)
-    return none('The fee and margin parameters or the collateral view are not here yet');
+    return none('The fee and margin parameters or the margin data are not here yet');
   const margined = account
     .positionList()
     .filter((p) => p.lots !== 0n)
@@ -671,7 +671,7 @@ export function LiquidationPrice({
   return (
     <span
       className={ui.num}
-      title={`est. ${showExact(x, exact(lone.i.tick).scale + 2)}: where collateral meets maintenance margin, from the last collateral view and mark`}
+      title={`est. ${showExact(x, exact(lone.i.tick).scale + 2)}: where collateral meets maintenance margin, from the latest margin data and mark`}
     >
       {showExact(x, scale)} est.
     </span>

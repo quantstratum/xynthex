@@ -87,7 +87,7 @@ import { chainRows, optionExpiries, type ChainRow } from './chainRows';
 import { stableRows, useWatchSet } from './Chain';
 import { exactGeometry } from './chart/geometry';
 import { XYChart } from './chart/XYChart';
-import { useStackedChain, useStoreKey } from './hooks';
+import { useCoarsePointer, useStackedChain, useStoreKey } from './hooks';
 import { ChainTicketBar, type ChainPick } from './PhoneTradeBar';
 import { Icon } from './Icon';
 import { Ladder } from './Ladder';
@@ -449,16 +449,18 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
         ) : (
           showPublished(row.strike, decimalsOf(row.strike))
         )}
-        {fwd !== null && (
+      </td>
+      <SideCells {...cells} i={row.put} side="put" strike={row.strike} />
+      {fwd !== null && (
+        <td className={styles.forwardCell}>
           <ForwardTag
             forward={fwd}
             strike={row.strike}
             line={{ index: forwardIndex ?? null, next: nextStrike ?? null }}
             detailId={forwardDetail ?? null}
           />
-        )}
-      </td>
-      <SideCells {...cells} i={row.put} side="put" strike={row.strike} />
+        </td>
+      )}
     </tr>
   );
 });
@@ -1090,7 +1092,7 @@ const Smile = memo(function Smile({
           </div>
           <div>
             <dt>25Δ risk reversal</dt>
-            <dd className={`${styles.statValue} ${rr !== null && rr < 0 ? ui.sell : ''}`}>
+            <dd className={styles.statValue}>
               {rr === null ? '—' : `${formatSignedGeometry(rr, 1)} vol`}
             </dd>
           </div>
@@ -1649,6 +1651,7 @@ export function OptionsChain({
     [list, compare],
   );
   const stacked = useStackedChain();
+  const tap = useCoarsePointer();
   const [pressed, setPressed] = useState<ChainPick | null>(null);
   const ticketSeen = useCallback(() => {
     setPressed(null);
@@ -1851,7 +1854,8 @@ export function OptionsChain({
               Selected contract
             </span>
             <span className={styles.caption}>
-              Click Bid to sell, Ask to buy · double click opens the ticket prefilled
+              {tap ? 'Tap' : 'Click'} Bid to sell, Ask to buy · double {tap ? 'tap' : 'click'} opens
+              the ticket prefilled
             </span>
           </div>
         </section>
@@ -1879,12 +1883,8 @@ export function OptionsChain({
           />
         </div>
       </div>
-      <div className={styles.contractColumn}>
-        {contract === undefined ? (
-          <section className={`${ui.panel} ${styles.contract}`}>
-            <p className={ui.empty}>Select a contract: click its mark, bid or ask.</p>
-          </section>
-        ) : (
+      {contract !== undefined && (
+        <div className={styles.contractColumn}>
           <ContractPanel
             store={store}
             i={contract}
@@ -1901,9 +1901,9 @@ export function OptionsChain({
             }}
             onTrade={onTrade}
           />
-        )}
-        {contract !== undefined && ticket}
-      </div>
+          {ticket}
+        </div>
+      )}
       {stacked && contract !== undefined && hasTicket && (
         <ChainTicketBar
           store={store}
@@ -1950,13 +1950,11 @@ export function forwardLabel(
 }
 
 /**
- * The forward line's label: a chip centred on the bottom edge of the strike
- * cell of the row above the forward (QA 68). It is an overlay: it takes no
- * height, so no row moves when the forward crosses a strike (it was a table
- * row of its own, and every row under it moved 17 px with the ticks), and
- * it lets the pointer through to the prices under it. It stays inside the
- * strike column and in the gap between the strikes' text over and under
- * the line, so it covers no cell's text (QA 71).
+ * The forward line's label, at the line's right end in view: its cell takes
+ * no width and sticks to the table's right edge, so the label stays in view
+ * when the chain scrolls sideways and covers neither the strikes nor the
+ * ATM mark. It is an overlay: it takes no height, so no row moves when the
+ * forward crosses a strike (QA 68).
  */
 function ForwardTag({
   forward,

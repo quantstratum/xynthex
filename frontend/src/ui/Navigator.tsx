@@ -9,6 +9,8 @@ import styles from './Navigator.module.css';
 
 /** Fixed row height in px, as `--row` (ADR 0015 decision 3). */
 export const ROW_HEIGHT = 28;
+/** A group's title row: 4 px more, between it and its first instrument. */
+export const HEADER_HEIGHT = ROW_HEIGHT + 4;
 
 export interface NavigatorProps {
   readonly store: MarketStore;
@@ -53,7 +55,12 @@ export function Navigator({ store, selected, onSelect }: NavigatorProps) {
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parent.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: (k) => (rows[k]?.kind === 'header' ? HEADER_HEIGHT : ROW_HEIGHT),
+    // The sizes follow the rows when the search changes which are titles.
+    getItemKey: (k) => {
+      const r = rows[k];
+      return r === undefined ? k : r.kind === 'header' ? `h:${r.label}` : r.instrument.id;
+    },
     overscan: 10,
     // The active option stays mounted, so aria-activedescendant names a real element.
     rangeExtractor: (range) => withActive(defaultRangeExtractor(range), active),
@@ -112,7 +119,7 @@ export function Navigator({ store, selected, onSelect }: NavigatorProps) {
           }}
         />
       </div>
-      <div>
+      <div className={styles.state}>
         <StreamBadge state={store.definitionsState()} /> <span>{listed} listed</span>
       </div>
       {rows.length === 0 ? (

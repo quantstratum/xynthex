@@ -5,7 +5,6 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PreviousRun } from '../wire/messages';
-import { Icon } from './Icon';
 import { shortRunId } from './RunPill';
 import styles from './PreviousRun.module.css';
 import ui from './ui.module.css';
@@ -134,13 +133,24 @@ export function verificationNote(
   };
 }
 
+const SEEN_KEY = 'xynthex.runNoticeSeen';
+const readSeen = (): boolean => {
+  try {
+    return sessionStorage.getItem(SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 /**
- * The run pill's verification mark (Figma RunState Unverified, 14 px
- * warning): a button named as its popover's title, which opens the popover
- * on hover, focus or click; Escape or a click outside closes it.
+ * The run pill's menu (Figma RunVerificationPopover): a button over the
+ * whole pill, named as its popover's title, which opens the popover on
+ * hover, focus or click; Escape or a click outside closes it. A 6 px dot
+ * marks the pill until the menu was opened once in this browser session.
  */
 export function RunVerificationMark({ note }: { note: VerificationNote }) {
   const [open, setOpen] = useState(false);
+  const [seen, setSeen] = useState(readSeen);
   /** Opened by a click: it stays when the pointer leaves. */
   const pinned = useRef(false);
   const hovered = useRef(false);
@@ -152,6 +162,12 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
   }, []);
   useEffect(() => {
     if (!open) return;
+    setSeen(true);
+    try {
+      sessionStorage.setItem(SEEN_KEY, '1');
+    } catch {
+      // No storage: the dot comes back with a reload.
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
@@ -201,7 +217,7 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
           setOpen(true);
         }}
       >
-        <Icon name="warning" size={14} />
+        {!seen && <span className={styles.unseen} data-testid="run-notice-dot" />}
       </button>
       {open && (
         <span id={id} role="tooltip" className={styles.popover}>

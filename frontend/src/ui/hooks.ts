@@ -311,3 +311,8 @@ export function useDocumentVisible(): boolean {
     () => !document.hidden,
   );
 }
+
+/** Whether the main pointer is a finger: the help says Tap, not Click. */
+export function useCoarsePointer(): boolean {
+  return useMedia('(pointer: coarse)');
+}

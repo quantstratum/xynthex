@@ -56,7 +56,7 @@ export function equityChange(
 export function showChangePercent(delta: bigint, percent: Exact): string {
   if (delta === 0n) return '0.00%';
   const sign = delta < 0n ? '-' : '+';
-  if (exactSign(percent) === 0) return `${sign}<0.01%`;
+  if (exactSign(percent) === 0) return '<0.01%';
   const t = formatExact(percent);
   return `${sign}${t.startsWith('-') ? t.slice(1) : t}%`;
 }

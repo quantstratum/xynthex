@@ -253,39 +253,35 @@
 .table tr[data-forward-below='true'] > td.strike {
   z-index: 2;
 }
+/* The label's cell: no width, stuck to the right edge in view. */
+.table tr > td.forwardCell {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  overflow: visible;
+}
 .forwardTag {
-  /* A filled amber chip centred on the forward line (QA 71): "F" and the
-     forward only, 8 px tall in the 9 px between the strikes' text over and
-     under the line, inside the strike column, so it covers no cell's text
-     (the index is in its tooltip). It takes the pointer (QA 74: its
-     tooltip never showed while the pointer went through to the strike
-     cell under the line); it covers only strike cells, which have no
-     control. */
   position: absolute;
+  right: 0;
   bottom: 0;
-  left: 50%;
-  z-index: 1;
   box-sizing: border-box;
-  max-width: calc(100% - 4px);
-  height: 8px;
-  overflow: hidden;
+  height: 16px;
   padding: 0 4px;
-  border-radius: 3px;
-  background: var(--option-atm);
-  color: var(--text-on-side);
-  font: 600 9px/8px var(--font-num);
+  border-radius: var(--radius-xs);
+  background: var(--bg-panel);
+  color: var(--option-atm);
+  font: 500 11px/16px var(--font-num);
   white-space: nowrap;
   /* Centred on the 1 px line, half a pixel under the cell's edge. */
-  transform: translate(-50%, calc(50% + 0.5px));
+  transform: translateY(calc(50% + 0.5px));
   cursor: default;
 }
-/* The label's text: a block of the chip's 8 px. Inline, its box was the
-   font's 12 px (the chip clips the glyphs to 8 px), 2 px over and under
-   the chip, so it measured 0.5 px from the ATM pill (QA 75); the chip
-   itself was 2.5 px from it. */
 .forwardText {
   display: block;
-  height: 8px;
+  height: 16px;
 }
 /* Its hidden detail (the ATM strike cell's description) inside the chip. */
 .forwardTag > .srOnly {
@@ -969,4 +965,8 @@
     flex: none;
     overflow-y: visible;
   }
+}
+/* No contract chosen: the chain takes the whole width. */
+.mainColumn:only-child {
+  grid-column: 1 / -1;
 }
