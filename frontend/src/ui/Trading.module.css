@@ -818,8 +818,9 @@ table td.sideCell {
 }
 
 /* On a 320 px phone the actions left the selected tab 30 px ("Pos", QA
-   s65): there, and there only, the actions take a second row. */
-@media (width < 420px) {
+   s65), and on a tablet the column beside the book cut "Open orders" at
+   "Open o" (QA N123): there the actions take a second row. */
+@media (width < 420px), (760px <= width < 900px) {
   .account > .accountBar {
     flex-wrap: wrap;
   }

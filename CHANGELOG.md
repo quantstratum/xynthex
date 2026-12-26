@@ -17,6 +17,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On a tablet (760 to 900 px) the account panel cut its selected tab ("Open o"): its actions take a
+  second row there (QA N123).
+- Account events: the SESSION row took the time the tab was first opened, after the fills it came before
+  (QA N124).
 - Options chain: with All strikes the IV smile was squeezed to about 70 px. The charts keep 280 px, the
   strikes scroll in their own box, opened on the ATM, and a low window folds the charts behind a button
   (QA N122).

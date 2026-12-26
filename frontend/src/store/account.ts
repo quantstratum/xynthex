@@ -388,12 +388,11 @@ export class AccountStore {
 
   /**
    * The simulated time the current session opened at, or `null` with no
-   * session. Opened before the market stream had a time, it is the first
-   * time read after the open.
+   * session. Opened before the market stream had a time, it is the one at
+   * the first message after it (QA N124: not when a view first asks).
    */
   sessionOpenedAt(): bigint | null {
     if (this.sessionId === null) return null;
-    this.sessionAt ??= this.simClock();
     return this.sessionAt;
   }
 
@@ -1236,6 +1235,10 @@ export class AccountStore {
   }
 
   apply(m: OrderMessage): void {
+    if (this.sessionId !== null && this.sessionAt === null) {
+      this.sessionAt = this.simClock();
+      if (this.sessionAt !== null) this.notify('session');
+    }
     switch (m.type) {
       case 'sessionInfo':
         this.session = 'open';
