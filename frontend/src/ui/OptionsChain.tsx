@@ -87,7 +87,8 @@ import { chainRows, optionExpiries, type ChainRow } from './chainRows';
 import { stableRows, useWatchSet } from './Chain';
 import { exactGeometry } from './chart/geometry';
 import { XYChart } from './chart/XYChart';
-import { useStoreKey } from './hooks';
+import { useStackedChain, useStoreKey } from './hooks';
+import { ChainTicketBar, type ChainPick } from './PhoneTradeBar';
 import { Icon } from './Icon';
 import { Ladder } from './Ladder';
 import { MiniMiddle } from './OrderBook';
@@ -1647,9 +1648,22 @@ export function OptionsChain({
     () => (compare === null ? [] : chainRows(list, compare)),
     [list, compare],
   );
+  const stacked = useStackedChain();
+  const [pressed, setPressed] = useState<ChainPick | null>(null);
+  const ticketSeen = useCallback(() => {
+    setPressed(null);
+  }, []);
+  const prefill = useCallback(
+    (id: InstrumentId, side: OrderSide, price: Ticks) => {
+      setPressed({ side, price });
+      onTrade(id, side, price);
+    },
+    [onTrade],
+  );
   const choose = useCallback(
     (id: InstrumentId) => {
       setContractOpen(true);
+      setPressed(null);
       onSelect(id);
     },
     [onSelect, setContractOpen],
@@ -1694,6 +1708,7 @@ export function OptionsChain({
     );
   }
   const contract = sel?.kind === 'Option' && contractOpen ? sel : undefined;
+  const hasTicket = ticket !== null && ticket !== undefined && ticket !== false;
   return (
     <main className={styles.screen} aria-label="options chain">
       <div className={styles.mainColumn}>
@@ -1813,7 +1828,7 @@ export function OptionsChain({
                     columns={columns}
                     selected={selected}
                     onSelect={choose}
-                    onTrade={onTrade}
+                    onTrade={prefill}
                   />
                 ))}
               </tbody>
@@ -1889,6 +1904,15 @@ export function OptionsChain({
         )}
         {contract !== undefined && ticket}
       </div>
+      {stacked && contract !== undefined && hasTicket && (
+        <ChainTicketBar
+          store={store}
+          instrument={contract}
+          ticketId="chain-ticket"
+          picked={pressed}
+          onSeen={ticketSeen}
+        />
+      )}
     </main>
   );
 }

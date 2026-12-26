@@ -116,7 +116,8 @@ table.positionsTable .tpSlCell > button {
 @media (width < 760px) {
   table.positionsTable .tpSlCell > button {
     height: auto;
-    min-height: var(--size-control-sm);
+    /* As tall as Close beside it. */
+    min-height: var(--size-control);
     padding-inline: 6px;
   }
 }

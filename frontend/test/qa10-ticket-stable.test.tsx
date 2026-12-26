@@ -239,11 +239,12 @@ describe('59: no control of the ticket moves after an action', () => {
     const line = stop.querySelector('[role="status"]');
     expect(line?.textContent).toBe('');
     expect(line?.className).toMatch(/statusLine/);
-    // Place with no trigger: the problem, on a line of the same height.
+    // No trigger: what is missing, on the preview's own line (QA N104).
     fireEvent.submit(stop);
-    const alert = stop.querySelector('[role="alert"]');
-    expect(alert?.className).toMatch(/statusLine/);
-    expect(alert?.getAttribute('title')).toBe(alert?.textContent);
+    const missing = screen.getByText('Enter a trigger and a quantity');
+    expect(missing.className).toMatch(/previewLine/);
+    expect(missing.getAttribute('title')).toBe(missing.textContent);
+    expect(line?.textContent).toBe('');
     fireEvent.change(screen.getByLabelText('trigger price'), { target: { value: '900' } });
     fireEvent.change(screen.getByLabelText('trigger quantity'), { target: { value: '1' } });
     fireEvent.submit(stop);

@@ -8,6 +8,24 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A position's TP/SL can be placed and changed from Portfolio, as in Trade.
+
+### Fixed
+
+- On a phone or a tablet, a press on a chain price brings up a bar with the contract, the side and the
+  price, and a button to its ticket (QA N103).
+- Stop waits until its fields hold a stop, says what is missing, and names the field that is wrong
+  (QA N104).
+- A chain price takes the press of its whole cell (QA N105).
+- The book's sides and grouping are gone in the Trades tab, where they did nothing (QA N106).
+- On the narrowest phones the trades' times lose their milliseconds rather than their last digit
+  (QA N107).
+- A take profit or a stop loss placed alone and refused is said in the position's row.
+
+- On a phone the TP/SL button's name is what it shows (QA N102), and it is as tall as Close.
+
 ## [1.2.56] - 2026-12-25
 
 ### Fixed
