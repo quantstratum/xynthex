@@ -8,6 +8,24 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- REST: an instrument id that is not a number is answered with the JSON of the other bad parameters
+  (`reason`, `param` and `detail`), no longer with plain text; `GET /api/v1/trades/{id}` also names a
+  bad `limit` (QA P4).
+- REST: `GET /api/v1/positions` and `/api/v1/positions/{positionId}` answer 503 `IngressFull:hub` until
+  the run's first view of the account is out, a few seconds after a run starts; they answered an empty
+  list and a 404, as for an account with no positions (QA P6).
+- WebSocket: the `error` of a frame the server cannot read carries the `id`, `reqId` and `clOrdId` of
+  that frame, when they can be read (QA P5).
+- API keys: a label is limited to 64 characters, not bytes, and needs a visible one; `ttl_days` 0 is
+  refused with 400, where it minted a key of one hour (QA N118, N119).
+- Web, Chain: the 25Δ risk reversal and butterfly use every strike of the expiry, whatever the strikes
+  filter (QA N121); the compare selector shows only on the IV smile, the chart that draws it (QA N120);
+  the smile's axis is fitted to the strikes with a mark IV, and says how many it leaves out (QA D27).
+- Web, Trade: on a phone a vertical swipe on the candles scrolls the page (QA N117); the book's side
+  icons differ by shape, and high contrast shows them and the imbalance bar (QA D28).
+
 ## [1.2.61] - 2026-12-26
 
 ### Fixed

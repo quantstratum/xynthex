@@ -3011,7 +3011,9 @@ of the upgrade or the connection is closed. The server answers
 `{"type":"welcome","protocol":1,"feed":..,"heartbeatMs":..,"account":..|null,"runId":"..","cashDecimals":6,"xyzQuantum":"0.001"}`
 or `{"type":"error","reason":"NotAuthorized"}` and closes; a protocol
 mismatch is `{"type":"error","reason":"Unsupported"}` and close (ADR
-0015 decision 6: the client refuses a mismatch too). Nothing is read
+0015 decision 6: the client refuses a mismatch too). A later frame the
+server cannot read is `error` `Unsupported` with the `id`, `reqId` and
+`clOrdId` the frame carries, each only if it can be read. Nothing is read
 before the hello (section 7.2). `account` is the token's account, or
 `null` for the operator token. The welcome also carries `cashDecimals`
 and `xyzQuantum`, as `MdLogonAck` does (13.4), and, under `serve`, the

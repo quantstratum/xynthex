@@ -19,6 +19,8 @@ export interface XYSeries {
   readonly dash?: readonly number[];
   readonly points?: boolean;
   readonly fill?: string;
+  /** Cut where a value is missing, instead of joined over it. */
+  readonly gaps?: boolean;
 }
 
 /**
@@ -92,6 +94,7 @@ export function XYChart({
   const dot = useRef<{ x: number; y: number } | null>(point);
   const hover = useRef(onHover);
   const ticks = useRef(xTicks);
+  const range = useRef(yRange);
   // The colours are read from the tokens when the chart is built, so a
   // theme change (print included, which turns the page light) rebuilds it;
   // in a layout effect, so the print snapshot has the new colours.
@@ -135,7 +138,9 @@ export function XYChart({
                   mark.current,
                 ) ?? [min, max],
             },
-            ...(yRange === undefined ? {} : { y: { range: (_u, min, max) => yRange(min, max) } }),
+            ...(yRange === undefined
+              ? {}
+              : { y: { range: (_u, min, max) => (range.current ?? yRange)(min, max) } }),
           },
           axes: [
             {
@@ -189,7 +194,7 @@ export function XYChart({
                 stroke: resolve(el, s.stroke),
                 fill: resolve(el, 'var(--bg-panel)'),
               },
-              spanGaps: true,
+              spanGaps: s.gaps !== true,
             })),
           ],
           hooks: {
@@ -283,6 +288,7 @@ export function XYChart({
     dot.current = point;
     hover.current = onHover;
     ticks.current = xTicks;
+    range.current = yRange;
     plot.current?.setData([[...x], ...series.map((s) => [...s.values])] as uPlot.AlignedData);
   });
 

@@ -253,6 +253,12 @@
   border-radius: 50%;
   background: var(--tone);
 }
+@media (forced-colors: active) {
+  .dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
 .sep {
   width: 1px;
   height: 12px;

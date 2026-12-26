@@ -413,11 +413,24 @@ fn session_rules() {
         r,
         vec![r#"{"type":"error","reason":"UnknownInstrument","id":4,"instrument":77}"#.to_owned()]
     );
-    let u = all!(s.on_client(r#"{"type":"newOrder","reqId":"1"}"#));
-    assert_eq!(
-        u,
-        vec![r#"{"type":"error","reason":"Unsupported"}"#.to_owned()]
-    );
+    // A frame that is not of the protocol is refused with the ids it
+    // carries, if they can be read (QA P5).
+    for (sent, ids) in [
+        (r#"{"type":"newOrder","reqId":"1"}"#, r#","reqId":"1""#),
+        (
+            r#"{"type":"newOrder","reqId":"2","clOrdId":"7","qty":1}"#,
+            r#","reqId":"2","clOrdId":"7""#,
+        ),
+        (r#"{"type":"subscribe","id":5}"#, r#","id":5"#),
+        (r#"{"type":"newOrder","reqId":3}"#, ""),
+        ("not json", ""),
+    ] {
+        assert_eq!(
+            all!(s.on_client(sent)),
+            vec![format!(r#"{{"type":"error","reason":"Unsupported"{ids}}}"#)],
+            "{sent}"
+        );
+    }
     // A heartbeat when idle; none right after a frame.
     assert!(all!(s.on_tick()).is_empty());
     assert_eq!(
@@ -1295,14 +1308,21 @@ fn the_openapi_document_describes_the_real_answers() {
         assert_eq!(code, want, "{url}");
         conforms(&doc, path, code, &body);
     }
-    // A path id that is not a `u32`: the documented plain text 400.
-    let (code, content_type, _) = http_raw(addr, "/api/v1/book/abc", Some("operator-token"));
-    assert_eq!(code, 400);
-    assert!(content_type.starts_with("text/plain"), "{content_type}");
-    assert!(
-        doc["paths"]["/api/v1/book/{id}"]["get"]["responses"]["400"]["content"]["text/plain"]
-            .is_object()
-    );
+    // The JSON of a parameter that is not valid names it (QA P4).
+    for (path, url, param) in [
+        ("/api/v1/book/{id}", "/api/v1/book/abc", "id"),
+        ("/api/v1/trades/{id}", "/api/v1/trades/abc", "id"),
+        ("/api/v1/trades/{id}", "/api/v1/trades/1?limit=-1", "limit"),
+    ] {
+        let (code, body) = http_as(addr, url, "operator-token");
+        assert_eq!(
+            (code, &body["reason"], &body["param"]),
+            (400, &json!("Unsupported"), &json!(param)),
+            "{url}: {body}"
+        );
+        assert!(body["detail"].is_string(), "{url}: {body}");
+        conforms(&doc, path, code, &body);
+    }
     server.stop();
     drop(sender);
     let _ = hub.join();

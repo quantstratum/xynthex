@@ -495,6 +495,12 @@ async fn state_of(s: &Shared, headers: &HeaderMap) -> Result<PositionsState, Rej
         )));
     }
     match ask(rx, s.cfg.hub_answer_timeout).await {
+        // No view of this run yet (its first seconds): the positions are not
+        // known, and an empty list would read as a flat account (QA P6).
+        Some(Some(state)) if state.view.is_none() => Err(Box::new(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "IngressFull:hub",
+        ))),
         Some(Some(state)) => Ok(state),
         Some(None) => Err(Box::new(error(
             StatusCode::FORBIDDEN,
@@ -521,7 +527,7 @@ async fn state_of(s: &Shared, headers: &HeaderMap) -> Result<PositionsState, Rej
         (status = 400, description = "A parameter that is not valid (an unknown `kind`, a `limit` out of range, a `cursor` not from an answer, an `includeGreeks` that is not `true` or `false`, a repeated single parameter, more than 200 ids): `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
-        (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+        (status = 503, description = "The account's first view of the run is not out yet (the first seconds of a run or of a new account), or the server could not ask the venue in time: `IngressFull:hub`, retry with backoff; or the run is over: `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
 )]
@@ -555,7 +561,7 @@ pub(super) async fn rest_positions(
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no collateral views: `NotExternal`; or the key lacks the `trade` scope: `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "No open position of the account has this well formed id: `UnknownPosition`.", body = ErrorBody, example = json!({"reason": "UnknownPosition"})),
-        (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+        (status = 503, description = "The account's first view of the run is not out yet (the first seconds of a run or of a new account), or the server could not ask the venue in time: `IngressFull:hub`, retry with backoff; or the run is over: `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
 )]
@@ -977,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn no_view_yet_answers_empty() {
+    fn no_view_yet_has_no_position() {
         let s = PositionsState {
             view: None,
             specs: Arc::new(BTreeMap::new()),

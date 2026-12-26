@@ -1171,7 +1171,7 @@ pub(crate) mod shapes {
     #[derive(IntoParams)]
     #[into_params(parameter_in = Path)]
     pub(crate) struct InstrumentPath {
-        /// Instrument id. Not a `u32`: a plain text 400.
+        /// Instrument id. Not a `u32`: a 400 `Unsupported`, with `param` and `detail`.
         id: u32,
     }
 

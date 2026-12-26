@@ -189,6 +189,8 @@ impl Session {
                 reason: reason.to_owned(),
                 id: None,
                 instrument: None,
+                req_id: None,
+                cl_ord_id: None,
             },
         );
         out.push(Action::Close);
@@ -206,14 +208,7 @@ impl Session {
             if self.phase == Phase::AwaitHello {
                 self.close_with(&mut out, "NotAuthorized");
             } else {
-                self.send(
-                    &mut out,
-                    Server::Error {
-                        reason: "Unsupported".to_owned(),
-                        id: None,
-                        instrument: None,
-                    },
-                );
+                self.send(&mut out, unreadable(text));
             }
             return out;
         };
@@ -258,6 +253,8 @@ impl Session {
                     reason: "Unsupported".to_owned(),
                     id: None,
                     instrument: None,
+                    req_id: None,
+                    cl_ord_id: None,
                 },
             ),
             (Phase::Ready, request) => {
@@ -481,6 +478,8 @@ impl Session {
                                 reason: "UnknownInstrument".to_owned(),
                                 id: Some(id),
                                 instrument: Some(bad),
+                                req_id: None,
+                                cl_ord_id: None,
                             },
                         );
                         return;
@@ -492,6 +491,8 @@ impl Session {
                                 reason: "Unsupported:instruments".to_owned(),
                                 id: Some(id),
                                 instrument: None,
+                                req_id: None,
+                                cl_ord_id: None,
                             },
                         );
                         return;
@@ -542,6 +543,8 @@ impl Session {
                             reason: "Unsupported:instruments".to_owned(),
                             id: Some(id),
                             instrument: None,
+                            req_id: None,
+                            cl_ord_id: None,
                         },
                     );
                     return;
@@ -559,6 +562,24 @@ impl Session {
                 self.send(out, Server::Subscribed { id });
             }
         }
+    }
+}
+
+/// The refusal of a frame that is not of this protocol: with the `id`, the
+/// `reqId` and the `clOrdId` it carries, each only when it is one, so a
+/// client with several requests in flight knows which failed (QA P5).
+fn unreadable(text: &str) -> Server {
+    let frame = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let digits = |key: &str| serde_json::from_value::<Digits>(frame.get(key)?.clone()).ok();
+    Server::Error {
+        reason: "Unsupported".to_owned(),
+        id: frame
+            .get("id")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|id| u32::try_from(id).ok()),
+        instrument: None,
+        req_id: digits("reqId"),
+        cl_ord_id: digits("clOrdId"),
     }
 }
 

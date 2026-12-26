@@ -579,6 +579,11 @@
   min-height: 0;
   overflow-y: auto;
 }
+/* Under the smile: the strikes it leaves out. */
+.undrawn {
+  flex: none;
+  margin: 0;
+}
 .tooltip {
   position: absolute;
   top: 8px;

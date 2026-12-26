@@ -677,6 +677,16 @@ export function atmIv(
  */
 export const strikeLabel = (v: number): string => groupThousands(formatGeometry(v, 0));
 
+/** The y range of `values` with a tenth of their span on each side, or `null` with none. */
+export function paddedRange(values: readonly (number | null)[]): [number, number] | null {
+  const known = values.filter((v) => v !== null);
+  if (known.length === 0) return null;
+  const min = Math.min(...known);
+  const max = Math.max(...known);
+  const pad = (max - min) * 0.1 || Math.max(Math.abs(max) * 0.1, 0.1);
+  return [min - pad, max + pad];
+}
+
 /** One strike of the smile: the out-of-the-money option's IVs (derived), as fractions. */
 export interface SmileRow {
   readonly strike: PublishedDecimal;
@@ -769,6 +779,7 @@ const pct = volPoints;
 const Smile = memo(function Smile({
   store,
   rows,
+  all,
   forward,
   now,
   expiry,
@@ -779,7 +790,10 @@ const Smile = memo(function Smile({
   onCompare,
 }: {
   store: MarketStore;
+  /** The strikes shown (the filter's), which the charts draw. */
   rows: readonly ChainRow[];
+  /** Every strike of the expiry: its figures do not follow the filter (QA N121). */
+  all: readonly ChainRow[];
   forward: PublishedDecimal | null;
   now: bigint | null;
   expiry: bigint;
@@ -807,22 +821,32 @@ const Smile = memo(function Smile({
   const x = sr.map((r) => geometryOf(r.strike));
   const calls: SmilePoint[] = [];
   const puts: SmilePoint[] = [];
-  for (const r of sr) {
+  for (const r of smileRows(store, all, forward, now)) {
     if (r.call) calls.push({ delta: r.call.delta, iv: r.call.iv });
     if (r.put) puts.push({ delta: r.put.delta, iv: r.put.iv });
   }
-  const atm = atmIv(store, rows, forward, now);
+  const atm = atmIv(store, all, forward, now);
   const { rr, bf } = riskReversal(calls, puts, atm);
   // The selected contract, marked on the smile at its strike's IV.
   const selRow = sr.find((r) => {
     const c = rows.find((x) => x.strike === r.strike);
     return selected !== null && (c?.call?.id === selected || c?.put?.id === selected);
   });
-  const selIv = selRow?.mark?.iv ?? selRow?.callIv ?? selRow?.putIv ?? null;
+  const selIv = selRow?.mark?.iv ?? null;
   const point =
     selRow !== undefined && selIv !== null
       ? { x: geometryOf(selRow.strike), y: volPoints(selIv) ?? 0 }
       : null;
+  // Near expiry the far strikes have a bid and an ask but no mark IV: their
+  // quotes' IVs took the axis and flattened the smile (QA D27). Only the
+  // strikes with a mark IV are drawn, and the axis is fitted to them.
+  const marked = (r: SmileRow) => (r.mark?.iv ?? null) !== null;
+  const undrawn = sr.some(marked) ? sr.filter((r) => !marked(r)).length : 0;
+  const markIvs = sr.map((r) => pct(r.mark?.iv ?? null));
+  const openIvs = sr.map((r) => (marked(r) ? pct(r.openIv) : null));
+  const smileRange = (min: number | null, max: number | null) =>
+    paddedRange([...markIvs, ...openIvs, ...compareIv]) ??
+    ([min ?? 0, max ?? 100] as [number, number]);
   const hovered = hover === null ? undefined : sr[hover];
   const openKnown = sr.some((r) => r.openIv !== null);
   const label = formatExpiryShort(expiry);
@@ -880,26 +904,29 @@ const Smile = memo(function Smile({
           </span>
         )}
         <span className={styles.expiryChip}>{label}</span>
-        <span className={styles.select}>
-          <select
-            aria-label="compare with expiry"
-            value={compare === null ? '' : compare.toString()}
-            onChange={(e) => {
-              const v = e.target.value;
-              onCompare(expiries.find((x) => x.toString() === v) ?? null);
-            }}
-          >
-            <option value="">+ compare</option>
-            {expiries.map((e) =>
-              e === expiry ? null : (
-                <option key={e.toString()} value={e.toString()}>
-                  {formatExpiryShort(e)}
-                </option>
-              ),
-            )}
-          </select>
-          <Icon name="chevron-down" />
-        </span>
+        {/* Only the IV smile draws a second expiry (QA N120). */}
+        {tab === 'smile' && (
+          <span className={styles.select}>
+            <select
+              aria-label="compare with expiry"
+              value={compare === null ? '' : compare.toString()}
+              onChange={(e) => {
+                const v = e.target.value;
+                onCompare(expiries.find((x) => x.toString() === v) ?? null);
+              }}
+            >
+              <option value="">+ compare</option>
+              {expiries.map((e) =>
+                e === expiry ? null : (
+                  <option key={e.toString()} value={e.toString()}>
+                    {formatExpiryShort(e)}
+                  </option>
+                ),
+              )}
+            </select>
+            <Icon name="chevron-down" />
+          </span>
+        )}
       </div>
       <div className={styles.smileBody} id={panel} role="tabpanel" aria-label={`chart: ${tab}`}>
         <div className={styles.smileChart}>
@@ -941,31 +968,34 @@ const Smile = memo(function Smile({
                   markX={forward === null ? null : geometryOf(forward)}
                   xLabel={strikeLabel}
                   yLabel={(v, step) => `${formatAxis(v, step)}%`}
+                  yRange={smileRange}
                   onHover={setHover}
                   point={point}
                   bands={[{ upper: 1, lower: 2, fill: 'var(--accent-subtle)' }]}
                   series={[
                     {
                       label: 'mark',
-                      values: sr.map((r) => pct(r.mark?.iv ?? null)),
+                      values: markIvs,
                       stroke: 'var(--chart-vwap)',
                       width: 1.5,
                     },
                     {
                       label: 'ask',
-                      values: sr.map((r) => pct(r.askIv)),
+                      values: sr.map((r) => (marked(r) ? pct(r.askIv) : null)),
+                      gaps: true,
                       stroke: 'var(--accent-subtle)',
                       width: 0.5,
                     },
                     {
                       label: 'bid',
-                      values: sr.map((r) => pct(r.bidIv)),
+                      values: sr.map((r) => (marked(r) ? pct(r.bidIv) : null)),
+                      gaps: true,
                       stroke: 'var(--accent-subtle)',
                       width: 0.5,
                     },
                     {
                       label: 'open',
-                      values: sr.map((r) => pct(r.openIv)),
+                      values: openIvs,
                       stroke: 'var(--text-muted)',
                       width: 1,
                       dash: [4, 4],
@@ -1025,6 +1055,13 @@ const Smile = memo(function Smile({
                   </div>
                 )}
               </div>
+              {undrawn > 0 && (
+                <p className={`${ui.caption} ${ui.muted} ${styles.undrawn}`}>
+                  {undrawn === 1
+                    ? '1 strike without a mark IV is not drawn'
+                    : `${String(undrawn)} strikes without a mark IV are not drawn`}
+                </p>
+              )}
             </>
           )}
           {tab === 'skew' && (
@@ -1235,11 +1272,11 @@ export function chainExpiry(
   return sel?.kind === 'Option' ? sel.expiry : (expiries[0] ?? null);
 }
 
-/** The watched ids: the rows from `from` to `to`, and per expiry the ATM pair named in `atmKey`. */
+/**
+ * The watched ids: every strike of the expiry shown, whatever the strikes
+ * filter (the smile and its 25Δ figures need them all, QA N121), and per expiry the ATM pair named in `atmKey`. */
 function useWatchedIds(
   rows: readonly ChainRow[],
-  from: number,
-  to: number,
   list: readonly Instrument[],
   expiries: readonly bigint[],
   atmKey: string,
@@ -1248,7 +1285,7 @@ function useWatchedIds(
   return useMemo(() => {
     const out = new Set<InstrumentId>();
     // The compared expiry (XM8-16): its marks are watched while shown.
-    for (const r of [...rows.slice(from, to), ...compare]) {
+    for (const r of [...rows, ...compare]) {
       if (r.call) out.add(r.call.id);
       if (r.put) out.add(r.put.id);
     }
@@ -1259,7 +1296,7 @@ function useWatchedIds(
       if (a?.put) out.add(a.put.id);
     });
     return [...out].sort((a, b) => a - b);
-  }, [rows, from, to, list, expiries, atmKey, compare]);
+  }, [rows, list, expiries, atmKey, compare]);
 }
 
 /** The chain rows of `expiry`, the same objects while the listing holds (each StrikeRow's memo holds). */
@@ -1673,14 +1710,15 @@ export function OptionsChain({
   // "All strikes" is n = null: strikeWindow shows every row then.
   const w = WINDOWS[windowAt];
   const [from, to] = strikeWindow(rows.length, atm, w === undefined ? 6 : w.n);
-  const shown = rows.slice(from, to);
+  // The same array while the window holds: the smile's memo compares it.
+  const shown = useMemo(() => rows.slice(from, to), [rows, from, to]);
   const fAfter = forwardAfter(
     shown.map((r) => r.strike),
     forward,
   );
   // The strike under the forward line (none when it is past the last shown).
   const underLine = shown[fAfter + 1]?.strike ?? null;
-  // Watched: the visible strikes, and each expiry's ATM call and put at
+  // Watched: the expiry's strikes, and each expiry's ATM call and put at
   // that expiry's own forward (term structure). `atmKey` names those ATM
   // strikes, so the set changes when a forward moves the ATM, not on every mark.
   const atmRows = expiries.map((e) => {
@@ -1693,7 +1731,7 @@ export function OptionsChain({
     ];
   });
   const atmKey = atmRows.map((r) => (r === undefined ? '-' : r.strike)).join('|');
-  const ids = useWatchedIds(rows, from, to, list, expiries, atmKey, compareRows);
+  const ids = useWatchedIds(rows, list, expiries, atmKey, compareRows);
   useWatchSet(market, ids);
   // The smile and the term structure follow the watched marks at most once
   // a second (each redraw solves IV per strike), not on every release.
@@ -1871,7 +1909,8 @@ export function OptionsChain({
         <div className={styles.lower}>
           <Smile
             store={store}
-            rows={rows}
+            rows={shown}
+            all={rows}
             forward={forward}
             now={now}
             expiry={chosen}
