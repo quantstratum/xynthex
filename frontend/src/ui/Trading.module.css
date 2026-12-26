@@ -919,3 +919,12 @@ table td.sideCell {
     overflow: hidden;
   }
 }
+/* On a phone an order's actions stand one over the other, so its price and
+   quantity are in view beside them. */
+@media (width < 760px) {
+  .actions > button {
+    display: flex;
+    width: 100%;
+    margin: 6px 0;
+  }
+}
