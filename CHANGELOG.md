@@ -10,7 +10,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- On a large phone (420 to 480 px) the header cut the instrument to "XY…": under 480 px the run pill shows
+- On a large phone (420 to 480 px) the header cut the instrument to "XY…": under 540 px the run pill shows
   its phase, and the time left moves to its popover, except in the last minute. An option's name gives way
   in its middle and keeps its strike and right (QA N127).
 - On the same phones the account panel cut its selected tab: its actions take a second row up to 540 px

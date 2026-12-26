@@ -1470,7 +1470,7 @@
    the phase): the time left cut the instrument's name to "XY…" (QA N127)
    and is in the mark's popover. In the last minute the time takes the
    word's place. The brand gives its room to the name too. Header only: the login pill is untouched. */
-@media (width < 480px) {
+@media (width < 540px) {
   .bar .brand {
     display: none;
   }
