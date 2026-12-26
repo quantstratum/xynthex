@@ -382,6 +382,11 @@ impl Arbitrageur {
         let at = ms(t);
         let deadline = t.checked_add(self.params.deadline).ok().map(ms);
         for terms in &self.params.strikes {
+            // Most strikes have no edge before fees: they skip the exact
+            // evaluation, which held the commands behind it (QA N116).
+            if !may_pay(terms, tops, discount, self.params.package, self.params.tau) {
+                continue;
+            }
             let Some(input) = Self::input(terms, tops, discount, index, self.params.package, at)
             else {
                 continue;
@@ -696,6 +701,58 @@ pub fn executable_edge(
     evaluation
         .executable()
         .map(|edge| edge.expected_net.amount())
+}
+
+/// False only if no direction of `terms` can have a net edge above `tau`:
+/// its edge before fees, on the tops, is not above it. The fees only lower
+/// an edge, so skipping such a strike never changes what the arbitrageur
+/// does; a value this cannot compute, or a negative fee, answers true.
+#[must_use]
+pub fn may_pay(
+    terms: &StrikeTerms,
+    tops: &BTreeMap<InstrumentId, BookTop>,
+    discount: Decimal,
+    package: Decimal,
+    tau: Decimal,
+) -> bool {
+    let legs = [&terms.call, &terms.put, &terms.future];
+    if terms.option_cap < Decimal::ZERO || legs.iter().any(|l| l.taker_bps < Decimal::ZERO) {
+        return true;
+    }
+    let price = |leg: &LegTerms, bid: bool| -> Option<Option<Decimal>> {
+        let top = tops.get(&leg.instrument).copied().unwrap_or_default();
+        match if bid { top.bid } else { top.ask } {
+            Some((p, _)) => Decimal::from(p.0).checked_mul(leg.tick).map(Some),
+            None => Some(None),
+        }
+    };
+    // `Q * (D * (F - K) + P - C)`: a reversal sells the future and the put
+    // and buys the call; a conversion is the opposite.
+    let edge = |reversal: bool| -> Option<Option<Decimal>> {
+        let (Some(call), Some(put), Some(future)) = (
+            price(&terms.call, !reversal)?,
+            price(&terms.put, reversal)?,
+            price(&terms.future, reversal)?,
+        ) else {
+            return Some(None);
+        };
+        let unit = future
+            .checked_sub(terms.strike)?
+            .checked_mul(discount)?
+            .checked_add(put)?
+            .checked_sub(call)?;
+        let unit = if reversal { unit } else { -unit };
+        unit.checked_mul(package).map(Some)
+    };
+    // Above the rounding of the exact evaluation (6 decimal places).
+    let slack = Decimal::new(1, 5);
+    [true, false]
+        .into_iter()
+        .any(|reversal| match edge(reversal) {
+            Some(Some(e)) => e.checked_add(slack).is_none_or(|e| e > tau),
+            Some(None) => false,
+            None => true,
+        })
 }
 
 impl Agent<ArbEvent> for Arbitrageur {
