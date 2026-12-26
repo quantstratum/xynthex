@@ -13,7 +13,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 - In Portfolio at 320 px, Modify and Cancel no longer cover the end of a three figure quantity beside a
   price of 1,000 or more (QA N115).
 - A FIX session open when the run ends gets a `Logout (5)` with `Text (58)` `RunEnded` before the
-  connection closes, as `docs/design/gateway.md` 12.3 says; it was cut with no message (QA P1).
+  connection closes, as `docs/design/gateway.md` 12.3 says; it was cut with no message (QA P1). Its
+  commands that the run never dispatched are answered `RunEnded` first.
+- `GatewaySession::pending_commands` also returns each command.
 
 ## [1.2.60] - 2026-12-26
 

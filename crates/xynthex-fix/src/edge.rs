@@ -25,13 +25,17 @@ use xynthex_types::AccountId;
 use crate::app::{CONNECTION, Context, FixApp, Live, ViewSource, close_reason_of};
 use crate::definitions::{security_list, security_list_refused, security_status};
 use crate::dictionary::xynthex_fix44;
-use crate::inbound::OwnOrder;
-use crate::outbound::{Report, end_marker, gap_marker, record_instrument, render, replayed};
+use crate::inbound::{EdgeS1, OwnOrder, Rejected, ids_of};
+use crate::outbound::{
+    Report, end_marker, gap_marker, record_instrument, render, render_edge_reject, replayed,
+};
 use ironfix_core::MsgType;
 use ironfix_engine::Connection;
+use xynthex_core::orders::{OrderCommand, Side};
 use xynthex_core::outputs::CoreOutput;
+use xynthex_core::triggers::TriggerCommand;
 use xynthex_core::venue::VenueOutput;
-use xynthex_gateway::reports::ReplayCursor;
+use xynthex_gateway::reports::{ReplayCursor, SessionCommand};
 
 /// The FIX edge's part of the gateway configuration (gateway.md 7.2, 12.3).
 /// It holds no secret: the passwords are in the gateway's [`Credentials`].
@@ -425,9 +429,59 @@ const RUN_END_POLL: Duration = Duration::from_millis(5);
 async fn run_ended(app: &FixApp) {
     let mut tick = tokio::time::interval(RUN_END_POLL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    while !app.registry.is_ended() {
+    while !app.run_ended() {
         tick.tick().await;
     }
+}
+
+/// The `RunEnded` rejects of the session's commands the run ended before
+/// dispatching (4.3), in push order. Their `ExecID (17)` is `R` and the
+/// command's trace: their `MsgSeqNum` is not kept.
+fn undispatched(live: &Live, owner: u32) -> Vec<Report> {
+    let catalog = FixApp::catalog_of(live);
+    live.gateway
+        .pending_commands()
+        .into_iter()
+        .map(|(trace, command, request)| {
+            let (cl_ord_id, orig_cl_ord_id) = ids_of(&request);
+            let (msg_type, order_id) = match command {
+                SessionCommand::Order(OrderCommand::New(_))
+                | SessionCommand::Trigger(TriggerCommand::Place(_)) => ("D", None),
+                SessionCommand::Order(OrderCommand::Replace(r)) => ("G", Some(r.order.0)),
+                SessionCommand::Order(OrderCommand::MassCancel(_)) => ("q", None),
+                SessionCommand::Order(OrderCommand::Cancel(c)) => ("F", Some(c.order.0)),
+                SessionCommand::Trigger(_) => ("F", None),
+            };
+            let mut echo = Vec::new();
+            if let Some(id) = request.instrument {
+                if let Some(listed) = catalog.get(&id) {
+                    echo.push((55, listed.symbol.clone()));
+                }
+                echo.push((48, id.0.to_string()));
+                echo.push((22, "8".to_owned()));
+            }
+            if let Some(side) = request.side {
+                echo.push((54, if side == Side::Buy { "1" } else { "2" }.to_owned()));
+            }
+            if msg_type == "q" {
+                let all = request.instrument.is_none();
+                echo.push((530, if all { "7" } else { "1" }.to_owned()));
+            }
+            let rejected = Rejected {
+                s1: EdgeS1::RunEnded,
+                msg_type: msg_type.into(),
+                cl_ord_id,
+                orig_cl_ord_id,
+                order_id: order_id.map(|o| o.to_string()),
+                echo,
+            };
+            let mut report = render_edge_reject(&rejected, owner, 0);
+            for (_, value) in report.fields.iter_mut().filter(|(t, _)| *t == 17) {
+                *value = format!("R{}", trace.0);
+            }
+            report
+        })
+        .collect()
 }
 
 /// An established session (12.6): the records the hub queues for it,
@@ -583,6 +637,9 @@ async fn session_loop(
         }
         if ended {
             while let Ok(report) = inbox.try_recv() {
+                send(connection, &report).await;
+            }
+            for report in undispatched(live, me) {
                 send(connection, &report).await;
             }
             listing.close();

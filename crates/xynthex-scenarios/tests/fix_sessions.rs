@@ -1916,6 +1916,46 @@ fn fix_run_ended() {
     assert!(news(&tape).is_empty());
 }
 
+/// fix_run_ended_undispatched (4.3, 12.3): a `D` pushed and not dispatched
+/// when the run ends is answered `RunEnded`, then the `Logout` comes; it is
+/// not taped. With an allowance of one, the second `D`'s `IngressFull` says
+/// that the first is in the queue.
+#[test]
+fn fix_run_ended_undispatched() {
+    let limits = IngressLimits::new(64, 8, 1).unwrap();
+    let mut h = Harness::with_limits(1, Duration::from_secs(10), false, limits);
+    let rt = rt();
+    let mut t = rt.block_on(Trader::logon(&h, CLIENT_A));
+    h.gate.set(true);
+    let full = rt.block_on(async {
+        for cl in ["70", "71"] {
+            t.send("D", &refs(&d(cl, "1", "1", "2", Some("0.05"), None)))
+                .await;
+        }
+        t.next().await
+    });
+    assert_eq!(
+        (full[&11].as_str(), full[&58].as_str()),
+        ("71", "IngressFull")
+    );
+    h.operator.stop().unwrap();
+    h.gate.set(false);
+    let tape = h.driver.take().unwrap().join().unwrap();
+    let (left, out) = rt.block_on(async {
+        let left = t.next().await;
+        let out = t.next().await;
+        t.bye().await;
+        (left, out)
+    });
+    assert_eq!(
+        (left[&35].as_str(), left[&11].as_str(), left[&58].as_str()),
+        ("8", "70", "RunEnded")
+    );
+    assert_eq!((left[&48].as_str(), left[&54].as_str()), ("1", "1"));
+    assert_eq!((out[&35].as_str(), out[&58].as_str()), ("5", "RunEnded"));
+    assert!(news(&tape).is_empty());
+}
+
 /// The published dictionary, loaded once.
 fn published() -> &'static ironfix_dictionary::Dictionary {
     static DICT: std::sync::OnceLock<ironfix_dictionary::Dictionary> = std::sync::OnceLock::new();
