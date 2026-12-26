@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.60] - 2026-12-26
+
 ### Fixed
 
 - In Portfolio on a phone, Modify and Cancel no longer cover an order's quantity, nor Close a refused
