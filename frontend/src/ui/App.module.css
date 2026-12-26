@@ -820,17 +820,17 @@
   }
 }
 @media (width < 1000px) {
-  .endpointsWide {
-    display: none;
-  }
-  .endpointsNarrow {
-    display: flex;
-  }
   .gatePage {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
     /* The footer's room under the card (it ran over the card's foot at 768 x 900). */
     padding: 24px 16px 72px;
+  }
+  .endpointsWide {
+    display: none;
+  }
+  .endpointsNarrow {
+    display: flex;
   }
   .pitch {
     margin-top: 0;
