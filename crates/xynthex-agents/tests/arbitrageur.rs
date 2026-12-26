@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use xynthex_agents::arbitrageur::{
-    ArbEvent, ArbParams, Arbitrageur, BookTop, LegTerms, StrikeTerms,
+    ArbEvent, ArbParams, Arbitrageur, BookTop, LegTerms, StrikeTerms, executable_edge, may_pay,
 };
 use xynthex_core::orders::{OrderCommand, OrderKind, Owner, Side};
 use xynthex_core::outputs::{CoreOutput, Fill, Liquidity, RejectReason, Terminal};
@@ -331,4 +331,40 @@ fn exhausted_unwind_retries_keep_the_residual() {
     assert!(r.arb.is_stuck());
     assert_eq!(r.arb.residual(), [10, 0, 0]);
     assert!(r.market().is_empty(), "no new package while stuck");
+}
+
+/// QA N116: a strike skipped before the exact evaluation is one whose net
+/// edge is not above `tau`, in both directions, near the edge of paying and
+/// with a side of a book missing.
+#[test]
+fn a_skipped_strike_never_pays() {
+    let terms = params("0").strikes[0];
+    let (mut skipped, mut paid) = (0, 0);
+    for future in (9_900_u128..=10_300).step_by(5) {
+        for (call, put) in [(600, 490), (610, 470), (550, 640), (500, 500)] {
+            for missing in [None, Some(CALL), Some(PUT), Some(FUT)] {
+                let mut tops = BTreeMap::from([
+                    (CALL, top(call, call + 10)),
+                    (PUT, top(put, put + 10)),
+                    (FUT, top(future, future + 10)),
+                ]);
+                if let Some(book) = missing.and_then(|id| tops.get_mut(&id)) {
+                    book.bid = None;
+                }
+                for tau in ["-0.2", "0", "0.000001", "0.173408", "1"].map(d) {
+                    let (discount, index) = (d("0.99"), d("101.4037"));
+                    let at = SimTime::from_millis(5_000).unwrap();
+                    let net = executable_edge(&terms, &tops, discount, index, d("1"), at);
+                    let pays = net.is_some_and(|n| n > tau);
+                    if may_pay(&terms, &tops, discount, d("1"), tau) {
+                        paid += u32::from(pays);
+                    } else {
+                        assert!(!pays, "{future} {call} {put} {missing:?} {tau}: {net:?}");
+                        skipped += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(skipped > 500 && paid > 100, "{skipped} {paid}");
 }
