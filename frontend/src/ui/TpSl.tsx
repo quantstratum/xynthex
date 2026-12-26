@@ -288,7 +288,7 @@ export function TpSlFields({
     const sent =
       a !== undefined && b !== undefined
         ? orders.placeOco(a, b)
-        : a !== undefined && orders.placeTrigger(a) !== null
+        : a !== undefined && orders.placeLone(a) !== null
           ? 1
           : 0;
     setNote(
@@ -1083,6 +1083,7 @@ export function TpSl({
     orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
   const refusal = orders.pairRefusal();
   const moveRefusal = orders.moveRefusal();
+  const loneRefusal = orders.loneRefusal();
   if (lots === 0n) return null;
   return (
     <>
@@ -1140,6 +1141,11 @@ export function TpSl({
       {refusal !== null && refusal.instrument === i.id && (
         <span className={`${ui.caption} ${popover.refusal}`} role="status">
           {pairRefusalText(refusal.reason)}
+        </span>
+      )}
+      {loneRefusal !== null && loneRefusal.instrument === i.id && (
+        <span className={`${ui.caption} ${popover.refusal}`} role="status">
+          TP/SL not placed: {rejectText(loneRefusal.reason)}
         </span>
       )}
       {shut !== null && (

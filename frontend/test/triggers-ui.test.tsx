@@ -536,9 +536,14 @@ describe('trigger orders in the UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     fireEvent.change(screen.getByLabelText('trigger price'), { target: { value: '1400.25' } });
     fireEvent.change(screen.getByLabelText('trigger quantity'), { target: { value: '0.10' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Place stop market/ }));
-    expect(screen.getByRole('alert').textContent).toMatch(/multiple of the tick/);
-    expect(screen.getByLabelText('trigger price').getAttribute('aria-invalid')).toBe('true');
+    // Said as it is typed, on its field, and nothing to press (QA N104).
+    const place = screen.getByRole<HTMLButtonElement>('button', { name: /^Place stop market/ });
+    expect(place.disabled).toBe(true);
+    const level = screen.getByLabelText('trigger price');
+    expect(level.getAttribute('aria-invalid')).toBe('true');
+    expect(
+      document.getElementById(level.getAttribute('aria-describedby') ?? '')?.textContent,
+    ).toMatch(/^Trigger price must be a multiple of the tick/);
     fireEvent.change(screen.getByLabelText('trigger price'), { target: { value: '1400' } });
     expect(screen.queryByText(/multiple of the tick/)).toBeNull();
     expect(screen.getByLabelText('trigger price').getAttribute('aria-invalid')).toBeNull();

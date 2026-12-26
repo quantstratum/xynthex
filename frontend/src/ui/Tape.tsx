@@ -13,8 +13,16 @@ import { emptyReports, FILLS_UNSEEN } from './RunStates';
 /** Trades shown (the store keeps `TRADES_KEPT`). */
 export const TAPE_ROWS = 50;
 
-/** The time of day of a simulated instant, to the millisecond (UTC). */
-const clock = (t: bigint): string => formatSimTime(t).slice(11);
+/** The time of day of a simulated instant (UTC), to the millisecond where the column has room for it (QA N107). */
+function Clock({ t }: { t: bigint }) {
+  const text = formatSimTime(t).slice(11);
+  return (
+    <>
+      {text.slice(0, 8)}
+      <span className={styles.millis}>{text.slice(8)}</span>
+    </>
+  );
+}
 
 const TapeRow = memo(function TapeRow({
   trade,
@@ -33,7 +41,7 @@ const TapeRow = memo(function TapeRow({
       </td>
       <td className={ui.secondary}>{showQuantity(trade.qty, lot)}</td>
       <td className={ui.muted} title={formatSimTime(trade.eventT)}>
-        {clock(trade.eventT)}
+        <Clock t={trade.eventT} />
       </td>
     </tr>
   );
@@ -80,7 +88,9 @@ function Mine({
             {f.side === 'buy' ? '▲' : '▼'} {showPrice(f.price, tick)}
           </td>
           <td className={ui.secondary}>{showQuantity(f.qty, lot)}</td>
-          <td className={ui.muted}>{clock(f.t)}</td>
+          <td className={ui.muted} title={formatSimTime(f.t)}>
+            <Clock t={f.t} />
+          </td>
         </tr>
       ))}
     </tbody>

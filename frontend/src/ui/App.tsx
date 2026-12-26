@@ -440,7 +440,12 @@ export function App({
             onPick={setPickedExpiry}
             ticket={
               trading && instrument?.kind === 'Option' ? (
-                <section className={tradingStyles.entry} aria-label="order entry">
+                <section
+                  className={tradingStyles.entry}
+                  aria-label="order entry"
+                  id="chain-ticket"
+                  tabIndex={-1}
+                >
                   <TicketPanel
                     key={instrument.id}
                     orders={orders}

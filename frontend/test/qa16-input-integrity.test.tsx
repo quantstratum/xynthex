@@ -494,7 +494,7 @@ describe('73: the order fields read a number one defined way, or refuse it', () 
       reduceOnly: false,
     } as const;
     expect(stopTicket(perp, { ...form, level: '-5.5e3', qty: '1' })).toBe(
-      'Trigger price must be a positive multiple of the tick',
+      'Trigger price is not a number',
     );
     expect(stopTicket(perp, { ...form, level: '900', qty: '1,5' })).toBe(
       'Quantity is not a number',

@@ -255,6 +255,9 @@ export class OrdersClient {
   } | null = null;
   /** The venue refused the last change of a TP/SL: the earlier triggers stay. */
   private lastMoveRefusal: { instrument: InstrumentId; reason: string } | null = null;
+  /** The last TP or SL placed alone from a position, until it is answered. */
+  private lone: { readonly clOrdId: bigint; readonly instrument: InstrumentId } | null = null;
+  private lastLoneRefusal: { instrument: InstrumentId; reason: string } | null = null;
   private openRequest: number | null = null;
   private readonly requests = new Map<string, RequestEntry>();
   /** Requests sent so far (new, cancel, replace): a view can tell a later action from its own. */
@@ -820,6 +823,8 @@ export class OrdersClient {
     this.lastPairRefusal = null;
     this.move = null;
     this.lastMoveRefusal = null;
+    this.lone = null;
+    this.lastLoneRefusal = null;
     this.account.opening();
     this.openTimer = this.timers.setTimeout(() => {
       this.openTimer = null;
@@ -1142,7 +1147,24 @@ export class OrdersClient {
     }
     this.pair(group, other, first.instrument);
     this.lastPairRefusal = null;
+    this.lastLoneRefusal = null;
     return 2;
+  }
+
+  /** One take profit or stop loss alone, whose refusal the position's row says. */
+  placeLone(t: TriggerTicket): string | null {
+    const clOrdId = this.nextClOrd;
+    const reqId = this.placeTrigger(t);
+    if (reqId === null) return null;
+    this.lone = { clOrdId, instrument: t.instrument };
+    this.lastPairRefusal = null;
+    this.lastLoneRefusal = null;
+    return reqId;
+  }
+
+  /** Why the last TP or SL placed alone was refused, or `null`. */
+  loneRefusal(): { readonly instrument: InstrumentId; readonly reason: string } | null {
+    return this.lastLoneRefusal;
   }
 
   private pair(a: bigint, b: bigint, instrument: InstrumentId): void {
@@ -1188,6 +1210,25 @@ export class OrdersClient {
     if (m === null || !m.waiting.delete(clOrdId) || m.waiting.size > 0) return;
     this.move = null;
     for (const id of m.old) this.cancelTrigger(id);
+  }
+
+  /** A trigger was refused: a TP/SL changed, placed alone or as a pair says so in its row. */
+  private legRefused(clOrdId: bigint, reason: string): void {
+    const moved = this.moveRefused(clOrdId, reason);
+    if (this.lone?.clOrdId === clOrdId) {
+      this.lastLoneRefusal = { instrument: this.lone.instrument, reason };
+      this.lone = null;
+      this.changed();
+    }
+    // A refused leg of a pair: no lone leg rests, the other is cancelled
+    // (if it rests; a cancel of one never placed is refused).
+    const pair = this.partners.get(clOrdId);
+    if (pair === undefined) return;
+    this.partners.delete(clOrdId);
+    this.partners.delete(pair.partner);
+    this.cancelTrigger(pair.partner);
+    if (!moved) this.lastPairRefusal = { instrument: pair.instrument, reason };
+    this.changed();
   }
 
   /** A new trigger was refused: the other new one goes, the old ones stay. */
@@ -1486,7 +1527,7 @@ export class OrdersClient {
       if (r !== undefined && r.kind === 'placeTrigger' && r.state === 'pending') {
         this.requests.set(r.reqId, { ...r, state: 'rejected', reason: m.reason });
         if (r.session !== null) this.account.placeFailed(r.session, r.clOrdId, m.reason);
-        this.moveRefused(r.clOrdId, m.reason);
+        this.legRefused(r.clOrdId, m.reason);
         this.cancelStrays();
       }
       // The run is sealing or sealed (gateway.md 13.8.2), on any request.
@@ -1634,7 +1675,7 @@ export class OrdersClient {
           'rejected',
           withText(order.reason, order.text),
         );
-        if (r?.kind === 'placeTrigger') this.moveRefused(r.clOrdId, reason);
+        if (r?.kind === 'placeTrigger') this.legRefused(r.clOrdId, reason);
         break;
       }
       case 'triggerAccepted':
@@ -1644,25 +1685,14 @@ export class OrdersClient {
         // so a refused partner still cancels this leg.
         if (!order.replayed) {
           this.partners.delete(order.clOrdId);
+          if (this.lone?.clOrdId === order.clOrdId) this.lone = null;
           this.moveAccepted(order.clOrdId);
         }
         break;
       case 'triggerRejected': {
         const reason = typeof order.reason === 'string' ? order.reason : order.reason.unknown;
         this.answer(order.reqRef, order.reqSession, 'rejected', reason);
-        // A refused leg of a pair: no lone leg rests, the other is cancelled
-        // (if it rests; a cancel of one never placed is refused).
-        const pair = order.replayed ? undefined : this.partners.get(order.clOrdId);
-        if (pair !== undefined) {
-          this.partners.delete(order.clOrdId);
-          this.partners.delete(pair.partner);
-          this.cancelTrigger(pair.partner);
-          if (!this.moveRefused(order.clOrdId, reason))
-            this.lastPairRefusal = { instrument: pair.instrument, reason };
-          this.changed();
-        } else if (!order.replayed) {
-          this.moveRefused(order.clOrdId, reason);
-        }
+        if (!order.replayed) this.legRefused(order.clOrdId, reason);
         break;
       }
       case 'massCancelReport':
