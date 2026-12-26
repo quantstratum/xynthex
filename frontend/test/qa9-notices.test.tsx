@@ -396,7 +396,7 @@ describe('QA 55: past runs that could not be verified', () => {
       /new ResizeObserver/,
     );
     const lower = ruleOf(css('OptionsChain.module.css'), '.lower');
-    expect(lower).toMatch(/min-height: 150px;/);
+    expect(lower).toMatch(/min-height: 280px;/);
   });
 });
 

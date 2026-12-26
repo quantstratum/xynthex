@@ -10,11 +10,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The API document says that `positionCount` of `GET /api/v1/account` is not known while `collateral` is
+  null, the first seconds of a run (QA P9).
 - An API key that expires closes its open WebSocket, FIX and SBE sessions within about a second, as a
   revoked key does, with the reason `NotAuthorized:expired`; they stayed open (QA P8).
 
 ### Fixed
 
+- Options chain: with All strikes the IV smile was squeezed to about 70 px. The charts keep 280 px, the
+  strikes scroll in their own box, opened on the ATM, and a low window folds the charts behind a button
+  (QA N122).
 - `POST /auth/deposit` and the guest sign up no longer show the venue's internal address when it cannot
   be reached (QA P7).
 

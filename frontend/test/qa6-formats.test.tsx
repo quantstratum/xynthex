@@ -201,13 +201,13 @@ describe("QA 39: the smile's strikes read as the chain's", () => {
     ]);
   });
 
-  it("the x axis is as tall as its labels, and the lower panels' floor fits a 757 px screen", () => {
+  it('the x axis is as tall as its labels, and the lower panels keep a readable floor', () => {
     expect(X_AXIS_SIZE).toBeGreaterThanOrEqual(24);
     expect(X_AXIS_SIZE).toBeLessThan(50);
     expect(readFileSync(join(__dirname, '../src/ui/chart/XYChart.tsx'), 'utf8')).toMatch(
       /size: X_AXIS_SIZE,/,
     );
-    expect(ruleOf(css('OptionsChain.module.css'), '.lower')).toMatch(/min-height: 150px;/);
+    expect(ruleOf(css('OptionsChain.module.css'), '.lower')).toMatch(/min-height: 280px;/);
     const chain = readFileSync(join(__dirname, '../src/ui/OptionsChain.tsx'), 'utf8');
     expect(chain.match(/xLabel=\{strikeLabel\}/g)).toHaveLength(3);
   });

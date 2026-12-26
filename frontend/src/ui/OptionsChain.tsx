@@ -775,6 +775,9 @@ type GreekPick = 'delta' | 'gamma' | 'theta' | 'vega';
 
 const pct = volPoints;
 
+/** The main column's height, px, under which the charts fold: 276 of chain, a 4 gap, 280 of charts. */
+const CHARTS_FIT = 560;
+
 /** The IV smile, skew and greeks by strike of the chosen expiry. */
 const Smile = memo(function Smile({
   store,
@@ -788,6 +791,8 @@ const Smile = memo(function Smile({
   compare,
   compareRows,
   onCompare,
+  folded,
+  onFold,
 }: {
   store: MarketStore;
   /** The strikes shown (the filter's), which the charts draw. */
@@ -805,6 +810,10 @@ const Smile = memo(function Smile({
   compare: bigint | null;
   compareRows: readonly ChainRow[];
   onCompare: (e: bigint | null) => void;
+  /** Only the header is drawn: the window is too low for the chart (QA N122). */
+  folded: boolean;
+  /** Folds or unfolds the charts; `null` where they always fit. */
+  onFold: ((folded: boolean) => void) | null;
 }) {
   const [tab, setTab] = useState<SmileTab>('smile');
   const [pick, setPick] = useState<GreekPick>('delta');
@@ -842,6 +851,10 @@ const Smile = memo(function Smile({
   // strikes with a mark IV are drawn, and the axis is fitted to them.
   const marked = (r: SmileRow) => (r.mark?.iv ?? null) !== null;
   const undrawn = sr.some(marked) ? sr.filter((r) => !marked(r)).length : 0;
+  const undrawnText =
+    undrawn === 1
+      ? '1 strike without a mark IV is not drawn'
+      : `${String(undrawn)} strikes without a mark IV are not drawn`;
   const markIvs = sr.map((r) => pct(r.mark?.iv ?? null));
   const openIvs = sr.map((r) => (marked(r) ? pct(r.openIv) : null));
   const smileRange = (min: number | null, max: number | null) =>
@@ -857,6 +870,8 @@ const Smile = memo(function Smile({
       className={styles.panelTab}
       onClick={() => {
         setTab(t);
+        // Folded, a chart's name opens it.
+        if (folded) onFold?.(false);
       }}
     >
       {text}
@@ -927,237 +942,253 @@ const Smile = memo(function Smile({
             <Icon name="chevron-down" />
           </span>
         )}
+        {onFold !== null && (
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
+            aria-expanded={!folded}
+            aria-label={`${folded ? 'Expand' : 'Collapse'} the charts`}
+            title={`${folded ? 'Expand' : 'Collapse'} the charts`}
+            onClick={() => {
+              onFold(!folded);
+            }}
+          >
+            <span className={styles.foldIcon} data-up={folded}>
+              <Icon name="chevron-down" />
+            </span>
+          </button>
+        )}
       </div>
-      <div className={styles.smileBody} id={panel} role="tabpanel" aria-label={`chart: ${tab}`}>
-        <div className={styles.smileChart}>
-          {tab === 'smile' && (
-            <>
-              <div className={styles.legend}>
-                <span>
-                  <span className={styles.swatch} data-kind="mark" />
-                  Mark IV
-                </span>
-                <span>
-                  <span className={styles.swatch} data-kind="band" />
-                  Bid-ask IV band
-                </span>
-                <span title="IV at the first mark this client saw of each contract (since connecting)">
-                  <span className={styles.swatch} data-kind="open" />
-                  Run open {openKnown ? '(first marks seen)' : ''}
-                </span>
-                <span>
-                  <span className={styles.swatch} data-kind="calls" />
-                  OTM calls
-                </span>
-                <span>
-                  <span className={styles.swatch} data-kind="puts" />
-                  OTM puts
-                </span>
-                {compare !== null && (
+      {!folded && (
+        <div className={styles.smileBody} id={panel} role="tabpanel" aria-label={`chart: ${tab}`}>
+          <div className={styles.smileChart}>
+            {tab === 'smile' && (
+              <>
+                <div className={styles.legend}>
                   <span>
-                    <span className={styles.swatch} data-kind="compare" />
-                    Mark IV {formatExpiryShort(compare)}
+                    <span className={styles.swatch} data-kind="mark" />
+                    Mark IV
                   </span>
+                  <span>
+                    <span className={styles.swatch} data-kind="band" />
+                    Bid-ask IV band
+                  </span>
+                  <span title="IV at the first mark this client saw of each contract (since connecting)">
+                    <span className={styles.swatch} data-kind="open" />
+                    Run open {openKnown ? '(first marks seen)' : ''}
+                  </span>
+                  <span>
+                    <span className={styles.swatch} data-kind="calls" />
+                    OTM calls
+                  </span>
+                  <span>
+                    <span className={styles.swatch} data-kind="puts" />
+                    OTM puts
+                  </span>
+                  {compare !== null && (
+                    <span>
+                      <span className={styles.swatch} data-kind="compare" />
+                      Mark IV {formatExpiryShort(compare)}
+                    </span>
+                  )}
+                </div>
+                <div className={styles.chartHost}>
+                  <XYChart
+                    label={`IV smile for ${label}: mark IV by strike, with the bid-ask band`}
+                    x={x}
+                    height="fill"
+                    markX={forward === null ? null : geometryOf(forward)}
+                    xLabel={strikeLabel}
+                    yLabel={(v, step) => `${formatAxis(v, step)}%`}
+                    yRange={smileRange}
+                    onHover={setHover}
+                    point={point}
+                    bands={[{ upper: 1, lower: 2, fill: 'var(--accent-subtle)' }]}
+                    series={[
+                      {
+                        label: 'mark',
+                        values: markIvs,
+                        stroke: 'var(--chart-vwap)',
+                        width: 1.5,
+                      },
+                      {
+                        label: 'ask',
+                        values: sr.map((r) => (marked(r) ? pct(r.askIv) : null)),
+                        gaps: true,
+                        stroke: 'var(--accent-subtle)',
+                        width: 0.5,
+                      },
+                      {
+                        label: 'bid',
+                        values: sr.map((r) => (marked(r) ? pct(r.bidIv) : null)),
+                        gaps: true,
+                        stroke: 'var(--accent-subtle)',
+                        width: 0.5,
+                      },
+                      {
+                        label: 'open',
+                        values: openIvs,
+                        stroke: 'var(--text-muted)',
+                        width: 1,
+                        dash: [4, 4],
+                      },
+                      ...(compare === null
+                        ? []
+                        : [
+                            {
+                              label: `mark ${formatExpiryShort(compare)}`,
+                              values: compareIv,
+                              stroke: 'var(--text-secondary)',
+                              width: 1.5,
+                              dash: [2, 3],
+                            },
+                          ]),
+                      {
+                        label: 'calls',
+                        values: sr.map((r) => (r.side === 'call' ? pct(r.mark?.iv ?? null) : null)),
+                        stroke: 'var(--buy-default)',
+                        width: 0,
+                        points: true,
+                      },
+                      {
+                        label: 'puts',
+                        values: sr.map((r) => (r.side === 'put' ? pct(r.mark?.iv ?? null) : null)),
+                        stroke: 'var(--sell-default)',
+                        width: 0,
+                        points: true,
+                      },
+                    ]}
+                  />
+                  {hovered !== undefined && (
+                    <div className={styles.tooltip} role="status" aria-label="smile point">
+                      <strong>
+                        {showPublished(hovered.strike, decimalsOf(hovered.strike))}{' '}
+                        {hovered.side === 'call' ? 'C' : 'P'}
+                      </strong>
+                      <span>IV {formatPercentGeometry(hovered.mark?.iv, 1)}</span>
+                      <span>
+                        bid {formatPercentGeometry(hovered.bidIv, 1)} · ask{' '}
+                        {formatPercentGeometry(hovered.askIv, 1)}
+                      </span>
+                      <span>
+                        Δ {hovered.mark === null ? '—' : formatGeometry(hovered.mark.delta, 2)}
+                      </span>
+                      <span>
+                        mark{' '}
+                        {hovered.option === null
+                          ? '—'
+                          : (() => {
+                              const m = store.mark(hovered.option.id);
+                              return m === null
+                                ? '—'
+                                : showPublished(m, priceDecimals(hovered.option.tick));
+                            })()}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {undrawn > 0 && (
+                  <p className={`${ui.caption} ${ui.muted} ${styles.undrawn}`} title={undrawnText}>
+                    {undrawnText}
+                  </p>
                 )}
-              </div>
+              </>
+            )}
+            {tab === 'skew' && (
               <div className={styles.chartHost}>
                 <XYChart
-                  label={`IV smile for ${label}: mark IV by strike, with the bid-ask band`}
+                  label={`IV skew for ${label}: call IV minus put IV by strike, each from its own mark, in vol points (as the risk reversal)`}
                   x={x}
                   height="fill"
                   markX={forward === null ? null : geometryOf(forward)}
                   xLabel={strikeLabel}
-                  yLabel={(v, step) => `${formatAxis(v, step)}%`}
-                  yRange={smileRange}
-                  onHover={setHover}
-                  point={point}
-                  bands={[{ upper: 1, lower: 2, fill: 'var(--accent-subtle)' }]}
+                  yLabel={(v, step) => formatAxis(v, step, 1)}
+                  yRange={skewRange}
                   series={[
                     {
-                      label: 'mark',
-                      values: markIvs,
+                      label: 'skew',
+                      values: sr.map((r) => skewPoints(r.callIv, r.putIv)),
                       stroke: 'var(--chart-vwap)',
-                      width: 1.5,
-                    },
-                    {
-                      label: 'ask',
-                      values: sr.map((r) => (marked(r) ? pct(r.askIv) : null)),
-                      gaps: true,
-                      stroke: 'var(--accent-subtle)',
-                      width: 0.5,
-                    },
-                    {
-                      label: 'bid',
-                      values: sr.map((r) => (marked(r) ? pct(r.bidIv) : null)),
-                      gaps: true,
-                      stroke: 'var(--accent-subtle)',
-                      width: 0.5,
-                    },
-                    {
-                      label: 'open',
-                      values: openIvs,
-                      stroke: 'var(--text-muted)',
-                      width: 1,
-                      dash: [4, 4],
-                    },
-                    ...(compare === null
-                      ? []
-                      : [
-                          {
-                            label: `mark ${formatExpiryShort(compare)}`,
-                            values: compareIv,
-                            stroke: 'var(--text-secondary)',
-                            width: 1.5,
-                            dash: [2, 3],
-                          },
-                        ]),
-                    {
-                      label: 'calls',
-                      values: sr.map((r) => (r.side === 'call' ? pct(r.mark?.iv ?? null) : null)),
-                      stroke: 'var(--buy-default)',
-                      width: 0,
-                      points: true,
-                    },
-                    {
-                      label: 'puts',
-                      values: sr.map((r) => (r.side === 'put' ? pct(r.mark?.iv ?? null) : null)),
-                      stroke: 'var(--sell-default)',
-                      width: 0,
                       points: true,
                     },
                   ]}
                 />
-                {hovered !== undefined && (
-                  <div className={styles.tooltip} role="status" aria-label="smile point">
-                    <strong>
-                      {showPublished(hovered.strike, decimalsOf(hovered.strike))}{' '}
-                      {hovered.side === 'call' ? 'C' : 'P'}
-                    </strong>
-                    <span>IV {formatPercentGeometry(hovered.mark?.iv, 1)}</span>
-                    <span>
-                      bid {formatPercentGeometry(hovered.bidIv, 1)} · ask{' '}
-                      {formatPercentGeometry(hovered.askIv, 1)}
-                    </span>
-                    <span>
-                      Δ {hovered.mark === null ? '—' : formatGeometry(hovered.mark.delta, 2)}
-                    </span>
-                    <span>
-                      mark{' '}
-                      {hovered.option === null
-                        ? '—'
-                        : (() => {
-                            const m = store.mark(hovered.option.id);
-                            return m === null
-                              ? '—'
-                              : showPublished(m, priceDecimals(hovered.option.tick));
-                          })()}
-                    </span>
-                  </div>
-                )}
               </div>
-              {undrawn > 0 && (
-                <p className={`${ui.caption} ${ui.muted} ${styles.undrawn}`}>
-                  {undrawn === 1
-                    ? '1 strike without a mark IV is not drawn'
-                    : `${String(undrawn)} strikes without a mark IV are not drawn`}
-                </p>
-              )}
-            </>
-          )}
-          {tab === 'skew' && (
-            <div className={styles.chartHost}>
-              <XYChart
-                label={`IV skew for ${label}: call IV minus put IV by strike, each from its own mark, in vol points (as the risk reversal)`}
-                x={x}
-                height="fill"
-                markX={forward === null ? null : geometryOf(forward)}
-                xLabel={strikeLabel}
-                yLabel={(v, step) => formatAxis(v, step, 1)}
-                yRange={skewRange}
-                series={[
-                  {
-                    label: 'skew',
-                    values: sr.map((r) => skewPoints(r.callIv, r.putIv)),
-                    stroke: 'var(--chart-vwap)',
-                    points: true,
-                  },
-                ]}
-              />
+            )}
+            {tab === 'greeks' && (
+              <div className={styles.chartHost}>
+                <XYChart
+                  label={`${pick} by strike for ${label}: calls and puts`}
+                  x={x}
+                  height="fill"
+                  markX={forward === null ? null : geometryOf(forward)}
+                  xLabel={strikeLabel}
+                  yLabel={(v, step) => formatAxis(v, step, pick === 'gamma' ? 4 : 2)}
+                  series={[
+                    {
+                      label: `calls-${pick}`,
+                      values: shownGreeks.map((g) => greekOf(g.call)),
+                      stroke: 'var(--buy-default)',
+                      points: true,
+                    },
+                    {
+                      label: `puts-${pick}`,
+                      values: shownGreeks.map((g) => greekOf(g.put)),
+                      stroke: 'var(--sell-default)',
+                      points: true,
+                    },
+                  ]}
+                />
+              </div>
+            )}
+          </div>
+          <dl className={styles.smileStats}>
+            <div>
+              <dt>ATM IV</dt>
+              <dd className={styles.statValue}>{formatPercentGeometry(atm, 1)}</dd>
             </div>
-          )}
-          {tab === 'greeks' && (
-            <div className={styles.chartHost}>
-              <XYChart
-                label={`${pick} by strike for ${label}: calls and puts`}
-                x={x}
-                height="fill"
-                markX={forward === null ? null : geometryOf(forward)}
-                xLabel={strikeLabel}
-                yLabel={(v, step) => formatAxis(v, step, pick === 'gamma' ? 4 : 2)}
-                series={[
-                  {
-                    label: `calls-${pick}`,
-                    values: shownGreeks.map((g) => greekOf(g.call)),
-                    stroke: 'var(--buy-default)',
-                    points: true,
-                  },
-                  {
-                    label: `puts-${pick}`,
-                    values: shownGreeks.map((g) => greekOf(g.put)),
-                    stroke: 'var(--sell-default)',
-                    points: true,
-                  },
-                ]}
-              />
+            <div>
+              <dt>25Δ risk reversal</dt>
+              <dd className={styles.statValue}>
+                {rr === null ? '—' : `${formatSignedGeometry(rr, 1)} vol`}
+              </dd>
             </div>
-          )}
+            <div>
+              <dt>25Δ butterfly</dt>
+              <dd className={styles.statValue}>
+                {bf === null ? '—' : `${formatSignedGeometry(bf, 1)} vol`}
+              </dd>
+            </div>
+            <div>
+              <dt title="ATM IV now against the ATM IV at the first marks this client saw">
+                Change since run open
+              </dt>
+              <dd className={styles.statValue}>
+                {(() => {
+                  const at = atmIndex(
+                    sr.map((r) => r.strike),
+                    forward,
+                  );
+                  const o = sr[at]?.openIv ?? null;
+                  const m = sr[at]?.mark?.iv ?? null;
+                  return o === null || m === null
+                    ? '—'
+                    : `${formatSignedGeometry(volChange(m, o) ?? 0, 1)} vol`;
+                })()}
+              </dd>
+            </div>
+            {/* A definition list holds only dt and dd groups: the note is one. */}
+            <div>
+              <dt className={ui.srOnly}>How these are worked out</dt>
+              <dd className={styles.note}>
+                IV and greeks: inverted with Black-76 from the mark of each strike's out of the
+                money option, using the forward price and time to expiry, until the venue publishes
+                them. Run open: the first marks this client saw.
+              </dd>
+            </div>
+          </dl>
         </div>
-        <dl className={styles.smileStats}>
-          <div>
-            <dt>ATM IV</dt>
-            <dd className={styles.statValue}>{formatPercentGeometry(atm, 1)}</dd>
-          </div>
-          <div>
-            <dt>25Δ risk reversal</dt>
-            <dd className={styles.statValue}>
-              {rr === null ? '—' : `${formatSignedGeometry(rr, 1)} vol`}
-            </dd>
-          </div>
-          <div>
-            <dt>25Δ butterfly</dt>
-            <dd className={styles.statValue}>
-              {bf === null ? '—' : `${formatSignedGeometry(bf, 1)} vol`}
-            </dd>
-          </div>
-          <div>
-            <dt title="ATM IV now against the ATM IV at the first marks this client saw">
-              Change since run open
-            </dt>
-            <dd className={styles.statValue}>
-              {(() => {
-                const at = atmIndex(
-                  sr.map((r) => r.strike),
-                  forward,
-                );
-                const o = sr[at]?.openIv ?? null;
-                const m = sr[at]?.mark?.iv ?? null;
-                return o === null || m === null
-                  ? '—'
-                  : `${formatSignedGeometry(volChange(m, o) ?? 0, 1)} vol`;
-              })()}
-            </dd>
-          </div>
-          {/* A definition list holds only dt and dd groups: the note is one. */}
-          <div>
-            <dt className={ui.srOnly}>How these are worked out</dt>
-            <dd className={styles.note}>
-              IV and greeks: inverted with Black-76 from the mark of each strike's out of the money
-              option, using the forward price and time to expiry, until the venue publishes them.
-              Run open: the first marks this client saw.
-            </dd>
-          </div>
-        </dl>
-      </div>
+      )}
     </section>
   );
 });
@@ -1172,6 +1203,7 @@ export const TermStructure = memo(function TermStructure({
   expiries,
   chosen,
   now,
+  folded = false,
 }: {
   store: MarketStore;
   list: readonly Instrument[];
@@ -1180,6 +1212,8 @@ export const TermStructure = memo(function TermStructure({
   now: bigint | null;
   /** The redraw signal, as the smile's. */
   marks: number;
+  /** Only the header is drawn, as the smile beside it (QA N122). */
+  folded?: boolean;
 }) {
   useStoreKey(store, 'reference');
   const index = store.indexValue()?.value ?? null;
@@ -1196,66 +1230,75 @@ export const TermStructure = memo(function TermStructure({
       <h2 className={styles.panelTitle}>Term structure &amp; forwards</h2>
       {/* As tall as the panel lets it be (QA 55): the plot and its x axis are
           drawn in the space there is, never cut by the panel's edge. */}
-      <div className={styles.termChart}>
-        <XYChart
-          label="ATM IV by days to expiry"
-          x={points.map((p) => days(p.e))}
-          height="fill"
-          xSplits={points.map((p) => days(p.e))}
-          xTicks={points.map((p) => ({
-            x: days(p.e),
-            label: now === null ? '—' : formatDaysTo(p.e, now),
-            strong: p.e === chosen,
-          }))}
-          point={(() => {
-            const c = points.find((p) => p.e === chosen);
-            const v = c === undefined ? null : volPoints(c.iv);
-            return c === undefined || v === null ? null : { x: days(c.e), y: v };
-          })()}
-          xLabel={formatDaysGeometry}
-          ySpace={TERM_Y_SPACE}
-          yLabel={(v, step) => `${formatAxis(v, step)}%`}
-          series={[
-            {
-              label: 'atm',
-              values: points.map((p) => volPoints(p.iv)),
-              stroke: 'var(--chart-vwap)',
-              points: true,
-            },
-          ]}
-        />
-      </div>
-      {/* Scrolls on a short screen, with nothing to focus inside: the keys need it in the tab order. */}
-      <div className={styles.termRows} tabIndex={0} role="group" aria-label="term structure rows">
-        <table className={styles.termTable}>
-          <thead>
-            <tr>
-              <th>Expiry</th>
-              <th>Forward</th>
-              <th>Basis</th>
-              <th>ATM IV</th>
-            </tr>
-          </thead>
-          <tbody>
-            {points.map((p) => (
-              <tr key={p.e.toString()} data-selected={p.e === chosen}>
-                <td className={ui.text}>{formatExpiryShort(p.e)}</td>
-                <td>{p.f === null ? '—' : showPublished(p.f, 2)}</td>
-                <td>
-                  {p.f === null || index === null
-                    ? '—'
-                    : (() => {
-                        const b = exactSub(exact(p.f), exact(index));
-                        const t = showExact(b, 2);
-                        return t.startsWith('-') ? t : `+${t}`;
-                      })()}
-                </td>
-                <td>{formatPercentGeometry(p.iv, 1)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {!folded && (
+        <>
+          <div className={styles.termChart}>
+            <XYChart
+              label="ATM IV by days to expiry"
+              x={points.map((p) => days(p.e))}
+              height="fill"
+              xSplits={points.map((p) => days(p.e))}
+              xTicks={points.map((p) => ({
+                x: days(p.e),
+                label: now === null ? '—' : formatDaysTo(p.e, now),
+                strong: p.e === chosen,
+              }))}
+              point={(() => {
+                const c = points.find((p) => p.e === chosen);
+                const v = c === undefined ? null : volPoints(c.iv);
+                return c === undefined || v === null ? null : { x: days(c.e), y: v };
+              })()}
+              xLabel={formatDaysGeometry}
+              ySpace={TERM_Y_SPACE}
+              yLabel={(v, step) => `${formatAxis(v, step)}%`}
+              series={[
+                {
+                  label: 'atm',
+                  values: points.map((p) => volPoints(p.iv)),
+                  stroke: 'var(--chart-vwap)',
+                  points: true,
+                },
+              ]}
+            />
+          </div>
+          {/* Scrolls on a short screen, with nothing to focus inside: the keys need it in the tab order. */}
+          <div
+            className={styles.termRows}
+            tabIndex={0}
+            role="group"
+            aria-label="term structure rows"
+          >
+            <table className={styles.termTable}>
+              <thead>
+                <tr>
+                  <th>Expiry</th>
+                  <th>Forward</th>
+                  <th>Basis</th>
+                  <th>ATM IV</th>
+                </tr>
+              </thead>
+              <tbody>
+                {points.map((p) => (
+                  <tr key={p.e.toString()} data-selected={p.e === chosen}>
+                    <td className={ui.text}>{formatExpiryShort(p.e)}</td>
+                    <td>{p.f === null ? '—' : showPublished(p.f, 2)}</td>
+                    <td>
+                      {p.f === null || index === null
+                        ? '—'
+                        : (() => {
+                            const b = exactSub(exact(p.f), exact(index));
+                            const t = showExact(b, 2);
+                            return t.startsWith('-') ? t : `+${t}`;
+                          })()}
+                    </td>
+                    <td>{formatPercentGeometry(p.iv, 1)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </section>
   );
 });
@@ -1399,7 +1442,11 @@ function usePricesInView(of: string): RefObject<HTMLDivElement | null> {
     if (wrap === null) return;
     let byHand = false;
     const place = () => {
-      if (!byHand) scrollPricesIntoView(wrap);
+      if (byHand) return;
+      scrollPricesIntoView(wrap);
+      // Where the rows scroll in their own box (All strikes, QA N122), it
+      // opens on the ATM; the page itself is never scrolled.
+      if (wrap.scrollHeight > wrap.clientHeight) scrollAtmIntoView(wrap);
     };
     const hand = () => {
       byHand = true;
@@ -1667,8 +1714,10 @@ export function OptionsChain({
     keep({ ...prefs, window: WINDOWS[w]?.id ?? 'atm6' });
   };
   const [contractOpen, setContractOpen] = useState(true);
-  const tableRef = usePricesInView(`${String(chosen)} ${columns.join(' ')}`);
   const forward = chosen === null ? null : (store.forward(chosen)?.value ?? null);
+  const tableRef = usePricesInView(
+    `${String(chosen)} ${columns.join(' ')} ${String(windowAt)} ${String(forward !== null)}`,
+  );
   const index = store.indexValue()?.value ?? null;
   const cache = useMemo(() => new Map<string, ChainRow>(), []);
   // The same row objects while the listing holds, so each StrikeRow's memo holds.
@@ -1685,6 +1734,25 @@ export function OptionsChain({
     [list, compare],
   );
   const stacked = useStackedChain();
+  // Too low for the rows and the charts: the charts fold to their headers
+  // until asked for (QA N122).
+  const [low, setLow] = useState(false);
+  const [chartsOpen, setChartsOpen] = useState(false);
+  const watchHeight = useCallback((el: HTMLDivElement | null) => {
+    if (el === null || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setLow(el.clientHeight > 0 && el.clientHeight < CHARTS_FIT);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, []);
+  const foldable = low && !stacked;
+  const folded = foldable && !chartsOpen;
+  const setFolded = useCallback((f: boolean) => {
+    setChartsOpen(!f);
+  }, []);
   const tap = useCoarsePointer();
   const [pressed, setPressed] = useState<ChainPick | null>(null);
   const ticketSeen = useCallback(() => {
@@ -1749,7 +1817,7 @@ export function OptionsChain({
   const hasTicket = ticket !== null && ticket !== undefined && ticket !== false;
   return (
     <main className={styles.screen} aria-label="options chain">
-      <div className={styles.mainColumn}>
+      <div className={styles.mainColumn} ref={watchHeight}>
         <h1 className={ui.srOnly}>Options chain</h1>
         <section className={`${ui.panel} ${styles.chain}`} aria-labelledby="chain-table-title">
           <h2 id="chain-table-title" className={ui.srOnly}>
@@ -1906,7 +1974,7 @@ export function OptionsChain({
             </span>
           </div>
         </section>
-        <div className={styles.lower}>
+        <div className={styles.lower} data-folded={folded}>
           <Smile
             store={store}
             rows={shown}
@@ -1920,6 +1988,8 @@ export function OptionsChain({
             compare={compare}
             compareRows={compareRows}
             onCompare={setCompare}
+            folded={folded}
+            onFold={foldable ? setFolded : null}
           />
           <TermStructure
             store={store}
@@ -1928,6 +1998,7 @@ export function OptionsChain({
             chosen={chosen}
             now={now}
             marks={marks}
+            folded={folded}
           />
         </div>
       </div>
