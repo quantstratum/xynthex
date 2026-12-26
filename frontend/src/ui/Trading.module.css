@@ -922,11 +922,14 @@ table td.sideCell {
 /* On a phone an order's actions stand one over the other, so its price and
    quantity are in view beside them. */
 @media (width < 760px) {
-  .actions > button,
-  .actions[data-sticky='end'] > button + button {
+  .actions > button {
     display: flex;
     width: 100%;
     margin: 6px 0;
+  }
+  /* Over the kit's space between two keys in a row. */
+  .actions > button + button {
+    margin-left: 0 !important;
   }
 }
 /* Expand and Collapse: the word goes where the tabs need its room. */
