@@ -1377,9 +1377,10 @@ impl ReferenceEngine {
         t: SimTime,
         forward: MarkForward,
         seed: Option<MarkBranch>,
+        taus: Option<&mut TauCache>,
     ) -> Result<MarkEvent> {
         let (value, branch) =
-            self.option_value(id, option, t, forward.value, seed.is_some(), None, None)?;
+            self.option_value(id, option, t, forward.value, seed.is_some(), None, taus)?;
         Ok(MarkEvent {
             instrument: id,
             t,
@@ -1669,6 +1670,9 @@ impl ReferenceEngine {
         if let VolSource::Book(p) = self.params.vol_source {
             self.book_surfaces(t, router, &p)?;
         }
+        // `tau_eff` once per expiry, not per option: with 640 options it was
+        // most of the event, and commands waited for it (QA N116).
+        let mut taus = TauCache::new();
         for (id, option) in options {
             if t > option.expiry {
                 continue;
@@ -1679,7 +1683,7 @@ impl ReferenceEngine {
                 .find(|(e, _)| *e == option.expiry)
                 .map(|(_, f)| *f)
                 .ok_or(ReferenceError::Arithmetic("forward"))?;
-            out.push(self.option_mark(id, &option, t, forward, None)?);
+            out.push(self.option_mark(id, &option, t, forward, None, Some(&mut taus))?);
         }
         Ok(out)
     }
@@ -1736,7 +1740,7 @@ impl ReferenceEngine {
                 };
                 self.options.insert(id, option);
                 let forward = self.carry_forward(t, dated.expiry, 0)?;
-                self.option_mark(id, &option, t, forward, Some(MarkBranch::Seed))
+                self.option_mark(id, &option, t, forward, Some(MarkBranch::Seed), None)
                     .map(Some)
             }
             InstrumentKind::Future => {

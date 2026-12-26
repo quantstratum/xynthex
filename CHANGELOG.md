@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Orders no longer wait up to 0.3 s behind the option marks of each second: the marks compute the
+  effective time to expiry once per expiry, not once per option. Every mark is the same (QA N116).
+
 ## [1.2.62] - 2026-12-26
 
 ### Changed
