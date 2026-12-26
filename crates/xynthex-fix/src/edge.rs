@@ -418,6 +418,18 @@ async fn send(connection: &Connection, report: &Report) {
     let _ = connection.send(message).await;
 }
 
+/// How often a session looks for the run's end, as the SBE edge does.
+const RUN_END_POLL: Duration = Duration::from_millis(5);
+
+/// Returns once the run has ended for the gateway.
+async fn run_ended(app: &FixApp) {
+    let mut tick = tokio::time::interval(RUN_END_POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    while !app.registry.is_ended() {
+        tick.tick().await;
+    }
+}
+
 /// An established session (12.6): the records the hub queues for it,
 /// rendered in order, and the edge rejects of its inbound messages, until
 /// the connection closes. The session's own `Accepted` records feed its
@@ -443,6 +455,11 @@ async fn session_loop(
     let mut replay: Option<Replay> = None;
     // The session's definition subscription (12.5, `263 = 1`), if any.
     let mut listing = Listings::default();
+    // The run's end (12.3): seen once, then the records already queued are
+    // written and the client is logged out.
+    let run_end = run_ended(app);
+    tokio::pin!(run_end);
+    let mut ended = false;
     loop {
         // The logon's token was revoked (issue #26): the session is closed
         // `Operator` and the client logged out with the reason.
@@ -564,6 +581,17 @@ async fn session_loop(
                 send(connection, &report).await;
             }
         }
+        if ended {
+            while let Ok(report) = inbox.try_recv() {
+                send(connection, &report).await;
+            }
+            listing.close();
+            let _ = connection
+                .logout_with_text(crate::app::s1::RUN_ENDED)
+                .await;
+            connection.wait_closed().await;
+            return;
+        }
         // A pending `U1` is taken as soon as the previous answer is written.
         let pending = !live
             .replays
@@ -586,6 +614,7 @@ async fn session_loop(
                 listing.close();
                 return;
             }
+            () = &mut run_end => ended = true,
             () = live.wake.notified() => {}
             () = retry => {}
             Some(report) = inbox.recv() => send(connection, &report).await,

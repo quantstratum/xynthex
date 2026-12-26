@@ -1889,8 +1889,9 @@ fn fix_8_fill_maker_taker() {
     drop(h.finish(2));
 }
 
-/// fix_run_ended: after the run ended, a `D` on a session still connected
-/// is answered `RunEnded`, untaped.
+/// fix_run_ended (12.3): when the run ends, a session still connected gets
+/// a `Logout` with `RunEnded`; a `D` that reaches the edge before it is
+/// answered `RunEnded`, untaped.
 #[test]
 fn fix_run_ended() {
     let mut h = Harness::new(1, Duration::from_secs(10), false);
@@ -1898,12 +1899,20 @@ fn fix_run_ended() {
     let mut t = rt.block_on(Trader::logon(&h, CLIENT_A));
     h.operator.stop().unwrap();
     let tape = h.driver.take().unwrap().join().unwrap();
-    let m = rt.block_on(async {
+    let end = rt.block_on(async {
         t.send("D", &refs(&d("50", "1", "1", "2", Some("0.05"), None)))
             .await;
-        t.next().await
+        loop {
+            let m = t.next().await;
+            assert_eq!(m[&58], "RunEnded");
+            if m[&35] == "5" {
+                break;
+            }
+            assert_eq!(m[&150], "8");
+        }
+        t.bye().await
     });
-    assert_eq!((m[&150].as_str(), m[&58].as_str()), ("8", "RunEnded"));
+    assert_eq!(end, ConnectionEnd::Closed(CloseReason::Logout));
     assert!(news(&tape).is_empty());
 }
 
