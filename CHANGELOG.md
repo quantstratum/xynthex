@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.58] - 2026-12-26
+
 ### Changed
 
 - With no contract chosen, the options chain takes the whole width; the contract's panel comes with the
