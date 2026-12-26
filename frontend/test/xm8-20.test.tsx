@@ -70,16 +70,18 @@ describe('the phone header never overlaps', () => {
   it('under 640 px the quote keeps its width, so the symbol gives way', () => {
     expect(media(app, '(width < 640px)', '.quote')).toMatch(/\.quote \{\s*flex: none;/);
   });
-  it('under 420 px the header drops the brand and the time left, never the phase word', () => {
+  it('under 420 px the header drops the brand, under 480 px the time left, never the phase word', () => {
     const b = media(app, '(width < 420px)', '.brand');
     expect(b).toMatch(/\.bar \.brand \{\s*display: none;/);
-    expect(b).toMatch(/\.bar \.countdown \{\s*display: none;/);
+    expect(media(app, '(width < 480px)', '.countdown')).toMatch(
+      /\.bar \.countdown \{\s*display: none;/,
+    );
   });
-  it('under 420 px the header pill shows its phase word, not only a dot (rendered)', () => {
+  it('under 480 px the header pill shows its phase word, not only a dot (rendered)', () => {
     // The narrow block's rules, applied to a pill in the header and one on
     // the login card (jsdom does not evaluate media queries: the block is
     // applied as if the width matched).
-    const block = media(app, '(width < 420px)', '.brand');
+    const block = media(app, '(width < 480px)', '.countdown');
     const rules = block.slice(block.indexOf('{') + 1);
     const style = document.createElement('style');
     style.textContent = rules;
