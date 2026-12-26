@@ -453,7 +453,7 @@ describe('triggers on an instrument that is not trading', () => {
   it('on a halted instrument the Stop form still places', () => {
     const { s, orders } = setup();
     openSession(s, orders);
-    render(<StopTab orders={orders} instrument={withStatus('Halted')} market={market} />);
+    render(<StopTab orders={orders} instrument={withStatus('Halted')} />);
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     fireEvent.change(screen.getByLabelText('trigger price'), { target: { value: '900' } });
     fireEvent.change(screen.getByLabelText('trigger quantity'), { target: { value: '1' } });
