@@ -455,6 +455,8 @@ describe('triggers on an instrument that is not trading', () => {
     openSession(s, orders);
     render(<StopTab orders={orders} instrument={withStatus('Halted')} market={market} />);
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    fireEvent.change(screen.getByLabelText('trigger price'), { target: { value: '900' } });
+    fireEvent.change(screen.getByLabelText('trigger quantity'), { target: { value: '1' } });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Place/ }).disabled).toBe(false);
   });
 

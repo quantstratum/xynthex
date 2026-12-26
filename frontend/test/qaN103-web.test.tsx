@@ -191,7 +191,7 @@ describe('a TP or SL placed alone', () => {
       });
     });
     expect(screen.getByText(/^TP\/SL not placed: /)).toBeTruthy();
-    act(place);
+    place();
     expect(screen.queryByText(/^TP\/SL not placed: /)).toBeNull();
   });
 });
