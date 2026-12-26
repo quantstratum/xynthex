@@ -318,12 +318,12 @@ impl GatewaySession {
     }
 
     /// The session's commands that were pushed and never dispatched, with
-    /// their trace and request reference, in push order. After the run has
+    /// their trace, themselves and their request reference, in push order. After the run has
     /// ended (`Registry::is_ended`) none of them will be: the edge answers
     /// each with `RunEnded` (13.6). Before, they are the commands waiting
     /// for dispatch.
     #[must_use]
-    pub fn pending_commands(&self) -> Vec<(Trace, RequestRef)> {
+    pub fn pending_commands(&self) -> Vec<(Trace, SessionCommand, RequestRef)> {
         let session = self.inner.session;
         self.inner
             .registry
@@ -331,7 +331,7 @@ impl GatewaySession {
             .requests
             .iter()
             .filter(|(_, (s, ..))| *s == session)
-            .map(|(trace, (_, _, r))| (*trace, r.clone()))
+            .map(|(trace, (_, c, r))| (*trace, *c, r.clone()))
             .collect()
     }
 

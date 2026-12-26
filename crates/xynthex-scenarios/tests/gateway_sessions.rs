@@ -2868,7 +2868,7 @@ mod slow_consumer_recheck {
         let left: Vec<Vec<u8>> = session
             .pending_commands()
             .into_iter()
-            .map(|(_, r)| r.opaque)
+            .map(|(_, _, r)| r.opaque)
             .collect();
         assert_eq!(left, [b"late-1".to_vec(), b"late-2".to_vec()]);
         assert_eq!(session.in_flight(), 0, "released at the seal");

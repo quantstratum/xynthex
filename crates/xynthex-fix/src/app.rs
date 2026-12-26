@@ -292,6 +292,11 @@ impl std::fmt::Debug for FixApp {
 }
 
 impl FixApp {
+    /// True once the run has ended for the gateway.
+    pub(crate) fn run_ended(&self) -> bool {
+        self.registry.is_ended()
+    }
+
     /// The run's cash decimals (`CashDecimals (20017)`).
     pub(crate) fn cash_decimals(&self) -> u32 {
         self.config.cash_decimals
