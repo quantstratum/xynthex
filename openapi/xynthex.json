@@ -4148,7 +4148,7 @@
           "positionCount": {
             "type": "integer",
             "format": "int64",
-            "description": "The number of open positions at `seq`.",
+            "description": "The number of open positions at `seq`. Not known, and may read `0` or\nless than the account holds, while `collateral` is `null` (the first\nseconds of a run): read it once `collateral` is there.",
             "minimum": 0
           },
           "collateral": {

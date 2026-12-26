@@ -1030,7 +1030,11 @@ fn fix_revoked_key_logs_its_session_out() {
     });
     assert_eq!(
         closes(&h.finish(2)),
-        [CloseReason::Operator, CloseReason::Operator]
+        [
+            CloseReason::Operator,
+            CloseReason::Operator,
+            CloseReason::Operator
+        ]
     );
 }
 
