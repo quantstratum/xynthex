@@ -396,7 +396,7 @@ export function TokenGate({
       >
         <div className={styles.cardHead}>
           <h2 className={`${ui.title} ${styles.cardTitle}`}>Connect to the market</h2>
-          <p>Start with a temporary account, sign in with Google, or paste an account token.</p>
+          <p>Start with a temporary account, sign in with Google, or paste an API key.</p>
         </div>
         <div className={ui.field}>
           <span className={ui.fieldLabel}>
@@ -480,25 +480,25 @@ export function TokenGate({
             )}
             <span className={`${ui.caption} ${ui.muted}`}>
               Temporary accounts expire on logout or after 24 hours of inactivity. To come back to
-              one later, create a sign-in token in its Account settings and paste it below.
+              one later, create an API key in its Account settings and paste it below.
             </span>
             {authError !== null && (
               <span className={`${ui.caption} ${styles.error}`} role="alert">
                 {authError}
               </span>
             )}
-            <span className={styles.orRule}>or use an account token</span>
+            <span className={styles.orRule}>or use an API key</span>
           </div>
         )}
         <div className={ui.field}>
           <span className={ui.fieldLabel}>
-            <label htmlFor="token">Account token</label>
+            <label htmlFor="token">API key</label>
             <button
               type="button"
               className={styles.paste}
               title={
                 canReadClipboard()
-                  ? 'Paste the token from the clipboard'
+                  ? 'Paste the API key from the clipboard'
                   : 'This page is not served over HTTPS, so it cannot read the clipboard: press Ctrl+V or ⌘V in the field'
               }
               onClick={() => {
@@ -545,8 +545,8 @@ export function TokenGate({
             <button
               type="button"
               className={styles.reveal}
-              aria-label={shown ? 'hide token' : 'show token'}
-              title={shown ? 'Hide the token' : 'Show the token'}
+              aria-label={shown ? 'hide API key' : 'show API key'}
+              title={shown ? 'Hide the API key' : 'Show the API key'}
               aria-pressed={shown}
               onClick={() => {
                 setShown((s) => !s);
@@ -558,11 +558,11 @@ export function TokenGate({
           <span id="token-note" className={`${ui.caption} ${ui.muted}`}>
             {pasteHint
               ? 'The clipboard needs HTTPS here: press Ctrl+V or ⌘V in the field.'
-              : 'We find your account from the token.'}
+              : 'We find your account from the key.'}
           </span>
           {empty && (
             <span id="token-empty" className={`${ui.caption} ${styles.error}`} role="alert">
-              Paste your account token.
+              Paste your API key.
             </span>
           )}
         </div>
@@ -582,7 +582,7 @@ export function TokenGate({
                     ? 'Session token refused'
                     : 'Session ended'
                   : tokenRefused
-                    ? 'Token not accepted'
+                    ? 'API key not accepted'
                     : 'Connection refused'}
               </strong>
               <br />
@@ -591,7 +591,7 @@ export function TokenGate({
                   <>
                     {cookie
                       ? "Your session's token was refused when reconnecting, and so was a renewed one."
-                      : 'Your token was refused when reconnecting: it has expired or was revoked.'}{' '}
+                      : 'Your API key was refused when reconnecting: it has expired or was revoked.'}{' '}
                     {revoked.hadSession
                       ? revoked.cod === 'on'
                         ? 'Your order session has ended; with Cancel on disconnect on, the venue cancels your resting orders. '
@@ -601,15 +601,15 @@ export function TokenGate({
                       : ''}
                     {cookie
                       ? 'Try again to renew it from your sign in.'
-                      : 'Paste a new token, or ask the operator for one.'}
+                      : 'Paste a new one, or ask the operator for a token.'}
                   </>
                 ) : (
                   <>
                     {tokenRefused
                       ? cookie
                         ? "The venue did not accept your session's token. Try again to renew it."
-                        : 'The venue did not accept this token. Check it, or ask the operator for a new one.'
-                      : `The gateway gave the reason ${error}; the token may still be good.`}
+                        : 'The venue did not accept this API key. Check it, or ask the operator for a new one.'
+                      : `The gateway gave the reason ${error}; the key may still be good.`}
                   </>
                 )}
               </span>
@@ -618,7 +618,7 @@ export function TokenGate({
         )}
         <label
           className={ui.checkbox}
-          title="A pasted token only: kept in this tab's sessionStorage, so a reload reconnects with it; gone when the tab closes, and never written to localStorage. A temporary or Google account stays signed in through its browser cookie instead, also after the tab closes"
+          title="A pasted key only: kept in this tab's sessionStorage, so a reload reconnects with it; gone when the tab closes, and never written to localStorage. A temporary or Google account stays signed in through its browser cookie instead, also after the tab closes"
         >
           <input
             type="checkbox"
@@ -627,7 +627,7 @@ export function TokenGate({
               setRemember(e.target.checked);
             }}
           />
-          Remember the pasted token in this tab until it closes
+          Remember the pasted key in this tab until it closes
         </label>
         <label
           className={ui.checkbox}

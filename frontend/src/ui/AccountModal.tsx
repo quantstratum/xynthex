@@ -169,7 +169,7 @@ export const SIGN_IN_TTL_DAYS = 1;
 
 /** Why a temporary account wants a sign-in token, before one is made. */
 export const SIGN_IN_HELP =
-  'A temporary account has no password. To come back to it later (from another browser, or once this one has dropped the session), create a sign-in token and keep it somewhere safe.';
+  'A temporary account has no password. To come back to it later (from another browser, or once this one has dropped the session), create an API key and keep it somewhere safe.';
 
 /**
  * How to use a sign-in token until `expiresAt` (UNIX seconds). The web
@@ -179,7 +179,7 @@ export const SIGN_IN_HELP =
  * token's own end is at most that end, so the account outlives it.
  */
 export function signInText(expiresAt: number): string {
-  return `Paste it in the login page's Account token field. The token expires on ${utcText(expiresAt)}, even if you trade with it. Logging out deletes the temporary account and this token with it: close the tab instead of logging out.`;
+  return `Paste it in the login page's API key field. The key expires on ${utcText(expiresAt)}, even if you trade with it. Logging out deletes the temporary account and this key with it: close the tab instead of logging out.`;
 }
 
 const QUICK_USDC = [
@@ -386,7 +386,7 @@ export function AccountModal({
       setSignInKey(await createApiKey(SIGN_IN_LABEL, role, ['trade'], SIGN_IN_TTL_DAYS));
       await refreshKeys();
     } catch (err) {
-      setNotice(failure(err, 'Failed to create the sign-in token'));
+      setNotice(failure(err, 'Failed to create the API key'));
     } finally {
       setBusy(false);
     }
@@ -676,14 +676,14 @@ export function AccountModal({
                         void handleSignInToken();
                       }}
                     >
-                      {signInKey === null ? 'Create sign-in token' : 'Create another sign-in token'}
+                      {signInKey === null ? 'Create API key' : 'Create another API key'}
                     </button>
                   </div>
                   {signInKey !== null && (
-                    <div className={styles.created} role="region" aria-label="sign-in token">
+                    <div className={styles.created} role="region" aria-label="API key to sign in">
                       <div className={styles.createdHead}>
                         <Icon name="lock" />
-                        <strong>Sign-in token created</strong>
+                        <strong>API key created</strong>
                         <span className={`${ui.badge} ${ui.badgeBuy}`}>Shown once</span>
                       </div>
                       <code ref={signInBox} className={styles.tokenBox}>
@@ -693,8 +693,8 @@ export function AccountModal({
                         <CopyButton
                           text={signInKey.token}
                           target={signInBox}
-                          what="the token"
-                          label="Copy token"
+                          what="the key"
+                          label="Copy key"
                           className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
                         />
                         <span className={`${ui.caption} ${ui.secondary}`}>
@@ -860,13 +860,15 @@ export function AccountModal({
                       ))}
                     </div>
                   </div>
-                  <button type="submit" className={ui.button} disabled={busy}>
-                    Create API key
-                  </button>
                 </div>
                 <p id={`${ids}-scope-help`} className={`${ui.caption} ${ui.muted} ${styles.help}`}>
                   {SCOPE_HELP}
                 </p>
+                <div>
+                  <button type="submit" className={ui.button} disabled={busy}>
+                    Create API key
+                  </button>
+                </div>
               </form>
 
               {createdKey !== null && (
@@ -883,8 +885,8 @@ export function AccountModal({
                     <CopyButton
                       text={createdKey.token}
                       target={tokenBox}
-                      what="the token"
-                      label="Copy token"
+                      what="the key"
+                      label="Copy key"
                       className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
                     />
                     <span className={`${ui.caption} ${ui.secondary}`}>
@@ -1092,7 +1094,7 @@ function KeyTable({
             <th className={ui.text}>Label</th>
             <th className={ui.text}>Profile</th>
             <th className={ui.text}>Scopes</th>
-            <th className={ui.text} title="The token's last 4 characters">
+            <th className={ui.text} title="The key's last 4 characters">
               Key
             </th>
             <th className={ui.text}>Created</th>

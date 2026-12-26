@@ -97,3 +97,21 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+/* Narrow: the address whole, port included, under its protocol (three of
+   them differ only there). */
+@media (width < 560px) {
+  .endpoints li {
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
+    height: auto;
+    padding-block: 6px;
+    row-gap: 2px;
+  }
+  .endpoints code {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    padding-right: 4px;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}

@@ -450,13 +450,13 @@ function bothWithoutFills(rows: object[]) {
 const BOTH_ROWS = [viewRow(42, '200', '5000000', '1500000'), viewRow(43, '-100', '0', '510000')];
 
 describe('N14: the same sum on the Portfolio card and the sealing tile', () => {
-  const card = () => screen.getByText('Realized this run').closest('div');
+  const card = () => screen.getByText('Realized · run').closest('div');
 
   it('the Portfolio card: the sum, "open positions only", and the same title', () => {
     const { market, orders } = bothWithoutFills(BOTH_ROWS);
     render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
     const c = card();
-    expect(c?.textContent).toMatch(/\+2\.99open positions only$/);
+    expect(c?.textContent).toMatch(/\+2\.99Derived · open positions only$/);
     expect(c?.getAttribute('title')).toBe(`exact 2.990000: ${OPEN_ONLY_TITLE}`);
   });
 
@@ -464,7 +464,7 @@ describe('N14: the same sum on the Portfolio card and the sealing tile', () => {
     const { market, orders } = bothWithoutFills([BOTH_ROWS[0] ?? {}]);
     render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
     const c = card();
-    expect(c?.textContent).toMatch(/n\/ahistory not loaded$/);
+    expect(c?.textContent).toMatch(/n\/aDerived · history not loaded$/);
     expect(c?.getAttribute('title')).toBe('History not loaded: open the order session to load it');
   });
 

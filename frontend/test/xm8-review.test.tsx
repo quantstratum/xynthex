@@ -287,7 +287,9 @@ describe('H3, N3: positions show fill-derived figures only when the fills add up
     // On screen: the tick's decimals and money at 2; the exact value is the title.
     expect(screen.getByText('1,505.00').getAttribute('title')).toBe('1505.0000'); // avg entry
     expect(screen.getByText('▲ +10.00')).toBeTruthy(); // uPnL (1510 - 1505) * 2
-    expect(screen.getByText(/rPnL net is realised minus\s+fees, before funding/)).toBeTruthy();
+    expect(
+      screen.getByText(/rPnL net is realized PnL minus\s+fees,\s+before\s+funding/),
+    ).toBeTruthy();
     act(() => {
       s.emit({ type: 'replayGap', oldest: '1001' });
     });
@@ -368,7 +370,7 @@ describe('N10: only a refused token says so', () => {
   it('another reason shows its own text', () => {
     render(<TokenGate onToken={() => undefined} error="Overloaded" />);
     expect(screen.getByRole('alert').textContent).toMatch(/Connection refused/);
-    expect(screen.getByRole('alert').textContent).not.toMatch(/Token not accepted/);
+    expect(screen.getByRole('alert').textContent).not.toMatch(/API key not accepted/);
   });
 });
 

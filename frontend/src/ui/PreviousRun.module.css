@@ -1,19 +1,16 @@
-/* The run pill's verification mark and its popover (QA 55, Figma RunState
-   Unverified and RunVerificationPopover). */
+/* The run pill's menu: a button over the whole pill, its unseen dot and
+   its popover (Figma RunVerificationPopover). */
 .wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
 .mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
+  position: absolute;
+  inset: 0;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: inherit;
   background: none;
   color: var(--status-sealing);
   cursor: pointer;
@@ -21,8 +18,14 @@
 .mark[data-tone='error'] {
   color: var(--status-error);
 }
-.mark:hover {
-  background: var(--bg-hover);
+.unseen {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .popover {
   position: absolute;
@@ -59,4 +62,17 @@
   background: var(--bg-inset);
   font-size: 12px;
   line-height: 16px;
+}
+/* A phone: across the window, under the bar (centred on the pill, it ran
+   past the right edge). */
+@media (width < 640px) {
+  .popover {
+    position: fixed;
+    top: 52px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
 }

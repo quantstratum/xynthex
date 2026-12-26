@@ -405,14 +405,14 @@ describe('QA 45: the refused gate of a cookie session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(renew).toHaveBeenCalledTimes(1);
     // No "Paste your account token" dead end.
-    expect(screen.queryByText('Paste your account token.')).toBeNull();
+    expect(screen.queryByText('Paste your API key.')).toBeNull();
   });
 
   it('a pasted token keeps its copy and its paste prompt', () => {
     gate(undefined);
-    expect(screen.getByRole('alert').textContent).toMatch(/ask the operator for one/);
+    expect(screen.getByRole('alert').textContent).toMatch(/ask the operator for a token/);
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(screen.getByText('Paste your account token.')).toBeTruthy();
+    expect(screen.getByText('Paste your API key.')).toBeTruthy();
   });
 });
 

@@ -34,16 +34,20 @@ export function Clock({
       <span title="simulated time (UTC)">
         sim {t === null ? '—' : <SimTime text={formatSimTime(t)} />}
       </span>{' '}
-      <span className={styles.wall} title="wall time, not simulated">
+      <span
+        className={styles.wall}
+        data-part="wall"
+        title="Simulation speed against wall time, and how far the venue is behind it"
+      >
         {run === null && k !== undefined ? (
-          `k ${formatSpeed(k)}${fallback?.phase === 'sealing' || fallback?.phase === 'ended' ? ' · ended' : ''}`
+          `speed ${formatSpeed(k)}${fallback?.phase === 'sealing' || fallback?.phase === 'ended' ? ' · ended' : ''}`
         ) : run === null ? (
           // No runStatus yet: serve sends it with the welcome; a gateway
           // without a run clock sends it once the driver knows k.
-          <span title="Wall lag and k come with the first runStatus">wall lag — · k —</span>
+          <span title="Speed and lag come with the first run status">speed — lag —</span>
         ) : (
           <>
-            {`k ${formatSpeed(run.k)}  lag ${formatLagMs(run.lagNs)}${
+            {`speed ${formatSpeed(run.k)}  lag ${formatLagMs(run.lagNs)}${
               run.sealed || store.runEnded() ? ' · ended' : ''
             }`}
             {behind(run.lagNs, run.sealed || store.runEnded()) && (

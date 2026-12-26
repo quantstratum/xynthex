@@ -2562,8 +2562,6 @@ function OpenOrderRow({
     ) : null;
   const row = wide ? (
     <tr>
-      <td>{o.orderId.toString()}</td>
-      <td>{o.clOrdId.toString()}</td>
       <td className={ui.text}>{i?.symbol ?? o.instrument}</td>
       <td>{sideBadge(name(o.side))}</td>
       {priceCell}
@@ -2571,6 +2569,8 @@ function OpenOrderRow({
       <td>{lot(o.cumQty)}</td>
       {leavesCell}
       {statusCell}
+      <td>{o.orderId.toString()}</td>
+      <td>{o.clOrdId.toString()}</td>
       <td>{o.session === 0 ? 'venue' : o.session}</td>
       {actions}
     </tr>
@@ -2629,8 +2629,6 @@ export function OpenOrders({
           <thead>
             {wide ? (
               <tr>
-                <th>Order ID</th>
-                <th>ClOrdId</th>
                 <th className={ui.text}>Instrument</th>
                 <th className={styles.sideCell}>Side</th>
                 <th>Price</th>
@@ -2638,6 +2636,8 @@ export function OpenOrders({
                 <th>Filled</th>
                 <th>Leaves</th>
                 <th className={styles.sideCell}>Status</th>
+                <th>Order ID</th>
+                <th>ClOrdId</th>
                 <th>Session</th>
                 <th data-sticky="end">
                   <span className={ui.srOnly}>Actions</span>
@@ -2938,8 +2938,7 @@ export function positionFigures(
 }
 
 /** The rPnL column's header title (QA 37 N11): net of fees, unlike the API's `realised`. */
-export const RPNL_NET_TITLE =
-  "Realized PnL net of fees: the API's realised minus fees (before funding)";
+export const RPNL_NET_TITLE = 'Realized PnL net of fees, before funding';
 
 /**
  * One position: size from the account view; average entry and PnL from
@@ -3005,7 +3004,7 @@ function PositionRow({
           exact(i.contractSize),
         );
   const missing =
-    'Not in the last collateral view, and fills before this client connected, or before a replay gap, are missing';
+    'Not in the latest margin data, and fills before this client connected, or before a replay gap, are missing';
   const pnl = (v: Exact | null) => (v === null ? '—' : signed(v, cash));
   const tpSl = (
     <td className={styles.tpSlCell}>
@@ -3111,9 +3110,7 @@ function ImCell({ account, instrument }: { account: AccountStore; instrument: In
   const m = c?.margins?.find((x) => x.instrument === instrument);
   if (m === undefined || d === null) {
     return (
-      <td title="Not in the last collateral view: no view yet, or a position it could not price">
-        —
-      </td>
+      <td title="Not in the latest margin data: none yet, or a position it could not price">—</td>
     );
   }
   return <td title={`MM ${showMoney(m.mm, d)}`}>{showMoney(m.im, d)}</td>;
@@ -3220,7 +3217,7 @@ export function Positions({
       {list.length === 0 ? (
         <p className={ui.empty}>{emptyText('positions', only, market)}</p>
       ) : (
-        <table className={`${ui.table} ${styles.positionsTable}`}>
+        <table className={`${ui.table} ${styles.positionsTable}`} data-wide={wide ? '' : undefined}>
           <thead>
             <tr>
               <th>Instrument</th>
@@ -3229,12 +3226,12 @@ export function Positions({
               {wide && <th className={styles.sideCell}>Kind</th>}
               <th className={styles.sideCell}>Side</th>
               <th>Size</th>
-              <th title="Average entry price at the last collateral view (from the fills without it)">
+              <th title="Average entry price in the latest margin data (from the fills without it)">
                 Avg entry
               </th>
               <th>Mark</th>
               <th>Notional</th>
-              <th title="Unrealized PnL at the last collateral view (from the fills and the mark without it)">
+              <th title="Unrealized PnL in the latest margin data (from the fills and the mark without it)">
                 uPnL
               </th>
               <th title={RPNL_NET_TITLE}>rPnL net</th>
@@ -3244,7 +3241,7 @@ export function Positions({
                 </th>
               )}
               {wide && (
-                <th title="Initial margin of the position at the last collateral view (M2 rule); under the scenario rule the account is margined as one portfolio, with no split by position">
+                <th title="Initial margin of the position in the latest margin data (M2 rule); under the scenario rule the account is margined as one portfolio, with no split by position">
                   IM
                 </th>
               )}
@@ -3309,11 +3306,10 @@ export function Positions({
             </p>
           )}
           <p className={styles.footnote}>
-            <Icon name="warning" size={12} /> Avg entry, uPnL and rPnL net come from the account
-            view&apos;s last collateral view (uPnL at the mark shown); rPnL net is realised minus
-            fees, before funding (the API&apos;s realised excludes fees). Without that view they are
-            derived from this run&apos;s fills, and show &quot;—&quot; while part of the fill
-            history is missing.
+            <Icon name="warning" size={12} /> Avg entry, uPnL and rPnL net come from the latest
+            margin data (uPnL at the mark shown); rPnL net is realized PnL minus fees, before
+            funding. Without that data they are derived from this run&apos;s fills, and show
+            &quot;—&quot; while part of the fill history is missing.
           </p>
         </>
       )}
@@ -3408,7 +3404,7 @@ export function Collateral({
         {header}
         <div className={styles.marginBody}>
           <StreamNote orders={orders} />
-          <p className={ui.muted}>No collateral view yet.</p>
+          <p className={ui.muted}>No margin data yet.</p>
         </div>
       </section>
     );
@@ -3743,7 +3739,8 @@ function WideFills({
   empty: string;
 }) {
   return (
-    <section aria-label="fills">
+    // It scrolls sideways on a phone: a Tab stop (Safari does not make one, QA N111).
+    <section aria-label="fills" tabIndex={0}>
       <KeptNote shown={list.length} total={total} csv />
       {list.length > 0 && unseen && <p className={styles.note}>{FILLS_UNSEEN}.</p>}
       {list.length === 0 ? (
@@ -3760,7 +3757,7 @@ function WideFills({
               <th className={styles.sideCell}>Liquidity</th>
               <th>Trade ID</th>
               <th>Order ID</th>
-              <th title="The cash the fill moved, after its fee, as the ledger books it: the notional or premium for spot and options, the realised PnL for perpetuals and futures; a fill sent with no fee shows its cash before fees">
+              <th title="The cash the fill moved, after its fee, as the ledger books it: the notional or premium for spot and options, the realized PnL for perpetuals and futures; a fill sent with no fee shows its cash before fees">
                 Cash
               </th>
               <th>Fee</th>
@@ -4272,18 +4269,7 @@ function MoreTabs({
 }
 
 /** The compact account panel's one line: counts, uPnL, equity, available, liquidation. */
-function AccountSummary({
-  orders,
-  market,
-  onExpand,
-  toggleRef,
-}: {
-  orders: OrdersClient;
-  market: MarketStore;
-  onExpand: () => void;
-  /** Set on the Expand button: takes the focus back after a Collapse. */
-  toggleRef?: ((el: HTMLButtonElement | null) => void) | undefined;
-}) {
+function AccountSummary({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
   const a = orders.account;
   const c = a.collateralView();
   const d = a.decimals();
@@ -4318,17 +4304,6 @@ function AccountSummary({
         liq === null ? 'none' : name(liq.state),
         liq === null ? ui.buy : ui.sell,
       )}
-      <span className={ui.spacer} />
-      <button
-        type="button"
-        className={styles.expand}
-        // The panel is not in the page while collapsed: no `aria-controls` (QA N47).
-        aria-expanded={false}
-        ref={toggleRef}
-        onClick={onExpand}
-      >
-        Expand <span aria-hidden="true">˄</span>
-      </button>
     </div>
   );
 }
@@ -4358,16 +4333,6 @@ export function AccountTabs({
   // Printed, the panel shows its rows: a summary line alone left the
   // printed Trade page without the positions.
   const printing = usePrinting();
-  // Expand and Collapse are two buttons in two branches: the one clicked
-  // unmounts, so the other takes the focus as it mounts (keyboard users
-  // stay on the toggle).
-  const refocus = useRef(false);
-  const toggleRef = (el: HTMLButtonElement | null) => {
-    if (el !== null && refocus.current) {
-      refocus.current = false;
-      el.focus();
-    }
-  };
   const panelId = useId();
   // The tab row shows whole tabs only; the rest are in a "+N" menu (QA 41, 61).
   const fitRef = useRef<HTMLSpanElement>(null);
@@ -4560,6 +4525,22 @@ export function AccountTabs({
               <span className={styles.bulkScope}>{bulk.label.slice(bulk.verb.length)}</span>
             </span>
           </button>
+          {collapsible && (
+            <button
+              type="button"
+              className={`${ui.button} ${ui.ghostButton} ${ui.small} ${styles.toggle}`}
+              aria-expanded={!collapsed}
+              // The panel is not in the page while collapsed: no `aria-controls` (QA N47).
+              {...(collapsed ? {} : { 'aria-controls': panelId })}
+              onClick={() => {
+                if (!collapsed) setConfirm(false);
+                setExpanded(collapsed);
+              }}
+            >
+              {collapsed ? 'Expand' : 'Collapse'}{' '}
+              <span aria-hidden="true">{collapsed ? '˄' : '˅'}</span>
+            </button>
+          )}
         </span>
       </div>
       {!collapsed && confirm && !bulk.disabled && (
@@ -4604,15 +4585,7 @@ export function AccountTabs({
         </p>
       )}
       {collapsed ? (
-        <AccountSummary
-          orders={orders}
-          market={market}
-          toggleRef={toggleRef}
-          onExpand={() => {
-            refocus.current = true;
-            setExpanded(true);
-          }}
-        />
+        <AccountSummary orders={orders} market={market} />
       ) : (
         <div
           className={styles.accountBody}
@@ -4620,22 +4593,6 @@ export function AccountTabs({
           role="tabpanel"
           aria-label={`account: ${tab}`}
         >
-          {collapsible && (
-            <button
-              type="button"
-              className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.collapse}`}
-              aria-expanded
-              aria-controls={panelId}
-              ref={toggleRef}
-              onClick={() => {
-                refocus.current = true;
-                setConfirm(false);
-                setExpanded(false);
-              }}
-            >
-              Collapse <span aria-hidden="true">˅</span>
-            </button>
-          )}
           {tab === 'positions' && (
             <Positions
               orders={orders}

@@ -113,7 +113,9 @@ describe('tape, reference and clock', () => {
     expect(screen.getByTitle('simulated time (UTC)').textContent).toBe(
       'sim 2027-03-26 08:00:00.123',
     );
-    expect(screen.getByTitle('wall time, not simulated').textContent).toBe('k 2.00×  lag 1.50 s');
+    expect(screen.getByTitle(/^Simulation speed against wall time/).textContent).toBe(
+      'speed 2.00×  lag 1.50 s',
+    );
     // The compact header hides the date: it is a part of its own.
     expect(
       screen.getByTitle('simulated time (UTC)').querySelector('[data-part="date"]')?.textContent,
@@ -133,7 +135,9 @@ describe('tape, reference and clock', () => {
     expect(screen.getByTitle('simulated time (UTC)').textContent).toBe(
       'sim 2027-03-26 08:00:00.123',
     );
-    expect(screen.getByTitle('wall time, not simulated').textContent).toBe('k 1.00× · ended');
+    expect(screen.getByTitle(/^Simulation speed against wall time/).textContent).toBe(
+      'speed 1.00× · ended',
+    );
   });
 
   it('warns when the venue is behind its wall schedule', () => {

@@ -65,21 +65,23 @@ export function ChainTicketBar({
           {picked === null ? (
             <>
               Mark{' '}
-              <span className={ui.num}>
+              <span className={`${ui.num} ${styles.figure}`}>
                 {mark === null ? '—' : showPublished(mark, priceDecimals(i.tick))}
               </span>
             </>
           ) : (
-            <span className={picked.side === 'buy' ? ui.buy : ui.sell}>
+            <>
               {picked.side === 'buy' ? 'Buy' : 'Sell'} at{' '}
-              <span className={ui.num}>{showPrice(picked.price, i.tick)}</span>
-            </span>
+              <span className={`${ui.num} ${styles.figure}`}>
+                {showPrice(picked.price, i.tick)}
+              </span>
+            </>
           )}
         </span>
       </p>
       <button
         type="button"
-        className={`${ui.button} ${ui.large}`}
+        className={ui.button}
         onClick={() => {
           const ticket = document.getElementById(ticketId);
           ticket?.focus({ preventScroll: true });

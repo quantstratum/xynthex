@@ -100,6 +100,12 @@
   margin-top: 8px;
   white-space: normal;
 }
+/* On a phone the Close column starts sooner (QA N109). */
+@media (width < 760px) {
+  .refusal {
+    width: 96px;
+  }
+}
 /* The TP/SL dialog's open triggers, over its fields. */
 .existing {
   margin: 0 0 12px;

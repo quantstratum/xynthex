@@ -230,8 +230,8 @@ describe('QA 41: fills made by REST with the order session closed', () => {
     const { unmount } = render(
       <Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />,
     );
-    const card = screen.getByText('Realized this run').closest('div');
-    expect(card?.textContent).toMatch(/-0\.01open positions only$/);
+    const card = screen.getByText('Realized · run').closest('div');
+    expect(card?.textContent).toMatch(/-0\.01Derived · open positions only$/);
     expect(card?.textContent).not.toMatch(/0\.00/);
     unmount();
     act(() => {
@@ -249,8 +249,8 @@ describe('QA 41: fills made by REST with the order session closed', () => {
     const { unmount } = render(
       <Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />,
     );
-    const card = screen.getByText('Realized this run').closest('div');
-    expect(card?.textContent).toMatch(/^Realized this run.*n\/afills not seen here$/);
+    const card = screen.getByText('Realized · run').closest('div');
+    expect(card?.textContent).toMatch(/^Realized · run.*n\/aDerived · fills not seen here$/);
     expect(card?.getAttribute('title')).toBe(FILLS_UNSEEN);
     unmount();
     act(() => {
@@ -661,7 +661,7 @@ describe('the realized card counts every fill (QA N58)', () => {
       closed: { realised: '0', fees: '0', funding: '0' },
     });
     render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
-    const card = screen.getByText('Realized this run').closest('div');
+    const card = screen.getByText('Realized · run').closest('div');
     expect(card?.textContent).toContain('from 63 fills');
   });
 });

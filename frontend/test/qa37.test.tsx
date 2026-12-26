@@ -263,13 +263,13 @@ describe('N10: Positions figures from the collateral view, without the order ses
 });
 
 describe('N11: the rPnL column says it is net of fees', () => {
-  it('"rPnL net", titled realised minus fees', () => {
+  it('"rPnL net", titled net of fees', () => {
     const { orders } = newRunAccountView();
     render(<Positions orders={orders} market={fakeMarket('1510')} />);
     const th = screen.getByRole('columnheader', { name: 'rPnL net' });
     expect(th.getAttribute('title')).toBe(RPNL_NET_TITLE);
-    expect(RPNL_NET_TITLE).toMatch(/realised minus fees/);
+    expect(RPNL_NET_TITLE).toMatch(/net of fees, before funding/);
     expect(cells()[7]?.getAttribute('title')).toBe('3.500000 (net of fees)');
-    expect(screen.getByText(/rPnL net is realised minus\s+fees/)).toBeTruthy();
+    expect(screen.getByText(/rPnL net is realized PnL minus\s+fees/)).toBeTruthy();
   });
 });
