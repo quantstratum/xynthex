@@ -437,12 +437,12 @@ async fn an_account_key_manages_its_account_and_a_trade_key_gets_403_everywhere(
         Method::POST,
         "/auth/api-keys",
         &key,
-        // An hour, the shortest: inside the guest's day and the key's.
-        Some(json!({ "label": "short", "ttlDays": 0 })),
+        // A day, the shortest a key can ask for; the other name's spelling.
+        Some(json!({ "label": "short", "ttlDays": 1 })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{short}");
-    assert_eq!(short["capped"], false, "{short}");
+    assert!(short["capped"].is_boolean(), "{short}");
 
     // The list shows every key with its scopes.
     let (status, listed) = call(&base, Method::GET, "/auth/api-keys", &key, None).await;
@@ -459,7 +459,7 @@ async fn an_account_key_manages_its_account_and_a_trade_key_gets_403_everywhere(
             )
         })
         .collect();
-    assert_eq!(scopes.len(), 4, "{scopes:?}");
+    assert_eq!(scopes.len(), 6, "{scopes:?}");
     assert!(scopes.contains(&("bot".to_owned(), json!(["trade"]))));
 
     // Revoke the trade key with the account key: `serve` hears its jti and

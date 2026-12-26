@@ -1888,7 +1888,7 @@
             }
           },
           "503": {
-            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "description": "The account's first view of the run is not out yet (the first seconds of a run or of a new account), or the server could not ask the venue in time: `IngressFull:hub`, retry with backoff; or the run is over: `RunEnded:sealing`, `RunEnded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2024,7 +2024,7 @@
             }
           },
           "503": {
-            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "description": "The account's first view of the run is not out yet (the first seconds of a run or of a new account), or the server could not ask the venue in time: `IngressFull:hub`, retry with backoff; or the run is over: `RunEnded:sealing`, `RunEnded`.",
             "content": {
               "application/json": {
                 "schema": {
