@@ -20,6 +20,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Options chain: with All strikes the IV smile was squeezed to about 70 px. The charts keep 280 px, the
   strikes scroll in their own box, opened on the ATM, and a low window folds the charts behind a button
   (QA N122).
+- `GET /api/v1/positions` and `/equity` answered 403 `NotExternal` for the first tenths of a second of a
+  new account, as if it could not trade. Positions answer 503 `IngressFull:hub` until its first view, as at
+  the start of a run, and the equity curve is empty (QA P10).
 - `POST /auth/deposit` and the guest sign up no longer show the venue's internal address when it cannot
   be reached (QA P7).
 
