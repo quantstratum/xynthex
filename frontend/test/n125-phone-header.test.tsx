@@ -39,7 +39,9 @@ describe('the run pill of a phone', () => {
 
   it('drops the time under 480 px, but not in the last minute', () => {
     const css = read('App.module.css');
-    expect(css).toMatch(/@media \(width < 480px\) \{\s*\.bar \.countdown \{\s*display: none;/);
+    expect(css).toMatch(
+      /@media \(width < 480px\) \{\s*\.bar \.brand \{\s*display: none;\s*\}\s*\.bar \.countdown \{\s*display: none;/,
+    );
     expect(css).toMatch(/\.runState\[data-final='true'\] \.countdown \{\s*display: inline;/);
   });
 });

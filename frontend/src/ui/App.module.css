@@ -1469,8 +1469,11 @@
 /* A phone's pill is the dot and the phase word (colour alone never says
    the phase): the time left cut the instrument's name to "XY…" (QA N127)
    and is in the mark's popover. In the last minute the time takes the
-   word's place. Header only: the login pill is untouched. */
+   word's place. The brand gives its room to the name too. Header only: the login pill is untouched. */
 @media (width < 480px) {
+  .bar .brand {
+    display: none;
+  }
   .bar .countdown {
     display: none;
   }
@@ -1510,6 +1513,10 @@
 @media (width < 360px) {
   .streamSummary {
     display: none;
+  }
+  .bar .runState {
+    gap: 4px;
+    padding: 0 6px;
   }
 }
 
