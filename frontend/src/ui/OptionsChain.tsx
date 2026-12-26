@@ -1524,7 +1524,8 @@ export function CompactChain({
                 <ForwardTag
                   forward={fAfter < 0 ? null : forward}
                   strike={shown[fAfter]?.strike ?? null}
-                  line={{ index, next: underLine }}
+                  index={index}
+                  next={underLine}
                   detailId={detailId}
                 />
               </th>
@@ -1798,7 +1799,8 @@ export function OptionsChain({
                     <ForwardTag
                       forward={fAfter < 0 ? null : forward}
                       strike={shown[fAfter]?.strike ?? null}
-                      line={{ index, next: underLine }}
+                      index={index}
+                      next={underLine}
                       detailId={detailId}
                     />
                   </th>
@@ -1967,22 +1969,25 @@ export function forwardLabel(
  * rows says where it falls, and carries no text (it covered figures). Its
  * line is kept when there is no forward, so the rows never move.
  */
-function ForwardTag({
+const ForwardTag = memo(function ForwardTag({
   forward,
   strike,
-  line,
+  index,
+  next,
   detailId,
 }: {
   forward: PublishedDecimal | null;
   /** The last strike shown before the line, or null with no line. */
   strike: PublishedDecimal | null;
-  line: ForwardLine;
+  index: PublishedDecimal | null;
+  /** The strike under the line, or null after the last. */
+  next: PublishedDecimal | null;
   /** The id of the hidden detail: the ATM strike cell is described by it. */
   detailId: string;
 }) {
   if (forward === null || strike === null)
     return <span className={styles.forwardTag} aria-hidden="true" />;
-  const l = forwardLabel(forward, strike, line);
+  const l = forwardLabel(forward, strike, { index, next });
   return (
     <span
       className={styles.forwardTag}
@@ -2001,4 +2006,4 @@ function ForwardTag({
       </span>
     </span>
   );
-}
+});

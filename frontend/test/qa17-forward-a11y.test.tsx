@@ -151,10 +151,9 @@ describe('75b: the label and the ATM pill are at least 2 px apart by every box',
   it("the label's text is a block of its 14 px", () => {
     const tag = rule(s, '.forwardTag');
     expect(tag).toMatch(/height: 14px;/);
-    expect(tag).toMatch(/font: 500 11px\/14px var\(--font-num\);/);
+    expect(tag).toMatch(/font: 400 11px\/14px var\(--font-num\);/);
     const text = rule(s, '.forwardText');
     expect(text).toMatch(/display: block;/);
-    expect(text).toMatch(/height: 14px;/);
     // The hidden detail sits inside the chip, not under it.
     const hidden = rule(s, '.forwardTag > .srOnly');
     expect(hidden).toMatch(/top: 0;/);
