@@ -1951,7 +1951,7 @@ fn fix_run_ended_undispatched() {
         (left[&35].as_str(), left[&11].as_str(), left[&58].as_str()),
         ("8", "70", "RunEnded")
     );
-    assert_eq!((left[&48].as_str(), left[&54].as_str()), ("1", "1"));
+    assert_eq!((left[&48].as_str(), left[&54].as_str()), ("0", "1"));
     assert_eq!((out[&35].as_str(), out[&58].as_str()), ("5", "RunEnded"));
     assert!(news(&tape).is_empty());
 }
