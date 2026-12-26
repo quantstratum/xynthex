@@ -899,3 +899,20 @@ table td.sideCell {
     display: none;
   }
 }
+/* Portfolio's table has three columns more: to 1536 px the levels stand one
+   over the other, so Close covers no column (QA N108). */
+@media (760px <= width < 1536px) {
+  table.positionsTable[data-wide] .tpSlCell {
+    min-width: 0;
+  }
+  table.positionsTable[data-wide] .tpSlCell > button {
+    height: auto;
+    min-height: var(--size-control-sm);
+    padding-inline: 6px;
+  }
+  table.positionsTable[data-wide] [data-slash] {
+    display: block;
+    height: 0;
+    overflow: hidden;
+  }
+}

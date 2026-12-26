@@ -268,12 +268,13 @@
   right: 0;
   bottom: 0;
   box-sizing: border-box;
-  height: 16px;
+  /* 14 px, not 16: the room between two rows' figures, none covered. */
+  height: 14px;
   padding: 0 4px;
   border-radius: var(--radius-xs);
   background: var(--bg-panel);
   color: var(--option-atm);
-  font: 500 11px/16px var(--font-num);
+  font: 500 11px/14px var(--font-num);
   white-space: nowrap;
   /* Centred on the 1 px line, half a pixel under the cell's edge. */
   transform: translateY(calc(50% + 0.5px));
@@ -281,7 +282,7 @@
 }
 .forwardText {
   display: block;
-  height: 16px;
+  height: 14px;
 }
 /* Its hidden detail (the ATM strike cell's description) inside the chip. */
 .forwardTag > .srOnly {

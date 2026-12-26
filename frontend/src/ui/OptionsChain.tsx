@@ -1896,7 +1896,13 @@ export function OptionsChain({
               // the control that opened it.
               const id = contract.id;
               requestAnimationFrame(() => {
-                document.querySelector<HTMLElement>(`[data-mark-of="${String(id)}"]`)?.focus();
+                // Another expiry is shown: its row is not there, the expiry is (QA N110).
+                (
+                  document.querySelector<HTMLElement>(`[data-mark-of="${String(id)}"]`) ??
+                  document.querySelector<HTMLElement>(
+                    '[role="group"][aria-label="expiry"] [aria-pressed="true"]',
+                  )
+                )?.focus();
               });
             }}
             onTrade={onTrade}

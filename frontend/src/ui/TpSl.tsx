@@ -1123,7 +1123,9 @@ export function TpSl({
         ) : (
           <>
             {levels[0]}
-            <span className={popover.slash}> / </span>
+            <span className={popover.slash} data-slash="">
+              {' / '}
+            </span>
             {levels[1]}
             <span className={ui.srOnly}>, TP/SL {i.symbol} position</span>
           </>

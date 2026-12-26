@@ -27,6 +27,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 - The key form, the instrument picker and the ticket's fields are aligned; Export CSV looks like a
   button.
 
+### Fixed
+
+- In Portfolio at 1440 px, Close no longer covers the liquidation price (QA N108), and on a phone it no
+  longer covers a refused TP/SL's text (QA N109).
+- Closing a contract while another expiry is shown leaves the focus on that expiry (QA N110).
+- The fills table can be scrolled with the keyboard in every browser (QA N111).
+
 ## [1.2.57] - 2026-12-26
 
 ### Added

@@ -635,7 +635,7 @@ function FillsPanel({ market, orders }: { market: MarketClient; orders: OrdersCl
   const provisionalId = useId();
   return (
     <section className={`${ui.panel} ${styles.panel}`} aria-label="fills panel">
-      <div className={ui.tabs}>
+      <div className={`${ui.tabs} ${styles.fillsTabs}`}>
         <Tab on label="Fills" count={n} />
         <span className={ui.spacer} />
         {/* What the list covers, not a filter: the client holds this run's fills only. */}

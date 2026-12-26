@@ -3217,7 +3217,7 @@ export function Positions({
       {list.length === 0 ? (
         <p className={ui.empty}>{emptyText('positions', only, market)}</p>
       ) : (
-        <table className={`${ui.table} ${styles.positionsTable}`}>
+        <table className={`${ui.table} ${styles.positionsTable}`} data-wide={wide ? '' : undefined}>
           <thead>
             <tr>
               <th>Instrument</th>
@@ -3739,7 +3739,8 @@ function WideFills({
   empty: string;
 }) {
   return (
-    <section aria-label="fills">
+    // It scrolls sideways on a phone: a Tab stop (Safari does not make one, QA N111).
+    <section aria-label="fills" tabIndex={0}>
       <KeptNote shown={list.length} total={total} csv />
       {list.length > 0 && unseen && <p className={styles.note}>{FILLS_UNSEEN}.</p>}
       {list.length === 0 ? (

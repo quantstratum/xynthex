@@ -666,9 +666,9 @@ describe('74: the forward label beside the ATM pill', () => {
     expect(rule(s, ".table td[data-forward-edge='bottom'] .atmPill")).toMatch(
       /transform: translateY\(-1px\);/,
     );
-    // The label: 16 px at the line's right end, centred on the line, taking the pointer for its title.
+    // The label: 14 px at the line's right end, centred on the line, taking the pointer for its title.
     const tag = rule(s, '.forwardTag');
-    expect(tag).toMatch(/height: 16px;/);
+    expect(tag).toMatch(/height: 14px;/);
     expect(tag).toMatch(/right: 0;/);
     expect(tag).toMatch(/transform: translateY\(calc\(50% \+ 0\.5px\)\);/);
     expect(tag).not.toMatch(/pointer-events: none;/);

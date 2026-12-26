@@ -161,15 +161,15 @@ describe('71: the forward label covers no cell text', () => {
     });
   }
 
-  it('the label is 16 px at the right end of the line, on the panel colour', () => {
+  it('the label is 14 px at the right end of the line, on the panel colour', () => {
     const s = css('OptionsChain.module.css');
     const tag = rule(s, '.forwardTag');
     // An overlay: no height (68 still holds); it takes the pointer for its
     // own tooltip (QA 74).
     expect(tag).toMatch(/position: absolute;/);
     expect(tag).not.toMatch(/pointer-events: none;/);
-    expect(tag).toMatch(/height: 16px;/);
-    expect(tag).toMatch(/font: 500 11px\/16px var\(--font-num\);/);
+    expect(tag).toMatch(/height: 14px;/);
+    expect(tag).toMatch(/font: 500 11px\/14px var\(--font-num\);/);
     expect(tag).toMatch(/background: var\(--bg-panel\);/);
     expect(tag).toMatch(/box-sizing: border-box;/);
     expect(tag).toMatch(/transform: translateY\(calc\(50% \+ 0\.5px\)\);/);

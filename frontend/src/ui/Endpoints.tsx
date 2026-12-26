@@ -92,7 +92,7 @@ export function Endpoints({
   list,
   className,
   title = 'Connect your client',
-  note = 'One account token for every protocol',
+  note = 'One API key for every protocol',
   docs,
 }: {
   list: readonly Endpoint[];
