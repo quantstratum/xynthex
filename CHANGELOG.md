@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.64] - 2026-12-26
+
 ### Changed
 
 - Portfolio: the equity curve is a neutral line whether it rises or falls; only the change's figure has a
