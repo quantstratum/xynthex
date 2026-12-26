@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.61] - 2026-12-26
+
 ### Fixed
 
 - In Portfolio at 320 px, Modify and Cancel no longer cover the end of a three figure quantity beside a
