@@ -63,3 +63,16 @@
   font-size: 12px;
   line-height: 16px;
 }
+/* A phone: across the window, under the bar (centred on the pill, it ran
+   past the right edge). */
+@media (width < 640px) {
+  .popover {
+    position: fixed;
+    top: 52px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
+}
