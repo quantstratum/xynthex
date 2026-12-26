@@ -1593,9 +1593,12 @@
     height: 230px;
     overflow: hidden;
   }
+  /* At their own size, the part of the picture where the run starts. */
   .backdropBars {
-    width: 100%;
-    height: 100%;
+    top: -610px;
+    bottom: auto;
+    width: 990px;
+    height: 1000px;
   }
   .backdropFade {
     background: linear-gradient(

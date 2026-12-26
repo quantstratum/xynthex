@@ -922,7 +922,8 @@ table td.sideCell {
 /* On a phone an order's actions stand one over the other, so its price and
    quantity are in view beside them. */
 @media (width < 760px) {
-  .actions > button {
+  .actions > button,
+  .actions[data-sticky='end'] > button + button {
     display: flex;
     width: 100%;
     margin: 6px 0;
