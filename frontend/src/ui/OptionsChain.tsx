@@ -1142,7 +1142,8 @@ const Smile = memo(function Smile({
               </div>
             )}
           </div>
-          <dl className={styles.smileStats}>
+          {/* Scrolls at the panel's floor with nothing to focus inside: in the tab order, as the term rows. */}
+          <dl className={styles.smileStats} tabIndex={0} aria-label="smile figures">
             <div>
               <dt>ATM IV</dt>
               <dd className={styles.statValue}>{formatPercentGeometry(atm, 1)}</dd>

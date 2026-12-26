@@ -584,6 +584,9 @@
   min-height: 0;
   overflow-y: auto;
 }
+.smileStats:focus-visible {
+  outline-offset: -2px;
+}
 /* Under the smile: the strikes it leaves out. */
 .undrawn {
   flex: none;
