@@ -1836,6 +1836,15 @@ fn with_view(
     }
 }
 
+/// The instrument id of a path (QA P4).
+fn instrument_path(raw: &str) -> Result<u32, Rejection> {
+    raw.parse::<u32>().map_err(|_| -> Rejection {
+        Box::new(
+            BadParam::new("id", "an instrument id, a decimal integer 0 to 4294967295").response(),
+        )
+    })
+}
+
 fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
     let id = InstrumentId(id);
     if m.state().instruments.contains_key(&id) {
@@ -2088,7 +2097,7 @@ async fn rest_index(
     params(shapes::InstrumentPath),
     responses(
         (status = 200, description = "The definition.", body = shapes::InstrumentAnswer),
-        (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 400, description = "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "id", "detail": "an instrument id, a decimal integer 0 to 4294967295"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2099,10 +2108,10 @@ async fn rest_index(
 async fn rest_instrument(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(id): Path<u32>,
+    Path(id): Path<String>,
 ) -> Response {
     with_view(&s, &headers, |m| {
-        let id = instrument_or_404(m, id)?;
+        let id = instrument_or_404(m, instrument_path(&id)?)?;
         Ok(json!({ "instrument": m.definition(id) }))
     })
 }
@@ -2117,7 +2126,7 @@ async fn rest_instrument(
     params(shapes::InstrumentPath),
     responses(
         (status = 200, description = "The book.", body = shapes::BookAnswer),
-        (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 400, description = "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "id", "detail": "an instrument id, a decimal integer 0 to 4294967295"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2128,10 +2137,10 @@ async fn rest_instrument(
 async fn rest_book(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(id): Path<u32>,
+    Path(id): Path<String>,
 ) -> Response {
     with_view(&s, &headers, |m| {
-        let id = instrument_or_404(m, id)?;
+        let id = instrument_or_404(m, instrument_path(&id)?)?;
         // One part: REST answers the whole book at once.
         let parts = m.book(id, usize::MAX).unwrap_or_default();
         Ok(json!({ "book": parts.into_iter().next() }))
@@ -2148,7 +2157,7 @@ async fn rest_book(
     params(shapes::InstrumentPath, shapes::TradesQuery),
     responses(
         (status = 200, description = "The trades.", body = shapes::TradesAnswer),
-        (status = 400, description = "`limit` is not an integer from 0 to the trades kept (`Unsupported`), or the id is not a `u32` (plain text).", content((shapes::ErrorBody = "application/json", example = json!({"reason": "Unsupported"})), (String = "text/plain"))),
+        (status = 400, description = "`limit` is not an integer from 0 to the trades kept, or the id is not a `u32`: `Unsupported`, with `param` (`limit` or `id`) and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "0 to the trades kept per instrument (1000 by default)"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2159,16 +2168,24 @@ async fn rest_book(
 async fn rest_trades(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(id): Path<u32>,
+    Path(id): Path<String>,
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Response {
     let kept = s.cfg.trades_kept;
     with_view(&s, &headers, |m| {
-        let id = instrument_or_404(m, id)?;
+        let id = instrument_or_404(m, instrument_path(&id)?)?;
         let limit = match q.get("limit").map(|v| v.parse::<usize>()) {
             None => kept,
             Some(Ok(n)) if n <= kept => n,
-            Some(_) => return Err(Box::new(error(StatusCode::BAD_REQUEST, "Unsupported"))),
+            Some(_) => {
+                return Err(Box::new(
+                    BadParam::new(
+                        "limit",
+                        "0 to the trades kept per instrument (1000 by default)",
+                    )
+                    .response(),
+                ));
+            }
         };
         let trades: Vec<Value> = m.state().instruments[&id]
             .trades
@@ -2688,7 +2705,7 @@ async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respons
     params(shapes::InstrumentPath),
     responses(
         (status = 200, description = "The last funding record and the prediction.", body = shapes::FundingAnswer),
-        (status = 400, description = "The id is not a `u32`: a plain text answer.", content_type = "text/plain", body = String),
+        (status = 400, description = "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "id", "detail": "an instrument id, a decimal integer 0 to 4294967295"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2699,10 +2716,10 @@ async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Respons
 async fn rest_funding(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Path(id): Path<u32>,
+    Path(id): Path<String>,
 ) -> Response {
     with_view(&s, &headers, |m| {
-        let id = instrument_or_404(m, id)?;
+        let id = instrument_or_404(m, instrument_path(&id)?)?;
         let st = m.state();
         let view = &st.instruments[&id];
         let f = view.funding.clone();

@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- REST: an instrument id that is not a number is answered with the JSON of the other bad parameters
+  (`reason`, `param` and `detail`), no longer with plain text; `GET /api/v1/trades/{id}` also names a
+  bad `limit` (QA P4).
+
 ## [1.2.61] - 2026-12-26
 
 ### Fixed

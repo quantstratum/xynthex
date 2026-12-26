@@ -1295,14 +1295,21 @@ fn the_openapi_document_describes_the_real_answers() {
         assert_eq!(code, want, "{url}");
         conforms(&doc, path, code, &body);
     }
-    // A path id that is not a `u32`: the documented plain text 400.
-    let (code, content_type, _) = http_raw(addr, "/api/v1/book/abc", Some("operator-token"));
-    assert_eq!(code, 400);
-    assert!(content_type.starts_with("text/plain"), "{content_type}");
-    assert!(
-        doc["paths"]["/api/v1/book/{id}"]["get"]["responses"]["400"]["content"]["text/plain"]
-            .is_object()
-    );
+    // The JSON of a parameter that is not valid names it (QA P4).
+    for (path, url, param) in [
+        ("/api/v1/book/{id}", "/api/v1/book/abc", "id"),
+        ("/api/v1/trades/{id}", "/api/v1/trades/abc", "id"),
+        ("/api/v1/trades/{id}", "/api/v1/trades/1?limit=-1", "limit"),
+    ] {
+        let (code, body) = http_as(addr, url, "operator-token");
+        assert_eq!(
+            (code, &body["reason"], &body["param"]),
+            (400, &json!("Unsupported"), &json!(param)),
+            "{url}: {body}"
+        );
+        assert!(body["detail"].is_string(), "{url}: {body}");
+        conforms(&doc, path, code, &body);
+    }
     server.stop();
     drop(sender);
     let _ = hub.join();
