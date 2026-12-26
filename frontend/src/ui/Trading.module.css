@@ -906,6 +906,9 @@ table td.sideCell {
     min-width: 0;
   }
   table.positionsTable[data-wide] .tpSlCell > button {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
     height: auto;
     min-height: var(--size-control-sm);
     padding-inline: 6px;
