@@ -1889,8 +1889,9 @@ fn fix_8_fill_maker_taker() {
     drop(h.finish(2));
 }
 
-/// fix_run_ended: after the run ended, a `D` on a session still connected
-/// is answered `RunEnded`, untaped.
+/// fix_run_ended (12.3): when the run ends, a session still connected gets
+/// a `Logout` with `RunEnded`; a `D` that reaches the edge before it is
+/// answered `RunEnded`, untaped.
 #[test]
 fn fix_run_ended() {
     let mut h = Harness::new(1, Duration::from_secs(10), false);
@@ -1898,12 +1899,60 @@ fn fix_run_ended() {
     let mut t = rt.block_on(Trader::logon(&h, CLIENT_A));
     h.operator.stop().unwrap();
     let tape = h.driver.take().unwrap().join().unwrap();
-    let m = rt.block_on(async {
+    let end = rt.block_on(async {
         t.send("D", &refs(&d("50", "1", "1", "2", Some("0.05"), None)))
             .await;
+        loop {
+            let m = t.next().await;
+            assert_eq!(m[&58], "RunEnded");
+            if m[&35] == "5" {
+                break;
+            }
+            assert_eq!(m[&150], "8");
+        }
+        t.bye().await
+    });
+    assert_eq!(end, ConnectionEnd::Closed(CloseReason::Logout));
+    assert!(news(&tape).is_empty());
+}
+
+/// fix_run_ended_undispatched (4.3, 12.3): a `D` pushed and not dispatched
+/// when the run ends is answered `RunEnded`, then the `Logout` comes; it is
+/// not taped. With an allowance of one, the second `D`'s `IngressFull` says
+/// that the first is in the queue.
+#[test]
+fn fix_run_ended_undispatched() {
+    let limits = IngressLimits::new(64, 8, 1).unwrap();
+    let mut h = Harness::with_limits(1, Duration::from_secs(10), false, limits);
+    let rt = rt();
+    let mut t = rt.block_on(Trader::logon(&h, CLIENT_A));
+    h.gate.set(true);
+    let full = rt.block_on(async {
+        for cl in ["70", "71"] {
+            t.send("D", &refs(&d(cl, "1", "1", "2", Some("0.05"), None)))
+                .await;
+        }
         t.next().await
     });
-    assert_eq!((m[&150].as_str(), m[&58].as_str()), ("8", "RunEnded"));
+    assert_eq!(
+        (full[&11].as_str(), full[&58].as_str()),
+        ("71", "IngressFull")
+    );
+    h.operator.stop().unwrap();
+    h.gate.set(false);
+    let tape = h.driver.take().unwrap().join().unwrap();
+    let (left, out) = rt.block_on(async {
+        let left = t.next().await;
+        let out = t.next().await;
+        t.bye().await;
+        (left, out)
+    });
+    assert_eq!(
+        (left[&35].as_str(), left[&11].as_str(), left[&58].as_str()),
+        ("8", "70", "RunEnded")
+    );
+    assert_eq!((left[&48].as_str(), left[&54].as_str()), ("0", "1"));
+    assert_eq!((out[&35].as_str(), out[&58].as_str()), ("5", "RunEnded"));
     assert!(news(&tape).is_empty());
 }
 
@@ -2523,6 +2572,73 @@ fn fix_u1_replay_as_of() {
     let end = answer.last().unwrap();
     assert_eq!(end[&20002], end[&20007], "{end:?}");
     drop(h.finish(3));
+}
+
+/// fix_u1_unknown_instrument (12.8): the account's store holds the refusal
+/// of an order another protocol sent on an instrument that does not exist.
+/// The recovery writes it without `Symbol (55)` and goes on to its end, and
+/// the session's own reports follow (QA P2: both queues stopped there).
+#[test]
+fn fix_u1_unknown_instrument() {
+    use xynthex_core::orders::{NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, Side, Tif};
+    let h = Harness::new(2, Duration::from_secs(10), false);
+    let proof = Credentials::new([(EXT, SECRET.as_bytes().to_vec())])
+        .unwrap()
+        .authenticate(EXT, SECRET.as_bytes())
+        .unwrap();
+    let missing = xynthex_types::InstrumentId(99_999);
+    let xynthex_gateway::registry::LogonOutcome::Opened(other) =
+        h.registry.logon(proof, None).unwrap().wait()
+    else {
+        panic!("the other protocol's session opens")
+    };
+    other
+        .command(
+            OrderCommand::New(NewOrder {
+                flags: OrderFlags::NONE,
+                owner: Owner::Session(other.id()),
+                account: EXT,
+                cl_ord_id: xynthex_types::ClOrdId(7),
+                instrument: missing,
+                side: Side::Buy,
+                qty: xynthex_types::Lots(1),
+                kind: OrderKind::Limit {
+                    price: xynthex_types::Ticks(100),
+                    tif: Tif::Gtc,
+                },
+            }),
+            xynthex_gateway::registry::RequestRef {
+                opaque: b"ws:1".to_vec(),
+                instrument: Some(missing),
+                side: Some(Side::Buy),
+            },
+        )
+        .unwrap();
+    while other.in_flight() > 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (answer, ack) = rt().block_on(async {
+        let mut a = Trader::logon(&h, CLIENT_A).await;
+        let answer = tokio::time::timeout(Duration::from_secs(30), a.recover("r1", 1))
+            .await
+            .expect("the recovery ends");
+        a.send("D", &refs(&future("90", "1", "1", None))).await;
+        let ack = a.next().await;
+        a.bye().await;
+        (answer, ack)
+    });
+    let refused = answer
+        .iter()
+        .find(|m| m[&35] == "8" && m[&150] == "8")
+        .expect("the refusal");
+    assert_eq!(
+        (refused[&48].as_str(), refused[&58].as_str()),
+        ("99999", "UnknownInstrument")
+    );
+    assert!(!refused.contains_key(&55));
+    assert_eq!((ack[&150].as_str(), ack[&11].as_str()), ("0", "90"));
+    drop(other);
+    drop(h.finish(2));
 }
 
 /// fix_u1_gap (12.8, S7): a store keeping 2 records. A request from 1 is

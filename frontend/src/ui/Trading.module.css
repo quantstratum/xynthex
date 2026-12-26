@@ -962,3 +962,15 @@ table td.sideCell {
     letter-spacing: 0;
   }
 }
+/* The narrowest: a price of 1,000 or more leaves a three figure quantity
+   whole (QA N115). */
+@media (width < 360px) {
+  td:has(~ .actions),
+  th:has(~ [data-sticky='end']) {
+    padding-inline: 2px;
+  }
+  td:has(~ .actions):first-child,
+  th:has(~ [data-sticky='end']):first-child {
+    padding-left: 4px;
+  }
+}
