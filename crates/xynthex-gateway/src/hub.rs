@@ -559,6 +559,8 @@ impl Hub {
                 let _ = reply.try_send(answer);
             }
             HubRequest::Positions { account, reply } => {
+                // Registered, not opened yet: no view yet, not "no account" (QA P10).
+                self.await_views(account);
                 let answer = self.held.has_feed(account).then(|| PositionsState {
                     view: self.held.last_sent(account),
                     specs: self.held.specs(),
@@ -581,6 +583,7 @@ impl Hub {
                 let _ = reply.try_send(answer);
             }
             HubRequest::Equity { account, reply } => {
+                self.await_views(account);
                 let answer = self
                     .held
                     .has_feed(account)
@@ -1309,5 +1312,55 @@ mod tests {
         assert!(!held.add_account(GUEST, 2));
         held.seal();
         assert!(!held.add_account(AccountId(43), 1), "after the seal");
+    }
+
+    /// QA P10: positions and the equity curve asked before the open is
+    /// committed: no view yet, not an account that cannot trade.
+    #[test]
+    fn a_registered_account_has_its_paths_before_its_open_is_committed() {
+        let (_ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), SimTime(0), (), []);
+        let feed = ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Listed,
+            latency: LatencyModel::Fixed(SimDuration(0)),
+            conflation: Conflation::EveryDelta,
+        };
+        let ask = |positions: bool| {
+            let mut hub = Hub::new(Arc::clone(&registry))
+                .with_feeds(
+                    std::slice::from_ref(&feed),
+                    [],
+                    TRADES_KEPT,
+                    COLLATERAL_HELD,
+                )
+                .expect("feeds");
+            if positions {
+                let (tx, rx) = sync_channel(1);
+                hub.on_request(HubRequest::Positions {
+                    account: GUEST,
+                    reply: tx,
+                });
+                rx.try_recv().expect("answered").map(|s| s.view.is_none())
+            } else {
+                let (tx, rx) = sync_channel(1);
+                hub.on_request(HubRequest::Equity {
+                    account: GUEST,
+                    reply: tx,
+                });
+                rx.try_recv().expect("answered").map(|e| e.is_empty())
+            }
+        };
+        assert_eq!((ask(true), ask(false)), (None, None), "not registered");
+        assert!(registry.register_account(ExternalAccount {
+            account: GUEST,
+            cash: CashQ(5),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions: 2,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }));
+        assert_eq!((ask(true), ask(false)), (Some(true), Some(true)));
     }
 }

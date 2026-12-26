@@ -470,7 +470,9 @@ pub struct AccountAnswer {
     pub seq: Digits,
     /// That input's simulated time, ns.
     pub t: Digits,
-    /// The number of open positions at `seq`.
+    /// The number of open positions at `seq`. Not known, and may read `0` or
+    /// less than the account holds, while `collateral` is `null` (the first
+    /// seconds of a run): read it once `collateral` is there.
     pub position_count: u64,
     /// The last released collateral view's totals; `null` before the first.
     #[schema(required = true)]

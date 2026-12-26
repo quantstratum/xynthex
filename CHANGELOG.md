@@ -8,6 +8,32 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Portfolio: the equity curve is a neutral line whether it rises or falls; only the change's figure has a
+  colour (design G8).
+- Order book: on a tablet and a phone the grouping stands beside the sides' icons, at the right of their
+  line, in line with the columns (design D29).
+- The API document says that `positionCount` of `GET /api/v1/account` is not known while `collateral` is
+  null, the first seconds of a run (QA P9).
+- An API key that expires closes its open WebSocket, FIX and SBE sessions within about a second, as a
+  revoked key does, with the reason `NotAuthorized:expired`; they stayed open (QA P8).
+
+### Fixed
+
+- On a tablet (760 to 900 px) the account panel cut its selected tab ("Open o"): its actions take a
+  second row there (QA N123).
+- Account events: the SESSION row took the time the tab was first opened, after the fills it came before
+  (QA N124).
+- Options chain: with All strikes the IV smile was squeezed to about 70 px. The charts keep 280 px, the
+  strikes scroll in their own box, opened on the ATM, and a low window folds the charts behind a button
+  (QA N122).
+- `GET /api/v1/positions` and `/equity` answered 403 `NotExternal` for the first tenths of a second of a
+  new account, as if it could not trade. Positions answer 503 `IngressFull:hub` until its first view, as at
+  the start of a run, and the equity curve is empty (QA P10).
+- `POST /auth/deposit` and the guest sign up no longer show the venue's internal address when it cannot
+  be reached (QA P7).
+
 ## [1.2.63] - 2026-12-26
 
 ### Fixed
