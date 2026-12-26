@@ -1301,6 +1301,8 @@ where
                                 reason,
                                 id: None,
                                 instrument: None,
+                                req_id: None,
+                                cl_ord_id: None,
                             };
                             let _ = write(tx, frame.to_json(), cfg.write_timeout).await;
                             return End::Abrupt;
@@ -1538,6 +1540,8 @@ fn wait_refused(id: u32, reason: &str) -> String {
         reason: reason.to_owned(),
         id: Some(id),
         instrument: None,
+        req_id: None,
+        cl_ord_id: None,
     }
     .to_json()
 }

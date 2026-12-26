@@ -13,6 +13,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 - REST: an instrument id that is not a number is answered with the JSON of the other bad parameters
   (`reason`, `param` and `detail`), no longer with plain text; `GET /api/v1/trades/{id}` also names a
   bad `limit` (QA P4).
+- REST: `GET /api/v1/positions` and `/api/v1/positions/{positionId}` answer 503 `IngressFull:hub` until
+  the run's first view of the account is out, a few seconds after a run starts; they answered an empty
+  list and a 404, as for an account with no positions (QA P6).
+- WebSocket: the `error` of a frame the server cannot read carries the `id`, `reqId` and `clOrdId` of
+  that frame, when they can be read (QA P5).
 
 ## [1.2.61] - 2026-12-26
 

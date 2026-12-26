@@ -240,6 +240,12 @@ pub enum Server {
         id: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instrument: Option<u32>,
+        /// The `reqId` of the frame refused, when it could be read (QA P5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<Digits>,
+        /// Its `clOrdId`, when it could be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cl_ord_id: Option<Digits>,
     },
     Subscribed {
         id: u32,

@@ -132,7 +132,8 @@ fn position(addr: SocketAddr, instrument: u32) -> Value {
     loop {
         assert!(Instant::now() < deadline, "no position in time");
         let (code, body) = http(addr, "GET", "/api/v1/positions", &Value::Null);
-        assert_eq!(code, 200, "{body}");
+        // 503 until the run's first view of the account (QA P6).
+        assert!(code == 200 || code == 503, "{code} {body}");
         if let Some(p) = body["positions"]
             .as_array()
             .and_then(|ps| ps.iter().find(|p| p["instrument"] == instrument))

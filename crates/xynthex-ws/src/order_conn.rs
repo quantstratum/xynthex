@@ -123,6 +123,8 @@ fn error(id: Option<u32>, reason: String) -> String {
         reason,
         id,
         instrument: None,
+        req_id: None,
+        cl_ord_id: None,
     }
     .to_json()
 }

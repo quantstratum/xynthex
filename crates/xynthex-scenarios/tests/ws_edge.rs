@@ -413,11 +413,24 @@ fn session_rules() {
         r,
         vec![r#"{"type":"error","reason":"UnknownInstrument","id":4,"instrument":77}"#.to_owned()]
     );
-    let u = all!(s.on_client(r#"{"type":"newOrder","reqId":"1"}"#));
-    assert_eq!(
-        u,
-        vec![r#"{"type":"error","reason":"Unsupported"}"#.to_owned()]
-    );
+    // A frame that is not of the protocol is refused with the ids it
+    // carries, if they can be read (QA P5).
+    for (sent, ids) in [
+        (r#"{"type":"newOrder","reqId":"1"}"#, r#","reqId":"1""#),
+        (
+            r#"{"type":"newOrder","reqId":"2","clOrdId":"7","qty":1}"#,
+            r#","reqId":"2","clOrdId":"7""#,
+        ),
+        (r#"{"type":"subscribe","id":5}"#, r#","id":5"#),
+        (r#"{"type":"newOrder","reqId":3}"#, ""),
+        ("not json", ""),
+    ] {
+        assert_eq!(
+            all!(s.on_client(sent)),
+            vec![format!(r#"{{"type":"error","reason":"Unsupported"{ids}}}"#)],
+            "{sent}"
+        );
+    }
     // A heartbeat when idle; none right after a frame.
     assert!(all!(s.on_tick()).is_empty());
     assert_eq!(
