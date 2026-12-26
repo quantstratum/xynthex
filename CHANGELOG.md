@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.57] - 2026-12-26
+
 ### Added
 
 - A position's TP/SL can be placed and changed from Portfolio, as in Trade.
