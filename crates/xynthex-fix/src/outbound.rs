@@ -230,6 +230,22 @@ pub fn record_instrument(record: &Record) -> Option<InstrumentId> {
     }
 }
 
+/// True when the record's message can only be written with its instrument's
+/// tick. A refusal carries no price, and the instrument it names may not
+/// exist (an order sent by WS, SBE or REST on an unknown id): it is written
+/// without the `Symbol (55)` once the hub does not know the instrument
+/// either.
+#[must_use]
+pub const fn needs_tick(record: &Record) -> bool {
+    !matches!(
+        record.output,
+        VenueOutput::Trigger(TriggerEvent::Rejected { .. })
+            | VenueOutput::Core(
+                CoreOutput::Rejected { .. } | CoreOutput::MassCancelRejected { .. }
+            )
+    )
+}
+
 /// The `8` or `9` of a stored record, or `None` for a record FIX has no
 /// message for (`Done { Filled }`, session records), that is XM4-11b's, or
 /// whose instrument `view` does not know: a price is never rendered with a
@@ -271,8 +287,8 @@ pub fn render(
     // The tick of the record's one instrument; a record with none renders
     // no price.
     let tick = match record_instrument(record) {
-        Some(id) => view.by_id(id)?.tick,
-        None => Decimal::ONE,
+        Some(id) if needs_tick(record) => view.by_id(id)?.tick,
+        _ => Decimal::ONE,
     };
     let exec_id = format!("{}.{}", record.seq, record.index);
     let (req_cl, req_orig) = record.request_ref.as_ref().map_or((None, None), ids_of);

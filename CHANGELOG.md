@@ -15,6 +15,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A FIX session open when the run ends gets a `Logout (5)` with `Text (58)` `RunEnded` before the
   connection closes, as `docs/design/gateway.md` 12.3 says; it was cut with no message (QA P1). Its
   commands that the run never dispatched are answered `RunEnded` first.
+- A FIX session no longer stops at the refusal of an order on an instrument that does not exist: a
+  report recovery (`U1`) ended there with no `U2`, and the session got no more reports (QA P2).
 - `GatewaySession::pending_commands` also returns each command.
 
 ## [1.2.60] - 2026-12-26

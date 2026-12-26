@@ -2574,6 +2574,73 @@ fn fix_u1_replay_as_of() {
     drop(h.finish(3));
 }
 
+/// fix_u1_unknown_instrument (12.8): the account's store holds the refusal
+/// of an order another protocol sent on an instrument that does not exist.
+/// The recovery writes it without `Symbol (55)` and goes on to its end, and
+/// the session's own reports follow (QA P2: both queues stopped there).
+#[test]
+fn fix_u1_unknown_instrument() {
+    use xynthex_core::orders::{NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, Side, Tif};
+    let h = Harness::new(2, Duration::from_secs(10), false);
+    let proof = Credentials::new([(EXT, SECRET.as_bytes().to_vec())])
+        .unwrap()
+        .authenticate(EXT, SECRET.as_bytes())
+        .unwrap();
+    let missing = xynthex_types::InstrumentId(99_999);
+    let xynthex_gateway::registry::LogonOutcome::Opened(other) =
+        h.registry.logon(proof, None).unwrap().wait()
+    else {
+        panic!("the other protocol's session opens")
+    };
+    other
+        .command(
+            OrderCommand::New(NewOrder {
+                flags: OrderFlags::NONE,
+                owner: Owner::Session(other.id()),
+                account: EXT,
+                cl_ord_id: xynthex_types::ClOrdId(7),
+                instrument: missing,
+                side: Side::Buy,
+                qty: xynthex_types::Lots(1),
+                kind: OrderKind::Limit {
+                    price: xynthex_types::Ticks(100),
+                    tif: Tif::Gtc,
+                },
+            }),
+            xynthex_gateway::registry::RequestRef {
+                opaque: b"ws:1".to_vec(),
+                instrument: Some(missing),
+                side: Some(Side::Buy),
+            },
+        )
+        .unwrap();
+    while other.in_flight() > 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (answer, ack) = rt().block_on(async {
+        let mut a = Trader::logon(&h, CLIENT_A).await;
+        let answer = tokio::time::timeout(Duration::from_secs(30), a.recover("r1", 1))
+            .await
+            .expect("the recovery ends");
+        a.send("D", &refs(&future("90", "1", "1", None))).await;
+        let ack = a.next().await;
+        a.bye().await;
+        (answer, ack)
+    });
+    let refused = answer
+        .iter()
+        .find(|m| m[&35] == "8" && m[&150] == "8")
+        .expect("the refusal");
+    assert_eq!(
+        (refused[&48].as_str(), refused[&58].as_str()),
+        ("99999", "UnknownInstrument")
+    );
+    assert!(!refused.contains_key(&55));
+    assert_eq!((ack[&150].as_str(), ack[&11].as_str()), ("0", "90"));
+    drop(other);
+    drop(h.finish(2));
+}
+
 /// fix_u1_gap (12.8, S7): a store keeping 2 records. A request from 1 is
 /// answered by the gap `U2` naming the oldest kept, then the records kept,
 /// then the end `U2`.

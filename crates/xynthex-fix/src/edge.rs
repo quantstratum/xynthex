@@ -27,7 +27,8 @@ use crate::definitions::{security_list, security_list_refused, security_status};
 use crate::dictionary::xynthex_fix44;
 use crate::inbound::{EdgeS1, OwnOrder, Rejected, ids_of};
 use crate::outbound::{
-    Report, end_marker, gap_marker, record_instrument, render, render_edge_reject, replayed,
+    Report, end_marker, gap_marker, needs_tick, record_instrument, render, render_edge_reject,
+    replayed,
 };
 use ironfix_core::MsgType;
 use ironfix_engine::Connection;
@@ -585,6 +586,7 @@ async fn session_loop(
             }
         }
         let mut refreshed = false;
+        let mut answered = false;
         while let Some(item) = blocked
             .take()
             .or_else(|| answer.pop_front())
@@ -599,9 +601,12 @@ async fn session_loop(
                 };
                 if !known(live) && !refreshed {
                     refreshed = true;
-                    let _ = app.refresh(live).await;
+                    answered = app.refresh(live).await;
                 }
-                if !known(live) {
+                // A refusal waits only for the hub's answer: the instrument
+                // it names may never exist (QA P2).
+                let writable = answered && !item.record().is_some_and(needs_tick);
+                if !known(live) && !writable {
                     blocked = Some(item);
                     break;
                 }
