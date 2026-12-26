@@ -33,9 +33,9 @@ pub mod reports;
 pub mod s1;
 
 pub use auth::{
-    AccountProof, AccountRole, AuthMode, Authenticated, Credentials, EmptySecret, KeyScope,
-    REVOKED_CLOSE_CODE, REVOKED_REASON, RevocationWatch, SignedTokenClaims, SignedTokenSigner,
-    SignedTokenVerifier, TokenError, TokenGrant, TokenKind,
+    AccountProof, AccountRole, AuthMode, Authenticated, Credentials, EXPIRED_REASON, EmptySecret,
+    KeyScope, REVOKED_CLOSE_CODE, REVOKED_REASON, RevocationWatch, SignedTokenClaims,
+    SignedTokenSigner, SignedTokenVerifier, TokenError, TokenGrant, TokenKind,
 };
 pub use edge_limits::{Bucket, ClassLimits, Limited, RateLimiter, RateLimits};
 pub use rate_limit::{AccountRateLimiter, RateLimitPolicy};

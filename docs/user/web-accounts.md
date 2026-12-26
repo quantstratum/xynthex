@@ -23,7 +23,8 @@ another browser or once this one has dropped the session:
 
 The token is an API key with the `trade` scope, labelled `sign-in`; it
 is listed under **API Keys**, where you can revoke it. It expires at
-the time shown beside it, even if you trade with it; the account is
+the time shown beside it, even if you trade with it, and its open
+sessions close then with `NotAuthorized:expired`; the account is
 never deleted for idleness before then.
 
 **Close the tab instead of logging out.** Logging out deletes the

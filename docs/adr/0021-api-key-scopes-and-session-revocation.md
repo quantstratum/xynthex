@@ -83,6 +83,12 @@ format changes. Revoking one key closes that key's sessions only; another
 key's session of the same account stays. Deleting a guest revokes the
 account and closes all of them. A watch is dropped with its connection.
 
+An API key that expires closes its open sessions too (added 2026-12-26): the
+verifier checks the watched keys every second, and the sessions end as in the
+table with `NotAuthorized:expired` in place of `NotAuthorized:revoked`. The web
+app's session token is not an API key: it lives minutes and only opens the
+connection.
+
 ### 4. Revocations outlive the run
 
 `serve` keeps every revocation `admin/revoke` applies in

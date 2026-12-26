@@ -173,7 +173,9 @@ describe('N44: Max keeps a cushion of 1% of the available margin', () => {
 describe('the account tabs at 320 px', () => {
   it('take the first row whole; the actions go under them', () => {
     const css = read('src/ui/Trading.module.css');
-    const at = css.indexOf('@media (width < 420px) {\n  .account > .accountBar');
+    const at = css.indexOf(
+      '@media (width < 420px), (760px <= width < 900px) {\n  .account > .accountBar',
+    );
     expect(at).toBeGreaterThan(0);
     const block = css.slice(at, css.indexOf('\n}\n', at));
     expect(block).toMatch(/\.accountBar \{\s*flex-wrap: wrap;/);

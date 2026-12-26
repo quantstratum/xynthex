@@ -152,7 +152,7 @@ describe('19: Trade and Portfolio read the same account events', () => {
     ]);
   });
 
-  it('a session opened before the market had a time takes the first time read after', () => {
+  it('a session opened before the market had a time takes the one at the next message (QA N124)', () => {
     let now: bigint | null = null;
     const { orders, s } = stream();
     orders.account.setSimClock(() => now);
@@ -161,8 +161,26 @@ describe('19: Trade and Portfolio read the same account events', () => {
       s.emit(sessionInfo);
     });
     now = 5_000_000_000n;
-    expect(orders.account.sessionOpenedAt()).toBe(5_000_000_000n);
+    // A message after the open dates it, with no view asking.
+    act(() => {
+      s.emit({
+        type: 'orderAccepted',
+        ...stored(1),
+        orderId: '5001',
+        clOrdId: '1',
+        instrument: 42,
+        side: 'buy',
+        cumQty: '0',
+        cumCash: '0',
+        leaves: '1',
+        status: 'new',
+        limit: '3000',
+        reqRef: '1',
+        reqSession: 3,
+      });
+    });
     now = 9_000_000_000n;
+    expect(orders.account.sessionOpenedAt()).toBe(5_000_000_000n);
     expect(orders.account.sessionOpenedAt()).toBe(5_000_000_000n);
     act(() => {
       s.drop();

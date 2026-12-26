@@ -269,8 +269,10 @@ function EquityCurve({ orders }: { orders: OrdersClient }) {
             {
               label: 'equity',
               values: h.map((p) => geo(p.equity)),
-              stroke: 'var(--buy-default)',
-              fill: 'var(--buy-subtle)',
+              // Neutral whether it rises or falls: the change's figure has the colour (QA G8).
+              stroke: 'var(--text-secondary)',
+              width: 1.5,
+              fill: 'var(--chart-equity-fill)',
             },
             {
               label: 'start',

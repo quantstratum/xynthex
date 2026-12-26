@@ -325,18 +325,23 @@
   grid-template-columns: minmax(0, 1fr) 360px;
   gap: 4px;
   /* The smile and the term structure take the column's height left under
-     the chain: they grow to its bottom on a tall screen and shrink on a
-     short one (the term rows scroll under the chart), down to the
-     smile's floor, under which the column scrolls rather than cutting
-     them. The floor is the smile's tabs, legend and 120 px plot with its
-     axis: 240 px overflowed a 1440 x 757 screen by 39 px, and the edge
-     cut the strikes' commas ("1,000" read "1.000", QA 39). */
+     the chain, never less than 280 px: about 220 px of plot under the tabs
+     (QA N122). When the rows need more than what is left, they scroll in
+     their own box (.wideRows), so nothing runs under the fold. */
   flex: 1 1 0;
   grid-template-rows: minmax(0, 1fr);
-  /* 150 px (QA 55): the charts size to their panels, so a 40 px notice
-     over a 1440 x 757 screen shrinks them rather than push their x axes
-     under the fold. */
-  min-height: 150px;
+  min-height: 280px;
+}
+/* A window too low for both: the headers only, with a button to open them. */
+.lower[data-folded='true'] {
+  flex: none;
+  min-height: 0;
+}
+.foldIcon {
+  display: inline-flex;
+}
+.foldIcon[data-up='true'] {
+  transform: rotate(180deg);
 }
 .smile,
 .term {
@@ -579,10 +584,17 @@
   min-height: 0;
   overflow-y: auto;
 }
+.smileStats:focus-visible {
+  outline-offset: -2px;
+}
 /* Under the smile: the strikes it leaves out. */
 .undrawn {
   flex: none;
   margin: 0;
+  /* One line; its title holds the whole text. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tooltip {
   position: absolute;
@@ -819,6 +831,35 @@
   .wideRows .table th.strikeHead,
   .wideRows .table td.strike {
     width: 76px;
+  }
+}
+
+/* Beside the charts, the chain gives way to them and its rows scroll in
+   their own box, under a header that stays (QA N122). The floor holds with
+   the charts opened on a low window: the column scrolls then. */
+@media screen and (width >= 1024px) {
+  .chain {
+    flex: 0 1 auto;
+    min-height: 276px;
+  }
+  .chain > :not(.wideRows) {
+    flex: none;
+  }
+  .wideRows {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    /* The rows update in place: the browser never moves the scroll for them. */
+    overflow-anchor: none;
+  }
+  .wideRows thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--bg-panel);
+  }
+  .wideRows thead th.strikeHead {
+    background: var(--bg-inset);
   }
 }
 

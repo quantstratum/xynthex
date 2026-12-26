@@ -82,6 +82,8 @@
   --chart-axis: #858d9b;
   --chart-band: #8a92a0;
   --chart-band-fill: #8a92a00f;
+  /* --text-secondary at 8%. */
+  --chart-equity-fill: #b3b9c414;
   --chart-ema-fast: #f5b83d;
   --chart-ema-slow: #33c7e0;
   --chart-vwap: #b3a8ff;
@@ -208,6 +210,7 @@
   --chart-axis: #5f6673;
   --chart-band: #8a92a0;
   --chart-band-fill: #8a92a014;
+  --chart-equity-fill: #474e5b14;
   --chart-ema-fast: #8b6205;
   --chart-ema-slow: #0c7486;
   --chart-vwap: #5a47e0;

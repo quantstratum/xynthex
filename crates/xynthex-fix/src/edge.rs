@@ -516,17 +516,15 @@ async fn session_loop(
     tokio::pin!(run_end);
     let mut ended = false;
     loop {
-        // The logon's token was revoked (issue #26): the session is closed
+        // The logon's token was revoked (issue #26) or expired: the session is closed
         // `Operator` and the client logged out with the reason.
-        if live
+        if let Some(reason) = live
             .revocation
             .as_ref()
-            .is_some_and(xynthex_gateway::auth::RevocationWatch::is_revoked)
+            .and_then(xynthex_gateway::auth::RevocationWatch::ended)
         {
             close_off_runtime(&live.gateway, CloseReason::Operator);
-            let _ = connection
-                .logout_with_text(xynthex_gateway::auth::REVOKED_REASON)
-                .await;
+            let _ = connection.logout_with_text(reason).await;
             connection.wait_closed().await;
             listing.close();
             return;

@@ -25,8 +25,8 @@ use xynthex_driver::scheduler::{
 use xynthex_driver::session::{IngressSession, core_input};
 use xynthex_fix::{ConnectionEnd, FixConfig, FixEdge, close_reason_of};
 use xynthex_gateway::auth::{
-    AccountRole, REVOKED_REASON, SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier,
-    TokenKind, default_scopes, now_unix_secs,
+    AccountRole, EXPIRED_REASON, REVOKED_REASON, SignedTokenClaims, SignedTokenSigner,
+    SignedTokenVerifier, TokenKind, default_scopes, now_unix_secs,
 };
 use xynthex_gateway::hub::{InlineHub, VenueOutputs};
 use xynthex_gateway::{Credentials, ExternalAccount, Registry};
@@ -937,20 +937,21 @@ fn fix_close_reasons() {
 #[test]
 fn fix_revoked_key_logs_its_session_out() {
     let signer = SignedTokenSigner::from_bytes(&[5_u8; 32]);
-    let verifier = signer.verifier();
-    let key = |jti: &str| {
+    let verifier = signer.verifier().closing_expired().expect("thread");
+    let key_for = |jti: &str, secs: u64| {
         signer
             .sign(&SignedTokenClaims {
                 sub: "u".into(),
                 account_id: EXT.0,
                 role: AccountRole::MarketMaker,
                 kind: TokenKind::ApiKey,
-                exp: now_unix_secs() + 3_600,
+                exp: now_unix_secs() + secs,
                 jti: jti.into(),
                 scopes: default_scopes(),
             })
             .unwrap()
     };
+    let key = |jti: &str| key_for(jti, 3_600);
     let h = Harness::signed(2, verifier.clone());
     rt().block_on(async {
         let (mut a, a_task) = connect(&h);
@@ -991,6 +992,26 @@ fn fix_revoked_key_logs_its_session_out() {
         again.closed().await;
         assert_eq!(again_task.await.unwrap(), ConnectionEnd::Refused);
 
+        // A key that expires logs its session out too (QA P8).
+        let (mut c, c_task) = connect(&h);
+        c.send(&logon(CLIENT_A, 1, &[], &key_for("key-c", 2), true))
+            .await;
+        assert_eq!(c.recv().await.expect("C's ack")[&35], "A");
+        let out = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let m = c.recv().await.expect("a Logout");
+                if m[&35] == "5" {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("logged out within seconds of the expiry");
+        assert_eq!(out[&58], EXPIRED_REASON);
+        c.send(&frame("5", CLIENT_A, 2, &[])).await;
+        c.closed().await;
+        let _ = c_task.await;
+
         verifier.revoke_account(EXT);
         let out = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -1009,7 +1030,11 @@ fn fix_revoked_key_logs_its_session_out() {
     });
     assert_eq!(
         closes(&h.finish(2)),
-        [CloseReason::Operator, CloseReason::Operator]
+        [
+            CloseReason::Operator,
+            CloseReason::Operator,
+            CloseReason::Operator
+        ]
     );
 }
 

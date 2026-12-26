@@ -1775,7 +1775,9 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     let shared_verifier = match cfg.gateway.signed_auth_public_key {
         Some(key) => Some(
             xynthex_gateway::auth::SignedTokenVerifier::from_bytes(&key)
-                .map_err(|_| ServeError::Config("signed_auth.key"))?,
+                .map_err(|_| ServeError::Config("signed_auth.key"))?
+                .closing_expired()
+                .map_err(|_| ServeError::Config("signed_auth: no key expiry thread"))?,
         ),
         None => None,
     };

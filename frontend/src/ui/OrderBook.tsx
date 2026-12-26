@@ -361,7 +361,7 @@ export function OrderBook({
         <StaleBadge store={store} compact />
         {/* The trades have no sides to show nor levels to group (QA N106). */}
         {shown !== 'trades' && (
-          <>
+          <span className={styles.bookTools}>
             {/* Told apart by shape, not by colour alone (QA D28): the bars are
                 where that side stands in the ladder. */}
             {view('both', 'show both sides', ['ask', 'ask', null, 'bid', 'bid'])}
@@ -382,7 +382,7 @@ export function OrderBook({
                 </option>
               ))}
             </select>
-          </>
+          </span>
         )}
       </div>
       <div
