@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.63] - 2026-12-26
+
 ### Fixed
 
 - Orders no longer wait up to 0.3 s behind the option marks of each second: the marks compute the
