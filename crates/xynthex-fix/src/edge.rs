@@ -477,7 +477,7 @@ fn undispatched(live: &Live, owner: u32) -> Vec<Report> {
             };
             let mut report = render_edge_reject(&rejected, owner, 0);
             for (_, value) in report.fields.iter_mut().filter(|(t, _)| *t == 17) {
-                *value = format!("R{}", trace.0);
+                *value = format!("R{trace}");
             }
             report
         })
