@@ -265,6 +265,21 @@ export function AccountModal({
   // A temporary account's sign-in token, shown once (as `createdKey`).
   const [signInKey, setSignInKey] = useState<CreatedApiKey | null>(null);
   const signInBox = useRef<HTMLElement>(null);
+  // A request disables its button, which drops the focus to the page (QA
+  // N112): once it is answered, the focus goes where its answer is.
+  const createdBox = useRef<HTMLDivElement>(null);
+  const keysSection = useRef<HTMLElement>(null);
+  const focusFrom = useRef<HTMLElement | null>(null);
+  const focusNext = useRef<(() => HTMLElement | null | undefined) | null>(null);
+  useEffect(() => {
+    if (busy || focusNext.current === null) return;
+    const next = focusNext.current;
+    focusNext.current = null;
+    // Only the focus that was lost or never moved: one moved meanwhile stays.
+    const at = document.activeElement;
+    if (at === document.body || at === focusFrom.current) next()?.focus();
+  }, [busy]);
+  const copyKey = () => createdBox.current?.querySelector('button');
 
   // Admin bot config state.
   const [botCfg, setBotCfg] = useState<AdminBotConfig | null>(null);
@@ -364,11 +379,14 @@ export function AccountModal({
       setNotice(failure(null, 'Enter a label for the API key.'));
       return;
     }
+    focusFrom.current = pressed();
+    focusNext.current = () => focusFrom.current;
     setBusy(true);
     setNotice(null);
     try {
       const created = await createApiKey(label, keyRole, keyScopes);
       setCreatedKey(created);
+      focusNext.current = copyKey;
       setKeyLabel('');
       await refreshKeys();
     } catch (err) {
@@ -379,11 +397,14 @@ export function AccountModal({
   };
 
   const handleSignInToken = async () => {
+    focusFrom.current = pressed();
+    focusNext.current = () => focusFrom.current;
     setBusy(true);
     setNotice(null);
     try {
       const role = user.role === 'market_maker' ? 'market_maker' : 'retail';
       setSignInKey(await createApiKey(SIGN_IN_LABEL, role, ['trade'], SIGN_IN_TTL_DAYS));
+      focusNext.current = copyKey;
       await refreshKeys();
     } catch (err) {
       setNotice(failure(err, 'Failed to create the API key'));
@@ -394,6 +415,8 @@ export function AccountModal({
 
   const handleRevoke = async (key: ApiKeyInfo) => {
     setConfirmRevoke(null);
+    focusFrom.current = null;
+    focusNext.current = () => keysSection.current;
     setBusy(true);
     setNotice(null);
     try {
@@ -680,11 +703,18 @@ export function AccountModal({
                     </button>
                   </div>
                   {signInKey !== null && (
-                    <div className={styles.created} role="region" aria-label="API key to sign in">
+                    <div
+                      ref={createdBox}
+                      className={styles.created}
+                      role="region"
+                      aria-label="API key to sign in"
+                    >
                       <div className={styles.createdHead}>
                         <Icon name="lock" />
                         <strong>API key created</strong>
-                        <span className={`${ui.badge} ${ui.badgeBuy}`}>Shown once</span>
+                        <span className={`${ui.badge} ${ui.badgeBuy} ${styles.badgeOnce}`}>
+                          Shown once
+                        </span>
                       </div>
                       <code ref={signInBox} className={styles.tokenBox}>
                         {signInKey.token}
@@ -872,11 +902,18 @@ export function AccountModal({
               </form>
 
               {createdKey !== null && (
-                <div className={styles.created} role="region" aria-label="new API key">
+                <div
+                  ref={createdBox}
+                  className={styles.created}
+                  role="region"
+                  aria-label="new API key"
+                >
                   <div className={styles.createdHead}>
                     <Icon name="lock" />
                     <strong>API key “{createdKey.key.label}” created</strong>
-                    <span className={`${ui.badge} ${ui.badgeBuy}`}>Shown once</span>
+                    <span className={`${ui.badge} ${ui.badgeBuy} ${styles.badgeOnce}`}>
+                      Shown once
+                    </span>
                   </div>
                   <code ref={tokenBox} className={styles.tokenBox}>
                     {createdKey.token}
@@ -898,7 +935,12 @@ export function AccountModal({
                 </div>
               )}
 
-              <section className={styles.section} aria-labelledby={`${ids}-keys`}>
+              <section
+                ref={keysSection}
+                tabIndex={-1}
+                className={styles.section}
+                aria-labelledby={`${ids}-keys`}
+              >
                 {sectionTitle(`${ids}-keys`, 'Active keys')}
                 {keys !== null && keys.length === 0 ? (
                   <div className={styles.empty}>
@@ -1125,6 +1167,11 @@ function KeyTable({
       </table>
     </div>
   );
+}
+
+/** The control that has the focus, to give it back when its request fails. */
+function pressed(): HTMLElement | null {
+  return document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
 
 function KeyRows({

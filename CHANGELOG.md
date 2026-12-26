@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The forward stands under "Strike" in the chain's header; its line between the rows has no text.
+- Expand and Collapse of the account panel are an arrow under 1680 px, so the panel's tabs keep their
+  room and nothing is cut on a phone (QA N113).
+- Stacked, the sign in page's candles pass behind no text.
+
+### Fixed
+
+- Creating or revoking an API key moves the focus to the new key or to the list, not to the page
+  (QA N112).
+- On a 320 px phone the TP/SL levels and an order's price are whole beside Close and Cancel (QA N114).
+
 ## [1.2.58] - 2026-12-26
 
 ### Changed

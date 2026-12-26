@@ -115,8 +115,14 @@ describe('Sign in again later: a temporary account makes its sign-in token', () 
   it('creates a trade key up to the guest end and shows its token once, with how to use it', async () => {
     const { calls } = fakeAuth();
     render(<Harness initial={guest} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+    const create = screen.getByRole('button', { name: 'Create API key' });
+    create.focus();
+    fireEvent.click(create);
     const box = await screen.findByRole('region', { name: 'API key to sign in' });
+    // The focus goes to the new key, not to the page (QA N112).
+    await waitFor(() => {
+      expect(document.activeElement).toBe(within(box).getByRole('button', { name: 'Copy key' }));
+    });
     // The web login needs the trade scope only; the life asked is the
     // longest a guest lasts idle, which the service caps at its end.
     expect(calls.filter((c) => c.method === 'POST')).toEqual([

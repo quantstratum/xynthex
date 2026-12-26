@@ -4530,6 +4530,8 @@ export function AccountTabs({
               type="button"
               className={`${ui.button} ${ui.ghostButton} ${ui.small} ${styles.toggle}`}
               aria-expanded={!collapsed}
+              aria-label={`${collapsed ? 'Expand' : 'Collapse'} account panel`}
+              title={`${collapsed ? 'Expand' : 'Collapse'} account panel`}
               // The panel is not in the page while collapsed: no `aria-controls` (QA N47).
               {...(collapsed ? {} : { 'aria-controls': panelId })}
               onClick={() => {
@@ -4537,8 +4539,10 @@ export function AccountTabs({
                 setExpanded(collapsed);
               }}
             >
-              {collapsed ? 'Expand' : 'Collapse'}{' '}
-              <span aria-hidden="true">{collapsed ? '˄' : '˅'}</span>
+              <span className={styles.toggleWord}>{collapsed ? 'Expand' : 'Collapse'}</span>
+              <span className={styles.toggleIcon} data-up={collapsed}>
+                <Icon name="chevron-down" />
+              </span>
             </button>
           )}
         </span>
