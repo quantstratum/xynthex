@@ -100,15 +100,19 @@ export function notifyIfLive(phase: RunPhase): void {
 
 /** The element the app resets the Tab start to: its root (`data-focus-root`). */
 const FOCUS_ROOT = '[data-focus-root]';
+/** What had the focus before the modals now open, kept from one to the next. */
+const focusReturn: { to: Element | null } = { to: null };
 
 /**
  * A modal that takes the focus when it appears and gives it back when it
  * goes: to the element that had it, if that is still there and not inert,
  * else to the top of the app (its root focused and blurred), so the next
  * Tab is the skip link. The overlay was not opened by the user, so nothing
- * else would put the focus back. Returns the dialog's ref.
+ * else would put the focus back. When one modal follows another in the same
+ * commit (the end of a run, then the start of the next), the second takes
+ * over what had the focus before the first. Returns the dialog's ref.
  */
-function useModalFocus(): (el: HTMLElement | null) => void {
+export function useModalFocus(): (el: HTMLElement | null) => void {
   const before = useRef<Element | null>(null);
   useEffect(
     () => () => {
@@ -116,7 +120,11 @@ function useModalFocus(): (el: HTMLElement | null) => void {
       // Another modal that took the focus in that commit (Starting, then
       // Sealing) keeps it.
       const now = document.activeElement;
-      if (now !== null && now !== document.body) return;
+      if (now !== null && now !== document.body) {
+        if (now.closest('[aria-modal="true"]') === null) focusReturn.to = null;
+        return;
+      }
+      focusReturn.to = null;
       const was = before.current;
       if (
         was instanceof HTMLElement &&
@@ -140,7 +148,10 @@ function useModalFocus(): (el: HTMLElement | null) => void {
   );
   return useCallback((el: HTMLElement | null) => {
     if (el === null || el.contains(document.activeElement)) return;
-    before.current = document.activeElement;
+    const now = document.activeElement;
+    // On the page itself: the modal this one follows has just gone.
+    before.current = now === null || now === document.body ? focusReturn.to : now;
+    focusReturn.to = before.current;
     el.focus();
   }, []);
 }
