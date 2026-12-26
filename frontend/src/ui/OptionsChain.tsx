@@ -866,7 +866,7 @@ const Smile = memo(function Smile({
   const tabButton = (t: SmileTab, text: string) => (
     <button
       type="button"
-      {...tabProps(tab === t, panel)}
+      {...tabProps(tab === t, folded ? null : panel)}
       className={styles.panelTab}
       onClick={() => {
         setTab(t);

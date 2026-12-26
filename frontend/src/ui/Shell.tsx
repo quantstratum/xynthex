@@ -777,6 +777,27 @@ export function statusLabel(i: Pick<Instrument, 'status'>): string | null {
   return typeof i.status === 'string' ? i.status : `unknown ${i.status.unknown}`;
 }
 
+/**
+ * An instrument's name that gives way in its middle (QA N127): on a phone
+ * an option keeps its strike and right ("XYZ-20…-1300-C"), which say what
+ * is traded. The whole name stays the text read aloud and in the title.
+ */
+function SymbolName({ symbol }: { symbol: string }) {
+  const tail = /-[^-]+-[CP]$/.exec(symbol)?.[0];
+  if (tail === undefined) return <span className={ui.title}>{symbol}</span>;
+  return (
+    <span className={`${ui.title} ${styles.symbolName}`}>
+      <span className={ui.srOnly}>{symbol}</span>
+      <span className={styles.symbolHead} aria-hidden="true">
+        {symbol.slice(0, -tail.length)}
+      </span>
+      <span className={styles.symbolTail} aria-hidden="true">
+        {tail}
+      </span>
+    </span>
+  );
+}
+
 /** The instrument selector: the full navigator in a popover. */
 function InstrumentSelector({
   market,
@@ -828,7 +849,7 @@ function InstrumentSelector({
         }}
       >
         {/* The name is the visible text and what the button does (WCAG 2.5.3, label in name). */}
-        <span className={ui.title}>{i?.symbol ?? 'Instruments'}</span>{' '}
+        <SymbolName symbol={i?.symbol ?? 'Instruments'} />{' '}
         {i !== undefined && <span className={ui.badge}>{kindBadge(i)}</span>}
         {/* Not trading: the status as the picker lists it (Halted, Settling, Expired). */}
         {i !== undefined && statusLabel(i) !== null && (
@@ -948,7 +969,7 @@ export function TopBar({
         phase={phase}
         runId={market.welcomeMessage()?.runId ?? null}
         endWall={store.runStatus()?.endWall}
-        mark={note === null ? null : <RunVerificationMark note={note} />}
+        mark={note === null ? null : (left) => <RunVerificationMark note={note} left={left} />}
       />
       <span className={styles.streams}>
         <StreamIndicator

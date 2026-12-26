@@ -148,7 +148,14 @@ const readSeen = (): boolean => {
  * hover, focus or click; Escape or a click outside closes it. A 6 px dot
  * marks the pill until the menu was opened once in this browser session.
  */
-export function RunVerificationMark({ note }: { note: VerificationNote }) {
+export function RunVerificationMark({
+  note,
+  left = null,
+}: {
+  note: VerificationNote;
+  /** The time left in this run, `mm:ss`: a phone's pill leaves it out (QA N127). */
+  left?: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const [seen, setSeen] = useState(readSeen);
   /** Opened by a click: it stays when the pointer leaves. */
@@ -224,6 +231,11 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
       </button>
       {open && (
         <span id={id} role="tooltip" className={styles.popover}>
+          {left !== null && (
+            <span className={ui.caption}>
+              This run ends in <span className={ui.num}>{left}</span>
+            </span>
+          )}
           <span className={`${ui.label} ${styles.title}`}>{note.title}</span>
           {note.runs.map((r) => (
             <span key={r.id} className={styles.run}>

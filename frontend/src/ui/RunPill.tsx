@@ -43,9 +43,10 @@ export function RunStatePill({
   onEnd?: (() => void) | undefined;
   /**
    * Right after the phase, outside the live region: the verification mark
-   * of past runs (QA 55), a button with its popover.
+   * of past runs (QA 55), a button with its popover. A function gets the
+   * time left, for the popover: a phone's pill leaves it out (QA N127).
    */
-  mark?: ReactNode;
+  mark?: ReactNode | ((left: string | null) => ReactNode);
 }) {
   const [nowMs, setNowMs] = useState(() => wallNow());
   const counting = phase === 'live' && endWall !== undefined;
@@ -89,6 +90,9 @@ export function RunStatePill({
   if (latch !== latched) setLatched(latch);
   const ending = phase === 'live' && latch;
   const over = left !== null && !left.ahead;
+  // The last minute: a phone's pill shows the time in place of its word.
+  const final =
+    counting && (ending || wallAheadNs(endWall, nowMs) < 60_000_000_000n) ? 'true' : undefined;
   const armed = useRef(true);
   useEffect(() => {
     if (left?.ahead === true) armed.current = true;
@@ -106,6 +110,7 @@ export function RunStatePill({
     <span
       className={styles.runState}
       data-phase={phase}
+      data-final={final}
       title={runId === null || mark ? undefined : `run id ${runId}`}
     >
       {/* The live region holds the phase only: the countdown ticks every second outside it. */}
@@ -113,7 +118,7 @@ export function RunStatePill({
         <span className={styles.dot} />
         <span className={ui.overline}>{PHASE_LABEL[phase]}</span>
       </span>
-      {mark}
+      {typeof mark === 'function' ? mark(left === null || ending ? null : left.text) : mark}
       {runId !== null && (
         <>
           <span className={styles.sep} />
