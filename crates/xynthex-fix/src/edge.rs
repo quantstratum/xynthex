@@ -586,9 +586,7 @@ async fn session_loop(
                 send(connection, &report).await;
             }
             listing.close();
-            let _ = connection
-                .logout_with_text(crate::app::s1::RUN_ENDED)
-                .await;
+            let _ = connection.logout_with_text(crate::app::s1::RUN_ENDED).await;
             connection.wait_closed().await;
             return;
         }
