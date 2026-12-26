@@ -359,24 +359,29 @@ export function OrderBook({
         <StreamBadge state={store.instrumentState(id)} compact />
         <span className={ui.spacer} />
         <StaleBadge store={store} compact />
-        {view('both', 'show both sides', ['--sell-default', '--text-muted', '--buy-default'])}
-        {view('bids', 'show bids', ['--buy-default', '--buy-default', '--buy-default'])}
-        {view('asks', 'show asks', ['--sell-default', '--sell-default', '--sell-default'])}
-        <select
-          className={`${ui.select} ${styles.group}`}
-          style={{ width: groupWidth(groupLabels(i?.tick)) }}
-          aria-label="grouping"
-          value={group.toString()}
-          onChange={(e) => {
-            setGroup(GROUPS[e.target.selectedIndex] ?? 1n);
-          }}
-        >
-          {groupLabels(i?.tick).map((l, k) => (
-            <option key={l} value={(GROUPS[k] ?? 1n).toString()}>
-              {l}
-            </option>
-          ))}
-        </select>
+        {/* The trades have no sides to show nor levels to group (QA N106). */}
+        {shown !== 'trades' && (
+          <>
+            {view('both', 'show both sides', ['--sell-default', '--text-muted', '--buy-default'])}
+            {view('bids', 'show bids', ['--buy-default', '--buy-default', '--buy-default'])}
+            {view('asks', 'show asks', ['--sell-default', '--sell-default', '--sell-default'])}
+            <select
+              className={`${ui.select} ${styles.group}`}
+              style={{ width: groupWidth(groupLabels(i?.tick)) }}
+              aria-label="grouping"
+              value={group.toString()}
+              onChange={(e) => {
+                setGroup(GROUPS[e.target.selectedIndex] ?? 1n);
+              }}
+            >
+              {groupLabels(i?.tick).map((l, k) => (
+                <option key={l} value={(GROUPS[k] ?? 1n).toString()}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
       </div>
       <div
         id={panel}

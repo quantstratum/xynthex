@@ -250,6 +250,11 @@ export function useNarrowPositions(): boolean {
   return useMedia('(width < 1440px)');
 }
 
+/** Whether the chain stacks its contract and ticket under the table (OptionsChain.module.css). */
+export function useStackedChain(): boolean {
+  return useMedia('(width < 1024px)');
+}
+
 /** Whether the panels stack and the page scrolls (App.module.css, under 760 px). */
 export function usePhone(): boolean {
   return useMedia('(width < 760px)');

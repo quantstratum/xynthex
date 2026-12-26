@@ -278,6 +278,11 @@
   flex: 1 1 auto;
   overflow-y: auto;
 }
+@media (width < 360px) {
+  .millis {
+    display: none;
+  }
+}
 /* The ring inside the box: the panel clips what passes its edges (QA N48). */
 .tapeRows:focus-visible {
   outline-offset: -2px;

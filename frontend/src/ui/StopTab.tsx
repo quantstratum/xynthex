@@ -21,7 +21,6 @@ import {
   parseQuantity,
   showMoneyExact,
   showPrice,
-  UnitsError,
   type Ticks,
 } from '../units';
 import type { OrderSide, Tif, TriggerOp, TriggerSource } from '../wire/orders';
@@ -39,7 +38,7 @@ import { ConfirmBar } from './ConfirmBar';
 import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
 import { sideBadge } from './sideBadge';
-import { qtyShapeProblem } from './fieldProblems';
+import { priceProblem, qtyShapeProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
 import { AdvancedOptions } from './AdvancedOptions';
 import { ScrollBody } from './ScrollBody';
@@ -73,52 +72,66 @@ export function useAccountKey(orders: OrdersClient, key: string): number {
   );
 }
 
-/** The ticket of the form, or why it cannot be sent. */
-export function stopTicket(
+/** What the form's fields hold. */
+interface StopForm {
+  kind: Exclude<StopKind, 'tpsl'>;
+  side: OrderSide;
+  source: TriggerSource;
+  level: string;
+  price: string;
+  tif: Tif;
+  qty: string;
+  reduceOnly: boolean;
+}
+
+/**
+ * Why each field cannot be sent, or `null`, with the ticket's checks and
+ * sentences (QA N51, N104); a blank one is a prompt ("Enter ...").
+ */
+export function stopProblems(
   i: Instrument,
-  f: {
-    kind: Exclude<StopKind, 'tpsl'>;
-    side: OrderSide;
-    source: TriggerSource;
-    level: string;
-    price: string;
-    tif: Tif;
-    qty: string;
-    reduceOnly: boolean;
-  },
-  /** The account's signed position on `i`: a reduce-only trigger for all of it may be below `minQty`. */
+  f: StopForm,
   position = 0n,
-): TriggerTicket | string {
-  let level: Ticks;
-  let price = 0n as Ticks;
-  try {
-    level = parsePrice(f.level, i.tick);
-  } catch (e) {
-    if (e instanceof UnitsError) return 'Trigger price must be a positive multiple of the tick';
-    throw e;
-  }
-  // The ticket's checks and sentences (QA N51).
-  if (f.qty.trim() === '') return 'Enter a quantity';
-  const shape = qtyShapeProblem(i, f.qty);
-  if (shape !== null) return shape;
-  const qty = parseQuantity(f.qty, i.lot);
+): { readonly level: string | null; readonly qty: string | null; readonly price: string | null } {
+  const at = (name: string, text: string) =>
+    text.trim() === ''
+      ? `Enter a ${name} price`
+      : (priceProblem(i, text)?.replace(
+          /^Price\b/,
+          `${name.charAt(0).toUpperCase()}${name.slice(1)} price`,
+        ) ?? null);
   // The venue checks the size limits at placement (CORE 8.3.5).
   // A trigger rests: below the minimum it is refused, with the sentence
   // that sends a reduce-only one to Close (no dust close for a trigger).
-  const size = sizeProblem(
-    i,
+  const qty =
+    f.qty.trim() === ''
+      ? 'Enter a quantity'
+      : (qtyShapeProblem(i, f.qty) ??
+        sizeProblem(
+          i,
+          parseQuantity(f.qty, i.lot),
+          f.reduceOnly && i.kind !== 'Spot' ? { position, side: f.side, atMarket: false } : null,
+        ));
+  return {
+    level: at('trigger', f.level),
     qty,
-    f.reduceOnly && i.kind !== 'Spot' ? { position, side: f.side, atMarket: false } : null,
-  );
-  if (size !== null) return size;
-  if (f.kind === 'stopLimit') {
-    try {
-      price = parsePrice(f.price, i.tick);
-    } catch (e) {
-      if (e instanceof UnitsError) return 'Limit price must be a positive multiple of the tick';
-      throw e;
-    }
-  }
+    price: f.kind === 'stopLimit' ? at('limit', f.price) : null,
+  };
+}
+
+/** The ticket of the form, or why it cannot be sent. */
+export function stopTicket(
+  i: Instrument,
+  f: StopForm,
+  /** The account's signed position on `i`: a reduce-only trigger for all of it may be below `minQty`. */
+  position = 0n,
+): TriggerTicket | string {
+  const p = stopProblems(i, f, position);
+  const problem = p.level ?? p.qty ?? p.price;
+  if (problem !== null) return problem;
+  const level = parsePrice(f.level, i.tick);
+  const qty = parseQuantity(f.qty, i.lot);
+  const price = f.kind === 'stopLimit' ? parsePrice(f.price, i.tick) : (0n as Ticks);
   return {
     instrument: i.id,
     side: f.side,
@@ -364,6 +377,27 @@ export function StopTab({
           { kind, side, source, level, price, tif, qty, reduceOnly },
           orders.account.positionLots(i.id),
         );
+  const problems =
+    kind === 'tpsl'
+      ? null
+      : stopProblems(
+          i,
+          { kind, side, source, level, price, tif, qty, reduceOnly },
+          orders.account.positionLots(i.id),
+        );
+  // A field is wrong once it holds text that is; an empty one is a prompt.
+  const levelBad = level.trim() === '' ? null : (problems?.level ?? null);
+  const qtyBad = qty.trim() === '' ? null : (problems?.qty ?? null);
+  const priceBad = price.trim() === '' ? null : (problems?.price ?? null);
+  const wrong = levelBad ?? qtyBad ?? priceBad;
+  const blank = level.trim() === '' && qty.trim() === '';
+  const why =
+    kind === 'tpsl' || typeof ticket !== 'string'
+      ? null
+      : (wrong ??
+        (blank
+          ? `Enter a trigger and a ${i.kind === 'Option' ? 'contract count' : 'quantity'}`
+          : ticket));
   const now =
     market === undefined || typeof ticket === 'string'
       ? null
@@ -388,14 +422,12 @@ export function StopTab({
     else setSent(reqId);
   };
   // Which field the problem is about, for its aria-invalid.
-  const bad = (what: string) =>
-    problem?.startsWith(what) === true
-      ? { 'aria-invalid': true, 'aria-describedby': `${id}e` }
-      : {};
+  const bad = (p: string | null) =>
+    p === null ? {} : { 'aria-invalid': true, 'aria-describedby': `${id}w` };
   // The form's submit: Place, or Enter in a field (the native implicit submit).
   const onSubmit = (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (kind === 'tpsl' || pending || !live) return;
+    if (kind === 'tpsl' || pending || !live || why !== null) return;
     if (across) {
       setConfirm([
         `${ticket.source} ${showValue(now, i, ticket.level)} now, level ${showPrice(ticket.level, i.tick)}`,
@@ -430,7 +462,7 @@ export function StopTab({
           ref={levelRef}
           id={`${id}l`}
           aria-label="trigger price"
-          {...bad('Trigger price')}
+          {...bad(levelBad)}
           inputMode="decimal"
           value={level}
           onChange={(e) => {
@@ -452,7 +484,7 @@ export function StopTab({
         <input
           id={`${id}q`}
           aria-label="trigger quantity"
-          {...bad('Quantity')}
+          {...bad(qtyBad)}
           inputMode="decimal"
           value={qty}
           onChange={(e) => {
@@ -588,7 +620,7 @@ export function StopTab({
                         <input
                           id={`${id}p`}
                           aria-label="limit price"
-                          {...bad('Limit price')}
+                          {...bad(priceBad)}
                           inputMode="decimal"
                           value={price}
                           onChange={(e) => {
@@ -623,11 +655,12 @@ export function StopTab({
                       <Preview market={market} i={i} t={ticket} short />
                     ) : (
                       <p
-                        className={`${ui.caption} ${ui.muted} ${styles.oneLine} ${styles.previewLine}`}
+                        id={`${id}w`}
+                        className={`${ui.caption} ${wrong === null ? ui.muted : ui.fieldError} ${styles.oneLine} ${styles.previewLine}`}
+                        aria-live="polite"
+                        {...(why === null ? {} : { title: why })}
                       >
-                        {typeof ticket === 'string' && (level.trim() !== '' || qty.trim() !== '')
-                          ? ticket
-                          : `Enter a trigger and a ${i.kind === 'Option' ? 'contract count' : 'quantity'}`}
+                        {why}
                       </p>
                     )}
                     <AdvancedOptions
@@ -655,7 +688,10 @@ export function StopTab({
                   ref={placeRef}
                   // Not disabled while the answer is pending: the focus stays on it.
                   aria-disabled={!live || pending}
-                  disabled={!live}
+                  // As Buy and Sell: nothing to press until the fields hold a stop (QA N104).
+                  disabled={!live || why !== null}
+                  title={why ?? undefined}
+                  aria-describedby={why === null ? undefined : `${id}w`}
                 >
                   Place {label}
                 </button>
@@ -691,6 +727,15 @@ export function StopTab({
               <div className={`${ui.submitNotes} ${short ? styles.notesShort : ''}`}>
                 {!short && market !== undefined && typeof ticket !== 'string' && (
                   <Preview market={market} i={i} t={ticket} />
+                )}
+                {!short && why !== null && (
+                  <p
+                    id={`${id}w`}
+                    className={`${ui.caption} ${wrong === null ? ui.muted : ui.fieldError}`}
+                    aria-live="polite"
+                  >
+                    {why}
+                  </p>
                 )}
                 {!short && shut !== null && (
                   <p className={ui.muted} role="status">

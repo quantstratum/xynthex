@@ -20,6 +20,22 @@
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-panel);
 }
+/* The chain's: the contract, and the way to its ticket. */
+.contractBar {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.contract {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+}
+.symbol {
+  overflow: hidden;
+  font: 600 13px/18px var(--font-num);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 @media print {
   .room,
   .bar {

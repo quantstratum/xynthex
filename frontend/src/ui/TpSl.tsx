@@ -288,7 +288,7 @@ export function TpSlFields({
     const sent =
       a !== undefined && b !== undefined
         ? orders.placeOco(a, b)
-        : a !== undefined && orders.placeTrigger(a) !== null
+        : a !== undefined && orders.placeLone(a) !== null
           ? 1
           : 0;
     setNote(
@@ -1083,6 +1083,7 @@ export function TpSl({
     orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
   const refusal = orders.pairRefusal();
   const moveRefusal = orders.moveRefusal();
+  const loneRefusal = orders.loneRefusal();
   if (lots === 0n) return null;
   return (
     <>
@@ -1093,10 +1094,8 @@ export function TpSl({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={
-          // It starts with what is seen, for voice control (QA N102).
-          levels === null
-            ? `TP/SL ${i.symbol} position`
-            : `${levels.join(' / ')}, TP/SL ${i.symbol} position`
+          // With levels, its own text and the words after it (QA N102).
+          levels === null ? `TP/SL ${i.symbol} position` : undefined
         }
         // Shut by the instrument's status, it stays focusable and says why
         // (a disabled button can't be reached, nor its title read).
@@ -1126,6 +1125,7 @@ export function TpSl({
             {levels[0]}
             <span className={popover.slash}> / </span>
             {levels[1]}
+            <span className={ui.srOnly}>, TP/SL {i.symbol} position</span>
           </>
         )}
       </button>
@@ -1141,6 +1141,11 @@ export function TpSl({
       {refusal !== null && refusal.instrument === i.id && (
         <span className={`${ui.caption} ${popover.refusal}`} role="status">
           {pairRefusalText(refusal.reason)}
+        </span>
+      )}
+      {loneRefusal !== null && loneRefusal.instrument === i.id && (
+        <span className={`${ui.caption} ${popover.refusal}`} role="status">
+          TP/SL not placed: {rejectText(loneRefusal.reason)}
         </span>
       )}
       {shut !== null && (

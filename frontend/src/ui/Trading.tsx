@@ -2975,7 +2975,9 @@ function PositionRow({
   useStoreKey(market, `instrument:${id}`);
   // The figures come from the collateral view's row (QA 37 N10), in both layouts.
   useAccount(orders.account, 'collateral');
-  const tpSlFirst = useNarrowPositions();
+  const narrow = useNarrowPositions();
+  // By the name where the table may be wider than its panel, so it is always in view.
+  const tpSlFirst = narrow || wide;
   const i = lookup(market, id);
   if (i === null) {
     return (
@@ -2984,7 +2986,7 @@ function PositionRow({
         {wide && <td />}
         <td />
         <td>{lots.toString()}</td>
-        <td colSpan={wide ? 9 : 7} />
+        <td colSpan={wide ? 10 : 7} />
       </tr>
     );
   }
@@ -3005,7 +3007,7 @@ function PositionRow({
   const missing =
     'Not in the last collateral view, and fills before this client connected, or before a replay gap, are missing';
   const pnl = (v: Exact | null) => (v === null ? '—' : signed(v, cash));
-  const tpSl = !wide && (
+  const tpSl = (
     <td className={styles.tpSlCell}>
       <TpSl
         orders={orders}
@@ -3197,8 +3199,9 @@ export function Positions({
     },
     [ids],
   );
-  const tpSlFirst = useNarrowPositions();
-  const tpSlHead = !wide && (
+  const narrow = useNarrowPositions();
+  const tpSlFirst = narrow || wide;
+  const tpSlHead = (
     <th
       className={styles.tpSlCell}
       title="Take profit and stop loss: reduce-only market triggers, one cancels the other"

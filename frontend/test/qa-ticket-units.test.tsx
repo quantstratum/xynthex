@@ -220,9 +220,8 @@ describe('23: the submit never moves and stays in view', () => {
     fireEvent.change(screen.getByLabelText('trigger price'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('trigger quantity'), { target: { value: '0.01' } });
     const place = screen.getByRole('button', { name: 'Place stop market' });
-    fireEvent.click(place);
-    const alert = screen.getByRole('alert');
-    expect(alert.textContent).toMatch(/^Trigger price/);
+    expect((place as HTMLButtonElement).disabled).toBe(true);
+    const alert = screen.getByText('Enter a trigger price');
     expect(alert.parentElement?.className).toContain(ui.submitNotes);
     expect(place.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
