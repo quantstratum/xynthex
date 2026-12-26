@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.61"
+    "version": "1.2.62"
   },
   "servers": [
     {
@@ -727,7 +727,7 @@
             }
           },
           "400": {
-            "description": "The label is empty, longer than 64 characters or holds a control or text direction character, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.",
+            "description": "The label is empty, longer than 64 characters or holds a control or text direction character or no visible one, `ttl_days` is 0, or the scopes are empty; or the body is not JSON of this shape (an unknown field or scope, a wrong type, not JSON), named in `error`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1219,7 +1219,7 @@
           "ttl_days": {
             "type": "integer",
             "format": "int64",
-            "description": "Lifetime in days, clamped to 1 hour to 365 days; default 90. A key\nminted with an API key never outlives that key, nor a guest's its\nguest account: the answer's `capped` says when the key is shorter\nthan asked. Also accepted as `ttlDays`.",
+            "description": "Lifetime in days, 1 to 365 (0 is refused, more is capped); default 90. A key\nminted with an API key never outlives that key, nor a guest's its\nguest account: the answer's `capped` says when the key is shorter\nthan asked. Also accepted as `ttlDays`.",
             "minimum": 0
           },
           "scopes": {

@@ -1124,6 +1124,9 @@ function Canvas({
       autoSize: true,
       layout: { background: { color: 'transparent' }, fontSize: 11, attributionLogo: false },
       crosshair: { mode: CrosshairMode.Normal },
+      // A finger moving up or down scrolls the page, not the chart (QA N117);
+      // sideways it still moves through time.
+      handleScroll: { vertTouchDrag: false },
       // The newest bar stands clear of the price scale by half a time
       // label or more: a label on it was drawn centred on the pane's edge
       // and cut ("09:3").

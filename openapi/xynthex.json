@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.61"
+    "version": "1.2.62"
   },
   "servers": [
     {
@@ -259,7 +259,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "description": "Instrument id. Not a `u32`: a 400 `Unsupported`, with `param` and `detail`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -280,11 +280,16 @@
             }
           },
           "400": {
-            "description": "The id is not a `u32`: a plain text answer.",
+            "description": "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "an instrument id, a decimal integer 0 to 4294967295",
+                  "param": "id",
+                  "reason": "Unsupported"
                 }
               }
             }
@@ -559,7 +564,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "description": "Instrument id. Not a `u32`: a 400 `Unsupported`, with `param` and `detail`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -580,11 +585,16 @@
             }
           },
           "400": {
-            "description": "The id is not a `u32`: a plain text answer.",
+            "description": "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "an instrument id, a decimal integer 0 to 4294967295",
+                  "param": "id",
+                  "reason": "Unsupported"
                 }
               }
             }
@@ -683,7 +693,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "description": "Instrument id. Not a `u32`: a 400 `Unsupported`, with `param` and `detail`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -704,11 +714,16 @@
             }
           },
           "400": {
-            "description": "The id is not a `u32`: a plain text answer.",
+            "description": "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "an instrument id, a decimal integer 0 to 4294967295",
+                  "param": "id",
+                  "reason": "Unsupported"
                 }
               }
             }
@@ -807,7 +822,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "Instrument id. Not a `u32`: a plain text 400.",
+            "description": "Instrument id. Not a `u32`: a 400 `Unsupported`, with `param` and `detail`.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -839,19 +854,16 @@
             }
           },
           "400": {
-            "description": "`limit` is not an integer from 0 to the trades kept (`Unsupported`), or the id is not a `u32` (plain text).",
+            "description": "`limit` is not an integer from 0 to the trades kept, or the id is not a `u32`: `Unsupported`, with `param` (`limit` or `id`) and `detail`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
+                  "detail": "0 to the trades kept per instrument (1000 by default)",
+                  "param": "limit",
                   "reason": "Unsupported"
-                }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
                 }
               }
             }
@@ -1876,7 +1888,7 @@
             }
           },
           "503": {
-            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "description": "The account's first view of the run is not out yet (the first seconds of a run or of a new account), or the server could not ask the venue in time: `IngressFull:hub`, retry with backoff; or the run is over: `RunEnded:sealing`, `RunEnded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2012,7 +2024,7 @@
             }
           },
           "503": {
-            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "description": "The account's first view of the run is not out yet (the first seconds of a run or of a new account), or the server could not ask the venue in time: `IngressFull:hub`, retry with backoff; or the run is over: `RunEnded:sealing`, `RunEnded`.",
             "content": {
               "application/json": {
                 "schema": {

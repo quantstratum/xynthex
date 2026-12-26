@@ -60,3 +60,10 @@
     white-space: nowrap;
   }
 }
+/* Forced colours drop the dot's background; its label gives the state. */
+@media (forced-colors: active) {
+  .compact {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+}
