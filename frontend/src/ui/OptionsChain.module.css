@@ -253,36 +253,20 @@
 .table tr[data-forward-below='true'] > td.strike {
   z-index: 2;
 }
-/* The label's cell: no width, stuck to the right edge in view. */
-.table tr > td.forwardCell {
-  position: sticky;
-  right: 0;
-  z-index: 2;
-  width: 0;
-  min-width: 0;
-  padding: 0;
-  overflow: visible;
-}
+/* The forward under "Strike" in the header, on a line of its own that is
+   there with or without it. */
 .forwardTag {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  box-sizing: border-box;
-  /* 14 px, not 16: the room between two rows' figures, none covered. */
+  position: relative;
+  display: block;
   height: 14px;
-  padding: 0 4px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-panel);
-  color: var(--option-atm);
-  font: 500 11px/14px var(--font-num);
+  color: var(--text-secondary);
+  font: 400 11px/14px var(--font-num);
+  letter-spacing: 0;
+  text-transform: none;
   white-space: nowrap;
-  /* Centred on the 1 px line, half a pixel under the cell's edge. */
-  transform: translateY(calc(50% + 0.5px));
-  cursor: default;
 }
 .forwardText {
   display: block;
-  height: 14px;
 }
 /* Its hidden detail (the ATM strike cell's description) inside the chip. */
 .forwardTag > .srOnly {

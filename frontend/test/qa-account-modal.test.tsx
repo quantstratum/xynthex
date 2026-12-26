@@ -429,6 +429,10 @@ describe('15: Revoke asks first', () => {
       ]);
     });
     expect(await screen.findByText('bot-1 revoked across REST, WS, FIX, and SBE.')).toBeTruthy();
+    // The confirm is gone: the focus goes to the keys, not to the page (QA N112).
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Active keys' }));
+    });
   });
 });
 

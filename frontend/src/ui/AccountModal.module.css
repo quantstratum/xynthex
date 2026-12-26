@@ -440,3 +440,7 @@
     flex: 1 1 100%;
   }
 }
+/* On the created key's own tint the badge's text fell under 4.5:1 in light. */
+.createdHead .badgeOnce {
+  background: var(--bg-elevated);
+}

@@ -55,7 +55,7 @@ export function LoginBackdrop() {
       <svg
         viewBox={`0 0 ${String(WIDTH)} ${String(HEIGHT)}`}
         preserveAspectRatio="xMinYMax slice"
-        style={{ position: 'absolute', left: 0, bottom: 0, width: '68.75vw', height: '100vh' }}
+        className={styles.backdropBars}
       >
         {BARS.map((b) => {
           const fill = b.up ? 'var(--buy-default)' : 'var(--sell-default)';
@@ -68,14 +68,7 @@ export function LoginBackdrop() {
           );
         })}
       </svg>
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          background:
-            'linear-gradient(90deg, color-mix(in srgb, var(--bg-canvas) 55%, transparent) 0%, color-mix(in srgb, var(--bg-canvas) 70%, transparent) 45%, color-mix(in srgb, var(--bg-canvas) 97%, transparent) 62%, var(--bg-canvas) 100%)',
-        }}
-      />
+      <div className={styles.backdropFade} />
     </div>
   );
 }

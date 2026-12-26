@@ -186,11 +186,10 @@ describe('68: the forward line is an overlay, no row moves when the forward cros
     const s = css('OptionsChain.module.css');
     expect(s).not.toMatch(/forwardRow/);
     const tag = /\.forwardTag \{([^}]*)\}/.exec(s)?.[1] ?? '';
-    expect(tag).toMatch(/position: absolute;/);
-    // It covers strike cells only (no control), so it takes the pointer and
-    // shows its own tooltip (QA 74: the pointer went through to a cell without one).
+    // In the header, its height kept with or without a forward; it takes the
+    // pointer for its own tooltip (QA 74).
+    expect(tag).toMatch(/display: block;\s*height: 14px;/);
     expect(tag).not.toMatch(/pointer-events: none;/);
-    expect(tag).toMatch(/transform: translateY\(calc\(50% \+ 0\.5px\)\);/);
     // The line is an inset shadow on the row's cells: no border, no height.
     expect(s).toMatch(
       /\.table tr\[data-forward-below='true'\] > td \{\s*box-shadow: inset 0 -1px 0 var\(--option-atm\);\s*\}/,

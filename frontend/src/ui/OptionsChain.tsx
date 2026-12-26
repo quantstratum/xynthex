@@ -451,16 +451,6 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
         )}
       </td>
       <SideCells {...cells} i={row.put} side="put" strike={row.strike} />
-      {fwd !== null && (
-        <td className={styles.forwardCell}>
-          <ForwardTag
-            forward={fwd}
-            strike={row.strike}
-            line={{ index: forwardIndex ?? null, next: nextStrike ?? null }}
-            detailId={forwardDetail ?? null}
-          />
-        </td>
-      )}
     </tr>
   );
 });
@@ -1125,8 +1115,8 @@ const Smile = memo(function Smile({
             <dt className={ui.srOnly}>How these are worked out</dt>
             <dd className={styles.note}>
               IV and greeks: inverted with Black-76 from the mark of each strike's out of the money
-              option, using optionForward and time to expiry, until the venue publishes them. Run
-              open: the first marks this client saw.
+              option, using the forward price and time to expiry, until the venue publishes them.
+              Run open: the first marks this client saw.
             </dd>
           </div>
         </dl>
@@ -1529,8 +1519,15 @@ export function CompactChain({
               <th scope="col" aria-label="call ask">
                 Ask
               </th>
-              <th scope="col" className={styles.strikeHead} data-sticky="both">
+              <th scope="col" className={styles.strikeHead} data-sticky="both" aria-label="Strike">
                 Strike
+                <ForwardTag
+                  forward={fAfter < 0 ? null : forward}
+                  strike={shown[fAfter]?.strike ?? null}
+                  index={index}
+                  next={underLine}
+                  detailId={detailId}
+                />
               </th>
               <th scope="col" aria-label="put ask">
                 Ask
@@ -1792,8 +1789,20 @@ export function OptionsChain({
                   <th scope="col" aria-label="call ask">
                     Ask
                   </th>
-                  <th scope="col" className={styles.strikeHead} data-sticky="both">
+                  <th
+                    scope="col"
+                    className={styles.strikeHead}
+                    data-sticky="both"
+                    aria-label="Strike"
+                  >
                     Strike
+                    <ForwardTag
+                      forward={fAfter < 0 ? null : forward}
+                      strike={shown[fAfter]?.strike ?? null}
+                      index={index}
+                      next={underLine}
+                      detailId={detailId}
+                    />
                   </th>
                   <th scope="col" aria-label="put ask">
                     Ask
@@ -1956,45 +1965,45 @@ export function forwardLabel(
 }
 
 /**
- * The forward line's label, at the line's right end in view: its cell takes
- * no width and sticks to the table's right edge, so the label stays in view
- * when the chain scrolls sideways and covers neither the strikes nor the
- * ATM mark. It is an overlay: it takes no height, so no row moves when the
- * forward crosses a strike (QA 68).
+ * The forward, under "Strike" in the table's header: the line between the
+ * rows says where it falls, and carries no text (it covered figures). Its
+ * line is kept when there is no forward, so the rows never move.
  */
-function ForwardTag({
+const ForwardTag = memo(function ForwardTag({
   forward,
   strike,
-  line,
+  index,
+  next,
   detailId,
 }: {
-  forward: PublishedDecimal;
-  strike: PublishedDecimal;
-  line: ForwardLine;
-  /** The id of the label's hidden detail: the ATM strike cell is described by it. */
-  detailId: string | null;
+  forward: PublishedDecimal | null;
+  /** The last strike shown before the line, or null with no line. */
+  strike: PublishedDecimal | null;
+  index: PublishedDecimal | null;
+  /** The strike under the line, or null after the last. */
+  next: PublishedDecimal | null;
+  /** The id of the hidden detail: the ATM strike cell is described by it. */
+  detailId: string;
 }) {
-  const l = forwardLabel(forward, strike, line);
+  if (forward === null || strike === null)
+    return <span className={styles.forwardTag} aria-hidden="true" />;
+  const l = forwardLabel(forward, strike, { index, next });
   return (
     <span
       className={styles.forwardTag}
       role="note"
       aria-label={l.aria}
-      // The pointer on the label gets the whole text (QA 74: it went
-      // through to the strike cell under the line, which had no tooltip).
       title={l.title}
       data-testid="forward-line"
     >
       <span className={styles.forwardText} aria-hidden="true">
         {l.text}
       </span>
-      {/* The node the ATM strike cell is described by: its text is the whole
-          detail, index included (QA 75: it was the label, whose text is "F"
-          and the forward only). Hidden from the reading order, where the
-          label's name says the same; a description reads it all the same. */}
-      <span className={styles.srOnly} id={detailId ?? undefined} aria-hidden="true">
+      {/* The node the ATM strike cell is described by, index included (QA 75).
+          Hidden from the reading order, where the label's name says the same. */}
+      <span className={styles.srOnly} id={detailId} aria-hidden="true">
         {l.aria}
       </span>
     </span>
   );
-}
+});
