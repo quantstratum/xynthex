@@ -106,6 +106,12 @@
     width: 96px;
   }
 }
+/* And sooner still on the narrowest (QA N115). */
+@media (width < 360px) {
+  .refusal {
+    width: 64px;
+  }
+}
 /* The TP/SL dialog's open triggers, over its fields. */
 .existing {
   margin: 0 0 12px;
