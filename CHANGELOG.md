@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.62] - 2026-12-26
+
 ### Changed
 
 - REST: an instrument id that is not a number is answered with the JSON of the other bad parameters
