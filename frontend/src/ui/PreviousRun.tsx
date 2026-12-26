@@ -154,6 +154,15 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
   /** Opened by a click: it stays when the pointer leaves. */
   const pinned = useRef(false);
   const hovered = useRef(false);
+  const show = () => {
+    setOpen(true);
+    setSeen(true);
+    try {
+      sessionStorage.setItem(SEEN_KEY, '1');
+    } catch {
+      // No storage: the dot comes back with a reload.
+    }
+  };
   const wrap = useRef<HTMLSpanElement>(null);
   const id = useId();
   const close = useCallback(() => {
@@ -162,12 +171,6 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
   }, []);
   useEffect(() => {
     if (!open) return;
-    setSeen(true);
-    try {
-      sessionStorage.setItem(SEEN_KEY, '1');
-    } catch {
-      // No storage: the dot comes back with a reload.
-    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
@@ -188,7 +191,7 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
       className={styles.wrap}
       onMouseEnter={() => {
         hovered.current = true;
-        setOpen(true);
+        show();
       }}
       onMouseLeave={() => {
         hovered.current = false;
@@ -203,7 +206,7 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onFocus={() => {
-          setOpen(true);
+          show();
         }}
         onBlur={() => {
           if (!hovered.current) close();
@@ -214,7 +217,7 @@ export function RunVerificationMark({ note }: { note: VerificationNote }) {
             return;
           }
           pinned.current = true;
-          setOpen(true);
+          show();
         }}
       >
         {!seen && <span className={styles.unseen} data-testid="run-notice-dot" />}

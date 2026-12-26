@@ -306,7 +306,7 @@ function ImByInstrument({
   const sorted = [...shown].sort((a, b) => (a.im === b.im ? 0 : a.im > b.im ? -1 : 1));
   return (
     <>
-      {sorted.map((m, n) => (
+      {sorted.map((m) => (
         <span key={m.instrument} className={styles.imLine}>
           <span>{market.instrument(m.instrument)?.symbol ?? String(m.instrument)}</span>{' '}
           <span>{showMoney(m.im, d)}</span>
