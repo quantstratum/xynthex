@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.59] - 2026-12-26
+
 ### Changed
 
 - The forward stands under "Strike" in the chain's header; its line between the rows has no text.
