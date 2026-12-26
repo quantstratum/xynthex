@@ -42,9 +42,7 @@ use ironsbe_core::decoder::SbeDecoder;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc, oneshot};
 use xynthex_core::sessions::CloseReason;
-use xynthex_gateway::auth::{
-    REVOKED_REASON, RevocationWatch, SignedTokenVerifier, TokenGrant, now_unix_secs,
-};
+use xynthex_gateway::auth::{RevocationWatch, SignedTokenVerifier, TokenGrant, now_unix_secs};
 use xynthex_gateway::edge_limits::RateLimiter;
 use xynthex_gateway::outbound::OutboundState;
 use xynthex_gateway::registry::{GatewaySession, LogonOutcome, LogonRefused, Registry};
@@ -577,11 +575,11 @@ impl ConnTask {
                     Some(ToConn::Closed) | None => transport_gone = true,
                 },
                 () = self.wake.notified() => {
-                    // The token was revoked (issue #26): closed
+                    // The token was revoked (issue #26) or expired: closed
                     // `Operator`, terminated with the reason.
-                    if self.revocation.as_ref().is_some_and(RevocationWatch::is_revoked) {
+                    if let Some(reason) = self.revocation.as_ref().and_then(RevocationWatch::ended) {
                         let _ = s.try_close(CloseReason::Operator);
-                        let _ = self.conn.terminate(REVOKED_REASON).await;
+                        let _ = self.conn.terminate(reason).await;
                         return;
                     }
                     if s.reports().state() == OutboundState::Dropped {

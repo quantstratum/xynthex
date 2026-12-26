@@ -444,7 +444,7 @@ async fn connection<C: Connection>(
             // snapshot still meets the slow consumer rule (8.3), and the
             // releases keep their order (I17).
             () = revoked.notified(), if watch.is_some() => {
-                if watch.as_ref().is_some_and(RevocationWatch::is_revoked) {
+                if watch.as_ref().and_then(RevocationWatch::ended).is_some() {
                     for a in session.on_revoked() {
                         if let Action::Send(f) = a {
                             let _ = write(&mut conn, &f, cfg.write_timeout).await;

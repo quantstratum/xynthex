@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- An API key that expires closes its open WebSocket, FIX and SBE sessions within about a second, as a
+  revoked key does, with the reason `NotAuthorized:expired`; they stayed open (QA P8).
+
+### Fixed
+
+- `POST /auth/deposit` and the guest sign up no longer show the venue's internal address when it cannot
+  be reached (QA P7).
+
 ## [1.2.63] - 2026-12-26
 
 ### Fixed

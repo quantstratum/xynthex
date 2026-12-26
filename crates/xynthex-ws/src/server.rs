@@ -1376,13 +1376,13 @@ where
             // it) the hub's messages stay in the bounded queue: releases keep
             // their order (I17) and a slow snapshot meets the slow consumer
             // rule (8.3), as on SBE.
-            // The token was revoked (issue #26): a close frame with the
+            // The token was revoked (issue #26) or its key expired: a close frame with the
             // reason, then the session's close (`Operator`).
             () = revoked.notified(), if watch.is_some() => {
-                if watch.is_some_and(RevocationWatch::is_revoked) {
+                if let Some(reason) = watch.and_then(RevocationWatch::ended) {
                     let frame = axum::extract::ws::CloseFrame {
                         code: xynthex_gateway::auth::REVOKED_CLOSE_CODE,
-                        reason: xynthex_gateway::auth::REVOKED_REASON.into(),
+                        reason: reason.into(),
                     };
                     let _ = tokio::time::timeout(cfg.write_timeout, tx.send(Message::Close(Some(frame)))).await;
                     return End::Revoked;
@@ -3326,20 +3326,21 @@ mod tests {
             .expect("rt");
         rt.block_on(async {
             let signer = SignedTokenSigner::from_bytes(&[21_u8; 32]);
-            let verifier = signer.verifier();
-            let key = |jti: &str| {
+            let verifier = signer.verifier().closing_expired().expect("thread");
+            let key_for = |jti: &str, secs: u64| {
                 signer
                     .sign(&SignedTokenClaims {
                         sub: "u".into(),
                         account_id: 100_000,
                         role: AccountRole::Retail,
                         kind: TokenKind::ApiKey,
-                        exp: now_unix_secs() + 3_600,
+                        exp: now_unix_secs() + secs,
                         jti: jti.into(),
                         scopes: default_scopes(),
                     })
                     .expect("sign")
             };
+            let key = |jti: &str| key_for(jti, 3_600);
             let cfg = WsConfig {
                 tokens: crate::config::Tokens::default().with_signed_verifier(verifier.clone(), 1),
                 heartbeat_timeout: None,
@@ -3421,6 +3422,25 @@ mod tests {
                 .expect("no panic");
             assert!(!b_task.is_finished(), "another key's connection stays");
             assert_eq!(verifier.watching(), 1);
+
+            // A key that expires closes its connection too (QA P8).
+            let (_c_in, mut c, c_task) = connect(key_for("key-c", 2));
+            welcomed(&mut c).await;
+            let c_end = tokio::time::timeout(Duration::from_secs(8), closed(&mut c))
+                .await
+                .expect("closed within seconds of the expiry");
+            assert_eq!(
+                c_end,
+                (
+                    xynthex_gateway::auth::REVOKED_CLOSE_CODE,
+                    xynthex_gateway::auth::EXPIRED_REASON.to_owned()
+                )
+            );
+            tokio::time::timeout(Duration::from_secs(5), c_task)
+                .await
+                .expect("the task ends")
+                .expect("no panic");
+            assert!(!b_task.is_finished(), "a live key's connection stays");
 
             verifier.revoke_account(xynthex_types::AccountId(100_000));
             let b_end = tokio::time::timeout(Duration::from_secs(5), closed(&mut b))

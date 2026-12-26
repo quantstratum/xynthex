@@ -269,7 +269,12 @@ impl AppState {
             }))
             .send()
             .await
-            .map_err(|e| format!("serve unreachable: {e}"))?;
+            .map_err(|e| {
+                // The error names the internal address: for the log, never
+                // for the caller (QA P7).
+                eprintln!("xynthex-auth: account adjust: {e}");
+                "serve unreachable".to_owned()
+            })?;
         if resp.status().is_success() {
             Ok(())
         } else {

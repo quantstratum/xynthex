@@ -221,15 +221,36 @@ pub const REVOKED_REASON: &str = "NotAuthorized:revoked";
 /// #26), in the private range 4000 to 4999.
 pub const REVOKED_CLOSE_CODE: u16 = 4003;
 
+/// The reason a session closed because its API key expired carries, as
+/// [`REVOKED_REASON`] does for a revocation (QA P8). On a WebSocket the
+/// close code is [`REVOKED_CLOSE_CODE`] too.
+pub const EXPIRED_REASON: &str = "NotAuthorized:expired";
+
 /// What a revocation can name of a connection's token (issue #26): its
 /// `jti` and its account. Only a verification builds one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenGrant {
     jti: String,
     account: AccountId,
+    /// When the sessions it opened end (Unix seconds): an API key's expiry.
+    /// `None` for a web session's gateway token, which lives minutes and
+    /// only opens the connection.
+    ends: Option<u64>,
 }
 
 impl TokenGrant {
+    fn of(claims: SignedTokenClaims, account: AccountId) -> Self {
+        Self {
+            ends: (claims.kind == TokenKind::ApiKey).then_some(claims.exp),
+            jti: claims.jti,
+            account,
+        }
+    }
+
+    fn expired(&self, now_unix_secs: u64) -> bool {
+        self.ends.is_some_and(|end| now_unix_secs >= end)
+    }
+
     /// The token's id.
     #[must_use]
     pub fn jti(&self) -> &str {
@@ -276,6 +297,18 @@ impl RevocationWatch {
         self.inner
             .upgrade()
             .is_some_and(|inner| inner.revoked(&self.grant))
+    }
+
+    /// Why the connection must close now: its token was revoked
+    /// ([`REVOKED_REASON`]) or its API key expired ([`EXPIRED_REASON`]).
+    #[must_use]
+    pub fn ended(&self) -> Option<&'static str> {
+        if self.is_revoked() {
+            return Some(REVOKED_REASON);
+        }
+        self.grant
+            .expired(now_unix_secs())
+            .then_some(EXPIRED_REASON)
     }
 }
 
@@ -429,6 +462,35 @@ impl SignedTokenVerifier {
         self.inner.notify(|g| g.account == account);
     }
 
+    /// Calls the watches of the connections whose API key has expired at
+    /// `now_unix_secs` (QA P8).
+    pub fn expire(&self, now_unix_secs: u64) {
+        self.inner.notify(|g| g.expired(now_unix_secs));
+    }
+
+    /// This verifier, with a thread that calls [`Self::expire`] every second
+    /// until its last clone is dropped, so an expired key's open sessions
+    /// close as a revoked key's do.
+    ///
+    /// # Errors
+    ///
+    /// The thread could not be started.
+    pub fn closing_expired(self) -> std::io::Result<Self> {
+        let inner = Arc::downgrade(&self.inner);
+        std::thread::Builder::new()
+            .name("key-expiry".to_owned())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let Some(inner) = inner.upgrade() else {
+                        return;
+                    };
+                    Self { inner }.expire(now_unix_secs());
+                }
+            })?;
+        Ok(self)
+    }
+
     /// `grant` is revoked now (its `jti` or its account).
     #[must_use]
     pub fn is_revoked(&self, grant: &TokenGrant) -> bool {
@@ -532,11 +594,7 @@ impl SignedTokenVerifier {
             return Err(TokenError::Expired);
         }
         let account = AccountId(claims.account_id);
-        let grant = TokenGrant {
-            jti: claims.jti.clone(),
-            account,
-        };
-        if self.inner.revoked(&grant) {
+        if self.inner.revoked(&TokenGrant::of(claims.clone(), account)) {
             return Err(TokenError::Revoked);
         }
         Ok((Authenticated { account }, claims))
@@ -547,10 +605,7 @@ impl SignedTokenVerifier {
     #[must_use]
     pub fn grant(&self, token: &str, now_unix_secs: u64) -> Option<TokenGrant> {
         let (auth, claims) = self.verify_token(token, now_unix_secs).ok()?;
-        Some(TokenGrant {
-            jti: claims.jti,
-            account: auth.account,
-        })
+        Some(TokenGrant::of(claims, auth.account))
     }
 
     /// As [`Self::authenticate_for_account`], with the token's grant for
@@ -563,13 +618,8 @@ impl SignedTokenVerifier {
         now_unix_secs: u64,
     ) -> Option<(Authenticated, TokenGrant)> {
         let (auth, claims) = self.verify_token(token, now_unix_secs).ok()?;
-        (auth.account == account).then_some((
-            Authenticated { account },
-            TokenGrant {
-                jti: claims.jti,
-                account,
-            },
-        ))
+        (auth.account == account)
+            .then_some((Authenticated { account }, TokenGrant::of(claims, account)))
     }
 
     /// Verifies `token` for a specific `account` at `now_unix_secs`.
@@ -884,5 +934,38 @@ mod tests {
         });
         assert_eq!(late.load(Ordering::SeqCst), 1);
         assert!(w.is_revoked());
+    }
+
+    /// QA P8: an API key's connections are called at its expiry; a web
+    /// session's token, which lives minutes, only opens the connection.
+    #[test]
+    fn an_expired_key_calls_its_watches_and_a_gateway_token_does_not() {
+        use std::sync::atomic::AtomicUsize;
+        let signer = SignedTokenSigner::from_bytes(&[7_u8; 32]);
+        let verifier = signer.verifier();
+        let key = claims("key", 7, default_scopes());
+        let web = SignedTokenClaims {
+            kind: TokenKind::Session,
+            jti: "web".into(),
+            ..key.clone()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let watch = |c: &SignedTokenClaims| {
+            let grant = verifier.grant(&signer.sign(c).unwrap(), 1).unwrap();
+            let calls = Arc::clone(&calls);
+            verifier.watch(grant, move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let (key_watch, web_watch) = (watch(&key), watch(&web));
+        verifier.expire(key.exp - 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        verifier.expire(key.exp);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Both expired long ago by the clock.
+        assert_eq!(key_watch.ended(), Some(EXPIRED_REASON));
+        assert_eq!(web_watch.ended(), None);
+        verifier.revoke_jti("web");
+        assert_eq!(web_watch.ended(), Some(REVOKED_REASON));
     }
 }
