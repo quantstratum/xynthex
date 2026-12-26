@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RunStatePill } from '../src/ui/RunPill';
-import { wallNow } from '../src/units';
+import { wallNow } from '../src/client/serverClock';
 
 const read = (f: string) => readFileSync(join(__dirname, '../src/ui', f), 'utf8');
 const inSeconds = (s: number) => BigInt(Math.trunc(wallNow()) + s * 1000) * 1_000_000n;
