@@ -927,4 +927,38 @@ table td.sideCell {
     width: 100%;
     margin: 6px 0;
   }
+  /* Over the kit's space between two keys in a row. */
+  .actions > button + button {
+    margin-left: 0 !important;
+  }
+}
+/* Expand and Collapse: the word goes where the tabs need its room. */
+.toggleIcon {
+  display: inline-flex;
+}
+.toggleIcon[data-up='true'] {
+  transform: rotate(180deg);
+}
+@media (width < 1680px) {
+  .toggleWord {
+    display: none;
+  }
+}
+/* The narrowest phones: tighter cells and keys, so the levels and an
+   order's price are whole beside Close and Cancel (QA N114). */
+@media (width < 360px) {
+  table.positionsTable td,
+  table.positionsTable th,
+  td:has(~ .actions),
+  th:has(~ [data-sticky='end']) {
+    padding-inline: 4px;
+  }
+  td.actions {
+    padding-inline: 4px;
+  }
+  td.actions > button {
+    padding-inline: 4px;
+    font-size: 11px;
+    letter-spacing: 0;
+  }
 }

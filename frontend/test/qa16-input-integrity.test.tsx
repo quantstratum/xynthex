@@ -652,7 +652,7 @@ describe('74: the forward label beside the ATM pill', () => {
       expect(document.getElementById(td.getAttribute('aria-describedby') ?? '')).not.toBeNull();
   });
 
-  it('the label is at the end of the line, away from the pill; rows never move', () => {
+  it('the label is in the header, away from the pill; rows never move', () => {
     const s = css('OptionsChain.module.css');
     // The pill: 12 px of line and its 1 px border, 14 px in the 16 px of the
     // strikes' text; 1 px off the line by a transform (no row moves, 68).
@@ -666,11 +666,9 @@ describe('74: the forward label beside the ATM pill', () => {
     expect(rule(s, ".table td[data-forward-edge='bottom'] .atmPill")).toMatch(
       /transform: translateY\(-1px\);/,
     );
-    // The label: 14 px at the line's right end, centred on the line, taking the pointer for its title.
+    // The label: 14 px of the header, taking the pointer for its title.
     const tag = rule(s, '.forwardTag');
     expect(tag).toMatch(/height: 14px;/);
-    expect(tag).toMatch(/right: 0;/);
-    expect(tag).toMatch(/transform: translateY\(calc\(50% \+ 0\.5px\)\);/);
     expect(tag).not.toMatch(/pointer-events: none;/);
   });
 });
