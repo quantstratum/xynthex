@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.65] - 2026-12-26
+
 ### Fixed
 
 - Order latency: two costs of every order and event that grew with the whole market are gone. Self-trade
