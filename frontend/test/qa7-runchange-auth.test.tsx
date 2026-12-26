@@ -410,7 +410,7 @@ describe('QA 45: the refused gate of a cookie session', () => {
 
   it('a pasted token keeps its copy and its paste prompt', () => {
     gate(undefined);
-    expect(screen.getByRole('alert').textContent).toMatch(/ask the operator for one/);
+    expect(screen.getByRole('alert').textContent).toMatch(/ask the operator for a token/);
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(screen.getByText('Paste your API key.')).toBeTruthy();
   });

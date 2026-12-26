@@ -577,14 +577,6 @@
 .endpointsNarrow {
   display: none;
 }
-@media (width < 1000px) {
-  .endpointsWide {
-    display: none;
-  }
-  .endpointsNarrow {
-    display: flex;
-  }
-}
 /* Sign in with Google in Google's dark theme (branding guidelines):
    #131314 fill, #8e918f border, #e3e3e3 text, the multicolour G. */
 .googleButton {
@@ -828,6 +820,12 @@
   }
 }
 @media (width < 1000px) {
+  .endpointsWide {
+    display: none;
+  }
+  .endpointsNarrow {
+    display: flex;
+  }
   .gatePage {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;

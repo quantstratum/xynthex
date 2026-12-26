@@ -253,7 +253,7 @@ describe('N17: the Portfolio card and the sealing tile read -0.01 too', () => {
     const { market, orders } = bothWithoutFills();
     render(<Portfolio market={market} orders={orders} phase="live" onClose={() => {}} />);
     const card = screen.getByText('Realized · run').closest('div');
-    expect(card?.textContent).toMatch(/-0\.01open positions only$/);
+    expect(card?.textContent).toMatch(/-0\.01Derived · open positions only$/);
     expect(card?.getAttribute('title')).toMatch(/^exact -0\.005200: /);
     expect(rowRpnl().map((c) => c?.textContent)).toEqual(['▼ -0.01']);
   });

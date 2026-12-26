@@ -86,7 +86,7 @@ describe('a token refused on a reconnect says the session ended', () => {
 
   it('a first refusal keeps the token copy', () => {
     gate(null);
-    expect(screen.getByRole('alert').textContent).toMatch(/^Token not accepted/);
+    expect(screen.getByRole('alert').textContent).toMatch(/^API key not accepted/);
   });
 });
 

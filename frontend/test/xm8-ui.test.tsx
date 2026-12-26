@@ -109,7 +109,9 @@ describe('the ticket (XM8-02)', () => {
 describe('the login (XM8-02)', () => {
   it('shows the rejection, the connecting steps and the protocol mismatch', () => {
     const { rerender } = render(<TokenGate onToken={() => undefined} error="NotAuthorized" />);
-    expect(screen.getByRole('alert').textContent).toMatch(/The venue did not accept this token\./);
+    expect(screen.getByRole('alert').textContent).toMatch(
+      /The venue did not accept this API key\./,
+    );
     expect(screen.getByText('Try again')).toBeTruthy();
     rerender(
       <TokenGate onToken={() => undefined} error={null} connecting onCancel={() => undefined} />,

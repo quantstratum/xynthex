@@ -135,7 +135,7 @@ describe('71: the forward label covers no cell text', () => {
       ),
     ],
   ] as const) {
-    it(`${name}: only "F 977.16" on the line, inside the strike cell; the rest in its tooltip`, () => {
+    it(`${name}: only "F 977.16" at the end of the line; the rest in its tooltip`, () => {
       render(view(setup()));
       const note = screen.getByRole('note', { name: /^forward / });
       // What shows: the hidden detail (QA 75) is the cell's description.
@@ -145,9 +145,12 @@ describe('71: the forward label covers no cell text', () => {
       expect(note.getAttribute('aria-label')).toBe(
         'forward 977.16, index 977.08, between strikes 970 and 980',
       );
-      // In the strike cell of the row over the line, whose tooltip has it all.
-      const td = note.closest('td');
-      expect(td?.dataset['sticky']).toBe('both');
+      // On the row over the line, after its last cell, not in the strike's,
+      // whose tooltip has it all.
+      const td = note.closest('tr')?.querySelector<HTMLElement>('td[data-sticky="both"]') ?? null;
+      expect(td).not.toBeNull();
+      expect(td?.contains(note)).toBe(false);
+      expect(note.closest('td')?.nextElementSibling).toBeNull();
       expect(td?.closest('tr')?.dataset['forwardBelow']).toBe('true');
       expect(td?.getAttribute('title')).toBe(
         'Forward 977.16 · index 977.08: the line between strikes 970 and 980',
@@ -158,23 +161,23 @@ describe('71: the forward label covers no cell text', () => {
     });
   }
 
-  it('the chip fits the gap between the strikes over and under the line, and the ATM pill leaves it', () => {
+  it('the label is 16 px at the right end of the line, on the panel colour', () => {
     const s = css('OptionsChain.module.css');
     const tag = rule(s, '.forwardTag');
     // An overlay: no height (68 still holds); it takes the pointer for its
-    // own tooltip (QA 74), over strike cells only.
+    // own tooltip (QA 74).
     expect(tag).toMatch(/position: absolute;/);
     expect(tag).not.toMatch(/pointer-events: none;/);
-    // 8 px tall: rows are 24 px with 16 px of text, so 9 px between the
-    // text over and under the line; centred on the line.
-    expect(tag).toMatch(/height: 8px;/);
-    expect(tag).toMatch(/font: 600 9px\/8px var\(--font-num\);/);
+    expect(tag).toMatch(/height: 16px;/);
+    expect(tag).toMatch(/font: 500 11px\/16px var\(--font-num\);/);
+    expect(tag).toMatch(/background: var\(--bg-panel\);/);
     expect(tag).toMatch(/box-sizing: border-box;/);
-    expect(tag).toMatch(/transform: translate\(-50%, calc\(50% \+ 0\.5px\)\);/);
-    // Within the strike column, never over the asks beside it.
-    expect(tag).toMatch(/left: 50%;/);
-    expect(tag).toMatch(/max-width: calc\(100% - 4px\);/);
-    expect(tag).toMatch(/overflow: hidden;/);
+    expect(tag).toMatch(/transform: translateY\(calc\(50% \+ 0\.5px\)\);/);
+    expect(tag).toMatch(/right: 0;/);
+    // Its cell takes no width and stays in view as the table scrolls.
+    const cell = rule(s, '.table tr > td.forwardCell');
+    expect(cell).toMatch(/position: sticky;\s*right: 0;/);
+    expect(cell).toMatch(/width: 0;/);
     // No ring that would reach past the chip.
     expect(tag).not.toMatch(/box-shadow/);
     // The ATM pill inside the strikes' text: 12 px of line and its 1 px

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // The 1.2.58 design batch: what each change says or keeps, and its styles.
 
 import { readFileSync } from 'node:fs';

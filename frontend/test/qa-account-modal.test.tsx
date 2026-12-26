@@ -454,7 +454,7 @@ describe('16: the shown token follows its key', () => {
     await screen.findByText('fresh revoked across REST, WS, FIX, and SBE.');
     expect(screen.queryByRole('region', { name: 'new API key' })).toBeNull();
     expect(screen.queryByText('eyJzdWIiOiJm.SIG-1-Zq7f')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Copy token' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull();
   });
 
   it('another key replaces it; closing forgets it', async () => {

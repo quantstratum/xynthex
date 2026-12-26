@@ -133,7 +133,7 @@ describe('Sign in again later: a temporary account makes its sign-in token', () 
     ]);
     expect(within(box).getByText('eyJzdWIiOiJm.SIG-1-Zq7f')).toBeTruthy();
     expect(within(box).getByText('Shown once')).toBeTruthy();
-    expect(within(box).getByRole('button', { name: 'Copy token' })).toBeTruthy();
+    expect(within(box).getByRole('button', { name: 'Copy key' })).toBeTruthy();
     const text = within(box).getByText(signInText(END));
     expect(text.textContent).toContain("login page's API key field");
     expect(text.textContent).toContain(utcText(END));

@@ -203,7 +203,7 @@ describe('the login card', () => {
     expect(document.body.textContent).not.toMatch(/25.40 min/);
     expect(screen.getByText('647')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('API key'), { target: { value: ' tok ' } });
-    fireEvent.click(screen.getByLabelText(/Remember the pasted token in this tab/));
+    fireEvent.click(screen.getByLabelText(/Remember the pasted key in this tab/));
     fireEvent.click(screen.getByText('Connect'));
     expect(onToken).toHaveBeenCalledWith('tok', { remember: false, cod: 'on' });
     fireEvent.click(screen.getByLabelText(/Cancel my orders if I disconnect/));
@@ -268,7 +268,7 @@ describe('the login card', () => {
   it('the rejected state uses the design copy', () => {
     render(<TokenGate onToken={() => undefined} error="NotAuthorized" />);
     expect(screen.getByRole('alert').textContent).toMatch(
-      /Token not accepted.*The venue did not accept this token\. Check it, or ask the operator/,
+      /API key not accepted.*The venue did not accept this API key\. Check it, or ask the operator/,
     );
   });
 });
@@ -1251,9 +1251,9 @@ describe('narrow panels wrap instead of spilling', () => {
       /@media \(width < 760px\) \{\s*\.panel\[data-expanded='true'\] \{\s*inset: 0 0 0 32px;/,
     );
   });
-  it('Portfolio cards: two line labels only where the badge wraps, two across under 600 px', () => {
+  it('Portfolio cards: one line labels, two across under 600 px', () => {
     const c = css('Portfolio.module.css');
-    expect(c).toMatch(/@container \(width < 150\.1px\) \{\s*\.cardLabel \{\s*min-height: 32px;/);
+    expect(c).not.toMatch(/@container \(width < 150/);
     expect(c).not.toMatch(/@media \(width < 1700px\)/);
     expect(c).toMatch(
       /@media \(width < 600px\) \{\s*\.cards \{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/,
@@ -2338,7 +2338,7 @@ describe('the clock before any runStatus', () => {
     ms.open();
     ms.emit(quiet());
     render(<Clock store={market.store} />);
-    expect(screen.getByText('wall lag — · k —')).toBeTruthy();
+    expect(screen.getByText('speed — lag —')).toBeTruthy();
     expect(screen.queryByText(/wall lag none/)).toBeNull();
     act(() => {
       ms.emit({ type: 'runStatus', k: '1', lagNs: '3000000', lateCount: '0', sealed: false });
