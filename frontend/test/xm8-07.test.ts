@@ -122,6 +122,13 @@ describe('reject reasons in plain words', () => {
     });
   });
 
+  it('an order that would meet one of its own account says so (QA N128)', () => {
+    expect(rejectText('BookRefused (SelfTradePrevention)')).toEqual({
+      text: 'It would trade with your own order; cancel or move that one first',
+      code: 'BookRefused (SelfTradePrevention)',
+    });
+  });
+
   it('every S1 reason has a text; an unknown one is shown as it came', () => {
     for (const r of S1_REASONS) expect(REASON_TEXT[r].length).toBeGreaterThan(0);
     expect(rejectText('SomethingNew (detail)')).toEqual({
