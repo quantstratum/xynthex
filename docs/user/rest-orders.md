@@ -176,7 +176,8 @@ meet yours, and yours keeps resting.
 
 - **Nothing traded before:** 422 `rejected`, one `orderRejected` with
   `reason` `BookRefused` and `text` `SelfTradePrevention`, for a limit
-  or a market order.
+  or a market order. A FOK that finds only your own order is refused
+  with `text` `InsufficientLiquidity` instead.
 - **It traded with others first:** 200 `accepted` with those fills, then
   `orderDone` with `cancelReason` `selfTradePrevention`: the rest is
   cancelled and does not rest.
