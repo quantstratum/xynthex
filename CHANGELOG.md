@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.65] - 2026-12-26
+
+### Fixed
+
+- Order latency: two costs of every order and event that grew with the whole market are gone. Self-trade
+  prevention reads the account's own side of the book, not every resting order, and the zero sum check of
+  the ledger adds plain integers. No output changes (QA N116).
+
 ## [1.2.64] - 2026-12-26
 
 ### Changed

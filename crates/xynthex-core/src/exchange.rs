@@ -801,12 +801,9 @@ impl<A: Admission> Exchange<A> {
         }
         let maker_side = opposite(taker.side);
         self.table
-            .iter()
+            .of_side(taker.account, taker.instrument, maker_side)
             .filter(|entry| {
                 entry.id != taker.id
-                    && entry.instrument == taker.instrument
-                    && entry.account == taker.account
-                    && entry.side == maker_side
                     && match taker.side {
                         Side::Buy => entry.limit <= taker.limit,
                         Side::Sell => entry.limit >= taker.limit,
