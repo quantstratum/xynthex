@@ -782,7 +782,7 @@ export function statusLabel(i: Pick<Instrument, 'status'>): string | null {
 }
 
 /**
- * The picker's instrument. Under 640 px a dated contract takes its short
+ * The picker's instrument. Under 720 px a dated contract takes its short
  * name ("XYZ 25 Jun", "XYZ 22 Jan 1300-C", QA N127, N130): cut at its end
  * or by its digits, contracts read the same. The whole name stays the
  * text read aloud and the button's title.

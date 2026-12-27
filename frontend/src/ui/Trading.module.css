@@ -353,8 +353,8 @@ table td.sideCell {
   padding: 6px 12px 0;
 }
 /* The ticket's last result (QA 59): a room kept when empty, so the
-   ticket's height never changes with what it says. Two lines, and three in
-   the narrow layouts, so a refusal reads whole with what to do about it
+   ticket's height never changes with what it says. Two lines, and three
+   while the ticket is 312 px wide or less (QA N135), so a refusal reads whole with what to do about it
    without the title, which needs a mouse (QA N132). */
 .statusLine {
   --lines: 2;
@@ -377,7 +377,7 @@ table td.sideCell {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--lines);
 }
-@media (width < 900px) {
+@media (width < 1360px) {
   .statusLine {
     --lines: 3;
   }

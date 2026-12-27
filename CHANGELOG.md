@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.71] - 2026-12-27
+
+### Fixed
+
+- The header writes a dated contract by its day up to 720 px: from 640 to 655 px an option's price ran under
+  the run pill (QA N134).
+- The ticket keeps three lines for a refusal up to 1360 px, where it is as narrow as on a tablet, and the
+  reduce only refusal is shorter: both were still cut (QA N135).
+
 ## [1.2.70] - 2026-12-27
 
 ### Fixed
