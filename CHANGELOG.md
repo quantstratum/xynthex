@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- In hedge mode the Stop tab's TP/SL picks Long or Short in place of Open and Close, and its text and button name it
+  (QA N147).
+- In hedge mode the chart's order and trigger tags and the fills in Account events say which leg they open or close
+  (QA N146).
+
 ## [1.2.76] - 2026-12-27
 
 ### Added

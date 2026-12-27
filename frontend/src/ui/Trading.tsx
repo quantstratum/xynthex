@@ -146,7 +146,7 @@ import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
 import { accountTimeline, TimelineList } from './AccountTimeline';
 import { liquidationNotice } from './liquidation';
-import { StopTab } from './StopTab';
+import { StopTab, type StopKind } from './StopTab';
 import { signTone } from './tone';
 import { orderSide, sideBadge } from './sideBadge';
 import { TpSl } from './TpSl';
@@ -362,6 +362,18 @@ export function TicketPanel({
       ? legFor(side, effect)
       : undefined;
   const closesA = leg !== undefined && effect === 'close' ? leg : undefined;
+  // The Stop tab's TP/SL is on a leg held, whatever the side (QA N147).
+  const [stopKind, setStopKind] = useState<StopKind>('stopMarket');
+  const [picked, setPicked] = useState<PositionSide>('long');
+  const holds = (x: PositionSide) =>
+    instrument !== undefined && orders.account.legLots(instrument.id, x) !== 0n;
+  const other = picked === 'long' ? 'short' : 'long';
+  const guarded =
+    leg === undefined || stopKind !== 'tpsl'
+      ? undefined
+      : !holds(picked) && holds(other)
+        ? other
+        : picked;
   const [ordType, setOrdType] = useState<OrdType>('limit');
   const [tif, setTif] = useState<Tif>('gtc');
   // Post only (issue #20), on a limit order: it rests or is rejected.
@@ -919,28 +931,50 @@ export function TicketPanel({
               </button>
             </div>
             <div className={leg === undefined ? styles.typeAlone : styles.typeRow}>
-              {leg !== undefined && (
-                <div className={ui.segment} role="group" aria-label="open or close">
-                  {(['open', 'close'] as const).map((e) => (
+              {onStop && guarded !== undefined ? (
+                <div className={ui.segment} role="group" aria-label="position to protect">
+                  {(['long', 'short'] as const).map((x) => (
                     <button
-                      key={e}
+                      key={x}
                       type="button"
                       className={ui.segmentTab}
-                      aria-pressed={effect === e}
+                      aria-pressed={guarded === x}
+                      disabled={!holds(x)}
                       title={
-                        e === 'open'
-                          ? 'Open or add to a position: a buy the long, a sell the short'
-                          : 'Close a position: a sell the long, a buy the short; it never opens the other'
+                        holds(x) ? `Take profit and stop loss on your ${x}` : `No ${x} position`
                       }
                       onClick={() => {
-                        setEffect(e);
-                        setFarAsk(null);
+                        setPicked(x);
                       }}
                     >
-                      {e === 'open' ? 'Open' : 'Close'}
+                      {x === 'long' ? 'Long' : 'Short'}
                     </button>
                   ))}
                 </div>
+              ) : (
+                leg !== undefined && (
+                  <div className={ui.segment} role="group" aria-label="open or close">
+                    {(['open', 'close'] as const).map((e) => (
+                      <button
+                        key={e}
+                        type="button"
+                        className={ui.segmentTab}
+                        aria-pressed={effect === e}
+                        title={
+                          e === 'open'
+                            ? 'Open or add to a position: a buy the long, a sell the short'
+                            : 'Close a position: a sell the long, a buy the short; it never opens the other'
+                        }
+                        onClick={() => {
+                          setEffect(e);
+                          setFarAsk(null);
+                        }}
+                      >
+                        {e === 'open' ? 'Open' : 'Close'}
+                      </button>
+                    ))}
+                  </div>
+                )
               )}
               <div className={ui.segment} role="group" aria-label="type">
                 {(['limit', 'market'] as const).map((t) => (
@@ -1449,7 +1483,9 @@ export function TicketPanel({
           market={market}
           embedded={{
             side,
-            leg,
+            leg: guarded ?? leg,
+            kind: stopKind,
+            onKind: setStopKind,
             codOn,
             cod: trim ? null : codBox,
             foot: availRow,
