@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.66] - 2026-12-27
+
 ### Fixed
 
 - On a large phone (420 to 480 px) the header cut the instrument to "XY…": under 540 px the run pill shows
