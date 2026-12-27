@@ -52,6 +52,10 @@ describe('the run pill of a phone', () => {
   });
 });
 
+it('a dated contract has its short name wherever the symbol gives way (QA N133)', () => {
+  expect(read('App.module.css')).toMatch(/@media \(width < 640px\) \{\s*\.symbolFull \{/);
+});
+
 it('the account actions take a second row up to 540 px (QA N125)', () => {
   expect(read('Trading.module.css')).toMatch(
     /@media \(width < 540px\), \(760px <= width < 900px\) \{\s*\.account > \.accountBar/,

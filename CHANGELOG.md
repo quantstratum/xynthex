@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.70] - 2026-12-27
+
+### Fixed
+
+- The header writes a dated contract by its day up to 640 px: from 540 to 595 px an option lost its strike
+  (QA N133).
+
 ## [1.2.69] - 2026-12-27
 
 ### Fixed
