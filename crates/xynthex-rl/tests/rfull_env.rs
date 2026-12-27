@@ -471,6 +471,7 @@ fn the_view_applies_liquidation_fills_and_ignores_fills_after_a_settlement() {
             qty: Lots(qty),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         }))
     };
     // An own fill opens 10 lots long; a liquidation order's fill sells 4.

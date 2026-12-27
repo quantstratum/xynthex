@@ -197,6 +197,7 @@ fn a_crossing_limit_fills_maker_then_taker_legs_then_trades_then_l2() {
             qty: Lots(qty),
             leaves: Lots(leaves),
             fee: 0,
+            leg: None,
         })
     };
     let trade = |id, price, qty, maker| {

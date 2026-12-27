@@ -1566,6 +1566,7 @@ fn rest_and_ws_read_one_account_snapshot() {
             qty: Lots(qty),
             leaves: Lots(0),
             fee,
+            leg: None,
         }))
     };
     let mark = |instrument, value: Decimal, forward: Option<Decimal>| {

@@ -23,7 +23,7 @@ use xynthex_core::reference::{
 };
 use xynthex_core::roll::{Listed as RollListed, RollRecord};
 use xynthex_core::sessions::OpenReject;
-use xynthex_core::venue::VenueOutput;
+use xynthex_core::venue::{PositionModeReject, VenueOutput};
 use xynthex_types::xenc::{Encode, XencError};
 use xynthex_types::{InstrumentKind, OptionRight, Ticks, ValidatedSpec};
 
@@ -94,6 +94,7 @@ fn reject(r: &RejectReason, out: Out<'_>) -> R {
         RejectReason::PostOnlyWouldCross => tag(out, 13),
         RejectReason::ReduceOnlyWouldIncrease => tag(out, 14),
         RejectReason::PriceBand => tag(out, 15),
+        RejectReason::PositionSide => tag(out, 16),
     }
 }
 
@@ -430,7 +431,13 @@ fn mark(m: &MarkEvent, out: Out<'_>) -> R {
 fn flow(f: &CcpFlow, out: Out<'_>) -> R {
     f.account.encode(out)?;
     f.instrument.encode(out)?;
-    f.amount.canonical_bytes().encode(out)
+    f.amount.canonical_bytes().encode(out)?;
+    // A hedged account's long leg (ADR 0028), only when there is one: every
+    // other flow keeps its bytes.
+    match &f.long {
+        None => Ok(()),
+        Some(long) => long.canonical_bytes().encode(out),
+    }
 }
 
 fn ledger_fill(f: &ledger::Fill, out: Out<'_>) -> R {
@@ -446,7 +453,21 @@ fn ledger_fill(f: &ledger::Fill, out: Out<'_>) -> R {
     f.price.encode(out)?;
     f.quantity.encode(out)?;
     f.index.encode(out)?;
-    f.mark.encode(out)
+    f.mark.encode(out)?;
+    // The legs (ADR 0028), only when an order named one.
+    if f.maker_leg.is_some() || f.taker_leg.is_some() {
+        tag(out, leg_tag(f.maker_leg))?;
+        tag(out, leg_tag(f.taker_leg))?;
+    }
+    Ok(())
+}
+
+const fn leg_tag(leg: Option<ledger::PositionSide>) -> u8 {
+    match leg {
+        None => 0,
+        Some(ledger::PositionSide::Long) => 1,
+        Some(ledger::PositionSide::Short) => 2,
+    }
 }
 
 fn ledger_input(i: &LedgerInput, out: Out<'_>) -> R {
@@ -550,7 +571,24 @@ fn ledger_input(i: &LedgerInput, out: Out<'_>) -> R {
             t.encode(out)?;
             carried(position, out)
         }
+        LedgerInput::CarryLegs { seq, t, legs } => {
+            tag(out, 9)?;
+            seq.encode(out)?;
+            t.encode(out)?;
+            carried_legs(legs, out)
+        }
     }
+}
+
+/// The legs of a hedged account carried from the previous run (ADR 0028).
+fn carried_legs(c: &ledger::CarriedLegs, out: Out<'_>) -> R {
+    c.account.encode(out)?;
+    c.instrument.encode(out)?;
+    for (q, basis) in [c.long, c.short] {
+        q.encode(out)?;
+        basis.encode(out)?;
+    }
+    Ok(())
 }
 
 /// A position carried from the previous run (ADR 0026).
@@ -760,6 +798,29 @@ impl Encode for Stable<'_> {
             VenueOutput::Carried(c) => {
                 tag(out, 24)?;
                 carried(c, out)
+            }
+            VenueOutput::PositionModeChanged(c) => {
+                tag(out, 26)?;
+                c.account.encode(out)?;
+                c.hedge.encode(out)
+            }
+            VenueOutput::PositionModeRejected { change, reason } => {
+                tag(out, 27)?;
+                change.account.encode(out)?;
+                change.hedge.encode(out)?;
+                tag(
+                    out,
+                    match reason {
+                        PositionModeReject::UnknownAccount => 0,
+                        PositionModeReject::OpenPosition => 1,
+                        PositionModeReject::LiveOrder => 2,
+                        PositionModeReject::OpenTrigger => 3,
+                    },
+                )
+            }
+            VenueOutput::CarriedLegs(c) => {
+                tag(out, 28)?;
+                carried_legs(c, out)
             }
             VenueOutput::CarrySettled(c) => {
                 tag(out, 25)?;
@@ -1028,6 +1089,7 @@ fn trigger(e: &TriggerEvent, out: Out<'_>) -> R {
                     J::Session => 5,
                     J::NotOwner => 6,
                     J::QuantityOutOfRange => 7,
+                    J::PositionSide => 8,
                 },
             )
         }
@@ -1081,6 +1143,7 @@ mod tests {
                 qty: Lots(1),
                 leaves: Lots(0),
                 fee,
+                leg: None,
             }))
         };
         let plain = to_bytes(&Stable(&fill(0))).unwrap();

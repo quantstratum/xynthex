@@ -2864,9 +2864,10 @@ fn encode_new(o: &NewOrder, out: &mut Vec<u8>) -> Result<(), XencError> {
 #[must_use]
 pub fn is_ingress_origin(input: &VenueInput) -> bool {
     match input {
-        VenueInput::SessionOpen(_) | VenueInput::SessionClose(_) | VenueInput::SpeedChange(_) => {
-            true
-        }
+        VenueInput::SessionOpen(_)
+        | VenueInput::SessionClose(_)
+        | VenueInput::SpeedChange(_)
+        | VenueInput::PositionMode(_) => true,
         // An operator's adjustment comes through ingress, the driver's top
         // up of an agent does not: neither is ingress only.
         VenueInput::Stop
@@ -3069,6 +3070,11 @@ impl Encode for Body<'_> {
                 a.cash.encode(out)?;
                 a.base.encode(out)
             }
+            VenueInput::PositionMode(c) => {
+                tag(out, 24)?;
+                c.account.encode(out)?;
+                c.hedge.encode(out)
+            }
             VenueInput::Order(CoreInput::Order(cmd)) => match cmd {
                 // An order with no flag keeps tag 10 and its bytes; one
                 // with flags (post only, reduce only: issues #20, #21) is
@@ -3194,6 +3200,12 @@ impl Decode for Decoded {
                     max_sessions: u32::decode(d)?,
                     cash: i128::decode(d)?,
                     base: i128::decode(d)?,
+                },
+            ))),
+            24 => Ok(Self::Input(VenueInput::PositionMode(
+                xynthex_core::venue::PositionModeChange {
+                    account: AccountId::decode(d)?,
+                    hedge: bool::decode(d)?,
                 },
             ))),
             _ => Err(XencError::Invalid { what: "input body" }),

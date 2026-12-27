@@ -245,6 +245,7 @@ impl Run {
             qty: Lots(lots),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         }))
     }
 

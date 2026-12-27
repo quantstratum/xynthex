@@ -155,6 +155,7 @@ pub fn command(
                     flags: OrderFlags {
                         post_only: *post_only,
                         reduce_only: *reduce_only,
+                        leg: None,
                     },
                     owner,
                     account,
@@ -360,6 +361,7 @@ pub fn trigger(
                     child,
                     reduce_only: *reduce_only,
                     oco: (oco.0 != 0).then_some(oco.0),
+                    leg: None,
                 }),
                 context(Some(instrument), Some(s)),
             ))

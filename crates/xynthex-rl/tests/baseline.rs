@@ -322,6 +322,7 @@ fn the_hedge_comes_first_and_never_twice_in_a_row() {
         qty: Lots(3),
         leaves: Lots(0),
         fee: 0,
+        leg: None,
     })));
     let commands = s.decide(1);
     assert!(

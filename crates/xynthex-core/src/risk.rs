@@ -91,6 +91,9 @@ pub struct Gate {
     /// The account's position on the instrument of the reduce-only order
     /// being applied ([`Admission::reduce_only_position`], issue #21).
     reduce_only_position: Option<i64>,
+    /// Whether the new order being applied names a leg it may not, or none
+    /// where it must ([`Admission::wrong_leg`], ADR 0028).
+    wrong_leg: bool,
     /// The price band of the instrument of the order or replace being
     /// applied ([`Admission::price_band`], ADR 0027).
     price_band: Option<PriceBand>,
@@ -202,6 +205,7 @@ impl Gate {
             pending: None,
             closing: false,
             reduce_only_position: None,
+            wrong_leg: false,
             price_band: None,
             loss_limit: None,
             banded: true,
@@ -254,6 +258,7 @@ impl Gate {
         self.pending.is_some()
             || self.closing
             || self.reduce_only_position.is_some()
+            || self.wrong_leg
             || self.price_band.is_some()
             || self.loss_limit.is_some()
             || self.figures.is_some()
@@ -285,6 +290,7 @@ impl Gate {
             pending: _,
             closing: _,
             reduce_only_position: _,
+            wrong_leg: _,
             price_band: _,
             loss_limit: _,
             banded: _,
@@ -1190,6 +1196,10 @@ impl Admission for Gate {
         self.reduce_only_position
     }
 
+    fn wrong_leg(&self) -> bool {
+        self.wrong_leg
+    }
+
     fn price_band(&self) -> Option<PriceBand> {
         self.price_band
     }
@@ -1435,12 +1445,15 @@ impl LedgeredExchange<Gate> {
         let closing = self.closes_position(input);
         let position = self.reduce_only_position_of(input);
         let band = self.price_band_of(input, &Published(prices));
+        let wrong_leg = self.names_wrong_leg(input);
         let gate = self.exchange_mut().admission_mut();
         (gate.pending, gate.closing, gate.reduce_only_position) = (verdict, closing, position);
         gate.price_band = band;
+        gate.wrong_leg = wrong_leg;
         let out = self.apply_from(seq, t, input, base, prices);
         let gate = self.exchange_mut().admission_mut();
         (gate.pending, gate.closing, gate.reduce_only_position) = (None, false, None);
+        gate.wrong_leg = false;
         (gate.price_band, gate.loss_limit) = (None, None);
         out
     }
@@ -1473,24 +1486,45 @@ impl LedgeredExchange<Gate> {
         PriceBand::around(mark, spec.tick)
     }
 
+    /// Whether `input` is a new order that names a leg its account or
+    /// instrument does not have, or names none where it must (ADR 0028).
+    fn names_wrong_leg(&self, input: &CoreInput) -> bool {
+        let CoreInput::Order(OrderCommand::New(o)) = input else {
+            return false;
+        };
+        // The core closes the leg the net position is on, and names none.
+        o.owner != Owner::Liquidation
+            && self.leg_required(o.account, o.instrument) != o.flags.leg.is_some()
+    }
+
+    /// Whether an order of `account` on `instrument` must name a leg: the
+    /// account is hedged and the instrument is a derivative (ADR 0028).
+    pub(crate) fn leg_required(&self, account: AccountId, instrument: InstrumentId) -> bool {
+        self.ledger().is_hedged(account)
+            && self
+                .ledger()
+                .instrument_spec(instrument)
+                .is_some_and(|s| s.spec().kind != InstrumentKind::Spot)
+    }
+
     /// The account's signed position on the instrument of `input` when it
-    /// is a reduce-only new order or a replace of a reduce-only order
-    /// (issue #21); `None` otherwise.
+    /// is a new order that may only reduce or a replace of one (issue #21),
+    /// or the leg's when it names one (ADR 0028); `None` otherwise.
     fn reduce_only_position_of(&self, input: &CoreInput) -> Option<i64> {
-        let (account, instrument) = match input {
-            CoreInput::Order(OrderCommand::New(o)) if o.flags.reduce_only => {
-                (o.account, o.instrument)
+        let (account, instrument, leg) = match input {
+            CoreInput::Order(OrderCommand::New(o)) if o.flags.only_reduces(o.side) => {
+                (o.account, o.instrument, o.flags.leg)
             }
             CoreInput::Order(OrderCommand::Replace(r)) => {
                 let e = self.exchange().table().get(r.order)?;
-                if !e.flags.reduce_only {
+                if !e.flags.only_reduces(e.side) {
                     return None;
                 }
-                (e.account, e.instrument)
+                (e.account, e.instrument, e.flags.leg)
             }
             _ => return None,
         };
-        Some(self.ledger().position(account, instrument).q)
+        Some(self.ledger().closable_q(account, instrument, leg))
     }
 
     /// Whether `input` is a new order that may close a position below
@@ -1503,7 +1537,9 @@ impl LedgeredExchange<Gate> {
         let CoreInput::Order(OrderCommand::New(order)) = input else {
             return false;
         };
-        let q = self.ledger().position(order.account, order.instrument).q;
+        let q = self
+            .ledger()
+            .closable_q(order.account, order.instrument, order.flags.leg);
         let reduces = match order.side {
             Side::Buy => q < 0,
             Side::Sell => q > 0,

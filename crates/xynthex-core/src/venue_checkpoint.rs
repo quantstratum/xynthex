@@ -5,7 +5,7 @@ use crate::checkpoint::codec::{Ck, R};
 use crate::checkpoint::{
     BookSection, Checkpoint, CheckpointError, CheckpointHeader, KIND_BOOK, KIND_FUNDING, KIND_GATE,
     KIND_GRID, KIND_LEDGER, KIND_ORDERS, KIND_REFERENCE, KIND_SESSIONS, KIND_SLOTS, KIND_TRIGGERS,
-    KIND_VENUE, RestoreError, SCHEMA_ORDER_FLAGS, SegmentMeta, refuse, section,
+    KIND_VENUE, RestoreError, SCHEMA_HEDGE, SCHEMA_ORDER_FLAGS, SegmentMeta, refuse, section,
 };
 use crate::orders::{OrderEntry, OrderFlags, Owner, UsedIds};
 use crate::router::{Book, BookOrder, InstrumentStatus, user_id};
@@ -101,6 +101,7 @@ impl Venue {
             triggers: _,
             trigger_cap: _,
             carried: _,
+            carried_legs: _,
             carry_settled: _,
         } = self;
         let mut out = Vec::new();
@@ -132,7 +133,11 @@ impl Venue {
             .map(|e| (e.id, e.flags))
             .collect();
         let mut body = crate::checkpoint::codec::bytes_of(&orders)?;
-        let schema = if flags.is_empty() {
+        // Schema 3 (ADR 0028) always lists them, none included.
+        let schema = if !self.exchange.ledger().hedged().is_empty() {
+            flags.put(&mut body)?;
+            SCHEMA_HEDGE
+        } else if flags.is_empty() {
             1
         } else {
             flags.put(&mut body)?;
@@ -273,7 +278,7 @@ impl Venue {
                         return Err(refuse(kind, "an order keyed by another id"));
                     }
                     // Schema 2 lists at least one flagged order, each live.
-                    if flagged && flags.is_empty() {
+                    if checkpoint.header.schema == SCHEMA_ORDER_FLAGS && flags.is_empty() {
                         return Err(refuse(kind, "schema 2 with no flagged order"));
                     }
                     for (id, f) in flags {
@@ -313,7 +318,9 @@ impl Venue {
                 }
                 KIND_LEDGER => {
                     section(kind, body, |d: &mut Decoder<'_>| {
-                        self.exchange.ledger_mut().get_state(d)
+                        self.exchange
+                            .ledger_mut()
+                            .get_state(d, checkpoint.header.schema >= SCHEMA_HEDGE)
                     })?;
                     let participants: Vec<AccountId> =
                         self.exchange.ledger().participants().collect();
