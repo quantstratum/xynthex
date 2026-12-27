@@ -4176,7 +4176,10 @@ export function closeAllPlan(
   const skipped: string[] = [];
   // Of a hedged pair the larger leg first: the other way closing the
   // smaller one raises the net exposure, which can be refused for margin.
-  const size = (p: PositionView): bigint => (p.lots < 0n ? -p.lots : p.lots);
+  const size = (p: PositionView): bigint => {
+    const signed: bigint = p.lots;
+    return signed < 0n ? -signed : signed;
+  };
   const ordered = [...positions].sort((a, b) =>
     a.instrument !== b.instrument || size(a) === size(b) ? 0 : size(a) > size(b) ? -1 : 1,
   );
