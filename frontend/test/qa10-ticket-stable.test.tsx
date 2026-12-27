@@ -226,7 +226,7 @@ describe('59: no control of the ticket moves after an action', () => {
     expect(line).toMatch(/flex: none;/);
     const text = ruleOf(t, '.statusText');
     expect(text).toMatch(/-webkit-line-clamp: var\(--lines\);/);
-    expect(t).toMatch(/@media \(width < 900px\) \{\s*\.statusLine \{\s*--lines: 3;/);
+    expect(t).toMatch(/@media \(width < 1360px\) \{\s*\.statusLine \{\s*--lines: 3;/);
     expect(ruleOf(t, '.previewLine')).toMatch(/height: 14px;/);
     expect(t).not.toMatch(/\.earlier \{/);
   });
