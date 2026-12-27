@@ -817,10 +817,10 @@ table td.sideCell {
   white-space: nowrap;
 }
 
-/* On a 320 px phone the actions left the selected tab 30 px ("Pos", QA
-   s65), and on a tablet the column beside the book cut "Open orders" at
+/* On a phone the actions left the selected tab too little ("Pos" at
+   320 px, QA s65; "Open o" at 430, QA N125), and on a tablet the column beside the book cut "Open orders" at
    "Open o" (QA N123): there the actions take a second row. */
-@media (width < 420px), (760px <= width < 900px) {
+@media (width < 540px), (760px <= width < 900px) {
   .account > .accountBar {
     flex-wrap: wrap;
   }
