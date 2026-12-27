@@ -395,6 +395,8 @@ pub fn request_ref(
         opaque,
         instrument,
         side,
+        // FIX names no leg (ADR 0028).
+        leg: None,
     }
 }
 

@@ -25,13 +25,14 @@
 //! `LAT_MD` stream) and not on subscribers. Nothing here reaches a record,
 //! an ingress item or a hash.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use xynthex_core::funding::FundingRecord;
 use xynthex_core::ledger::collateral::{CollateralView, MarginParams, Prices, position_margin_of};
 use xynthex_core::ledger::{
-    LedgerInput, Position, Side as LedgerSide, apply_adl_to_position, apply_to_position,
+    LedgerInput, Legs, Position, PositionSide, Side as LedgerSide, apply_adl_to_position,
+    apply_to_position,
 };
 use xynthex_core::orders::Side;
 use xynthex_core::outputs::{CoreOutput, Trade};
@@ -40,7 +41,8 @@ use xynthex_core::router::InstrumentStatus;
 use xynthex_core::venue::{ForwardEvent, VenueOutput};
 use xynthex_driver::external::{ExternalFeedSpec, FeedFilter};
 use xynthex_types::{
-    AccountId, CashQuantum, Decimal, InstrumentId, Lots, SimTime, Ticks, ValidatedSpec, round_flow,
+    AccountId, CashQuantum, Decimal, InstrumentId, InstrumentKind, Lots, SimTime, Ticks,
+    ValidatedSpec, round_flow,
 };
 
 use crate::outbound::{Outbound, OutboundState};
@@ -209,8 +211,8 @@ pub struct HeldCollateral {
     /// left out. Empty under the scenario rule, which margins the account
     /// as one portfolio.
     pub margins: Vec<(InstrumentId, i128, i128)>,
-    /// Each open position's economics at the same point (ADR 0024): the
-    /// ledger's counters, the entry price, the unrealised PnL at the last
+    /// Each open position's economics at the same point (ADR 0024), a
+    /// hedged account's by leg (ADR 0028): the ledger's counters, the entry price, the unrealised PnL at the last
     /// mark and, for an option, what its Greeks are priced at (they are
     /// priced only when asked for), by instrument.
     pub positions: Vec<crate::positions::PositionEconomics>,
@@ -810,6 +812,12 @@ struct Committed {
     /// The counters of each account's positions in settled instruments,
     /// which leave `positions` at the expiry.
     settled: BTreeMap<AccountId, ClosedTotals>,
+    /// The accounts in hedge mode (ADR 0028).
+    hedged: BTreeSet<AccountId>,
+    /// Their legs in each derivative traded since the mode was set, as the
+    /// ledger's: the net positions above still set the margins, and the
+    /// rows and the closed counters come from the legs.
+    legs: BTreeMap<(AccountId, InstrumentId), Legs>,
 }
 
 impl Prices for Committed {
@@ -874,6 +882,19 @@ impl Committed {
                         Side::Sell => pos.q.saturating_sub(lots),
                     };
                 }
+                if self.hedged.contains(&f.account)
+                    && let Some(spec) = spec
+                    && derivative(spec)
+                {
+                    let held = self.legs.entry((f.account, f.instrument)).or_default();
+                    let mut legs = *held;
+                    if legs
+                        .apply_fill(f.leg, side, f.price, f.qty, f.fee, spec)
+                        .is_ok()
+                    {
+                        *held = legs;
+                    }
+                }
             }
             VenueOutput::Core(CoreOutput::AdlClose(a)) if tracked.contains_key(&a.account) => {
                 let pos = self
@@ -883,11 +904,42 @@ impl Committed {
                     .entry(a.instrument)
                     .or_default();
                 let mut next = *pos;
+                let net = pos.q;
                 if apply_adl_to_position(&mut next, a.lots.0, a.cash).is_ok() {
                     *pos = next;
                 }
                 pos.q = a.position;
+                if let Some(held) = self.legs.get_mut(&(a.account, a.instrument)) {
+                    let mut legs = *held;
+                    if legs.apply_adl(net, a.lots.0, a.cash).is_ok() {
+                        *held = legs;
+                    }
+                }
             }
+            // The legs of a hedged account carried with its net positions
+            // (ADR 0028).
+            VenueOutput::CarriedLegs(c) if tracked.contains_key(&c.account) => {
+                let leg = |(q, basis)| Position {
+                    q,
+                    basis,
+                    ..Position::default()
+                };
+                // A matched pair has no net position to carry: its flat
+                // entry stands for it, as after its fills.
+                self.positions
+                    .entry(c.account)
+                    .or_default()
+                    .entry(c.instrument)
+                    .or_default();
+                self.legs.insert(
+                    (c.account, c.instrument),
+                    Legs {
+                        long: leg(c.long),
+                        short: leg(c.short),
+                    },
+                );
+            }
+            VenueOutput::PositionModeChanged(c) => self.set_mode(c.account, c.hedge),
             // A position carried from the previous run (ADR 0026): the
             // ledger's own, with counters that start at zero.
             VenueOutput::Carried(c) if tracked.contains_key(&c.account) => {
@@ -924,6 +976,16 @@ impl Committed {
                             .entry(instrument)
                             .or_default();
                         pos.funding = pos.funding.saturating_add(amount.0);
+                        // The long leg takes its own rounded part, the
+                        // short one the rest, as in the ledger.
+                        if let Some(legs) = self.legs.get_mut(&(flow.account, instrument))
+                            && let Some(exact) = &flow.long
+                            && let Ok(long) = round_flow(exact, c_q)
+                        {
+                            let short = amount.0.saturating_sub(long.0);
+                            legs.long.funding = legs.long.funding.saturating_add(long.0);
+                            legs.short.funding = legs.short.funding.saturating_add(short);
+                        }
                     }
                 }
             }
@@ -933,6 +995,24 @@ impl Committed {
                         let Some(mut p) = held.remove(&s.instrument) else {
                             continue;
                         };
+                        // Legs together settle at the net position's value
+                        // (ADR 0028), which a matched pair has none of.
+                        if let Some(legs) = self.legs.remove(&(*account, s.instrument)) {
+                            let value = s
+                                .rows
+                                .iter()
+                                .find(|r| r.account == *account)
+                                .map_or(0, |r| r.realised.saturating_add(r.basis));
+                            let sum = self.settled.entry(*account).or_default();
+                            sum.add(&legs.long);
+                            sum.add(&legs.short);
+                            sum.realised = sum
+                                .realised
+                                .saturating_add(value)
+                                .saturating_sub(legs.long.basis)
+                                .saturating_sub(legs.short.basis);
+                            continue;
+                        }
                         if let Some(row) = s.rows.iter().find(|r| r.account == *account) {
                             p.realised = p.realised.saturating_add(row.realised);
                         }
@@ -945,33 +1025,82 @@ impl Committed {
         }
     }
 
-    /// `account`'s open positions' economics now (ADR 0024), by
-    /// instrument; no Greeks are priced here.
-    fn economics(&self, account: AccountId) -> Vec<crate::positions::PositionEconomics> {
-        self.positions
-            .get(&account)
-            .into_iter()
-            .flatten()
-            .filter(|(_, p)| p.q != 0)
-            .filter_map(|(id, pos)| {
-                let spec = self.specs.get(id)?;
-                Some(crate::positions::economics_of(
-                    *id,
-                    *pos,
-                    spec,
-                    self.marks.get(id).copied(),
-                    self.forwards.get(id).copied(),
-                ))
-            })
-            .collect()
+    /// Sets `account`'s position mode (ADR 0028), which the core allows
+    /// only with no derivative position open. The counters so far move to
+    /// the account's settled ones: from here the legs, or the net position
+    /// again, count from zero, so nothing is counted twice.
+    fn set_mode(&mut self, account: AccountId, hedge: bool) {
+        let changed = if hedge {
+            self.hedged.insert(account)
+        } else {
+            self.hedged.remove(&account)
+        };
+        if !changed {
+            return;
+        }
+        let sum = self.settled.entry(account).or_default();
+        self.legs.retain(|(a, _), legs| {
+            if *a == account {
+                sum.add(&legs.long);
+                sum.add(&legs.short);
+            }
+            *a != account
+        });
+        if let Some(held) = self.positions.get_mut(&account) {
+            let specs = &self.specs;
+            held.retain(|id, p| {
+                let of_legs = p.q == 0 && specs.get(id).is_some_and(derivative);
+                if of_legs && hedge {
+                    sum.add(p);
+                }
+                !of_legs
+            });
+        }
     }
 
-    /// The counters of `account`'s closed positions now (QA N55).
+    /// `account`'s open positions' economics now (ADR 0024), by
+    /// instrument; for a derivative of a hedged account, one row per open
+    /// leg, the long one first (ADR 0028). No Greeks are priced here.
+    fn economics(&self, account: AccountId) -> Vec<crate::positions::PositionEconomics> {
+        let mut rows = Vec::new();
+        for (id, pos) in self.positions.get(&account).into_iter().flatten() {
+            let Some(spec) = self.specs.get(id) else {
+                continue;
+            };
+            let mut push = |leg, pos: Position| {
+                if pos.q != 0 {
+                    rows.push(crate::positions::economics_of(
+                        *id,
+                        leg,
+                        pos,
+                        spec,
+                        self.marks.get(id).copied(),
+                        self.forwards.get(id).copied(),
+                    ));
+                }
+            };
+            match self.legs.get(&(account, *id)) {
+                Some(legs) => {
+                    push(Some(PositionSide::Long), legs.long);
+                    push(Some(PositionSide::Short), legs.short);
+                }
+                None => push(None, *pos),
+            }
+        }
+        rows
+    }
+
+    /// The counters of `account`'s closed positions now (QA N55), a
+    /// hedged account's by leg.
     fn closed(&self, account: AccountId) -> ClosedTotals {
         let mut sum = self.settled.get(&account).copied().unwrap_or_default();
-        for p in self.positions.get(&account).into_iter().flatten() {
-            if p.1.q == 0 {
-                sum.add(p.1);
+        for (id, net) in self.positions.get(&account).into_iter().flatten() {
+            let held = match self.legs.get(&(account, *id)) {
+                Some(legs) => [Some(&legs.long), Some(&legs.short)],
+                None => [Some(net), None],
+            };
+            for p in held.into_iter().flatten().filter(|p| p.q == 0) {
+                sum.add(p);
             }
         }
         sum
@@ -997,6 +1126,11 @@ impl Committed {
             })
             .collect()
     }
+}
+
+/// Whether `spec` is a derivative's: hedge mode has legs in those only.
+fn derivative(spec: &ValidatedSpec) -> bool {
+    spec.spec().kind != InstrumentKind::Spot
 }
 
 /// Every other point, keeping the first and the last: half the points
@@ -1052,6 +1186,17 @@ impl HeldViews {
     #[must_use]
     pub const fn margin(&self) -> Option<(MarginParams, CashQuantum)> {
         self.committed.margin
+    }
+
+    /// `accounts` start the run in hedge mode (ADR 0028).
+    pub fn set_hedged(&mut self, accounts: impl IntoIterator<Item = AccountId>) {
+        self.committed.hedged.extend(accounts);
+    }
+
+    /// The accounts in hedge mode now.
+    #[must_use]
+    pub const fn hedged(&self) -> &BTreeSet<AccountId> {
+        &self.committed.hedged
     }
 
     /// An instrument listed before the run (a venue built with its specs,

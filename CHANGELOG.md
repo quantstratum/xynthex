@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Hedge mode over WebSocket and REST (ADR 0028, issue #35): an account sets `oneWay` or `hedge` with
+  `PUT /api/v1/account/position-mode` or `setPositionMode`; in hedge mode orders and triggers on derivatives name
+  their leg in `positionSide`, and positions show a row per leg, `<instrument>:long` and `<instrument>:short`,
+  with margin on the net. The mode is on the account view as `positionMode` and stays from run to run. FIX and SBE
+  orders on derivatives of a hedged account are refused until they can name a leg. Nothing else changes for a one
+  way account.
+
 ## [1.2.73] - 2026-12-27
 
 ### Fixed

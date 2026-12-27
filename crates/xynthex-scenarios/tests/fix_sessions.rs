@@ -219,6 +219,8 @@ struct Extras {
     verifier: Option<xynthex_gateway::SignedTokenVerifier>,
     limiter: xynthex_gateway::RateLimiter,
     undeclared_ext2: bool,
+    /// The first account starts in hedge mode (ADR 0028).
+    hedged: bool,
 }
 
 /// The CompIDs of the external account: two, so two sessions can coexist.
@@ -396,13 +398,17 @@ impl Harness {
         let driver_gate = gate.clone();
         let closed = Closed::default();
         let hub_closed = closed.clone();
+        let hedged: &[AccountId] = if extras.hedged { &[EXT] } else { &[] };
         let start = move || {
             std::thread::spawn(move || {
                 let hub = Watched {
-                    hub: InlineHub::new(hub_registry),
+                    hub: InlineHub::of(
+                        xynthex_gateway::hub::Hub::new(hub_registry)
+                            .with_hedged(hedged.iter().copied()),
+                    ),
                     closed: hub_closed,
                 };
-                drive(ingress, hub, driver_gate)
+                drive(ingress, hub, driver_gate, hedged)
             })
         };
         let mut h = Self {
@@ -452,9 +458,13 @@ fn drive(
     mut ingress: xynthex_driver::scheduler::Ingress<IngressSession>,
     mut hub: Watched,
     gate: Gate,
+    hedged: &[AccountId],
 ) -> Tape {
     let cfg = Rm2Config::short(7);
     let (venue, mut setter) = external_venue(&cfg, &[(EXT, 2), (EXT2, 2)]);
+    let venue = venue
+        .with_hedged(hedged.iter().copied(), Vec::new())
+        .unwrap();
     let mut core = Core(venue);
     let mut queue: EventQueue<Ctl, Arr, ()> = EventQueue::new();
     queue
@@ -1650,6 +1660,38 @@ fn fix_d_duplicate_clordid() {
     assert_eq!(news(&h.finish(1)).len(), 2);
 }
 
+/// ADR 0028: FIX names no leg, so a hedged account's order on a derivative
+/// is refused `Unsupported` by the core and the session goes on: its spot
+/// orders, which have no leg, are taken.
+#[test]
+fn fix_d_of_a_hedged_account_is_unsupported() {
+    let h = Harness::with_extras(
+        1,
+        Extras {
+            hedged: true,
+            ..Extras::default()
+        },
+    );
+    let (perp, spot) = rt().block_on(async {
+        let mut t = Trader::logon(&h, CLIENT_A).await;
+        let mut order = d("1", "1", "1", "1", None, None);
+        order[1].1 = xynthex_scenarios::rm2::PERP_ID.0.to_string();
+        t.send("D", &refs(&order)).await;
+        let perp = t.next().await;
+        t.send("D", &refs(&d("2", "1", "1", "2", Some("0.05"), None)))
+            .await;
+        let spot = t.next().await;
+        t.bye().await;
+        (perp, spot)
+    });
+    assert_eq!(
+        (perp[&35].as_str(), perp[&150].as_str(), perp[&58].as_str()),
+        ("8", "8", "Unsupported")
+    );
+    assert_eq!(spot[&150], "0");
+    assert_eq!(news(&h.finish(1)).len(), 2, "both reached the core");
+}
+
 /// fix_f_by_origclordid, fix_f_unknown_ref, fix_9_cancel_reject,
 /// fix_g_replace, fix_g_change_side, fix_9_replace_reject.
 #[test]
@@ -2636,6 +2678,7 @@ fn fix_u1_unknown_instrument() {
                 opaque: b"ws:1".to_vec(),
                 instrument: Some(missing),
                 side: Some(Side::Buy),
+                leg: None,
             },
         )
         .unwrap();

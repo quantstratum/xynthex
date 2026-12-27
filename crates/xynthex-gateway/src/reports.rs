@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ordstate_core::state::order::project_ord_status;
 use ordstate_core::types::enums::{AckState, ClosureState, OrdStatus};
 use ordstate_core::types::fixed::RawQty;
+use xynthex_core::ledger::PositionSide;
 use xynthex_core::liquidation::{LiquidationRecord, PlanOrder};
 use xynthex_core::orders::{NewOrder, OrderCommand, Owner, Side};
 use xynthex_core::outputs::{CancelReason, CoreOutput, Terminal};
@@ -42,6 +43,7 @@ use xynthex_core::venue::VenueOutput;
 use xynthex_types::{AccountId, ClOrdId, InstrumentId, Lots, OrderId, SessionId, SimTime, Ticks};
 
 use crate::outbound::Outbound;
+use crate::positions::LegLots;
 
 /// The default number of records kept per account (gateway.md 5.6).
 pub const REPORT_RETENTION: usize = 100_000;
@@ -101,6 +103,8 @@ pub struct OpenOrder {
     pub filled: Lots,
     /// `New` or `PartiallyFilled`.
     pub status: OrderStatus,
+    /// The leg it trades, for a hedged account's (ADR 0028).
+    pub leg: Option<PositionSide>,
 }
 
 /// Settlements an account snapshot keeps, the latest (XM8-18).
@@ -173,8 +177,13 @@ pub struct AccountSnapshot {
     pub orders: Vec<OpenOrder>,
     /// The account's open triggers of its sessions, by id (XM8-15b).
     pub triggers: Vec<OpenTrigger>,
-    /// Signed lots per instrument; zero positions are left out.
+    /// The account is in hedge mode (ADR 0028).
+    pub hedged: bool,
+    /// Signed lots per instrument, net; zero positions are left out.
     pub positions: BTreeMap<InstrumentId, i64>,
+    /// The open legs of a hedged account, per derivative (ADR 0028), a
+    /// matched pair included; empty for a one way account.
+    pub legs: BTreeMap<InstrumentId, LegLots>,
     /// The last liquidation record, if any.
     pub liquidation: Option<LiquidationStatus>,
     /// The account's last [`MAX_SETTLED`] settlements, oldest first
@@ -220,6 +229,9 @@ pub struct AsOf {
     pub leaves: Lots,
     /// Status.
     pub status: OrderStatus,
+    /// The leg it trades, for a hedged account's (ADR 0028); `None` for a
+    /// liquidation order, which names none.
+    pub leg: Option<PositionSide>,
 }
 
 /// One stored report (S7).
@@ -245,6 +257,9 @@ pub struct Record {
     pub as_of: Option<AsOf>,
     /// For an `AdlClose`: the side of the position before the close.
     pub position_side: Option<Side>,
+    /// For a `Fill`, an `AdlClose` or a `CarriedLegs` of a hedged account's
+    /// derivative (ADR 0028): its legs after the output.
+    pub legs: Option<LegLots>,
     /// For a trigger report of a known trigger (`Accepted`, `Fired`,
     /// `Cancelled`, `Deferred`): the trigger, so an edge renders its
     /// instrument, side and levels without state of its own (XM8-15b). Also
@@ -366,6 +381,7 @@ impl AccountStore {
             request_ref: None,
             as_of: None,
             position_side: None,
+            legs: None,
             trigger: None,
             expired: false,
         });
@@ -488,6 +504,11 @@ pub enum SessionCommand {
     Order(OrderCommand),
     /// A trigger command (XM8-15b).
     Trigger(TriggerCommand),
+    /// A change of the account's position mode (ADR 0028).
+    PositionMode {
+        /// Hedge mode, or one way.
+        hedge: bool,
+    },
 }
 
 /// An open trigger of an account, in its [`AccountSnapshot`] (XM8-15b).
@@ -572,6 +593,13 @@ pub struct Reports {
     orders: BTreeMap<OrderId, OrderRow>,
     /// Positions of external accounts, for an `AdlClose`'s side.
     positions: BTreeMap<(AccountId, InstrumentId), i64>,
+    /// The external accounts in hedge mode (ADR 0028).
+    hedged: BTreeSet<AccountId>,
+    /// Their legs, per derivative traded since the mode was set.
+    legs: BTreeMap<(AccountId, InstrumentId), LegLots>,
+    /// The legs after the output being routed, set by `classify` and taken
+    /// by `append_and_route` into the record.
+    routed_legs: Option<LegLots>,
     /// Requests of dispatched inputs, until their `Committed`.
     requests: BTreeMap<u64, Request>,
     /// The account of the 2.9 input being read, and its plan.
@@ -650,6 +678,14 @@ fn new_of(request: Option<&Request>, owner: Owner, cl_ord_id: ClOrdId) -> Option
     }
 }
 
+/// The mode `request` asks for, if it asks for one (ADR 0028).
+fn mode_of(request: Option<&Request>) -> Option<bool> {
+    match request?.command {
+        SessionCommand::PositionMode { hedge } => Some(hedge),
+        _ => None,
+    }
+}
+
 const fn session_of(owner: Owner) -> u32 {
     match owner {
         Owner::Session(s) => s.0,
@@ -662,6 +698,18 @@ impl Reports {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `accounts` start the run in hedge mode (ADR 0028): the hub hears of
+    /// a later change from the outputs.
+    pub fn set_hedged(&mut self, accounts: impl IntoIterator<Item = AccountId>) {
+        self.hedged.extend(accounts);
+    }
+
+    /// Whether `account` is in hedge mode (ADR 0028).
+    #[must_use]
+    pub fn is_hedged(&self, account: AccountId) -> bool {
+        self.hedged.contains(&account)
     }
 
     /// Orders in the table now.
@@ -729,22 +777,22 @@ impl Reports {
                 limit,
             }) => {
                 let mut response = true;
-                let (account, side, qty, known) = match owner {
+                let (account, side, qty, leg, known) = match owner {
                     Owner::Session(_) => {
                         let account = Self::account_of_owner(dir, *owner)?;
                         if let Some((t, qty)) = self.children.remove(&(*owner, *cl_ord_id)) {
                             // A trigger's child: no request of its own.
                             response = false;
-                            (account, t.trigger.side, qty, true)
+                            (account, t.trigger.side, qty, t.trigger.leg, true)
                         } else if let Some(n) = new_of(request, *owner, *cl_ord_id) {
-                            (account, n.side, n.qty, true)
+                            (account, n.side, n.qty, n.flags.leg, true)
                         } else {
                             // No `New` to take the side and quantity from:
                             // no order fields, counted, and no request to
                             // answer.
                             self.unknown_orders += 1;
                             response = false;
-                            (account, Side::Buy, Lots(0), false)
+                            (account, Side::Buy, Lots(0), None, false)
                         }
                     }
                     Owner::Liquidation => {
@@ -758,7 +806,7 @@ impl Reports {
                         if p.instrument != *instrument {
                             self.plan_mismatches += 1;
                         }
-                        (*account, p.side, p.qty, true)
+                        (*account, p.side, p.qty, None, true)
                     }
                     Owner::Agent(_) => return None,
                 };
@@ -773,6 +821,7 @@ impl Reports {
                     cum_cash: 0,
                     leaves: qty,
                     status: OrderStatus::New,
+                    leg,
                 };
                 let mut row = OrderRow {
                     account,
@@ -887,6 +936,16 @@ impl Reports {
                     Side::Sell => p.saturating_sub(signed),
                 };
                 let (as_of, known) = (r.as_of, r.known);
+                // A hedged account's fill moves a leg, except on the spot
+                // book: no order of it names a leg, and none has one.
+                if self.hedged.contains(&f.account) {
+                    let key = (f.account, f.instrument);
+                    if f.leg.is_some() || self.legs.contains_key(&key) {
+                        let legs = self.legs.entry(key).or_default();
+                        legs.apply_fill(f.leg, f.side == Side::Buy, f.qty.0);
+                        self.routed_legs = Some(*legs);
+                    }
+                }
                 Some(Routed {
                     account: f.account,
                     owner_session: as_of.owner_session,
@@ -952,6 +1011,10 @@ impl Reports {
                 let key = (a.account, a.instrument);
                 let before = self.positions.get(&key).copied().unwrap_or(0);
                 self.positions.insert(key, a.position);
+                if let Some(legs) = self.legs.get_mut(&key) {
+                    legs.apply_adl(a.position);
+                    self.routed_legs = Some(*legs);
+                }
                 let side = match before {
                     b if b > 0 => Some(Side::Buy),
                     b if b < 0 => Some(Side::Sell),
@@ -989,6 +1052,56 @@ impl Reports {
                     owner_session: 0,
                     response: false,
                     to_all: true,
+                    as_of: None,
+                    position_side: None,
+                })
+            }
+            // The legs of a hedged account carried from the previous run
+            // (ADR 0028), after its net positions.
+            VenueOutput::CarriedLegs(c) => {
+                dir.store(c.account)?;
+                let legs = LegLots {
+                    long: c.long.0,
+                    short: c.short.0,
+                };
+                self.legs.insert((c.account, c.instrument), legs);
+                self.routed_legs = Some(legs);
+                Some(Routed {
+                    account: c.account,
+                    owner_session: 0,
+                    response: false,
+                    to_all: true,
+                    as_of: None,
+                    position_side: None,
+                })
+            }
+            // The account's position mode (ADR 0028): the answer to the
+            // request that set it, and news to every other session.
+            VenueOutput::PositionModeChanged(change) => {
+                dir.store(change.account)?;
+                if change.hedge {
+                    self.hedged.insert(change.account);
+                } else {
+                    self.hedged.remove(&change.account);
+                    self.legs.retain(|(a, _), _| *a != change.account);
+                }
+                Some(Routed {
+                    account: change.account,
+                    owner_session: 0,
+                    response: mode_of(request) == Some(change.hedge),
+                    to_all: true,
+                    as_of: None,
+                    position_side: None,
+                })
+            }
+            VenueOutput::PositionModeRejected { change, .. } => {
+                dir.store(change.account)?;
+                let request = request.filter(|r| mode_of(Some(r)) == Some(change.hedge));
+                Some(Routed {
+                    account: change.account,
+                    owner_session: request.map_or(0, |r| r.session.0),
+                    response: request.is_some(),
+                    to_all: false,
                     as_of: None,
                     position_side: None,
                 })
@@ -1166,7 +1279,15 @@ impl Reports {
                 .filter(|t| t.trigger.account == account)
                 .copied()
                 .collect(),
+            hedged: self.is_hedged(account),
             positions,
+            legs: self
+                .legs
+                .range((account, InstrumentId(0))..)
+                .take_while(|((a, _), _)| *a == account)
+                .filter(|(_, legs)| !legs.is_flat())
+                .map(|((_, i), legs)| (*i, *legs))
+                .collect(),
             liquidation: self.liquidation.get(&account).copied(),
             settled: self
                 .settled
@@ -1193,6 +1314,7 @@ impl Reports {
                 open: r.as_of.leaves,
                 filled: Lots(r.as_of.cum_qty),
                 status: r.as_of.status,
+                leg: r.as_of.leg,
             })
             .collect()
     }
@@ -1300,8 +1422,10 @@ impl Reports {
     }
 
     /// The routes of one output: one per external account it concerns. An
-    /// expiry concerns each account with a settlement row; its record holds
-    /// that account's rows only.
+    /// expiry concerns each account with a settlement row, and each hedged
+    /// one whose matched pair it closed (ADR 0028), which has none; its
+    /// record holds that account's rows only, and a pair's settlement no
+    /// row.
     fn routes(
         &mut self,
         dir: &impl SessionDirectory,
@@ -1312,18 +1436,25 @@ impl Reports {
             let mut accounts: BTreeSet<AccountId> = BTreeSet::new();
             for s in &expiry.settlements {
                 accounts.extend(s.rows.iter().map(|r| r.account));
+                accounts.extend(
+                    self.legs
+                        .iter()
+                        .filter(|((_, i), legs)| *i == s.instrument && !legs.is_flat())
+                        .map(|((account, _), _)| *account),
+                );
             }
             return accounts
                 .into_iter()
                 .filter(|a| dir.store(*a).is_some())
                 .map(|account| {
                     let mut own = expiry.clone();
-                    for s in &mut own.settlements {
+                    own.settlements.retain_mut(|s| {
                         s.rows.retain(|r| r.account == account);
                         // Settled: the position on the expired instrument is closed.
                         self.positions.remove(&(account, s.instrument));
-                    }
-                    own.settlements.retain(|s| !s.rows.is_empty());
+                        let legs = self.legs.remove(&(account, s.instrument));
+                        !s.rows.is_empty() || legs.is_some_and(|l| !l.is_flat())
+                    });
                     let routed = Routed {
                         account,
                         owner_session: 0,
@@ -1376,6 +1507,7 @@ impl Reports {
     ) {
         // Taken first: a record never carries another output's trigger.
         let trigger = self.routed_trigger.take();
+        let legs = self.routed_legs.take();
         {
             let Some(store) = dir.store(routed.account) else {
                 return;
@@ -1392,6 +1524,7 @@ impl Reports {
                 request_ref: requesting.map(|r| r.request_ref.clone()),
                 as_of: routed.as_of,
                 position_side: routed.position_side,
+                legs,
                 trigger,
                 expired: self.expiry_input
                     && matches!(
@@ -1960,6 +2093,7 @@ mod tests {
                         order: a.order,
                         instrument: a.instrument,
                         side: a.side,
+                        leg: a.leg,
                         cl_ord_id: a.cl_ord_id,
                         owner_session: a.owner_session,
                         price,
@@ -2603,6 +2737,7 @@ mod tests {
                     owner_session: 1,
                     instrument: InstrumentId(1),
                     side: Side::Buy,
+                    leg: None,
                     cl_ord_id: ClOrdId(1),
                     cum_qty: 0,
                     cum_cash: 0,

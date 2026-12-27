@@ -1695,7 +1695,8 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
             COLLATERAL_HELD,
         )
         .map_err(|_| ServeError::Config("external.feed"))?
-        .with_margin(hub_margin(&scenario.margin_rule));
+        .with_margin(hub_margin(&scenario.margin_rule))
+        .with_hedged(scenario.hedged.iter().copied());
     let hub = match &account_sink {
         Some(sink) => {
             sink.started(unix_ns(), scenario.start.0);

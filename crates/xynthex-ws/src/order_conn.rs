@@ -99,6 +99,10 @@ pub struct OrderConn {
     view: Option<AccountView>,
     records: Option<Outbound<Arc<Record>>>,
     views: Option<Outbound<Arc<HeldCollateral>>>,
+    /// The `acctSeq` of the last position mode the connection was told: a
+    /// mode reaches it by its session's reports and by its account view,
+    /// and it hears it once (ADR 0028).
+    mode_told: u64,
     /// The order entry limits (issue #27) and the connection's client
     /// address (`None` when it cannot be known).
     limiter: RateLimiter,
@@ -157,6 +161,7 @@ impl OrderConn {
             view: None,
             records: None,
             views: None,
+            mode_told: 0,
             limiter: RateLimiter::default(),
             client: None,
         }
@@ -308,7 +313,8 @@ impl OrderConn {
             | OrderClient::ReplaceOrder { .. }
             | OrderClient::MassCancel { .. }
             | OrderClient::PlaceTrigger { .. }
-            | OrderClient::CancelTrigger { .. }) => {
+            | OrderClient::CancelTrigger { .. }
+            | OrderClient::SetPositionMode { .. }) => {
                 let (Some(s), Some(account)) = (&self.session, self.account) else {
                     return OrderAction::Send(vec![Self::not_logged_on(&req)]);
                 };
@@ -326,7 +332,12 @@ impl OrderConn {
                         text: l.text(Class::OrderEntry),
                     })]);
                 }
-                let pushed = if matches!(
+                let pushed = if let OrderClient::SetPositionMode { req_id, mode } = &req {
+                    match orders::position_mode(req_id.0, mode) {
+                        Ok((hedge, context)) => s.position_mode(hedge, context),
+                        Err(r) => return OrderAction::Send(vec![Self::reject(&r)]),
+                    }
+                } else if matches!(
                     req,
                     OrderClient::PlaceTrigger { .. } | OrderClient::CancelTrigger { .. }
                 ) {
@@ -465,6 +476,9 @@ impl OrderConn {
             let k = scale(market);
             for r in reported {
                 self.book.learn(sid, &r);
+                if matches!(r.output, VenueOutput::PositionModeChanged(_)) {
+                    self.mode_told = r.acct_seq;
+                }
                 let own_close = matches!(r.output, VenueOutput::SessionClosed { session, .. } if session == sid);
                 if let Some(mut f) = render::record(&r, false, &k) {
                     // A takeover closed it (gateway.md 5.2 step 2a): the core's
@@ -493,6 +507,12 @@ impl OrderConn {
                 close = true;
             }
             for r in records {
+                if matches!(r.output, VenueOutput::PositionModeChanged(_))
+                    && r.acct_seq > self.mode_told
+                {
+                    self.mode_told = r.acct_seq;
+                    out.extend(render::record(&r, false, &|_| None).map(|f| json(&f)));
+                }
                 for f in view.apply(&r) {
                     out.push(json(&f));
                 }

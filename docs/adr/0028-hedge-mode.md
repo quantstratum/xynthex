@@ -137,7 +137,10 @@ its own Close, TP and SL.
 1. Core: legs, mode, orders, triggers, carry, replay and checkpoint.
    Nothing visible outside. Full gate.
 2. WS, REST, OpenAPI, the account API, the web and the user guide.
-3. FIX and SBE, then the five client libraries.
+   The server half (WS, REST, OpenAPI, the mode) is in; its wire is
+   gateway.md 13.8.4 and 13.8.5. The web is still to do.
+3. FIX and SBE, then the five client libraries. Until then an order of
+   theirs on a derivative of a hedged account is refused, `Unsupported`.
 
 Each step can be released alone. The mode cannot be set until step 2.
 

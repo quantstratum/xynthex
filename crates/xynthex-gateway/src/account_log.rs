@@ -4,8 +4,9 @@
 //! The hub follows every committed output into an [`AccountLog`]: for
 //! each external account (one with a report store) it keeps the ledger's
 //! positions with the ledger's own functions (ECON 10.3), so each fill and
-//! auto-deleveraging close gets its realised PnL, and it collects the
-//! account's funding payments and settlements. A fill's row carries its
+//! auto-deleveraging close gets its realised PnL (of the leg it moved, for
+//! a hedged account: ADR 0028), and it collects the account's funding
+//! payments and settlements. A fill's row carries its
 //! record of the account's report store (its `acctSeq` and order state),
 //! so the history serves the report a client saw. The rows of one input
 //! go to an [`AccountSink`] at once, which hands them to the history
@@ -13,16 +14,19 @@
 //!
 //! Nothing here reaches an ingress item, a record or a hash.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use xynthex_core::ledger::{
-    LedgerInput, Position, Side as LedgerSide, apply_adl_to_position, apply_to_position,
+    LedgerError, LedgerInput, Legs, Position, Side as LedgerSide, apply_adl_to_position,
+    apply_to_position,
 };
 use xynthex_core::orders::Side;
 use xynthex_core::outputs::{CoreOutput, Liquidity};
 use xynthex_core::venue::VenueOutput;
-use xynthex_types::{AccountId, Decimal, InstrumentId, SimTime, ValidatedSpec, round_flow};
+use xynthex_types::{
+    AccountId, Decimal, InstrumentId, InstrumentKind, SimTime, ValidatedSpec, round_flow,
+};
 
 use crate::reports::{Record, SessionDirectory};
 
@@ -126,6 +130,10 @@ pub struct AccountLog {
     sink: Box<dyn AccountSink>,
     specs: BTreeMap<InstrumentId, ValidatedSpec>,
     positions: BTreeMap<(AccountId, InstrumentId), Position>,
+    /// The accounts in hedge mode (ADR 0028) and their legs, for the
+    /// realised PnL of a fill; the net positions follow as well.
+    hedged: BTreeSet<AccountId>,
+    legs: BTreeMap<(AccountId, InstrumentId), Legs>,
     /// Per account, the last report store position read.
     read: BTreeMap<AccountId, u64>,
 }
@@ -138,6 +146,8 @@ impl AccountLog {
             sink,
             specs: BTreeMap::new(),
             positions: BTreeMap::new(),
+            hedged: BTreeSet::new(),
+            legs: BTreeMap::new(),
             read: BTreeMap::new(),
         }
     }
@@ -145,6 +155,35 @@ impl AccountLog {
     /// An instrument listed before the run (no `Listed` output names it).
     pub fn define(&mut self, spec: ValidatedSpec) {
         self.specs.insert(spec.spec().id, spec);
+    }
+
+    /// `accounts` start the run in hedge mode (ADR 0028).
+    pub fn set_hedged(&mut self, accounts: impl IntoIterator<Item = AccountId>) {
+        self.hedged.extend(accounts);
+    }
+
+    /// Books `apply` on the legs of a hedged account in a derivative: what
+    /// it realised, or `None` for any other position.
+    fn on_legs(
+        &mut self,
+        account: AccountId,
+        instrument: InstrumentId,
+        apply: impl FnOnce(&mut Legs, &ValidatedSpec) -> Result<(), LedgerError>,
+    ) -> Option<i128> {
+        if !self.hedged.contains(&account) {
+            return None;
+        }
+        let spec = self
+            .specs
+            .get(&instrument)
+            .filter(|s| s.spec().kind != InstrumentKind::Spot)?;
+        let held = self.legs.entry((account, instrument)).or_default();
+        let total = |l: &Legs| l.long.realised.saturating_add(l.short.realised);
+        let mut next = *held;
+        apply(&mut next, spec).ok()?;
+        let realised = total(&next).saturating_sub(total(held));
+        *held = next;
+        Some(realised)
     }
 
     fn symbol(&self, id: InstrumentId) -> String {
@@ -195,6 +234,10 @@ impl AccountLog {
                             Side::Sell => pos.q.saturating_sub(lots),
                         };
                     }
+                    let of_legs = self.on_legs(f.account, f.instrument, |legs, spec| {
+                        legs.apply_fill(f.leg, side, f.price, f.qty, f.fee, spec)
+                    });
+                    let realised = of_legs.or(realised);
                     fills.push(FillEntry {
                         account: f.account,
                         index,
@@ -215,12 +258,17 @@ impl AccountLog {
                     let pos = self.positions.entry((a.account, a.instrument)).or_default();
                     // The close goes toward flat: a long sells.
                     let side = if pos.q > 0 { Side::Sell } else { Side::Buy };
+                    let net = pos.q;
                     let mut next = *pos;
                     let realised = apply_adl_to_position(&mut next, a.lots.0, a.cash).ok();
                     if realised.is_some() {
                         *pos = next;
                     }
                     pos.q = a.position;
+                    let of_legs = self.on_legs(a.account, a.instrument, |legs, _| {
+                        legs.apply_adl(net, a.lots.0, a.cash)
+                    });
+                    let realised = of_legs.or(realised);
                     fills.push(FillEntry {
                         account: a.account,
                         index,
@@ -246,6 +294,28 @@ impl AccountLog {
                             ..Position::default()
                         },
                     );
+                }
+                VenueOutput::CarriedLegs(c) if external(c.account) => {
+                    let leg = |(q, basis)| Position {
+                        q,
+                        basis,
+                        ..Position::default()
+                    };
+                    self.legs.insert(
+                        (c.account, c.instrument),
+                        Legs {
+                            long: leg(c.long),
+                            short: leg(c.short),
+                        },
+                    );
+                }
+                VenueOutput::PositionModeChanged(c) => {
+                    if c.hedge {
+                        self.hedged.insert(c.account);
+                    } else {
+                        self.hedged.remove(&c.account);
+                        self.legs.retain(|(a, _), _| *a != c.account);
+                    }
                 }
                 VenueOutput::Funding(r) => {
                     let LedgerInput::CcpFlows { flows, .. } = &r.input else {
@@ -294,6 +364,7 @@ impl AccountLog {
                             });
                         }
                         self.positions.retain(|(_, i), _| *i != s.instrument);
+                        self.legs.retain(|(_, i), _| *i != s.instrument);
                     }
                 }
                 VenueOutput::CarrySettled(c) if external(c.account) => {
