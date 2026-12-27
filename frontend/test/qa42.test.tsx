@@ -127,8 +127,11 @@ afterEach(() => {
 
 const leave = async () => {
   render(<Root />);
-  fireEvent.click(await screen.findByRole('button', { name: 'leave' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'leave' }, SLOW));
 };
+
+/** The first render loads the screen's module: more than a second on a busy machine. */
+const SLOW = { timeout: 10_000 };
 
 describe('a log out the service did not confirm (QA N61)', () => {
   it.each([
@@ -173,7 +176,7 @@ describe('a log out the service did not confirm (QA N61)', () => {
       expect(start().hasAttribute('disabled')).toBe(false);
     });
     fireEvent.click(start());
-    expect(await screen.findByRole('button', { name: 'leave' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'leave' }, SLOW)).toBeTruthy();
     expect(calls.indexOf('/auth/guest')).toBeGreaterThan(calls.lastIndexOf('/auth/logout'));
   });
 

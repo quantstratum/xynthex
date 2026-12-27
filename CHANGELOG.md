@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- In a window from 640 to 719 px high the book gives two levels a side to the ticket, whose price and quantity
+  are whole over its Send button (QA N136).
+
 ## [1.2.73] - 2026-12-27
 
 ### Fixed
