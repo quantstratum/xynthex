@@ -835,6 +835,12 @@ table td.sideCell {
   }
 }
 
+/* The parts of the send button that stay whole when a long order takes two
+   lines: an option's expiry, strike and right (QA N129), and the price. */
+.contract {
+  white-space: nowrap;
+}
+
 /* A ticket field's own problem, under it (the field is aria-invalid). */
 .fieldProblem {
   color: var(--status-error);

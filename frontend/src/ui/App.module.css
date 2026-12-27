@@ -55,17 +55,26 @@
 .selector > :last-child {
   color: var(--text-muted);
 }
-/* An option's name gives way before its strike (QA N127). */
-.symbolName {
-  display: inline-flex;
-  min-width: 0;
+/* A dated contract's short name on a phone (QA N130). */
+.symbolBrief {
+  display: none;
 }
-.symbolHead {
-  overflow: hidden;
-  text-overflow: ellipsis;
+@media (width < 540px) {
+  .symbolFull {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .symbolBrief {
+    display: inline;
+  }
 }
-.symbolTail {
-  flex: none;
+@media (width < 460px) {
+  .symbolBrief > [data-option] {
+    display: none;
+  }
 }
 .popover {
   position: absolute;
@@ -1476,6 +1485,11 @@
   }
   .bar .countdown {
     display: none;
+  }
+  /* The width kept for the longest price is for the stats after it, which
+     are gone here: the name takes it (over the element's own style). */
+  .quote .price {
+    min-width: 0 !important;
   }
   .bar .runState[data-final='true'] .countdown {
     display: inline;

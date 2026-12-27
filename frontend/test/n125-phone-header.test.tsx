@@ -21,7 +21,11 @@ describe('the run pill of a phone', () => {
       phase="live"
       runId="7f3a0142"
       endWall={inSeconds(s)}
-      mark={(left) => <span data-testid="left">{left ?? 'none'}</span>}
+      mark={(run) => (
+        <span data-testid="left" title={run.name}>
+          {run.left ?? 'none'}
+        </span>
+      )}
     />
   );
   const root = () => screen.getByRole('status', { name: 'run live' }).parentElement;
@@ -29,6 +33,8 @@ describe('the run pill of a phone', () => {
   it('gives the time left to the popover of its mark', () => {
     render(pill(605));
     expect(screen.getByTestId('left').textContent).toMatch(/^10:0[45]$/);
+    // In minutes: a name that ticks would be read every second (QA N131).
+    expect(screen.getByTestId('left').title).toBe('Run 7f3a·0142, live, ends in 10 min');
     expect(root()?.getAttribute('data-final')).toBeNull();
   });
 

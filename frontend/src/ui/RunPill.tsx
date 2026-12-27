@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { wallNow } from '../client/serverClock';
 import type { PublicStatus } from '../client/status';
 import type { RunPhase } from '../store/run';
-import { wallAheadNs, wallCountdown } from '../units';
+import { wallAheadNs, wallCountdown, wholeMinutes } from '../units';
 import styles from './App.module.css';
 import ui from './ui.module.css';
 
@@ -20,6 +20,20 @@ export const PHASE_LABEL: Record<RunPhase, string> = {
 export function shortRunId(runId: string): string {
   const hex = runId.replaceAll('-', '').slice(0, 8);
   return hex.length > 4 ? `${hex.slice(0, 4)}·${hex.slice(4)}` : hex;
+}
+
+/** The run as the pill's mark says it (QA N131). */
+export interface RunBrief {
+  /** The time left, `mm:ss`; `null` when none is known. */
+  readonly left: string | null;
+  /** Its name for a screen reader: "Run 7f3a·0142, live, ends in 19 min". */
+  readonly name: string;
+}
+
+/** In whole minutes: a name that changed each second would be read each second. */
+function endsIn(ns: bigint): string {
+  const min = wholeMinutes(ns);
+  return min < 1n ? 'ends in under 1 min' : `ends in ${String(min)} min`;
 }
 
 /** The run state pill: phase, run id and the countdown the wire cannot give. */
@@ -46,7 +60,7 @@ export function RunStatePill({
    * of past runs (QA 55), a button with its popover. A function gets the
    * time left, for the popover: a phone's pill leaves it out (QA N127).
    */
-  mark?: ReactNode | ((left: string | null) => ReactNode);
+  mark?: ReactNode | ((run: RunBrief) => ReactNode);
 }) {
   const [nowMs, setNowMs] = useState(() => wallNow());
   const counting = phase === 'live' && endWall !== undefined;
@@ -118,7 +132,16 @@ export function RunStatePill({
         <span className={styles.dot} />
         <span className={ui.overline}>{PHASE_LABEL[phase]}</span>
       </span>
-      {typeof mark === 'function' ? mark(left === null || ending ? null : left.text) : mark}
+      {typeof mark === 'function'
+        ? mark({
+            left: left === null || ending ? null : left.text,
+            name: [
+              runId === null ? 'Run' : `Run ${shortRunId(runId)}`,
+              PHASE_LABEL[phase].toLowerCase(),
+              ...(counting && !ending ? [endsIn(wallAheadNs(endWall, nowMs))] : []),
+            ].join(', '),
+          })
+        : mark}
       {runId !== null && (
         <>
           <span className={styles.sep} />

@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PreviousRun } from '../wire/messages';
-import { shortRunId } from './RunPill';
+import { shortRunId, type RunBrief } from './RunPill';
 import styles from './PreviousRun.module.css';
 import ui from './ui.module.css';
 
@@ -150,12 +150,14 @@ const readSeen = (): boolean => {
  */
 export function RunVerificationMark({
   note,
-  left = null,
+  run,
 }: {
-  note: VerificationNote;
-  /** The time left in this run, `mm:ss`: a phone's pill leaves it out (QA N127). */
-  left?: string | null;
+  /** `null` when every past run is verified: the popover has the time alone (QA N131). */
+  note: VerificationNote | null;
+  /** This run: a phone's pill leaves its time out (QA N127), and the button is named by it. */
+  run?: RunBrief;
 }) {
+  const left = run?.left ?? null;
   const [open, setOpen] = useState(false);
   const [seen, setSeen] = useState(readSeen);
   /** Opened by a click: it stays when the pointer leaves. */
@@ -163,6 +165,7 @@ export function RunVerificationMark({
   const hovered = useRef(false);
   const show = () => {
     setOpen(true);
+    if (note === null) return;
     setSeen(true);
     try {
       sessionStorage.setItem(SEEN_KEY, '1');
@@ -208,8 +211,8 @@ export function RunVerificationMark({
       <button
         type="button"
         className={styles.mark}
-        data-tone={note.tone}
-        aria-label={note.title}
+        data-tone={note?.tone}
+        aria-label={[run?.name, note?.title].filter((x) => x !== undefined).join(', ')}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onFocus={() => {
@@ -227,23 +230,27 @@ export function RunVerificationMark({
           show();
         }}
       >
-        {!seen && <span className={styles.unseen} data-testid="run-notice-dot" />}
+        {note !== null && !seen && <span className={styles.unseen} data-testid="run-notice-dot" />}
       </button>
       {open && (
         <span id={id} role="tooltip" className={styles.popover}>
           {left !== null && (
-            <span className={ui.caption}>
+            <span className={`${ui.caption} ${styles.left}`}>
               This run ends in <span className={ui.num}>{left}</span>
             </span>
           )}
-          <span className={`${ui.label} ${styles.title}`}>{note.title}</span>
-          {note.runs.map((r) => (
-            <span key={r.id} className={styles.run}>
-              <span className={ui.num}>Run {r.id}</span>
-              <span className={`${ui.caption} ${ui.secondary}`}>{r.why}</span>
-            </span>
-          ))}
-          <span className={`${ui.caption} ${ui.secondary}`}>{note.closing}</span>
+          {note !== null && (
+            <>
+              <span className={`${ui.label} ${styles.title}`}>{note.title}</span>
+              {note.runs.map((r) => (
+                <span key={r.id} className={styles.run}>
+                  <span className={ui.num}>Run {r.id}</span>
+                  <span className={`${ui.caption} ${ui.secondary}`}>{r.why}</span>
+                </span>
+              ))}
+              <span className={`${ui.caption} ${ui.secondary}`}>{note.closing}</span>
+            </>
+          )}
         </span>
       )}
     </span>
