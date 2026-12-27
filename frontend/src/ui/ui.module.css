@@ -64,6 +64,10 @@
   color: var(--sell-text);
 }
 
+/* An order's side with its leg, on a hedged account: one line. */
+.sideLeg {
+  white-space: nowrap;
+}
 /* Badge: neutral (the accent is for the main action and what is active),
    NeedsBackend (dashed), side tones. */
 .badge {

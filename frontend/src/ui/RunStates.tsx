@@ -43,7 +43,7 @@ import {
   priceDecimals,
 } from '../units';
 import type { InstrumentId, Unknown } from '../wire/messages';
-import type { Cod } from '../wire/orders';
+import type { Cod, PositionSide } from '../wire/orders';
 import { useStoreKey } from './hooks';
 import { Icon } from './Icon';
 import { specOf } from './TicketPreview';
@@ -321,16 +321,20 @@ export function positionRealizedNet(
   orders: OrdersClient,
   i: Instrument,
   lots: bigint,
+  leg?: PositionSide,
 ): Exact | null {
   const a = orders.account;
   const d = a.decimals();
-  const row = a.collateralView()?.positions?.find((r) => r.instrument === i.id);
+  const row = a
+    .collateralView()
+    ?.positions?.find((r) => r.instrument === i.id && r.positionSide === leg);
   if (d !== null && row !== undefined && row.lots === lots) {
     return quantaExact(row.realised - row.fees, d);
   }
-  const p = positionStats(a, i.id, lots);
+  const fills = leg === undefined ? a.runFills(i.id) : a.legFills(i.id, leg);
+  const p = positionStats(a, i.id, lots, fills);
   if (!p.complete) return null;
-  const net = d === null ? null : ledgerRealisedNet(a.runFills(i.id), specOf(i), d);
+  const net = d === null ? null : ledgerRealisedNet(fills, specOf(i), d);
   return net ?? quoteOf(p.stats.realized, i);
 }
 
@@ -360,13 +364,13 @@ export function runRealized(orders: OrdersClient, market: MarketStore): Exact | 
   if (fillsMissingWhy(orders) !== null) return null;
   let sum: Exact = exactInt(0n);
   const open = new Set<InstrumentId>();
-  for (const p of a.positionList()) {
+  for (const p of a.positionRows()) {
     if (p.lots === 0n) continue;
     const i = market.instrument(p.instrument);
     if (i === undefined) return null;
     // Spot is not a position (its row is the XYZ balance): by its fills below.
     if (i.kind === 'Spot') continue;
-    const r = positionRealizedNet(orders, i, p.lots);
+    const r = positionRealizedNet(orders, i, p.lots, p.positionSide);
     if (r === null) return null;
     sum = exactAdd(sum, r);
     open.add(p.instrument);
@@ -419,13 +423,15 @@ export function openPositionsRealized(orders: OrdersClient, market: MarketStore)
   const d = orders.account.decimals();
   const rows = orders.account.collateralView()?.positions ?? [];
   const open = orders.account
-    .positionList()
+    .positionRows()
     .filter((p) => p.lots !== 0n && market.instrument(p.instrument)?.kind !== 'Spot');
   if (d === null || open.length === 0) return null;
   let sum: Exact = exactInt(0n);
   for (const p of open) {
     // A row for another size is older than the position (as `viewRow`).
-    const row = rows.find((r) => r.instrument === p.instrument);
+    const row = rows.find(
+      (r) => r.instrument === p.instrument && r.positionSide === p.positionSide,
+    );
     if (row === undefined || row.lots !== p.lots) return null;
     sum = exactAdd(sum, quantaExact(row.realised - row.fees, d));
   }

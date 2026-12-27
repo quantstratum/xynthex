@@ -30,6 +30,12 @@ type Obj = Readonly<Record<string, unknown>>;
 // ----- enumerations (names on the wire, 13.8.1) -----
 
 export type OrderSide = 'buy' | 'sell';
+/** A hedged account's leg of a derivative (ADR 0028). */
+export type PositionSide = 'long' | 'short';
+/** How the account holds a derivative: one net position, or a long and a short leg. */
+export type PositionMode = 'oneWay' | 'hedge';
+/** Why the venue refused a change of the position mode. */
+export type PositionModeReject = 'OpenPosition' | 'LiveOrder' | 'OpenTrigger' | 'UnknownAccount';
 export type OrdType = 'limit' | 'market';
 export type Tif = 'gtc' | 'ioc' | 'fok';
 export type Cod = 'accountDefault' | 'on' | 'off';
@@ -74,7 +80,8 @@ export type TriggerRejectReason =
   | 'unknownTrigger'
   | 'notOwner'
   | 'session'
-  | 'quantityOutOfRange';
+  | 'quantityOutOfRange'
+  | 'positionSide';
 
 /** The S1 reason names (gateway.md 12.1), in their numbered order. */
 export const S1_REASONS = [
@@ -113,6 +120,7 @@ export const S1_REASONS = [
   'PostOnlyWouldCross',
   'ReduceOnlyWouldIncrease',
   'UnknownPosition',
+  'PositionSide',
 ] as const;
 export type Reason = (typeof S1_REASONS)[number];
 
@@ -142,6 +150,8 @@ export type OrderRequest =
       readonly postOnly?: true;
       /** Issue #21: sent only when true (only reduce the position). */
       readonly reduceOnly?: true;
+      /** ADR 0028: the leg, on a derivative of a hedged account only. */
+      readonly positionSide?: PositionSide;
     }
   | {
       readonly type: 'cancelOrder';
@@ -181,7 +191,10 @@ export type OrderRequest =
       readonly reduceOnly: boolean;
       /** The OCO group; `"0"` for none. */
       readonly oco: string;
+      readonly positionSide?: PositionSide;
     }
+  /** ADR 0028: refused while the account has a derivative position, order or trigger. */
+  | { readonly type: 'setPositionMode'; readonly reqId: string; readonly mode: PositionMode }
   | { readonly type: 'cancelTrigger'; readonly reqId: string; readonly clOrdId: string }
   /**
    * Issue #22: cancels this session's own orders (and with `triggers` its
@@ -215,6 +228,8 @@ export interface AsOf {
   readonly clOrdId: bigint;
   readonly instrument: InstrumentId;
   readonly side: OrderSide | Unknown;
+  /** The leg the order names, on a hedged account. */
+  readonly positionSide?: PositionSide;
   readonly cumQty: Lots;
   readonly cumCash: Quanta;
   readonly leaves: Lots;
@@ -345,6 +360,13 @@ export type OrderMessage =
     } & Stored &
       Response)
   | ({ readonly type: 'triggerDeferred'; readonly triggerId: bigint } & Stored)
+  /** The account's mode changed, on any of its connections. */
+  | ({ readonly type: 'positionModeChanged'; readonly mode: PositionMode } & Stored & Response)
+  | ({
+      readonly type: 'positionModeRejected';
+      readonly reason: PositionModeReject | Unknown;
+    } & Stored &
+      Response)
   | AccountMessage;
 
 /** An open trigger (XM8-15b), as the snapshot and the reports carry it. */
@@ -363,6 +385,7 @@ export interface TriggerRow {
   readonly tif: Tif | '' | Unknown;
   readonly reduceOnly: boolean;
   readonly oco: bigint;
+  readonly positionSide?: PositionSide;
 }
 
 /** An open order in the account view (13.8.4). */
@@ -376,6 +399,7 @@ export interface OpenOrder {
   readonly leaves: Lots;
   readonly cumQty: Lots;
   readonly status: OrderStatus | Unknown;
+  readonly positionSide?: PositionSide;
 }
 
 /**
@@ -399,6 +423,8 @@ export interface SettledRow {
 
 export interface PositionView {
   readonly instrument: InstrumentId;
+  /** The leg, one row each, on a hedged account; absent for a net position. */
+  readonly positionSide?: PositionSide;
   readonly lots: PositionLots;
 }
 
@@ -449,6 +475,7 @@ export interface PositionEconomics {
   /** Opaque and stable for the run; today the instrument id in decimal. */
   readonly positionId: string;
   readonly instrument: InstrumentId;
+  readonly positionSide?: PositionSide;
   readonly lots: PositionLots;
   /** Signed cash value at the entry prices: positive long, negative short. */
   readonly basis: Quanta;
@@ -492,6 +519,8 @@ export type AccountMessage =
         readonly seq: bigint;
         readonly t: bigint;
       } | null;
+      /** ADR 0028; absent from an older server, whose accounts are one way. */
+      readonly positionMode?: PositionMode;
       /** The account's equity since the run started, oldest first (XM8-16); absent when none. */
       readonly equityHistory?: readonly { readonly t: bigint; readonly equity: Quanta }[];
       /** The account's last settlements, oldest first (XM8-18); absent when none. */
@@ -570,6 +599,26 @@ function known<T extends string>(o: Obj, key: string, values: readonly T[]): T |
   return (values as readonly string[]).includes(v) ? (v as T) : { unknown: v };
 }
 
+/** The leg a row or a report names; none for a one way account. */
+function legOf(o: Obj): { readonly positionSide?: PositionSide } {
+  if (!('positionSide' in o)) return {};
+  const v = str(o, 'positionSide');
+  if (v !== 'long' && v !== 'short') throw new OrderDecodeError(`positionSide: ${v}`);
+  return { positionSide: v };
+}
+
+function modeOf(o: Obj, key: string): PositionMode {
+  const v = str(o, key);
+  if (v !== 'oneWay' && v !== 'hedge') throw new OrderDecodeError(`${key}: ${v}`);
+  return v;
+}
+
+const MODE_REJECTS: readonly PositionModeReject[] = [
+  'OpenPosition',
+  'LiveOrder',
+  'OpenTrigger',
+  'UnknownAccount',
+];
 const SIDES: readonly OrderSide[] = ['buy', 'sell'];
 const CODS: readonly Cod[] = ['accountDefault', 'on', 'off'];
 const STATUSES: readonly OrderStatus[] = [
@@ -640,6 +689,7 @@ const TRIGGER_REJECT_REASONS: readonly TriggerRejectReason[] = [
   'notOwner',
   'session',
   'quantityOutOfRange',
+  'positionSide',
 ];
 
 function triggerRow(o: Obj): TriggerRow {
@@ -658,6 +708,7 @@ function triggerRow(o: Obj): TriggerRow {
     tif: known(o, 'tif', TRIGGER_TIFS),
     reduceOnly: bool(o, 'reduceOnly'),
     oco: u64(o, 'oco'),
+    ...legOf(o),
   };
 }
 
@@ -678,6 +729,7 @@ function asOf(o: Obj): AsOf {
     clOrdId: u64(o, 'clOrdId'),
     instrument: u32(o, 'instrument'),
     side: known(o, 'side', SIDES),
+    ...legOf(o),
     cumQty: lots(o, 'cumQty'),
     cumCash: quanta(o, 'cumCash'),
     leaves: lots(o, 'leaves'),
@@ -713,6 +765,7 @@ function openOrder(o: Obj): OpenOrder {
     leaves: lots(o, 'leaves'),
     cumQty: lots(o, 'cumQty'),
     status: known(o, 'status', STATUSES),
+    ...legOf(o),
   };
 }
 
@@ -751,6 +804,7 @@ function positionEconomics(o: Obj): PositionEconomics {
   return {
     positionId: str(o, 'positionId'),
     instrument: u32(o, 'instrument'),
+    ...legOf(o),
     lots: position(o, 'lots'),
     basis: quanta(o, 'basis'),
     ...('entryPrice' in o ? { entryPrice: published(o, 'entryPrice') } : {}),
@@ -790,6 +844,7 @@ const settledRow = (o: Obj): SettledRow => ({
 
 const positionView = (o: Obj): PositionView => ({
   instrument: u32(o, 'instrument'),
+  ...legOf(o),
   lots: position(o, 'lots'),
 });
 
@@ -922,6 +977,7 @@ export function decodeOrder(raw: Obj): OrderMessage | null {
         positions: arr(o, 'positions').map((v) => positionView(obj(v, 'position'))),
         collateral: c === null ? null : collateral(obj(c, 'collateral')),
         liquidation: liquidationOf(field(o, 'liquidation')),
+        ...('positionMode' in o ? { positionMode: modeOf(o, 'positionMode') } : {}),
         ...('equityHistory' in o
           ? {
               equityHistory: arr(o, 'equityHistory').map((v) => {
@@ -976,6 +1032,15 @@ export function decodeOrder(raw: Obj): OrderMessage | null {
       };
     case 'triggerDeferred':
       return { type, ...stored(o), triggerId: u64(o, 'triggerId') };
+    case 'positionModeChanged':
+      return { type, ...stored(o), ...response(o), mode: modeOf(o, 'mode') };
+    case 'positionModeRejected':
+      return {
+        type,
+        ...stored(o),
+        ...response(o),
+        reason: known(o, 'reason', MODE_REJECTS),
+      };
     case 'position':
       return { type, seq: u64(o, 'seq'), t: u64(o, 't'), ...positionView(o) };
     case 'collateral':

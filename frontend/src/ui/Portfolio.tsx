@@ -144,7 +144,7 @@ function Summary({ market, orders }: { market: MarketClient; orders: OrdersClien
   // The run's total, else the open positions' (QA 39 N14), else not known (QA 41).
   const total = runRealizedTotal(orders, store);
   const rpnl = total.kind === 'unknown' ? null : total.value;
-  const positions = orders.account.positionList().filter((p) => isPosition(p, store)).length;
+  const positions = orders.account.positionRows().filter((p) => isPosition(p, store)).length;
   const fills = orders.account.ledgerCount();
   const xyz = market.welcomeMessage()?.xyzQuantum ?? null;
   return (
@@ -413,7 +413,7 @@ function Bulk({
   const [note, setNote] = useState<string | null>(null);
   const a = orders.account;
   const positions = a
-    .positionList()
+    .positionRows()
     .filter((p) => isPosition(p, market) && match(market.instrument(p.instrument)));
   const open = a.openOrders();
   const plan = closeAllPlan(positions, market);
@@ -528,7 +528,7 @@ function PositionsPanel({
   const [kinds, setKinds] = useState<Kinds>('all');
   const match = kindMatch(kinds);
   const count = orders.account
-    .positionList()
+    .positionRows()
     .filter((p) => isPosition(p, market) && match(market.instrument(p.instrument))).length;
   return (
     <section className={`${ui.panel} ${styles.panel}`} aria-label="positions panel">

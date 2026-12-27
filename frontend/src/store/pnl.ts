@@ -171,8 +171,10 @@ export function positionStats(
   account: FillSource,
   instrument: number,
   viewLots: bigint,
+  /** Those of one leg, on a hedged account. */
+  fills: readonly FillEvent[] = account.runFills(instrument),
 ): PositionStats {
-  const stats = ledgerStats(account.runFills(instrument));
+  const stats = ledgerStats(fills);
   const complete =
     stats.lots === viewLots &&
     stats.skipped === 0 &&

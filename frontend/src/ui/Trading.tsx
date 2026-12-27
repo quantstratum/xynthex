@@ -94,6 +94,7 @@ import {
   type OptionPreview,
 } from '../store/optionTicket';
 import { exactGeometry } from './chart/geometry';
+import { closable, legFor, namesLeg, rowKey, rowName, type Effect, type LegClose } from './legs';
 import type { InstrumentId, Unknown } from '../wire/messages';
 import type {
   Cod,
@@ -101,6 +102,7 @@ import type {
   OrderSide,
   OrdType,
   PositionEconomics,
+  PositionSide,
   PositionView,
   Tif,
 } from '../wire/orders';
@@ -145,7 +147,7 @@ import { accountTimeline, TimelineList } from './AccountTimeline';
 import { liquidationNotice } from './liquidation';
 import { StopTab } from './StopTab';
 import { signTone } from './tone';
-import { sideBadge } from './sideBadge';
+import { orderSide, sideBadge } from './sideBadge';
 import { TpSl } from './TpSl';
 import { ConfirmBar } from './ConfirmBar';
 import { usePopover } from './popover';
@@ -351,6 +353,14 @@ export function TicketPanel({
   // The fee and margin estimates, opened from the preview's badge.
   const [estimates, setEstimates] = useState(false);
   const [side, setSide] = useState<OrderSide>('buy');
+  // On a derivative of a hedged account (ADR 0028) the order opens or
+  // closes one leg: its side and this name it.
+  const [effect, setEffect] = useState<Effect>('open');
+  const leg =
+    instrument !== undefined && namesLeg(orders.account, instrument)
+      ? legFor(side, effect)
+      : undefined;
+  const closesA = leg !== undefined && effect === 'close' ? leg : undefined;
   const [ordType, setOrdType] = useState<OrdType>('limit');
   const [tif, setTif] = useState<Tif>('gtc');
   // Post only (issue #20), on a limit order: it rests or is rejected.
@@ -445,9 +455,21 @@ export function TicketPanel({
   // that reduces it is the dust close (CORE 8.3.5). Spot has no position
   // the venue reduces (its fills move balances), so no dust close.
   const dustOf = (i: Instrument): DustContext | null =>
-    i.kind === 'Spot'
+    i.kind === 'Spot' || (leg !== undefined && closesA === undefined)
       ? null
-      : { position: orders.account.positionLots(i.id), side, atMarket: ordType === 'market' };
+      : {
+          position:
+            closesA === undefined
+              ? orders.account.positionLots(i.id)
+              : orders.account.legLots(i.id, closesA),
+          side,
+          atMarket: ordType === 'market',
+        };
+  // Only a GTC limit rests: the venue holds the other resting closes of the leg back for it.
+  const closeProblem = (i: Instrument): string | null =>
+    closesA === undefined
+      ? null
+      : legCloseProblem(orders.account, i, closesA, qty, ordType === 'limit' && tif === 'gtc');
   const spotBalance = (i: Instrument): { lots: bigint; text: string } | null => {
     if (i.kind !== 'Spot' || side !== 'sell') return null;
     const cv = orders.account.collateralView();
@@ -487,6 +509,7 @@ export function TicketPanel({
     tif: Tif;
     reduceOnly: boolean;
     onStop: boolean;
+    effect: Effect;
   } | null>(null);
   const restore = () => {
     if (before === null) return;
@@ -497,6 +520,7 @@ export function TicketPanel({
     setTif(before.tif);
     setReduceOnly(before.reduceOnly);
     setStopTab(before.onStop);
+    setEffect(before.effect);
     setBefore(null);
   };
   // In liquidation the ticket starts on the order that closes the shown
@@ -516,6 +540,7 @@ export function TicketPanel({
       liquidationPrefilled.set(orders, done);
       const size = held < 0n ? -held : held;
       setSide(held > 0n ? 'sell' : 'buy');
+      setEffect('close');
       setQty(
         formatQuantity(
           (size > instrument.maxQty ? instrument.maxQty : size) as Lots,
@@ -541,7 +566,10 @@ export function TicketPanel({
         setBefore(null);
       }
     }
-    if (prefill.side !== undefined) setSide(prefill.side);
+    if (prefill.side !== undefined) {
+      setSide(prefill.side);
+      setEffect(prefill.close === true ? 'close' : 'open');
+    }
     // A Close above the per-order maximum is one order of the maximum: the
     // rest stays open, and the ticket says so (a Close again sends the next).
     const closeQty = prefill.close === true ? prefill.qty : undefined;
@@ -560,7 +588,7 @@ export function TicketPanel({
       // never the Stop tab's trigger (QA 37 N8). Reduce only, so a position
       // that changed before Send cannot open the other side (N9). What the
       // ticket held comes back after Send (QA 38 N13).
-      setBefore((b) => b ?? { side, ordType, price, qty, tif, reduceOnly, onStop });
+      setBefore((b) => b ?? { side, ordType, price, qty, tif, reduceOnly, onStop, effect });
       setStopTab(false);
       setOrdType('market');
       setTif('ioc');
@@ -587,14 +615,9 @@ export function TicketPanel({
   const submit = (e: SyntheticEvent | null, farOk = false) => {
     e?.preventDefault();
     if (instrument === undefined || closed !== null) return;
-    const problem = ticketProblem(
-      instrument,
-      ordType,
-      price,
-      qty,
-      spotBalance(instrument),
-      dustOf(instrument),
-    );
+    const problem =
+      ticketProblem(instrument, ordType, price, qty, spotBalance(instrument), dustOf(instrument)) ??
+      closeProblem(instrument);
     if (problem !== null) {
       setMessage(problem);
       return;
@@ -625,7 +648,9 @@ export function TicketPanel({
         // A position's Close still in the ticket (not yet the user's own again).
         close: before !== null,
         postOnly: ordType === 'limit' && postOnly,
-        reduceOnly,
+        // A leg's close only reduces it by itself; an opening order may not say it.
+        reduceOnly: leg === undefined && reduceOnly,
+        positionSide: leg,
       });
       if (reqId !== null) {
         holdFocus('send');
@@ -650,11 +675,17 @@ export function TicketPanel({
   const trim = variant === 'chain';
   const balance = spotBalance(i);
   const liqWarning = inLiquidation
-    ? liquidationWarning(i, side, qty, orders.account.positionLots(i.id))
+    ? liquidationWarning(i, side, qty, orders.account.positionLots(i.id), leg !== undefined)
     : null;
   const dust = dustOf(i);
-  const problem = ticketProblem(i, ordType, price, qty, balance, dust);
-  const problems = ticketProblems(i, ordType, price, qty, balance, dust);
+  const ofLeg = closeProblem(i);
+  const legClose: LegClose | undefined =
+    closesA === undefined
+      ? undefined
+      : { leg: closesA, rests: ordType === 'limit' && tif === 'gtc' };
+  const problem = ticketProblem(i, ordType, price, qty, balance, dust) ?? ofLeg;
+  const fields = ticketProblems(i, ordType, price, qty, balance, dust);
+  const problems = { ...fields, qty: fields.qty ?? ofLeg };
   // A field is invalid once it holds text that is wrong (an empty field is
   // only a prompt, under Send).
   const priceBad = ordType !== 'market' && price.trim() !== '' ? problems.price : null;
@@ -787,7 +818,8 @@ export function TicketPanel({
     </label>
   );
   const flagsText =
-    (ordType === 'limit' && postOnly ? ' · Post only' : '') + (reduceOnly ? ' · Reduce only' : '');
+    (ordType === 'limit' && postOnly ? ' · Post only' : '') +
+    (leg === undefined && reduceOnly ? ' · Reduce only' : '');
   // Available and the IM share, on one line under the submit (and under
   // the Stop tab's). A spot sell spends the base asset, not USDC.
   const availRow = (
@@ -871,7 +903,7 @@ export function TicketPanel({
                   setFarAsk(null);
                 }}
               >
-                {isOption ? 'Buy' : 'Buy / Long'}
+                {closesA !== undefined ? 'Buy / Close short' : isOption ? 'Buy' : 'Buy / Long'}
               </button>
               <button
                 type="button"
@@ -882,45 +914,70 @@ export function TicketPanel({
                   setFarAsk(null);
                 }}
               >
-                {isOption ? 'Sell' : 'Sell / Short'}
+                {closesA !== undefined ? 'Sell / Close long' : isOption ? 'Sell' : 'Sell / Short'}
               </button>
             </div>
-            <div className={ui.segment} role="group" aria-label="type">
-              {(['limit', 'market'] as const).map((t) => (
+            <div className={leg === undefined ? styles.typeAlone : styles.typeRow}>
+              {leg !== undefined && (
+                <div className={ui.segment} role="group" aria-label="open or close">
+                  {(['open', 'close'] as const).map((e) => (
+                    <button
+                      key={e}
+                      type="button"
+                      className={ui.segmentTab}
+                      aria-pressed={effect === e}
+                      title={
+                        e === 'open'
+                          ? 'Open or add to a position: a buy the long, a sell the short'
+                          : 'Close a position: a sell the long, a buy the short; it never opens the other'
+                      }
+                      onClick={() => {
+                        setEffect(e);
+                        setFarAsk(null);
+                      }}
+                    >
+                      {e === 'open' ? 'Open' : 'Close'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className={ui.segment} role="group" aria-label="type">
+                {(['limit', 'market'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={ui.segmentTab}
+                    aria-pressed={ordType === t && !onStop}
+                    onClick={() => {
+                      setStopTab(false);
+                      // Leaving the Close's market IOC: the user's own TIF and Reduce only are back, as shown.
+                      if (before !== null) {
+                        setTif(before.tif);
+                        setReduceOnly(before.reduceOnly);
+                        setBefore(null);
+                      }
+                      setOrdType(t);
+                      setFarAsk(null);
+                    }}
+                  >
+                    {t === 'limit' ? 'Limit' : 'Market'}
+                  </button>
+                ))}
                 <button
-                  key={t}
                   type="button"
                   className={ui.segmentTab}
-                  aria-pressed={ordType === t && !onStop}
+                  aria-pressed={onStop}
+                  title="Stop and trigger orders: the venue holds them until the level is crossed"
                   onClick={() => {
-                    setStopTab(false);
-                    // Leaving the Close's market IOC: the user's own TIF and Reduce only are back, as shown.
-                    if (before !== null) {
-                      setTif(before.tif);
-                      setReduceOnly(before.reduceOnly);
-                      setBefore(null);
-                    }
-                    setOrdType(t);
+                    if (!onStop)
+                      setOrderHeight(formRef.current?.getBoundingClientRect().height ?? null);
+                    setStopTab(true);
                     setFarAsk(null);
                   }}
                 >
-                  {t === 'limit' ? 'Limit' : 'Market'}
+                  Stop
                 </button>
-              ))}
-              <button
-                type="button"
-                className={ui.segmentTab}
-                aria-pressed={onStop}
-                title="Stop and trigger orders: the venue holds them until the level is crossed"
-                onClick={() => {
-                  if (!onStop)
-                    setOrderHeight(formRef.current?.getBoundingClientRect().height ?? null);
-                  setStopTab(true);
-                  setFarAsk(null);
-                }}
-              >
-                Stop
-              </button>
+              </div>
             </div>
             {!onStop && (
               <>
@@ -1076,7 +1133,8 @@ export function TicketPanel({
                     side={side}
                     ordType={ordType}
                     price={price}
-                    reduceOnly={reduceOnly}
+                    reduceOnly={legClose !== undefined || (leg === undefined && reduceOnly)}
+                    closes={legClose}
                     dust={dust}
                     fallback={
                       balance !== null
@@ -1131,7 +1189,8 @@ export function TicketPanel({
                     <MarketTicketPreview
                       account={orders.account}
                       market={market}
-                      reduceOnly={reduceOnly}
+                      reduceOnly={legClose !== undefined || (leg === undefined && reduceOnly)}
+                      closes={legClose}
                       i={i}
                       side={side}
                       ordType={ordType}
@@ -1142,7 +1201,8 @@ export function TicketPanel({
                     <TicketPreview
                       account={orders.account}
                       market={market}
-                      reduceOnly={reduceOnly}
+                      reduceOnly={legClose !== undefined || (leg === undefined && reduceOnly)}
+                      closes={legClose}
                       i={i}
                       side={side}
                       ordType={ordType}
@@ -1171,7 +1231,7 @@ export function TicketPanel({
                 >
                   {tifRow}
                   {postOnlyBox}
-                  {reduceOnlyBox}
+                  {leg === undefined && reduceOnlyBox}
                   {!trim && codBox}
                 </AdvancedOptions>
                 {/* The one live region for it (the account events line is not). */}
@@ -1262,7 +1322,12 @@ export function TicketPanel({
                     {/* A value the ticket refuses, for any reason, is left out. */}
                     {/* One child of the button's flex row: the line breaks between words. */}
                     <span>
-                      {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
+                      {leg !== undefined
+                        ? `${effect === 'open' ? 'Open' : 'Close'} ${leg}`
+                        : buy
+                          ? 'Buy'
+                          : 'Sell'}{' '}
+                      {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
                       {isOption ? (
                         <>
                           ·{' '}
@@ -1383,6 +1448,7 @@ export function TicketPanel({
           market={market}
           embedded={{
             side,
+            leg,
             codOn,
             cod: trim ? null : codBox,
             foot: availRow,
@@ -1602,6 +1668,7 @@ function TicketShares({
   ordType,
   price,
   reduceOnly,
+  closes,
   dust,
   fallback,
   qty,
@@ -1614,6 +1681,8 @@ function TicketShares({
   ordType: OrdType;
   price: string;
   reduceOnly: boolean;
+  /** The leg the order closes and whether it can rest (ADR 0028). */
+  closes: LegClose | undefined;
   dust: DustContext | null;
   /** The size with no margin rule known (`affordableSize`, a spot sell's balance). */
   fallback: bigint | null;
@@ -1623,7 +1692,8 @@ function TicketShares({
   const atMarket = ordType === 'market';
   useStoreKeys(market, ticketKeys(i, atMarket));
   const max = ((): { qty: bigint | null; cushion: boolean } => {
-    const room = reducible(account.positionLots(i.id), account.openOrders(), i.id, side);
+    const ofLeg = closes && closable(account, i.id, closes.leg, closes.rests);
+    const room = ofLeg ?? reducible(account.positionLots(i.id), account.openOrders(), i.id, side);
     const known = reduceOnly ? (room < i.maxQty ? room : i.maxQty) : fallback;
     const env = market === undefined ? null : previewEnv(account, market);
     const acct = previewAccount(account);
@@ -1639,7 +1709,13 @@ function TicketShares({
     }
     const book = atMarket && market.connectionState() === 'open' ? market.book(i.id) : undefined;
     const levels = side === 'buy' ? book?.asks : book?.bids;
-    const most = ticketMax(env, acct, i, side, { ordType, price: ticks, levels, reduceOnly });
+    const most = ticketMax(env, acct, i, side, {
+      ordType,
+      price: ticks,
+      levels,
+      reduceOnly,
+      room: ofLeg,
+    });
     if (most === 'venue') return { qty: known, cushion: false };
     return most === null || most === 'missing' ? { qty: null, cushion: false } : most;
   })();
@@ -1653,11 +1729,13 @@ function TicketShares({
       whole={sendable ? whole : null}
       note={max.cushion ? CUSHION_TITLE : null}
       none={
-        reduceOnly
-          ? 'Reduce only: no position left to reduce on this side'
-          : whole === null
-            ? 'Needs a price, the book or the account view'
-            : 'The max size is under the min order size'
+        closes !== undefined
+          ? `No ${closes.leg} position left to close`
+          : reduceOnly
+            ? 'Reduce only: no position left to reduce on this side'
+            : whole === null
+              ? 'Needs a price, the book or the account view'
+              : 'The max size is under the min order size'
       }
       qty={qty}
       onQty={onQty}
@@ -1828,6 +1906,23 @@ function Shortcuts({
   );
 }
 
+/** Why an order cannot close `qty` of the leg (ADR 0028), or `null`. */
+export function legCloseProblem(
+  account: AccountStore,
+  i: Instrument,
+  leg: PositionSide,
+  qty: string,
+  rests: boolean,
+): string | null {
+  if (account.legLots(i.id, leg) === 0n) return `No ${leg} position to close`;
+  const room = closable(account, i.id, leg, rests);
+  if (room === 0n) return `Your resting orders already close the whole ${leg} position`;
+  const lots = ticketLots(qty, i);
+  if (lots === null || lots <= room) return null;
+  const whole = closable(account, i.id, leg, false);
+  return `Quantity must be at most ${room === whole ? `the ${leg} position` : `what is left of the ${leg} position to close`} (${showQuantity(room as Lots, i.lot)})`;
+}
+
 /** What is wrong with each field of the ticket, or `null` per field. */
 export interface TicketProblems {
   readonly qty: string | null;
@@ -1874,9 +1969,17 @@ export function liquidationWarning(
   side: OrderSide,
   qty: string,
   position: bigint,
+  /** On a hedged account the order names a leg: only the net exposure counts. */
+  hedged = false,
 ): string | null {
   const refused = "the venue refuses it unless it reduces the account's risk.";
   if (i.kind === 'Spot') return side === 'sell' ? null : `This buys XYZ: ${refused}`;
+  if (hedged) {
+    const size = position < 0n ? -position : position;
+    const reduces = position !== 0n && side === (position > 0n ? 'sell' : 'buy');
+    if (reduces && (ticketLots(qty, i) ?? 0n) <= size) return null;
+    return `This raises your net ${i.symbol} exposure: ${refused}`;
+  }
   if (position === 0n) return `This opens a ${i.symbol} position: ${refused}`;
   const closing: OrderSide = position > 0n ? 'sell' : 'buy';
   const size = position < 0n ? -position : position;
@@ -2580,7 +2683,7 @@ function OpenOrderRow({
   const row = wide ? (
     <tr>
       <td className={ui.text}>{i?.symbol ?? o.instrument}</td>
-      <td>{sideBadge(name(o.side))}</td>
+      <td>{orderSide(name(o.side), o.positionSide)}</td>
       {priceCell}
       <td>{lot(total)}</td>
       <td>{lot(o.cumQty)}</td>
@@ -2594,7 +2697,7 @@ function OpenOrderRow({
   ) : (
     <tr>
       <td className={ui.text}>{i?.symbol ?? o.instrument}</td>
-      <td>{sideBadge(name(o.side))}</td>
+      <td>{orderSide(name(o.side), o.positionSide)}</td>
       {priceCell}
       {leavesCell}
       <td>{i ? showQuantity(o.cumQty, i.lot) : o.cumQty.toString()}</td>
@@ -2891,8 +2994,11 @@ export function viewRow(
   account: AccountStore,
   id: InstrumentId,
   lots: bigint,
+  leg?: PositionSide,
 ): PositionEconomics | null {
-  const row = account.collateralView()?.positions?.find((r) => r.instrument === id);
+  const row = account
+    .collateralView()
+    ?.positions?.find((r) => r.instrument === id && r.positionSide === leg);
   return row !== undefined && row.lots === lots ? row : null;
 }
 
@@ -2908,10 +3014,12 @@ export function positionFigures(
   i: Instrument,
   lots: bigint,
   mark: PublishedDecimal | null,
+  /** The leg `lots` are of, on a hedged account (ADR 0028). */
+  leg?: PositionSide,
 ): PositionFigures {
   const scale = priceDecimals(i.tick);
   const d = account.decimals();
-  const row = d === null ? null : viewRow(account, i.id, lots);
+  const row = d === null ? null : viewRow(account, i.id, lots, leg);
   if (row !== null && d !== null) {
     const atMark =
       mark === null
@@ -2940,11 +3048,12 @@ export function positionFigures(
       source: 'view',
     };
   }
-  const { stats, complete } = positionStats(account, i.id, lots);
+  const fills = leg === undefined ? account.runFills(i.id) : account.legFills(i.id, leg);
+  const { stats, complete } = positionStats(account, i.id, lots, fills);
   if (!complete) return { avg: null, upnl: null, rpnl: null, gross: false, source: 'none' };
   const avg = averagePrice(stats, i, scale);
   const avgFine = averagePrice(stats, i, scale + 2);
-  const net = d === null ? null : ledgerRealisedNet(account.runFills(i.id), specOf(i), d);
+  const net = d === null ? null : ledgerRealisedNet(fills, specOf(i), d);
   return {
     avg: avg === null ? null : { shown: avg, fine: avgFine === null ? '' : formatExact(avgFine) },
     upnl: mark === null ? null : unrealized(stats, mark, i),
@@ -2967,6 +3076,7 @@ function PositionRow({
   orders,
   market,
   instrument: id,
+  leg,
   lots,
   onClose,
   wide = false,
@@ -2976,6 +3086,8 @@ function PositionRow({
   orders: OrdersClient;
   market: MarketStore;
   instrument: InstrumentId;
+  /** The leg the row is, on a hedged account (ADR 0028). */
+  leg?: PositionSide | undefined;
   lots: bigint;
   onClose?: ((id: InstrumentId, side: OrderSide, qty: Lots) => void) | undefined;
   /** The Portfolio layout: kind, delta and liquidation price columns, arrows on PnL. */
@@ -2983,7 +3095,7 @@ function PositionRow({
   /** Its TP/SL dialog went with the position while it held the focus. */
   onTpSlGone?: (symbol: string) => void;
   /** The focus entered the row (or its TP/SL dialog, a portal child). */
-  onRowFocus?: (id: InstrumentId) => void;
+  onRowFocus?: (key: string) => void;
 }) {
   useStoreKey(market, `mark:${id}`);
   useStoreKey(market, wide ? 'reference' : 'none');
@@ -3010,7 +3122,8 @@ function PositionRow({
   const mark = market.mark(id);
   const cash = MONEY_DECIMALS;
   // Shown rounded once, at the tick's scale; the title is finer.
-  const { avg, upnl, rpnl, gross, source } = positionFigures(orders.account, i, lots, mark);
+  const { avg, upnl, rpnl, gross, source } = positionFigures(orders.account, i, lots, mark, leg);
+  const named = rowName(i.symbol, leg);
   const complete = source !== 'none';
   const absLots = lots < 0n ? -lots : lots;
   const notionalAtMark =
@@ -3030,15 +3143,18 @@ function PositionRow({
         market={market}
         instrument={i}
         lots={lots}
+        leg={leg}
         entry={avg?.shown ?? null}
-        onGone={() => onTpSlGone?.(i.symbol)}
+        onGone={() => onTpSlGone?.(named)}
       />
     </td>
   );
   return (
     <tr
       onFocus={() => {
-        onRowFocus?.(id);
+        onRowFocus?.(
+          rowKey({ instrument: id, ...(leg === undefined ? {} : { positionSide: leg }) }),
+        );
       }}
     >
       <td className={ui.text}>{i.symbol}</td>
@@ -3082,7 +3198,7 @@ function PositionRow({
         {pnl(rpnl)}
       </td>
       {wide && <DeltaCell market={market} i={i} lots={lots} />}
-      {wide && <ImCell account={orders.account} instrument={id} />}
+      {wide && <ImCell account={orders.account} instrument={id} leg={leg} />}
       {wide && (
         <td>
           <LiquidationPrice account={orders.account} market={market} only={id} />
@@ -3094,8 +3210,8 @@ function PositionRow({
           <button
             type="button"
             className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-            aria-label={`Close ${i.symbol} position`}
-            title={`Close ${i.symbol} position: fill the ticket with the closing order (you still send it)`}
+            aria-label={`Close ${named} position`}
+            title={`Close ${named} position: fill the ticket with the closing order (you still send it)`}
             onClick={() => {
               onClose(id, lots > 0n ? 'sell' : 'buy', absLots as Lots);
             }}
@@ -3118,13 +3234,34 @@ export function portfolioMargined(account: AccountStore): boolean {
 }
 
 /** A position's IM from the last collateral view (XM8-16); a dash when it is not listed. */
-function ImCell({ account, instrument }: { account: AccountStore; instrument: InstrumentId }) {
+function ImCell({
+  account,
+  instrument,
+  leg,
+}: {
+  account: AccountStore;
+  instrument: InstrumentId;
+  leg?: PositionSide | undefined;
+}) {
   if (portfolioMargined(account)) {
     return <td title={PORTFOLIO_TITLE}>Portfolio margin</td>;
   }
   const c = account.collateralView();
   const d = account.decimals();
   const m = c?.margins?.find((x) => x.instrument === instrument);
+  // On the net position (ADR 0028): it shows on the leg of its side, so the rows add up.
+  const net = account.positionLots(instrument);
+  if (
+    leg !== undefined &&
+    c !== null &&
+    d !== null &&
+    (net === 0n || net > 0n !== (leg === 'long'))
+  )
+    return (
+      <td title="Margin is on the net position: the larger leg carries it">
+        {showMoney(0n as Quanta, d)}
+      </td>
+    );
   if (m === undefined || d === null) {
     return (
       <td title="Not in the latest margin data: none yet, or a position it could not price">—</td>
@@ -3156,7 +3293,7 @@ export function Positions({
   const section = useRef<HTMLElement>(null);
   // The row that last held the focus (its instrument, its index), and a TP/SL
   // dialog that went with its row while it held the focus.
-  const focused = useRef<{ id: InstrumentId; index: number } | null>(null);
+  const focused = useRef<{ key: string; index: number } | null>(null);
   const dialogGone = useRef<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
   const tpSlGone = useCallback((symbol: string) => {
@@ -3170,7 +3307,7 @@ export function Positions({
   // balance (Margin & risk), which counts the run's starting XYZ too.
   useStoreKey(market, 'instruments');
   const list = orders.account
-    .positionList()
+    .positionRows()
     .filter(
       (p) =>
         isPosition(p, market) &&
@@ -3181,7 +3318,7 @@ export function Positions({
   // fills; else the open positions' (QA 39 N14); else not known (QA 41).
   useAccount(orders.account, 'collateral');
   const total = runRealizedTotal(orders, market);
-  const ids = list.map((p) => p.instrument).join(',');
+  const ids = list.map(rowKey).join(',');
   // The focused row went (closed, filtered out, a new run) and the focus
   // fell to the page: to the row now at its place, else the last row, else
   // the panel. "Closed" is said only when the position went flat.
@@ -3191,7 +3328,7 @@ export function Positions({
     dialogGone.current = null;
     const s = section.current;
     if (was === null || s === null) return;
-    if (ids.split(',').includes(String(was.id))) return;
+    if (ids.split(',').includes(was.key)) return;
     focused.current = null;
     const active = document.activeElement;
     if (active !== null && active !== document.body && document.contains(active)) return;
@@ -3201,15 +3338,18 @@ export function Positions({
       row?.querySelector<HTMLButtonElement>('button:not(:disabled)') ??
       (row as HTMLElement | undefined);
     (target ?? s).focus({ preventScroll: true });
-    const p = orders.account.positionList().find((x) => x.instrument === was.id);
+    const p = orders.account.positionRows().find((x) => rowKey(x) === was.key);
     if (p === undefined || p.lots !== 0n) return;
-    const name = market.instrument(was.id)?.symbol ?? String(was.id);
+    const name = rowName(
+      market.instrument(p.instrument)?.symbol ?? String(p.instrument),
+      p.positionSide,
+    );
     const text = `${name} position closed${symbol === null ? '' : '; TP/SL not placed'}`;
     setNotice((n) => ({ text, n: (n?.n ?? 0) + 1 }));
   }, [ids, orders, market]);
   const rowFocus = useCallback(
-    (id: InstrumentId) => {
-      focused.current = { id, index: ids.split(',').indexOf(String(id)) };
+    (key: string) => {
+      focused.current = { key, index: ids.split(',').indexOf(key) };
     },
     [ids],
   );
@@ -3276,10 +3416,11 @@ export function Positions({
           <tbody>
             {list.map((p) => (
               <PositionRow
-                key={p.instrument}
+                key={rowKey(p)}
                 orders={orders}
                 market={market}
                 instrument={p.instrument}
+                leg={p.positionSide}
                 lots={p.lots}
                 onClose={onClose}
                 wide={wide}
@@ -3345,12 +3486,12 @@ function usageWidth(usage: Exact | null): string {
 /** The sum of the positions' uPnL at the mark, or `null` while any is unknown (a mark or part of the fills missing). */
 export function totalUnrealized(orders: OrdersClient, market: MarketStore): Exact | null {
   let sum: Exact = exactInt(0n);
-  for (const p of orders.account.positionList()) {
+  for (const p of orders.account.positionRows()) {
     if (!isPosition(p, market)) continue;
     const i = market.instrument(p.instrument);
     const mark = market.mark(p.instrument);
     if (i === undefined || mark === null) return null;
-    const { upnl } = positionFigures(orders.account, i, p.lots, mark);
+    const { upnl } = positionFigures(orders.account, i, p.lots, mark, p.positionSide);
     if (upnl === null) return null;
     sum = exactAdd(sum, upnl);
   }
@@ -3667,7 +3808,7 @@ export function Fills({
                   {/* The time only, as the tape, Portfolio and Order history; the date is in the title. */}
                   <td title={simTimeTitle(f.t)}>{formatSimClock(f.t)}</td>
                   <td className={ui.text}>{i?.symbol ?? f.instrument}</td>
-                  <td>{sideBadge(name(f.side))}</td>
+                  <td>{orderSide(name(f.side), f.positionSide)}</td>
                   <td>{i ? showPrice(f.price, i.tick) : f.price.toString()}</td>
                   <td>{i ? showQuantity(f.qty, i.lot) : f.qty.toString()}</td>
                   <td className={ui.muted}>{f.replayed ? 'recovered' : ''}</td>
@@ -3795,7 +3936,7 @@ function WideFills({
                 <tr key={f.acctSeq.toString()}>
                   <td title={simTimeTitle(f.t)}>{formatSimClock(f.t)}</td>
                   <td className={ui.text}>{i?.symbol ?? f.instrument}</td>
-                  <td>{sideBadge(name(f.side))}</td>
+                  <td>{orderSide(name(f.side), f.positionSide)}</td>
                   <td>{i ? showPrice(f.price, i.tick) : f.price.toString()}</td>
                   <td>{i ? showQuantity(f.qty, i.lot) : f.qty.toString()}</td>
                   <td>
@@ -3895,7 +4036,7 @@ export function OrderHistory({
                     {formatSimClock(h.t)}
                   </td>
                   <td className={ui.text}>{i?.symbol ?? h.instrument}</td>
-                  <td>{sideBadge(name(h.side))}</td>
+                  <td>{orderSide(name(h.side), h.positionSide)}</td>
                   <td className={ui.text}>
                     {h.ordType === null ? '—' : h.ordType === 'market' ? 'Market' : 'Limit'}
                   </td>
@@ -4033,18 +4174,24 @@ export function closeAllPlan(
 ): { tickets: Ticket[]; skipped: string[] } {
   const tickets: Ticket[] = [];
   const skipped: string[] = [];
-  for (const p of positions) {
+  // Of a hedged pair the larger leg first: the other way closing the
+  // smaller one raises the net exposure, which can be refused for margin.
+  const size = (p: PositionView): bigint => (p.lots < 0n ? -p.lots : p.lots);
+  const ordered = [...positions].sort((a, b) =>
+    a.instrument !== b.instrument || size(a) === size(b) ? 0 : size(a) > size(b) ? -1 : 1,
+  );
+  for (const p of ordered) {
     if (!isPosition(p, market)) continue;
     if (p.lots === 0n) continue;
     const i = market.instrument(p.instrument);
     const signed: bigint = p.lots;
-    const size = signed < 0n ? -signed : signed;
-    const label = i?.symbol ?? String(p.instrument);
+    const all = size(p);
+    const label = rowName(i?.symbol ?? String(p.instrument), p.positionSide);
     if (i === undefined) {
       skipped.push(`${label}: unknown instrument`);
       continue;
     }
-    if (i.maxQty > 0n && size > i.maxQty) {
+    if (i.maxQty > 0n && all > i.maxQty) {
       skipped.push(`${label}: larger than the max order size, close it from the ticket`);
       continue;
     }
@@ -4055,9 +4202,10 @@ export function closeAllPlan(
       side: signed > 0n ? 'sell' : 'buy',
       ordType: 'market',
       price: 0n as Ticks,
-      qty: size as Lots,
+      qty: all as Lots,
       tif: 'ioc',
       close: true,
+      ...(p.positionSide === undefined ? {} : { positionSide: p.positionSide }),
     });
   }
   return { tickets, skipped };
@@ -4303,7 +4451,7 @@ function AccountSummary({ orders, market }: { orders: OrdersClient; market: Mark
   );
   return (
     <div role="group" className={styles.summary} aria-label="account summary">
-      {item('Positions', String(a.positionList().filter((p) => isPosition(p, market)).length))}
+      {item('Positions', String(a.positionRows().filter((p) => isPosition(p, market)).length))}
       {item(
         'uPnL',
         upnl === null ? '—' : signed(upnl, MONEY_DECIMALS),
@@ -4384,7 +4532,7 @@ export function AccountTabs({
   }, [bulkNote]);
   const keep = <T extends { instrument: InstrumentId }>(xs: readonly T[]): T[] =>
     xs.filter((x) => filter === null || x.instrument === filter);
-  const positions = keep(a.positionList()).filter((p) => isPosition(p, market));
+  const positions = keep(a.positionRows()).filter((p) => isPosition(p, market));
   const openOrders = keep(a.openOrders());
   const plan = closeAllPlan(positions, market);
   const sessionOpen = a.sessionState() === 'open';

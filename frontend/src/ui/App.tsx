@@ -849,7 +849,7 @@ function HeldWatch({ market, orders }: { market: MarketClient; orders: OrdersCli
   useAccount(orders.account, 'positions');
   useAccount(orders.account, 'orders');
   const held = new Set<InstrumentId>();
-  for (const p of orders.account.positionList()) if (p.lots !== 0n) held.add(p.instrument);
+  for (const p of orders.account.positionRows()) if (p.lots !== 0n) held.add(p.instrument);
   for (const o of orders.account.openOrders()) held.add(o.instrument);
   // Primary: a position or an open order is the user's own instrument.
   useWatchSet(
