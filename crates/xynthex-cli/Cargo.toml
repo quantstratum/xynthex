@@ -19,8 +19,10 @@ publish = true
 # tests/train.rs reads the specs of xynthex-rl-py and tests/serve.rs the
 # workspace manifests; tests/registry_cmd.rs adds runs to a registry from
 # the `xynthex` binary, which refuses a packaged build by design
-# (PackagedRunningBuild).
+# (PackagedRunningBuild); tests/hedge_mode.rs uses the same path-only
+# clients as rm3.rs.
 exclude = [
+    "tests/hedge_mode.rs",
     "tests/rm3.rs",
     "tests/support/fix_definitions.rs",
     "tests/support/fix_live_liquidation.rs",

@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xynthex_core::orders::{
-    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
-    Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, PositionSide,
+    ReplaceOrder, Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerId, TriggerOp, TriggerSource,
@@ -75,6 +75,8 @@ pub struct OwnOrder {
     pub instrument: InstrumentId,
     /// Its side.
     pub side: Side,
+    /// The leg it trades, for a hedged account's (ADR 0028).
+    pub leg: Option<PositionSide>,
 }
 
 /// The session's own live orders and their names (S5). Strict FIX 4.4
@@ -256,6 +258,7 @@ mod tag {
     pub const SIDE: u32 = 54;
     pub const SYMBOL: u32 = 55;
     pub const TIME_IN_FORCE: u32 = 59;
+    pub const POSITION_EFFECT: u32 = 77;
     pub const STOP_PX: u32 = 99;
     pub const MAX_FLOOR: u32 = 111;
     pub const MASS_CANCEL_REQUEST_TYPE: u32 = 530;
@@ -299,6 +302,7 @@ fn trigger_source(m: &impl Fields) -> Result<TriggerSource, EdgeS1> {
 /// `E` (do not increase) makes it reduce only. `OcoGroup (20021)` (issue
 /// #23) puts it in the session's OCO group: absent or `0` for none, else
 /// decimal digits of a `u64` (anything else is `Unsupported`).
+/// `PositionEffect (77)` names the child's leg, as an order's.
 fn place_trigger(
     m: &impl Fields,
     cx: &SessionCx<'_>,
@@ -363,7 +367,7 @@ fn place_trigger(
         child,
         reduce_only: exec_inst.contains(&"E"),
         oco: oco_group(m)?,
-        leg: None,
+        leg: position_effect(m, side)?,
     })
 }
 
@@ -395,7 +399,6 @@ pub fn request_ref(
         opaque,
         instrument,
         side,
-        // FIX names no leg (ADR 0028).
         leg: None,
     }
 }
@@ -443,6 +446,19 @@ fn side(m: &impl Fields) -> Result<Side, EdgeS1> {
         Some("1") => Ok(Side::Buy),
         Some("2") => Ok(Side::Sell),
         _ => Err(EdgeS1::Unsupported),
+    }
+}
+
+/// The leg `PositionEffect (77)` names with the side (ADR 0028): `O` opens
+/// (a buy the long leg, a sell the short), `C` closes (a buy the short leg,
+/// a sell the long); none when absent. `R` and `F` are `Unsupported`.
+fn position_effect(m: &impl Fields, side: Side) -> Result<Option<PositionSide>, EdgeS1> {
+    let closing = PositionSide::closing(side == Side::Buy);
+    match m.get(tag::POSITION_EFFECT) {
+        None => Ok(None),
+        Some("O") => Ok(Some(closing.opposite())),
+        Some("C") => Ok(Some(closing)),
+        Some(_) => Err(EdgeS1::Unsupported),
     }
 }
 
@@ -534,7 +550,10 @@ pub fn command(
                     let p = place_trigger(m, cx, view, t, cl)?;
                     return Ok((
                         SessionCommand::Trigger(TriggerCommand::Place(p)),
-                        request_ref(cl_text, None, Some(p.instrument), Some(p.side)),
+                        RequestRef {
+                            leg: p.leg,
+                            ..request_ref(cl_text, None, Some(p.instrument), Some(p.side))
+                        },
                     ));
                 }
                 let listed = instrument(m, view)?;
@@ -554,7 +573,7 @@ pub fn command(
                 let flags = OrderFlags {
                     post_only: exec_inst.contains(&"6"),
                     reduce_only: exec_inst.contains(&"E"),
-                    leg: None,
+                    leg: position_effect(m, side)?,
                 };
                 let tif = match m.get(tag::TIME_IN_FORCE) {
                     None | Some("1") => Tif::Gtc,
@@ -598,7 +617,10 @@ pub fn command(
                 };
                 Ok((
                     SessionCommand::Order(OrderCommand::New(new)),
-                    request_ref(cl_text, None, Some(listed.id), Some(side)),
+                    RequestRef {
+                        leg: flags.leg,
+                        ..request_ref(cl_text, None, Some(listed.id), Some(side))
+                    },
                 ))
             }
             "F" => {
@@ -660,12 +682,15 @@ pub fn command(
                 }
                 // The tick of the order's instrument, from the message's
                 // instrument (FIX requires it on G). A G that changes the
-                // side or the instrument of one of the session's own orders
-                // is Unsupported.
+                // side, the instrument or the leg (`77`, when sent) of one of
+                // the session's own orders is Unsupported.
                 let listed = instrument(m, view)?;
                 let side = side(m)?;
+                let leg = position_effect(m, side)?;
                 if let Some(own) = cx.orders.by_order(order)
-                    && (own.side != side || own.instrument != listed.id)
+                    && (own.side != side
+                        || own.instrument != listed.id
+                        || (leg.is_some() && own.leg != leg))
                 {
                     return Err(EdgeS1::Unsupported);
                 }

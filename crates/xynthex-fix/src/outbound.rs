@@ -7,7 +7,7 @@
 //! and the `U2` gap and end markers.
 
 use xynthex_core::liquidation::{LiquidationRecord, Outcome};
-use xynthex_core::orders::Side;
+use xynthex_core::orders::{PositionSide, Side};
 use xynthex_core::outputs::{CancelReason, CoreOutput, Liquidity, Terminal};
 use xynthex_core::triggers::{
     PlaceTrigger, TriggerCancelReason, TriggerChild, TriggerEvent, TriggerOp, TriggerReject,
@@ -122,6 +122,19 @@ const fn side_code(side: Side) -> &'static str {
     match side {
         Side::Buy => "1",
         Side::Sell => "2",
+    }
+}
+
+/// `PositionEffect (77)` of an order on a leg (ADR 0028): `C` when its side
+/// closes the leg, `O` when it opens it. An order of no leg has no `77`.
+fn position_effect(f: &mut Vec<(u32, String)>, side: Side, leg: Option<PositionSide>) {
+    if let Some(leg) = leg {
+        let effect = if leg.closed_by(matches!(side, Side::Buy)) {
+            "C"
+        } else {
+            "O"
+        };
+        f.push((77, effect.into()));
     }
 }
 
@@ -303,6 +316,7 @@ pub fn render(
     };
     let order_fields = |f: &mut Vec<(u32, String)>, a: &AsOf| {
         f.push((54, side_code(a.side).into()));
+        position_effect(f, a.side, a.leg);
         f.push((151, a.leaves.0.to_string()));
         f.push((14, a.cum_qty.to_string()));
         f.push((6, avg_px(a, tick)));
@@ -327,7 +341,7 @@ pub fn render(
         CoreOutput::Rejected {
             cl_ord_id, reason, ..
         } => {
-            let reason = Reason::from(reason);
+            let reason = record.reject_reason(reason);
             f.push((37, "NONE".into()));
             f.push((11, cl_ord_id.0.to_string()));
             f.push((17, exec_id));
@@ -342,6 +356,7 @@ pub fn render(
             }
             if let Some(side) = r.and_then(|r| r.side).or(t.map(|t| t.side)) {
                 f.push((54, side_code(side).into()));
+                position_effect(&mut f, side, record.requested_leg());
             }
             f.push((151, "0".into()));
             f.push((14, "0".into()));
@@ -453,7 +468,9 @@ pub fn render(
         // 12.6: no price (the close has none, and dividing its cash is not
         // exact); the lots, the position after, the gross cash and whether
         // it closed at the mark in the ADL fields; the side of the position
-        // before the close from the record.
+        // before the close from the record. For a hedged account that side is
+        // the leg closed (1 long, 2 short), so there is no `77`, which with
+        // the side of an order would name the other one.
         CoreOutput::AdlClose(fill) => {
             let Some(side) = record.position_side else {
                 // The hub always stores the side before an `AdlClose`
@@ -581,8 +598,7 @@ const fn trigger_reject_name(r: TriggerReject) -> &'static str {
         TriggerReject::NotOwner => "NotOwner",
         TriggerReject::Session => "Session",
         TriggerReject::QuantityOutOfRange => "QuantityOutOfRange",
-        // No protocol names a leg yet (ADR 0028, step 3): as `Invalid`.
-        TriggerReject::PositionSide => "Invalid",
+        TriggerReject::PositionSide => "PositionSide",
     }
 }
 
@@ -652,7 +668,14 @@ fn trigger_report(
         cl_ord_id, reason, ..
     } = e
     {
-        let text = trigger_reject_name(*reason);
+        // As a refused order (`Record::reject_reason`): a trigger that named
+        // no leg reads what it always did.
+        let text = match reason {
+            TriggerReject::PositionSide if record.requested_leg().is_none() => {
+                trigger_reject_name(TriggerReject::Invalid)
+            }
+            other => trigger_reject_name(*other),
+        };
         // The answer to an `F` (its request carries `OrigClOrdID`), for
         // any reason: an `OrderCancelReject`, never an `8` that would read
         // as the trigger itself rejected.
@@ -707,6 +730,7 @@ fn trigger_report(
         }
         if let Some(side) = r.and_then(|r| r.side) {
             f.push((54, side_code(side).into()));
+            position_effect(&mut f, side, record.requested_leg());
         }
         f.extend([(151, "0".into()), (14, "0".into()), (6, "0".into())]);
         f.push((
@@ -753,6 +777,7 @@ fn trigger_report(
     f.extend([(17, exec_id), (150, exec_type.into()), (39, status.into())]);
     instrument_fields(&mut f, t.instrument, view);
     f.push((54, side_code(t.side).into()));
+    position_effect(&mut f, t.side, t.leg);
     // A fire restates `OrderQty` to the child's (clipped) quantity, so
     // `38 = 14 + 151` holds on the last report of `T<id>`.
     let order_qty = match e {

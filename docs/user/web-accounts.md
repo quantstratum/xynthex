@@ -71,8 +71,9 @@ In hedge mode:
   short of the same size have none. Closing one leg can need margin, because it
   leaves the other uncovered.
 - The chart's position line is the net ("NET LONG 2").
-- FIX and SBE orders on derivatives are refused until those protocols can name
-  a leg. REST and WebSocket can: see [Hedge mode](rest-orders.md#hedge-mode).
+- Orders over REST, WebSocket, FIX and SBE name their leg: see
+  [Hedge mode](rest-orders.md#hedge-mode). One on a derivative that names none
+  is refused.
 
 ## Google accounts
 

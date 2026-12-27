@@ -7,7 +7,7 @@
   optional or constant presence.
 -->
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
-                   package="xynthex" id="22617" version="4" byteOrder="littleEndian">
+                   package="xynthex" id="22617" version="5" byteOrder="littleEndian">
     <types>
         <composite name="messageHeader">
             <type name="blockLength" primitiveType="uint16"/>
@@ -251,7 +251,9 @@
         <field name="ordType" id="5" type="uint8" offset="21"/>
         <field name="price" id="6" type="Ticks128" offset="22"/>
         <field name="tif" id="7" type="uint8" offset="38"/>
-        <!-- Issues #20, #21: bit 0 post only, bit 1 reduce only; other bits refused. -->
+        <!-- Issues #20, #21: bit 0 post only, bit 1 reduce only. ADR 0028,
+             since version 5: bit 2 the long leg, bit 3 the short leg of an
+             account in hedge mode, never both. Other bits refused. -->
         <field name="execInst" id="8" type="uint8" offset="39" sinceVersion="4"/>
     </sbe:message>
     <sbe:message name="CancelOrder" id="102" blockLength="17">
@@ -269,7 +271,7 @@
     <sbe:message name="ReportReplayRequest" id="104" blockLength="8">
         <field name="from" id="1" type="uint64" offset="0"/>
     </sbe:message>
-    <sbe:message name="PlaceTrigger" id="105" blockLength="66" sinceVersion="3">
+    <sbe:message name="PlaceTrigger" id="105" blockLength="67" sinceVersion="3">
         <field name="clOrdId" id="1" type="uint64" offset="0"/>
         <field name="instrument" id="2" type="uint32" offset="8"/>
         <field name="side" id="3" type="uint8" offset="12"/>
@@ -282,6 +284,8 @@
         <field name="tif" id="10" type="uint8" offset="56"/>
         <field name="reduceOnly" id="11" type="uint8" offset="57"/>
         <field name="oco" id="12" type="uint64" offset="58"/>
+        <!-- ADR 0028, here and in the reports: 0 no leg, 1 long, 2 short. -->
+        <field name="positionSide" id="13" type="uint8" offset="66" sinceVersion="5"/>
     </sbe:message>
     <sbe:message name="CancelTrigger" id="106" blockLength="8" sinceVersion="3">
         <field name="clOrdId" id="1" type="uint64" offset="0"/>
@@ -299,7 +303,7 @@
         <field name="cashDecimals" id="4" type="uint32" offset="9"/>
         <field name="xyzQuantum" id="5" type="Dec128" offset="13"/>
     </sbe:message>
-    <sbe:message name="OrderAccepted" id="111" blockLength="115">
+    <sbe:message name="OrderAccepted" id="111" blockLength="116">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -317,8 +321,9 @@
         <field name="reqRef" id="15" type="uint64" offset="87"/>
         <field name="reqSession" id="16" type="uint32" offset="95"/>
         <field name="limit" id="17" type="Ticks128" offset="99"/>
+        <field name="positionSide" id="18" type="uint8" offset="115" sinceVersion="5"/>
     </sbe:message>
-    <sbe:message name="OrderRejected" id="112" blockLength="103">
+    <sbe:message name="OrderRejected" id="112" blockLength="104">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -337,9 +342,10 @@
         <field name="reqSession" id="16" type="uint32" offset="95"/>
         <field name="reason" id="17" type="uint16" offset="99"/>
         <field name="subCode" id="18" type="uint16" offset="101"/>
+        <field name="positionSide" id="20" type="uint8" offset="103" sinceVersion="5"/>
         <data name="text" id="19" type="varStringEncoding"/>
     </sbe:message>
-    <sbe:message name="Fill" id="113" blockLength="136">
+    <sbe:message name="Fill" id="113" blockLength="137">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -359,8 +365,9 @@
         <field name="price" id="17" type="Ticks128" offset="96"/>
         <field name="qty" id="18" type="uint64" offset="112"/>
         <field name="fee" id="19" type="Quanta128" offset="120" sinceVersion="2"/>
+        <field name="positionSide" id="20" type="uint8" offset="136" sinceVersion="5"/>
     </sbe:message>
-    <sbe:message name="OrderDone" id="114" blockLength="89">
+    <sbe:message name="OrderDone" id="114" blockLength="102">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -377,8 +384,11 @@
         <field name="status" id="14" type="uint8" offset="86"/>
         <field name="terminal" id="15" type="uint8" offset="87"/>
         <field name="cancelReason" id="16" type="uint8" offset="88"/>
+        <field name="reqRef" id="17" type="uint64" offset="89" sinceVersion="5"/>
+        <field name="reqSession" id="18" type="uint32" offset="97" sinceVersion="5"/>
+        <field name="positionSide" id="19" type="uint8" offset="101" sinceVersion="5"/>
     </sbe:message>
-    <sbe:message name="OrderReplaced" id="115" blockLength="123">
+    <sbe:message name="OrderReplaced" id="115" blockLength="124">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -397,8 +407,9 @@
         <field name="reqSession" id="16" type="uint32" offset="95"/>
         <field name="price" id="17" type="Ticks128" offset="99"/>
         <field name="qty" id="18" type="uint64" offset="115"/>
+        <field name="positionSide" id="19" type="uint8" offset="123" sinceVersion="5"/>
     </sbe:message>
-    <sbe:message name="ReplaceRejected" id="116" blockLength="103">
+    <sbe:message name="ReplaceRejected" id="116" blockLength="104">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -417,8 +428,9 @@
         <field name="reqSession" id="16" type="uint32" offset="95"/>
         <field name="reason" id="17" type="uint16" offset="99"/>
         <field name="subCode" id="18" type="uint16" offset="101"/>
+        <field name="positionSide" id="19" type="uint8" offset="103" sinceVersion="5"/>
     </sbe:message>
-    <sbe:message name="CancelRejected" id="117" blockLength="101">
+    <sbe:message name="CancelRejected" id="117" blockLength="102">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -436,6 +448,7 @@
         <field name="reqRef" id="15" type="uint64" offset="87"/>
         <field name="reqSession" id="16" type="uint32" offset="95"/>
         <field name="reason" id="17" type="uint16" offset="99"/>
+        <field name="positionSide" id="18" type="uint8" offset="101" sinceVersion="5"/>
     </sbe:message>
     <sbe:message name="EdgeReject" id="118" blockLength="28">
         <field name="refTemplate" id="1" type="uint16" offset="0"/>
@@ -462,7 +475,7 @@
         <field name="closeReason" id="7" type="uint8" offset="33"/>
         <field name="cancelled" id="8" type="uint32" offset="34"/>
     </sbe:message>
-    <sbe:message name="AdlClose" id="122" blockLength="71">
+    <sbe:message name="AdlClose" id="122" blockLength="72">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -475,6 +488,7 @@
         <field name="position" id="10" type="int64" offset="46"/>
         <field name="cash" id="11" type="Quanta128" offset="54"/>
         <field name="atMark" id="12" type="uint8" offset="70"/>
+        <field name="positionSide" id="13" type="uint8" offset="71" sinceVersion="5"/>
     </sbe:message>
     <sbe:message name="LiquidationStatus" id="123" blockLength="35">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
@@ -489,7 +503,7 @@
     <sbe:message name="OrderRunEnded" id="124" blockLength="8">
         <field name="feedSeq" id="1" type="uint64" offset="0"/>
     </sbe:message>
-    <sbe:message name="TriggerAccepted" id="125" blockLength="119" sinceVersion="3">
+    <sbe:message name="TriggerAccepted" id="125" blockLength="120" sinceVersion="3">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>
         <field name="seq" id="2" type="uint64" offset="8"/>
         <field name="index" id="3" type="uint32" offset="16"/>
@@ -511,6 +525,7 @@
         <field name="tif" id="19" type="uint8" offset="109"/>
         <field name="reduceOnly" id="20" type="uint8" offset="110"/>
         <field name="oco" id="21" type="uint64" offset="111"/>
+        <field name="positionSide" id="22" type="uint8" offset="119" sinceVersion="5"/>
     </sbe:message>
     <sbe:message name="TriggerRejected" id="126" blockLength="54" sinceVersion="3">
         <field name="acctSeq" id="1" type="uint64" offset="0"/>

@@ -4,7 +4,7 @@
 //! order the design lists it. Inbound, a value not listed is refused by
 //! hand; outbound, a client keeps a value it does not know as unknown.
 
-use xynthex_core::orders::{Side, Tif};
+use xynthex_core::orders::{PositionSide, Side, Tif};
 use xynthex_core::router::InstrumentStatus;
 use xynthex_types::{InstrumentKind, OptionRight};
 
@@ -47,6 +47,16 @@ pub const fn side(s: Side) -> u8 {
     match s {
         Side::Buy => 0,
         Side::Sell => 1,
+    }
+}
+
+/// `positionSide` (since version 5, ADR 0028): 0 no leg, 1 long, 2 short.
+#[must_use]
+pub const fn position_side(leg: Option<PositionSide>) -> u8 {
+    match leg {
+        None => 0,
+        Some(PositionSide::Long) => 1,
+        Some(PositionSide::Short) => 2,
     }
 }
 

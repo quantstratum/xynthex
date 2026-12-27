@@ -1944,7 +1944,7 @@ pub(super) async fn rest_position_mode(
     tag = "Account",
     operation_id = "setPositionMode",
     summary = "Set the account's position mode",
-    description = "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
+    description = "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. In hedge mode an order on a derivative names its leg: `positionSide` here and on the WebSocket, `PositionEffect (77)` in FIX, `execInst` in SBE; one that names none is rejected.",
     request_body(content = PositionModeBody, example = json!({"mode": "hedge"})),
     responses(
         (status = 200, description = "The account is in this mode.", body = PositionModeBody, example = json!({"mode": "hedge"})),

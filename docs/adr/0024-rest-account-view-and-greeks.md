@@ -292,8 +292,9 @@ Positions are not paged over FIX: the filters and the id list bound an
 answer. `AN`, `AO`, `AP`, `BB`, `BA` and the new fields go into the
 published dictionary.
 
-**SBE (gateway.md 13.5).** Schema `version` 5, new templates only, all
-`sinceVersion` 5; the edge refuses a 108 or 109 whose header names an
+**SBE (gateway.md 13.5).** The next schema `version` (6 or later: 5 went
+to the legs of ADR 0028), new templates only, all `sinceVersion` that
+version; the edge refuses a 108 or 109 whose header names an
 older version (`EdgeReject` `Unsupported`), as the trigger templates in
 version 3. The answers go only to the requesting session, so a version 4
 client that never asks never sees them.

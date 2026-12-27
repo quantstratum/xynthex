@@ -4,7 +4,7 @@
 //! unsupported message type is named in the `j`.
 
 use std::collections::BTreeMap;
-use xynthex_core::orders::{Owner, Side};
+use xynthex_core::orders::{Owner, PositionSide, Side};
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::venue::VenueOutput;
 use xynthex_fix::inbound::{EdgeS1, Listed, Rejected, request_ref};
@@ -103,25 +103,89 @@ fn a_price_band_cancel_is_named_price_band() {
     assert_eq!(field(&r, 58), Some("PriceBand"));
 }
 
-/// ADR 0028: FIX cannot name a leg, so an order on a derivative of a
-/// hedged account is refused by the core and reported `Unsupported`.
+/// The reference of a `D` to sell on `leg`.
+fn asked(leg: Option<PositionSide>) -> Option<xynthex_gateway::RequestRef> {
+    Some(xynthex_gateway::RequestRef {
+        leg,
+        ..request_ref(Some("12"), None, Some(InstrumentId(2)), Some(Side::Sell))
+    })
+}
+
+/// ADR 0028: an order the position mode refuses is `PositionSide` when it
+/// named its leg (`77`, given back) and `Unsupported` when it named none,
+/// as before FIX could. A trigger likewise, with `Invalid`.
 #[test]
-fn an_order_of_a_hedged_account_is_unsupported() {
+fn a_refusal_of_the_position_mode_depends_on_the_effect_named() {
     use xynthex_core::outputs::RejectReason;
-    let refused = Record {
-        output: VenueOutput::Core(CoreOutput::Rejected {
+    use xynthex_core::triggers::{TriggerEvent, TriggerReject};
+    for (leg, effect, order, trigger) in [
+        (None, None, ("11", "Unsupported"), "Invalid"),
+        (
+            Some(PositionSide::Short),
+            Some("O"),
+            ("99", "PositionSide"),
+            "PositionSide",
+        ),
+        (
+            Some(PositionSide::Long),
+            Some("C"),
+            ("99", "PositionSide"),
+            "PositionSide",
+        ),
+    ] {
+        let refused = |output| Record {
+            output,
+            as_of: None,
+            request_ref: asked(leg),
+            ..replaced()
+        };
+        let o = refused(VenueOutput::Core(CoreOutput::Rejected {
             owner: Owner::Session(OWNER),
             cl_ord_id: ClOrdId(12),
             reason: RejectReason::PositionSide,
-        }),
-        as_of: None,
-        ..replaced()
-    };
-    let r = render(&refused, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
-    assert_eq!(
-        (r.msg_type, field(&r, 150), field(&r, 58)),
-        ("8", Some("8"), Some("Unsupported"))
-    );
+        }));
+        let r = render(&o, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+        assert_eq!((r.msg_type, field(&r, 150)), ("8", Some("8")));
+        assert_eq!(
+            (field(&r, 103), field(&r, 58)),
+            (Some(order.0), Some(order.1))
+        );
+        assert_eq!((field(&r, 54), field(&r, 77)), (Some("2"), effect));
+        validate(&r);
+        let t = refused(VenueOutput::Trigger(TriggerEvent::Rejected {
+            account: xynthex_types::AccountId(1),
+            cl_ord_id: ClOrdId(12),
+            reason: TriggerReject::PositionSide,
+        }));
+        let r = render(&t, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+        assert_eq!((field(&r, 58), field(&r, 77)), (Some(trigger), effect));
+        validate(&r);
+    }
+}
+
+/// ADR 0028: the `8` of an order on a leg carries `PositionEffect (77)`
+/// right after its `Side`: `O` when the side opens the leg, `C` when it
+/// closes it; an order of no leg has none.
+#[test]
+fn a_report_tells_the_leg() {
+    for (side, leg, want) in [
+        (Side::Buy, None, None),
+        (Side::Buy, Some(PositionSide::Long), Some("O")),
+        (Side::Buy, Some(PositionSide::Short), Some("C")),
+        (Side::Sell, Some(PositionSide::Short), Some("O")),
+        (Side::Sell, Some(PositionSide::Long), Some("C")),
+    ] {
+        let mut rec = replaced();
+        let a = rec.as_of.as_mut().unwrap();
+        (a.side, a.leg) = (side, leg);
+        let r = render(&rec, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+        assert_eq!(field(&r, 77), want, "{side:?} {leg:?}");
+        if want.is_some() {
+            let at = r.fields.iter().position(|(t, _)| *t == 54).unwrap();
+            assert_eq!(r.fields[at + 1].0, 77);
+        }
+        validate(&r);
+    }
 }
 
 fn field(r: &xynthex_fix::outbound::Report, tag: u32) -> Option<&str> {
@@ -628,6 +692,8 @@ fn fix_8_trigger_events() {
     ] {
         assert_eq!(field(&r, tag), Some(want), "Accepted {tag}");
     }
+    // No leg, no `PositionEffect (77)`.
+    assert_eq!(field(&r, 77), None);
     // No group, no `OcoGroup (20021)`.
     assert_eq!(field(&r, 20021), None);
     let r = at(TriggerEvent::Fired {
@@ -666,7 +732,12 @@ fn fix_8_trigger_events() {
     let r = at(TriggerEvent::Deferred { id: TriggerId(3) });
     assert_eq!((field(&r, 150), field(&r, 378)), (Some("D"), Some("99")));
     // Issue #23: a grouped trigger's reports carry `OcoGroup (20021)`.
-    let grouped = PlaceTrigger { oco: Some(9), ..p };
+    // On a leg (ADR 0028) they carry its effect: a sell closes the long.
+    let grouped = PlaceTrigger {
+        oco: Some(9),
+        leg: Some(PositionSide::Long),
+        ..p
+    };
     let mut r = replaced();
     r.output = VenueOutput::Trigger(TriggerEvent::Cancelled {
         id: TriggerId(3),
@@ -687,6 +758,7 @@ fn fix_8_trigger_events() {
         (field(&out, 20021), field(&out, 58)),
         (Some("9"), Some("Oco"))
     );
+    assert_eq!(field(&out, 77), Some("C"));
     // A refused `F` on a trigger is a `9` whatever the reason; a refused
     // `D` an `8`.
     use xynthex_core::triggers::TriggerReject;

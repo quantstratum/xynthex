@@ -5,7 +5,7 @@
 
 use ironsbe_core::error::EncodeError;
 use xynthex_core::liquidation::{LiquidationRecord, Outcome};
-use xynthex_core::orders::Side;
+use xynthex_core::orders::{PositionSide, Side};
 use xynthex_core::outputs::{CancelReason, CoreOutput, Liquidity, Terminal};
 use xynthex_core::sessions::CloseReason;
 use xynthex_core::triggers::{
@@ -114,6 +114,7 @@ struct Wire {
     cl: u64,
     instrument: u32,
     side: u8,
+    position_side: u8,
     cum_qty: u64,
     cum_cash: i128,
     leaves: u64,
@@ -165,6 +166,7 @@ fn as_of(a: &AsOf, scale: &dyn CashScale) -> Option<Wire> {
         cl: a.cl_ord_id.0,
         instrument: a.instrument.0,
         side: values::side(a.side),
+        position_side: values::position_side(a.leg),
         cum_qty: a.cum_qty,
         // A buy pays: negative cash.
         cum_cash: if matches!(a.side, Side::Buy) {
@@ -193,6 +195,7 @@ fn no_order(r: &Record, order: u64, cl: u64) -> Wire {
             .and_then(|q| q.side)
             .or(t.map(|t| t.side))
             .map_or(0, values::side),
+        position_side: values::position_side(r.requested_leg()),
         cum_qty: 0,
         cum_cash: 0,
         leaves: 0,
@@ -229,6 +232,7 @@ macro_rules! order {
             .set_cl_ord_id(w.cl)
             .set_instrument(w.instrument)
             .set_side(w.side)
+            .set_position_side(w.position_side)
             .set_cum_qty(w.cum_qty)
             .set_leaves(w.leaves)
             .set_status(w.status);
@@ -277,7 +281,7 @@ pub fn record(
         VenueOutput::Core(CoreOutput::Rejected {
             cl_ord_id, reason, ..
         }) => {
-            let why = s1::Reason::from(reason);
+            let why = r.reject_reason(reason);
             let w = a.unwrap_or_else(|| no_order(r, 0, cl_ord_id.0));
             let mut e = codec::OrderRejectedEncoder::wrap(&mut b, 0)?;
             common!(e, r, replayed);
@@ -310,6 +314,9 @@ pub fn record(
             let mut e = codec::OrderDoneEncoder::wrap(&mut b, 0)?;
             common!(e, r, replayed);
             order!(e, w);
+            // Since version 5: the request that ended the order, both 0
+            // when none did.
+            response!(e, r);
             match terminal {
                 Terminal::Filled => e.set_terminal(0).set_cancel_reason(0),
                 // ADR 0025: the settlement's cancel of a resting order.
@@ -384,6 +391,12 @@ pub fn record(
         VenueOutput::Core(CoreOutput::AdlClose(adl)) => {
             let mut e = codec::AdlCloseEncoder::wrap(&mut b, 0)?;
             common!(e, r, replayed);
+            // A hedged account's close is of the leg on the net side.
+            let leg = r.legs.and(r.position_side).map(|s| match s {
+                Side::Buy => PositionSide::Long,
+                Side::Sell => PositionSide::Short,
+            });
+            e.set_position_side(values::position_side(leg));
             e.set_instrument(adl.instrument.0)
                 .set_side(values::side(r.position_side.unwrap_or(Side::Buy)))
                 .set_lots(adl.lots.0)
@@ -457,7 +470,8 @@ pub const fn trigger_cancel_reason(r: TriggerCancelReason) -> u8 {
 
 /// `TriggerRejected.reason`: 0 unknown account, 1 unknown instrument,
 /// 2 invalid, 3 duplicate client id, 4 unknown trigger, 5 not owner,
-/// 6 the session's checks.
+/// 6 the session's checks, 7 the quantity, 8 the leg the position mode
+/// refuses (ADR 0028; a trigger that named none is 2, see [`trigger`]).
 #[must_use]
 pub const fn trigger_reject(r: TriggerReject) -> u8 {
     match r {
@@ -469,8 +483,7 @@ pub const fn trigger_reject(r: TriggerReject) -> u8 {
         TriggerReject::NotOwner => 5,
         TriggerReject::Session => 6,
         TriggerReject::QuantityOutOfRange => 7,
-        // No protocol names a leg yet (ADR 0028, step 3): as `Invalid`.
-        TriggerReject::PositionSide => 2,
+        TriggerReject::PositionSide => 8,
     }
 }
 
@@ -495,6 +508,7 @@ fn trigger(
                 .set_cl_ord_id(p.cl_ord_id.0)
                 .set_instrument(p.instrument.0)
                 .set_side(values::side(p.side))
+                .set_position_side(values::position_side(p.leg))
                 .set_qty(p.qty.0)
                 .set_source(trigger_source(p.source))
                 .set_op(trigger_op(p.op))
@@ -514,8 +528,15 @@ fn trigger(
             let mut e = codec::TriggerRejectedEncoder::wrap(b, 0)?;
             common!(e, r, replayed);
             response!(e, r);
-            e.set_cl_ord_id(cl_ord_id.0)
-                .set_reason(trigger_reject(*reason));
+            // As a refused order (`Record::reject_reason`): a trigger that
+            // named no leg reads what it always did.
+            let why = match reason {
+                TriggerReject::PositionSide if r.requested_leg().is_none() => {
+                    TriggerReject::Invalid
+                }
+                other => *other,
+            };
+            e.set_cl_ord_id(cl_ord_id.0).set_reason(trigger_reject(why));
             e.finish()
         }
         TriggerEvent::Fired { id, child, qty, .. } => {
@@ -696,23 +717,181 @@ mod tests {
         assert_eq!((c.lo(), c.hi()), (u64::MAX - 49, -1), "a buy pays 5 x 10");
     }
 
-    /// ADR 0028: SBE cannot name a leg, so an order on a derivative of a
-    /// hedged account is refused by the core and reported `Unsupported`.
+    /// The request reference of a `NewOrder` or a `PlaceTrigger` on `leg`.
+    fn asked(leg: Option<PositionSide>) -> Option<xynthex_gateway::RequestRef> {
+        Some(xynthex_gateway::RequestRef {
+            opaque: crate::orders::sbe_ref(9),
+            instrument: Some(InstrumentId(7)),
+            side: Some(Side::Sell),
+            leg,
+        })
+    }
+
+    /// ADR 0028: an order the position mode refuses is `PositionSide` when
+    /// it named a leg and `Unsupported` when it named none, as a client
+    /// older than version 5 has always read it. A trigger likewise: 8 or
+    /// `Invalid` (2).
     #[test]
-    fn an_order_of_a_hedged_account_is_unsupported() {
-        let mut r = accepted(0);
-        r.as_of = None;
-        r.output = VenueOutput::Core(CoreOutput::Rejected {
-            owner: Owner::Session(SessionId(1)),
-            cl_ord_id: ClOrdId(1),
-            reason: xynthex_core::outputs::RejectReason::PositionSide,
-        });
-        let f = record(&r, false, &|_: InstrumentId| Some(10))
+    fn a_refusal_of_the_position_mode_depends_on_the_leg_named() {
+        use ironsbe_core::decoder::SbeDecoder;
+        let known = |_: InstrumentId| Some(10);
+        for (leg, reason, trigger, side) in [
+            (None, s1::S1::Unsupported, 2, 0),
+            (Some(PositionSide::Long), s1::S1::PositionSide, 8, 1),
+            (Some(PositionSide::Short), s1::S1::PositionSide, 8, 2),
+        ] {
+            let mut r = accepted(0);
+            r.as_of = None;
+            r.request_ref = asked(leg);
+            r.output = VenueOutput::Core(CoreOutput::Rejected {
+                owner: Owner::Session(SessionId(1)),
+                cl_ord_id: ClOrdId(1),
+                reason: xynthex_core::outputs::RejectReason::PositionSide,
+            });
+            let f = record(&r, false, &known)
+                .expect("rendered")
+                .expect("a frame");
+            let d = codec::OrderRejectedDecoder::decode(&f).expect("decode");
+            assert_eq!(
+                (d.reason(), d.position_side()),
+                (reason.number(), Some(side))
+            );
+            assert_eq!(d.text().expect("text"), b"", "after the longer block");
+            r.output = VenueOutput::Trigger(TriggerEvent::Rejected {
+                account: xynthex_types::AccountId(1),
+                cl_ord_id: ClOrdId(1),
+                reason: TriggerReject::PositionSide,
+            });
+            let f = record(&r, false, &known)
+                .expect("rendered")
+                .expect("a frame");
+            let d = codec::TriggerRejectedDecoder::decode(&f).expect("decode");
+            assert_eq!(d.reason(), trigger);
+        }
+    }
+
+    /// ADR 0028, version 5: every report on an order and the ADL close tell
+    /// the leg, 0 for an account in one way mode, at the end of the block,
+    /// so the fields of version 4 stay where they were. `OrderDone` also
+    /// names the request that ended the order, 0 and 0 when none did.
+    #[test]
+    fn the_reports_tell_the_leg_and_the_request() {
+        use ironsbe_core::decoder::SbeDecoder;
+        use xynthex_core::outputs::{AdlFill, CancelReject, ReplaceReject};
+        use xynthex_types::AccountId;
+        let known = |_: InstrumentId| Some(10);
+        let (order, owner) = (OrderId(1), Owner::Session(SessionId(1)));
+        for (leg, side) in [
+            (None, 0),
+            (Some(PositionSide::Long), 1),
+            (Some(PositionSide::Short), 2),
+        ] {
+            let frame = |output: CoreOutput, requested: bool| {
+                let mut r = accepted(0);
+                r.output = VenueOutput::Core(output);
+                r.request_ref = requested.then(|| asked(None)).flatten();
+                r.requesting_session = requested.then_some(SessionId(4));
+                if let Some(a) = &mut r.as_of {
+                    a.leg = leg;
+                }
+                record(&r, false, &known)
+                    .expect("rendered")
+                    .expect("a frame")
+            };
+            let VenueOutput::Core(new) = accepted(0).output else {
+                panic!("a core output")
+            };
+            let f = frame(new, true);
+            let d = codec::OrderAcceptedDecoder::decode(&f).expect("decode");
+            assert_eq!((d.req_ref(), d.position_side()), (9, Some(side)));
+            assert_eq!((f.len(), f[8 + 115]), (8 + 116, side));
+            let done = CoreOutput::Done {
+                order,
+                terminal: Terminal::Cancelled(CancelReason::Requested),
+            };
+            for (requested, want) in [(true, (9, 4)), (false, (0, 0))] {
+                let f = frame(done.clone(), requested);
+                let d = codec::OrderDoneDecoder::decode(&f).expect("decode");
+                assert_eq!((d.req_ref(), d.req_session()), (Some(want.0), Some(want.1)));
+                assert_eq!((d.position_side(), d.cancel_reason()), (Some(side), 0));
+                assert_eq!((f.len(), f[8 + 101]), (8 + 102, side));
+            }
+            let f = frame(
+                CoreOutput::Replaced {
+                    order,
+                    owner,
+                    price: Ticks(5),
+                    qty: Lots(6),
+                },
+                true,
+            );
+            let d = codec::OrderReplacedDecoder::decode(&f).expect("decode");
+            assert_eq!((d.qty(), d.position_side()), (6, Some(side)));
+            let f = frame(
+                CoreOutput::ReplaceRejected {
+                    owner,
+                    order,
+                    reason: ReplaceReject::NotOwner,
+                },
+                true,
+            );
+            let d = codec::ReplaceRejectedDecoder::decode(&f).expect("decode");
+            assert_eq!(d.position_side(), Some(side));
+            let f = frame(
+                CoreOutput::CancelRejected {
+                    owner,
+                    order,
+                    reason: CancelReject::NotOwner,
+                },
+                true,
+            );
+            let d = codec::CancelRejectedDecoder::decode(&f).expect("decode");
+            assert_eq!(d.position_side(), Some(side));
+        }
+        // The ADL close of a hedged account is of the leg on the net side;
+        // that of a one way account names none.
+        for (legs, side) in [
+            (None, 0),
+            (Some(xynthex_gateway::positions::LegLots::default()), 2),
+        ] {
+            let mut r = accepted(0);
+            r.as_of = None;
+            r.legs = legs;
+            r.position_side = Some(Side::Sell);
+            r.output = VenueOutput::Core(CoreOutput::AdlClose(AdlFill {
+                exec: xynthex_types::ExecId {
+                    seq: xynthex_types::Seq(1),
+                    index: 0,
+                },
+                account: AccountId(1),
+                instrument: InstrumentId(7),
+                lots: Lots(2),
+                position: -1,
+                cash: 3,
+                at_mark: true,
+            }));
+            let f = record(&r, false, &known)
+                .expect("rendered")
+                .expect("a frame");
+            let d = codec::AdlCloseDecoder::decode(&f).expect("decode");
+            assert_eq!((d.side(), d.position_side()), (1, Some(side)));
+        }
+    }
+
+    /// A reader of version 4 finds its fields in a version 5 report: they
+    /// did not move, and the variable part starts after the wire's block
+    /// length. The reader of version 5 reads an older frame as naming none.
+    #[test]
+    fn a_version_4_frame_has_no_leg() {
+        use ironsbe_core::decoder::SbeDecoder;
+        let mut f = record(&accepted(0), false, &|_: InstrumentId| Some(10))
             .expect("rendered")
             .expect("a frame");
-        let d = <codec::OrderRejectedDecoder as ironsbe_core::decoder::SbeDecoder>::decode(&f)
-            .expect("decode");
-        assert_eq!(d.reason(), s1::S1::Unsupported.number());
+        f.truncate(8 + 115);
+        f[0..2].copy_from_slice(&115_u16.to_le_bytes());
+        f[6..8].copy_from_slice(&4_u16.to_le_bytes());
+        let d = codec::OrderAcceptedDecoder::decode(&f).expect("decode");
+        assert_eq!((d.limit().lo(), d.position_side()), (100, None));
     }
 
     /// ADR 0025: a settlement's cancel (a core `MassCancel` of the expiry
@@ -789,6 +968,7 @@ mod tests {
                 .expect("a frame");
             let d = <codec::FillDecoder as ironsbe_core::decoder::SbeDecoder>::decode(&f)
                 .expect("decode");
+            assert_eq!(d.position_side(), Some(0), "a one way account");
             let got = d.fee().expect("a version 2 frame carries the fee");
             assert_eq!(
                 i128::from(got.hi()) << 64 | i128::from(got.lo()),
@@ -911,7 +1091,7 @@ mod tests {
             child: TriggerChild::Market,
             reduce_only: true,
             oco: Some(3),
-            leg: None,
+            leg: Some(PositionSide::Long),
         };
         let frame = |output: TriggerEvent| {
             let mut r = accepted(0);
@@ -957,6 +1137,7 @@ mod tests {
             ),
             (90, 1, 0, 1, 3)
         );
+        assert_eq!(d.position_side(), Some(1));
         let f = frame(TriggerEvent::Rejected {
             account: p.account,
             cl_ord_id: ClOrdId(5),
