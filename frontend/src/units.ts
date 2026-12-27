@@ -728,6 +728,17 @@ export function formatExpiryShort(ns: bigint): string {
 }
 
 /**
+ * An expiry where there is no room for its date: `22 Jan`, with its year
+ * (`25 Jun 28`) when it is neither of this year nor within 365 days.
+ */
+export function formatExpiryBrief(ns: bigint, now: bigint | null): string {
+  const text = formatExpiryShort(ns);
+  if (now === null || ns - now <= 365n * NS_PER_DAY) return text;
+  const { y } = civilFromDays(ns / NS_PER_DAY);
+  return y === civilFromDays(now / NS_PER_DAY).y ? text : `${text} ${two(y % 100n)}`;
+}
+
+/**
  * Whole days from `now` to `then`, rounded down (24 for 24d 22h), 0 once
  * past: the one rule for days to an expiry (the expiry strip and the term
  * structure's axis).
@@ -817,6 +828,9 @@ export function formatSignedGeometry(v: number | null | undefined, d: number): s
 export function wallAheadNs(at: bigint, nowMs: number): bigint {
   return at - BigInt(Math.trunc(nowMs)) * 1_000_000n;
 }
+
+/** The whole minutes of a span in ns, rounded down. */
+export const wholeMinutes = (ns: bigint): bigint => ns / 60_000_000_000n;
 
 /**
  * A wall instant in Unix ns against the wall clock (`wallNow()` ms):

@@ -50,6 +50,11 @@
   white-space: normal;
   transform: translateX(-50%);
 }
+/* This run's time, apart from the past runs under it (QA N131). */
+.left:not(:last-child) {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
 .title {
   color: var(--text-primary);
 }
