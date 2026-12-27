@@ -43,6 +43,7 @@ import { collarLimit, MARKET_COLLAR } from '../store/priceBand';
 import type { InstrumentId } from '../wire/messages';
 import type { OrderSide, OrdType } from '../wire/orders';
 import { useStoreKeys } from './hooks';
+import { closable, type LegClose } from './legs';
 import ui from './ui.module.css';
 import styles from './Trading.module.css';
 
@@ -371,12 +372,20 @@ export function ticketMax(
     readonly price: bigint | null;
     readonly levels: WalkLevels | undefined;
     readonly reduceOnly: boolean;
+    /** A reduce only order's most, when it closes a leg (ADR 0028): what is left of the leg. */
+    readonly room?: bigint | undefined;
   },
 ): TicketMax | NotHere | null {
   const { ordType, price, levels, reduceOnly } = terms;
   if (reduceOnly) {
-    const room = reducible(acct.positions.get(i.id) ?? 0n, acct.resting, i.id, side);
+    const net = reducible(acct.positions.get(i.id) ?? 0n, acct.resting, i.id, side);
+    const room = terms.room ?? net;
     const cap = room < i.maxQty ? room : i.maxQty;
+    // Closing a leg past the net position raises the exposure: it needs margin as an opening does.
+    if (ordType === 'market' && net < cap) {
+      const m = ticketMax(env, acct, i, side, { ordType, price, levels, reduceOnly: false });
+      if (m === null || m === 'missing' || (m !== 'venue' && m.qty < cap)) return m;
+    }
     // At market the venue clips a loss the account cannot pay, it does not refuse the size.
     const most =
       ordType === 'market' || price === null
@@ -427,6 +436,7 @@ export function TicketPreview({
   qty,
   levels,
   reduceOnly = false,
+  closes,
 }: {
   account: AccountStore;
   market: MarketStore | undefined;
@@ -442,6 +452,8 @@ export function TicketPreview({
   levels?: WalkLevels | undefined;
   /** Reduce only: the max size is what the order can reduce. */
   reduceOnly?: boolean;
+  /** The leg the order closes (ADR 0028), which bounds the max size. */
+  closes?: LegClose | undefined;
 }) {
   useStoreKeys(market, ticketKeys(i, ordType === 'market'));
   // Before the welcome nothing is known yet; after it, a server that
@@ -513,7 +525,13 @@ export function TicketPreview({
   const most =
     acct === null
       ? null
-      : ticketMax(env, acct, i, side, { ordType, price: atMarket ? null : p, levels, reduceOnly });
+      : ticketMax(env, acct, i, side, {
+          ordType,
+          price: atMarket ? null : p,
+          levels,
+          reduceOnly,
+          room: closes && closable(account, i.id, closes.leg, closes.rests),
+        });
   const venue = verdict === 'venue' || most === 'venue';
   // A cash-funded buy its cash refuses: the figures are cash, not margin.
   const cashCase = typeof verdict === 'object' && verdict !== null && verdict.cash === true;
@@ -613,9 +631,11 @@ export function TicketPreview({
                   title: `${
                     most.market !== null
                       ? marketMaxTitle(most.market, i, buy)
-                      : reduceOnly
-                        ? 'Reduce only: the position this side can reduce, less your open orders on this side'
-                        : 'The largest size the venue would admit now at this price'
+                      : closes !== undefined
+                        ? `What this order can close of your ${closes.leg} position${closes.rests ? ', less the resting orders that close it' : ''}`
+                        : reduceOnly
+                          ? 'Reduce only: the position this side can reduce, less your open orders on this side'
+                          : 'The largest size the venue would admit now at this price'
                   }${most.cushion ? `. ${CUSHION_TITLE}` : ''}`,
                 })}
           />

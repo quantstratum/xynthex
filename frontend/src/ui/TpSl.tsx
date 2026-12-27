@@ -37,17 +37,19 @@ import {
 } from '../units';
 import { priceProblem, qtyShapeProblem, tpSlLevelsProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
-import type { TriggerRow, TriggerSource } from '../wire/orders';
+import type { PositionSide, TriggerRow, TriggerSource } from '../wire/orders';
 import { ConfirmBar } from './ConfirmBar';
 import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
 import { useStoreKey } from './hooks';
+import { rowName } from './legs';
 import { loopTab, tabStops, usePopover } from './popover';
 import { triggerOp, useAccountKey, useOrdersVersion } from './StopTab';
 import { acrossText, showValue, sourceValue, triggerCrossed } from './triggerCross';
 import {
   cancelName,
   protecting,
+  protects,
   protectionLevels,
   protectionText,
   rejectText,
@@ -140,6 +142,8 @@ export function tpSlTickets(
   sl: string,
   source: TriggerSource,
   qtyText: string | null = null,
+  /** The leg `lots` are of, on a hedged account (ADR 0028): its close needs no reduce only. */
+  positionSide?: PositionSide,
 ): TriggerTicket[] | string {
   if (lots === 0n) return 'No position to protect';
   const side = lots > 0n ? 'sell' : 'buy';
@@ -165,7 +169,8 @@ export function tpSlTickets(
       ordType: 'market',
       price: 0n as Ticks,
       tif: 'gtc',
-      reduceOnly: true,
+      reduceOnly: positionSide === undefined,
+      ...(positionSide === undefined ? {} : { positionSide }),
     };
   };
   const out: TriggerTicket[] = [];
@@ -203,6 +208,7 @@ export function TpSlFields({
   market,
   instrument: i,
   lots,
+  leg,
   source = 'mark',
   onSent,
   paired = false,
@@ -211,6 +217,8 @@ export function TpSlFields({
   market: MarketStore;
   instrument: Instrument;
   lots: bigint;
+  /** The leg `lots` are of, on a hedged account. */
+  leg?: PositionSide | undefined;
   source?: TriggerSource;
   onSent?: () => void;
   /** Take profit and Stop loss side by side (the Stop tab). */
@@ -240,7 +248,7 @@ export function TpSlFields({
   const shut = triggerClosed(i.status);
   const live =
     orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
-  const t = tpSlTickets(i, lots, tp, sl, source, qty);
+  const t = tpSlTickets(i, lots, tp, sl, source, qty, leg);
   const across = typeof t === 'string' ? [] : legsAcross(market, i, t);
   // Each field is checked as it is typed, with the ticket's checks and
   // sentences, and its problem said on its own line under it (QA 77); a
@@ -384,7 +392,7 @@ export function TpSlFields({
         </span>
       )}
       <span className={ui.caption}>
-        Each leg closes up to the position at fire time, at most {capText(i, lots, qty)}.
+        Each closes up to the position at fire time, at most {capText(i, lots, qty)}.
       </span>
       {across.length > 0 && confirm === null && (
         <strong className={ui.noticeError} role="alert">
@@ -718,6 +726,7 @@ function EditFields({
   market,
   instrument: i,
   lots,
+  leg: positionSide,
   entry,
   pair,
   onClose,
@@ -726,6 +735,7 @@ function EditFields({
   market: MarketStore;
   instrument: Instrument;
   lots: bigint;
+  leg: PositionSide | undefined;
   entry: Exact | null;
   pair: { readonly tp: TriggerRow | null; readonly sl: TriggerRow | null };
   onClose: () => void;
@@ -787,6 +797,7 @@ function EditFields({
         l.kind === 'sl' ? l.text : '',
         l.source,
         q,
+        positionSide,
       );
       if (typeof t === 'string') refused = t;
       else tickets.push(...t);
@@ -819,7 +830,7 @@ function EditFields({
   return (
     <div
       role="group"
-      aria-label={`edit TP/SL ${i.symbol}`}
+      aria-label={`edit TP/SL ${rowName(i.symbol, positionSide)}`}
       className={popover.edit}
       onKeyDown={(e) => {
         if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
@@ -902,9 +913,9 @@ function EditFields({
         );
       })}
       <p className={`${ui.caption} ${ui.secondary}`}>
-        A trigger sends a market order, reduce only, when the {sources} crosses its level. The fill
-        is at the book price, before fees. Saving a new price places a new trigger and cancels this
-        one.
+        A trigger sends a market order that only closes, when the {sources} crosses its level. The
+        fill is at the book price, before fees. Saving a new price places a new trigger and cancels
+        this one.
       </p>
       {across.length > 0 && confirm === null && (
         <strong className={ui.noticeError} role="alert">
@@ -976,6 +987,7 @@ export function TpSl({
   market,
   instrument: i,
   lots,
+  leg,
   source = 'mark',
   entry = null,
   onGone,
@@ -984,6 +996,8 @@ export function TpSl({
   market: MarketStore;
   instrument: Instrument;
   lots: bigint;
+  /** The leg the row is, on a hedged account (ADR 0028). */
+  leg?: PositionSide | undefined;
   source?: TriggerSource;
   /** The average entry, for a level's estimate; `null` when not known. */
   entry?: Exact | null;
@@ -1010,6 +1024,9 @@ export function TpSl({
   const open = at !== null;
   // The first price, not the Cancel of an open trigger above it.
   useAccountKey(orders, 'triggers');
+  const named = rowName(i.symbol, leg);
+  const isHere = (x: Pick<TriggerTicket, 'instrument' | 'positionSide'>): boolean =>
+    x.instrument === i.id && x.positionSide === leg;
   const rows = protecting(i, lots, orders.account.openTriggers());
   const pair = editablePair(rows, orders.account.currentSession());
   // The levels that fired since it opened.
@@ -1020,9 +1037,7 @@ export function TpSl({
       : orders.account
           .triggerEvents()
           .filter((n) => n.what === 'fired' && !n.replayed && n.acctSeq > since)
-          .flatMap((n) =>
-            n.row !== null && n.row.instrument === i.id && n.row.reduceOnly ? [n.row] : [],
-          );
+          .flatMap((n) => (n.row !== null && isHere(n.row) && protects(n.row) ? [n.row] : []));
   const levels = protectionLevels(i, rows)?.split(' / ') ?? null;
   const width = pair === null ? TPSL_WIDTH : TPSL_EDIT_WIDTH;
   const shape = useRef(width);
@@ -1095,7 +1110,7 @@ export function TpSl({
         aria-haspopup="dialog"
         aria-label={
           // With levels, its own text and the words after it (QA N102).
-          levels === null ? `TP/SL ${i.symbol} position` : undefined
+          levels === null ? `TP/SL ${named} position` : undefined
         }
         // Shut by the instrument's status, it stays focusable and says why
         // (a disabled button can't be reached, nor its title read).
@@ -1127,7 +1142,7 @@ export function TpSl({
               {' / '}
             </span>
             {levels[1]}
-            <span className={ui.srOnly}>, TP/SL {i.symbol} position</span>
+            <span className={ui.srOnly}>, TP/SL {named} position</span>
           </>
         )}
       </button>
@@ -1135,17 +1150,17 @@ export function TpSl({
       <span id={levelsId} className={ui.srOnly} aria-live="polite">
         {protectionText(i, lots, rows)}
       </span>
-      {moveRefusal !== null && moveRefusal.instrument === i.id && (
+      {moveRefusal !== null && isHere(moveRefusal) && (
         <span className={`${ui.caption} ${popover.refusal}`} role="status">
           TP/SL not changed: {rejectText(moveRefusal.reason)}. The earlier levels stay
         </span>
       )}
-      {refusal !== null && refusal.instrument === i.id && (
+      {refusal !== null && isHere(refusal) && (
         <span className={`${ui.caption} ${popover.refusal}`} role="status">
           {pairRefusalText(refusal.reason)}
         </span>
       )}
-      {loneRefusal !== null && loneRefusal.instrument === i.id && (
+      {loneRefusal !== null && isHere(loneRefusal) && (
         <span className={`${ui.caption} ${popover.refusal}`} role="status">
           TP/SL not placed: {rejectText(loneRefusal.reason)}
         </span>
@@ -1161,7 +1176,7 @@ export function TpSl({
             ref={panel}
             role="dialog"
             // The row's name, as its button; the visible title names the instrument.
-            aria-label={`TP/SL ${i.symbol} position`}
+            aria-label={`TP/SL ${named} position`}
             className={popover.menu}
             style={at}
             onKeyDown={(e) => {
@@ -1171,7 +1186,7 @@ export function TpSl({
           >
             <GoneWatch closing={closing} onGone={onGone} />
             <div className={popover.head}>
-              <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL · {i.symbol}</p>
+              <p className={`${ui.heading} ${ui.headingReset}`}>TP/SL · {named}</p>
               <PositionLine market={market} instrument={i} lots={lots} entry={entry} />
               {/* Always there, so a level that fires while it is open is announced (QA N100). */}
               <span className={ui.caption} role="status">
@@ -1188,6 +1203,7 @@ export function TpSl({
                 market={market}
                 instrument={i}
                 lots={lots}
+                leg={leg}
                 entry={entry}
                 pair={pair}
                 onClose={() => {
@@ -1205,6 +1221,7 @@ export function TpSl({
                   market={market}
                   instrument={i}
                   lots={lots}
+                  leg={leg}
                   source={source}
                   onSent={() => {
                     setAt(null);

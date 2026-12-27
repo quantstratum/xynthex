@@ -42,6 +42,7 @@ fn cash(account: u32, seq: u64, kind: &str) -> CashRow {
         index: 0,
         kind: kind.into(),
         symbol: "XYZ-PERP".into(),
+        position_side: None,
         t: 2_000 + seq,
         lots: 2,
         price: (kind != "funding").then(|| "1012.5".to_owned()),
@@ -346,4 +347,57 @@ fn a_store_without_the_account_tables_gets_them() {
     write(&db, |_| {}, vec![started("r1", 1, 1)]);
     let r = Reader::new(&db);
     assert_eq!(r.runs(None, 10).expect("read").0.len(), 1);
+}
+
+/// ADR 0028: the expiry of a hedged account has a row per leg, which differ
+/// in nothing but the leg and its amounts; both are kept, also in a file
+/// written before the column, whose rows stay as they were.
+#[test]
+fn a_settlement_row_a_leg_also_in_an_older_file() {
+    let db = path("legs");
+    write(
+        &db,
+        |_| {},
+        vec![
+            started("r1", 10, 100),
+            rows("r1", Vec::new(), vec![cash(7, 9, "funding")]),
+        ],
+    );
+    // The table as it was before the column.
+    let conn = rusqlite::Connection::open(&db).expect("open");
+    conn.execute_batch(
+        "ALTER TABLE cash RENAME TO new_cash;
+         CREATE TABLE cash(
+           account INTEGER NOT NULL, run_id TEXT NOT NULL,
+           seq INTEGER NOT NULL, idx INTEGER NOT NULL,
+           kind TEXT NOT NULL, symbol TEXT NOT NULL,
+           t INTEGER NOT NULL, lots INTEGER NOT NULL, price TEXT, amount TEXT NOT NULL,
+           UNIQUE(account, run_id, seq, idx, kind, symbol));
+         INSERT INTO cash SELECT account, run_id, seq, idx, kind, symbol, t, lots, price, amount
+           FROM new_cash;
+         DROP TABLE new_cash;",
+    )
+    .expect("the old table");
+    drop(conn);
+    let leg = |side: &str, lots, amount| CashRow {
+        position_side: Some(side.into()),
+        lots,
+        amount,
+        ..cash(7, 12, "settlement")
+    };
+    let legs = [leg("long", 2, 40), leg("short", -1, -10)];
+    write(
+        &db,
+        |_| {},
+        vec![
+            rows("r1", Vec::new(), legs.to_vec()),
+            // Sent again, neither is stored twice.
+            rows("r1", Vec::new(), legs.to_vec()),
+        ],
+    );
+    let [long, short] = legs;
+    assert_eq!(
+        Reader::new(&db).cash(7, "r1").expect("read"),
+        [cash(7, 9, "funding"), long, short]
+    );
 }

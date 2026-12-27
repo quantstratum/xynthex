@@ -9,7 +9,7 @@
 //! | [`VenueInput::SessionOpen`] | class 0: an external session opens (XM4-07a) |
 //! | [`VenueInput::AccountAdjust`] | class 0: an account adjustment (XM9-M4) |
 //! | [`VenueInput::AccountOpen`] | class 0: dynamic external account creation (ADR 0019) |
-//! | [`VenueInput::PositionMode`] | class 0: an account's position mode (ADR 0028) |
+//! | [`VenueInput::PositionMode`] | class 3: an account's position mode, set by a session (ADR 0028) |
 //! | [`VenueInput::SessionClose`] | class 3: an external session closes |
 //! | [`VenueInput::Fundamental`] | class 1: `S_t` (CORE 8.4) |
 //! | [`VenueStep::Index`] to [`VenueStep::Liquidation`] | class 2, sub-steps 2.1 to 2.9 |
@@ -131,9 +131,9 @@ pub enum PositionModeReject {
     UnknownAccount,
     /// The account has an open derivative position.
     OpenPosition,
-    /// The account has a live order.
+    /// The account has a live order on a derivative.
     LiveOrder,
-    /// The account has an open trigger.
+    /// The account has an open trigger on a derivative.
     OpenTrigger,
 }
 
@@ -163,7 +163,8 @@ pub enum VenueInput {
     /// [`VenueOutput::AccountOpenRejected`] if the account already exists or
     /// parameters are invalid.
     AccountOpen(AccountOpen),
-    /// Class 0: an account's position mode (ADR 0028). It touches no order
+    /// Class 3: an account's position mode, set by a session of it (ADR
+    /// 0028), in the order of the session's commands. It touches no order
     /// and posts nothing; one [`VenueOutput::PositionModeChanged`] or
     /// [`VenueOutput::PositionModeRejected`] records it.
     PositionMode(PositionModeChange),
@@ -1479,10 +1480,16 @@ impl Venue {
 
     /// Applies a position mode change (ADR 0028): refused for an account
     /// that is not external, and while it has an open derivative position,
-    /// a live order or an open trigger. The mode it has is accepted always.
+    /// or a live order or an open trigger on a derivative: those on the spot
+    /// book name no leg in either mode. The mode it has is accepted always.
     fn set_position_mode(&mut self, change: PositionModeChange) -> VenueOutput {
         let account = change.account;
         let ledger = self.exchange.ledger();
+        let derivative = |id| {
+            ledger
+                .instrument_spec(id)
+                .is_none_or(|s| s.spec().kind != InstrumentKind::Spot)
+        };
         let refused = if !self.sessions.external_accounts().contains_key(&account) {
             Some(PositionModeReject::UnknownAccount)
         } else if ledger.is_hedged(account) == change.hedge {
@@ -1494,10 +1501,14 @@ impl Venue {
             .exchange()
             .table()
             .iter()
-            .any(|e| e.account == account)
+            .any(|e| e.account == account && derivative(e.instrument))
         {
             Some(PositionModeReject::LiveOrder)
-        } else if self.triggers.open().any(|(_, p)| p.account == account) {
+        } else if self
+            .triggers
+            .open()
+            .any(|(_, p)| p.account == account && derivative(p.instrument))
+        {
             Some(PositionModeReject::OpenTrigger)
         } else {
             None

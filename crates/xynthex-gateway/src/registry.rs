@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use xynthex_core::ledger::PositionSide;
 use xynthex_core::orders::OrderCommand;
 use xynthex_core::sessions::{CloseReason, OpenReject};
 use xynthex_core::triggers::TriggerCommand;
@@ -260,6 +261,8 @@ pub struct RequestRef {
     pub instrument: Option<xynthex_types::InstrumentId>,
     /// The side a `New` named.
     pub side: Option<xynthex_core::orders::Side>,
+    /// The leg a `New` named (ADR 0028).
+    pub leg: Option<PositionSide>,
 }
 
 impl GatewaySession {
@@ -399,6 +402,32 @@ impl GatewaySession {
             (
                 self.inner.session,
                 SessionCommand::Trigger(command),
+                context,
+            ),
+        );
+        Ok(trace)
+    }
+
+    /// Pushes a change of the account's position mode with its request
+    /// context (ADR 0028), as [`Self::command`] an order command: it is a
+    /// taped input, so a replay sets the mode at the same one.
+    ///
+    /// # Errors
+    ///
+    /// [`PushError`] as [`SessionHandle::command`].
+    pub fn position_mode(&self, hedge: bool, context: RequestRef) -> Result<Trace, PushError> {
+        let registry = &self.inner.registry;
+        let mut state = registry.lock();
+        let trace = self
+            .inner
+            .handle
+            .command(IngressSession::PositionMode { hedge })?;
+        state.commands.insert(trace, self.inner.handle.clone());
+        state.requests.insert(
+            trace,
+            (
+                self.inner.session,
+                SessionCommand::PositionMode { hedge },
                 context,
             ),
         );

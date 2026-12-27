@@ -122,6 +122,54 @@ fn payload(token: &str) -> Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(p).expect("b64")).expect("json")
 }
 
+/// QA P16: `serve` refuses a deposit that takes the balance above what the
+/// next run keeps; the caller reads why, as its own error.
+#[tokio::test]
+async fn a_deposit_above_the_balance_limit_is_refused() {
+    async fn refuse() -> (StatusCode, Json<Value>) {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "BalanceLimit" })),
+        )
+    }
+    async fn ok() -> Json<Value> {
+        Json(json!({ "ok": true }))
+    }
+    let app = axum::Router::new()
+        .route("/api/v1/admin/account/open", axum::routing::post(ok))
+        .route("/api/v1/admin/account/adjust", axum::routing::post(refuse));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let (base, _db) = spawn(&format!("http://{addr}")).await;
+    let guest = reqwest::Client::new()
+        .post(format!("{base}/auth/guest"))
+        .send()
+        .await
+        .expect("send");
+    let cookie = guest.headers()[header::SET_COOKIE]
+        .to_str()
+        .expect("text")
+        .split(';')
+        .next()
+        .expect("a pair")
+        .to_owned();
+    let (status, body) = call(
+        &base,
+        Method::POST,
+        "/auth/deposit",
+        &Auth::Cookie(&cookie),
+        Some(json!({ "cash": 1_000_000_000_000_000_i64 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "deposit takes the balance above the limit");
+}
+
 /// QA N86: `serve` restarts between two runs. A guest who signs up then is
 /// opened once `serve` answers again; one who signed out meanwhile is not.
 #[tokio::test]

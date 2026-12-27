@@ -187,6 +187,7 @@ pub fn request(
         opaque: sbe_ref(req_ref),
         instrument,
         side,
+        leg: None,
     };
     match template {
         codec::NewOrderDecoder::TEMPLATE_ID => {

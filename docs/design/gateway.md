@@ -345,7 +345,8 @@ Rules:
 4. pushes the item into the event queue:
    - class 0 kinds (`SessionOpen`, `SpeedChange`, `Stop`) by
      `push_control` at `t_adm`;
-   - class 3 kinds (`Command`, `SessionClose`) by `push_arrival` at
+   - class 3 kinds (`Command`, a position mode change among them, and
+     `SessionClose`) by `push_arrival` at
      `t_adm + L`, where `L` is the inbound latency declared for the
      session's account (section 7.1);
 5. writes one `diag/driver.jsonl` admission line per item: `trace`, the
@@ -1304,6 +1305,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 32 | `PostOnlyWouldCross` | core `RejectReason::PostOnlyWouldCross` (a new post-only order that would trade on entry) and `ReplaceReject::PostOnlyWouldCross` (a replace of one to a price that would trade); issue #20 |
 | 33 | `ReduceOnlyWouldIncrease` | core `RejectReason::ReduceOnlyWouldIncrease` (a new reduce-only order whose side does not reduce the position, or whose quantity with the account's other reduce-only orders on that side exceeds it) and `ReplaceReject::ReduceOnlyWouldIncrease` (a replace growing one past it); issue #21. Distinct from 31, which is the account's state |
 | 34 | `UnknownPosition` | edge: REST `GET /api/v1/positions/{positionId}` names no open position of the account (issue #38, ADR 0024) |
+| 35 | `PositionSide` | core `RejectReason::PositionSide`: an order with no `positionSide` on a derivative of an account in hedge mode, or with one in one way mode or on the spot book (ADR 0028). WS and REST; FIX and SBE cannot name a leg and keep 25 `Unsupported` for it |
 
 **`ReduceOnly` (XM6-06, X-M6 plan D13; applied by XM6-20).** Before
 XM6-20 the gate gave `InsufficientCollateral` for a risk-increasing
@@ -2849,7 +2851,8 @@ per transport FIXP number, a per connection WS `reqId`) names a request
 only together with the session that sent it; `reqRef` is 0 when the
 request came over another dialect (its reference is not an SBE or WS
 one). The report of a requested cancel (`OrderDone`) carries them in the
-JSON form only, and only when a request ended the order; SBE's template
+JSON form only (`orderDone` over WS and in the `reports` of a REST
+answer), and only when a request ended the order; SBE's template
 114 has no such fields yet, so an SBE client matches it by `orderId`. `session` is the record's
 `owner_session`: 0 for the venue (a liquidation order, an `AdlClose`),
 and the requesting session for a reject on an unknown order, which
@@ -3217,9 +3220,10 @@ ignored on every route:
 | `/api/v1/funding/{id}` | the last funding record of the perpetual (`funding`, null before the first), and its predicted funding at the view's release (`predicted`: `rate`, `premium`, `interest`, `nextFundingT`, as the WS `mark`'s `predictedFunding`, 13.8.2; null for another instrument) |
 | `/api/v1/run` | `runId`, `sealed`, `k`, `lagNs`, `lateCount`, the run's `phase`, `t`, `startT`, `endT`, `startWall` and `endWall` (as the WS `runStatus`, 13.8.2), the last `feedSeq` and `releaseT`, and `cashDecimals` and `xyzQuantum`, so a REST-only client learns the scale of amounts, and `economics` as the WS `welcome` (XM8-14) (the tier and clock mode are not answered); with `previous`, `verifyMismatch`, `verifyUnverifiable`, `waitingFor` and `waitingOn` as `/api/v1/status` (XM8-21) |
 | `/api/v1/status` | **public, no token** (XM8-BE1): `phase`, `runId`, `sealed`, `k`, `t`, `startT`, `endT`, `startWall`, `endWall` and `previous` as the WS `runStatus` (13.8.2), with `verifyMismatch` and `verifyUnverifiable` (the run directories whose verification failed, and those that could not be verified; also on the WS `runStatus`), and `waitingFor: "verification"` and `waitingOn` (the run id it waits for) while the backlog cap holds the run (XM8-21). With the history store, `history`: `state` (`ok`, `warning` after `restart_warn` runs in a row went back in time, `failed`), `written`, `dropped`, `skipped`, `restartStreak` and `failed` (XM9-M1b). It reads only memory: `serve` reads the run directories every 2 s. It reads no feed and names no account, for a login screen |
-| `/api/v1/account` | the token's account (issue #38, ADR 0024): `{seq, t, positionCount, collateral, liquidation, settled}` at the `seq` of its store: the WS `accountSnapshot` (13.8.4) converted by the same function (`AccountView::of_snapshot`, from `HubRequest::AccountView`), with its collateral view's totals (`seq`, `t`, `cash`, `xyz`, `equity`, `collateral`, `im`, `mm`, `closed`; null before the first) and a count of its positions (not to be read while `collateral` is null: the carried positions may not be counted yet); no positions, orders, triggers or equity curve (their own paths) |
+| `/api/v1/account` | the token's account (issue #38, ADR 0024): `{seq, t, positionMode, positionCount, collateral, liquidation, settled}` at the `seq` of its store: the WS `accountSnapshot` (13.8.4) converted by the same function (`AccountView::of_snapshot`, from `HubRequest::AccountView`), with its collateral view's totals (`seq`, `t`, `cash`, `xyz`, `equity`, `collateral`, `im`, `mm`, `closed`; null before the first) and a count of its positions (not to be read while `collateral` is null: the carried positions may not be counted yet); no positions, orders, triggers or equity curve (their own paths) |
 | `/api/v1/positions?instrument=&underlying=&kind=&positionId=&ids=&limit=&cursor=&includeGreeks=` | the token's account's open positions at its last released collateral view (issue #38, ADR 0024; `HubRequest::Positions`), with that view's `seq` and `t`: rows `{positionId, instrument, lots, basis, entryPrice, mark, upnl, realised, fees, funding, im, mm, greeks}` (13.8.4) in instrument order; `lots` in lots, `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta, `entryPrice` and `mark` decimal USDC per unit (not ticks). `im` and `mm` are on every row under the M2 rules (`"0"` for spot and a long option) and on none under the scenario rule. Filters combine: `instrument`, `underlying` (asset code or an instrument id on it), `kind` (`spot`, `future`, `perpetual`, `option`, any case), ids (`positionId` repeated and `ids` comma separated, at most 200; ids with no open position in `missing`). `limit` 1 to 1,000 (100), `next` an opaque cursor for `cursor`. `includeGreeks=true` (exactly `true` or `false`) prices each option's Greeks and adds `greeks`, the portfolio's totals per underlying over every selected position: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` (ADR 0024 section 3); otherwise none is priced. 400 `Unsupported` with `param` and `detail` for a parameter that is not valid; 403 for an account with no collateral views |
-| `/api/v1/positions/{positionId}?includeGreeks=` | one row as above, `{seq, t, position}`; 400 `Unsupported` with `param` `positionId` for an id that is not a position id's shape, 404 `UnknownPosition` for a well formed id with no open position (a flat one). A `positionId` is the instrument id today, opaque and stable for the run; a hedge mode adds a side (`"9:long"`, ADR 0024) |
+| `/api/v1/positions/{positionId}?includeGreeks=` | one row as above, `{seq, t, position}`; 400 `Unsupported` with `param` `positionId` for an id that is not a position id's shape, 404 `UnknownPosition` for a well formed id with no open position (a flat one). A `positionId` is opaque and stable for the run: the instrument id, or `"9:long"` and `"9:short"` for the legs of an account in hedge mode (ADR 0028) |
+| `/api/v1/account/position-mode` | `GET`: `{"mode": "oneWay"}` or `{"mode": "hedge"}`, the `positionMode` of `/api/v1/account`. `PUT` with the same body sets it (13.8.5) |
 | `/api/v1/triggers` | the token's account: its sessions' open triggers as `{"triggers":[rows]}`, the rows of 13.8.4 (XM8-15b); an operator token is refused (403) |
 | `/api/v1/equity` | the token's account: its equity curve as `{"equity":[{t, equity}]}`, the snapshot's `equityHistory` (13.8.4, XM8-16); an operator token, or an account with no collateral views, is refused (403) |
 | `/api/v1/candles/{symbol\|id}?tf=&from=&to=&limit=` | the instrument's candle history in the token's feed (XM8-24, `docs/design/candle-history.md`): bars of `tf` (`1s`, `5s`, `15s`, `1m`, `5m`, `15m`; default `1s`) starting in `[from, to)` (simulated ns), the newest `limit` (at most 2,000, the default), oldest first, as `{t, open, high, low, close, volume, pq, trades}`; with `older` (bars before them exist), the cut `instSeq` and `tradeId` of the last trade in the store, the run totals `sinceT`, `totalVolume` and `totalPq`, `viewSeq` (the REST view's `instSeq` of the instrument), `complete` (false once the view subscribed again and trades may be missing), `dropped` (trades the store left out) and `runId`. Empty bars are not sent; past the window, a coarse bar the window cut into is not sent. A query out of range is 400 `Unsupported`, with `param` and `detail` for `tf` (the supported timeframes), `from`, `to` and `limit`; an unknown instrument 404 `UnknownInstrument`. Kept for `gateway.candle_history_s` seconds (default 7,200, at most one year) and answered after the seal; a client merges live trades with `instSeq` above the cut. With the history store (XM9-M1b, `docs/design/history-store.md`): `tf` adds `1h`, `4h`, `1d`; bars before the run's start come from the store, the bucket holding the start folds both; a symbol the run does not list is answered from the store (`instrument` null, `symbol`) up to the latest event the token's feed released, and 404 when the store does not know it either; seconds the view's window trimmed are answered from the store; the answer adds `runStart` and `gaps` (`{from, to, reason, releases}`); `?segment=<n>` reads an earlier segment of the store as written (a timeline a run that went back abandoned), 400 for one not earlier; 503 `Unsupported:history` when a store read fails or the store did not open |
@@ -3465,13 +3469,22 @@ Building the client showed what the list above left open:
   holds the sum.
 - Settlements (XM8-18): when an instrument expires, the account view
   sends one `settled {seq, t, instrument, lots, price, cash}` per
-  position it closed, then the `position` update that clears it.
+  position it closed, then the `position` update that clears it. In
+  hedge mode there is one of each per open leg, a matched pair's
+  included, the `settled` with its `positionSide` and the leg's own
+  `cash`.
   `lots` is the position closed (signed, its side), `price` the
   settlement price `A_T` as published, `cash` the amount moved to the
   account (quanta, negative when paid): a future's realised amount, an
   option's exercise cash, 0 for an option that expired out of the
-  money. They come from the expiry's settlement record, which the hub
-  routes to each account with its own rows only. The account snapshot
+  money. For a leg `cash` is what it settled for on its own, against its
+  own entry, so with the `realised` of its fills it adds up to what the
+  leg earned. For a future it is not the cash moved at the expiry: that
+  is the net position's, which had realised its part already when a fill
+  opened one leg against the other. A long of 2 from 100 and a short of 1
+  from 110 that expire at 120 are two rows, 40 and -10; the ledger moves
+  20 at the expiry and moved 10 at the crossing. They come
+  from the expiry's settlement record, which the hub routes to each account with its own rows only. The account snapshot
   carries the last 64 as `settled` (oldest first, omitted when none),
   so a reload shows them. A position carried from the previous run whose
   instrument expired between the runs (ADR 0026, point 5) is settled
@@ -3546,6 +3559,67 @@ client's floor:
   `LiquidationStatus` carries no figure and goes at commit; the
   collateral figures of a `Started` record go only in the held view.
 
+**Hedge mode (ADR 0028).** An account in hedge mode holds a long and a
+short leg in each derivative, and the wire names them:
+
+- **Requests.** `newOrder` and `placeTrigger` take an optional
+  `positionSide`, `long` or `short`; any other value is `edgeReject`
+  `Unsupported`. The core refuses one that is missing on a derivative in
+  hedge mode, or present in one way mode or on spot: `orderRejected`
+  `PositionSide` (S1 35), `triggerRejected` `positionSide`.
+- **Reports.** `orderAccepted`, `orderRejected`, `fill`, `orderDone`,
+  `orderReplaced`, the replace and cancel rejects, `openOrder`, the open
+  orders and the trigger rows carry `positionSide` when the order names a
+  leg, and omit it otherwise. A liquidation order names none, so its
+  reports have none; the `position` updates show the leg it closed. An
+  `adlClose` of a hedged account names the leg it closed, and its
+  `position` stays the net one after it.
+- **Positions.** A derivative has one row per open leg, in the snapshot,
+  in `position` updates and in `collateral.positions`: `positionId`
+  `"<instrument>:long"` or `"<instrument>:short"`, `positionSide`, and
+  the leg's own lots (the short one's negative), `basis`, `entryPrice`,
+  `upnl`, `realised`, `fees` and `funding`. A leg that closes gets a
+  `position` update with `lots` 0. A one way account's rows have the
+  fields they had. The counters start at zero when the mode is set; what
+  the net positions counted before stays in `closed`.
+- **Margin** is the net position's. `collateral.margins` stays one entry
+  per instrument. On the REST rows `im` and `mm` are on the leg on the
+  side of the net and `"0"` on the other, both `"0"` for a matched pair:
+  the sum of the rows is the account's. No message carries a liquidation
+  price; a client that works one out uses the net position, and shows the
+  same one on both legs (none for a matched pair).
+- **The mode.** `accountSnapshot` carries `positionMode`, `oneWay` or
+  `hedge`. A session sets it with
+  `{"type":"setPositionMode","reqId","mode"}`, answered by
+  `positionModeChanged {reqRef, reqSession, mode}` or
+  `positionModeRejected {reqRef, reqSession, reason}` (`OpenPosition`,
+  `LiveOrder`, `OpenTrigger` or `UnknownAccount`; an order or a trigger
+  on the spot book does not count), both with the header
+  of a report and `session` 0 on the change, which belongs to the
+  account. Every other session of the account and every account view
+  hears the change too, a connection with both once. Setting the mode the
+  account already has is answered `positionModeChanged`. An unknown mode
+  is `edgeReject` `Unsupported`. It takes an order entry token (issue
+  #27) as an order does.
+- **On the tape** the change is the class 3 input `PositionMode`, at the
+  instant an order admitted with it would have: after the session's
+  earlier commands and before its later ones, also when one drain admits
+  them all. Replay applies it as any input.
+- **What was realised.** The history's rows, the settlements and
+  `previousRun` count by leg. The history keeps the leg of a settlement
+  (`cash.position_side`). `previousRun.realised` is what the legs
+  realised in the run, plus what the net positions did before the mode
+  was set, so a pair opened in one run and closed in the next counts its
+  profit once. A pair whose instrument expired between the runs is
+  settled as its net position (one `atRunStart` row, or none for a
+  matched pair); what the crossing had realised is then added to that
+  `previousRun`, since no later run counts it.
+- **FIX and SBE** have no field for the leg yet (ADR 0028, step 3). An
+  order of theirs on a derivative of a hedged account is refused by the
+  core and reported `Unsupported` (12.1), a trigger `Invalid`; cancels,
+  mass cancels and spot orders work as before. Their position reports
+  stay the net ones.
+
 **Mass cancel (issue #22).** A session sends
 `{"type":"massCancel","reqId","instrument"?,"side"?,"triggers"?}`:
 `instrument` and `side` (`buy`, `sell`) narrow it, each absent for
@@ -3575,7 +3649,7 @@ session, the account the session's. Reports are account records like
 order reports: `triggerAccepted` (the request's `reqRef`, and the row),
 `triggerRejected` (`reqRef`, `clOrdId`, `reason`: `unknownAccount`,
 `unknownInstrument`, `invalid`, `duplicateClOrdId`, `unknownTrigger`,
-`notOwner`, `session` or `quantityOutOfRange`; REST serves them
+`notOwner`, `session`, `quantityOutOfRange` or `positionSide`; REST serves them
 PascalCase, 13.8.5), `triggerFired`
 (`triggerId`, `clOrdId` the child's, `qty` the child's quantity: a
 reduce-only child's is clipped to the position at fire time),
@@ -3633,6 +3707,7 @@ synchronously. The decision and its alternatives are ADR 0022
 | `GET /api/v1/runs?before=&limit=` | the history store's runs, newest first: `runId`, `status` (`running`, `ended`, `interrupted`), `startWall`, `endWall` (Unix ns), `startT`, `endT` (simulated ns); `next` is the `before` of the older page | |
 | `GET`, `DELETE /api/v1/session` | the REST session; its close | `closeSession` |
 | `GET /api/v1/account` | balances, collateral and margin totals, liquidation, settlements and a position count (13.8.3; issue #38) | `accountSnapshot` |
+| `GET`, `PUT /api/v1/account/position-mode` | the position mode (ADR 0028): `{"mode"}`, `oneWay` or `hedge`. `PUT` answers 200 with the mode, also when it had it; 409 `OpenPosition`, `LiveOrder` or `OpenTrigger` when it cannot change now; 400 `Unsupported` with `param` `mode`; 202 `Pending` past the wait. It takes the order writes' limits | `setPositionMode` |
 | `GET /api/v1/positions`, `GET /api/v1/positions/{positionId}` | open positions with their economics and margin, filtered and paged, Greeks on request (13.8.3; issue #38) | `collateral.positions` |
 
 **The REST session.** The first order request of an account opens its

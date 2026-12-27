@@ -8,6 +8,25 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Hedge mode over WebSocket and REST (ADR 0028, issue #35): an account sets `oneWay` or `hedge` with
+  `PUT /api/v1/account/position-mode` or `setPositionMode`; in hedge mode orders and triggers on derivatives name
+  their leg in `positionSide`, and positions show a row per leg, `<instrument>:long` and `<instrument>:short`,
+  with margin on the net. The mode is on the account view as `positionMode` and stays from run to run. FIX and SBE
+  orders on derivatives of a hedged account are refused until they can name a leg. Nothing else changes for a one
+  way account.
+- Hedge mode on the web: Position mode in Account, Open and Close on the ticket and its Stop tab, a row per leg in
+  Positions with its own Close and TP/SL, and the leg beside the side in open orders, triggers, fills and history.
+
+### Fixed
+
+- A Cancel while the trading screen loads leaves the keyboard focus on the button that resumes the account
+  (QA N144).
+- A deposit that takes a balance above 10^15 quanta is refused with 400: it was accepted, and the next run dropped
+  what was above without a word (QA P16).
+- The ticket is whole up to 759 px high: at 720 px it lost the room it had at 719.
+
 ## [1.2.74] - 2026-12-27
 
 ### Fixed

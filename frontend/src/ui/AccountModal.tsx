@@ -39,6 +39,7 @@ import { checkDeposit, depositText, lotsNote, stepAmount, USDC_NOTE, ZERO_TEXT }
 import { Endpoints, venueEndpoints } from './Endpoints';
 import { Icon } from './Icon';
 import { loopTab } from './popover';
+import { PositionModeSection } from './PositionModeSection';
 import { onTabKeys, tabProps } from './tabs';
 import { useAccount } from './Trading';
 import styles from './AccountModal.module.css';
@@ -753,6 +754,8 @@ export function AccountModal({
                   {PROFILE_HELP}
                 </p>
               </section>
+
+              {orders !== null && <PositionModeSection orders={orders} />}
 
               <form
                 className={styles.section}

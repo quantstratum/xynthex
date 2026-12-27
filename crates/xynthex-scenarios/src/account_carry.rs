@@ -89,7 +89,9 @@ pub struct HeldPosition {
 
 /// An account's totals of the run a carry ends (ADR 0026 addendum): the
 /// ledger's counters (ECON 10.3) summed over every position the account
-/// had in the run, closed and settled ones included. Display only: the
+/// had in the run, closed and settled ones included. A hedged account's
+/// (ADR 0028) are those of its legs, plus what its net positions realised
+/// before the mode was set (see [`HeldAccount::crossed`]). Display only: the
 /// next run's configuration, manifest and hashes never read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunTotals {
@@ -111,16 +113,46 @@ pub struct PreviousRun {
     pub totals: BTreeMap<AccountId, RunTotals>,
 }
 
+/// The basis of the legs of `account` less that of their net positions, over
+/// the instruments with legs in a carry (ADR 0028): what the legs realised
+/// less what the net positions did. A fill that opens a leg against the
+/// other one realises part of the net position at once and none of a leg, so
+/// it is not zero while both are open (negative after a profit); it is zero
+/// with no open leg.
+fn crossed(account: AccountId, carried: &[CarryIn], legs: &[CarryLegsIn]) -> i128 {
+    legs.iter()
+        .filter(|l| l.account == account)
+        .map(|l| {
+            let net = carried
+                .iter()
+                .find(|c| c.account == account && c.symbol == l.symbol)
+                .map_or(0, |c| c.basis);
+            l.long.1.saturating_add(l.short.1).saturating_sub(net)
+        })
+        .fold(0, i128::saturating_add)
+}
+
 impl AccountCarry {
-    /// The totals this carry recorded, as the next run serves them.
+    /// The totals this carry recorded, as the run `next` serves them, once
+    /// the carry is restored in it ([`restore`]). What the net position of
+    /// legs `next` does not hold (their instrument expired between the
+    /// runs) realised ahead of them is added: it settles for its own cash,
+    /// so no later run counts that part.
     #[must_use]
-    pub fn previous_run(&self) -> PreviousRun {
+    pub fn previous_run(&self, next: &RFullConfig) -> PreviousRun {
         PreviousRun {
             run_id: self.run_id.clone(),
             totals: self
                 .accounts
                 .iter()
-                .filter_map(|a| a.totals.map(|t| (a.account, t)))
+                .filter_map(|a| {
+                    let mut t = a.totals?;
+                    t.realised = t
+                        .realised
+                        .saturating_add(crossed(a.account, &next.carried, &next.carried_legs))
+                        .saturating_sub(a.crossed());
+                    Some((a.account, t))
+                })
                 .collect(),
         }
     }
@@ -163,6 +195,24 @@ pub struct HeldLegs {
 }
 
 impl HeldAccount {
+    /// The basis of its open legs less that of their net positions (ADR
+    /// 0028): zero for a one way account. What the legs realised in a run is
+    /// what the net positions did, plus this at its end, less this at its
+    /// start; the mode changes only with no leg open, when it is zero.
+    fn crossed(&self) -> i128 {
+        self.legs
+            .iter()
+            .map(|l| {
+                let net = self
+                    .positions
+                    .iter()
+                    .find(|p| p.symbol == l.symbol)
+                    .map_or(0, |p| p.basis);
+                l.long.1.saturating_add(l.short.1).saturating_sub(net)
+            })
+            .fold(0, i128::saturating_add)
+    }
+
     /// The legs to carry: the recorded ones that add up to the net position
     /// of their symbol, and the net position itself as one leg where none
     /// does, so a hedged account's legs always match its positions.
@@ -232,10 +282,11 @@ fn held_kind(kind: InstrumentKind) -> HeldKind {
 }
 
 impl AccountCarry {
-    /// The carry of `accounts` in `ledger` at a run's end; `kept` is the
-    /// kept accounts' file at that moment.
+    /// The carry of `accounts` in `ledger` at the end of the run of `scenario`;
+    /// `kept` is the kept accounts' file at that moment.
     #[must_use]
     pub fn of_ledger(
+        scenario: &RFullConfig,
         run_id: &str,
         index: Decimal,
         ledger: &Ledger,
@@ -247,7 +298,7 @@ impl AccountCarry {
                 .balance(LedgerAccount::Participant(a), asset)
                 .unwrap_or(0)
         };
-        let accounts = accounts
+        let mut accounts: Vec<HeldAccount> = accounts
             .iter()
             .map(|&account| HeldAccount {
                 account,
@@ -298,6 +349,16 @@ impl AccountCarry {
                     .collect(),
             })
             .collect();
+        // The net counters above, to the legs' (ADR 0028).
+        for a in &mut accounts {
+            let (start, end) = (
+                crossed(a.account, &scenario.carried, &scenario.carried_legs),
+                a.crossed(),
+            );
+            if let Some(t) = &mut a.totals {
+                t.realised = t.realised.saturating_add(end).saturating_sub(start);
+            }
+        }
         Self {
             run_id: run_id.to_owned(),
             index,
@@ -788,8 +849,8 @@ mod tests {
             AccountCarry::from_json(&older.to_json()),
             Some(older.clone())
         );
-        assert!(older.previous_run().totals.is_empty());
-        let prev = carry.previous_run();
+        assert!(older.previous_run(&scenario()).totals.is_empty());
+        let prev = carry.previous_run(&scenario());
         assert_eq!(prev.run_id, "r1");
         assert_eq!(
             prev.totals
@@ -1162,6 +1223,55 @@ mod tests {
         assert!(rfull_config_of(&m).is_err());
     }
 
+    /// ADR 0028: the totals a carry recorded are the legs'; the profit the
+    /// net position of a pair realised at its opening goes back to them when
+    /// the next run does not list its instrument, and only then.
+    #[test]
+    fn the_crossed_profit_of_an_expired_pair_is_not_lost() {
+        let mut cfg = scenario();
+        let live = crate::rfull::initial_listing(&cfg)
+            .iter()
+            .find(|(s, _)| s.spec().kind == InstrumentKind::Perpetual)
+            .map(|(s, _)| s.spec().symbol.clone())
+            .expect("a perpetual");
+        let expired = "XYZ-19991231";
+        // A long of 1 from 100 and a short of 1 from 101 in each: the net
+        // positions realised 1 each, the legs nothing yet.
+        let pair = |symbol: &str| HeldLegs {
+            symbol: symbol.to_owned(),
+            long: (1, 100_000_000),
+            short: (-1, -101_000_000),
+        };
+        let carry = AccountCarry {
+            run_id: "r1".into(),
+            index: Decimal::from(100),
+            accounts: vec![HeldAccount {
+                account: AccountId(100),
+                cash: 4_000_000_000,
+                base: 0,
+                kept: None,
+                totals: Some(RunTotals {
+                    realised: 7,
+                    fees: 3,
+                    funding: -2,
+                }),
+                hedge: true,
+                legs: vec![pair(&live), pair(expired)],
+                positions: Vec::new(),
+            }],
+        };
+        let warnings = restore(&mut cfg, &carry, &BTreeMap::new());
+        assert_eq!(cfg.carried_legs.len(), 1, "{warnings:?}");
+        assert_eq!(
+            carry.previous_run(&cfg).totals.get(&AccountId(100)),
+            Some(&RunTotals {
+                realised: 7 + 1_000_000,
+                fees: 3,
+                funding: -2,
+            })
+        );
+    }
+
     /// ADR 0028: a hedged account carries its mode and its legs, a matched
     /// pair's with no net position included, through the carry file and the
     /// manifest to the ledger of the next run; the legs of an expired
@@ -1252,6 +1362,7 @@ mod tests {
         assert_eq!(told, 2);
         // The next carry of that ledger holds the same account.
         let next = AccountCarry::of_ledger(
+            &cfg,
             "r2",
             Decimal::from(1010),
             venue.exchange().ledger(),
@@ -1262,6 +1373,10 @@ mod tests {
         assert!(held.hedge);
         assert_eq!(held.legs.len(), 2);
         assert_eq!(held.legs_in(), cfg.carried_legs);
+        // Nothing traded: the pair, whose net position is flat, realised
+        // nothing in the run, though its bases differ.
+        assert_eq!(held.crossed(), -1_000_000);
+        assert_eq!(held.totals, Some(RunTotals::default()));
         // A configuration that lost the legs of a position, or has legs on
         // spot, still starts with legs that match the positions.
         let spot = "XYZ-USDC".to_owned();

@@ -11,7 +11,7 @@ use xynthex_core::exchange::CoreInput;
 use xynthex_core::orders::{OrderCommand, Owner};
 use xynthex_core::sessions::{CloseReason, SessionClose, SessionOpen};
 use xynthex_core::triggers::TriggerCommand;
-use xynthex_core::venue::VenueInput;
+use xynthex_core::venue::{PositionModeChange, VenueInput};
 use xynthex_types::SessionId;
 
 /// A session item, as an edge pushes it through its handle.
@@ -29,6 +29,14 @@ pub enum IngressSession {
     /// A trigger command (class 3 at `t_adm + L`, as an order command;
     /// XM8-15b). Its owner and account are replaced by the session's.
     Trigger(TriggerCommand),
+    /// Set the position mode of the session's account (ADR 0028; class 3
+    /// at `t_adm + L`, as an order command): it goes after the commands the
+    /// session sent before it and before those it sent after it, also when
+    /// one drain admits them all.
+    PositionMode {
+        /// Hedge mode, or one way.
+        hedge: bool,
+    },
     /// Close the session (class 3 at `t_adm + L`).
     Close(CloseReason),
 }
@@ -37,7 +45,7 @@ impl SessionItem for IngressSession {
     fn kind(&self) -> SessionKind {
         match self {
             Self::Open { .. } => SessionKind::Open,
-            Self::Command(_) | Self::Trigger(_) => SessionKind::Command,
+            Self::Command(_) | Self::Trigger(_) | Self::PositionMode { .. } => SessionKind::Command,
             Self::Close(_) => SessionKind::Close,
         }
     }
@@ -45,7 +53,7 @@ impl SessionItem for IngressSession {
 
 /// The core input of `item` pushed by `from`, with its identity stamped
 /// from the producer. The handles make only these pairs: an open from a
-/// pending session, a command or a close from an open session. Any other
+/// pending session, a command, a mode or a close from an open session. Any other
 /// pair cannot come from a handle (F7): it is a debug assertion, and in a
 /// release build it maps to a record the core refuses (an open of an
 /// unknown account, or an input of session 0, which is never open).
@@ -73,6 +81,9 @@ pub fn core_input(item: IngressSession, from: Producer) -> VenueInput {
                 session, account, ..
             },
         ) => VenueInput::Trigger(stamp_trigger(command, session, account)),
+        (IngressSession::PositionMode { hedge }, Producer::Session { account, .. }) => {
+            VenueInput::PositionMode(PositionModeChange { account, hedge })
+        }
         (IngressSession::Close(reason), Producer::Session { session, .. }) => {
             VenueInput::SessionClose(SessionClose { session, reason })
         }
@@ -98,6 +109,12 @@ pub fn core_input(item: IngressSession, from: Producer) -> VenueInput {
                     SessionId(0),
                     xynthex_core::sessions::RESERVED_ACCOUNT,
                 )),
+                IngressSession::PositionMode { hedge } => {
+                    VenueInput::PositionMode(PositionModeChange {
+                        account: xynthex_core::sessions::RESERVED_ACCOUNT,
+                        hedge,
+                    })
+                }
                 IngressSession::Close(reason) => VenueInput::SessionClose(SessionClose {
                     session: SessionId(0),
                     reason,
@@ -221,6 +238,13 @@ mod tests {
             VenueInput::SessionOpen(SessionOpen {
                 account: AccountId(100),
                 cancel_on_disconnect: true,
+            })
+        );
+        assert_eq!(
+            core_input(IngressSession::PositionMode { hedge: true }, A),
+            VenueInput::PositionMode(PositionModeChange {
+                account: AccountId(100),
+                hedge: true,
             })
         );
         assert_eq!(

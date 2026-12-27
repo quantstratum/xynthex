@@ -443,6 +443,8 @@ fn undispatched(live: &Live, owner: u32) -> Vec<Report> {
     live.gateway
         .pending_commands()
         .into_iter()
+        // No FIX message sets the position mode (ADR 0028).
+        .filter(|(_, command, _)| !matches!(command, SessionCommand::PositionMode { .. }))
         .map(|(trace, command, request)| {
             let (cl_ord_id, orig_cl_ord_id) = ids_of(&request);
             let (msg_type, order_id) = match command {
@@ -451,7 +453,7 @@ fn undispatched(live: &Live, owner: u32) -> Vec<Report> {
                 SessionCommand::Order(OrderCommand::Replace(r)) => ("G", Some(r.order.0)),
                 SessionCommand::Order(OrderCommand::MassCancel(_)) => ("q", None),
                 SessionCommand::Order(OrderCommand::Cancel(c)) => ("F", Some(c.order.0)),
-                SessionCommand::Trigger(_) => ("F", None),
+                SessionCommand::Trigger(_) | SessionCommand::PositionMode { .. } => ("F", None),
             };
             let mut echo = Vec::new();
             if let Some(id) = request.instrument {

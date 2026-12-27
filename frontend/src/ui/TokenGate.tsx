@@ -322,16 +322,29 @@ export function TokenGate({
 
   // The card changes under the focus (a press goes on to the connecting
   // card, a Cancel or a failure comes back): it follows, never to the page
-  // (QA N143). Not on a first form, which nobody pressed.
+  // (QA N143). Not on a first form, which nobody pressed, nor when a
+  // reload finds an account to resume; a card new with that offer comes
+  // from a Cancel (QA N144).
   const cardRef = useRef<HTMLElement>(null);
   const stage = connecting && error === null ? 'connecting' : 'form';
   const resumes = resume !== undefined;
   const staged = useRef<string | null>(null);
+  const used = useRef(false);
+  useEffect(() => {
+    const on = () => {
+      used.current = true;
+    };
+    document.addEventListener('focusin', on);
+    return () => {
+      document.removeEventListener('focusin', on);
+    };
+  }, []);
   useEffect(() => {
     const key = `${stage} ${String(resumes)}`;
     const before = staged.current;
     staged.current = key;
-    if (before === key || (before === null && stage === 'form')) return;
+    if (before === key || (before === null && stage === 'form' && !resumes)) return;
+    if (before === 'form false' && stage === 'form' && !used.current) return;
     if (document.activeElement !== document.body) return;
     if (stage === 'connecting') cardRef.current?.focus({ preventScroll: true });
     else cardRef.current?.querySelector<HTMLElement>('[data-sign-in]')?.focus();

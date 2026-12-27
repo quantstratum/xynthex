@@ -67,5 +67,5 @@ export function adlText(x: AdlView, i: Instrument | undefined, decimals: number 
   const cash =
     decimals === null ? x.cash.toString() : showSignedMoney(quantaExact(x.cash, decimals));
   const left = x.position < 0n ? -x.position : x.position;
-  return `${lots(x.lots)} of ${was} ${i?.symbol ?? String(x.instrument)} position${x.atMark ? ' at the mark' : ''}, cash ${cash} USDC${left === 0n ? '' : `; ${lots(left)} left`}`;
+  return `${lots(x.lots)} of ${was} ${i?.symbol ?? String(x.instrument)} position${x.atMark ? ' at the mark' : ''}, cash ${cash} USDC${left === 0n ? '' : x.positionSide === undefined ? `; ${lots(left)} left` : `; net ${x.position > 0n ? 'long' : 'short'} ${lots(left)} left`}`;
 }

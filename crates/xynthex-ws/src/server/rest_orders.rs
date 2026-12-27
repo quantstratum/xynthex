@@ -43,7 +43,7 @@ use tokio::sync::Notify;
 use utoipa::{IntoParams, ToSchema};
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::sessions::CloseReason;
-use xynthex_core::venue::VenueOutput;
+use xynthex_core::venue::{PositionModeReject, VenueOutput};
 use xynthex_driver::scheduler::PushError;
 use xynthex_gateway::auth::Authenticated;
 use xynthex_gateway::hub::HubRequest;
@@ -226,6 +226,8 @@ const ORD_TYPES: [&str; 2] = ["limit", "market"];
 const TIFS: [&str; 3] = ["gtc", "ioc", "fok"];
 const SOURCES: [&str; 3] = ["last", "mark", "index"];
 const OPS: [&str; 2] = ["atOrAbove", "atOrBelow"];
+const LEGS: [&str; 2] = crate::wire_orders::names::POSITION_SIDES;
+const MODES: [&str; 2] = crate::wire_orders::names::POSITION_MODES;
 
 const CL_ORD_ID: &str = "a digit string, 1 to 18446744073709551615";
 const INSTRUMENT: &str = "an instrument id, a number 0 to 4294967295";
@@ -241,6 +243,8 @@ const TIF: &str = "gtc, ioc or fok";
 const BOOL: &str = "true or false";
 const SOURCE: &str = "last, mark or index";
 const OP: &str = "atOrAbove or atOrBelow";
+const LEG: &str = "long or short";
+const MODE: &str = "oneWay or hedge";
 const LEVEL: &str = "ticks, a digit string: an integer number of ticks (price / tick), not 0";
 const CHILD_PRICE: &str = "ticks, a digit string: an integer number of ticks (price / tick); not 0 for a limit child, absent or \"0\" for a market child";
 const CHILD_TIF: &str = "gtc, ioc or fok for a limit child; absent for a market child";
@@ -337,6 +341,13 @@ pub struct NewOrderBody {
     /// there is 400 `Unsupported` naming `reduceOnly`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reduce_only: bool,
+    /// The leg the order trades, `long` or `short`: required on a
+    /// derivative while the account is in hedge mode, and refused in one
+    /// way mode and on the spot book (422 `PositionSide`). A buy opens or
+    /// adds to the long leg and closes the short one; a sell the reverse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<crate::openapi::PositionSide>)]
+    pub position_side: Option<String>,
 }
 
 impl NewOrderBody {
@@ -352,6 +363,7 @@ impl NewOrderBody {
         Field::optional("tif", is::<Option<String>>, TIF),
         Field::optional("postOnly", is::<bool>, BOOL),
         Field::optional("reduceOnly", is::<bool>, BOOL),
+        Field::optional("positionSide", is::<Option<String>>, LEG),
     ];
 
     /// Sets `instrument` from `symbol` with `id_of`, the run's listing;
@@ -424,6 +436,9 @@ impl NewOrderBody {
         if let Some(t) = &mut self.tif {
             canonical(t, &TIFS);
         }
+        if let Some(l) = &mut self.position_side {
+            canonical(l, &LEGS);
+        }
     }
 
     /// The field an edge refusal of this body is about.
@@ -435,6 +450,10 @@ impl NewOrderBody {
             "Unsupported" if !SIDES.contains(&self.side.as_str()) => Some(Bad::new("side", SIDE)),
             "Unsupported" if !ORD_TYPES.contains(&self.ord_type.as_str()) => {
                 Some(Bad::new("ordType", ORD_TYPE))
+            }
+            // The edge reads the leg last.
+            "Unsupported" if self.tif.as_deref().is_none_or(|t| TIFS.contains(&t)) => {
+                Some(Bad::new("positionSide", LEG))
             }
             "Unsupported" => Some(Bad::new("tif", TIF)),
             _ => None,
@@ -455,6 +474,7 @@ impl NewOrderBody {
             tif: self.tif.clone().unwrap_or_else(|| "gtc".to_owned()),
             post_only: self.post_only,
             reduce_only: self.reduce_only,
+            position_side: self.position_side.clone(),
         }
     }
 }
@@ -591,6 +611,11 @@ pub struct PlaceTriggerBody {
     /// the group fires the others are cancelled. Absent or `"0"`: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oco: Option<Digits>,
+    /// The leg the child trades, `long` or `short`, as a new order's
+    /// `positionSide`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<crate::openapi::PositionSide>)]
+    pub position_side: Option<String>,
 }
 
 impl PlaceTriggerBody {
@@ -608,6 +633,7 @@ impl PlaceTriggerBody {
         Field::optional("tif", is::<Option<String>>, CHILD_TIF),
         Field::optional("reduceOnly", is::<bool>, BOOL),
         Field::optional("oco", is::<Option<Digits>>, OCO),
+        Field::optional("positionSide", is::<Option<String>>, LEG),
     ];
 
     /// The names in their canonical case (`atorbelow` is `atOrBelow`).
@@ -618,6 +644,9 @@ impl PlaceTriggerBody {
         canonical(&mut self.ord_type, &ORD_TYPES);
         if let Some(t) = &mut self.tif {
             canonical(t, &TIFS);
+        }
+        if let Some(l) = &mut self.position_side {
+            canonical(l, &LEGS);
         }
     }
 
@@ -641,6 +670,18 @@ impl PlaceTriggerBody {
             "Unsupported" if !OPS.contains(&self.op.as_str()) => Some(Bad::new("op", OP)),
             "Unsupported" if !ORD_TYPES.contains(&self.ord_type.as_str()) => {
                 Some(Bad::new("ordType", ORD_TYPE))
+            }
+            // The edge reads the leg last.
+            "Unsupported"
+                if self.tif.as_deref().is_none_or(|t| {
+                    if limit {
+                        TIFS.contains(&t)
+                    } else {
+                        t.is_empty()
+                    }
+                }) =>
+            {
+                Some(Bad::new("positionSide", LEG))
             }
             "Unsupported" if limit => Some(Bad::new("tif", TIF)),
             "Unsupported" => Some(Bad::new("tif", "absent for a market child")),
@@ -671,6 +712,33 @@ impl PlaceTriggerBody {
             tif,
             reduce_only: self.reduce_only,
             oco: self.oco.unwrap_or_default(),
+            position_side: self.position_side.clone(),
+        }
+    }
+}
+
+/// The account's position mode (ADR 0028): the body of `PUT
+/// /api/v1/account/position-mode` and the 200 of it and of its GET.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PositionModeBody {
+    /// `oneWay`: one net position per instrument. `hedge`: a long and a
+    /// short leg per derivative, each order naming its own.
+    #[schema(value_type = crate::openapi::PositionMode)]
+    pub mode: String,
+}
+
+impl PositionModeBody {
+    const FIELDS: &'static [Field] = &[Field::required("mode", is::<String>, MODE)];
+
+    /// The body, its mode in any case, or what is not valid in it.
+    fn parse(bytes: &[u8]) -> Result<Self, Bad> {
+        let mut b: Self = body(bytes, Self::FIELDS)?;
+        canonical(&mut b.mode, &MODES);
+        if MODES.contains(&b.mode.as_str()) {
+            Ok(b)
+        } else {
+            Err(Bad::new("mode", MODE))
         }
     }
 }
@@ -777,7 +845,9 @@ pub struct OrderAnswer {
     /// The reports, in order: `orderAccepted`, `fill`, `orderDone`,
     /// `orderReplaced`, `triggerAccepted`, `triggerCancelled`, the
     /// rejections, or the edge's `edgeReject`. `reqRef` is the request's
-    /// number in the REST session.
+    /// number in the REST session. An `orderDone` carries `reqRef` and
+    /// `reqSession` only when a request ended the order (a cancel): that
+    /// request's number, and the session that sent it.
     #[schema(value_type = Vec<Object>)]
     pub reports: Vec<Value>,
 }
@@ -818,7 +888,8 @@ pub struct MassCancelAnswer {
     /// The reports, in order: each cancelled order's `orderDone` (reason
     /// `massCancel`) and trigger's `triggerCancelled`, then the
     /// `massCancelReport` or `massCancelRejected`; or the edge's
-    /// `edgeReject`.
+    /// `edgeReject`. `reqRef` and `reqSession` are on the last report, not
+    /// on each `orderDone`.
     #[schema(value_type = Vec<Object>)]
     pub reports: Vec<Value>,
 }
@@ -1571,6 +1642,8 @@ enum Ask {
     CancelTrigger(u64),
     /// A mass cancel of the session's own orders (issue #22).
     MassCancel(MassCancelAsk),
+    /// The account's position mode (ADR 0028).
+    Mode(PositionModeBody),
 }
 
 impl Ask {
@@ -1586,6 +1659,10 @@ impl Ask {
                 cl_ord_id: Digits(*cl),
             },
             Self::MassCancel(m) => m.client(req),
+            Self::Mode(m) => OrderClient::SetPositionMode {
+                req_id: Digits(req),
+                mode: m.mode.clone(),
+            },
         }
     }
 
@@ -1615,7 +1692,7 @@ impl Ask {
             Self::CancelTrigger(_) if reason == "InvalidClOrdId" => {
                 Some(Bad::new("clOrdId", "your client id of the trigger, not 0"))
             }
-            Self::Cancel(_) | Self::Replace(..) | Self::CancelTrigger(_) => None,
+            Self::Cancel(_) | Self::Replace(..) | Self::CancelTrigger(_) | Self::Mode(_) => None,
         }
     }
 
@@ -1638,6 +1715,28 @@ enum Command {
             xynthex_gateway::RequestRef,
         ),
     ),
+    Mode((bool, xynthex_gateway::RequestRef)),
+}
+
+/// The answer to a position mode request from its report: 200 with the
+/// mode, 409 with the reason it was refused, 202 with none in time.
+fn mode_answer(report: Option<&Record>) -> Response {
+    match report.map(|r| &r.output) {
+        Some(VenueOutput::PositionModeChanged(change)) => axum::Json(PositionModeBody {
+            mode: crate::render::position_mode(change.hedge).to_owned(),
+        })
+        .into_response(),
+        Some(VenueOutput::PositionModeRejected { reason, .. }) => {
+            let code = match reason {
+                PositionModeReject::UnknownAccount => StatusCode::FORBIDDEN,
+                PositionModeReject::OpenPosition
+                | PositionModeReject::LiveOrder
+                | PositionModeReject::OpenTrigger => StatusCode::CONFLICT,
+            };
+            error(code, crate::render::position_mode_reject(*reason))
+        }
+        _ => error(StatusCode::ACCEPTED, "Pending"),
+    }
 }
 
 /// Pushes one request through the account's REST session and answers it.
@@ -1670,7 +1769,9 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
             None => {
                 let req = st.last_req + 1;
                 let client = ask.client(req);
-                let command = if ask.is_trigger() {
+                let command = if let Ask::Mode(m) = &ask {
+                    orders::position_mode(req, &m.mode).map(Command::Mode)
+                } else if ask.is_trigger() {
                     orders::trigger(&client, sid, caller.account).map(Command::Trigger)
                 } else {
                     orders::command(&client, sid, caller.account, &st.book).map(Command::Order)
@@ -1686,6 +1787,7 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
                 let pushed = match command {
                     Command::Order((cmd, context)) => rs.session.command(cmd, context),
                     Command::Trigger((cmd, context)) => rs.session.trigger(cmd, context),
+                    Command::Mode((hedge, context)) => rs.session.position_mode(hedge, context),
                 };
                 if let Err(e) = pushed {
                     st.forget(req);
@@ -1715,6 +1817,10 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
             Waited::Done | Waited::Pending => {}
         }
     }
+    if matches!(ask, Ask::Mode(_)) {
+        let report = response.and_then(|i| records.get(i));
+        return mode_answer(report.map(Arc::as_ref));
+    }
     let frames = s.render(caller.feed, &records);
     if mass {
         let (code, answer) = mass_cancel_answer(frames, done);
@@ -1741,7 +1847,7 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
     tag = "Orders",
     operation_id = "placeOrder",
     summary = "Place a limit or market order",
-    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. A limit order needs a `price` that is not 0, else 400 `InvalidPrice` naming `price`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+    description = "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. A limit order needs a `price` that is not 0, else 400 `InvalidPrice` naming `price`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. In hedge mode (`PUT /api/v1/account/position-mode`) an order on a derivative names its leg in `positionSide`: a buy on `long` or a sell on `short` opens, the reverse closes and is never more than the leg holds less its other closing orders (422 `ReduceOnlyWouldIncrease`); without it, or with it in one way mode or on the spot book, the order is 422 `PositionSide`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
     request_body = NewOrderBody,
     responses(
         (status = 200, description = "Accepted: `orderAccepted`, and any `fill` and `orderDone` of the same input.", body = OrderAnswer),
@@ -1751,7 +1857,7 @@ async fn submit(s: Arc<Shared>, caller: Caller, ask: Ask) -> Response {
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade (`NotExternal`, `UnknownAccount`); or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`DuplicateClOrdId` (the `clOrdId` was used with another body), `SessionLimit` (the account's sessions are all taken), `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "DuplicateClOrdId"})),
-        (status = 422, description = "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PriceBand` for an order beyond the price band, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PositionSide` for a `positionSide` missing in hedge mode or given outside it, `PriceBand` for an order beyond the price band, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "The venue's queue is full or did not answer the session's open: `IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -1784,6 +1890,87 @@ pub(super) async fn rest_place_order(
             submit(s, caller, Ask::New(b)).await
         }
         Err(bad) => bad.answer(),
+    }
+}
+
+/// `GET /api/v1/account/position-mode` (ADR 0028).
+#[utoipa::path(
+    get,
+    path = "/api/v1/account/position-mode",
+    tag = "Account",
+    operation_id = "getPositionMode",
+    summary = "The account's position mode",
+    description = "`oneWay` (the default): one net position per instrument, and no order names a `positionSide`. `hedge`: in each derivative the account holds a long and a short leg at once, each order names its own, and `GET /api/v1/positions` has a row per open leg. The same as `positionMode` in `GET /api/v1/account`. The mode stays from run to run.",
+    responses(
+        (status = 200, description = "The mode.", body = PositionModeBody, example = json!({"mode": "oneWay"})),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 503, description = "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "IngressFull:hub"})),
+    ),
+    security(("bearer" = [])),
+)]
+pub(super) async fn rest_position_mode(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+) -> Response {
+    let account = match role(&s, &headers) {
+        Ok(Role::Account { account, .. }) => account,
+        Ok(Role::Operator { .. }) => {
+            return error(StatusCode::FORBIDDEN, S1::NotExternal.name());
+        }
+        Err(e) => return *e,
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if s.hub
+        .request(HubRequest::AccountView { account, reply: tx })
+        .is_err()
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal());
+    }
+    match ask(rx, s.cfg.hub_answer_timeout).await {
+        Some(Some(snap)) => axum::Json(PositionModeBody {
+            mode: crate::render::position_mode(snap.hedged).to_owned(),
+        })
+        .into_response(),
+        Some(None) => error(StatusCode::FORBIDDEN, S1::NotExternal.name()),
+        None => error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal()),
+    }
+}
+
+/// `PUT /api/v1/account/position-mode` (ADR 0028).
+#[utoipa::path(
+    put,
+    path = "/api/v1/account/position-mode",
+    tag = "Account",
+    operation_id = "setPositionMode",
+    summary = "Set the account's position mode",
+    description = "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
+    request_body(content = PositionModeBody, example = json!({"mode": "hedge"})),
+    responses(
+        (status = 200, description = "The account is in this mode.", body = PositionModeBody, example = json!({"mode": "hedge"})),
+        (status = 202, description = "No answer within the wait: `Pending`. Read the mode.", body = ErrorBody, example = json!({"reason": "Pending"})),
+        (status = 400, description = "Not this JSON, or a `mode` that is not `oneWay` or `hedge`: `Unsupported`, with `param` and `detail`.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "mode", "detail": "oneWay or hedge"})),
+        (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
+        (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
+        (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
+        (status = 409, description = "The account cannot change its mode now: `OpenPosition` (a derivative position is open), `LiveOrder` (an order on a derivative is live), `OpenTrigger` (a trigger on a derivative is open); the mode stays as it was. Or the session: `SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "OpenPosition"})),
+        (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
+        (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
+    ),
+    security(("bearer" = [])),
+)]
+pub(super) async fn rest_set_position_mode(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Response {
+    let caller = match caller(&s, &headers, false) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    match PositionModeBody::parse(&bytes) {
+        Ok(b) => submit(s, caller, Ask::Mode(b)).await,
+        Err(bad) => bad.error(),
     }
 }
 
@@ -1871,6 +2058,7 @@ async fn open_orders(s: &Shared, account: AccountId) -> Result<Vec<OpenOrder>, R
                 session: o.owner_session,
                 instrument: o.instrument.0,
                 side: crate::render::side(o.side).to_owned(),
+                position_side: o.leg.map(|l| crate::render::position_side(l).to_owned()),
                 price: Digits128(o.price.0),
                 leaves: Digits(o.open.0),
                 cum_qty: Digits(o.filled.0),
@@ -2691,6 +2879,7 @@ mod tests {
                 tif: "gtc".to_owned(),
                 post_only: false,
                 reduce_only: false,
+                position_side: None,
             }
         );
         let m: NewOrderBody = serde_json::from_str(

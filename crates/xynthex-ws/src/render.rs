@@ -3,6 +3,7 @@
 //! so a replayed report equals the live one except `replayed` (S7
 //! "Rendering").
 
+use xynthex_core::ledger::PositionSide;
 use xynthex_core::liquidation::{LiquidationRecord, Outcome};
 use xynthex_core::orders::Side;
 use xynthex_core::outputs::{CancelReason, CoreOutput, Liquidity, Terminal};
@@ -11,7 +12,7 @@ use xynthex_core::triggers::{
     PlaceTrigger, TriggerCancelReason, TriggerChild, TriggerEvent, TriggerId, TriggerOp,
     TriggerReject, TriggerSource,
 };
-use xynthex_core::venue::VenueOutput;
+use xynthex_core::venue::{PositionModeReject, VenueOutput};
 use xynthex_gateway::reports::{AsOf, OrderStatus, Record};
 use xynthex_types::InstrumentId;
 
@@ -38,6 +39,42 @@ pub const fn side(s: Side) -> &'static str {
     match s {
         Side::Buy => "buy",
         Side::Sell => "sell",
+    }
+}
+
+/// `long` or `short`: a leg of a hedged account (ADR 0028).
+#[must_use]
+pub const fn position_side(s: PositionSide) -> &'static str {
+    match s {
+        PositionSide::Long => "long",
+        PositionSide::Short => "short",
+    }
+}
+
+fn leg_name(leg: Option<PositionSide>) -> Option<String> {
+    leg.map(|s| position_side(s).to_owned())
+}
+
+/// The id of a leg's position: `"<instrument>:long"` (ADR 0028).
+#[must_use]
+pub fn leg_id(instrument: u32, leg: PositionSide) -> String {
+    format!("{instrument}:{}", position_side(leg))
+}
+
+/// `oneWay` or `hedge`.
+#[must_use]
+pub const fn position_mode(hedge: bool) -> &'static str {
+    if hedge { "hedge" } else { "oneWay" }
+}
+
+/// The reason a position mode was refused, as every S1 name in Pascal case.
+#[must_use]
+pub const fn position_mode_reject(r: PositionModeReject) -> &'static str {
+    match r {
+        PositionModeReject::UnknownAccount => "UnknownAccount",
+        PositionModeReject::OpenPosition => "OpenPosition",
+        PositionModeReject::LiveOrder => "LiveOrder",
+        PositionModeReject::OpenTrigger => "OpenTrigger",
     }
 }
 
@@ -113,8 +150,7 @@ pub const fn trigger_reject(r: TriggerReject) -> &'static str {
         TriggerReject::NotOwner => "notOwner",
         TriggerReject::Session => "session",
         TriggerReject::QuantityOutOfRange => "quantityOutOfRange",
-        // No protocol names a leg yet (ADR 0028, step 2): as `Invalid`.
-        TriggerReject::PositionSide => "invalid",
+        TriggerReject::PositionSide => "positionSide",
     }
 }
 
@@ -131,6 +167,7 @@ pub fn trigger_row(id: TriggerId, owner_session: u32, p: &PlaceTrigger) -> Trigg
         session: owner_session,
         instrument: p.instrument.0,
         side: side(p.side).to_owned(),
+        position_side: leg_name(p.leg),
         qty: Digits(p.qty.0),
         source: trigger_source(p.source).to_owned(),
         op: trigger_op(p.op).to_owned(),
@@ -226,6 +263,7 @@ struct AsOfWire {
     cl_ord_id: Digits,
     instrument: u32,
     side: String,
+    position_side: Option<String>,
     cum_qty: Digits,
     cum_cash: Signed,
     leaves: Digits,
@@ -243,6 +281,7 @@ fn as_of(a: &AsOf, scale: &dyn CashScale) -> AsOfWire {
         cl_ord_id: Digits(a.cl_ord_id.0),
         instrument: a.instrument.0,
         side: side(a.side).to_owned(),
+        position_side: leg_name(a.leg),
         cum_qty: Digits(a.cum_qty),
         cum_cash: Signed(if matches!(a.side, Side::Buy) {
             -quanta
@@ -262,6 +301,7 @@ fn no_order(r: &Record, cl_ord_id: u64) -> AsOfWire {
         cl_ord_id: Digits(cl_ord_id),
         instrument: q.and_then(|q| q.instrument).map_or(0, |i| i.0),
         side: q.and_then(|q| q.side).map_or("buy", side).to_owned(),
+        position_side: leg_name(q.and_then(|q| q.leg)),
         cum_qty: Digits(0),
         cum_cash: Signed(0),
         leaves: Digits(0),
@@ -297,6 +337,7 @@ pub fn record(record: &Record, replayed: bool, scale: &dyn CashScale) -> Option<
                 cl_ord_id: a.cl_ord_id,
                 instrument: a.instrument,
                 side: a.side,
+                position_side: a.position_side,
                 cum_qty: a.cum_qty,
                 cum_cash: a.cum_cash,
                 leaves: a.leaves,
@@ -441,10 +482,39 @@ pub fn record(record: &Record, replayed: bool, scale: &dyn CashScale) -> Option<
             replayed: c.replayed,
             instrument: adl.instrument.0,
             side: side(record.position_side.unwrap_or(Side::Buy)).to_owned(),
+            // A hedged account's close is of the leg on the net side.
+            position_side: record
+                .legs
+                .and(leg_name(record.position_side.map(|s| match s {
+                    Side::Buy => PositionSide::Long,
+                    Side::Sell => PositionSide::Short,
+                }))),
             lots: Digits(adl.lots.0),
             position: SignedLots(adl.position),
             cash: Signed(adl.cash),
             at_mark: adl.at_mark,
+        },
+        VenueOutput::PositionModeChanged(change) => OrderServer::PositionModeChanged {
+            acct_seq: c.acct_seq,
+            seq: c.seq,
+            index: c.index,
+            t: c.t,
+            session: c.session,
+            replayed: c.replayed,
+            req_ref: rr,
+            req_session: rs,
+            mode: position_mode(change.hedge).to_owned(),
+        },
+        VenueOutput::PositionModeRejected { reason, .. } => OrderServer::PositionModeRejected {
+            acct_seq: c.acct_seq,
+            seq: c.seq,
+            index: c.index,
+            t: c.t,
+            session: c.session,
+            replayed: c.replayed,
+            req_ref: rr,
+            req_session: rs,
+            reason: position_mode_reject(*reason).to_owned(),
         },
         VenueOutput::SessionClosed {
             reason, cancelled, ..

@@ -20,7 +20,7 @@
 // connection marks pending requests "not confirmed", and nothing is ever
 // sent again by itself.
 
-import { AccountStore, triggerKind } from '../store/account';
+import { AccountStore, triggerKind, type TriggerShape } from '../store/account';
 import type { InstrumentId, ServerMessage, Welcome } from '../wire/messages';
 import {
   decodeOrder,
@@ -30,6 +30,8 @@ import {
   type OrderRequest,
   type OrderSide,
   type OrdType,
+  type PositionMode,
+  type PositionSide,
   type Tif,
   type TriggerOp,
   type TriggerSource,
@@ -59,6 +61,8 @@ export interface Ticket {
   readonly postOnly?: boolean;
   /** Reduce only (issue #21): the order may only reduce the position. */
   readonly reduceOnly?: boolean;
+  /** The leg, on a derivative of a hedged account (ADR 0028). */
+  readonly positionSide?: PositionSide | undefined;
 }
 
 /**
@@ -78,7 +82,31 @@ export interface TriggerTicket {
   /** Ignored and sent empty for a market child. */
   readonly tif: Tif;
   readonly reduceOnly: boolean;
+  /** The leg, on a derivative of a hedged account (ADR 0028). */
+  readonly positionSide?: PositionSide | undefined;
 }
+
+/** A trigger sent, as the account store names it. */
+const shapeOf = ({ positionSide, ...t }: TriggerTicket, oco: bigint): TriggerShape => ({
+  ...t,
+  oco,
+  ...(positionSide === undefined ? {} : { positionSide }),
+});
+
+/** Whether a trigger can only close: reduce only, or on a leg its side closes. */
+const onlyCloses = (t: TriggerTicket): boolean =>
+  t.positionSide === undefined
+    ? t.reduceOnly
+    : t.side === (t.positionSide === 'long' ? 'sell' : 'buy');
+
+/** Which position a TP/SL is on. */
+type Protects = Pick<TriggerTicket, 'instrument' | 'positionSide'>;
+/** Why the venue refused a TP/SL, and on which position. */
+export type TpSlRefusal = Protects & { readonly reason: string };
+const protects = (t: Protects): Protects => ({
+  instrument: t.instrument,
+  positionSide: t.positionSide,
+});
 
 /** What a request is for, so the UI can show it beside its control. */
 export type RequestKind =
@@ -89,7 +117,8 @@ export type RequestKind =
   | 'closeSession'
   | 'placeTrigger'
   | 'cancelTrigger'
-  | 'massCancel';
+  | 'massCancel'
+  | 'setPositionMode';
 
 /**
  * A request's state: `pending` until answered; `unconfirmed` when its
@@ -218,7 +247,7 @@ export interface HeldAtEnd {
 
 /** What `a` holds now, for the run change notice. */
 function heldNow(a: AccountStore): HeldAtEnd {
-  const open = a.positionList().filter((p) => p.lots !== 0n);
+  const open = a.positionRows().filter((p) => p.lots !== 0n);
   const triggers = a.openTriggers();
   const stops = triggers.filter((t) => triggerKind(t) === 'stop');
   return {
@@ -227,7 +256,12 @@ function heldNow(a: AccountStore): HeldAtEnd {
     stops: stops.length,
     takeProfits: triggers.length - stops.length,
     unprotected: open.filter((p) =>
-      stops.some((t) => t.instrument === p.instrument && t.side === (p.lots > 0n ? 'sell' : 'buy')),
+      stops.some(
+        (t) =>
+          t.instrument === p.instrument &&
+          t.positionSide === p.positionSide &&
+          t.side === (p.lots > 0n ? 'sell' : 'buy'),
+      ),
     ).length,
   };
 }
@@ -243,21 +277,21 @@ export class OrdersClient {
   /** `ClOrdId`s are unique per session (S3): a counter from 1 per session. */
   private nextClOrd = 1n;
   /** Each OCO leg's partner, by client id, this session (XM8-18). */
-  private partners = new Map<bigint, { partner: bigint; instrument: InstrumentId }>();
-  /** The pair that last lost a leg at the venue: its instrument and the reason; `null` when none. */
-  private lastPairRefusal: { instrument: InstrumentId; reason: string } | null = null;
+  private partners = new Map<bigint, { partner: bigint; on: Protects }>();
+  /** The pair that last lost a leg at the venue: its position and the reason; `null` when none. */
+  private lastPairRefusal: TpSlRefusal | null = null;
   /** Triggers placed in place of others, which are cancelled once all of these are accepted. */
   private move: {
-    readonly instrument: InstrumentId;
+    readonly on: Protects;
     readonly placed: readonly bigint[];
     readonly waiting: Set<bigint>;
     readonly old: readonly bigint[];
   } | null = null;
   /** The venue refused the last change of a TP/SL: the earlier triggers stay. */
-  private lastMoveRefusal: { instrument: InstrumentId; reason: string } | null = null;
+  private lastMoveRefusal: TpSlRefusal | null = null;
   /** The last TP or SL placed alone from a position, until it is answered. */
-  private lone: { readonly clOrdId: bigint; readonly instrument: InstrumentId } | null = null;
-  private lastLoneRefusal: { instrument: InstrumentId; reason: string } | null = null;
+  private lone: { readonly clOrdId: bigint; readonly on: Protects } | null = null;
+  private lastLoneRefusal: TpSlRefusal | null = null;
   private openRequest: number | null = null;
   private readonly requests = new Map<string, RequestEntry>();
   /** Requests sent so far (new, cancel, replace): a view can tell a later action from its own. */
@@ -1017,6 +1051,7 @@ export class OrdersClient {
       tif: t.tif,
       ...(t.postOnly === true ? { postOnly: true as const } : {}),
       ...(t.reduceOnly === true ? { reduceOnly: true as const } : {}),
+      ...(t.positionSide === undefined ? {} : { positionSide: t.positionSide }),
     });
     if (!sent) return null;
     const session = this.account.currentSession();
@@ -1145,7 +1180,7 @@ export class OrdersClient {
       this.cancelTrigger(group);
       return 0;
     }
-    this.pair(group, other, first.instrument);
+    this.pair(group, other, first);
     this.lastPairRefusal = null;
     this.lastLoneRefusal = null;
     return 2;
@@ -1156,20 +1191,21 @@ export class OrdersClient {
     const clOrdId = this.nextClOrd;
     const reqId = this.placeTrigger(t);
     if (reqId === null) return null;
-    this.lone = { clOrdId, instrument: t.instrument };
+    this.lone = { clOrdId, on: protects(t) };
     this.lastPairRefusal = null;
     this.lastLoneRefusal = null;
     return reqId;
   }
 
   /** Why the last TP or SL placed alone was refused, or `null`. */
-  loneRefusal(): { readonly instrument: InstrumentId; readonly reason: string } | null {
+  loneRefusal(): TpSlRefusal | null {
     return this.lastLoneRefusal;
   }
 
-  private pair(a: bigint, b: bigint, instrument: InstrumentId): void {
-    this.partners.set(a, { partner: b, instrument });
-    this.partners.set(b, { partner: a, instrument });
+  private pair(a: bigint, b: bigint, t: TriggerTicket): void {
+    const on = protects(t);
+    this.partners.set(a, { partner: b, on });
+    this.partners.set(b, { partner: a, on });
   }
 
   /**
@@ -1177,7 +1213,7 @@ export class OrdersClient {
    * (XM8-18), whose other leg is then cancelled; `null` when the last pair
    * was placed whole.
    */
-  pairRefusal(): { readonly instrument: InstrumentId; readonly reason: string } | null {
+  pairRefusal(): TpSlRefusal | null {
     return this.lastPairRefusal;
   }
 
@@ -1190,18 +1226,18 @@ export class OrdersClient {
    */
   replaceTriggers(old: readonly bigint[], tickets: readonly TriggerTicket[]): boolean {
     const [a, b, ...rest] = tickets;
-    if (a === undefined || rest.length > 0 || !tickets.every((t) => t.reduceOnly)) return false;
+    if (a === undefined || rest.length > 0 || !tickets.every(onlyCloses)) return false;
     const first = this.nextClOrd;
     const sent = b === undefined ? this.placeTrigger(a) !== null : this.placeOco(a, b) === 2;
     if (!sent) return false;
     const placed = b === undefined ? [first] : [first, first + 1n];
     this.lastMoveRefusal = null;
-    this.move = { instrument: a.instrument, placed, waiting: new Set(placed), old };
+    this.move = { on: protects(a), placed, waiting: new Set(placed), old };
     return true;
   }
 
   /** Why the last change of a TP/SL was refused, or `null`. */
-  moveRefusal(): { readonly instrument: InstrumentId; readonly reason: string } | null {
+  moveRefusal(): TpSlRefusal | null {
     return this.lastMoveRefusal;
   }
 
@@ -1216,7 +1252,7 @@ export class OrdersClient {
   private legRefused(clOrdId: bigint, reason: string): void {
     const moved = this.moveRefused(clOrdId, reason);
     if (this.lone?.clOrdId === clOrdId) {
-      this.lastLoneRefusal = { instrument: this.lone.instrument, reason };
+      this.lastLoneRefusal = { ...this.lone.on, reason };
       this.lone = null;
       this.changed();
     }
@@ -1227,7 +1263,7 @@ export class OrdersClient {
     this.partners.delete(clOrdId);
     this.partners.delete(pair.partner);
     this.cancelTrigger(pair.partner);
-    if (!moved) this.lastPairRefusal = { instrument: pair.instrument, reason };
+    if (!moved) this.lastPairRefusal = { ...pair.on, reason };
     this.changed();
   }
 
@@ -1236,7 +1272,7 @@ export class OrdersClient {
     const m = this.move;
     if (m === null || !m.waiting.has(clOrdId)) return false;
     this.move = null;
-    this.lastMoveRefusal = { instrument: m.instrument, reason };
+    this.lastMoveRefusal = { ...m.on, reason };
     for (const id of m.placed) if (id !== clOrdId) this.cancelTrigger(id);
     this.changed();
     return true;
@@ -1270,7 +1306,7 @@ export class OrdersClient {
         this.cancelTrigger(first);
         return 'the connection did not take its second leg (the first is cancelled)';
       }
-      this.pair(first, second, a.instrument);
+      this.pair(first, second, a);
       return [first, second];
     });
   }
@@ -1350,6 +1386,30 @@ export class OrdersClient {
     return reqId;
   }
 
+  /**
+   * ADR 0028: how the account holds derivatives. The venue refuses it while
+   * the account has a derivative position, order or trigger; the request
+   * says why. One at a time; needs an order session.
+   */
+  setPositionMode(mode: PositionMode): string | null {
+    if (this.account.sessionState() !== 'open' || this.account.runEnded()) return null;
+    if (this.pending('setPositionMode')) return null;
+    const reqId = this.req();
+    if (!this.send({ type: 'setPositionMode', reqId, mode })) return null;
+    this.track({
+      kind: 'setPositionMode',
+      reqId,
+      orderId: 0n,
+      clOrdId: 0n,
+      state: 'pending',
+      reason: null,
+      session: this.account.currentSession(),
+      sentAt: this.timers.now(),
+      detail: null,
+    });
+    return reqId;
+  }
+
   private canPlaceTrigger(): boolean {
     return (
       this.account.sessionState() === 'open' &&
@@ -1377,10 +1437,11 @@ export class OrdersClient {
       tif: market ? '' : t.tif,
       reduceOnly: t.reduceOnly,
       oco: oco.toString(),
+      ...(t.positionSide === undefined ? {} : { positionSide: t.positionSide }),
     });
     if (!sent) return null;
     this.nextClOrd += 1n;
-    this.account.rememberTrigger(this.account.currentSession() ?? 0, clOrdId, { ...t, oco });
+    this.account.rememberTrigger(this.account.currentSession() ?? 0, clOrdId, shapeOf(t, oco));
     this.track({
       kind: 'placeTrigger',
       reqId,
@@ -1696,8 +1757,10 @@ export class OrdersClient {
         break;
       }
       case 'massCancelReport':
+      case 'positionModeChanged':
         this.answer(order.reqRef, order.reqSession, 'accepted', null);
         break;
+      case 'positionModeRejected':
       case 'massCancelRejected': {
         const reason = typeof order.reason === 'string' ? order.reason : order.reason.unknown;
         this.answer(order.reqRef, order.reqSession, 'rejected', reason);

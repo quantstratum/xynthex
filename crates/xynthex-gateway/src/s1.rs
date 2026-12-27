@@ -74,6 +74,7 @@ s1! {
     32 PostOnlyWouldCross,
     33 ReduceOnlyWouldIncrease,
     34 UnknownPosition,
+    35 PositionSide,
 }
 
 impl S1 {
@@ -160,8 +161,9 @@ impl From<&RejectReason> for Reason {
             RejectReason::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
             RejectReason::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
             RejectReason::PriceBand => S1::PriceBand.into(),
-            // No protocol names a leg or sets hedge mode yet (ADR 0028,
-            // step 2 gives it its own name).
+            // FIX and SBE cannot name a leg (ADR 0028), so to them an order
+            // the position mode refuses is unsupported; the WS and REST
+            // edge names it [`S1::PositionSide`].
             RejectReason::PositionSide => S1::Unsupported.into(),
         }
     }
