@@ -323,6 +323,9 @@ export interface StopEmbed {
   readonly side: OrderSide;
   /** The leg the ticket's Open or Close and side name, on a hedged account. */
   readonly leg?: PositionSide | undefined;
+  /** What it places, the ticket's to know: a TP/SL has no Open or Close (QA N147). */
+  readonly kind: StopKind;
+  readonly onKind: (kind: StopKind) => void;
   /** The ticket's Cancel on disconnect box (none on the chain's ticket), under More. */
   readonly cod: ReactNode;
   readonly codOn: boolean;
@@ -356,7 +359,9 @@ export function StopTab({
   useAccountKey(orders, 'triggers');
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<StopKind>('stopMarket');
+  const [ownKind, setOwnKind] = useState<StopKind>('stopMarket');
+  const kind = embedded?.kind ?? ownKind;
+  const setKind = embedded?.onKind ?? setOwnKind;
   const [ownSide, setSide] = useState<OrderSide>('sell');
   const side = embedded?.side ?? ownSide;
   const short = embedded !== undefined;
@@ -577,9 +582,7 @@ export function StopTab({
             </div>
             {kind === 'tpsl' ? (
               market === undefined ? null : position === 0n ? (
-                <p className={ui.caption}>
-                  {leg === undefined ? 'No position to protect' : `No ${leg} position to protect`}
-                </p>
+                <p className={ui.caption}>No position to protect</p>
               ) : (
                 <TpSlFields
                   // Another leg's levels are not this one's.

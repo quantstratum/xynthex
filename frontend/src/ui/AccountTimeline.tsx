@@ -65,14 +65,14 @@ export function fillText(market: MarketStore, f: FillEvent): string {
   const price = i ? showPrice(f.price, i.tick) : f.price.toString();
   const symbol = i?.symbol ?? `instrument ${String(f.instrument)}`;
   const liq = f.liquidity === undefined ? '' : ` ${f.liquidity}`;
-  return `${nameOf(f.side).toUpperCase()} ${qty} ${symbol} @ ${price}${liq}`;
+  const leg = f.positionSide === undefined ? '' : ` ${legText(f.side, f.positionSide)}`;
+  return `${nameOf(f.side).toUpperCase()} ${qty} ${symbol}${leg} @ ${price}${liq}`;
 }
 
 /** A fill line's title: its order, and its trade when the report names it. */
 export function fillTitle(f: FillEvent): string {
   const trade = f.tradeId === undefined ? '' : `, trade ${f.tradeId.toString()}`;
-  const leg = f.positionSide === undefined ? '' : `, ${legText(f.side, f.positionSide)}`;
-  return `Order ${f.orderId.toString()}${trade}${leg}`;
+  return `Order ${f.orderId.toString()}${trade}`;
 }
 
 /**
