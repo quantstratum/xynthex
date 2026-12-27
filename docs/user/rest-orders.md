@@ -170,6 +170,17 @@ venue's and part of every run's record, so it does not change):
   `cancelled`, `cumQty` what traded.
 - **All of it trades:** 200 `accepted`, `status` `filled`.
 
+An order never trades with another order of your own account (self-trade
+prevention, on every protocol): the incoming order stops where it would
+meet yours, and yours keeps resting.
+
+- **Nothing traded before:** 422 `rejected`, one `orderRejected` with
+  `reason` `BookRefused` and `text` `SelfTradePrevention`, for a limit
+  or a market order.
+- **It traded with others first:** 200 `accepted` with those fills, then
+  `orderDone` with `cancelReason` `selfTradePrevention`: the rest is
+  cancelled and does not rest.
+
 A FOK fills whole or is rejected; it never trades in part. A market
 order is an IOC at the opposite side within the venue's collar: with an
 empty side it is 422 `NoOppositePrice`, otherwise as an IOC.

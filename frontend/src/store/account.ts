@@ -1297,7 +1297,14 @@ export class AccountStore {
         return;
       case 'orderRejected':
         if (!this.once(m.acctSeq)) return;
-        this.endedOrder(m, 'rejected', label(m.reason));
+        // The book's own word says why ("BookRefused (SelfTradePrevention)", QA N128).
+        this.endedOrder(
+          m,
+          'rejected',
+          /^[A-Za-z]+$/.test(m.text) && m.text !== label(m.reason)
+            ? `${label(m.reason)} (${m.text})`
+            : label(m.reason),
+        );
         this.reject({
           kind: 'order',
           reason: m.reason,

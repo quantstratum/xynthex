@@ -61,6 +61,9 @@ const SUB_TEXT: Readonly<Record<string, string>> = {
   // or an immediate or cancel that fills nothing (the book's matching).
   'BookRefused (InsufficientLiquidity)':
     'Not enough resting liquidity to fill it now; try a smaller size or a limit order that can rest',
+  // The venue stops an order that would trade with one of its own account.
+  'BookRefused (SelfTradePrevention)':
+    'It would trade with your own order; cancel or move that one first',
 };
 
 /**
