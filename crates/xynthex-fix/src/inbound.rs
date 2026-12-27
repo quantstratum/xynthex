@@ -637,6 +637,20 @@ pub fn command(
                 {
                     return Err(EdgeS1::Unsupported);
                 }
+                // An open trigger is cancelled and placed again, never
+                // replaced (QA P13): named as on an `F`.
+                let names_trigger = match m.get(tag::ORDER_ID) {
+                    Some(id) => trigger_of_order_id(id)
+                        .and_then(|t| cx.orders.trigger_name(t))
+                        .is_some(),
+                    None => m
+                        .get(tag::ORIG_CL_ORD_ID)
+                        .and_then(cl_ord_id)
+                        .is_some_and(|n| cx.orders.is_trigger(&n)),
+                };
+                if names_trigger {
+                    return Err(EdgeS1::Unsupported);
+                }
                 let order = order_ref(m, cx)?;
                 // A `G` naming itself by a live name.
                 if cx.orders.is_pending(&cl) || cx.orders.name_of_live(&cl).is_some() {

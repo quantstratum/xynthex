@@ -90,7 +90,8 @@
   width: 340px;
   /* Whole in a 320 px window: wider, it scrolled the page sideways. */
   max-width: calc(100vw - 12px);
-  height: 480px;
+  /* Whole in a low window: it starts 46 px down, and 12 px stay under it (QA N138). */
+  height: min(480px, calc(100dvh - 58px));
   display: flex;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
@@ -646,7 +647,24 @@
   text-decoration: none;
   text-transform: none;
 }
-/* "or use an account token": a rule with its words in the middle. */
+/* The spinner beside a pressed button's words (QA N139). */
+.working {
+  display: inline-flex;
+  flex: none;
+  margin-right: 8px;
+  animation: working 1s linear infinite;
+}
+@keyframes working {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .working {
+    animation: none;
+  }
+}
+/* "or use an API key": a rule with its words in the middle. */
 .orRule {
   display: flex;
   align-items: center;
@@ -710,6 +728,10 @@
   color: var(--accent-text);
   font: inherit;
   cursor: pointer;
+}
+.paste:disabled {
+  color: var(--text-muted);
+  cursor: default;
 }
 .refusal {
   align-items: flex-start;
@@ -1278,6 +1300,36 @@
        panels' own layers (4 at most), under the top bar's popovers (10). */
     z-index: 9;
   }
+}
+/* A window under 640 px high (a phone on its side, a desktop window kept
+   low) stacks the Trade screen the same way at any width: in one screen the
+   ticket's fields were a 4 px scroller, out of reach (QA N136). Chain and
+   Portfolio scroll inside and keep their layout. */
+@media screen and (width >= 760px) and (height < 640px) {
+  .app:has(.tradeMain) {
+    height: auto;
+    min-height: 100vh;
+  }
+  .app:has(.tradeMain) .body {
+    grid-template-columns: 32px minmax(0, 1fr);
+    grid-template-rows: auto 420px max-content;
+    min-height: 0;
+  }
+  .app:has(.tradeMain) .body > :nth-child(1) {
+    grid-row: 1 / 4;
+    align-self: start;
+    position: sticky;
+    top: 0;
+    z-index: 9;
+  }
+}
+/* Three columns wide, the rail keeps its names and its 48 px. */
+@media screen and (width > 1563px) and (height < 640px) {
+  .app:has(.tradeMain) .body {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+}
+@media (width < 760px), screen and (height < 640px) {
   .tradeMain > :nth-child(1) {
     grid-row: 1;
   }
@@ -1326,8 +1378,9 @@
    the account panel in the window's height: the chain takes what is left
    (it scrolls inside), the chart gives way down to its tools' height, and
    the account panel keeps its tabs and first rows, so none is pushed out
-   of view. Under 760 px the page scrolls and each keeps its own height. */
-@media (width >= 760px) {
+   of view. Under 760 px, or 640 px high, the page scrolls and each keeps
+   its own height. */
+@media (width >= 760px) and (height >= 640px) {
   .column:has(> .optionChain) > .chartPanel {
     flex: 1 1 0;
     height: auto;

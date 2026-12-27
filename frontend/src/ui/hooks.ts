@@ -255,9 +255,9 @@ export function useStackedChain(): boolean {
   return useMedia('(width < 1024px)');
 }
 
-/** Whether the panels stack and the page scrolls (App.module.css, under 760 px). */
+/** Whether Trade's panels stack and the page scrolls (App.module.css: under 760 px wide or 640 px high). */
 export function usePhone(): boolean {
-  return useMedia('(width < 760px)');
+  return useMedia('(width < 760px), (height < 640px)');
 }
 
 /** Between `beforeprint` and `afterprint` (a print dialog's preview). */

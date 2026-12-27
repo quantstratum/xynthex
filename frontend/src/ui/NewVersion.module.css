@@ -22,7 +22,7 @@
 }
 
 /* A phone: above the Buy and Sell bar (56 px, PhoneTradeBar), with its 44 px buttons. */
-@media (width < 760px) {
+@media (width < 760px), screen and (height < 640px) {
   .notice {
     bottom: calc(56px + var(--space-8) + env(safe-area-inset-bottom));
   }

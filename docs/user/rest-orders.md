@@ -76,8 +76,8 @@ and, for the account view, ADR 0024, the reference
 
 ## Walkthrough
 
-Set the server and your key (the API key the web UI shows, or your
-account token):
+Set the server and your API key (the web app makes one under **API
+Keys**):
 
 ```sh
 BASE=https://xynthex.quantstratum.com

@@ -95,6 +95,39 @@ export function staleAge(okAt: number | null, now: number): string | null {
   return s < 60 ? `${String(s)} s ago` : `${String(Math.floor(s / 60))} min ago`;
 }
 
+/** How long a sign in runs before the card says it still does. */
+export const SLOW_SIGN_IN_MS = 8_000;
+
+/** "Still connecting": shown once a sign in has run for `SLOW_SIGN_IN_MS` (mounted while it runs). */
+function SlowSignIn() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setSlow(true);
+    }, SLOW_SIGN_IN_MS);
+    return () => {
+      clearTimeout(t);
+    };
+  }, []);
+  return (
+    <span className={slow ? `${ui.caption} ${ui.secondary}` : ui.srOnly} role="status">
+      {slow ? 'Still connecting to the venue…' : ''}
+    </span>
+  );
+}
+
+/** A pressed button's words while it works. */
+function Working({ children }: { children: string }) {
+  return (
+    <>
+      <span className={styles.working} aria-hidden="true">
+        <Icon name="spinner" size={12} />
+      </span>
+      {children}
+    </>
+  );
+}
+
 /** The login page's status poll: the phase changes every few minutes, the countdown is local. */
 export const LOGIN_STATUS_MS = 15_000;
 
@@ -438,10 +471,12 @@ export function TokenGate({
               type="button"
               className={look('resume')}
               disabled={authBusy}
+              aria-busy={authBusy}
               onClick={resume.onResume}
             >
-              {authBusy ? 'Resuming…' : resume.label}
+              {authBusy ? <Working>Resuming…</Working> : resume.label}
             </button>
+            {authBusy && <SlowSignIn />}
           </div>
         )}
         {(authLoading ||
@@ -454,12 +489,18 @@ export function TokenGate({
                 type="button"
                 className={look('guest')}
                 disabled={authBusy || authLoading || logout?.sending === true}
+                aria-busy={authBusy}
                 onClick={onGuestLogin}
               >
-                {authBusy ? 'Creating temporary account…' : 'Continue with Temporary Account (24h)'}
+                {authBusy ? (
+                  <Working>Creating account…</Working>
+                ) : (
+                  'Continue with Temporary Account (24h)'
+                )}
               </button>
             )}
-            {authLoading && (
+            {authBusy && resume === undefined && <SlowSignIn />}
+            {(authLoading || (authBusy && authConfig?.googleEnabled === true)) && (
               <button
                 type="button"
                 className={`${ui.button} ${ui.block} ${ui.large} ${styles.googleButton}`}
@@ -469,7 +510,7 @@ export function TokenGate({
                 Continue with Google
               </button>
             )}
-            {!authLoading && authConfig?.googleEnabled === true && (
+            {!authLoading && !authBusy && authConfig?.googleEnabled === true && (
               <a
                 href="/auth/google/login"
                 className={`${ui.button} ${ui.block} ${ui.large} ${styles.googleButton}`}
@@ -496,6 +537,7 @@ export function TokenGate({
             <button
               type="button"
               className={styles.paste}
+              disabled={authBusy}
               title={
                 canReadClipboard()
                   ? 'Paste the API key from the clipboard'
@@ -530,6 +572,7 @@ export function TokenGate({
               autoComplete="off"
               spellCheck={false}
               value={token}
+              disabled={authBusy}
               aria-invalid={invalid || empty}
               aria-describedby={[
                 'token-note',
@@ -623,6 +666,7 @@ export function TokenGate({
           <input
             type="checkbox"
             checked={remember}
+            disabled={authBusy}
             onChange={(e) => {
               setRemember(e.target.checked);
             }}
@@ -636,13 +680,14 @@ export function TokenGate({
           <input
             type="checkbox"
             checked={cod}
+            disabled={authBusy}
             onChange={(e) => {
               setCod(e.target.checked);
             }}
           />
           Cancel my orders if I disconnect (COD)
         </label>
-        <button type="submit" className={look('connect')} disabled={rejected && cookie && authBusy}>
+        <button type="submit" className={look('connect')} disabled={authBusy}>
           {rejected && cookie && authBusy
             ? 'Renewing the session…'
             : rejected

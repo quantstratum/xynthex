@@ -8,6 +8,24 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The user guide says API key where the web app does: it still named an account token and a sign-in token, which
+  the login and the account settings no longer show.
+- In a window under 640 px high (a phone on its side) Trade stacks its panels and the page scrolls, with Buy and
+  Sell at the bottom, at any width: the ticket's fields were squeezed to 4 px, out of reach (QA N136).
+- The instrument list scrolls with the arrow keys: from the eleventh press the active row was under its edge
+  (QA N137); and the list ends inside a low window (QA N138).
+- The login stays, at its last step, until the trading screen has loaded, instead of an empty page; a pressed
+  sign in button says it works, the others wait, and after 8 s the card says it is still connecting (QA N139).
+- FIX: an `OrderCancelReplaceRequest` that names an open trigger is refused as `Unsupported`, as documented, and not
+  as `UnknownOrderRef` (QA P13).
+- REST reads the `Bearer` scheme in any case, and a 401 carries `WWW-Authenticate: Bearer` (QA P14).
+- WebSocket and REST: the `orderDone` of a requested cancel carries `reqRef` and `reqSession`, so a client can match
+  it with its request (QA P15).
+- With wider text spacing the book's spread takes a second line and the "+ compare" list grows, instead of being
+  cut (QA N141).
+
 ## [1.2.72] - 2026-12-27
 
 ### Added

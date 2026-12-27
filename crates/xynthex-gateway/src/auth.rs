@@ -351,6 +351,14 @@ pub enum TokenError {
     Scope,
 }
 
+/// The token of an `Authorization` header value under the `Bearer` scheme,
+/// whose name is case insensitive (RFC 9110 11.1; QA P14).
+#[must_use]
+pub fn bearer(value: &str) -> Option<&str> {
+    let (scheme, token) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(token)
+}
+
 /// Current wall-clock UNIX timestamp in seconds (edge authentication only;
 /// never read by core or recorded on the tape).
 #[must_use]
@@ -734,6 +742,16 @@ impl AuthMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bearer_scheme_is_read_in_any_case() {
+        for v in ["Bearer k", "bearer k", "BEARER k"] {
+            assert_eq!(bearer(v), Some("k"), "{v}");
+        }
+        for v in ["Basic k", "Bearerk", "k", ""] {
+            assert_eq!(bearer(v), None, "{v}");
+        }
+    }
 
     #[test]
     fn only_the_right_secret_proves_the_account() {

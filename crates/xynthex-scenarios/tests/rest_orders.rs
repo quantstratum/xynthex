@@ -957,6 +957,8 @@ fn orders_and_triggers_over_rest_beside_a_ws_session() {
         let done = ws.until(|v| v["type"] == "orderDone" && v["clOrdId"] == "42").await;
         assert_eq!(done["cancelReason"], "requested");
         assert_eq!(done["session"].as_u64(), Some(ws_session));
+        // Who asked, which is not the order's own session (QA P15).
+        assert_eq!(done["reqSession"].as_u64(), Some(new_session), "{done}");
     });
     drop(rt);
     server.stop();
