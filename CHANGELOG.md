@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.74] - 2026-12-27
+
 ### Fixed
 
 - In a window from 640 to 719 px high the book gives two levels a side to the ticket, whose price and quantity
