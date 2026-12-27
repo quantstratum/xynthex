@@ -53,7 +53,9 @@ describe('the run pill of a phone', () => {
 });
 
 it('a dated contract has its short name until the whole one leaves the price its room (QA N133, N134)', () => {
-  expect(read('App.module.css')).toMatch(/@media \(width < 720px\) \{\s*\.symbolFull \{/);
+  expect(read('App.module.css')).toMatch(
+    /@media \(width < 720px\) \{[^@]*\.symbolName \+ \* \{\s*display: none;\s*\}\s*\.symbolFull \{/,
+  );
 });
 
 it('the account actions take a second row up to 540 px (QA N125)', () => {

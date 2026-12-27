@@ -62,6 +62,10 @@
   display: none;
 }
 @media (width < 720px) {
+  /* Its kind badge: the short name says it. */
+  .symbolName + * {
+    display: none;
+  }
   .symbolFull {
     position: absolute;
     width: 1px;
