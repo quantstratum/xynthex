@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.75] - 2026-12-27
+
 ### Added
 
 - Hedge mode over WebSocket and REST (ADR 0028, issue #35): an account sets `oneWay` or `hedge` with
