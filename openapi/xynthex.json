@@ -2262,7 +2262,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PriceBand` for an order beyond the price band, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, ...).",
+            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PriceBand` for an order beyond the price band, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).",
             "content": {
               "application/json": {
                 "schema": {
