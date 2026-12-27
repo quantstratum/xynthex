@@ -55,12 +55,17 @@
 .selector > :last-child {
   color: var(--text-muted);
 }
-/* A dated contract's short name, up to the width where the symbol stops
-   giving way to the rest of the bar (QA N130, N133). */
+/* A dated contract's short name, up to the width where the whole one
+   leaves room for an option's price before the run pill (QA N130, N133,
+   N134). */
 .symbolBrief {
   display: none;
 }
-@media (width < 640px) {
+@media (width < 720px) {
+  /* Its kind badge: the short name says it. */
+  .symbolName + * {
+    display: none;
+  }
   .symbolFull {
     position: absolute;
     width: 1px;
