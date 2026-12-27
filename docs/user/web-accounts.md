@@ -115,6 +115,11 @@ positions it ended the previous run with (ADR 0026):
 | the account, its id, its API keys, the browser session | kept |
 | candles and market history | kept, by symbol (`GET /api/v1/candles` reaches back before the run) |
 
+A run starts an account with at most 10^15 quanta of cash (1,000,000,000
+USDC) and 10^15 of XYZ. A deposit that would take a balance above that is
+refused with 400; what trading earns above it is not carried to the next
+run.
+
 A cash balance below zero at a run's end (a loss beyond the account's
 collateral) is not carried as a debt: the next run starts it at zero.
 Margin is computed afresh on the carried positions at the new marks, so

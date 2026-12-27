@@ -250,7 +250,7 @@ impl AppState {
         account_id: u32,
         cash: i64,
         base: i64,
-    ) -> Result<(), String> {
+    ) -> Result<(), (StatusCode, String)> {
         let (Some(base_url), Some(op)) = (&self.cfg.serve_url, &self.cfg.operator_token) else {
             return Ok(());
         };
@@ -273,12 +273,19 @@ impl AppState {
                 // The error names the internal address: for the log, never
                 // for the caller (QA P7).
                 eprintln!("xynthex-auth: account adjust: {e}");
-                "serve unreachable".to_owned()
+                (StatusCode::BAD_GATEWAY, "serve unreachable".to_owned())
             })?;
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            Err(format!("serve rejected deposit ({})", resp.status()))
+        match resp.status().as_u16() {
+            200..=299 => Ok(()),
+            // The balance would pass the bound the next run keeps (QA P16).
+            422 => Err((
+                StatusCode::BAD_REQUEST,
+                "deposit takes the balance above the limit".to_owned(),
+            )),
+            _ => Err((
+                StatusCode::BAD_GATEWAY,
+                format!("serve rejected deposit ({})", resp.status()),
+            )),
         }
     }
 
@@ -1099,11 +1106,11 @@ struct DepositBody {
     tag = "Account",
     operation_id = "deposit",
     summary = "Deposit test funds",
-    description = "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^15. Recorded in the audit log.",
+    description = "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^15, and neither may take its balance above 10^15 quanta, the most a run starts an account with. Recorded in the audit log.",
     request_body = DepositBody,
     responses(
         (status = 200, description = "The venue took the deposit.", body = shapes::DepositAccepted),
-        (status = 400, description = "An amount is negative or above the limit, or both are zero; or the body is not JSON of this shape (an unknown field such as `amount`, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "deposit must be positive"})),
+        (status = 400, description = "An amount is negative or above the limit, both are zero, or a balance would pass the limit; or the body is not JSON of this shape (an unknown field such as `amount`, a wrong type, not JSON), named in `error`.", body = shapes::AuthError, example = json!({"error": "deposit must be positive"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
@@ -1129,11 +1136,11 @@ async fn deposit(
     if body.cash > MAX_DEPOSIT_AMOUNT || body.base > MAX_DEPOSIT_AMOUNT {
         return json_err(StatusCode::BAD_REQUEST, "deposit exceeds limit");
     }
-    if let Err(msg) = state
+    if let Err((status, msg)) = state
         .notify_serve_adjust(user.account_id, body.cash, body.base)
         .await
     {
-        return json_err(StatusCode::BAD_GATEWAY, &msg);
+        return json_err(status, &msg);
     }
     let _ = state.db.record_audit(
         Some(&user.id),

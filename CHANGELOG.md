@@ -23,6 +23,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - A Cancel while the trading screen loads leaves the keyboard focus on the button that resumes the account
   (QA N144).
+- A deposit that takes a balance above 10^15 quanta is refused with 400: it was accepted, and the next run dropped
+  what was above without a word (QA P16).
 - The ticket is whole up to 759 px high: at 720 px it lost the room it had at 719.
 
 ## [1.2.74] - 2026-12-27

@@ -3099,12 +3099,38 @@ async fn rest_admin_account_adjust(
     let Ok(req) = serde_json::from_slice::<AdminAccountAdjustBody>(&body) else {
         return error(StatusCode::BAD_REQUEST, S1::Unsupported.name());
     };
+    let account = xynthex_types::AccountId(req.account_id);
+    // The next run holds each balance within the bound: what is above it
+    // would be lost at the run change (QA P16). An account with no view yet
+    // is checked by the amounts alone.
+    let (tx, rx) = sync_channel(1);
+    if s.hub
+        .request(HubRequest::AccountView { account, reply: tx })
+        .is_err()
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal());
+    }
+    let (cash, xyz) = match ask(rx, s.cfg.hub_answer_timeout).await {
+        Some(snap) => snap
+            .and_then(|a| a.collateral)
+            .map_or((0, 0), |c| (c.view.cash_usdc, c.view.xyz)),
+        None => return error(StatusCode::SERVICE_UNAVAILABLE, &s.hub_refusal()),
+    };
+    if above_endowment(cash, req.cash) || above_endowment(xyz, req.base) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "BalanceLimit");
+    }
     let adjust = xynthex_core::venue::AccountAdjust {
-        account: xynthex_types::AccountId(req.account_id),
+        account,
         cash: req.cash,
         base: req.base,
     };
     control_answer(&s, control.adjust_account(adjust))
+}
+
+/// Whether adding `amount` takes `balance` above what a run declares an
+/// account with. Nothing added is never refused.
+fn above_endowment(balance: i128, amount: i128) -> bool {
+    amount > 0 && balance.saturating_add(amount) > xynthex_core::sessions::MAX_EXTERNAL_ENDOWMENT
 }
 
 #[derive(serde::Deserialize)]
@@ -3860,6 +3886,18 @@ mod tests {
             assert!(snap.contains(r#""id":2"#), "{snap}");
             conn.abort();
         });
+    }
+
+    /// QA P16: a deposit may fill the balance to the bound, not pass it.
+    #[test]
+    fn a_deposit_stops_at_the_endowment_bound() {
+        let max = xynthex_core::sessions::MAX_EXTERNAL_ENDOWMENT;
+        assert!(!above_endowment(0, max));
+        assert!(!above_endowment(max - 5, 5));
+        assert!(above_endowment(max - 5, 6));
+        assert!(!above_endowment(-10, max));
+        // The other balance of the account is not added to.
+        assert!(!above_endowment(max + 1, 0));
     }
 
     /// The bound itself, deterministically. After
