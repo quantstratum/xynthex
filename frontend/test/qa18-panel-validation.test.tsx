@@ -116,7 +116,11 @@ describe('76: the account panel keeps one height whatever it shows', () => {
     expect(ruleAfter(app, '', '.accountPanel')).toMatch(/flex: 1 1 0;/);
     // Under 760 px the page scrolls and the panel takes its rows' height.
     expect(
-      ruleAfter(app, '@media (width < 760px)', '  .tradeMain > :nth-child(1) > .accountPanel'),
+      ruleAfter(
+        app,
+        '@media (width < 760px), screen and (height < 640px)',
+        '  .tradeMain > :nth-child(1) > .accountPanel',
+      ),
     ).toMatch(/height: auto;/);
     // The section fills it and its body scrolls inside.
     const trading = css('Trading.module.css');

@@ -1180,7 +1180,7 @@ describe('narrow panels wrap instead of spilling', () => {
   it('an option at 1280 x 800: the chain takes what is left, the account keeps its tabs', () => {
     // jsdom has no layout: the rules that hold it (measured by the sweep).
     const c = css('App.module.css');
-    const wide = c.split('@media (width >= 760px) {')[1] ?? '';
+    const wide = c.split('@media (width >= 760px) and (height >= 640px) {')[1] ?? '';
     // The chart and the chain share what is left (neither takes it all);
     // the account has a height of its own.
     expect(wide).toMatch(/\.column:has\(> \.optionChain\) > \.chartPanel \{[^}]*flex: 1 1 0;/);
@@ -1248,7 +1248,7 @@ describe('narrow panels wrap instead of spilling', () => {
     const c = css('chart/CandleChart.module.css');
     expect(c).toMatch(/:root:has\(\.panel\[data-expanded='true'\]\) \{\s*overflow: hidden;/);
     expect(c).toMatch(
-      /@media \(width < 760px\) \{\s*\.panel\[data-expanded='true'\] \{\s*inset: 0 0 0 32px;/,
+      /@media \(width < 760px\), screen and \(height < 640px\) \{\s*\.panel\[data-expanded='true'\] \{\s*inset: 0 0 0 32px;/,
     );
   });
   it('Portfolio cards: one line labels, two across under 600 px', () => {

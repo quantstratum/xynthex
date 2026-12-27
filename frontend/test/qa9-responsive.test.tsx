@@ -62,7 +62,7 @@ function holds(cond: string, w: number, h: number): boolean {
 /** A browser window `w` x `h` as `matchMedia` answers it. */
 function windowOf(w: number, h: number) {
   vi.stubGlobal('matchMedia', (q: string) => ({
-    matches: q.split(' and ').every((c) => holds(c, w, h)),
+    matches: q.split(', ').some((one) => one.split(' and ').every((c) => holds(c, w, h))),
     media: q,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,

@@ -921,7 +921,7 @@ const Smile = memo(function Smile({
         <span className={styles.expiryChip}>{label}</span>
         {/* Only the IV smile draws a second expiry (QA N120). */}
         {tab === 'smile' && (
-          <span className={styles.select}>
+          <span className={`${styles.select} ${styles.compareSelect}`}>
             <select
               aria-label="compare with expiry"
               value={compare === null ? '' : compare.toString()}

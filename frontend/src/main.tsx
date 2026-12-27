@@ -41,9 +41,12 @@ installPrintTheme(
 
 // The trading screen and its charts load apart from the login screen; a
 // chunk gone after a deploy reloads the page once (QA 89).
-const App = lazy(() =>
-  importOrReload(() => import('./ui/App'), browserReloadEnv()).then((m) => ({ default: m.App })),
-);
+let appModule: Promise<{ default: typeof import('./ui/App').App }> | null = null;
+const loadApp = () =>
+  (appModule ??= importOrReload(() => import('./ui/App'), browserReloadEnv()).then((m) => ({
+    default: m.App,
+  })));
+const App = lazy(loadApp);
 
 const TOKEN_KEY = 'xynthex.token';
 
@@ -105,6 +108,8 @@ function connect(
   // Connect is the explicit action that opens the order session;
   // a reload with a remembered token opens none until the user asks.
   if (choice !== null) orders.openSessionOnWelcome(choice.cod);
+  // The screen loads while the streams connect; a failure is the render's to report.
+  loadApp().catch(() => undefined);
   market.start();
   orders.start();
   return { market, orders, token, remember: choice?.remember ?? true, session };
@@ -415,7 +420,22 @@ export function Root() {
   }
   return (
     <StaleBuildBoundary>
-      <Suspense fallback={null}>
+      {/* Until the screen has loaded the login stays, at its last step (QA N139). */}
+      <Suspense
+        fallback={
+          <>
+            <TokenGate
+              error={null}
+              connecting
+              {...connectingProps(clients.market)}
+              onCancel={cancel}
+              authConfig={authConfig}
+              onToken={() => undefined}
+            />
+            <About />
+          </>
+        }
+      >
         <App
           market={clients.market}
           orders={clients.orders}
