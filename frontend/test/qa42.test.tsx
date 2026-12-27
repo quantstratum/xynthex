@@ -173,7 +173,7 @@ describe('a log out the service did not confirm (QA N61)', () => {
     expect(calls).not.toContain('/auth/guest');
     answers['/auth/logout'] = () => json({ ok: true });
     await vi.waitFor(() => {
-      expect(start().hasAttribute('disabled')).toBe(false);
+      expect(start().getAttribute('aria-disabled')).toBe('false');
     });
     fireEvent.click(start());
     expect(await screen.findByRole('button', { name: 'leave' }, SLOW)).toBeTruthy();

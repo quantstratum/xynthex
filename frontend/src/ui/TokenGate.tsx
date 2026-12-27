@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+  type SyntheticEvent,
+} from 'react';
 import { gatewayReason, isRunEndFault, type Handshake } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import { PROTOCOL_VERSION } from '../wire/messages';
@@ -313,6 +320,23 @@ export function TokenGate({
     onToken(token.trim(), { remember, cod: cod ? 'on' : 'off' });
   };
 
+  // The card changes under the focus (a press goes on to the connecting
+  // card, a Cancel or a failure comes back): it follows, never to the page
+  // (QA N143). Not on a first form, which nobody pressed.
+  const cardRef = useRef<HTMLElement>(null);
+  const stage = connecting && error === null ? 'connecting' : 'form';
+  const resumes = resume !== undefined;
+  const staged = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${stage} ${String(resumes)}`;
+    const before = staged.current;
+    staged.current = key;
+    if (before === key || (before === null && stage === 'form')) return;
+    if (document.activeElement !== document.body) return;
+    if (stage === 'connecting') cardRef.current?.focus({ preventScroll: true });
+    else cardRef.current?.querySelector<HTMLElement>('[data-sign-in]')?.focus();
+  }, [stage, resumes]);
+
   let card;
   if (error !== null && isMismatch(error)) {
     card = (
@@ -353,7 +377,13 @@ export function TokenGate({
     const again = fault !== null || attempt > 0;
     const tries = `attempt ${String(Math.max(1, attempt))}`;
     card = (
-      <section className={styles.card} data-state="connecting" aria-label="connecting">
+      <section
+        ref={cardRef}
+        tabIndex={-1}
+        className={styles.card}
+        data-state="connecting"
+        aria-label="connecting"
+      >
         <span className={`${ui.overline} ${ui.muted}`}>Connecting</span>
         <ol className={styles.steps}>
           {/* The marks and words of the run's starting card: never the color alone (QA N83). */}
@@ -422,6 +452,7 @@ export function TokenGate({
       `${ui.button} ${ui.block} ${ui.large}${action === primary ? '' : ` ${ui.secondaryButton}`}`;
     card = (
       <form
+        ref={cardRef as RefObject<HTMLFormElement | null>}
         className={styles.card}
         data-state={rejected ? 'rejected' : 'idle'}
         onSubmit={submit}
@@ -470,9 +501,14 @@ export function TokenGate({
             <button
               type="button"
               className={look('resume')}
-              disabled={authBusy}
+              data-sign-in
+              // Not `disabled` while it works: that drops the focus (QA N143).
+              aria-disabled={authBusy}
+              data-shut={authBusy || undefined}
               aria-busy={authBusy}
-              onClick={resume.onResume}
+              onClick={() => {
+                if (!authBusy) resume.onResume();
+              }}
             >
               {authBusy ? <Working>Resuming…</Working> : resume.label}
             </button>
@@ -488,9 +524,14 @@ export function TokenGate({
               <button
                 type="button"
                 className={look('guest')}
-                disabled={authBusy || authLoading || logout?.sending === true}
+                {...(resume === undefined ? { 'data-sign-in': true } : {})}
+                disabled={authLoading || logout?.sending === true}
+                aria-disabled={authBusy}
+                data-shut={authBusy || undefined}
                 aria-busy={authBusy}
-                onClick={onGuestLogin}
+                onClick={() => {
+                  if (!authBusy) onGuestLogin?.();
+                }}
               >
                 {authBusy ? (
                   <Working>Creating account…</Working>
