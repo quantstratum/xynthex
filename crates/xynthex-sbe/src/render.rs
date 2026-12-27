@@ -471,7 +471,7 @@ pub const fn trigger_cancel_reason(r: TriggerCancelReason) -> u8 {
 /// `TriggerRejected.reason`: 0 unknown account, 1 unknown instrument,
 /// 2 invalid, 3 duplicate client id, 4 unknown trigger, 5 not owner,
 /// 6 the session's checks, 7 the quantity, 8 the leg the position mode
-/// refuses (ADR 0028; a trigger that named none is 2, see [`trigger`]).
+/// refuses (ADR 0028; a trigger that named none is 2, see `trigger`).
 #[must_use]
 pub const fn trigger_reject(r: TriggerReject) -> u8 {
     match r {
