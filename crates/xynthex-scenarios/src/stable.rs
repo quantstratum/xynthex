@@ -634,6 +634,7 @@ fn expiry(e: &ExpiryRecord, out: Out<'_>) -> R {
     e.stale_count.encode(out)?;
     (e.settlements.len() as u64).encode(out)?;
     e.settlements.iter().try_for_each(|s| settlement(s, out))?;
+    // `legs` (ADR 0028) is derived by the ledger and not encoded.
     // The samples earlier runs fixed (ADR 0025 addendum), only when there
     // are some: every other record keeps its bytes.
     match e.carried {

@@ -499,8 +499,9 @@ curl -s -X PUT -H "$auth" -H 'Content-Type: application/json' \
 ```
 
 Both answer `{"mode": "hedge"}` (or `oneWay`). The mode changes only
-while you hold no derivative position, no live order on one and no open
-trigger: otherwise the answer is 409 with `OpenPosition`, `LiveOrder` or
+while you hold no derivative position and have no live order and no open
+trigger on a derivative (those on the spot book do not matter):
+otherwise the answer is 409 with `OpenPosition`, `LiveOrder` or
 `OpenTrigger` and nothing changes. It counts as an order for the rate
 limit, and it stays from run to run.
 
@@ -525,6 +526,9 @@ In hedge mode every order and trigger on a derivative names its leg in
   `"0"` on the other. Closing one leg can need margin, because it leaves
   the other uncovered. Both legs have the liquidation price of the net
   position.
+- When an instrument expires, `settled` of `GET /api/v1/account` has a row
+  per open leg with its `positionSide`, and `cash` is that leg's own
+  result: a future's against the leg's entry price.
 - FIX and SBE cannot name a leg yet: while the account is in hedge mode
   their orders on derivatives are refused as `Unsupported`.
 

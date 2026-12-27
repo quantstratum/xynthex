@@ -845,7 +845,9 @@ pub struct OrderAnswer {
     /// The reports, in order: `orderAccepted`, `fill`, `orderDone`,
     /// `orderReplaced`, `triggerAccepted`, `triggerCancelled`, the
     /// rejections, or the edge's `edgeReject`. `reqRef` is the request's
-    /// number in the REST session.
+    /// number in the REST session. An `orderDone` carries `reqRef` and
+    /// `reqSession` only when a request ended the order (a cancel): that
+    /// request's number, and the session that sent it.
     #[schema(value_type = Vec<Object>)]
     pub reports: Vec<Value>,
 }
@@ -886,7 +888,8 @@ pub struct MassCancelAnswer {
     /// The reports, in order: each cancelled order's `orderDone` (reason
     /// `massCancel`) and trigger's `triggerCancelled`, then the
     /// `massCancelReport` or `massCancelRejected`; or the edge's
-    /// `edgeReject`.
+    /// `edgeReject`. `reqRef` and `reqSession` are on the last report, not
+    /// on each `orderDone`.
     #[schema(value_type = Vec<Object>)]
     pub reports: Vec<Value>,
 }
@@ -1941,7 +1944,7 @@ pub(super) async fn rest_position_mode(
     tag = "Account",
     operation_id = "setPositionMode",
     summary = "Set the account's position mode",
-    description = "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order on a derivative and no open trigger can change it, whatever session they are of; the spot balance does not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
+    description = "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
     request_body(content = PositionModeBody, example = json!({"mode": "hedge"})),
     responses(
         (status = 200, description = "The account is in this mode.", body = PositionModeBody, example = json!({"mode": "hedge"})),
@@ -1950,7 +1953,7 @@ pub(super) async fn rest_position_mode(
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
-        (status = 409, description = "The account cannot change its mode now: `OpenPosition` (a derivative position is open), `LiveOrder` (an order on a derivative is live), `OpenTrigger` (a trigger is open); the mode stays as it was. Or the session: `SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "OpenPosition"})),
+        (status = 409, description = "The account cannot change its mode now: `OpenPosition` (a derivative position is open), `LiveOrder` (an order on a derivative is live), `OpenTrigger` (a trigger on a derivative is open); the mode stays as it was. Or the session: `SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "OpenPosition"})),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),

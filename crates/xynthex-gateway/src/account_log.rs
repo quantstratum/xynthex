@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use xynthex_core::ledger::{
-    LedgerError, LedgerInput, Legs, Position, Side as LedgerSide, apply_adl_to_position,
-    apply_to_position,
+    LedgerError, LedgerInput, Legs, Position, PositionSide, Side as LedgerSide,
+    apply_adl_to_position, apply_to_position,
 };
 use xynthex_core::orders::Side;
 use xynthex_core::outputs::{CoreOutput, Liquidity};
@@ -96,12 +96,17 @@ pub struct CashEntry {
     pub kind: CashKind,
     /// The instrument's symbol.
     pub symbol: String,
+    /// The leg settled, for a hedged account's position at its expiry (ADR
+    /// 0028): a row per open leg. `None` for a net amount.
+    pub leg: Option<PositionSide>,
     /// The position, signed lots: held at the funding, closed by the
     /// settlement.
     pub lots: i64,
     /// A settlement's price; `None` for funding.
     pub price: Option<Decimal>,
-    /// The cash moved to the account in quanta (negative: paid).
+    /// The cash moved to the account in quanta (negative: paid). For a leg
+    /// what it settled for on its own: with the realised amounts of the
+    /// leg's fills it adds up to what the leg earned.
     pub amount: i128,
 }
 
@@ -341,6 +346,7 @@ impl AccountLog {
                             index,
                             kind: CashKind::Funding,
                             symbol: self.symbol(instrument),
+                            leg: None,
                             lots: self
                                 .positions
                                 .get(&(flow.account, instrument))
@@ -352,15 +358,16 @@ impl AccountLog {
                 }
                 VenueOutput::Expiry(e) => {
                     for s in &e.settlements {
-                        for row in s.rows.iter().filter(|r| external(r.account)) {
+                        for row in e.closed(s).filter(|r| external(r.account)) {
                             cash.push(CashEntry {
                                 account: row.account,
                                 index,
                                 kind: CashKind::Settlement,
                                 symbol: self.symbol(s.instrument),
+                                leg: row.leg,
                                 lots: row.q,
                                 price: Some(s.price),
-                                amount: row.transfer,
+                                amount: row.amount,
                             });
                         }
                         self.positions.retain(|(_, i), _| *i != s.instrument);
@@ -373,6 +380,7 @@ impl AccountLog {
                         index,
                         kind: CashKind::CarrySettled,
                         symbol: c.symbol.clone(),
+                        leg: None,
                         lots: c.q,
                         price: Some(c.price),
                         amount: c.cash,
@@ -435,6 +443,181 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(rows);
+        }
+    }
+
+    /// One external account, with no session.
+    struct One(AccountId, Arc<crate::reports::AccountStore>);
+
+    impl SessionDirectory for One {
+        fn account_of(&self, _: xynthex_types::SessionId) -> Option<AccountId> {
+            None
+        }
+        fn live(
+            &self,
+            _: AccountId,
+        ) -> Vec<(
+            xynthex_types::SessionId,
+            crate::outbound::Outbound<Arc<Record>>,
+        )> {
+            Vec::new()
+        }
+        fn store(&self, account: AccountId) -> Option<Arc<crate::reports::AccountStore>> {
+            (account == self.0).then(|| Arc::clone(&self.1))
+        }
+        fn take_request(&self, _: u64) -> Option<crate::reports::Request> {
+            None
+        }
+    }
+
+    /// ADR 0028: a long of 2 from 100 and a short of 1 from 110 that expire
+    /// at 120 earned 30: the net position booked 10 at the crossing, which no
+    /// fill shows, and 20 at the expiry. The history has a row per leg, 40
+    /// and -10, so it adds up; a matched pair, which has no net row, too.
+    #[test]
+    fn the_history_of_a_hedged_expiry_adds_up_to_what_it_earned() {
+        use xynthex_core::ledger::{LegSettlement, SettlementRecord, SettlementRow};
+        use xynthex_core::lifecycle::ExpiryRecord;
+        use xynthex_core::outputs::Fill;
+        use xynthex_types::{
+            AssetCode, CashQuantum, DatedTerms, ExecId, FeeScheduleId, InstrumentSpec, Lots,
+            OrderId, Seq, SimDuration, Ticks, TradeId,
+        };
+        const USDC: i128 = 1_000_000;
+        let (account, future) = (AccountId(1), InstrumentId(7));
+        let expiry = SimTime(1_806_048_000_000_000_000);
+        let mut spec = InstrumentSpec {
+            id: future,
+            symbol: String::new(),
+            kind: InstrumentKind::Future,
+            underlying: AssetCode::new("XYZ").unwrap(),
+            quote: AssetCode::new("USDC").unwrap(),
+            settlement: AssetCode::new("USDC").unwrap(),
+            contract_size: Decimal::ONE,
+            tick: Decimal::new(1, 2),
+            lot: Decimal::ONE,
+            min_qty: Lots(1),
+            max_qty: Lots(1_000),
+            fee_schedule: FeeScheduleId(0),
+            dated: Some(DatedTerms {
+                expiry,
+                listing_time: SimTime(0),
+                settlement_window: SimDuration::from_millis(1_800_000).unwrap(),
+                date_key: None,
+            }),
+        };
+        spec.symbol = spec.canonical_symbol().unwrap();
+        let spec = spec.validate(CashQuantum::MICRO).unwrap();
+        let fill = |seq: u64, side: Side, price: u128, qty: u64, leg: PositionSide| {
+            VenueOutput::Core(CoreOutput::Fill(Fill {
+                exec: ExecId {
+                    seq: Seq(seq),
+                    index: 0,
+                },
+                trade: TradeId(seq),
+                order: OrderId(seq),
+                account,
+                instrument: future,
+                side,
+                liquidity: Liquidity::Taker,
+                price: Ticks(price),
+                qty: Lots(qty),
+                leaves: Lots(0),
+                fee: 0,
+                leg: Some(leg),
+            }))
+        };
+        // The long's lots, the net row and the two legs' amounts.
+        for (long, net, amounts) in [
+            (2_i64, Some(20 * USDC), [40 * USDC, -10 * USDC]),
+            (1, None, [20 * USDC, -10 * USDC]),
+        ] {
+            let sink = Collect::default();
+            let mut log = AccountLog::new(Box::new(sink.clone()));
+            log.define(spec.clone());
+            log.set_hedged([account]);
+            let dir = One(account, Arc::new(crate::reports::AccountStore::new(16)));
+            let qty = long.unsigned_abs();
+            let opened = [
+                fill(1, Side::Buy, 10_000, qty, PositionSide::Long),
+                fill(2, Side::Sell, 11_000, 1, PositionSide::Short),
+            ];
+            for (seq, out) in (1..).zip(&opened) {
+                log.on_committed(&dir, seq, SimTime(seq), [out]);
+            }
+            let price = Decimal::from(120);
+            let leg = |leg, q: i64, basis: i128, amount| LegSettlement {
+                account,
+                instrument: future,
+                leg,
+                q,
+                basis,
+                transfer: amount,
+                realised: amount,
+            };
+            let out = VenueOutput::Expiry(ExpiryRecord {
+                expiry,
+                price,
+                samples: 1,
+                fixings: Vec::new(),
+                carried: None,
+                stale_count: 0,
+                settlements: vec![SettlementRecord {
+                    seq: Seq(3),
+                    t: expiry,
+                    instrument: future,
+                    expiry,
+                    price,
+                    rows: net
+                        .map(|transfer| SettlementRow {
+                            account,
+                            q: long - 1,
+                            basis: 100 * USDC,
+                            transfer,
+                            realised: transfer,
+                        })
+                        .into_iter()
+                        .collect(),
+                }],
+                legs: vec![
+                    leg(
+                        PositionSide::Long,
+                        long,
+                        i128::from(long) * 100 * USDC,
+                        amounts[0],
+                    ),
+                    leg(PositionSide::Short, -1, -110 * USDC, amounts[1]),
+                ],
+            });
+            log.on_committed(&dir, 3, expiry, [&out]);
+            let rows = sink.0.lock().unwrap();
+            let fills: i128 = rows
+                .iter()
+                .flat_map(|r| r.fills.iter().map(|f| f.realised))
+                .sum();
+            assert_eq!(fills, 0, "both fills open a leg");
+            let told: Vec<_> = rows[2]
+                .cash
+                .iter()
+                .map(|c| (c.kind, c.leg, c.lots, c.amount))
+                .collect();
+            assert_eq!(
+                told,
+                [
+                    (
+                        CashKind::Settlement,
+                        Some(PositionSide::Long),
+                        long,
+                        amounts[0]
+                    ),
+                    (
+                        CashKind::Settlement,
+                        Some(PositionSide::Short),
+                        -1,
+                        amounts[1]
+                    ),
+                ]
+            );
         }
     }
 

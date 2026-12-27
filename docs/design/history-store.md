@@ -251,9 +251,14 @@ beside the market rows:
   ECON 10.3) and `report`, the frame `GET /api/v1/fills` served, so an
   earlier run's page is the page that run gave.
 - `cash(account, run_id, seq, idx, kind, symbol, t, lots, price,
-  amount)`: each funding payment (`funding`), settlement at expiry
-  (`settlement`) and carried position settled at the run change
-  (`carrySettled`).
+  amount, position_side)`: each funding payment (`funding`), settlement
+  at expiry (`settlement`) and carried position settled at the run change
+  (`carrySettled`). `position_side` is `long` or `short` for a leg of a
+  hedged account settled at its expiry, a row per open leg (ADR 0028),
+  and empty for a net amount; it is part of the unique key. A file
+  written before the column has its table copied into the new one when the
+  writer opens it, with no new schema version: an earlier build reads and
+  writes either.
 - `account_runs(account, run_id, latest, pruned)`: an account's last
   fill `acct_seq` of a run (a page's `latest`) and how far retention cut
   that run (a page's `oldest`).

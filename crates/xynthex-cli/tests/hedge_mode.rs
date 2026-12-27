@@ -5,8 +5,10 @@
 //! order and a trigger on a leg, closes one leg and part of the other, and
 //! ends the run. The next run starts in hedge mode with the leg it held;
 //! the one after it, with nothing held, is in hedge mode still, and goes
-//! back to one way once no order and no trigger is open. Every run's files
-//! replay to its hashes, the mode changes included.
+//! back to one way once no order and no trigger is open. In a run of its
+//! own an account with both legs open falls below its maintenance margin
+//! and is liquidated on the larger one. Every run's files replay to its
+//! hashes, the mode changes included.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -307,6 +309,18 @@ where
     T: Send + 'static,
     F: Future<Output = T>,
 {
+    operated(cfg, |addr, _| probe(addr))
+}
+
+/// [`run`], whose `probe` gets the operator's controls too.
+fn operated<T, F>(
+    cfg: &ServeConfig,
+    probe: impl FnOnce(SocketAddr, Sender<Control>) -> F + Send + 'static,
+) -> T
+where
+    T: Send + 'static,
+    F: Future<Output = T>,
+{
     let (tx, rx) = channel();
     let (ready_tx, ready_rx) = channel::<Vec<(Protocol, SocketAddr)>>();
     let stop: Sender<Control> = tx.clone();
@@ -323,7 +337,7 @@ where
                 .enable_all()
                 .build()
                 .expect("runtime")
-                .block_on(probe(addr))
+                .block_on(probe(addr, stop.clone()))
         }));
         stop.send(Control::Stop).expect("stop");
         out
@@ -747,6 +761,130 @@ fn hedge_mode_over_rest_and_ws_and_across_runs() {
         let one = rows(addr, |r| !r.is_empty()).await;
         assert_eq!(held(&one), [(perp.to_string().as_str(), "1")]);
         assert!(one[0].get("positionSide").is_none(), "{one:?}");
+    });
+    let _ = std::fs::remove_dir_all(&runs);
+}
+
+/// ADR 0028: a hedged account with a long of 8 and a short of 2 whose
+/// equity falls to half its maintenance margin (the operator withdraws the
+/// rest) is liquidated over the wire: `liquidationStatus`, fills that name
+/// no leg and are the venue's, and `position` updates of the long leg only.
+/// The short leg is untouched, on the WebSocket and over REST.
+#[test]
+fn a_liquidation_of_a_hedged_account_is_told_by_its_larger_leg() {
+    let runs = runs_dir("liquidation");
+    let mut cfg = config(&runs, "n", false);
+    cfg.scenario = cfg.scenario.with_live_liquidation();
+    let perp = id_of(&cfg, PERP);
+    operated(&cfg, move |addr, operator| async move {
+        let (long, short) = (format!("{perp}:long"), format!("{perp}:short"));
+        let (code, _) = set_mode(addr, "hedge").await;
+        assert_eq!(code, 200);
+        let mut cl = 0;
+        for (side, qty, leg) in [("buy", "8", "long"), ("sell", "2", "short")] {
+            trade(
+                addr,
+                &mut cl,
+                json!({"instrument": perp, "side": side, "qty": qty, "positionSide": leg}),
+            )
+            .await;
+        }
+        rows(addr, |r| {
+            held(r) == [(long.as_str(), "8"), (short.as_str(), "-2")]
+        })
+        .await;
+        let (mut ws, _) = Ws::connect(addr).await;
+        ws.send(json!({"type": "openSession", "id": 1, "cod": "off"}))
+            .await;
+        ws.next("sessionInfo").await;
+        let view = ws
+            .until(|v| {
+                v["type"] == "collateral" && v["positions"].as_array().is_some_and(|p| p.len() == 2)
+            })
+            .await;
+        let quanta = |v: &Value| v.as_str().expect("quanta").parse::<i128>().expect("quanta");
+        let (equity, mm) = (quanta(&view["equity"]), quanta(&view["mm"]));
+        assert!(mm > 0 && equity > mm, "{view}");
+        operator
+            .send(Control::AccountAdjust(xynthex_core::venue::AccountAdjust {
+                account: ACCOUNT,
+                cash: mm / 2 - equity,
+                base: 0,
+            }))
+            .expect("the run is up");
+
+        let before = ws.seen.len();
+        let ended = tokio::time::timeout(
+            BOUND,
+            ws.until(|v| v["type"] == "liquidationStatus" && v["state"] == "ended"),
+        )
+        .await;
+        let ended = ended.unwrap_or_else(|_| {
+            let told: Vec<&Value> = ws.seen[before..]
+                .iter()
+                .filter(|v| v["type"] != "runStatus" && v["type"] != "heartbeat")
+                .take(12)
+                .collect();
+            panic!("no end in time after {view}: {told:?}")
+        });
+        assert_eq!(ended["outcome"], "recovered", "{ended}");
+        // Its fills: the venue's, on no leg, all sells of the perpetual.
+        let fills: Vec<&Value> = ws.seen[before..]
+            .iter()
+            .filter(|v| v["type"] == "fill")
+            .collect();
+        assert!(!fills.is_empty(), "{:?}", &ws.seen[before..]);
+        let mut sold = 0;
+        for f in fills {
+            assert_eq!(
+                (&f["instrument"], &f["side"], &f["session"]),
+                (&json!(perp), &json!("sell"), &json!(0)),
+                "{f}"
+            );
+            assert!(f.get("positionSide").is_none(), "{f}");
+            sold += quanta(&f["qty"]);
+        }
+        assert!((1..=6).contains(&sold), "within the net position: {sold}");
+        let left = (8 - sold).to_string();
+        // The view's update may follow the reports.
+        let shown = |v: &Value| v["type"] == "position" && v["lots"] == left;
+        if !ws.seen[before..].iter().any(shown) {
+            ws.until(shown).await;
+        }
+        let moved: Vec<&Value> = ws.seen[before..]
+            .iter()
+            .filter(|v| v["type"] == "position")
+            .collect();
+        assert!(
+            moved.iter().all(|p| p["positionId"] == json!(long)),
+            "{moved:?}"
+        );
+        assert_eq!(moved.last().expect("the long")["lots"], left, "{moved:?}");
+
+        // The same over REST, with the smaller leg as it was.
+        let after = rows(addr, |r| held(r).first() == Some(&(long.as_str(), &left))).await;
+        assert_eq!(
+            held(&after),
+            [(long.as_str(), left.as_str()), (short.as_str(), "-2")]
+        );
+        assert_eq!(after[1]["realised"], "0", "{after:?}");
+        let (_, account) = rest(
+            addr,
+            "GET",
+            "/api/v1/account",
+            "/api/v1/account",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(
+            (
+                &account["positionMode"],
+                &account["positionCount"],
+                &account["liquidation"]["state"]
+            ),
+            (&json!("hedge"), &json!(2), &json!("ended")),
+            "{account}"
+        );
     });
     let _ = std::fs::remove_dir_all(&runs);
 }

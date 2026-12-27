@@ -170,7 +170,8 @@ an expiry settles it at that instant:
   size): a long receives it, a short pays it. Your account view gets a
   `settled` update per position (and the row in `settled` of `GET
   /api/v1/account`): `lots` before the close, the `price` and the
-  `cash` booked.
+  `cash` booked. An account in hedge mode gets one per open leg, with
+  `positionSide` and that leg's own result.
 - The instruments turn `Expired` (`instrumentStatus`) and their books
   close. An order on an expired instrument is rejected `NotActive`; an
   instrument id that this run never listed is `UnknownInstrument`.

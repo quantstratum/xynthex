@@ -457,7 +457,7 @@ pub struct Liquidation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(
-    description = "A position closed by its instrument's expiry, or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`)."
+    description = "A position closed by its instrument's expiry (one row per open leg for an account in hedge mode, with `positionSide`), or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`)."
 )]
 pub struct SettledRow {
     /// The input of the expiry; at the run change, the run's first input.
@@ -467,13 +467,22 @@ pub struct SettledRow {
     /// The instrument id; `0` for a position settled at the run change
     /// (this run does not list its instrument: `atRunStart` names it).
     pub instrument: u32,
+    /// The leg closed, `long` or `short`, for an account in hedge mode
+    /// (ADR 0028); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<crate::openapi::PositionSide>, nullable = false)]
+    pub position_side: Option<String>,
     /// The position closed, in lots, signed (its side).
     pub lots: SignedLots,
     /// The settlement price, as published; at the run change, the index
     /// the previous run ended at.
     pub price: Published,
     /// The cash it moved to the account, in quanta (negative when paid).
-    /// At the run change it is already in the run's opening balance.
+    /// For a leg, what it settled for on its own: a future's profit or loss
+    /// against the leg's entry, an option's exercise cash. The rows of both
+    /// legs of a future can add up to more or less than the cash moved: a
+    /// fill that opened a leg against the other one already moved the
+    /// difference. At the run change it is already in the run's opening balance.
     pub cash: Signed,
     /// Present only for a position carried from the previous run and
     /// settled at the run change (ADR 0026): its instrument's symbol in

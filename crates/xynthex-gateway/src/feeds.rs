@@ -1485,6 +1485,7 @@ mod oi_tests {
             fixings: vec![],
             carried: None,
             stale_count: 0,
+            legs: Vec::new(),
             settlements: vec![SettlementRecord {
                 seq: Seq(9),
                 t,
@@ -1918,6 +1919,7 @@ mod oi_tests {
             fixings: vec![Decimal::ONE],
             carried: None,
             stale_count: 0,
+            legs: Vec::new(),
             settlements: vec![SettlementRecord {
                 seq: Seq(5),
                 t: SimTime(5),

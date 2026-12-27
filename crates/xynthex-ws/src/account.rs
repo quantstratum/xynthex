@@ -165,6 +165,7 @@ impl AccountView {
             seq: Digits(s.seq),
             t: Digits(s.t.0),
             instrument: s.instrument.0,
+            position_side: s.leg.map(|l| render::position_side(l).to_owned()),
             lots: SignedLots(s.lots),
             price: Published::from(s.price),
             cash: Signed(s.cash),
@@ -402,8 +403,9 @@ impl AccountView {
             // Its frame is the connection's to write (`OrderConn::drain`),
             // since the session's reports may have carried it.
             VenueOutput::PositionModeChanged(change) => self.hedged = change.hedge,
-            // Its legs follow in the same input.
-            VenueOutput::Carried(_) if self.hedged => {}
+            // A derivative of a hedged account: its legs follow in the same
+            // input. A spot position has none.
+            VenueOutput::Carried(_) if r.legs.is_some() => {}
             VenueOutput::Core(CoreOutput::Fill(f)) => {
                 let now = self.positions.get(&f.instrument.0).copied().unwrap_or(0);
                 let qty = i64::try_from(f.qty.0).unwrap_or(i64::MAX);
@@ -427,6 +429,7 @@ impl AccountView {
                     seq: Digits(seq),
                     t: Digits(t),
                     instrument: 0,
+                    position_side: None,
                     lots: SignedLots(c.q),
                     price: Published::from(c.price),
                     cash: Signed(c.cash),
@@ -440,16 +443,18 @@ impl AccountView {
             }
             VenueOutput::Expiry(e) => {
                 // The record holds this account's rows only (the hub's
-                // routing): one `settled` each, then the position clears.
+                // routing): one `settled` each, one per leg in hedge mode,
+                // then the position clears.
                 for s in &e.settlements {
-                    for row in &s.rows {
+                    for row in e.closed(s) {
                         let settled = SettledRow {
                             seq: Digits(seq),
                             t: Digits(t),
                             instrument: s.instrument.0,
+                            position_side: row.leg.map(|l| render::position_side(l).to_owned()),
                             lots: SignedLots(row.q),
                             price: Published::from(s.price),
-                            cash: Signed(row.transfer),
+                            cash: Signed(row.amount),
                             at_run_start: None,
                         };
                         if self.settled.len() == xynthex_gateway::reports::MAX_SETTLED {
@@ -749,9 +754,10 @@ mod tests {
 
     /// ADR 0028: each output of a hedged account that moves a leg is one
     /// `position` update of that leg; the snapshot has a row per open leg,
-    /// and a matched pair's expiry clears both with nothing settled.
+    /// and a matched pair's expiry is a `settled` a leg before both clear.
     #[test]
     fn a_hedged_account_has_a_position_a_leg() {
+        use xynthex_core::ledger::{LegSettlement, PositionSide};
         use xynthex_core::lifecycle::ExpiryRecord;
         let mut v = AccountView::new().with_legs(true, []);
         let mut apply = |seq, output, long, short| -> Vec<serde_json::Value> {
@@ -798,6 +804,17 @@ mod tests {
             fixings: vec![price],
             carried: None,
             stale_count: 0,
+            legs: [(PositionSide::Long, 4, 80), (PositionSide::Short, -4, -40)]
+                .map(|(leg, q, transfer)| LegSettlement {
+                    account: AccountId(100),
+                    instrument: InstrumentId(42),
+                    leg,
+                    q,
+                    basis: 0,
+                    transfer,
+                    realised: transfer,
+                })
+                .to_vec(),
             settlements: vec![xynthex_core::ledger::SettlementRecord {
                 seq: Seq(3),
                 t: SimTime(30),
@@ -808,15 +825,62 @@ mod tests {
             }],
         };
         let up = v.apply(&rec(3, VenueOutput::Expiry(expiry), None));
-        assert!(
-            matches!(
-                &up[..],
-                [OrderServer::Position { lots: a, .. }, OrderServer::Position { lots: b, .. }]
-                    if a.0 == 0 && b.0 == 0
-            ),
-            "{up:?}"
+        let told: Vec<_> = up
+            .iter()
+            .map(|f| serde_json::to_value(f).expect("json"))
+            .map(|f| {
+                (
+                    f["type"].clone(),
+                    f["positionSide"].clone(),
+                    f["lots"].clone(),
+                    f["cash"].clone(),
+                )
+            })
+            .collect();
+        let row = |ty: &str, side: &str, lots: &str, cash: Option<&str>| {
+            (ty.into(), side.into(), lots.into(), cash.into())
+        };
+        assert_eq!(
+            told,
+            [
+                row("settled", "long", "4", Some("80")),
+                row("settled", "short", "-4", Some("-40")),
+                row("position", "long", "0", None),
+                row("position", "short", "0", None),
+            ]
         );
         assert_eq!(v.answer().position_count, 0);
+    }
+
+    /// ADR 0028: a view older than the run's opening shows a hedged
+    /// account's carried spot position; a carried derivative is shown by
+    /// its legs, whose record follows.
+    #[test]
+    fn a_hedged_accounts_carried_spot_position_is_shown() {
+        use xynthex_core::ledger::CarriedPosition;
+        let mut v = AccountView::new().with_legs(true, []);
+        let carried = |instrument| {
+            VenueOutput::Carried(CarriedPosition {
+                account: AccountId(100),
+                instrument: InstrumentId(instrument),
+                q: 5,
+                basis: 0,
+            })
+        };
+        let spot = v.apply(&rec(1, carried(1), None));
+        let spot: Vec<_> = spot
+            .iter()
+            .map(|f| serde_json::to_value(f).expect("json"))
+            .collect();
+        assert_eq!(spot.len(), 1, "{spot:?}");
+        assert_eq!(
+            (&spot[0]["type"], &spot[0]["instrument"], &spot[0]["lots"]),
+            (&"position".into(), &1.into(), &"5".into())
+        );
+        let mut perp = rec(2, carried(42), None);
+        perp.legs = Some(LegLots { long: 7, short: -2 });
+        assert!(v.apply(&perp).is_empty());
+        assert_eq!(v.answer().position_count, 1);
     }
 
     /// ADR 0026: a carried position settled at the run change is one

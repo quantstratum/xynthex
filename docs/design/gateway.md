@@ -345,7 +345,8 @@ Rules:
 4. pushes the item into the event queue:
    - class 0 kinds (`SessionOpen`, `SpeedChange`, `Stop`) by
      `push_control` at `t_adm`;
-   - class 3 kinds (`Command`, `SessionClose`) by `push_arrival` at
+   - class 3 kinds (`Command`, a position mode change among them, and
+     `SessionClose`) by `push_arrival` at
      `t_adm + L`, where `L` is the inbound latency declared for the
      session's account (section 7.1);
 5. writes one `diag/driver.jsonl` admission line per item: `trace`, the
@@ -2850,7 +2851,8 @@ per transport FIXP number, a per connection WS `reqId`) names a request
 only together with the session that sent it; `reqRef` is 0 when the
 request came over another dialect (its reference is not an SBE or WS
 one). The report of a requested cancel (`OrderDone`) carries them in the
-JSON form only, and only when a request ended the order; SBE's template
+JSON form only (`orderDone` over WS and in the `reports` of a REST
+answer), and only when a request ended the order; SBE's template
 114 has no such fields yet, so an SBE client matches it by `orderId`. `session` is the record's
 `owner_session`: 0 for the venue (a liquidation order, an `AdlClose`),
 and the requesting session for a reject on an unknown order, which
@@ -3467,15 +3469,22 @@ Building the client showed what the list above left open:
   holds the sum.
 - Settlements (XM8-18): when an instrument expires, the account view
   sends one `settled {seq, t, instrument, lots, price, cash}` per
-  position it closed, then the `position` update that clears it (one
-  per open leg in hedge mode; a matched pair settles nothing and has no
-  `settled`).
+  position it closed, then the `position` update that clears it. In
+  hedge mode there is one of each per open leg, a matched pair's
+  included, the `settled` with its `positionSide` and the leg's own
+  `cash`.
   `lots` is the position closed (signed, its side), `price` the
   settlement price `A_T` as published, `cash` the amount moved to the
   account (quanta, negative when paid): a future's realised amount, an
   option's exercise cash, 0 for an option that expired out of the
-  money. They come from the expiry's settlement record, which the hub
-  routes to each account with its own rows only. The account snapshot
+  money. For a leg `cash` is what it settled for on its own, against its
+  own entry, so with the `realised` of its fills it adds up to what the
+  leg earned. For a future it is not the cash moved at the expiry: that
+  is the net position's, which had realised its part already when a fill
+  opened one leg against the other. A long of 2 from 100 and a short of 1
+  from 110 that expire at 120 are two rows, 40 and -10; the ledger moves
+  20 at the expiry and moved 10 at the crossing. They come
+  from the expiry's settlement record, which the hub routes to each account with its own rows only. The account snapshot
   carries the last 64 as `settled` (oldest first, omitted when none),
   so a reload shows them. A position carried from the previous run whose
   instrument expired between the runs (ADR 0026, point 5) is settled
@@ -3584,17 +3593,27 @@ short leg in each derivative, and the wire names them:
   `{"type":"setPositionMode","reqId","mode"}`, answered by
   `positionModeChanged {reqRef, reqSession, mode}` or
   `positionModeRejected {reqRef, reqSession, reason}` (`OpenPosition`,
-  `LiveOrder`, `OpenTrigger` or `UnknownAccount`), both with the header
+  `LiveOrder`, `OpenTrigger` or `UnknownAccount`; an order or a trigger
+  on the spot book does not count), both with the header
   of a report and `session` 0 on the change, which belongs to the
   account. Every other session of the account and every account view
   hears the change too, a connection with both once. Setting the mode the
   account already has is answered `positionModeChanged`. An unknown mode
   is `edgeReject` `Unsupported`. It takes an order entry token (issue
   #27) as an order does.
-- **On the tape** the change is the class 0 input `PositionMode`, at the
+- **On the tape** the change is the class 3 input `PositionMode`, at the
   instant an order admitted with it would have: after the session's
-  earlier commands, and before an order of the same instant. Replay
-  applies it as any input.
+  earlier commands and before its later ones, also when one drain admits
+  them all. Replay applies it as any input.
+- **What was realised.** The history's rows, the settlements and
+  `previousRun` count by leg. The history keeps the leg of a settlement
+  (`cash.position_side`). `previousRun.realised` is what the legs
+  realised in the run, plus what the net positions did before the mode
+  was set, so a pair opened in one run and closed in the next counts its
+  profit once. A pair whose instrument expired between the runs is
+  settled as its net position (one `atRunStart` row, or none for a
+  matched pair); what the crossing had realised is then added to that
+  `previousRun`, since no later run counts it.
 - **FIX and SBE** have no field for the leg yet (ADR 0028, step 3). An
   order of theirs on a derivative of a hedged account is refused by the
   core and reported `Unsupported` (12.1), a trigger `Invalid`; cancels,
