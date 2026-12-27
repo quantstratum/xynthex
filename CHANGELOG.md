@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.77] - 2026-12-27
+
 ### Fixed
 
 - In hedge mode the Stop tab's TP/SL picks Long or Short in place of Open and Close, and its text and button name it
