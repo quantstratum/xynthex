@@ -55,11 +55,12 @@
 .selector > :last-child {
   color: var(--text-muted);
 }
-/* A dated contract's short name on a phone (QA N130). */
+/* A dated contract's short name, up to the width where the symbol stops
+   giving way to the rest of the bar (QA N130, N133). */
 .symbolBrief {
   display: none;
 }
-@media (width < 540px) {
+@media (width < 640px) {
   .symbolFull {
     position: absolute;
     width: 1px;
