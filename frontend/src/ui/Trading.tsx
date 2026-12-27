@@ -1358,7 +1358,7 @@ export function TicketPanel({
                 {liqWarning}
               </p>
             )}
-            {/* The last result on one line of its own, kept when empty, so no
+            {/* The last result in a room of its own, kept when empty, so no
             control of the ticket moves when an order is sent, accepted, filled,
             rejected or cancelled (QA 59): the ticket is pinned under the book
             at its own height, so a taller note pushed every control up. The
@@ -2239,7 +2239,10 @@ function endedNote(orders: OrdersClient, orderId: bigint): string | null {
   return h.reason === null || h.reason === 'requested' ? h.status : `${h.status}: ${h.reason}`;
 }
 
-/** What a request's note says: its ClOrdId and session, and its state. */
+/**
+ * What a request's note says: its state, what to do about it, and last its
+ * ClOrdId and session, which only a report needs (QA N132).
+ */
 function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): string {
   const who = `ClOrdId ${r.clOrdId.toString()}, session ${r.session ?? 'none'}`;
   switch (r.state) {
@@ -2258,12 +2261,12 @@ function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): st
     }
     case 'rejected': {
       const { text, code } = rejectText(r.reason ?? '');
-      return `Rejected (${who}): ${text}${code === null ? '' : ` · ${code}`}`;
+      return `Rejected: ${text}${code === null ? '' : ` · ${code}`} (${who})`;
     }
     case 'unconfirmed':
-      return `Not confirmed (${who}): no answer before the session ended or it was dismissed; check the open orders`;
+      return `Not confirmed: no answer before the session ended or it was dismissed; check the open orders (${who})`;
     case 'ended':
-      return `Order ended (${who}): ${r.reason ?? ''}${r.detail === null ? '' : ` (then ${r.detail})`}`;
+      return `Order ended: ${r.reason ?? ''}${r.detail === null ? '' : ` (then ${r.detail})`} (${who})`;
   }
 }
 

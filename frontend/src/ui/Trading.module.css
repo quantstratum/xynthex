@@ -352,26 +352,35 @@ table td.sideCell {
   margin: 0;
   padding: 6px 12px 0;
 }
-/* The ticket's last result (QA 59): one line, kept when empty, so the
-   ticket's height never changes with what it says; the rest is in the
-   line's title. */
+/* The ticket's last result (QA 59): a room kept when empty, so the
+   ticket's height never changes with what it says. Two lines, and three in
+   the narrow layouts, so a refusal reads whole with what to do about it
+   without the title, which needs a mouse (QA N132). */
 .statusLine {
+  --lines: 2;
   display: flex;
   flex: none;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
-  height: 16px;
+  height: calc(var(--lines) * 16px);
   min-width: 0;
   margin: 0;
   font-size: 12px;
   line-height: 16px;
 }
 .statusText {
+  display: -webkit-box;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--lines);
+}
+@media (width < 900px) {
+  .statusLine {
+    --lines: 3;
+  }
 }
 /* An order with no answer: what to do, in full, over the rows above Send and
    out of the flow, so no control moves (QA N89). */
