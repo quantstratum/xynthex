@@ -129,4 +129,10 @@ describe('N143: the focus follows the login card', () => {
     render(gate({ resume: { label: 'Resume it', onResume: () => undefined } }));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Resume it' }));
   });
+
+  it('not when a reload finds an account to resume: nobody pressed anything', () => {
+    const view = render(gate({}));
+    view.rerender(gate({ resume: { label: 'Resume it', onResume: () => undefined } }));
+    expect(document.activeElement).toBe(document.body);
+  });
 });
