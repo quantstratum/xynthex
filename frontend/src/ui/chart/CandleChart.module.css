@@ -318,6 +318,18 @@
 .orderTag[data-edge] {
   border-style: dashed;
 }
+.tagLegShort {
+  display: none;
+}
+@media (width < 640px) {
+  .orderTag:not([data-edge]) .tagAt,
+  .orderTag[data-edge] .tagLeg {
+    display: none;
+  }
+  .orderTag[data-edge] .tagLegShort {
+    display: inline;
+  }
+}
 .orderTag[data-side='buy'] {
   --tone: var(--buy-default);
   --tone-text: var(--buy-text);

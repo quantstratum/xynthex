@@ -78,7 +78,8 @@ import {
 import type { InstrumentId } from '../../wire/messages';
 import { underlyingStep } from '../contract';
 import { useStoreKey } from '../hooks';
-import { namesLeg } from '../legs';
+import type { OrderSide, PositionSide } from '../../wire/orders';
+import { legText, namesLeg } from '../legs';
 import { cancelName, triggerShort } from '../triggerText';
 import { Icon } from '../Icon';
 import { signTone } from '../tone';
@@ -1627,6 +1628,7 @@ function Canvas({
               { bottom: lg.offsetTop + lg.offsetHeight, right: lg.offsetLeft + lg.offsetWidth },
               el.current?.clientWidth ?? 0,
               x.chart.priceScale('right').width(),
+              namesLeg(orders.account, i) ? LEG_TAG_ROOM_PX : ORDER_TAG_ROOM_PX,
             );
       for (const o of chartOrders(orders, store, i)) {
         const at = x.candles.priceToCoordinate(priceGeometry(o.price, scale));
@@ -1788,7 +1790,20 @@ function Canvas({
               maxWidth: `calc(100% - ${String(frame.axis + 8)}px)`,
             }}
           >
-            <span className={ui.num}>{t.text}</span>
+            {t.parts === null ? (
+              <span className={ui.num}>{t.text}</span>
+            ) : (
+              <span className={ui.num}>
+                {t.edge === 'above' ? '↑ ' : t.edge === 'below' ? '↓ ' : ''}
+                {t.parts.what} <span className={styles.tagLeg}>{t.parts.leg}</span>
+                {/* On a phone, out of view the leg gives way; in view, the
+                    price, which the axis shows at the line. */}
+                <span className={styles.tagLegShort}>
+                  {t.parts.leg.replace('long', 'L').replace('short', 'S')}
+                </span>
+                <span className={styles.tagAt}> {t.parts.at}</span>
+              </span>
+            )}
             <button
               type="button"
               className={styles.cancelTag}
@@ -1856,8 +1871,10 @@ interface ChartOrder {
   readonly price: Ticks;
   /** The cancel button's name. */
   readonly label: string;
-  /** The tag: "LMT BUY 5 @ 990.00", "SL SELL 1 @ 990.00". */
+  /** The tag: "LMT BUY 5 @ 990.00", "SL SELL 1 close long @ 990.00". */
   readonly text: string;
+  /** The tag's parts on a hedged account, whose leg makes it long for a phone (QA N146). */
+  readonly parts: { readonly what: string; readonly leg: string; readonly at: string } | null;
   /** What cancels it when it is a trigger; `null` for an order. */
   readonly trigger: { readonly clOrdId: bigint; readonly session: number } | null;
 }
@@ -1868,19 +1885,36 @@ interface PlacedOrder extends ChartOrder {
   readonly edge: OrderTagEdge;
 }
 
+/** A tag's text: what it is, the leg it opens or closes when it names one, and its price. */
+function tagText(
+  what: string,
+  side: OrderSide,
+  leg: PositionSide | undefined,
+  price: string,
+): Pick<ChartOrder, 'text' | 'parts'> {
+  if (leg === undefined) return { text: `${what} @ ${price}`, parts: null };
+  const does = legText(side, leg);
+  return {
+    text: `${what} ${does} @ ${price}`,
+    parts: { what, leg: does, at: `@ ${price}` },
+  };
+}
+
 /** The open orders and triggers on `i`, a trigger at its level. */
-function chartOrders(orders: OrdersClient, store: MarketStore, i: Instrument): ChartOrder[] {
+export function chartOrders(orders: OrdersClient, store: MarketStore, i: Instrument): ChartOrder[] {
   const out: ChartOrder[] = [];
   for (const o of orders.account.openOrders()) {
     if (o.instrument !== i.id || typeof o.side !== 'string') continue;
-    const what = `${showQuantity(o.leaves, i.lot)} @ ${showPrice(o.price, i.tick)}`;
+    const qty = showQuantity(o.leaves, i.lot);
+    const price = showPrice(o.price, i.tick);
+    const leg = o.positionSide;
     out.push({
       key: `o${o.orderId.toString()}`,
       id: o.orderId,
       tone: o.side,
       price: o.price,
-      label: `Cancel ${o.side} ${what}`,
-      text: `LMT ${o.side.toUpperCase()} ${what}`,
+      label: `Cancel ${o.side} ${qty}${leg === undefined ? '' : ` ${legText(o.side, leg)}`} @ ${price}`,
+      ...tagText(`LMT ${o.side.toUpperCase()} ${qty}`, o.side, leg, price),
       trigger: null,
     });
   }
@@ -1893,7 +1927,12 @@ function chartOrders(orders: OrdersClient, store: MarketStore, i: Instrument): C
       tone: kind === 'TP' ? 'buy' : kind === 'SL' ? 'sell' : 'neutral',
       price: t.level,
       label: cancelName(store, t),
-      text: `${kind} ${t.side.toUpperCase()} ${showQuantity(t.qty, i.lot)} @ ${showPrice(t.level, i.tick)}`,
+      ...tagText(
+        `${kind} ${t.side.toUpperCase()} ${showQuantity(t.qty, i.lot)}`,
+        t.side,
+        t.positionSide,
+        showPrice(t.level, i.tick),
+      ),
       trigger: { clOrdId: t.clOrdId, session: t.session },
     });
   }
@@ -1910,6 +1949,8 @@ const ORDER_TAG_PX = 20;
  * "↑ LMT SELL 1,000 @ 1,015.00 ×" in 11 px figures, and its margins.
  */
 export const ORDER_TAG_ROOM_PX = 220;
+/** The same with the leg: "↑ LMT SELL 1,000 close short @ 1,015.00 ×". */
+const LEG_TAG_ROOM_PX = 300;
 
 /**
  * The y under which the order tags stand (QA 56): the legend's bottom when

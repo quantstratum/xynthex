@@ -9,6 +9,7 @@ import type { Instrument } from '../src/store/market';
 import type { FillEvent } from '../src/store/account';
 import { ledgerRealisedByFill } from '../src/store/ledgerFills';
 import { fillsByLeg, historyComplete, positionStats, realizedByFill } from '../src/store/pnl';
+import { chartOrders } from '../src/ui/chart/CandleChart';
 import { closable, legFor, legText } from '../src/ui/legs';
 import { PositionModeSection } from '../src/ui/PositionModeSection';
 import { settledKey } from '../src/ui/settledText';
@@ -280,6 +281,37 @@ describe('the ticket', () => {
     expect(sent('newOrder')).toMatchObject([{ side: 'sell', positionSide: 'long', qty: '300' }]);
   });
 
+  it('TP/SL on position picks the leg by name, not by the side (QA N147)', () => {
+    const { market, orders, i, sent } = venue([leg('long', '300'), leg('short', '-200')]);
+    render(<TicketPanel orders={orders} instrument={i} market={market.store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    fireEvent.change(screen.getByLabelText('trigger type'), { target: { value: 'tpsl' } });
+    expect(screen.queryByRole('group', { name: 'open or close' })).toBeNull();
+    const pick = within(screen.getByRole('group', { name: 'position to protect' }));
+    expect(screen.getByText(/^Each closes up to your long at fire time, at most 3/)).toBeTruthy();
+    fireEvent.click(pick.getByRole('button', { name: 'Short' }));
+    expect(screen.getByText(/^Each closes up to your short at fire time, at most 2/)).toBeTruthy();
+    // The side is the one that closes the leg, and picks it too.
+    const closes = screen.getByRole('button', { name: 'Buy / Close short' });
+    expect(closes.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Sell / Close long' }));
+    expect(pick.getByRole('button', { name: 'Long' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(closes);
+    fireEvent.change(screen.getByLabelText(/stop loss/i), { target: { value: '3000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Place TP/SL on short' }));
+    expect(sent('placeTrigger')).toMatchObject([{ side: 'buy', positionSide: 'short' }]);
+  });
+
+  it('TP/SL starts on the only leg held, and the other cannot be picked', () => {
+    const { market, orders, i } = venue([leg('short', '-200')]);
+    render(<TicketPanel orders={orders} instrument={i} market={market.store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    fireEvent.change(screen.getByLabelText('trigger type'), { target: { value: 'tpsl' } });
+    const long = screen.getByRole<HTMLButtonElement>('button', { name: 'Long' });
+    expect([long.disabled, long.title]).toEqual([true, 'No long position']);
+    expect(screen.getByRole('button', { name: 'Place TP/SL on short' })).toBeTruthy();
+  });
+
   it('a one way account sees no Open and Close and names no leg', () => {
     const { market, orders, i, sent } = venue([], 'oneWay');
     render(<TicketPanel orders={orders} instrument={i} market={market.store} />);
@@ -289,6 +321,31 @@ describe('the ticket', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Buy 1/ }));
     expect(sent('newOrder')).toHaveLength(1);
     expect(sent('newOrder')[0]).not.toHaveProperty('positionSide');
+  });
+});
+
+describe('the chart', () => {
+  it('its tags and their buttons say what an order does to its leg (QA N146)', () => {
+    const order = (positionSide?: 'long' | 'short') => ({
+      orderId: 9n,
+      instrument: 42,
+      side: 'sell',
+      price: 1100n,
+      leaves: 100n,
+      ...(positionSide === undefined ? {} : { positionSide }),
+    });
+    const { market, i } = venue([]);
+    const tag = (o: object) =>
+      chartOrders(
+        { account: { openOrders: () => [o], openTriggers: () => [] } } as unknown as OrdersClient,
+        market.store,
+        i,
+      )[0];
+    expect(tag(order('long'))?.text).toMatch(/^LMT SELL 1(\.00)? close long @ /);
+    expect(tag(order('long'))?.label).toMatch(/^Cancel sell 1(\.00)? close long @ /);
+    expect(tag(order('short'))?.text).toMatch(/ open short @ /);
+    expect(tag(order())?.text).toMatch(/^LMT SELL 1(\.00)? @ /);
+    expect(tag(order())?.parts).toBeNull();
   });
 });
 

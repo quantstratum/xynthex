@@ -392,7 +392,8 @@ export function TpSlFields({
         </span>
       )}
       <span className={ui.caption}>
-        Each closes up to the position at fire time, at most {capText(i, lots, qty)}.
+        Each closes up to {leg === undefined ? 'the position' : `your ${leg}`} at fire time, at most{' '}
+        {capText(i, lots, qty)}.
       </span>
       {across.length > 0 && confirm === null && (
         <strong className={ui.noticeError} role="alert">
@@ -413,7 +414,7 @@ export function TpSlFields({
           else send();
         }}
       >
-        Place TP/SL
+        Place TP/SL{leg === undefined ? '' : ` on ${leg}`}
       </button>
       {/* The form's line under Place, kept when empty (QA 78): why Place
           waits, in full; a field's problem may wrap to a second line (N16). */}
