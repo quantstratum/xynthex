@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.68] - 2026-12-27
+
 ### Fixed
 
 - The send button of an option names its expiry ("BUY 1 · 22 Jan 1300-C @ 20.00"): on a phone nothing else
