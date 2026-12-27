@@ -34,7 +34,7 @@
 
 use std::collections::BTreeMap;
 
-use xynthex_core::ledger::{Position, upnl_of};
+use xynthex_core::ledger::{Position, PositionSide, upnl_of};
 use xynthex_kernels::b76::greeks_decimal;
 use xynthex_kernels::iv::{IvParams, Right, implied};
 use xynthex_types::{
@@ -122,11 +122,82 @@ pub struct MarkForward {
     pub forward: Decimal,
 }
 
+/// The lots of a hedged account's legs in one derivative (ADR 0028), as the
+/// reports follow them: the ledger's [`Legs`](xynthex_core::ledger::Legs)
+/// with no cash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LegLots {
+    /// The long leg: never negative.
+    pub long: i64,
+    /// The short leg: never positive.
+    pub short: i64,
+}
+
+impl LegLots {
+    /// The lots of leg `side`, signed.
+    #[must_use]
+    pub const fn leg(&self, side: PositionSide) -> i64 {
+        match side {
+            PositionSide::Long => self.long,
+            PositionSide::Short => self.short,
+        }
+    }
+
+    /// The net position.
+    #[must_use]
+    pub const fn net(&self) -> i64 {
+        self.long.saturating_add(self.short)
+    }
+
+    /// True if neither leg is open.
+    #[must_use]
+    pub const fn is_flat(&self) -> bool {
+        self.long == 0 && self.short == 0
+    }
+
+    /// Books a fill of `lots`, a buy or a sell, on the leg its order names
+    /// or, for the core's own order, on the leg it closes; what a close has
+    /// over its leg goes to the other one, as in the ledger.
+    pub fn apply_fill(&mut self, leg: Option<PositionSide>, buy: bool, lots: u64) {
+        let lots = i64::try_from(lots).unwrap_or(i64::MAX);
+        let named = leg.unwrap_or(PositionSide::closing(buy));
+        let on_named = if named.closed_by(buy) {
+            lots.min(self.leg(named).saturating_abs())
+        } else {
+            lots
+        };
+        for (side, n) in [(named, on_named), (named.opposite(), lots - on_named)] {
+            let at = match side {
+                PositionSide::Long => &mut self.long,
+                PositionSide::Short => &mut self.short,
+            };
+            *at = if buy {
+                at.saturating_add(n)
+            } else {
+                at.saturating_sub(n)
+            };
+        }
+    }
+
+    /// Books an auto-deleveraging close that leaves the net position at
+    /// `net`: it closes the leg of the net side.
+    pub const fn apply_adl(&mut self, net: i64) {
+        if self.net() > 0 {
+            self.long = net.saturating_sub(self.short);
+        } else {
+            self.short = net.saturating_sub(self.long);
+        }
+    }
+}
+
 /// One position's economics in a held collateral view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionEconomics {
     /// The instrument.
     pub instrument: InstrumentId,
+    /// The leg the row is of, for a derivative of a hedged account (ADR
+    /// 0028); `None` for a net position.
+    pub leg: Option<PositionSide>,
     /// Its underlying, for the account's totals.
     pub underlying: AssetCode,
     /// The ledger's position and counters (ECON 10.3).
@@ -263,11 +334,13 @@ fn implied_vol(
     .ok()
 }
 
-/// One position's economics from its ledger position, spec, last mark and,
-/// for an option, that mark's instant and forward.
+/// One position's economics from its ledger position (a leg's, with
+/// `leg`), spec, last mark and, for an option, that mark's instant and
+/// forward.
 #[must_use]
 pub fn economics_of(
     instrument: InstrumentId,
+    leg: Option<PositionSide>,
     pos: Position,
     spec: &ValidatedSpec,
     mark: Option<Decimal>,
@@ -278,6 +351,7 @@ pub fn economics_of(
     let option = matches!(s.kind, InstrumentKind::Option { .. });
     PositionEconomics {
         instrument,
+        leg,
         underlying: s.underlying,
         position: pos,
         entry_price: entry_price(&pos, spec),
@@ -340,6 +414,46 @@ pub fn totals(positions: impl IntoIterator<Item = (AssetCode, GreekSet)>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reports' lots follow the ledger's legs, a close larger than its
+    /// leg and an ADL close included.
+    #[test]
+    fn leg_lots_follow_the_ledger() {
+        use xynthex_core::ledger::{Legs, Side};
+        use xynthex_types::Ticks;
+        let spec = option(OptionRight::Call, 100, SimTime(DAY));
+        let (mut legs, mut lots) = (Legs::default(), LegLots::default());
+        for (leg, buy, n) in [
+            (Some(PositionSide::Long), true, 5),
+            (Some(PositionSide::Short), false, 3),
+            (Some(PositionSide::Long), false, 2),
+            (Some(PositionSide::Short), true, 4),
+            (None, false, 6),
+            (None, true, 1),
+        ] {
+            let side = if buy { Side::Buy } else { Side::Sell };
+            legs.apply_fill(leg, side, Ticks(100), Lots(n), 0, &spec)
+                .unwrap();
+            lots.apply_fill(leg, buy, n);
+            assert_eq!((lots.long, lots.short), (legs.long.q, legs.short.q));
+        }
+        assert_eq!((lots.long, lots.short, lots.net()), (0, -1, -1));
+        lots.apply_fill(Some(PositionSide::Long), true, 4);
+        legs.apply_fill(
+            Some(PositionSide::Long),
+            Side::Buy,
+            Ticks(100),
+            Lots(4),
+            0,
+            &spec,
+        )
+        .unwrap();
+        legs.apply_adl(3, 2, 0).unwrap();
+        lots.apply_adl(1);
+        assert_eq!((lots.long, lots.short), (legs.long.q, legs.short.q));
+        assert_eq!((lots.long, lots.short), (2, -1));
+    }
+
     use xynthex_types::{
         CashQuantum, DatedTerms, FeeScheduleId, InstrumentSpec, Lots, SimDuration,
     };
@@ -410,7 +524,7 @@ mod tests {
             t: SimTime(0),
             forward: d("100"),
         };
-        let e = economics_of(InstrumentId(9), pos, &spec, Some(call), Some(forward));
+        let e = economics_of(InstrumentId(9), None, pos, &spec, Some(call), Some(forward));
         let g = greeks_of(&e, &spec).unwrap();
         assert_eq!(g.unit, u.unit);
         assert_eq!(g.position.delta, computed(u.unit.delta * d("3")));
@@ -479,10 +593,17 @@ mod tests {
             ..Position::default()
         };
         // Lots of 0.1: 20 lots are 2 units.
-        let ep = economics_of(InstrumentId(1), pos(20), &perp, Some(d("100")), None);
-        let ef = economics_of(InstrumentId(2), pos(10), &future, Some(d("100")), None);
-        let ec = economics_of(InstrumentId(3), pos(10), &call, Some(c), forward);
-        let eq = economics_of(InstrumentId(4), pos(-10), &put, Some(p), forward);
+        let ep = economics_of(InstrumentId(1), None, pos(20), &perp, Some(d("100")), None);
+        let ef = economics_of(
+            InstrumentId(2),
+            None,
+            pos(10),
+            &future,
+            Some(d("100")),
+            None,
+        );
+        let ec = economics_of(InstrumentId(3), None, pos(10), &call, Some(c), forward);
+        let eq = economics_of(InstrumentId(4), None, pos(-10), &put, Some(p), forward);
         assert_eq!(linear_greeks(&ep, &perp).unwrap().delta, d("2"));
         assert_eq!(
             linear_greeks(&ef, &future).unwrap(),

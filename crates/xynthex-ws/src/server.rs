@@ -452,7 +452,7 @@ impl WsServer {
                             get(rest_orders::rest_get_client_order).merge(
                                 axum::routing::put(rest_orders::rest_replace_client_order)
                                     .delete(rest_orders::rest_cancel_client_order)
-                                    .route_layer(entry),
+                                    .route_layer(entry.clone()),
                             ),
                         )
                         .route("/api/v1/fills", get(rest_orders::rest_fills))
@@ -463,6 +463,13 @@ impl WsServer {
                         )
                         .route("/api/v1/equity", get(rest_equity))
                         .route("/api/v1/account", get(rest_account))
+                        .route(
+                            "/api/v1/account/position-mode",
+                            get(rest_orders::rest_position_mode).merge(
+                                axum::routing::put(rest_orders::rest_set_position_mode)
+                                    .route_layer(entry),
+                            ),
+                        )
                         .route("/api/v1/positions", get(rest_positions::rest_positions))
                         .route(
                             "/api/v1/positions/{positionId}",
@@ -3842,6 +3849,8 @@ mod tests {
                 orders: Vec::new(),
                 triggers: Vec::new(),
                 positions: BTreeMap::new(),
+                hedged: false,
+                legs: BTreeMap::new(),
                 liquidation: None,
                 settled: Vec::new(),
                 collateral: None,

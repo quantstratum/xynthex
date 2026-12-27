@@ -51,6 +51,7 @@ fn golden_numbers() {
     assert_eq!(S1::PostOnlyWouldCross.number(), 32);
     assert_eq!(S1::ReduceOnlyWouldIncrease.number(), 33);
     assert_eq!(S1::UnknownPosition.number(), 34);
+    assert_eq!(S1::PositionSide.number(), 35);
 }
 
 #[test]

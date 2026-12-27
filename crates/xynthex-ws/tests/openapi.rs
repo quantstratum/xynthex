@@ -97,6 +97,7 @@ fn every_public_route_is_documented_and_no_other() {
         "/api/v1/triggers",
         "/api/v1/triggers/{clOrdId}",
         "/api/v1/session",
+        "/api/v1/account/position-mode",
     ];
     for (path, item) in doc["paths"].as_object().expect("paths") {
         let methods: Vec<&String> = item.as_object().expect("item").keys().collect();

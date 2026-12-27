@@ -47,6 +47,7 @@ fn replaced() -> Record {
             owner_session: OWNER.0,
             instrument: InstrumentId(2),
             side: Side::Buy,
+            leg: None,
             cl_ord_id: ClOrdId(11),
             cum_qty: 0,
             cum_cash: 0,
@@ -54,6 +55,7 @@ fn replaced() -> Record {
             status: OrderStatus::New,
         }),
         position_side: None,
+        legs: None,
         trigger: None,
         expired: false,
     }
@@ -99,6 +101,27 @@ fn a_price_band_cancel_is_named_price_band() {
     };
     let r = render(&done, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
     assert_eq!(field(&r, 58), Some("PriceBand"));
+}
+
+/// ADR 0028: FIX cannot name a leg, so an order on a derivative of a
+/// hedged account is refused by the core and reported `Unsupported`.
+#[test]
+fn an_order_of_a_hedged_account_is_unsupported() {
+    use xynthex_core::outputs::RejectReason;
+    let refused = Record {
+        output: VenueOutput::Core(CoreOutput::Rejected {
+            owner: Owner::Session(OWNER),
+            cl_ord_id: ClOrdId(12),
+            reason: RejectReason::PositionSide,
+        }),
+        as_of: None,
+        ..replaced()
+    };
+    let r = render(&refused, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+    assert_eq!(
+        (r.msg_type, field(&r, 150), field(&r, 58)),
+        ("8", Some("8"), Some("Unsupported"))
+    );
 }
 
 fn field(r: &xynthex_fix::outbound::Report, tag: u32) -> Option<&str> {
@@ -307,6 +330,7 @@ fn record_of(output: VenueOutput, position_side: Option<Side>) -> Record {
         request_ref: None,
         as_of: None,
         position_side,
+        legs: None,
         trigger: None,
         expired: false,
     }

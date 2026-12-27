@@ -75,6 +75,9 @@ pub enum SessionKind {
     Open,
     /// An order command: class 3 at `t_adm + L`.
     Command,
+    /// A control of the session's account (its position mode, ADR 0028):
+    /// class 0 at `t_adm + L`, pushed and counted in flight as a command.
+    Control,
     /// `SessionClose`: class 3 at `t_adm + L`.
     Close,
 }
@@ -662,15 +665,15 @@ impl<S: SessionItem> SessionHandle<S> {
         }
     }
 
-    /// Pushes a command; refused at `C - R` items or with `F` commands of
-    /// the session in flight.
+    /// Pushes a command or a control; refused at `C - R` items or with `F`
+    /// of them of the session in flight.
     ///
     /// # Errors
     ///
-    /// [`PushError::Producer`] for an item that is not a command or after
-    /// the close, [`PushError::Full`], [`PushError::Closed`].
+    /// [`PushError::Producer`] for an item that is neither or after the
+    /// close, [`PushError::Full`], [`PushError::Closed`].
     pub fn command(&self, item: S) -> Result<Trace, PushError> {
-        if item.kind() != SessionKind::Command {
+        if !matches!(item.kind(), SessionKind::Command | SessionKind::Control) {
             return Err(PushError::Producer);
         }
         let limit = self.shared.limits.capacity - self.shared.limits.reserve;
@@ -831,6 +834,8 @@ pub enum ItemKind {
     Open,
     /// An order command.
     Command,
+    /// A control of a session's account.
+    Control,
     /// A session close.
     Close,
     /// A speed change.
@@ -850,6 +855,7 @@ impl ItemKind {
         match self {
             Self::Open => "open",
             Self::Command => "command",
+            Self::Control => "control",
             Self::Close => "close",
             Self::SpeedChange => "speed_change",
             Self::Stop => "stop",
@@ -863,6 +869,7 @@ impl ItemKind {
             IngressKind::Session(s) => match s.kind() {
                 SessionKind::Open => Self::Open,
                 SessionKind::Command => Self::Command,
+                SessionKind::Control => Self::Control,
                 SessionKind::Close => Self::Close,
             },
             IngressKind::SpeedChange(_) => Self::SpeedChange,
@@ -1068,7 +1075,9 @@ impl<S: SessionItem, G: IngressDiag> Ingress<S, G> {
                 t_clock.max(floor).max(self.t_prev.unwrap_or(floor))
             };
             let pushed = match item.kind {
-                IngressKind::Session(s) if s.kind() != SessionKind::Open => {
+                IngressKind::Session(s)
+                    if !matches!(s.kind(), SessionKind::Open | SessionKind::Control) =>
+                {
                     let latency = from.latency();
                     let arrival = A::from_session(SessionAdmitted {
                         session: s,
@@ -1082,9 +1091,24 @@ impl<S: SessionItem, G: IngressDiag> Ingress<S, G> {
                         .and_then(|t| queue.push_arrival(t, arrival))
                         .map(|_| latency)
                 }
-                _ => queue
-                    .push_control(t_adm, C::from_ingress(Admitted { item, t_adm }))
-                    .map(|_| SimDuration(0)),
+                kind => {
+                    // A session's control waits its latency, so it does not
+                    // overtake the commands the session sent before it.
+                    let latency = match &kind {
+                        IngressKind::Session(s) if s.kind() == SessionKind::Control => {
+                            from.latency()
+                        }
+                        _ => SimDuration(0),
+                    };
+                    let item = IngressItem { from, kind, trace };
+                    t_adm
+                        .checked_add(latency)
+                        .map_err(|_| ScheduleError::TimeExhausted { now: t_adm })
+                        .and_then(|t| {
+                            queue.push_control(t, C::from_ingress(Admitted { item, t_adm }))
+                        })
+                        .map(|_| latency)
+                }
             };
             let latency = match pushed {
                 Ok(latency) => latency,

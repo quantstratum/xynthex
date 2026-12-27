@@ -81,6 +81,11 @@ pub struct OpenOrder {
     /// `buy` or `sell`.
     #[schema(value_type = crate::openapi::OrderSide)]
     pub side: String,
+    /// The leg it trades, `long` or `short`: only an order of an account
+    /// in hedge mode has one (ADR 0028).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<crate::openapi::PositionSide>)]
+    pub position_side: Option<String>,
     /// The limit price, ticks.
     pub price: Digits128,
     /// Open lots.
@@ -112,6 +117,11 @@ pub struct TriggerRow {
     /// `buy` or `sell`.
     #[schema(value_type = crate::openapi::OrderSide)]
     pub side: String,
+    /// The leg its child trades, `long` or `short`: only a trigger of an
+    /// account in hedge mode has one (ADR 0028).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<crate::openapi::PositionSide>)]
+    pub position_side: Option<String>,
     /// Quantity, lots.
     pub qty: Digits,
     /// The price watched: `last`, `mark` or `index`.
@@ -154,8 +164,17 @@ pub struct EquityPoint {
     description = "A position in lots, as of the view's `seq`: the row of the WebSocket `accountSnapshot.positions`."
 )]
 pub struct Position {
+    /// The position's id, `"<instrument>:long"` or `"<instrument>:short"`:
+    /// only on the legs of an account in hedge mode (ADR 0028).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub position_id: Option<String>,
     /// The instrument id.
     pub instrument: u32,
+    /// The leg, with `positionId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<crate::openapi::PositionSide>)]
+    pub position_side: Option<String>,
     /// Signed lots: positive long, negative short.
     pub lots: SignedLots,
 }
@@ -183,7 +202,7 @@ pub struct Collateral {
     pub im: Signed,
     /// Maintenance margin requirement, quanta: below it the account is liquidated.
     pub mm: Signed,
-    /// Each position with a margin, its `im` and `mm` under the M2 rule,
+    /// Each net position with a margin, its `im` and `mm` under the M2 rule,
     /// priced by the hub from the view's own input (XM8-16); live updates
     /// and the snapshot's view alike. Absent when none is listed, and
     /// always under the scenario rule.
@@ -191,8 +210,9 @@ pub struct Collateral {
     pub margins: Vec<PositionMargin>,
     /// Each open position's economics at the view's own input (ADR 0024):
     /// the ledger's counters, entry price and unrealised PnL at the mark,
-    /// with no Greeks (REST `GET /api/v1/positions?includeGreeks=true`).
-    /// Absent when the account holds nothing.
+    /// with no Greeks (REST `GET /api/v1/positions?includeGreeks=true`); a
+    /// row per open leg for an account in hedge mode (ADR 0028). Absent
+    /// when the account holds nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positions: Vec<PositionView>,
     /// What the account's positions closed in this run realised, paid in
@@ -276,12 +296,18 @@ impl From<&Collateral> for CollateralTotals {
     description = "One open position at the collateral view's `seq`: the ledger's counters, its average entry price, its unrealised PnL at the instrument's last mark, its margin under the M2 rule and, when asked for, an option's Greeks. Units: `lots` in lots; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` signed digit strings in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal strings in USDC per unit of the underlying (not ticks, unlike a fill's `price`)."
 )]
 pub struct PositionView {
-    /// The position's id: opaque and stable for the run. Today the
-    /// instrument id in decimal (one net position per instrument); a hedge
-    /// mode would add a side, `"<instrument>:long"` (ADR 0024).
+    /// The position's id: opaque and stable for the run. The instrument id
+    /// in decimal for a net position; `"<instrument>:long"` or
+    /// `"<instrument>:short"` for a leg of an account in hedge mode (ADR
+    /// 0028).
     pub position_id: String,
     /// The instrument id.
     pub instrument: u32,
+    /// The leg, `long` or `short`: only on a derivative of an account in
+    /// hedge mode, which has one row per open leg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<crate::openapi::PositionSide>)]
+    pub position_side: Option<String>,
     /// Signed lots of the instrument: positive long, negative short. Times
     /// `lot * contractSize` it is units of the underlying.
     pub lots: SignedLots,
@@ -315,7 +341,10 @@ pub struct PositionView {
     /// WebSocket view lists it in `margins`). On every REST row under the
     /// M2 rules: `"0"` for a position with no margin (spot, a long option).
     /// Absent under the scenario rule (`xynthex-scenario-pm/1`, one
-    /// margin for the whole account) and on the WebSocket rows.
+    /// margin for the whole account) and on the WebSocket rows. Margin is
+    /// the net position's: of the two legs of an account in hedge mode the
+    /// one on the side of the net carries it whole and the other `"0"`
+    /// (both `"0"` when they are equal), so the rows never count it twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub im: Option<Signed>,
@@ -470,7 +499,12 @@ pub struct AccountAnswer {
     pub seq: Digits,
     /// That input's simulated time, ns.
     pub t: Digits,
-    /// The number of open positions at `seq`. Not known, and may read `0` or
+    /// The account's position mode, `oneWay` or `hedge` (ADR 0028;
+    /// `PUT /api/v1/account/position-mode` sets it).
+    #[schema(value_type = crate::openapi::PositionMode)]
+    pub position_mode: String,
+    /// The number of open positions at `seq` (of open legs in hedge mode).
+    /// Not known, and may read `0` or
     /// less than the account holds, while `collateral` is `null` (the first
     /// seconds of a run): read it once `collateral` is there.
     pub position_count: u64,
@@ -584,6 +618,8 @@ pub enum OrderServer {
         cl_ord_id: Digits,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         cum_qty: Digits,
         cum_cash: Signed,
         leaves: Digits,
@@ -603,6 +639,8 @@ pub enum OrderServer {
         cl_ord_id: Digits,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         cum_qty: Digits,
         cum_cash: Signed,
         leaves: Digits,
@@ -624,6 +662,8 @@ pub enum OrderServer {
         cl_ord_id: Digits,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         cum_qty: Digits,
         cum_cash: Signed,
         leaves: Digits,
@@ -649,6 +689,8 @@ pub enum OrderServer {
         cl_ord_id: Digits,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         cum_qty: Digits,
         cum_cash: Signed,
         leaves: Digits,
@@ -674,6 +716,8 @@ pub enum OrderServer {
         cl_ord_id: Digits,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         cum_qty: Digits,
         cum_cash: Signed,
         leaves: Digits,
@@ -694,6 +738,8 @@ pub enum OrderServer {
         cl_ord_id: Digits,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         cum_qty: Digits,
         cum_cash: Signed,
         leaves: Digits,
@@ -747,6 +793,8 @@ pub enum OrderServer {
         cl_ord_id: Digits,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         cum_qty: Digits,
         cum_cash: Signed,
         leaves: Digits,
@@ -847,7 +895,11 @@ pub enum OrderServer {
         replayed: bool,
         instrument: u32,
         side: String,
+        /// The leg closed, for a hedged account (ADR 0028).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         lots: Digits,
+        /// The net position after the close.
         position: SignedLots,
         cash: Signed,
         at_mark: bool,
@@ -862,10 +914,39 @@ pub enum OrderServer {
         state: String,
         outcome: String,
     },
+    /// The account's position mode from now on (ADR 0028): the answer to a
+    /// `setPositionMode`, and news to every other connection of the
+    /// account, which reads `reqSession` as another's.
+    PositionModeChanged {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        mode: String,
+    },
+    /// A `setPositionMode` was refused; the mode stays as it was.
+    PositionModeRejected {
+        acct_seq: Digits,
+        seq: Digits,
+        index: u32,
+        t: Digits,
+        session: u32,
+        replayed: bool,
+        req_ref: Digits,
+        req_session: u32,
+        reason: String,
+    },
     AccountSnapshot {
         id: u32,
         seq: Digits,
         t: Digits,
+        /// `oneWay` or `hedge` (ADR 0028); absent from a server before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_mode: Option<String>,
         orders: Vec<OpenOrder>,
         /// The open triggers of the account's sessions (XM8-15b); absent
         /// when none (and from a server before it).
@@ -895,6 +976,8 @@ pub enum OrderServer {
         session: u32,
         instrument: u32,
         side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         price: Digits128,
         leaves: Digits,
         cum_qty: Digits,
@@ -909,10 +992,16 @@ pub enum OrderServer {
         #[serde(flatten)]
         trigger: TriggerRow,
     },
+    /// A net position after a change; for an account in hedge mode a leg,
+    /// with its `positionId` and `positionSide` (ADR 0028).
     Position {
         seq: Digits,
         t: Digits,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_id: Option<String>,
         instrument: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
         lots: SignedLots,
     },
     /// A position closed by its instrument's expiry (XM8-18): one per
@@ -991,6 +1080,10 @@ pub enum OrderClient {
         /// `reduceOnly` (issue #21): as `postOnly`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reduce_only: bool,
+        /// `long` or `short`: the leg the order trades, required on a
+        /// derivative in hedge mode and refused otherwise (ADR 0028).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
     },
     CancelOrder {
         req_id: Digits,
@@ -1027,6 +1120,9 @@ pub enum OrderClient {
         tif: String,
         reduce_only: bool,
         oco: Digits,
+        /// The leg its child trades, as a `newOrder`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position_side: Option<String>,
     },
     /// XM8-15b: by the trigger's client id.
     CancelTrigger {
@@ -1046,6 +1142,12 @@ pub enum OrderClient {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         triggers: bool,
     },
+    /// ADR 0028: sets the account's position mode, `oneWay` or `hedge`.
+    /// Answered by `positionModeChanged` or `positionModeRejected`.
+    SetPositionMode {
+        req_id: Digits,
+        mode: String,
+    },
     Subscribe {
         id: u32,
         scope: String,
@@ -1056,6 +1158,13 @@ pub enum OrderClient {
 pub mod names {
     /// `side` of an order.
     pub const SIDES: [&str; 2] = ["buy", "sell"];
+    /// `positionSide`: a leg in hedge mode (ADR 0028).
+    pub const POSITION_SIDES: [&str; 2] = ["long", "short"];
+    /// `positionMode`, and `mode` of the position mode messages.
+    pub const POSITION_MODES: [&str; 2] = ["oneWay", "hedge"];
+    /// `reason` of a `positionModeRejected`.
+    pub const POSITION_MODE_REJECT_REASONS: [&str; 4] =
+        ["UnknownAccount", "OpenPosition", "LiveOrder", "OpenTrigger"];
     /// `status`.
     pub const STATUSES: [&str; 6] = [
         "new",
@@ -1110,7 +1219,7 @@ pub mod names {
         "sessionClosed",
     ];
     /// `reason` of a `triggerRejected`.
-    pub const TRIGGER_REJECT_REASONS: [&str; 7] = [
+    pub const TRIGGER_REJECT_REASONS: [&str; 9] = [
         "unknownAccount",
         "unknownInstrument",
         "invalid",
@@ -1118,6 +1227,8 @@ pub mod names {
         "unknownTrigger",
         "notOwner",
         "session",
+        "quantityOutOfRange",
+        "positionSide",
     ];
     /// `cancelReason`.
     pub const CANCEL_REASONS: [&str; 13] = [

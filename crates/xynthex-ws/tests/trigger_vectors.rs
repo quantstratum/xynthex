@@ -145,6 +145,8 @@ fn every_trigger_variant_has_a_wire_name() {
         TriggerReject::UnknownTrigger,
         TriggerReject::NotOwner,
         TriggerReject::Session,
+        TriggerReject::QuantityOutOfRange,
+        TriggerReject::PositionSide,
     ];
     for r in rejects {
         assert!(names::TRIGGER_REJECT_REASONS.contains(&trigger_reject(r)));
@@ -289,6 +291,7 @@ fn real_trigger_events_render_to_the_vectors() {
             request_ref: if response { answer.clone() } else { None },
             as_of: None,
             position_side: None,
+            legs: None,
             trigger: None,
             expired: false,
         };

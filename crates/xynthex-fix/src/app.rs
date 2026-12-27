@@ -639,6 +639,11 @@ impl FixApp {
                 let pushed = match cmd {
                     SessionCommand::Order(cmd) => live.gateway.command(cmd, request_ref),
                     SessionCommand::Trigger(cmd) => live.gateway.trigger(cmd, request_ref),
+                    // No FIX message sets the mode (ADR 0028); `command`
+                    // never decides one.
+                    SessionCommand::PositionMode { hedge } => {
+                        live.gateway.position_mode(hedge, request_ref)
+                    }
                 };
                 if let Err(e) = pushed {
                     if let Some(name) = reserved {

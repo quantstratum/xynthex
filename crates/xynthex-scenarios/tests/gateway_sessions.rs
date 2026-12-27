@@ -1515,6 +1515,7 @@ mod reports {
                         opaque: b"sell-1".to_vec(),
                         instrument: Some(SPOT_ID),
                         side: Some(Side::Sell),
+                        leg: None,
                     },
                 )
                 .unwrap();
@@ -1525,6 +1526,7 @@ mod reports {
                         opaque: b"buy-1".to_vec(),
                         instrument: Some(SPOT_ID),
                         side: Some(Side::Buy),
+                        leg: None,
                     },
                 )
                 .unwrap();
@@ -1971,6 +1973,7 @@ mod probes_q {
             opaque: tag.as_bytes().to_vec(),
             instrument: None,
             side: None,
+            leg: None,
         }
     }
 
@@ -2498,6 +2501,7 @@ mod slow_consumer_recheck {
             opaque: tag.as_bytes().to_vec(),
             instrument: None,
             side: None,
+            leg: None,
         }
     }
 

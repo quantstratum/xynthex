@@ -34,10 +34,15 @@ fn book_code(r: &RejectReason) -> u32 {
     }
 }
 
-/// A new order's reject.
+/// A new order's reject. One the account's position mode refuses (ADR
+/// 0028) has its own name here: this edge, unlike FIX and SBE, can name a
+/// leg.
 #[must_use]
 pub fn reject(r: &RejectReason) -> Reason {
-    wire(r.into(), book_code(r))
+    match r {
+        RejectReason::PositionSide => wire(s1::S1::PositionSide.into(), 0),
+        _ => wire(r.into(), book_code(r)),
+    }
 }
 
 /// A replace's reject (a `Book` reject takes the inner reason's name, 12.1).
@@ -75,6 +80,12 @@ mod tests {
         assert_eq!(
             (other.name, other.text.as_str(), other.sub_code),
             ("AdmissionOther", "ReduceOnly", 0)
+        );
+        assert_eq!(reject(&RejectReason::PositionSide).name, "PositionSide");
+        assert_eq!(
+            s1::Reason::from(&RejectReason::PositionSide).name.name(),
+            "Unsupported",
+            "FIX and SBE"
         );
         assert_eq!(cancel(CancelReject::SessionNotOpen).name, "SessionNotOpen");
         assert_eq!(open(OpenReject::UnknownAccount).name, "UnknownAccount");
