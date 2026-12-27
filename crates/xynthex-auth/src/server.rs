@@ -1209,7 +1209,7 @@ async fn internal_admin_config(State(state): State<AppState>, headers: HeaderMap
     let provided = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
+        .and_then(xynthex_gateway::auth::bearer);
     if provided != Some(expected) {
         return json_err(StatusCode::UNAUTHORIZED, "unauthorized");
     }

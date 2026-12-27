@@ -64,7 +64,7 @@ impl LimitGate {
         headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
+            .and_then(xynthex_gateway::auth::bearer)
             .and_then(|t| self.tokens.role(t))
     }
 

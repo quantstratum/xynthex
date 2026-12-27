@@ -359,6 +359,8 @@ pub fn record(record: &Record, replayed: bool, scale: &dyn CashScale) -> Option<
                     Terminal::Cancelled(_) if record.expired => Some("expired".to_owned()),
                     Terminal::Cancelled(r) => Some(cancel_reason(*r).to_owned()),
                 },
+                req_ref: record.requesting_session.map(|_| rr),
+                req_session: record.requesting_session.map(|_| rs),
             }
         ),
         VenueOutput::Core(CoreOutput::Replaced { price, qty, .. }) => with_as_of!(

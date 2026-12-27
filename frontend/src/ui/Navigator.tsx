@@ -25,6 +25,22 @@ export function withActive(shown: readonly number[], active: number | null): num
     : [...shown, active].sort((a, b) => a - b);
 }
 
+/**
+ * The scroll that shows a row whole: `start` and `size` are the row's in
+ * the scroller's content, `head` the height of the search stuck over its
+ * top and `view` the scroller's height. A row in view moves nothing.
+ */
+export function scrollToShow(
+  scroll: number,
+  view: number,
+  head: number,
+  start: number,
+  size: number,
+): number {
+  if (start - head < scroll) return Math.max(0, start - head);
+  return start + size > scroll + view ? start + size - view : scroll;
+}
+
 /** Every listed instrument of every product, windowed (about 650 rows). */
 export function Navigator({ store, selected, onSelect }: NavigatorProps) {
   const version = useStoreKey(store, 'instruments');
@@ -33,6 +49,8 @@ export function Navigator({ store, selected, onSelect }: NavigatorProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is the store's change signal
   const rows = useMemo(() => navigatorRows(store.instrumentList(), query), [store, version, query]);
   const parent = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   // The listbox pattern: the focus stays in the search, ArrowUp and ArrowDown
   // move the active option (aria-activedescendant), Enter picks it. The
   // active option is an instrument, not a row: a list that changes while
@@ -66,6 +84,26 @@ export function Navigator({ store, selected, onSelect }: NavigatorProps) {
     rangeExtractor: (range) => withActive(defaultRangeExtractor(range), active),
   });
   const listed = rows.filter((r) => r.kind === 'instrument').length;
+  // The virtualizer's own scrollToIndex counts from the scroller's top: the
+  // search and the count over the list left the row under its edge (QA N137).
+  const reveal = (index: number) => {
+    const nav = parent.current;
+    const item = virtualizer.measurementsCache[index];
+    if (nav === null || search.current === null || list.current === null || item === undefined)
+      return;
+    // The first instrument shows with its group's title and the count.
+    const over = list.current.getBoundingClientRect().top - nav.getBoundingClientRect().top;
+    nav.scrollTop =
+      index === options[0]
+        ? 0
+        : scrollToShow(
+            nav.scrollTop,
+            nav.clientHeight,
+            search.current.offsetHeight,
+            over + nav.scrollTop + item.start,
+            item.size,
+          );
+  };
   const move = (by: 1 | -1) => {
     if (options.length === 0) return;
     const next =
@@ -78,12 +116,12 @@ export function Navigator({ store, selected, onSelect }: NavigatorProps) {
     const row = rows[index];
     if (row?.kind !== 'instrument') return;
     setActiveId(row.instrument.id);
-    virtualizer.scrollToIndex(index);
+    reveal(index);
   };
 
   return (
     <nav className={styles.nav} ref={parent} aria-label="instruments">
-      <div className={styles.search}>
+      <div className={styles.search} ref={search}>
         <input
           type="search"
           role="combobox"
@@ -129,6 +167,7 @@ export function Navigator({ store, selected, onSelect }: NavigatorProps) {
       ) : (
         <div
           id={listId}
+          ref={list}
           role="listbox"
           aria-label="instruments found"
           style={{ height: virtualizer.getTotalSize(), position: 'relative' }}

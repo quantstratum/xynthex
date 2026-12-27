@@ -169,8 +169,10 @@
 }
 .middle {
   display: flex;
+  /* With wider text spacing the spread takes a line of its own, never cut (QA N141). */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 0 8px;
   min-height: 40px;
   padding: 0 10px;
   border-top: 1px solid var(--border-subtle);

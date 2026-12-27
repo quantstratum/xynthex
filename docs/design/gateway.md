@@ -2848,7 +2848,9 @@ any session of the account that asks. A response report also carries
 per transport FIXP number, a per connection WS `reqId`) names a request
 only together with the session that sent it; `reqRef` is 0 when the
 request came over another dialect (its reference is not an SBE or WS
-one). `session` is the record's
+one). The report of a requested cancel (`OrderDone`) carries them in the
+JSON form only, and only when a request ended the order; SBE's template
+114 has no such fields yet, so an SBE client matches it by `orderId`. `session` is the record's
 `owner_session`: 0 for the venue (a liquidation order, an `AdlClose`),
 and the requesting session for a reject on an unknown order, which
 carries no order fields (they are 0).

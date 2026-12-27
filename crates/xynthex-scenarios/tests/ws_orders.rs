@@ -559,6 +559,9 @@ fn scenario(heartbeat_ms: u32) {
             (Some("31"), Some("requested")),
             "{frames:?}"
         );
+        // It answers the cancel (QA P15).
+        assert_eq!(done["reqRef"], "16", "{done}");
+        assert_eq!(done["reqSession"], done["session"], "{done}");
 
         // Position reconciliation: a market buy fills; the positions this
         // connection built from its updates equal a fresh snapshot's.

@@ -257,11 +257,16 @@
 :root:has(.panel[data-expanded='true']) {
   overflow: hidden;
 }
-/* Under 760 px the top bar scrolls away with the page: the expanded chart
-   covers the whole window but the rail. */
-@media (width < 760px) {
+/* Where the page scrolls (under 760 px wide or 640 px high) the top bar
+   goes with it: the expanded chart covers the whole window but the rail. */
+@media (width < 760px), screen and (height < 640px) {
   .panel[data-expanded='true'] {
     inset: 0 0 0 32px;
+  }
+}
+@media screen and (width > 1563px) and (height < 640px) {
+  .panel[data-expanded='true'] {
+    inset: 0 0 0 48px;
   }
 }
 .expand {
