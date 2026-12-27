@@ -835,8 +835,8 @@ table td.sideCell {
   }
 }
 
-/* An option's expiry, strike and right in the send button: together on one
-   line, the button's second when the order is long (QA N129). */
+/* The parts of the send button that stay whole when a long order takes two
+   lines: an option's expiry, strike and right (QA N129), and the price. */
 .contract {
   white-space: nowrap;
 }

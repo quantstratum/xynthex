@@ -1273,11 +1273,13 @@ export function TicketPanel({
                       ) : (
                         i.symbol
                       )}{' '}
-                      {ordType === 'market'
-                        ? 'at market'
-                        : priceBad !== null || sendPrice(price, i.tick) === ''
-                          ? ''
-                          : `@\u00a0${sendPrice(price, i.tick)}`}
+                      {ordType === 'market' ? (
+                        'at market'
+                      ) : priceBad !== null || sendPrice(price, i.tick) === '' ? (
+                        ''
+                      ) : (
+                        <span className={styles.contract}>@ {sendPrice(price, i.tick)}</span>
+                      )}
                     </span>
                   </button>
                 )}
