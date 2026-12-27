@@ -1,8 +1,8 @@
 # Web accounts and signing in again
 
 The web app at the venue's address offers three ways in: a temporary
-account, a Google account, or an account token pasted in the login's
-**Account token** field.
+account, a Google account, or an API key pasted in the login's
+**API key** field.
 
 ## Temporary accounts
 
@@ -15,31 +15,31 @@ A temporary account has no password. To sign in to it again later, from
 another browser or once this one has dropped the session:
 
 1. Open **Acct > Manage account & API keys**, tab **Profile & Funds**.
-2. Under **Sign in again later**, press **Create sign-in token**.
-3. Copy the token with **Copy token** and keep it somewhere safe; it is
+2. Under **Sign in again later**, press **Create API key**.
+3. Copy the key with **Copy key** and keep it somewhere safe; it is
    shown once.
-4. Later, paste it in the login page's **Account token** field and
+4. Later, paste it in the login page's **API key** field and
    press **Connect**.
 
-The token is an API key with the `trade` scope, labelled `sign-in`; it
+The key has the `trade` scope and the label `sign-in`; it
 is listed under **API Keys**, where you can revoke it. It expires at
 the time shown beside it, even if you trade with it, and its open
 sessions close then with `NotAuthorized:expired`; the account is
 never deleted for idleness before then.
 
 **Close the tab instead of logging out.** Logging out deletes the
-temporary account with its balances, orders and API keys, the sign-in
-token included; the app asks before it does. Closing the tab keeps you
+temporary account with its balances, orders and API keys, the `sign-in`
+key included; the app asks before it does. Closing the tab keeps you
 signed in: the session is a cookie of this browser, renewed while the
 web app is open, so opening the app again in this browser (in any tab)
 within 24 hours goes straight back to the account. A private window
-forgets the cookie when its last window closes; use a sign-in token
+forgets the cookie when its last window closes; use an API key
 then.
 
-Signed in with a pasted token, the web app trades on the account; the
+Signed in with a pasted key, the web app trades on the account; the
 account settings (**Manage account & API keys**) need the account's own
-session and are not shown. **Remember the pasted token in this tab until
-it closes** keeps a pasted token in the tab's session storage only: a
+session and are not shown. **Remember the pasted key in this tab until
+it closes** keeps a pasted key in the tab's session storage only: a
 reload of the tab reconnects with it, while a new tab, or the tab once
 closed, asks for it again. It has no effect on a temporary or Google
 account, whose session is the browser cookie.
@@ -55,7 +55,7 @@ lasts 7 days from signing in, also after the tab closes. API keys for bots are m
 
 The venue at https://xynthex.quantstratum.com trades in runs, one after
 another. What follows holds for every account, however it signs in
-(temporary, Google, a pasted token or an API key).
+(temporary, Google or an API key).
 
 **How long a run lasts.** A run is 1,200 s of simulated time at speed 1,
 about 20 minutes of wall time. These are the deployment's defaults
@@ -82,7 +82,7 @@ positions it ended the previous run with (ADR 0026):
 | fills and reports | the new run's only in the web app and on the WebSocket; an earlier run's fills stay readable over REST (`GET /api/v1/runs`, then `GET /api/v1/fills?runId=`, [REST order entry](rest-orders.md)), the newest 100,000 per account by default, and the previous run's realised profit and loss, fees and funding are `previousRun` of `GET /api/v1/account` |
 | sequence numbers (`seq`, `acctSeq`) | start again from 0 |
 | order sessions (web, WebSocket, FIX, SBE, REST) | closed with the run; open a new one (the web app reopens its own, below) |
-| the account, its id, its API keys, the sign-in token, the browser session | kept |
+| the account, its id, its API keys, the browser session | kept |
 | candles and market history | kept, by symbol (`GET /api/v1/candles` reaches back before the run) |
 
 A cash balance below zero at a run's end (a loss beyond the account's

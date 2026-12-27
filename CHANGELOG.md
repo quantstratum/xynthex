@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The user guide says API key where the web app does: it still named an account token and a sign-in token, which
+  the login and the account settings no longer show.
+
 ## [1.2.72] - 2026-12-27
 
 ### Added
