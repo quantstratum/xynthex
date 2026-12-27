@@ -82,7 +82,8 @@ export function fillsByLeg(
       const closes = f.side === 'sell' ? 'long' : 'short';
       const leg = f.positionSide ?? (held[closes] > 0n ? closes : null);
       groups[leg ?? 'net'].push(f);
-      if (leg !== null) held[leg] += leg === closes ? -f.qty : (f.qty as bigint);
+      const qty: bigint = f.qty;
+      if (leg !== null) held[leg] += leg === closes ? -qty : qty;
     }
     if (groups.net.length > 0) out.set(null, groups.net);
     out.set('long', groups.long);
