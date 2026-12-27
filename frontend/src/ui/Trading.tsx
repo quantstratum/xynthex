@@ -1277,7 +1277,7 @@ export function TicketPanel({
                         ? 'at market'
                         : priceBad !== null || sendPrice(price, i.tick) === ''
                           ? ''
-                          : `@ ${sendPrice(price, i.tick)}`}
+                          : `@\u00a0${sendPrice(price, i.tick)}`}
                     </span>
                   </button>
                 )}
