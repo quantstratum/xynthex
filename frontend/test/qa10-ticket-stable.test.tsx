@@ -195,11 +195,11 @@ describe('59: no control of the ticket moves after an action', () => {
       );
     });
     expect(screen.getByRole('status')).toBe(line);
-    expect(line.textContent).toMatch(/^Rejected \(ClOrdId 3, session 3\)/);
+    expect(line.textContent).toMatch(/^Rejected: .*\(ClOrdId 3, session 3\)$/);
     // The earlier orders are in the line's title, not in a list that grows the ticket.
     expect(screen.queryByLabelText('earlier orders from this ticket')).toBeNull();
     expect(line.getAttribute('title')).toMatch(
-      /^Rejected \(ClOrdId 3[^\n]*\nEarlier: Filled 1\.00 @ 1,500\.50 \(ClOrdId 2[^\n]*\nEarlier: Accepted, then cancelled \(ClOrdId 1/,
+      /^Rejected: [^\n]*\(ClOrdId 3[^\n]*\nEarlier: Filled 1\.00 @ 1,500\.50 \(ClOrdId 2[^\n]*\nEarlier: Accepted, then cancelled \(ClOrdId 1/,
     );
     expect(shape(form)).toBe(before);
   });
@@ -219,14 +219,14 @@ describe('59: no control of the ticket moves after an action', () => {
     expect(line.textContent).toMatch(/^Not sent: no open session/);
   });
 
-  it('the line is one line of its own height; the Stop preview too', () => {
+  it('the answer has a room of fixed height, two lines or three (QA N132); the Stop preview one', () => {
     const t = css('Trading.module.css');
     const line = ruleOf(t, '.statusLine');
-    expect(line).toMatch(/height: 16px;/);
+    expect(line).toMatch(/height: calc\(var\(--lines\) \* 16px\);/);
     expect(line).toMatch(/flex: none;/);
     const text = ruleOf(t, '.statusText');
-    expect(text).toMatch(/white-space: nowrap;/);
-    expect(text).toMatch(/text-overflow: ellipsis;/);
+    expect(text).toMatch(/-webkit-line-clamp: var\(--lines\);/);
+    expect(t).toMatch(/@media \(width < 900px\) \{\s*\.statusLine \{\s*--lines: 3;/);
     expect(ruleOf(t, '.previewLine')).toMatch(/height: 14px;/);
     expect(t).not.toMatch(/\.earlier \{/);
   });

@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.69] - 2026-12-27
+
+### Fixed
+
+- The ticket shows a refusal whole, on two lines (three on narrow screens), with its reason and what to do
+  first and its ClOrdId last: it was cut, and the rest was in a title that needs a mouse (QA N132).
+
 ## [1.2.68] - 2026-12-27
 
 ### Fixed

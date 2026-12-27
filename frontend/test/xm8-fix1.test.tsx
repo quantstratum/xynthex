@@ -2422,7 +2422,7 @@ describe('the ticket says what happened', () => {
     const line = screen.getByRole('status');
     expect(line.textContent).toMatch(/^Filled 1\.00 @ 1,500\.50 \(ClOrdId 2/);
     expect(line.getAttribute('title')).toMatch(
-      /\nEarlier: Rejected \(ClOrdId 1, session 3\): Not enough resting liquidity to fill it now; try a smaller size or a limit order that can rest · BookRefused \(InsufficientLiquidity\)/,
+      /\nEarlier: Rejected: Not enough resting liquidity to fill it now; try a smaller size or a limit order that can rest · BookRefused \(InsufficientLiquidity\) \(ClOrdId 1, session 3\)/,
     );
   });
 
@@ -2449,7 +2449,7 @@ describe('the ticket says what happened', () => {
       );
     });
     expect(screen.getByRole('status').textContent).toMatch(
-      /^Rejected \(ClOrdId 1, session 3\): Not enough collateral for this order if fully filled; reduce the size or close positions · InsufficientCollateral$/,
+      /^Rejected: Not enough collateral for this order if fully filled; reduce the size or close positions · InsufficientCollateral \(ClOrdId 1, session 3\)$/,
     );
   });
 });
