@@ -1260,22 +1260,25 @@ export function TicketPanel({
                     }
                   >
                     {/* A value the ticket refuses, for any reason, is left out. */}
-                    {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
-                    {isOption ? (
-                      <>
-                        ·{' '}
-                        <span className={styles.contract}>
-                          {contractBrief(i, market?.simulatedTime() ?? null)}
-                        </span>
-                      </>
-                    ) : (
-                      i.symbol
-                    )}{' '}
-                    {ordType === 'market'
-                      ? 'at market'
-                      : priceBad !== null || sendPrice(price, i.tick) === ''
-                        ? ''
-                        : `@ ${sendPrice(price, i.tick)}`}
+                    {/* One child of the button's flex row: the line breaks between words. */}
+                    <span>
+                      {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
+                      {isOption ? (
+                        <>
+                          ·{' '}
+                          <span className={styles.contract}>
+                            {contractBrief(i, market?.simulatedTime() ?? null)}
+                          </span>
+                        </>
+                      ) : (
+                        i.symbol
+                      )}{' '}
+                      {ordType === 'market'
+                        ? 'at market'
+                        : priceBad !== null || sendPrice(price, i.tick) === ''
+                          ? ''
+                          : `@ ${sendPrice(price, i.tick)}`}
+                    </span>
                   </button>
                 )}
                 {/* One line, kept when empty, so nothing under it moves when a

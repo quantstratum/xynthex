@@ -763,7 +763,10 @@ function InstrumentHeader({ market, id }: { market: MarketClient; id: Instrument
         <span className={styles.arrow} aria-hidden="true">
           {dir === 'down' ? '▼' : dir === 'up' ? '▲' : '•'}
         </span>
-        <span className={ui.num} style={{ minWidth: `${String(widths.price)}ch` }}>
+        <span
+          className={`${ui.num} ${styles.price}`}
+          style={{ minWidth: `${String(widths.price)}ch` }}
+        >
           {last ? showPrice(last.price, i.tick) : '—'}
         </span>
       </span>
@@ -791,7 +794,9 @@ function SymbolName({ i, now }: { i: Instrument; now: bigint | null }) {
     <span className={`${ui.title} ${styles.symbolName}`}>
       <span className={styles.symbolFull}>{i.symbol}</span>
       <span className={styles.symbolBrief} aria-hidden="true">
-        <span className={styles.symbolHead}>{i.symbol.split('-')[0]}</span> {brief}
+        {/* The narrowest phones have no room for an option's underlying too. */}
+        <span data-option={i.kind === 'Option' || undefined}>{i.symbol.split('-')[0]} </span>
+        {brief}
       </span>
     </span>
   );

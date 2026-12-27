@@ -71,6 +71,11 @@
     display: inline;
   }
 }
+@media (width < 460px) {
+  .symbolBrief > [data-option] {
+    display: none;
+  }
+}
 .popover {
   position: absolute;
   z-index: 10;
@@ -1477,6 +1482,11 @@
 @media (width < 540px) {
   .bar .brand {
     display: none;
+  }
+  /* The width kept for the longest price is for the stats after it, which
+     are gone here: the name takes it (over the element's own style). */
+  .quote .price {
+    min-width: 0 !important;
   }
   .bar .countdown {
     display: none;
