@@ -10,6 +10,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [1.2.69] - 2026-12-27
 
+### Fixed
+
+- The ticket shows a refusal whole, on two lines (three on narrow screens), with its reason and what to do
+  first and its ClOrdId last: it was cut, and the rest was in a title that needs a mouse (QA N132).
+
 ## [1.2.68] - 2026-12-27
 
 ### Fixed
@@ -20,8 +25,6 @@ the project uses [Semantic Versioning](https://semver.org/).
   460 px "22 Jan 1300-C"): cut at its end, every future read the same (QA N130).
 - The run pill opens its popover, with the time left in the run, also when every past run is verified, and
   its name says the run, its phase and the minutes left (QA N131).
-- The ticket shows a refusal whole, on two lines (three on narrow screens), with its reason and what to do
-  first and its ClOrdId last: it was cut, and the rest was in a title that needs a mouse (QA N132).
 
 ## [1.2.67] - 2026-12-27
 
