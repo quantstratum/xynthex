@@ -1262,6 +1262,33 @@ mod tests {
         assert!(held.hedge);
         assert_eq!(held.legs.len(), 2);
         assert_eq!(held.legs_in(), cfg.carried_legs);
+        // A configuration that lost the legs of a position, or has legs on
+        // spot, still starts with legs that match the positions.
+        let spot = "XYZ-USDC".to_owned();
+        assert!(
+            crate::rfull::initial_listing(&cfg)
+                .iter()
+                .any(|(s, _)| s.spec().symbol == spot)
+        );
+        let mut odd = cfg.clone();
+        odd.carried_legs = vec![CarryLegsIn {
+            account: AccountId(100),
+            symbol: spot,
+            long: (5, 1),
+            short: (-5, -1),
+        }];
+        assert_eq!(odd.validate(), Ok(()));
+        let (mut venue, mut clock) = crate::rfull::fresh_venue(&odd);
+        clock.set(odd.start).expect("clock");
+        let out = venue.apply(
+            xynthex_types::Seq(1),
+            odd.start,
+            &VenueInput::Step(VenueStep::GridListing),
+        );
+        assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+        let held: Vec<_> = venue.exchange().ledger().all_legs().iter().collect();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!((held[0].1.long.q, held[0].1.short.q), (0, -4));
         // Legs that do not add up to the position are refused, not run.
         let mut bad = cfg.clone();
         bad.carried_legs[0].long.0 += 1;

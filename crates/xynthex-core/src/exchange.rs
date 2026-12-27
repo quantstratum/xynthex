@@ -434,6 +434,9 @@ pub struct Exchange<A> {
     table: OrderTable,
     last_trade_id: u64,
     admission: A,
+    /// True while a trigger's child that closes a leg is submitted
+    /// ([`Self::set_closing_child`]); false between inputs.
+    closing_child: bool,
 }
 
 impl<A: Admission> Exchange<A> {
@@ -445,7 +448,15 @@ impl<A: Admission> Exchange<A> {
             table: OrderTable::new(),
             last_trade_id: 0,
             admission,
+            closing_child: false,
         }
+    }
+
+    /// The next orders are, or no longer are, the child of a trigger that
+    /// closes a leg (ADR 0028): one that rests is bounded by its leg alone,
+    /// and the venue then cancels the older closes it leaves uncovered.
+    pub(crate) const fn set_closing_child(&mut self, on: bool) {
+        self.closing_child = on;
     }
 
     /// The router.
@@ -763,8 +774,10 @@ impl<A: Admission> Exchange<A> {
             // An immediate close of a leg never rests, so only the leg
             // bounds it: the resting closes it leaves uncovered are
             // cancelled after the input (ADR 0028). A stop would otherwise
-            // be refused because a take profit rests.
-            let others = if order.flags.leg.is_some() && tif != Tif::Gtc {
+            // be refused because a take profit rests. The same holds for a
+            // stop's child that rests.
+            let immediate = tif != Tif::Gtc || self.closing_child;
+            let others = if order.flags.leg.is_some() && immediate {
                 0
             } else {
                 self.reduce_only_leaves(order.account, order.instrument, order.side, None)
@@ -1748,6 +1761,7 @@ mod tests {
             router: ex.router,
             table: ex.table,
             last_trade_id: ex.last_trade_id,
+            closing_child: false,
             admission: Holds::default(),
         }
     }

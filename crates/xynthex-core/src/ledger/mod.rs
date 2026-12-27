@@ -1123,7 +1123,21 @@ impl Ledger {
                     && l.short.q <= 0
                     && l.long.q.checked_add(l.short.q) == Some(net)
             };
-            if !legs.iter().all(adds_up) {
+            let derivative = |id: &InstrumentId| {
+                map.get(id)
+                    .is_some_and(|i: &Instrument| i.spec.spec().kind != InstrumentKind::Spot)
+            };
+            // And every open derivative of a hedged account has its legs.
+            let kept = |(key, p): (&(AccountId, InstrumentId), &Position)| {
+                p.q == 0
+                    || !hedged.contains(&key.0)
+                    || !derivative(&key.1)
+                    || legs.contains_key(key)
+            };
+            if !legs.iter().all(adds_up)
+                || !legs.keys().all(|(_, id)| derivative(id))
+                || !positions.iter().all(kept)
+            {
                 return Err(invalid("hedged legs"));
             }
         }
@@ -1554,7 +1568,9 @@ impl Ledger {
             }
             LedgerInput::CarryLegs { legs: c, .. } => {
                 let invalid = |reason| Err(LedgerError::InvalidInput { reason });
-                self.instrument(c.instrument)?;
+                if self.instrument(c.instrument)?.spec.spec().kind == InstrumentKind::Spot {
+                    return invalid("carried legs of a spot instrument");
+                }
                 if self.settled.contains_key(&c.instrument) {
                     return Err(LedgerError::InstrumentSettled(c.instrument));
                 }

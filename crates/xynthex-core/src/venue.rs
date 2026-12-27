@@ -686,6 +686,7 @@ impl Venue {
         let watched = self.reduce_only_trigger_positions(input);
         let result = self
             .step(seq, t, input, &mut out)
+            .and_then(|()| self.trim_legs(seq, None, &mut out).map(|_| ()))
             .and_then(|()| self.evaluate_triggers(seq, t, input, &mut out))
             .and_then(|()| self.trim_reduce_only(seq, input, &mut out));
         if result.is_ok() {
@@ -714,12 +715,50 @@ impl Venue {
         if table.reduce_only().is_empty() || matches!(input, VenueInput::Stop) {
             return Ok(());
         }
+        self.trim_closes(seq, None, out).map(|_| ())
+    }
+
+    /// [`Self::trim_reduce_only`] inside an input, for the closes of a leg
+    /// only (ADR 0028): after the step, after each trigger child and after
+    /// each liquidation, so a later fill of the same input never takes a
+    /// close its leg no longer covers. Those of a one way account wait for
+    /// the end of the input, as before. Returns the cancels emitted.
+    fn trim_legs(
+        &mut self,
+        seq: Seq,
+        first: Option<xynthex_types::OrderId>,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<usize, String> {
+        if self.exchange.ledger().hedged().is_empty()
+            || self.exchange.exchange().table().reduce_only().is_empty()
+        {
+            return Ok(0);
+        }
+        self.trim_closes(seq, Some(first), out)
+    }
+
+    /// The pass of [`Self::trim_reduce_only`]; `legs` limits it to the
+    /// closes of a leg and names the one to keep before the older ones.
+    fn trim_closes(
+        &mut self,
+        seq: Seq,
+        legs: Option<Option<xynthex_types::OrderId>>,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<usize, String> {
+        let table = self.exchange.exchange().table();
+        let first = legs.flatten();
+        let order = first
+            .iter()
+            .chain(table.reduce_only().iter().filter(|id| Some(**id) != first));
         let mut covered: BTreeMap<(AccountId, InstrumentId, bool), u64> = BTreeMap::new();
         let mut ids = Vec::new();
-        for id in table.reduce_only() {
+        for id in order {
             let entry = table
                 .get(*id)
                 .ok_or_else(|| format!("reduce-only index names a dead order {id}"))?;
+            if legs.is_some() && entry.flags.leg.is_none() {
+                continue;
+            }
             let q =
                 self.exchange
                     .ledger()
@@ -734,7 +773,7 @@ impl Venue {
             }
         }
         if ids.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let cancels =
             self.exchange
@@ -743,8 +782,9 @@ impl Venue {
         if let Some(o) = cancels.iter().find(|o| o.is_fatal()) {
             return Err(format!("a reduce-only cancel failed: {o:?}"));
         }
+        let n = cancels.len();
         out.extend(cancels.into_iter().map(VenueOutput::Core));
-        Ok(())
+        Ok(n)
     }
 
     /// The positions the open triggers that may only reduce watch, read
@@ -1112,16 +1152,47 @@ impl Venue {
                 .map_err(|e| e.to_string())?;
             out.push(VenueOutput::Carried(position));
         }
+        let mut legs: BTreeMap<(AccountId, InstrumentId), crate::ledger::CarriedLegs> =
+            BTreeMap::new();
+        let spot = |ledger: &crate::ledger::Ledger, id| {
+            ledger
+                .instrument_spec(id)
+                .is_none_or(|s| s.spec().kind == InstrumentKind::Spot)
+        };
         for c in std::mem::take(&mut self.carried_legs) {
             let Some(instrument) = ids.get(&c.symbol).copied() else {
                 continue;
             };
-            let legs = crate::ledger::CarriedLegs {
-                account: c.account,
-                instrument,
-                long: c.long,
-                short: c.short,
-            };
+            // Spot has no legs.
+            if spot(self.exchange.ledger(), instrument) {
+                continue;
+            }
+            legs.insert(
+                (c.account, instrument),
+                crate::ledger::CarriedLegs {
+                    account: c.account,
+                    instrument,
+                    long: c.long,
+                    short: c.short,
+                },
+            );
+        }
+        // A hedged account's net position with no legs recorded is one leg.
+        let ledger = self.exchange.ledger();
+        for (key, p) in ledger.positions() {
+            if p.q == 0 || !ledger.is_hedged(key.0) || spot(ledger, key.1) {
+                continue;
+            }
+            let whole = (p.q, p.basis);
+            legs.entry(*key)
+                .or_insert_with(|| crate::ledger::CarriedLegs {
+                    account: key.0,
+                    instrument: key.1,
+                    long: if p.q > 0 { whole } else { (0, 0) },
+                    short: if p.q < 0 { whole } else { (0, 0) },
+                });
+        }
+        for legs in legs.into_values() {
             self.exchange
                 .ledger_mut()
                 .apply(&crate::ledger::LedgerInput::CarryLegs { seq, t, legs })
@@ -2302,6 +2373,7 @@ impl Venue {
         }
         for account in due {
             let outcome = self.pass(seq, t, account, params, &mut core, out)?;
+            core = count(core, self.trim_legs(seq, None, out)?)?;
             if outcome == Outcome::Recovered {
                 // A recovered account releases its earmark (section 4).
                 self.earmark(account, 0, out);
@@ -3043,10 +3115,11 @@ impl TriggerHost for Host<'_> {
             .exchange_mut()
             .release_cl_ord_id(order.owner, order.cl_ord_id);
         let input = CoreInput::Order(OrderCommand::New(order));
-        let outputs = self
-            .venue
-            .exchange
-            .apply_admitted_from(self.seq, self.t, &input, self.core, &prices);
+        let closes_leg = order.flags.leg.is_some() && order.flags.only_reduces(order.side);
+        let exchange = &mut self.venue.exchange;
+        exchange.exchange_mut().set_closing_child(closes_leg);
+        let outputs = exchange.apply_admitted_from(self.seq, self.t, &input, self.core, &prices);
+        exchange.exchange_mut().set_closing_child(false);
         self.core = count(self.core, outputs.len())?;
         let fatal = outputs
             .iter()
@@ -3064,7 +3137,25 @@ impl TriggerHost for Host<'_> {
         // liquidation order's does.
         match fatal {
             Some(o) => Err(format!("a trigger child failed: {o}")),
-            None => Ok(trades),
+            None => {
+                // A child that rests keeps its place over the older closes
+                // of its leg: a stop is not lost to a take profit.
+                let table = self.venue.exchange.exchange().table();
+                let resting = table
+                    .reduce_only()
+                    .iter()
+                    .next_back()
+                    .copied()
+                    .filter(|_| closes_leg)
+                    .filter(|id| {
+                        table.get(*id).is_some_and(|e| {
+                            (e.owner, e.cl_ord_id) == (order.owner, order.cl_ord_id)
+                        })
+                    });
+                let cancelled = self.venue.trim_legs(self.seq, resting, self.out)?;
+                self.core = count(self.core, cancelled)?;
+                Ok(trades)
+            }
         }
     }
 }
