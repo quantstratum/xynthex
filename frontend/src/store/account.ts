@@ -1436,6 +1436,7 @@ export class AccountStore {
           position: m.position,
           cash: m.cash,
           atMark: m.atMark,
+          ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),
           replayed: m.replayed,
         });
         if (this.adl.length > KEPT) this.adl.length = KEPT;

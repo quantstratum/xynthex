@@ -29,6 +29,7 @@ import {
   notional,
   walkBook,
   type BookWalk,
+  historyComplete,
   positionStats,
   quoteOf,
   realizedByFill,
@@ -3848,8 +3849,8 @@ function realizedOf(
   // A lookup over the memoised per-instrument maps, not a copy of them.
   const maps = new Map<InstrumentId, ReadonlyMap<bigint, bigint>>();
   for (const id of new Set(list.map((f) => f.instrument))) {
-    const p = positionStats(orders.account, id, orders.account.positionLots(id));
-    if (p.complete) maps.set(id, realizedByFill(orders.account.runFills(id)));
+    if (historyComplete(orders.account, id))
+      maps.set(id, realizedByFill(orders.account.runFills(id)));
   }
   return (f) => maps.get(f.instrument)?.get(f.acctSeq) ?? null;
 }
@@ -3865,8 +3866,7 @@ function ledgerRealisedOf(
   for (const id of new Set(list.map((f) => f.instrument))) {
     const i = lookup(market, id);
     const k = i === null || d === null ? null : kCash(specOf(i), d);
-    const p = positionStats(orders.account, id, orders.account.positionLots(id));
-    if (k !== null && p.complete)
+    if (k !== null && historyComplete(orders.account, id))
       maps.set(id, ledgerRealisedByFill(orders.account.runFills(id), k));
   }
   return (f) => maps.get(f.instrument)?.get(f.acctSeq) ?? null;
@@ -3917,7 +3917,9 @@ function WideFills({
               <th className={styles.sideCell}>Liquidity</th>
               <th>Trade ID</th>
               <th>Order ID</th>
-              <th title="The cash the fill moved, after its fee, as the ledger books it: the notional or premium for spot and options, the realized PnL for perpetuals and futures; a fill sent with no fee shows its cash before fees">
+              <th
+                title={`The cash the fill moved, after its fee, as the ledger books it: the notional or premium for spot and options, the realized PnL for perpetuals and futures${list.some((f) => f.positionSide !== undefined) ? ' (of the long or short it closed; the balance moves with the net of the two)' : ''}; a fill sent with no fee shows its cash before fees`}
+              >
                 Cash
               </th>
               <th>Fee</th>

@@ -17,7 +17,15 @@ import type { HeldAtEnd, OrdersClient } from '../client/orders';
 import { wallNow } from '../client/serverClock';
 import type { PublicStatus } from '../client/status';
 import type { Instrument, MarketStore } from '../store/market';
-import { fillsByLeg, notional, positionStats, quoteOf, realizedByFill } from '../store/pnl';
+import {
+  fillsByLeg,
+  groupLots,
+  historyComplete,
+  notional,
+  positionStats,
+  quoteOf,
+  realizedByFill,
+} from '../store/pnl';
 import type { RunPhase } from '../store/run';
 import {
   exactAdd,
@@ -171,7 +179,9 @@ export function csvField(v: string): string {
 
 export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
   // The leg each fill's order named (ADR 0028), a column of a hedged account's file only.
-  const hedged = orders.account.fillList().some((f) => f.positionSide !== undefined);
+  const hedged = orders.account
+    .ledgerInstruments()
+    .some((id) => orders.account.runFills(id).some((f) => f.positionSide !== undefined));
   const lines = [
     `acct_seq,sim_time,instrument,side,price,qty,recovered,liquidity,trade_id,order_id,cash,fee${hedged ? ',position_side' : ''}`,
   ];
@@ -186,10 +196,11 @@ export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
     if (!booked.has(id)) {
       const i = market.instrument(id);
       const k = i === undefined || d === null ? null : kCash(specOf(i), d);
-      const p = positionStats(orders.account, id, orders.account.positionLots(id));
       booked.set(
         id,
-        k !== null && p.complete ? ledgerRealisedByFill(orders.account.runFills(id), k) : null,
+        k !== null && historyComplete(orders.account, id)
+          ? ledgerRealisedByFill(orders.account.runFills(id), k)
+          : null,
       );
     }
     return booked.get(id) ?? null;
@@ -197,8 +208,10 @@ export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
   const realized = new Map<InstrumentId, ReadonlyMap<bigint, bigint> | null>();
   const realizedOf = (id: InstrumentId) => {
     if (!realized.has(id)) {
-      const p = positionStats(orders.account, id, orders.account.positionLots(id));
-      realized.set(id, p.complete ? realizedByFill(orders.account.runFills(id)) : null);
+      realized.set(
+        id,
+        historyComplete(orders.account, id) ? realizedByFill(orders.account.runFills(id)) : null,
+      );
     }
     return realized.get(id) ?? null;
   };
@@ -385,14 +398,7 @@ export function runRealized(orders: OrdersClient, market: MarketStore): Exact | 
         continue;
       const i = market.instrument(id);
       if (i === undefined) return null;
-      // A net group beside legs is the fills before the mode was set, from flat to flat.
-      const lots =
-        leg !== null
-          ? a.legLots(id, leg)
-          : a.positionMode() === 'hedge' && i.kind !== 'Spot'
-            ? 0n
-            : a.positionLots(id);
-      const p = positionStats(a, id, lots, fills);
+      const p = positionStats(a, id, groupLots(a, id, leg), fills);
       if (!p.complete) return null;
       // After fees, as the ledger books it, when the fills carry their fee (XM8-14).
       const net = d === null ? null : ledgerRealisedNet(fills, specOf(i), d);

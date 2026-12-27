@@ -93,6 +93,12 @@ const shapeOf = ({ positionSide, ...t }: TriggerTicket, oco: bigint): TriggerSha
   ...(positionSide === undefined ? {} : { positionSide }),
 });
 
+/** Whether a trigger can only close: reduce only, or on a leg its side closes. */
+const onlyCloses = (t: TriggerTicket): boolean =>
+  t.positionSide === undefined
+    ? t.reduceOnly
+    : t.side === (t.positionSide === 'long' ? 'sell' : 'buy');
+
 /** Which position a TP/SL is on. */
 type Protects = Pick<TriggerTicket, 'instrument' | 'positionSide'>;
 /** Why the venue refused a TP/SL, and on which position. */
@@ -1220,7 +1226,7 @@ export class OrdersClient {
    */
   replaceTriggers(old: readonly bigint[], tickets: readonly TriggerTicket[]): boolean {
     const [a, b, ...rest] = tickets;
-    if (a === undefined || rest.length > 0 || !tickets.every((t) => t.reduceOnly)) return false;
+    if (a === undefined || rest.length > 0 || !tickets.every(onlyCloses)) return false;
     const first = this.nextClOrd;
     const sent = b === undefined ? this.placeTrigger(a) !== null : this.placeOco(a, b) === 2;
     if (!sent) return false;

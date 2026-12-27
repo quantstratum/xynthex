@@ -8,7 +8,7 @@ import { OrdersClient } from '../src/client/orders';
 import type { Instrument } from '../src/store/market';
 import type { FillEvent } from '../src/store/account';
 import { ledgerRealisedByFill } from '../src/store/ledgerFills';
-import { fillsByLeg, realizedByFill } from '../src/store/pnl';
+import { fillsByLeg, historyComplete, positionStats, realizedByFill } from '../src/store/pnl';
 import { closable, legFor, legText } from '../src/ui/legs';
 import { PositionModeSection } from '../src/ui/PositionModeSection';
 import { stopTicket } from '../src/ui/StopTab';
@@ -309,6 +309,38 @@ describe('positions and their triggers', () => {
     const shape = { ...t, positionSide: 'long' as const, oco: 0n };
     expect(triggerShort(shape)).toBe('SL');
     expect(triggerShort({ ...shape, positionSide: 'short' })).toBe('STP');
+  });
+});
+
+describe('a TP/SL already on a leg', () => {
+  it('is changed: the new one is placed and names the leg', () => {
+    const { orders, i, sent } = venue([leg('long', '300')]);
+    const t = tpSlTickets(i, 300n, '', '900', 'mark', null, 'long');
+    if (typeof t === 'string') throw new Error(t);
+    expect(orders.replaceTriggers([9n], t)).toBe(true);
+    expect(sent('placeTrigger')).toMatchObject([{ side: 'sell', positionSide: 'long' }]);
+    // One that opens is no TP/SL.
+    const opens = t.map((x) => ({ ...x, side: 'buy' as const }));
+    expect(orders.replaceTriggers([9n], opens)).toBe(false);
+  });
+});
+
+describe('a pair carried from an earlier run', () => {
+  it('does not count as a complete history though its net is flat', () => {
+    const { a } = venue([leg('short', '-300')]);
+    const sold = [
+      { acctSeq: 1n, side: 'sell', price: 100n, qty: 300n, positionSide: 'long' },
+    ] as unknown as FillEvent[];
+    const account = {
+      runFills: () => sold,
+      positionLots: (id: number) => a.positionLots(id),
+      legLots: (id: number, l: 'long' | 'short') => a.legLots(id, l),
+      ledgerFull: () => false,
+      replayGap: () => null,
+      isReplaying: () => false,
+    };
+    expect(positionStats(account, 42, -300n).complete).toBe(true);
+    expect(historyComplete(account, 42)).toBe(false);
   });
 });
 

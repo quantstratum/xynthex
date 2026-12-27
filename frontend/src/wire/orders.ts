@@ -333,6 +333,8 @@ export type OrderMessage =
       readonly position: PositionLots;
       readonly cash: Quanta;
       readonly atMark: boolean;
+      /** The leg it closed, on a hedged account, whose `position` is the net. */
+      readonly positionSide?: PositionSide;
     } & Stored)
   | ({
       readonly type: 'liquidationStatus';
@@ -956,6 +958,7 @@ export function decodeOrder(raw: Obj): OrderMessage | null {
         position: position(o, 'position'),
         cash: quanta(o, 'cash'),
         atMark: bool(o, 'atMark'),
+        ...legOf(o),
       };
     case 'liquidationStatus':
       return {
