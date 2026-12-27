@@ -1,6 +1,6 @@
 # ADR 0028: hedge mode, a long and a short in one instrument
 
-Status: proposed (issue #35).
+Status: accepted (user decision of 2026-12-27: net margin; issue #35).
 
 ## Context
 
