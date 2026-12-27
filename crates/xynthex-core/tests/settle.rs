@@ -185,6 +185,8 @@ fn fill(
         quantity: Lots(n),
         index: dec!(101.4037),
         mark: Some(dec!(100)),
+        maker_leg: None,
+        taker_leg: None,
     })
 }
 

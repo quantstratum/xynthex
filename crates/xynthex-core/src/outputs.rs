@@ -73,6 +73,9 @@ pub enum RejectReason {
     /// (ADR 0027): a resting order priced beyond it, or a market order, an
     /// IOC or a FOK that cannot trade inside it. Nothing traded.
     PriceBand,
+    /// The order names a leg on a one way account or on spot, or names none
+    /// on a derivative of a hedged account (ADR 0028).
+    PositionSide,
 }
 
 /// Why an option leaf refused an order before the engine saw it.
@@ -249,9 +252,14 @@ pub struct Fill {
     /// with no ledger. Derived from the ledger fill, so it is left out of
     /// the stable output encoding and never moves an output hash.
     pub fee: i128,
+    /// The leg the order names (ADR 0028), `None` for a one way account and
+    /// for the core's own orders. Derived from the order's flags, so it is
+    /// left out of the stable output encoding, as the fee is.
+    pub leg: Option<crate::ledger::PositionSide>,
 }
 
-/// The fields of the derived `Debug` before XM8-14, without `fee`: run
+/// The fields of the derived `Debug` before XM8-14, without `fee`, and
+/// `leg` only when set: run
 /// goldens hash outputs' `Debug` text, and the fee, derived from the
 /// ledger, must not change them (as `stable.rs` leaves it out).
 ///
@@ -260,8 +268,8 @@ pub struct Fill {
 /// itself (`a_fills_debug_is_the_derived_one_without_the_fee`).
 impl core::fmt::Debug for Fill {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Fill")
-            .field("exec", &self.exec)
+        let mut d = f.debug_struct("Fill");
+        d.field("exec", &self.exec)
             .field("trade", &self.trade)
             .field("order", &self.order)
             .field("account", &self.account)
@@ -270,8 +278,11 @@ impl core::fmt::Debug for Fill {
             .field("liquidity", &self.liquidity)
             .field("price", &self.price)
             .field("qty", &self.qty)
-            .field("leaves", &self.leaves)
-            .finish()
+            .field("leaves", &self.leaves);
+        if let Some(leg) = &self.leg {
+            d.field("leg", leg);
+        }
+        d.finish()
     }
 }
 
@@ -485,6 +496,7 @@ mod debug_tests {
             qty: Lots(6),
             leaves: Lots(0),
             fee,
+            leg: None,
         };
         let a = fill(5_042);
         let b = fill(-100);

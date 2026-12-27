@@ -581,6 +581,8 @@ const fn trigger_reject_name(r: TriggerReject) -> &'static str {
         TriggerReject::NotOwner => "NotOwner",
         TriggerReject::Session => "Session",
         TriggerReject::QuantityOutOfRange => "QuantityOutOfRange",
+        // No protocol names a leg yet (ADR 0028, step 3): as `Invalid`.
+        TriggerReject::PositionSide => "Invalid",
     }
 }
 

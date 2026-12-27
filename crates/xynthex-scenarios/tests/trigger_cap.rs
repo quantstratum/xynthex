@@ -122,6 +122,7 @@ fn with_triggers(cfg: &Rm2Config) -> Vec<Recorded> {
                 },
                 reduce_only: false,
                 oco: None,
+                leg: None,
             })),
         });
     }

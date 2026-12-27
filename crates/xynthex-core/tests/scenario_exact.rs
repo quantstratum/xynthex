@@ -296,6 +296,8 @@ impl State {
             quantity: Lots(lots),
             index: self.marks.0,
             mark,
+            maker_leg: None,
+            taker_leg: None,
         }));
     }
 

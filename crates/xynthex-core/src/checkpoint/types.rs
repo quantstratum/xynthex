@@ -6,7 +6,7 @@ use crate::book_vol::{Fallback, StrikeVol, VolBranch, VolEvent};
 use crate::calendar::{Grid, Owned, Rule};
 use crate::ledger::collateral::AccountState;
 use crate::ledger::fees::{FeeBasis, FeeSchedule};
-use crate::ledger::{Position, SettlementRecord, SettlementRow};
+use crate::ledger::{Legs, Position, SettlementRecord, SettlementRow};
 use crate::listing::Chain;
 use crate::orders::{OrderEntry, OrderFlags, Owner, Side, Tif};
 use crate::reference::{ForwardRule, MarkForward};
@@ -204,6 +204,7 @@ ck_struct!(Position {
     fees,
     funding
 });
+ck_struct!(Legs { long, short });
 ck_struct!(SettlementRow {
     account,
     q,

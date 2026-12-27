@@ -217,6 +217,7 @@ fn fill(
             qty: Lots(qty),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         },
     )));
 }

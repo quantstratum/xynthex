@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.72] - 2026-12-27
+
+### Added
+
+- Core of hedge mode (ADR 0028, issue #35): an account can hold a long and a short in the same derivative, with
+  margin on the net. The core, the tape, the checkpoint and the carry between runs support it; no protocol or
+  screen offers it yet, and accounts in one way mode do not change.
+
 ## [1.2.71] - 2026-12-27
 
 ### Fixed

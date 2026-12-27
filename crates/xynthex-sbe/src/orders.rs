@@ -219,7 +219,10 @@ pub fn request(
             let flags = match d.exec_inst() {
                 None => OrderFlags::NONE,
                 Some(bits) => {
-                    OrderFlags::from_bits(bits).ok_or_else(|| refuse(cl, 0, S1::Unsupported))?
+                    OrderFlags::from_bits(bits)
+                        // The legs have no wire form yet (ADR 0028, step 3).
+                        .filter(|f| f.leg.is_none())
+                        .ok_or_else(|| refuse(cl, 0, S1::Unsupported))?
                 }
             };
             let instrument = InstrumentId(d.instrument());
@@ -327,6 +330,7 @@ pub fn request(
                     child,
                     reduce_only,
                     oco: (d.oco() != 0).then_some(d.oco()),
+                    leg: None,
                 }),
                 context(Some(instrument), Some(s)),
             ))
@@ -558,6 +562,7 @@ mod tests {
                 },
                 reduce_only: true,
                 oco: Some(77),
+                leg: None,
             }
         );
         assert_eq!(ctx.opaque, b"sbe:6");

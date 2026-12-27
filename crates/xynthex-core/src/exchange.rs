@@ -155,6 +155,12 @@ pub trait Admission {
         None
     }
 
+    /// Whether the new order being admitted names a leg it may not, or
+    /// names none where it must (ADR 0028). Never by default.
+    fn wrong_leg(&self) -> bool {
+        false
+    }
+
     /// The price band of the instrument of the order or replace being
     /// admitted (ADR 0027), from its last published mark. `None`: no band
     /// (an instrument with no mark yet, a liquidation order on an option,
@@ -428,6 +434,9 @@ pub struct Exchange<A> {
     table: OrderTable,
     last_trade_id: u64,
     admission: A,
+    /// True while a trigger's child that closes a leg is submitted
+    /// ([`Self::set_closing_child`]); false between inputs.
+    closing_child: bool,
 }
 
 impl<A: Admission> Exchange<A> {
@@ -439,7 +448,15 @@ impl<A: Admission> Exchange<A> {
             table: OrderTable::new(),
             last_trade_id: 0,
             admission,
+            closing_child: false,
         }
+    }
+
+    /// The next orders are, or no longer are, the child of a trigger that
+    /// closes a leg (ADR 0028): one that rests is bounded by its leg alone,
+    /// and the venue then cancels the older closes it leaves uncovered.
+    pub(crate) const fn set_closing_child(&mut self, on: bool) {
+        self.closing_child = on;
     }
 
     /// The router.
@@ -702,6 +719,9 @@ impl<A: Admission> Exchange<A> {
         if slot.status != InstrumentStatus::Active {
             return Err(RejectReason::NotActive);
         }
+        if self.admission.wrong_leg() {
+            return Err(RejectReason::PositionSide);
+        }
         let spec = slot.spec.spec();
         // Below `min_qty` only for the dust close: the order that closes the
         // account's whole position (CORE 8.3.5).
@@ -750,8 +770,18 @@ impl<A: Admission> Exchange<A> {
         if order.flags.post_only && would_cross(&slot.book, order.side, limit) {
             return Err(RejectReason::PostOnlyWouldCross);
         }
-        if order.flags.reduce_only {
-            let others = self.reduce_only_leaves(order.account, order.instrument, order.side, None);
+        if order.flags.only_reduces(order.side) {
+            // An immediate close of a leg never rests, so only the leg
+            // bounds it: the resting closes it leaves uncovered are
+            // cancelled after the input (ADR 0028). A stop would otherwise
+            // be refused because a take profit rests. The same holds for a
+            // stop's child that rests.
+            let immediate = tif != Tif::Gtc || self.closing_child;
+            let others = if order.flags.leg.is_some() && immediate {
+                0
+            } else {
+                self.reduce_only_leaves(order.account, order.instrument, order.side, None)
+            };
             let fits = self
                 .admission
                 .reduce_only_position()
@@ -1170,6 +1200,7 @@ impl<A: Admission> Exchange<A> {
                 qty,
                 leaves: Lots(leaves),
                 fee: 0,
+                leg: entry.flags.leg,
             }));
         }
         self.last_trade_id = trade_id.get();
@@ -1230,7 +1261,7 @@ impl<A: Admission> Exchange<A> {
             // take liquidity is refused before the book, and the order
             // stays as it was.
             Some(ReplaceReject::PostOnlyWouldCross)
-        } else if entry.flags.reduce_only
+        } else if entry.flags.only_reduces(entry.side)
             && replace.qty > entry.leaves
             && !self.admission.reduce_only_position().is_some_and(|q| {
                 let others = self.reduce_only_leaves(
@@ -1730,6 +1761,7 @@ mod tests {
             router: ex.router,
             table: ex.table,
             last_trade_id: ex.last_trade_id,
+            closing_child: false,
             admission: Holds::default(),
         }
     }

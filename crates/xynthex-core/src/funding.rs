@@ -274,15 +274,12 @@ impl FundingEngine {
         samples.clear();
         let (interest, rate) = rate_of(&self.params, premium)?;
         let mut flows = Vec::new();
-        for ((account, id), position) in ledger.positions() {
-            if *id != perp || position.q == 0 {
-                continue;
-            }
-            // Longs pay when the rate is positive: the account receives
-            // `-Qc * M * mark * rate`.
-            let amount = Exact::product(
+        // Longs pay when the rate is positive: `q` lots receive
+        // `-Qc * M * mark * rate`.
+        let amount_of = |q: i64| {
+            Exact::product(
                 &[
-                    Factor::Int(-i128::from(position.q)),
+                    Factor::Int(-i128::from(q)),
                     Factor::Dec(spec.lot),
                     Factor::Dec(spec.contract_size),
                     Factor::Dec(mark),
@@ -290,11 +287,26 @@ impl FundingEngine {
                 ],
                 "funding",
             )
-            .map_err(|_| FundingError::Arithmetic("funding flow"))?;
+            .map_err(|_| FundingError::Arithmetic("funding flow"))
+        };
+        for ((account, id), position) in ledger.positions() {
+            if *id != perp {
+                continue;
+            }
+            // A hedged account's legs share the net flow (ADR 0028): a
+            // matched pair pays nothing and still moves both.
+            let legs = ledger
+                .is_hedged(*account)
+                .then(|| ledger.legs(*account, perp))
+                .filter(|legs| !legs.is_flat());
+            if position.q == 0 && legs.is_none() {
+                continue;
+            }
             flows.push(CcpFlow {
                 account: *account,
                 instrument: Some(perp),
-                amount,
+                amount: amount_of(position.q)?,
+                long: legs.map(|legs| amount_of(legs.long.q)).transpose()?,
             });
         }
         Ok(FundingRecord {

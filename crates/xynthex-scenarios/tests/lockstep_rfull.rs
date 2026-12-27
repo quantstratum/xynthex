@@ -957,6 +957,7 @@ fn liquidation_order_fills_reach_their_account() {
             qty: Lots(4),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         })
     };
     let accepted = |order: u64, owner| CoreOutput::Accepted {

@@ -469,6 +469,8 @@ pub const fn trigger_reject(r: TriggerReject) -> u8 {
         TriggerReject::NotOwner => 5,
         TriggerReject::Session => 6,
         TriggerReject::QuantityOutOfRange => 7,
+        // No protocol names a leg yet (ADR 0028, step 3): as `Invalid`.
+        TriggerReject::PositionSide => 2,
     }
 }
 
@@ -759,6 +761,7 @@ mod tests {
                 qty: Lots(1),
                 leaves: Lots(0),
                 fee,
+                leg: None,
             }));
             let f = record(&r, false, &known)
                 .expect("rendered")
@@ -887,6 +890,7 @@ mod tests {
             child: TriggerChild::Market,
             reduce_only: true,
             oco: Some(3),
+            leg: None,
         };
         let frame = |output: TriggerEvent| {
             let mut r = accepted(0);

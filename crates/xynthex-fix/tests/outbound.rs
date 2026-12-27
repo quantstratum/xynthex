@@ -534,6 +534,7 @@ fn fix_8_fill_commission() {
             qty: Lots(1),
             leaves: Lots(0),
             fee,
+            leg: None,
         }));
         let m = render(&r, &view(), Some(OWNER), CASH_DECIMALS).expect("a report");
         assert_eq!((field(&m, 12), field(&m, 13)), (Some(text), Some("3")));
@@ -566,6 +567,7 @@ fn fix_8_trigger_events() {
         child: TriggerChild::Market,
         reduce_only: true,
         oco: None,
+        leg: None,
     };
     let at = |e: TriggerEvent| {
         let mut r = replaced();

@@ -190,6 +190,8 @@ fn hold(ledger: &mut Ledger, n: u64, id: InstrumentId, q: i64, price: u128) -> l
             quantity: Lots(q.unsigned_abs()),
             index: d("100"),
             mark: Some(d("100")),
+            maker_leg: None,
+            taker_leg: None,
         }))
         .unwrap()
         .fill

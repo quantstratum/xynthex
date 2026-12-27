@@ -9,6 +9,7 @@
 //! | [`VenueInput::SessionOpen`] | class 0: an external session opens (XM4-07a) |
 //! | [`VenueInput::AccountAdjust`] | class 0: an account adjustment (XM9-M4) |
 //! | [`VenueInput::AccountOpen`] | class 0: dynamic external account creation (ADR 0019) |
+//! | [`VenueInput::PositionMode`] | class 0: an account's position mode (ADR 0028) |
 //! | [`VenueInput::SessionClose`] | class 3: an external session closes |
 //! | [`VenueInput::Fundamental`] | class 1: `S_t` (CORE 8.4) |
 //! | [`VenueStep::Index`] to [`VenueStep::Liquidation`] | class 2, sub-steps 2.1 to 2.9 |
@@ -35,7 +36,7 @@ use crate::liquidation::{
 };
 use crate::listing::{Builder, Chain, GridListing, Listing, grid_specs};
 use crate::margin_view::{MarginView, PositionLine, Reservation};
-use crate::orders::{NewOrder, OrderCommand, OrderKind, Owner, Side, Tif};
+use crate::orders::{NewOrder, OrderCommand, OrderKind, Owner, PositionSide, Side, Tif};
 use crate::outputs::{CancelReason, CancelReject, CoreOutput, RejectReason, ReplaceReject};
 use crate::posting::{FillPrices, LedgeredExchange};
 use crate::reference::{Fixing, IndexEvent, MarkEvent, MarkForward, ReferenceEngine};
@@ -113,6 +114,29 @@ pub struct AccountOpen {
     pub base: i128,
 }
 
+/// A change of an account's position mode (ADR 0028): hedge mode keeps a
+/// long and a short leg per derivative, one way mode one net position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionModeChange {
+    /// The external account.
+    pub account: AccountId,
+    /// True for hedge mode, false for one way.
+    pub hedge: bool,
+}
+
+/// Why a [`PositionModeChange`] was refused; nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionModeReject {
+    /// Not one of the run's external accounts.
+    UnknownAccount,
+    /// The account has an open derivative position.
+    OpenPosition,
+    /// The account has a live order.
+    LiveOrder,
+    /// The account has an open trigger.
+    OpenTrigger,
+}
+
 /// One venue input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VenueInput {
@@ -139,6 +163,10 @@ pub enum VenueInput {
     /// [`VenueOutput::AccountOpenRejected`] if the account already exists or
     /// parameters are invalid.
     AccountOpen(AccountOpen),
+    /// Class 0: an account's position mode (ADR 0028). It touches no order
+    /// and posts nothing; one [`VenueOutput::PositionModeChanged`] or
+    /// [`VenueOutput::PositionModeRejected`] records it.
+    PositionMode(PositionModeChange),
     /// Class 3: an external session closes, cancelling its resting orders
     /// when it asked for cancel on disconnect (gateway.md 5.5).
     SessionClose(SessionClose),
@@ -198,6 +226,19 @@ pub enum VenueOutput {
     AccountOpened(AccountOpen),
     /// An account open was refused; nothing was created or posted.
     AccountOpenRejected(AccountOpen),
+    /// An account has this position mode from now on (ADR 0028), also when
+    /// it already had it.
+    PositionModeChanged(PositionModeChange),
+    /// A position mode change was refused; nothing changed.
+    PositionModeRejected {
+        /// The change.
+        change: PositionModeChange,
+        /// Why.
+        reason: PositionModeReject,
+    },
+    /// The legs of a hedged account carried from the previous run (ADR
+    /// 0028), after the [`VenueOutput::Carried`] net positions.
+    CarriedLegs(crate::ledger::CarriedLegs),
     /// A position carried from the previous run (ADR 0026), set at the
     /// grid listing of `t_0` after the instruments it lists.
     Carried(crate::ledger::CarriedPosition),
@@ -280,6 +321,9 @@ pub struct Venue {
     /// The positions carried from the previous run (ADR 0026), set at the
     /// grid listing of `t_0`: configuration, like `trigger_cap`.
     carried: Vec<CarryIn>,
+    /// The legs of the hedged accounts carried from the previous run (ADR
+    /// 0028), likewise.
+    carried_legs: Vec<CarryLegsIn>,
     /// The carried positions settled at the run change (ADR 0026), told
     /// at the grid listing of `t_0`: configuration, like `carried`.
     carry_settled: Vec<CarrySettled>,
@@ -298,6 +342,21 @@ pub struct CarryIn {
     pub q: i64,
     /// The basis in quanta (ECON 10.3).
     pub basis: i128,
+}
+
+/// The legs of a hedged account carried from the previous run, by symbol
+/// (ADR 0028), beside the [`CarryIn`] of their net position, which a
+/// matched pair does not have.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CarryLegsIn {
+    /// The account, an external account in hedge mode.
+    pub account: AccountId,
+    /// The instrument's canonical symbol (ECON 3.1).
+    pub symbol: String,
+    /// Signed lots and basis of the long leg.
+    pub long: (i64, i128),
+    /// Signed lots and basis of the short leg.
+    pub short: (i64, i128),
 }
 
 /// A carried position settled at the run change (ADR 0026): its instrument
@@ -400,6 +459,7 @@ impl Venue {
             triggers: Triggers::default(),
             trigger_cap: DEFAULT_CASCADE_CAP,
             carried: Vec::new(),
+            carried_legs: Vec::new(),
             carry_settled: Vec::new(),
         }
     }
@@ -626,6 +686,7 @@ impl Venue {
         let watched = self.reduce_only_trigger_positions(input);
         let result = self
             .step(seq, t, input, &mut out)
+            .and_then(|()| self.trim_legs(seq, None, &mut out).map(|_| ()))
             .and_then(|()| self.evaluate_triggers(seq, t, input, &mut out))
             .and_then(|()| self.trim_reduce_only(seq, input, &mut out));
         if result.is_ok() {
@@ -654,17 +715,54 @@ impl Venue {
         if table.reduce_only().is_empty() || matches!(input, VenueInput::Stop) {
             return Ok(());
         }
+        self.trim_closes(seq, None, out).map(|_| ())
+    }
+
+    /// [`Self::trim_reduce_only`] inside an input, for the closes of a leg
+    /// only (ADR 0028): after the step, after each trigger child and after
+    /// each liquidation, so a later fill of the same input never takes a
+    /// close its leg no longer covers. Those of a one way account wait for
+    /// the end of the input, as before. Returns the cancels emitted.
+    fn trim_legs(
+        &mut self,
+        seq: Seq,
+        first: Option<xynthex_types::OrderId>,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<usize, String> {
+        if self.exchange.ledger().hedged().is_empty()
+            || self.exchange.exchange().table().reduce_only().is_empty()
+        {
+            return Ok(0);
+        }
+        self.trim_closes(seq, Some(first), out)
+    }
+
+    /// The pass of [`Self::trim_reduce_only`]; `legs` limits it to the
+    /// closes of a leg and names the one to keep before the older ones.
+    fn trim_closes(
+        &mut self,
+        seq: Seq,
+        legs: Option<Option<xynthex_types::OrderId>>,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<usize, String> {
+        let table = self.exchange.exchange().table();
+        let first = legs.flatten();
+        let order = first
+            .iter()
+            .chain(table.reduce_only().iter().filter(|id| Some(**id) != first));
         let mut covered: BTreeMap<(AccountId, InstrumentId, bool), u64> = BTreeMap::new();
         let mut ids = Vec::new();
-        for id in table.reduce_only() {
+        for id in order {
             let entry = table
                 .get(*id)
                 .ok_or_else(|| format!("reduce-only index names a dead order {id}"))?;
-            let q = self
-                .exchange
-                .ledger()
-                .position(entry.account, entry.instrument)
-                .q;
+            if legs.is_some() && entry.flags.leg.is_none() {
+                continue;
+            }
+            let q =
+                self.exchange
+                    .ledger()
+                    .closable_q(entry.account, entry.instrument, entry.flags.leg);
             let used = covered
                 .entry((entry.account, entry.instrument, entry.side == Side::Buy))
                 .or_insert(0);
@@ -675,7 +773,7 @@ impl Venue {
             }
         }
         if ids.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let cancels =
             self.exchange
@@ -684,28 +782,27 @@ impl Venue {
         if let Some(o) = cancels.iter().find(|o| o.is_fatal()) {
             return Err(format!("a reduce-only cancel failed: {o:?}"));
         }
+        let n = cancels.len();
         out.extend(cancels.into_iter().map(VenueOutput::Core));
-        Ok(())
+        Ok(n)
     }
 
-    /// The positions the open reduce-only triggers watch, read before an
-    /// input: per account and instrument, the signed size. Empty when no
+    /// The positions the open triggers that may only reduce watch, read
+    /// before an input: per account, instrument and leg (ADR 0028), the
+    /// signed size. Empty when no
     /// reduce-only trigger is open or the input is the run stop, so a run
     /// without one reads nothing.
-    fn reduce_only_trigger_positions(
-        &self,
-        input: &VenueInput,
-    ) -> BTreeMap<(AccountId, InstrumentId), i64> {
+    fn reduce_only_trigger_positions(&self, input: &VenueInput) -> BTreeMap<WatchedPosition, i64> {
         if self.triggers.is_empty() || matches!(input, VenueInput::Stop) {
             return BTreeMap::new();
         }
         let ledger = self.exchange.ledger();
         self.triggers
             .open()
-            .filter(|(_, p)| p.reduce_only)
+            .filter(|(_, p)| p.only_reduces())
             .map(|(_, p)| {
-                let key = (p.account, p.instrument);
-                (key, ledger.position(key.0, key.1).q)
+                let key = (p.account, p.instrument, p.leg);
+                (key, ledger.closable_q(key.0, key.1, key.2))
             })
             .collect()
     }
@@ -721,17 +818,17 @@ impl Venue {
     /// [`Self::reduce_only_trigger_positions`] of the input.
     fn disarm_reduce_only_triggers(
         &mut self,
-        before: &BTreeMap<(AccountId, InstrumentId), i64>,
+        before: &BTreeMap<WatchedPosition, i64>,
         out: &mut Vec<VenueOutput>,
     ) {
         if before.is_empty() {
             return;
         }
         let ledger = self.exchange.ledger();
-        let moved: BTreeMap<(AccountId, InstrumentId), i64> = before
+        let moved: BTreeMap<WatchedPosition, i64> = before
             .iter()
             .filter_map(|(key, q)| {
-                let now = ledger.position(key.0, key.1).q;
+                let now = ledger.closable_q(key.0, key.1, key.2);
                 (now != *q).then_some((*key, now))
             })
             .collect();
@@ -740,9 +837,9 @@ impl Venue {
         }
         let cancels = self.triggers.cancel_where(
             |p| {
-                p.reduce_only
+                p.only_reduces()
                     && moved
-                        .get(&(p.account, p.instrument))
+                        .get(&(p.account, p.instrument, p.leg))
                         .is_some_and(|q| crate::triggers::closable(*q, p.side, p.qty).is_none())
             },
             TriggerCancelReason::ReduceOnly,
@@ -817,6 +914,36 @@ impl Venue {
     pub fn with_carried(mut self, carried: Vec<CarryIn>) -> Self {
         self.carried = carried;
         self
+    }
+
+    /// Starts with `hedged` in hedge mode and their carried `legs` (ADR
+    /// 0028), set at the grid listing of `t_0` after the carried net
+    /// positions, each as one [`crate::ledger::LedgerInput::CarryLegs`] and
+    /// one [`VenueOutput::CarriedLegs`]. A symbol not listed is skipped, as
+    /// in [`Self::with_carried`].
+    ///
+    /// # Errors
+    ///
+    /// `hedged` for an account that is not one of the external accounts,
+    /// which are declared first.
+    pub fn with_hedged(
+        mut self,
+        hedged: impl IntoIterator<Item = AccountId>,
+        legs: Vec<CarryLegsIn>,
+    ) -> Result<Self, &'static str> {
+        for account in hedged {
+            if !self.sessions.external_accounts().contains_key(&account)
+                || self
+                    .exchange
+                    .ledger_mut()
+                    .set_hedged(account, true)
+                    .is_err()
+            {
+                return Err("hedged");
+            }
+        }
+        self.carried_legs = legs;
+        Ok(self)
     }
 
     /// The carried positions the host settled at the run change (ADR
@@ -941,6 +1068,13 @@ impl Venue {
             {
                 return Some(TriggerReject::DuplicateClOrdId);
             }
+            if self.exchange.leg_required(account, p.instrument) != p.leg.is_some() {
+                return Some(TriggerReject::PositionSide);
+            }
+            // Reduce only on the side that opens the leg can never fire.
+            if p.reduce_only && p.leg.is_some_and(|leg| !leg.closed_by(p.side == Side::Buy)) {
+                return Some(TriggerReject::Invalid);
+            }
             // The static size limits, at placement and after the checks an
             // order takes first (CORE 8.3.5). No dust close: a trigger
             // rests, and a child below `min_qty` could only be refused.
@@ -991,7 +1125,8 @@ impl Venue {
         from: usize,
         out: &mut Vec<VenueOutput>,
     ) -> Result<(), String> {
-        if self.carried.is_empty() && self.carry_settled.is_empty() {
+        if self.carried.is_empty() && self.carried_legs.is_empty() && self.carry_settled.is_empty()
+        {
             return Ok(());
         }
         let ids: BTreeMap<String, InstrumentId> = out[from..]
@@ -1016,6 +1151,53 @@ impl Venue {
                 .apply(&crate::ledger::LedgerInput::Carry { seq, t, position })
                 .map_err(|e| e.to_string())?;
             out.push(VenueOutput::Carried(position));
+        }
+        let mut legs: BTreeMap<(AccountId, InstrumentId), crate::ledger::CarriedLegs> =
+            BTreeMap::new();
+        let spot = |ledger: &crate::ledger::Ledger, id| {
+            ledger
+                .instrument_spec(id)
+                .is_none_or(|s| s.spec().kind == InstrumentKind::Spot)
+        };
+        for c in std::mem::take(&mut self.carried_legs) {
+            let Some(instrument) = ids.get(&c.symbol).copied() else {
+                continue;
+            };
+            // Spot has no legs.
+            if spot(self.exchange.ledger(), instrument) {
+                continue;
+            }
+            legs.insert(
+                (c.account, instrument),
+                crate::ledger::CarriedLegs {
+                    account: c.account,
+                    instrument,
+                    long: c.long,
+                    short: c.short,
+                },
+            );
+        }
+        // A hedged account's net position with no legs recorded is one leg.
+        let ledger = self.exchange.ledger();
+        for (key, p) in ledger.positions() {
+            if p.q == 0 || !ledger.is_hedged(key.0) || spot(ledger, key.1) {
+                continue;
+            }
+            let whole = (p.q, p.basis);
+            legs.entry(*key)
+                .or_insert_with(|| crate::ledger::CarriedLegs {
+                    account: key.0,
+                    instrument: key.1,
+                    long: if p.q > 0 { whole } else { (0, 0) },
+                    short: if p.q < 0 { whole } else { (0, 0) },
+                });
+        }
+        for legs in legs.into_values() {
+            self.exchange
+                .ledger_mut()
+                .apply(&crate::ledger::LedgerInput::CarryLegs { seq, t, legs })
+                .map_err(|e| e.to_string())?;
+            out.push(VenueOutput::CarriedLegs(legs));
         }
         out.extend(
             std::mem::take(&mut self.carry_settled)
@@ -1295,6 +1477,46 @@ impl Venue {
         out.push(VenueOutput::AccountOpened(open));
     }
 
+    /// Applies a position mode change (ADR 0028): refused for an account
+    /// that is not external, and while it has an open derivative position,
+    /// a live order or an open trigger. The mode it has is accepted always.
+    fn set_position_mode(&mut self, change: PositionModeChange) -> VenueOutput {
+        let account = change.account;
+        let ledger = self.exchange.ledger();
+        let refused = if !self.sessions.external_accounts().contains_key(&account) {
+            Some(PositionModeReject::UnknownAccount)
+        } else if ledger.is_hedged(account) == change.hedge {
+            None
+        } else if ledger.holds_derivatives(account) {
+            Some(PositionModeReject::OpenPosition)
+        } else if self
+            .exchange
+            .exchange()
+            .table()
+            .iter()
+            .any(|e| e.account == account)
+        {
+            Some(PositionModeReject::LiveOrder)
+        } else if self.triggers.open().any(|(_, p)| p.account == account) {
+            Some(PositionModeReject::OpenTrigger)
+        } else {
+            None
+        };
+        let reason = match refused {
+            Some(reason) => Some(reason),
+            None => self
+                .exchange
+                .ledger_mut()
+                .set_hedged(account, change.hedge)
+                .err()
+                .map(|_| PositionModeReject::UnknownAccount),
+        };
+        match reason {
+            None => VenueOutput::PositionModeChanged(change),
+            Some(reason) => VenueOutput::PositionModeRejected { change, reason },
+        }
+    }
+
     fn step(
         &mut self,
         seq: Seq,
@@ -1308,6 +1530,7 @@ impl Venue {
             VenueInput::SpeedChange(k) => out.push(VenueOutput::SpeedChanged(*k)),
             VenueInput::AccountAdjust(adjust) => self.adjust(seq, t, *adjust, out),
             VenueInput::AccountOpen(open) => self.open_account(seq, t, *open, out),
+            VenueInput::PositionMode(change) => out.push(self.set_position_mode(*change)),
             VenueInput::SessionOpen(open) => {
                 let known = self.accounts.contains(&open.account);
                 out.push(match self.sessions.open(*open, known) {
@@ -1491,7 +1714,12 @@ impl Venue {
                     let first = self.exchange.exchange().router().len();
                     // A carried option keeps its strike in its chain (ADR
                     // 0026), however far the chain is centred from it.
-                    let keep: Vec<String> = self.carried.iter().map(|c| c.symbol.clone()).collect();
+                    let keep: Vec<String> = self
+                        .carried
+                        .iter()
+                        .map(|c| c.symbol.clone())
+                        .chain(self.carried_legs.iter().map(|c| c.symbol.clone()))
+                        .collect();
                     let (listings, chains) = grid_specs(grid, t, first, &keep, |expiry| {
                         refs.listing_centre(t, expiry, grid.window_at(expiry, t))
                             .map_err(|e| text(&e))
@@ -2145,6 +2373,7 @@ impl Venue {
         }
         for account in due {
             let outcome = self.pass(seq, t, account, params, &mut core, out)?;
+            core = count(core, self.trim_legs(seq, None, out)?)?;
             if outcome == Outcome::Recovered {
                 // A recovered account releases its earmark (section 4).
                 self.earmark(account, 0, out);
@@ -2806,6 +3035,10 @@ mod plan_guard_tests {
     }
 }
 
+/// What a trigger that may only reduce watches: an account's position in an
+/// instrument, or its leg (ADR 0028).
+type WatchedPosition = (AccountId, InstrumentId, Option<PositionSide>);
+
 /// The venue as the trigger cascade sees it (XM8-15a).
 struct Host<'a> {
     venue: &'a mut Venue,
@@ -2821,8 +3054,16 @@ struct Host<'a> {
 }
 
 impl TriggerHost for Host<'_> {
-    fn position(&self, account: AccountId, instrument: InstrumentId) -> i64 {
-        self.venue.exchange.ledger().position(account, instrument).q
+    fn position(
+        &self,
+        account: AccountId,
+        instrument: InstrumentId,
+        leg: Option<PositionSide>,
+    ) -> i64 {
+        self.venue
+            .exchange
+            .ledger()
+            .closable_q(account, instrument, leg)
     }
 
     fn tick(&self, instrument: InstrumentId) -> Option<Decimal> {
@@ -2874,10 +3115,11 @@ impl TriggerHost for Host<'_> {
             .exchange_mut()
             .release_cl_ord_id(order.owner, order.cl_ord_id);
         let input = CoreInput::Order(OrderCommand::New(order));
-        let outputs = self
-            .venue
-            .exchange
-            .apply_admitted_from(self.seq, self.t, &input, self.core, &prices);
+        let closes_leg = order.flags.leg.is_some() && order.flags.only_reduces(order.side);
+        let exchange = &mut self.venue.exchange;
+        exchange.exchange_mut().set_closing_child(closes_leg);
+        let outputs = exchange.apply_admitted_from(self.seq, self.t, &input, self.core, &prices);
+        exchange.exchange_mut().set_closing_child(false);
         self.core = count(self.core, outputs.len())?;
         let fatal = outputs
             .iter()
@@ -2895,7 +3137,25 @@ impl TriggerHost for Host<'_> {
         // liquidation order's does.
         match fatal {
             Some(o) => Err(format!("a trigger child failed: {o}")),
-            None => Ok(trades),
+            None => {
+                // A child that rests keeps its place over the older closes
+                // of its leg: a stop is not lost to a take profit.
+                let table = self.venue.exchange.exchange().table();
+                let resting = table
+                    .reduce_only()
+                    .iter()
+                    .next_back()
+                    .copied()
+                    .filter(|_| closes_leg)
+                    .filter(|id| {
+                        table.get(*id).is_some_and(|e| {
+                            (e.owner, e.cl_ord_id) == (order.owner, order.cl_ord_id)
+                        })
+                    });
+                let cancelled = self.venue.trim_legs(self.seq, resting, self.out)?;
+                self.core = count(self.core, cancelled)?;
+                Ok(trades)
+            }
         }
     }
 }

@@ -208,6 +208,7 @@ fn real_trigger_events_render_to_the_vectors() {
             child,
             reduce_only,
             oco,
+            leg: None,
         }
     };
     let answer = Some(RequestRef {

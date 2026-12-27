@@ -86,6 +86,8 @@ fn ledger(accounts: u32) -> Ledger {
                 quantity: Lots(1),
                 index: dec!(100),
                 mark: Some(dec!(100)),
+                maker_leg: None,
+                taker_leg: None,
             }))
             .unwrap();
         }

@@ -266,6 +266,8 @@ impl World {
                 quantity: Lots(q.unsigned_abs()),
                 index: *self.index.borrow(),
                 mark,
+                maker_leg: None,
+                taker_leg: None,
             }))
             .unwrap();
     }

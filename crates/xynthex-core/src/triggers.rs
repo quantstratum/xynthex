@@ -20,7 +20,7 @@
 //! reads it. A run without triggers emits no trigger output and skips the
 //! evaluation, so it keeps its tape and its run hashes.
 
-use crate::orders::{NewOrder, OrderKind, Owner, Side, Tif};
+use crate::orders::{NewOrder, OrderFlags, OrderKind, Owner, PositionSide, Side, Tif};
 use std::collections::{BTreeMap, BTreeSet};
 use xynthex_types::xenc::{Decode, Decoder, Encode, XencError};
 use xynthex_types::{AccountId, AgentId, ClOrdId, Decimal, InstrumentId, Lots, SessionId, Ticks};
@@ -68,7 +68,7 @@ pub enum TriggerChild {
 }
 
 /// A trigger to rest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlaceTrigger {
     /// Who sends it; the child has the same owner.
     pub owner: Owner,
@@ -96,6 +96,51 @@ pub struct PlaceTrigger {
     /// An OCO group: when one trigger of the group fires, the account's
     /// other open triggers of the group are cancelled.
     pub oco: Option<u64>,
+    /// The leg of a hedged account the child trades (ADR 0028). A trigger
+    /// that closes its leg is clipped to it when it fires, as a reduce-only
+    /// one is to the position.
+    pub leg: Option<PositionSide>,
+}
+
+// The derived form before ADR 0028, with the legs last and only when set:
+// run goldens hash this text.
+impl core::fmt::Debug for PlaceTrigger {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("PlaceTrigger");
+        d.field("owner", &self.owner)
+            .field("account", &self.account)
+            .field("cl_ord_id", &self.cl_ord_id)
+            .field("instrument", &self.instrument)
+            .field("side", &self.side)
+            .field("qty", &self.qty)
+            .field("source", &self.source)
+            .field("op", &self.op)
+            .field("level", &self.level)
+            .field("child", &self.child)
+            .field("reduce_only", &self.reduce_only)
+            .field("oco", &self.oco);
+        if let Some(leg) = &self.leg {
+            d.field("leg", leg);
+        }
+        d.finish()
+    }
+}
+
+impl PlaceTrigger {
+    /// Whether the child may only reduce: the trigger is reduce only, or it
+    /// closes the leg it names.
+    #[must_use]
+    pub const fn only_reduces(&self) -> bool {
+        self.flags().only_reduces(self.side)
+    }
+
+    const fn flags(&self) -> OrderFlags {
+        OrderFlags {
+            post_only: false,
+            reduce_only: self.reduce_only,
+            leg: self.leg,
+        }
+    }
 }
 
 /// A trigger to cancel, by its client id.
@@ -172,6 +217,9 @@ pub enum TriggerReject {
     /// reduce-only trigger that closes the account's whole position is
     /// placed, the dust close.
     QuantityOutOfRange,
+    /// The trigger names a leg on a one way account or on spot, or names
+    /// none on a derivative of a hedged account (ADR 0028).
+    PositionSide,
 }
 
 /// Why a trigger was cancelled.
@@ -243,8 +291,14 @@ pub enum TriggerEvent {
 
 /// What the cascade needs from the venue.
 pub trait TriggerHost {
-    /// The account's signed position in lots.
-    fn position(&self, account: AccountId, instrument: InstrumentId) -> i64;
+    /// The account's signed position in lots, or its leg's when one is
+    /// named (ADR 0028).
+    fn position(
+        &self,
+        account: AccountId,
+        instrument: InstrumentId,
+        leg: Option<PositionSide>,
+    ) -> i64;
     /// The tick of `instrument`, `None` if it is not listed.
     fn tick(&self, instrument: InstrumentId) -> Option<Decimal>;
     /// True if `instrument` is `Active`: a trigger on any other is not
@@ -398,7 +452,7 @@ impl Triggers {
         account: AccountId,
         reason: TriggerCancelReason,
     ) -> Vec<TriggerEvent> {
-        self.cancel_account_where(account, reason, |p| !p.reduce_only)
+        self.cancel_account_where(account, reason, |p| !p.only_reduces())
     }
 
     fn cancel_account_where(
@@ -616,8 +670,8 @@ impl Triggers {
                 host.emit(cancelled(TriggerCancelReason::SessionClosed));
                 continue;
             }
-            let qty = if p.reduce_only {
-                match closable(host.position(p.account, p.instrument), p.side, p.qty) {
+            let qty = if p.only_reduces() {
+                match closable(host.position(p.account, p.instrument, p.leg), p.side, p.qty) {
                     Some(q) => q,
                     None => {
                         host.emit(cancelled(TriggerCancelReason::ReduceOnly));
@@ -653,7 +707,10 @@ impl Triggers {
                 }
             }
             let child = NewOrder {
-                flags: crate::orders::OrderFlags::NONE,
+                flags: OrderFlags {
+                    leg: p.leg,
+                    ..OrderFlags::NONE
+                },
                 owner: p.owner,
                 account: p.account,
                 cl_ord_id: p.cl_ord_id,
@@ -874,7 +931,9 @@ pub fn encode_place(p: &PlaceTrigger, out: &mut Vec<u8>) -> Result<(), XencError
             tag(out, tif_tag(tif))?;
         }
     }
-    p.reduce_only.encode(out)?;
+    // One byte: bit 0 reduce only, as the flag was before ADR 0028, then
+    // the leg as in the bits of an order's flags.
+    tag(out, p.flags().bits() >> 1)?;
     match p.oco {
         None => tag(out, 0),
         Some(g) => {
@@ -891,7 +950,7 @@ pub fn encode_place(p: &PlaceTrigger, out: &mut Vec<u8>) -> Result<(), XencError
 /// An [`XencError`] for bytes that are not a canonical trigger.
 pub fn decode_place(d: &mut Decoder<'_>) -> Result<PlaceTrigger, XencError> {
     let bad = |what| XencError::Invalid { what };
-    Ok(PlaceTrigger {
+    let mut p = PlaceTrigger {
         owner: decode_owner(d)?,
         account: AccountId::decode(d)?,
         cl_ord_id: ClOrdId::decode(d)?,
@@ -927,13 +986,21 @@ pub fn decode_place(d: &mut Decoder<'_>) -> Result<PlaceTrigger, XencError> {
             },
             _ => return Err(bad("trigger child")),
         },
-        reduce_only: bool::decode(d)?,
-        oco: match u8::decode(d)? {
-            0 => None,
-            1 => Some(u64::decode(d)?),
-            _ => return Err(bad("oco")),
-        },
-    })
+        reduce_only: false,
+        oco: None,
+        leg: None,
+    };
+    let flags = u8::decode(d)?
+        .checked_mul(2)
+        .and_then(OrderFlags::from_bits)
+        .ok_or_else(|| bad("trigger flags"))?;
+    (p.reduce_only, p.leg) = (flags.reduce_only, flags.leg);
+    p.oco = match u8::decode(d)? {
+        0 => None,
+        1 => Some(u64::decode(d)?),
+        _ => return Err(bad("oco")),
+    };
+    Ok(p)
 }
 
 /// The `xenc` encoding of a trigger command, as the input tape's body

@@ -83,6 +83,8 @@ pub(crate) fn post_fills(
                     quantity: trade.qty,
                     index: published.index,
                     mark: published.mark,
+                    maker_leg: maker.leg,
+                    taker_leg: taker.leg,
                 })
             }
             _ => {

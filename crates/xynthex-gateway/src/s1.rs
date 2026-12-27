@@ -160,6 +160,9 @@ impl From<&RejectReason> for Reason {
             RejectReason::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
             RejectReason::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
             RejectReason::PriceBand => S1::PriceBand.into(),
+            // No protocol names a leg or sets hedge mode yet (ADR 0028,
+            // step 2 gives it its own name).
+            RejectReason::PositionSide => S1::Unsupported.into(),
         }
     }
 }

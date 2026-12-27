@@ -842,6 +842,7 @@ fn expiry_cancels_its_triggers_under_grid() {
         child: TriggerChild::Market,
         reduce_only: false,
         oco: None,
+        leg: None,
     }));
     let (v, _, out) = run_with(50, |_| dec!(1000), &[place]);
     let cancelled: Vec<_> = out

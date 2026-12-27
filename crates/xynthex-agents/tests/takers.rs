@@ -124,6 +124,7 @@ fn fill(order: u64, side: Side, qty: u64) -> CoreOutput {
         qty: Lots(qty),
         leaves: Lots(0),
         fee: 0,
+        leg: None,
     })
 }
 
