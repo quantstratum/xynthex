@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.73] - 2026-12-27
+
 ### Fixed
 
 - The user guide says API key where the web app does: it still named an account token and a sign-in token, which
