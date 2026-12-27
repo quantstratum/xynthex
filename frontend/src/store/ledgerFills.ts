@@ -3,6 +3,7 @@
 // moved, to the quantum, and not a rounded gross figure.
 
 import type { FillEvent } from './account';
+import { fillsByLeg } from './pnl';
 import { kCash, ledgerRealised, type PreviewSpec } from './preview';
 import { quantaExact, type Exact } from '../units';
 
@@ -22,15 +23,19 @@ export function ledgerRealisedByFill(
 ): ReadonlyMap<bigint, bigint> {
   const hit = memo.get(fills);
   if (hit !== undefined && hit.n === fills.length && hit.k === k) return hit.out;
-  const out = ledgerRealised(
-    fills.map((f) => ({
-      key: f.acctSeq,
-      side: f.side === 'buy' || f.side === 'sell' ? f.side : 'unknown',
-      price: f.price,
-      qty: f.qty,
-    })),
-    k,
-  );
+  const out = new Map<bigint, bigint>();
+  for (const own of fillsByLeg(fills).values()) {
+    const booked = ledgerRealised(
+      own.map((f) => ({
+        key: f.acctSeq,
+        side: f.side === 'buy' || f.side === 'sell' ? f.side : 'unknown',
+        price: f.price,
+        qty: f.qty,
+      })),
+      k,
+    );
+    for (const [seq, realised] of booked) out.set(seq, realised);
+  }
   memo.set(fills, { n: fills.length, k, out });
   return out;
 }

@@ -12,7 +12,7 @@
 //   overwrites the view.
 
 import type { Lots, PositionLots, Quanta, Ticks } from '../units';
-import { ledgerStats } from './pnl';
+import { fillsByLeg, ledgerStats } from './pnl';
 import type { Economics, InstrumentId, Unknown } from '../wire/messages';
 import type {
   Cod,
@@ -313,8 +313,6 @@ export class AccountStore {
   private readonly fills: FillEvent[] = [];
   /** Every fill of this run per instrument, by `acctSeq` (positions' average price and PnL, XM8-02). */
   private readonly ledger = new Map<InstrumentId, FillEvent[]>();
-  /** A hedged account's fills per leg (`instrument:leg`), the same events. */
-  private readonly legLedger = new Map<string, FillEvent[]>();
   private ledgerSize = 0;
   private loaded = false;
   /**
@@ -710,9 +708,9 @@ export class AccountStore {
     return this.legs.get(instrument)?.[leg]?.value.lots ?? 0n;
   }
 
-  /** As `runFills`, those whose order named `leg`. */
+  /** As `runFills`, those that moved `leg`. */
   legFills(instrument: InstrumentId, leg: PositionSide): readonly FillEvent[] {
-    return this.legLedger.get(`${String(instrument)}:${leg}`) ?? [];
+    return fillsByLeg(this.runFills(instrument)).get(leg) ?? [];
   }
 
   /** The account view's position in `instrument`, in lots (0 when flat or unknown). */
@@ -865,7 +863,6 @@ export class AccountStore {
     this.legs.clear();
     // The mode itself carries over; the new run's snapshot says it again.
     this.modeSeq = -1n;
-    this.legLedger.clear();
     this.collateral = null;
     this.equity = [];
     this.liquidation = null;
@@ -1303,14 +1300,6 @@ export class AccountStore {
     while (i > 0 && (list[i - 1] as FillEvent).acctSeq > f.acctSeq) i -= 1;
     list.splice(i, 0, f);
     this.ledgerSize += 1;
-    if (f.positionSide !== undefined) {
-      const key = `${String(f.instrument)}:${f.positionSide}`;
-      const leg = this.legLedger.get(key) ?? [];
-      this.legLedger.set(key, leg);
-      let n = leg.length;
-      while (n > 0 && (leg[n - 1] as FillEvent).acctSeq > f.acctSeq) n -= 1;
-      leg.splice(n, 0, f);
-    }
   }
 
   apply(m: OrderMessage): void {

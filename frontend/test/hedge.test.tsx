@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MarketClient } from '../src/client/market';
 import { OrdersClient } from '../src/client/orders';
 import type { Instrument } from '../src/store/market';
+import type { FillEvent } from '../src/store/account';
+import { ledgerRealisedByFill } from '../src/store/ledgerFills';
+import { fillsByLeg, realizedByFill } from '../src/store/pnl';
 import { closable, legFor, legText } from '../src/ui/legs';
 import { PositionModeSection } from '../src/ui/PositionModeSection';
 import { stopTicket } from '../src/ui/StopTab';
@@ -124,6 +127,45 @@ describe('the account store on a hedged account', () => {
     const { a } = venue([{ instrument: 42, lots: '300' }], 'oneWay');
     expect(a.positionMode()).toBe('oneWay');
     expect(a.positionRows()).toEqual([{ instrument: 42, lots: 300n }]);
+  });
+});
+
+describe('the fills of a hedged account', () => {
+  const fill = (
+    seq: bigint,
+    side: 'buy' | 'sell',
+    price: bigint,
+    qty: bigint,
+    positionSide?: 'long' | 'short',
+  ) =>
+    ({
+      acctSeq: seq,
+      instrument: 42,
+      side,
+      price,
+      qty,
+      ...(positionSide === undefined ? {} : { positionSide }),
+    }) as unknown as FillEvent;
+
+  it('book against their own leg: opening the other one realises nothing', () => {
+    const fills = [
+      fill(1n, 'buy', 100n, 3n, 'long'),
+      fill(2n, 'sell', 110n, 3n, 'short'),
+      fill(3n, 'sell', 105n, 1n, 'long'),
+      fill(4n, 'buy', 104n, 1n, 'short'),
+      // A liquidation names no leg: it closes the one its side closes.
+      fill(5n, 'sell', 90n, 2n),
+    ];
+    const booked = ledgerRealisedByFill(fills, 1n);
+    expect([1n, 2n, 3n, 4n, 5n].map((n) => booked.get(n))).toEqual([0n, 0n, 5n, 6n, -20n]);
+    expect(realizedByFill(fills).get(5n)).toBe(-20n);
+    expect(fillsByLeg(fills).get('long')).toHaveLength(3);
+  });
+
+  it('are one net group on a one way account', () => {
+    const fills = [fill(1n, 'buy', 100n, 3n), fill(2n, 'sell', 110n, 5n)];
+    expect(fillsByLeg(fills).get(null)).toBe(fills);
+    expect(ledgerRealisedByFill(fills, 1n).get(2n)).toBe(30n);
   });
 });
 
