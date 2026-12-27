@@ -130,7 +130,7 @@ describe('P1: a request never answered on its session does not block the ticket'
     fireEvent.click(screen.getByText('Dismiss'));
     expect(screen.getByRole<HTMLButtonElement>('button', { name: SEND }).disabled).toBe(false);
     expect(screen.getByRole('status').textContent).toMatch(
-      /Not confirmed \(ClOrdId 1, session 3\)/,
+      /^Not confirmed: .*\(ClOrdId 1, session 3\)$/,
     );
     expect(sent(s).filter((m) => m.type === 'newOrder').length).toBe(1);
   });
