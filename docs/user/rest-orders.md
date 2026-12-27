@@ -516,7 +516,9 @@ In hedge mode every order and trigger on a derivative names its leg in
 - An order without `positionSide` is 422 `PositionSide`, and so is one
   with it in one way mode or on the spot book.
 - A closing order never turns the leg around: one larger than the leg is
-  422 `ReduceOnlyWouldIncrease`. `reduceOnly` changes nothing on it, and
+  422 `ReduceOnlyWouldIncrease`. For one that stays in the book the limit
+  is the leg less your other closing orders there: with a long of 3 and a
+  sell of 2 resting, another sell of 2 is refused. `reduceOnly` changes nothing on it, and
   is refused on an order that opens.
 - `GET /api/v1/positions` has a row per open leg, each with its own lots,
   entry price, PnL, fees and funding. The orders, fills and triggers of a
