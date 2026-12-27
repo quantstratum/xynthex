@@ -18,6 +18,11 @@ the project uses [Semantic Versioning](https://semver.org/).
   (QA N137); and the list ends inside a low window (QA N138).
 - The login stays, at its last step, until the trading screen has loaded, instead of an empty page; a pressed
   sign in button says it works, the others wait, and after 8 s the card says it is still connecting (QA N139).
+- FIX: an `OrderCancelReplaceRequest` that names an open trigger is refused as `Unsupported`, as documented, and not
+  as `UnknownOrderRef` (QA P13).
+- REST reads the `Bearer` scheme in any case, and a 401 carries `WWW-Authenticate: Bearer` (QA P14).
+- WebSocket and REST: the `orderDone` of a requested cancel carries `reqRef` and `reqSession`, so a client can match
+  it with its request (QA P15).
 - With wider text spacing the book's spread takes a second line and the "+ compare" list grows, instead of being
   cut (QA N141).
 

@@ -655,6 +655,13 @@ pub enum OrderServer {
         status: String,
         terminal: String,
         cancel_reason: Option<String>,
+        /// The request this answers, when a cancel asked for it (QA P15):
+        /// absent on every other end of an order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_ref: Option<Digits>,
+        /// The session that asked, with `req_ref`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_session: Option<u32>,
     },
     OrderReplaced {
         acct_seq: Digits,

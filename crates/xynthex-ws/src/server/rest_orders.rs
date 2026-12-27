@@ -1247,7 +1247,7 @@ fn caller(s: &Shared, headers: &HeaderMap, cancel: bool) -> Result<Caller, Rejec
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(xynthex_gateway::auth::bearer)
         .unwrap_or_default()
         .to_owned();
     Ok(Caller {

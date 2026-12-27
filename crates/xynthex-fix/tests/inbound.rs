@@ -467,6 +467,26 @@ fn fix_f_cancels_a_trigger_by_name_or_t_id() {
     assert_eq!(cancelled(run_any("F", &f, &orders).unwrap()), ClOrdId(50));
     let f = msg(&[(11, "53"), (37, "T9"), (48, "2"), (22, "8"), (54, "1")]);
     assert_eq!(run_any("F", &f, &orders), Err(EdgeS1::UnknownOrderRef));
+    // A `G` naming it either way is Unsupported, not an unknown order (QA P13).
+    let g = |name: (u32, &str), typ: &str| {
+        let m = msg(&[
+            (11, "55"),
+            name,
+            (48, "2"),
+            (22, "8"),
+            (54, "1"),
+            (40, typ),
+            (44, "101"),
+            (38, "7"),
+        ]);
+        run_any("G", &m, &orders)
+    };
+    for name in [(41, "50"), (37, "T4")] {
+        for typ in ["2", "3"] {
+            assert_eq!(g(name, typ), Err(EdgeS1::Unsupported), "{name:?} {typ}");
+        }
+    }
+    assert_eq!(g((37, "T9"), "2"), Err(EdgeS1::UnknownOrderRef));
     let again = d(&[(11, "50"), (40, "3"), (99, "90"), (44, "")]);
     assert_eq!(run_any("D", &again, &orders), Err(EdgeS1::DuplicateClOrdId));
     // A plain limit `D` reusing it too, at the edge.

@@ -1792,7 +1792,7 @@ fn role(shared: &Shared, headers: &HeaderMap) -> Result<Role, Rejection> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
+        .and_then(xynthex_gateway::auth::bearer);
     match token.map(|t| shared.cfg.tokens.role_or_refusal(t)) {
         Some(Ok(role)) => Ok(role),
         // A valid API key without the `trade` scope (QA 92): known, but
@@ -1800,7 +1800,15 @@ fn role(shared: &Shared, headers: &HeaderMap) -> Result<Role, Rejection> {
         Some(Err(crate::config::TokenRefusal::MissingScope)) => {
             Err(Box::new(error(StatusCode::FORBIDDEN, MISSING_SCOPE)))
         }
-        _ => Err(Box::new(error(StatusCode::UNAUTHORIZED, "NotAuthorized"))),
+        // A 401 names its scheme (RFC 9110 15.5.2; QA P14).
+        _ => {
+            let mut r = error(StatusCode::UNAUTHORIZED, "NotAuthorized");
+            r.headers_mut().insert(
+                axum::http::header::WWW_AUTHENTICATE,
+                axum::http::HeaderValue::from_static("Bearer"),
+            );
+            Err(Box::new(r))
+        }
     }
 }
 
