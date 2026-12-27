@@ -223,7 +223,7 @@ export function useStartingHold(phase: RunPhase, now: () => number = Date.now): 
 
 /** The compact layout's last width: the three columns start one pixel past it (App.module.css). */
 export const COMPACT_MAX_PX = 1563;
-const COMPACT = `(max-width: ${String(COMPACT_MAX_PX)}px)`;
+const COMPACT = `(max-width: ${String(COMPACT_MAX_PX)}px), (height < 640px)`;
 
 /** Whether a media query matches now, re-read when it changes (false without `matchMedia`). */
 function useMedia(query: string): boolean {
@@ -240,7 +240,11 @@ function useMedia(query: string): boolean {
   );
 }
 
-/** The compact layout (windows up to 1563 px wide; the 1280 x 800 frame is one). */
+/**
+ * The compact layout (windows up to 1563 px wide; the 1280 x 800 frame is
+ * one). A window under 640 px high too, at any width: stacked, the tape and
+ * the depth beside the book left it no level (QA N142).
+ */
 export function useCompact(): boolean {
   return useMedia(COMPACT);
 }

@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.74] - 2026-12-27
+
+### Fixed
+
+- In a window from 640 to 719 px high the book gives two levels a side to the ticket, whose price and quantity
+  are whole over its Send button (QA N136).
+- In a wide window under 640 px high the book shows its prices: the tape and the depth beside it, now its tabs,
+  left it none (QA N142).
+- The keyboard focus stays on a pressed sign in button and follows the login to its connecting card and back; it
+  went to the page (QA N143).
+
 ## [1.2.73] - 2026-12-27
 
 ### Fixed
