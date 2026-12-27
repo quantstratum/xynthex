@@ -188,7 +188,7 @@ describe('what an order does to a leg', () => {
 describe('the ticket', () => {
   const type = () => fireEvent.click(screen.getByRole('button', { name: 'Market' }));
   const quantity = (v: string) => {
-    fireEvent.change(screen.getByLabelText(/^quantity/i), { target: { value: v } });
+    fireEvent.change(screen.getByLabelText('quantity'), { target: { value: v } });
   };
 
   it('opens a short beside a long, and says so on the button', () => {
@@ -268,9 +268,7 @@ describe('positions and their triggers', () => {
     const t = stopTicket(i, form, 300n);
     expect(t).toMatchObject({ positionSide: 'long', reduceOnly: false });
     if (typeof t === 'string') throw new Error(t);
-    const { positionSide: _, ...rest } = t;
-    expect(_).toBe('long');
-    const shape = { ...rest, positionSide: 'long' as const, oco: 0n };
+    const shape = { ...t, positionSide: 'long' as const, oco: 0n };
     expect(triggerShort(shape)).toBe('SL');
     expect(triggerShort({ ...shape, positionSide: 'short' })).toBe('STP');
   });
@@ -291,7 +289,9 @@ describe('the position mode in Account', () => {
           session: 3,
           acctSeq: seq,
           seq,
+          index: 0,
           t: '1',
+          replayed: false,
           reqRef: sent('setPositionMode').at(-1)?.['reqId'],
           reqSession: 3,
           ...extra,
