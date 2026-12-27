@@ -392,6 +392,14 @@ pub struct RFullConfig {
     /// Empty everywhere else. Recorded in the manifest's carry block,
     /// version [`crate::run_files::CARRY_VERSION_SETTLED`].
     pub carry_settled: Vec<xynthex_core::venue::CarrySettled>,
+    /// The declared accounts that start in hedge mode (ADR 0028). Empty
+    /// everywhere else, so every other run is unchanged. Recorded in the
+    /// manifest's carry block, version
+    /// [`crate::run_files::CARRY_VERSION_HEDGE`].
+    pub hedged: Vec<AccountId>,
+    /// The legs those accounts carry, by symbol, beside the net positions
+    /// of `carried`; recorded with them.
+    pub carried_legs: Vec<xynthex_core::venue::CarryLegsIn>,
     /// The settlement windows that opened before the run's start, with
     /// the samples earlier runs fixed in them (ADR 0025 addendum), by
     /// ascending expiry: each is listed with its full window and settles
@@ -1370,6 +1378,8 @@ impl RFullConfig {
             trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
             carried: Vec::new(),
             carry_settled: Vec::new(),
+            hedged: Vec::new(),
+            carried_legs: Vec::new(),
             carried_fixings: Vec::new(),
             external_feeds: Vec::new(),
             library: None,
@@ -1829,6 +1839,34 @@ impl RFullConfig {
             })
         {
             return Err("carry_settled");
+        }
+        if !self.hedged.is_sorted_by(|a, b| a < b)
+            || !self
+                .hedged
+                .iter()
+                .all(|a| self.external.iter().any(|e| e.account == *a))
+        {
+            return Err("hedged");
+        }
+        // Each leg set belongs to a hedged account, has the signs of its
+        // sides and adds up to the net position carried on its symbol.
+        let mut seen = std::collections::BTreeSet::new();
+        if self.carried_legs.len() > MAX_CARRIED
+            || self.carried_legs.iter().any(|c| {
+                let net = self
+                    .carried
+                    .iter()
+                    .find(|p| p.account == c.account && p.symbol == c.symbol)
+                    .map_or(0, |p| p.q);
+                c.long.0 < 0
+                    || c.short.0 > 0
+                    || (c.long.0 == 0 && c.short.0 == 0)
+                    || c.long.0.checked_add(c.short.0) != Some(net)
+                    || !self.hedged.contains(&c.account)
+                    || !seen.insert((c.account, &c.symbol))
+            })
+        {
+            return Err("carried_legs");
         }
         if !self.carried_fixings.is_empty() {
             let delta = constants().reference.fixing_interval.0;
@@ -2541,7 +2579,9 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     venue.set_trigger_cascade_cap(cfg.trigger_cap);
     let venue = venue
         .with_carried(cfg.carried.clone())
-        .with_carry_settled(cfg.carry_settled.clone());
+        .with_carry_settled(cfg.carry_settled.clone())
+        .with_hedged(cfg.hedged.iter().copied(), cfg.carried_legs.clone())
+        .expect("hedged accounts: validated with the configuration");
     (venue, setter)
 }
 

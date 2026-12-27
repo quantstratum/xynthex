@@ -324,7 +324,13 @@ impl Venue {
                     })?;
                     let participants: Vec<AccountId> =
                         self.exchange.ledger().participants().collect();
-                    self.accounts = participants;
+                    // The views of 2.8 follow the configuration's order, and
+                    // ascending ids once an account was opened in the run.
+                    let mut declared = self.accounts.clone();
+                    declared.sort_unstable();
+                    if declared != participants {
+                        self.accounts = participants;
+                    }
                 }
                 KIND_REFERENCE => {
                     section(kind, body, |d: &mut Decoder<'_>| self.refs.get_state(d))?;

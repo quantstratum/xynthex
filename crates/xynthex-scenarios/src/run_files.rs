@@ -5378,6 +5378,10 @@ pub fn rfull_config_of(manifest: &Manifest) -> Result<RFullConfig, RunFileError>
     let carry = carried_of(manifest)?;
     (cfg.carried, cfg.carry_settled, cfg.carried_fixings) =
         (carry.carried, carry.settled, carry.windows);
+    (cfg.hedged, cfg.carried_legs) = (carry.hedged, carry.legs);
+    if !cfg.hedged.is_empty() && cfg.validate().is_err() {
+        return Err(RunFileError::InvalidConfig { field: "hedged" });
+    }
     if (!cfg.carried.is_empty() || !cfg.carry_settled.is_empty()) && cfg.validate().is_err() {
         return Err(RunFileError::InvalidConfig { field: "carried" });
     }
@@ -5401,6 +5405,11 @@ pub const CARRY_VERSION_SETTLED: u16 = 2;
 /// ones, then the windows.
 pub const CARRY_VERSION_WINDOWS: u16 = 3;
 
+/// The version of the carry block with accounts in hedge mode (ADR 0028):
+/// the three lists of [`CARRY_VERSION_WINDOWS`], any of them empty, the
+/// hedged accounts, then their legs.
+pub const CARRY_VERSION_HEDGE: u16 = 4;
+
 /// A carried position's row of the carry block: `(account, symbol, q,
 /// basis)`.
 type CarryRow = (u32, String, i64, i128);
@@ -5413,6 +5422,13 @@ type SettledRow = (u32, String, i64, (Decimal, i128));
 /// sum)`, instants in ns.
 type WindowRow = (u64, u64, u64, Decimal);
 
+/// The three lists of a carry block before its hedged accounts.
+type CarryLists = (Vec<CarryRow>, Vec<SettledRow>, Vec<WindowRow>);
+
+/// A hedged account's legs in the carry block: `(account, symbol, long,
+/// short)`, each leg its signed lots and basis.
+type LegsRow = (u32, String, (i64, i128), (i64, i128));
+
 /// What a run carries from the runs before it, as its manifest's carry
 /// block records it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -5420,6 +5436,8 @@ struct CarryRows {
     carried: Vec<xynthex_core::venue::CarryIn>,
     settled: Vec<xynthex_core::venue::CarrySettled>,
     windows: Vec<xynthex_core::reference::CarriedFixings>,
+    hedged: Vec<AccountId>,
+    legs: Vec<xynthex_core::venue::CarryLegsIn>,
 }
 
 /// The carry block of `carried`, `settled` and `windows` (ADR 0025
@@ -5431,14 +5449,15 @@ struct CarryRows {
 /// the `xenc` of those rows and then of `(account, symbol, q, price, cash)`
 /// per settled position; with a window, version [`CARRY_VERSION_WINDOWS`],
 /// the `xenc` of the two lists and then of `(expiry, start, count, sum)`
-/// per window. None when no list has a row, so every other manifest keeps
+/// per window; with a hedged account, version [`CARRY_VERSION_HEDGE`], the
+/// `xenc` of the three lists, then of the hedged accounts and of their legs
+/// (ADR 0028). None when no list has a row, so every other manifest keeps
 /// its bytes.
 fn carry_block_of(
-    carried: &[xynthex_core::venue::CarryIn],
-    settled: &[xynthex_core::venue::CarrySettled],
-    windows: &[xynthex_core::reference::CarriedFixings],
+    cfg: &RFullConfig,
 ) -> Result<Option<xynthex_tape::manifest::Block>, xynthex_types::xenc::XencError> {
-    if carried.is_empty() && settled.is_empty() && windows.is_empty() {
+    let (carried, settled, windows) = (&cfg.carried, &cfg.carry_settled, &cfg.carried_fixings);
+    if carried.is_empty() && settled.is_empty() && windows.is_empty() && cfg.hedged.is_empty() {
         return Ok(None);
     }
     let rows: Vec<CarryRow> = carried
@@ -5449,11 +5468,22 @@ fn carry_block_of(
         .iter()
         .map(|c| (c.account.0, c.symbol.clone(), c.q, (c.price, c.cash)))
         .collect();
-    let (version, bytes) = if !windows.is_empty() {
-        let windows: Vec<WindowRow> = windows
+    let windows: Vec<WindowRow> = windows
+        .iter()
+        .map(|w| (w.expiry.0, w.start.0, w.count, w.sum))
+        .collect();
+    let (version, bytes) = if !cfg.hedged.is_empty() {
+        let hedged: Vec<u32> = cfg.hedged.iter().map(|a| a.0).collect();
+        let legs: Vec<LegsRow> = cfg
+            .carried_legs
             .iter()
-            .map(|w| (w.expiry.0, w.start.0, w.count, w.sum))
+            .map(|c| (c.account.0, c.symbol.clone(), c.long, c.short))
             .collect();
+        (
+            CARRY_VERSION_HEDGE,
+            xynthex_types::xenc::to_bytes(&((rows, settled, windows), hedged, legs))?,
+        )
+    } else if !windows.is_empty() {
         (
             CARRY_VERSION_WINDOWS,
             xynthex_types::xenc::to_bytes(&(rows, settled, windows))?,
@@ -5477,12 +5507,14 @@ fn carry_block_of(
 /// `manifest`'s carry block; none without one. A block with no row is not
 /// canonical, nor a version [`CARRY_VERSION_SETTLED`] block with no
 /// settled row, nor a version [`CARRY_VERSION_WINDOWS`] block with no
-/// window.
+/// window, nor a version [`CARRY_VERSION_HEDGE`] block with no hedged
+/// account.
 fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
     let Some(b) = &manifest.carry else {
         return Ok(CarryRows::default());
     };
     let invalid = || RunFileError::InvalidConfig { field: "carried" };
+    let (mut hedged, mut legs) = (Vec::new(), Vec::new());
     let (rows, settled, windows): (Vec<CarryRow>, Vec<SettledRow>, Vec<WindowRow>) = match b.version
     {
         CARRY_VERSION => {
@@ -5509,6 +5541,15 @@ fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
             }
             (rows, settled, windows)
         }
+        CARRY_VERSION_HEDGE => {
+            let (lists, accounts, held): (CarryLists, Vec<u32>, Vec<LegsRow>) =
+                xynthex_types::xenc::from_bytes(&b.bytes).map_err(|_| invalid())?;
+            if accounts.is_empty() {
+                return Err(invalid());
+            }
+            (hedged, legs) = (accounts, held);
+            lists
+        }
         _ => {
             return Err(RunFileError::ConfigSchema {
                 block: "carry",
@@ -5518,6 +5559,18 @@ fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
         }
     };
     Ok(CarryRows {
+        hedged: hedged.into_iter().map(AccountId).collect(),
+        legs: legs
+            .into_iter()
+            .map(
+                |(account, symbol, long, short)| xynthex_core::venue::CarryLegsIn {
+                    account: AccountId(account),
+                    symbol,
+                    long,
+                    short,
+                },
+            )
+            .collect(),
         carried: rows
             .into_iter()
             .map(|(account, symbol, q, basis)| xynthex_core::venue::CarryIn {
@@ -5652,6 +5705,8 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         // Set from the carry block by the caller.
         carried: Vec::new(),
         carry_settled: Vec::new(),
+        hedged: Vec::new(),
+        carried_legs: Vec::new(),
         carried_fixings: Vec::new(),
         seed: manifest.run.seed,
         start: f.start,
@@ -6012,12 +6067,10 @@ fn rfull_manifest_without_run_id(
         })?;
     let mut m = manifest_without_run_id(&Rm2Config::short(cfg.seed), input)?;
     m.trigger_cap = trigger_block_of(cfg.trigger_cap);
-    m.carry = carry_block_of(&cfg.carried, &cfg.carry_settled, &cfg.carried_fixings).map_err(
-        |source| TapeError::Xenc {
-            file: run::MANIFEST,
-            source,
-        },
-    )?;
+    m.carry = carry_block_of(cfg).map_err(|source| TapeError::Xenc {
+        file: run::MANIFEST,
+        source,
+    })?;
     m.run.seed = cfg.seed;
     m.run.start = cfg.start;
     m.run.stop = StopCondition::AtTime(cfg.end());

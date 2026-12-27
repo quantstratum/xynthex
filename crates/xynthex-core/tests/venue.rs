@@ -5691,7 +5691,7 @@ fn a_liquidation_of_a_hedged_account_closes_the_larger_leg() {
     assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Recovered));
     let (long, short) = legs_of(&r, PERP);
     assert_eq!(short, -300, "the smaller leg is not touched");
-    assert!(long < 1_300 && long >= 300, "{long}");
+    assert!((300..1_300).contains(&long), "{long}");
     let net = r.v.exchange().ledger().position(TAKER, PERP).q;
     assert_eq!(net, long + short);
     r.v.exchange().ledger().check_zero_sum().unwrap();
@@ -5715,7 +5715,9 @@ fn a_hedged_account_is_kept_by_a_schema_3_checkpoint() {
     );
     let id = accepted(&out);
     let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
-    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    // The golden file of schema 3: never rewritten once shipped.
+    check_writer("checkpoint-v3-hedge.xc", &file);
+    let (read, _) = Checkpoint::from_file(&fixture("checkpoint-v3-hedge.xc")).unwrap();
     assert_eq!(read.header.schema, 3);
     let (fresh, mut setter) = venue_with(&[MM, TAKER], 0);
     setter.set(sec(1)).unwrap();

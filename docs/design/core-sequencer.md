@@ -566,6 +566,14 @@ section 6).
 | `Replace { order, price_ticks, qty_lots }` | `qty_lots` is the new open quantity; execution in section 8.3.2 |
 | `MassCancel { scope }` | own orders only, by instrument, expiry or all. As built (issue #22): `MassCancel { owner, account, instrument, side, triggers }`, each filter optional; with `triggers` the sender's open triggers on the same filters go too; answered by one `MassCancelled { orders, triggers }` after the cancels (`CancelReason::MassCancel`), or `MassCancelRejected` (`NotOwner`, `SessionNotOpen`). No expiry filter yet |
 
+**Hedge mode** (ADR 0028). `VenueInput::PositionMode { account, hedge }`
+sets an external account's mode, answered by `PositionModeChanged` or
+`PositionModeRejected` (`UnknownAccount`, `OpenPosition`, `LiveOrder`,
+`OpenTrigger`). A `New` or a trigger on a derivative then names its leg;
+one that names none, or names one on a one way account or on spot, is
+rejected with `PositionSide`. A close of a leg follows the reduce only
+rules against that leg.
+
 `order` refers to an order by `OrderId` or by `ClOrdId`. External sessions
 use the same command set (M4).
 

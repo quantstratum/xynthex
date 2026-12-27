@@ -23,6 +23,10 @@
 //! change. A spot position needs no settlement: its XYZ is
 //! in the carried XYZ balance, so only its entry price is lost.
 //!
+//! An account in hedge mode (ADR 0028) carries its mode and its legs, a
+//! matched pair's included, beside the net positions, which alone settle
+//! and move cash.
+//!
 //! Resting orders and triggers are not carried: they end with the run.
 //! Fills, `seq` and the report stores start afresh in every run; the
 //! history store keeps each run's fills (ADR 0026 addendum), and the carry
@@ -34,7 +38,7 @@ use std::path::Path;
 
 use xynthex_core::ledger::{Asset, Ledger, LedgerAccount};
 use xynthex_core::sessions::{ExternalAccount, MAX_EXTERNAL_ENDOWMENT};
-use xynthex_core::venue::{CarryIn, CarrySettled};
+use xynthex_core::venue::{CarryIn, CarryLegsIn, CarrySettled};
 use xynthex_types::{
     AccountId, BaseQ, CashQ, CashQuantum, Decimal, Exact, Factor, InstrumentKind, OptionRight,
     round_flow,
@@ -140,6 +144,67 @@ pub struct HeldAccount {
     /// Its totals of the run; `None` in a carry written before they were
     /// recorded.
     pub totals: Option<RunTotals>,
+    /// Whether it is in hedge mode (ADR 0028).
+    pub hedge: bool,
+    /// Its open legs, by symbol; empty for a one way account.
+    pub legs: Vec<HeldLegs>,
+}
+
+/// The legs of a hedged account in one instrument at a run's end, one of
+/// them open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldLegs {
+    /// The instrument's canonical symbol.
+    pub symbol: String,
+    /// Signed lots and basis of the long leg.
+    pub long: (i64, i128),
+    /// Signed lots and basis of the short leg.
+    pub short: (i64, i128),
+}
+
+impl HeldAccount {
+    /// The legs to carry: the recorded ones that add up to the net position
+    /// of their symbol, and the net position itself as one leg where none
+    /// does, so a hedged account's legs always match its positions.
+    fn legs_in(&self) -> Vec<CarryLegsIn> {
+        if !self.hedge {
+            return Vec::new();
+        }
+        let net = |symbol: &str| {
+            self.positions
+                .iter()
+                .find(|p| p.symbol == symbol)
+                .map_or(0, |p| p.q)
+        };
+        let legs = |symbol: &str, long, short| CarryLegsIn {
+            account: self.account,
+            symbol: symbol.to_owned(),
+            long,
+            short,
+        };
+        let mut out: BTreeMap<&str, CarryLegsIn> = self
+            .legs
+            .iter()
+            .filter(|l| {
+                l.long.0 >= 0
+                    && l.short.0 <= 0
+                    && (l.long.0 != 0 || l.short.0 != 0)
+                    && l.long.0.checked_add(l.short.0) == Some(net(&l.symbol))
+            })
+            .map(|l| (l.symbol.as_str(), legs(&l.symbol, l.long, l.short)))
+            .collect();
+        for p in self.positions.iter().filter(|p| p.kind != HeldKind::Spot) {
+            let whole = (p.q, p.basis);
+            out.entry(&p.symbol).or_insert_with(|| {
+                if p.q > 0 {
+                    legs(&p.symbol, whole, (0, 0))
+                } else {
+                    legs(&p.symbol, (0, 0), whole)
+                }
+            });
+        }
+        out.into_values().collect()
+    }
 }
 
 /// The accounts of a run that ended.
@@ -200,6 +265,20 @@ impl AccountCarry {
                             funding: t.funding.saturating_add(p.funding),
                         }),
                 ),
+                hedge: ledger.is_hedged(account),
+                legs: ledger
+                    .all_legs()
+                    .range((account, xynthex_types::InstrumentId(0))..)
+                    .take_while(|((a, _), _)| *a == account)
+                    .filter(|(_, l)| !l.is_flat())
+                    .filter_map(|((_, id), l)| {
+                        Some(HeldLegs {
+                            symbol: ledger.instrument_spec(*id)?.spec().symbol.clone(),
+                            long: (l.long.q, l.long.basis),
+                            short: (l.short.q, l.short.basis),
+                        })
+                    })
+                    .collect(),
                 positions: ledger
                     .positions()
                     .range((account, xynthex_types::InstrumentId(0))..)
@@ -271,6 +350,24 @@ impl AccountCarry {
                         "funding": t.funding.to_string(),
                     });
                 }
+                // Only for a hedged account, likewise.
+                if a.hedge {
+                    v["hedge"] = true.into();
+                    let leg = |(q, basis): (i64, i128)| {
+                        serde_json::json!({ "q": q.to_string(), "basis": basis.to_string() })
+                    };
+                    v["legs"] = a
+                        .legs
+                        .iter()
+                        .map(|l| {
+                            serde_json::json!({
+                                "symbol": l.symbol,
+                                "long": leg(l.long),
+                                "short": leg(l.short),
+                            })
+                        })
+                        .collect();
+                }
                 v
             })
             .collect();
@@ -331,7 +428,26 @@ impl AccountCarry {
                     funding: int(&t["funding"])?,
                 }),
             };
+            let leg = |l: &serde_json::Value| -> Option<(i64, i128)> {
+                Some((i64::try_from(int(&l["q"])?).ok()?, int(&l["basis"])?))
+            };
+            let legs = match &a["legs"] {
+                serde_json::Value::Null => Vec::new(),
+                l => l
+                    .as_array()?
+                    .iter()
+                    .map(|l| {
+                        Some(HeldLegs {
+                            symbol: l["symbol"].as_str()?.to_owned(),
+                            long: leg(&l["long"])?,
+                            short: leg(&l["short"])?,
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+            };
             Some(HeldAccount {
+                hedge: a["hedge"].as_bool().unwrap_or(false),
+                legs,
                 account: AccountId(u32::try_from(a["account"].as_u64()?).ok()?),
                 cash: int(&a["cash"])?,
                 base: int(&a["base"])?,
@@ -443,32 +559,46 @@ pub fn restore(
         cfg.carried.clone(),
         cfg.carry_settled.clone(),
     );
+    let hedge_before = (cfg.hedged.clone(), cfg.carried_legs.clone());
     // The listing at the run's start, with every candidate position
     // declared: a listing that keeps the carried series (an option strike
     // a recentred chain would leave out) sees them.
-    let listed: BTreeSet<String> = if carry.accounts.iter().any(|a| !a.positions.is_empty()) {
-        cfg.carried = carry
-            .accounts
-            .iter()
-            .filter(|a| cfg.external.iter().any(|e| e.account == a.account))
-            .flat_map(|a| {
-                a.positions.iter().map(|p| CarryIn {
-                    account: a.account,
-                    symbol: p.symbol.clone(),
-                    q: p.q,
-                    basis: p.basis,
+    let declared: Vec<&HeldAccount> = carry
+        .accounts
+        .iter()
+        .filter(|a| cfg.external.iter().any(|e| e.account == a.account))
+        .collect();
+    let hedged: Vec<AccountId> = declared
+        .iter()
+        .filter(|a| a.hedge)
+        .map(|a| a.account)
+        .collect();
+    let mut legs: Vec<CarryLegsIn> = declared.iter().flat_map(|a| a.legs_in()).collect();
+    let listed: BTreeSet<String> =
+        if !legs.is_empty() || carry.accounts.iter().any(|a| !a.positions.is_empty()) {
+            cfg.hedged.clone_from(&hedged);
+            cfg.carried_legs.clone_from(&legs);
+            cfg.carried = declared
+                .iter()
+                .flat_map(|a| {
+                    a.positions.iter().map(|p| CarryIn {
+                        account: a.account,
+                        symbol: p.symbol.clone(),
+                        q: p.q,
+                        basis: p.basis,
+                    })
                 })
-            })
-            .collect();
-        let listed = crate::rfull::initial_listing(cfg)
-            .into_iter()
-            .map(|(s, _)| s.spec().symbol.clone())
-            .collect();
-        cfg.carried.clone_from(&carried_before);
-        listed
-    } else {
-        BTreeSet::new()
-    };
+                .collect();
+            let listed = crate::rfull::initial_listing(cfg)
+                .into_iter()
+                .map(|(s, _)| s.spec().symbol.clone())
+                .collect();
+            cfg.carried.clone_from(&carried_before);
+            (cfg.hedged, cfg.carried_legs) = hedge_before.clone();
+            listed
+        } else {
+            BTreeSet::new()
+        };
     let mut carried = Vec::new();
     let mut settled = Vec::new();
     let mut restored = 0usize;
@@ -537,6 +667,12 @@ pub fn restore(
     }
     carried.sort_by(|a, b| (a.account, &a.symbol).cmp(&(b.account, &b.symbol)));
     cfg.carried = carried;
+    // The legs of an instrument the run does not list go with its net
+    // position, whose settlement is all the cash they were owed.
+    legs.retain(|l| listed.contains(&l.symbol));
+    legs.sort_by(|a, b| (a.account, &a.symbol).cmp(&(b.account, &b.symbol)));
+    cfg.carried_legs = legs;
+    cfg.hedged = hedged;
     settled.sort_by(|a, b| (a.account, &a.symbol).cmp(&(b.account, &b.symbol)));
     cfg.carry_settled = settled;
     if let Err(field) = cfg.validate_serve() {
@@ -546,6 +682,7 @@ pub fn restore(
         cfg.external = before;
         cfg.carried = carried_before;
         cfg.carry_settled = settled_before;
+        (cfg.hedged, cfg.carried_legs) = hedge_before;
     } else if restored > 0 {
         let settled = match cfg.carry_settled.len() {
             0 => String::new(),
@@ -623,6 +760,8 @@ mod tests {
                     fees: 1_234,
                     funding: -56,
                 }),
+                hedge: false,
+                legs: Vec::new(),
                 positions: vec![
                     future("XYZ-PERP", -4, -40_000_000),
                     HeldPosition {
@@ -706,6 +845,8 @@ mod tests {
                     base: 0,
                     kept: Some((5_000_000_000, 0)),
                     totals: None,
+                    hedge: false,
+                    legs: Vec::new(),
                     positions: vec![
                         future(&perp, -4, -40_000_000),
                         future("XYZ-19991231", 3, 30_000_000),
@@ -717,6 +858,8 @@ mod tests {
                     base: 0,
                     kept: None,
                     totals: None,
+                    hedge: false,
+                    legs: Vec::new(),
                     positions: Vec::new(),
                 },
             ],
@@ -835,6 +978,8 @@ mod tests {
                 base: 0,
                 kept: None,
                 totals: None,
+                hedge: false,
+                legs: Vec::new(),
                 positions: vec![HeldPosition {
                     kind: HeldKind::Option {
                         strike: far,
@@ -941,6 +1086,8 @@ mod tests {
                 base: 0,
                 kept: None,
                 totals: None,
+                hedge: false,
+                legs: Vec::new(),
                 positions: vec![HeldPosition {
                     kind: HeldKind::Option {
                         strike: 836,
@@ -975,6 +1122,8 @@ mod tests {
                 base: 2,
                 kept: None,
                 totals: None,
+                hedge: false,
+                legs: Vec::new(),
                 positions: Vec::new(),
             }],
         };
@@ -1011,5 +1160,114 @@ mod tests {
         cfg.carried[0].account = AccountId(7_777);
         let m = rfull_manifest(&cfg, fingerprint_input()).expect("manifest");
         assert!(rfull_config_of(&m).is_err());
+    }
+
+    /// ADR 0028: a hedged account carries its mode and its legs, a matched
+    /// pair's with no net position included, through the carry file and the
+    /// manifest to the ledger of the next run; the legs of an expired
+    /// instrument go with its settlement, and legs that do not add up are
+    /// replaced by the net position.
+    #[test]
+    fn a_hedged_account_carries_its_mode_and_its_legs() {
+        use crate::run_files::{CARRY_VERSION_HEDGE, fingerprint_input, rfull_config_of};
+        use xynthex_core::venue::{VenueInput, VenueOutput, VenueStep};
+        let mut cfg = scenario();
+        let symbols: Vec<String> = crate::rfull::initial_listing(&cfg)
+            .iter()
+            .filter(|(s, _)| {
+                matches!(
+                    s.spec().kind,
+                    InstrumentKind::Future | InstrumentKind::Perpetual
+                )
+            })
+            .map(|(s, _)| s.spec().symbol.clone())
+            .take(2)
+            .collect();
+        let [pair, broken] = symbols.as_slice() else {
+            panic!("two linear instruments: {symbols:?}");
+        };
+        let legs = |symbol: &str, long, short| HeldLegs {
+            symbol: symbol.to_owned(),
+            long,
+            short,
+        };
+        let expired = "XYZ-19991231";
+        let carry = AccountCarry {
+            run_id: "r1".into(),
+            index: Decimal::from(1010),
+            accounts: vec![HeldAccount {
+                account: AccountId(100),
+                cash: 4_000_000_000,
+                base: 0,
+                kept: None,
+                totals: None,
+                hedge: true,
+                legs: vec![
+                    legs(pair, (5, 50_000_000), (-5, -51_000_000)),
+                    legs(broken, (9, 1), (-1, -1)),
+                    legs(expired, (4, 40_000_000), (-1, -10_000_000)),
+                ],
+                positions: vec![
+                    future(broken, -4, -40_000_000),
+                    future(expired, 3, 30_000_000),
+                ],
+            }],
+        };
+        assert_eq!(
+            AccountCarry::from_json(&carry.to_json()),
+            Some(carry.clone())
+        );
+        let warnings = restore(&mut cfg, &carry, &BTreeMap::new());
+        assert_eq!(cfg.hedged, vec![AccountId(100)], "{warnings:?}");
+        let of = |symbol: &str| cfg.carried_legs.iter().find(|l| l.symbol == symbol);
+        let at = |symbol: &str| of(symbol).map(|l| (l.long, l.short));
+        assert_eq!(at(pair), Some(((5, 50_000_000), (-5, -51_000_000))));
+        assert_eq!(at(broken), Some(((0, 0), (-4, -40_000_000))));
+        assert_eq!(at(expired), None);
+        // Only the net 3 settle: 0.03 * 1,010 - 30.
+        assert_eq!(cfg.external[0].cash, CashQ(4_000_000_000 + 300_000));
+
+        let m = crate::run_files::rfull_manifest(&cfg, fingerprint_input()).expect("manifest");
+        assert_eq!(
+            m.carry.as_ref().map(|b| b.version),
+            Some(CARRY_VERSION_HEDGE)
+        );
+        let back = rfull_config_of(&m).expect("read back");
+        assert_eq!(
+            (&back.hedged, &back.carried_legs, &back.carried),
+            (&cfg.hedged, &cfg.carried_legs, &cfg.carried)
+        );
+        let (mut venue, mut clock) = crate::rfull::fresh_venue(&back);
+        clock.set(back.start).expect("clock");
+        let out = venue.apply(
+            xynthex_types::Seq(1),
+            back.start,
+            &VenueInput::Step(VenueStep::GridListing),
+        );
+        assert!(!out.iter().any(VenueOutput::is_fatal), "{out:?}");
+        let told = out
+            .iter()
+            .filter(|o| matches!(o, VenueOutput::CarriedLegs(_)))
+            .count();
+        assert_eq!(told, 2);
+        // The next carry of that ledger holds the same account.
+        let next = AccountCarry::of_ledger(
+            "r2",
+            Decimal::from(1010),
+            venue.exchange().ledger(),
+            &[AccountId(100)],
+            &BTreeMap::new(),
+        );
+        let held = &next.accounts[0];
+        assert!(held.hedge);
+        assert_eq!(held.legs.len(), 2);
+        assert_eq!(held.legs_in(), cfg.carried_legs);
+        // Legs that do not add up to the position are refused, not run.
+        let mut bad = cfg.clone();
+        bad.carried_legs[0].long.0 += 1;
+        assert_eq!(bad.validate(), Err("carried_legs"));
+        let mut bad = cfg.clone();
+        bad.hedged.clear();
+        assert_eq!(bad.validate(), Err("carried_legs"));
     }
 }

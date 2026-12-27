@@ -20,12 +20,15 @@ Status: accepted (user decision of 2026-12-27: net margin; issue #35).
 
 Issue #35 proposed two ledger positions per instrument. Instead the net
 `Position` stays as it is, and a hedged account also keeps two **legs**
-per derivative, `long` and `short`, each with its size (never negative),
-basis, realised amount, fees and funding. After every input:
+per derivative, `long` (never negative) and `short` (never positive),
+each with its size, basis, realised amount, fees and funding. After every input:
 
-- `long.q - short.q = net.q`;
-- realised plus unrealised PnL, fees and funding of the two legs add up
-  to those of the net position, to the quantum.
+- `long.q + short.q = net.q`, the short leg signed;
+- realised less basis, fees and funding of the two legs move by exactly
+  what those of the net position move, so PnL, fees and funding add up to
+  the quantum. The count starts when the mode is set, or at the start of a
+  run that carries the legs: what the net position realised before is not
+  in them.
 
 The net position alone moves cash and sets margin. The legs only say how
 the result is shared between the sides. So the zero sum, both margin
@@ -62,8 +65,11 @@ In hedge mode an order on a derivative names its side, `positionSide`
 - A missing `positionSide` in hedge mode is refused, and so is one in
   one way mode or on spot.
 - **A closing order never flips its leg.** It follows the reduce only
-  rules of ADR 0023 against the leg: refused when it is larger than the
-  leg less the other resting closes, and trimmed after each input.
+  rules of ADR 0023 against the leg. One that rests is refused when it is
+  larger than the leg less the other resting closes; one that executes at
+  once (market, IOC, FOK) only when it is larger than the leg, so a stop
+  is not refused because a take profit rests. After each input the
+  resting closes are trimmed to what is left.
   `reduceOnly` is accepted on a closing order, where it changes nothing,
   and refused on an opening one.
 - Post only, IOC and FOK do not change.
@@ -102,9 +108,10 @@ second margin path in both rules.
 ### 6. Carry between runs
 
 The carry between runs records the legs with their basis, next to the net
-position, in a new version of the manifest's carry block, written only
-when a hedged account holds a position. A leg whose instrument expired
-between runs settles with the same formulas.
+position, in version 4 of the manifest's carry block, written only when a
+declared account is in hedge mode. A leg whose instrument expired
+between runs goes with its net position, whose settlement is all the cash
+that was owed. The mode is carried too, with or without positions.
 
 ### 7. Protocols
 
@@ -142,10 +149,13 @@ Each step can be released alone. The mode cannot be set until step 2.
   accounts replays to its own fingerprint, also from a checkpoint and
   into the next run.
 
+## Resolved during step 1
+
+- The leg of a fill comes from the flags of its order, so replay derives
+  it: the output carries it in memory and its stable encoding does not
+  change.
+
 ## Not verified yet
 
-- That the leg of a fill can be derived on replay from the order's flags
-  without a new field in the recorded outputs. If it cannot, the field is
-  written only for hedged accounts.
 - The cost on order latency. The legs are touched only for hedged
   accounts, so it should be none for the rest; step 1 measures it.
