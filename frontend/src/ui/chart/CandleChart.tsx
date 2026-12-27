@@ -1628,7 +1628,7 @@ function Canvas({
               { bottom: lg.offsetTop + lg.offsetHeight, right: lg.offsetLeft + lg.offsetWidth },
               el.current?.clientWidth ?? 0,
               x.chart.priceScale('right').width(),
-              i !== undefined && namesLeg(orders.account, i) ? LEG_TAG_ROOM_PX : ORDER_TAG_ROOM_PX,
+              namesLeg(orders.account, i) ? LEG_TAG_ROOM_PX : ORDER_TAG_ROOM_PX,
             );
       for (const o of chartOrders(orders, store, i)) {
         const at = x.candles.priceToCoordinate(priceGeometry(o.price, scale));
