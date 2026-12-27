@@ -948,6 +948,7 @@ mod rest_tests {
     /// snapshots of the hub; the other expiries keep theirs.
     #[test]
     fn a_settled_expiry_has_no_forward() {
+        use xynthex_core::reference::{ForwardRule, MarkForward};
         let mut m = Mirror::new(ViewState::default(), 10);
         for (ref_seq, expiry) in [(1, SimTime(10)), (2, SimTime(20))] {
             m.apply(&MdMessage::Forward {
@@ -956,7 +957,10 @@ mod rest_tests {
                 forward: xynthex_core::venue::ForwardEvent {
                     t: SimTime(5),
                     expiry,
-                    value: Decimal::ONE,
+                    forward: MarkForward {
+                        value: Decimal::ONE,
+                        rule: ForwardRule::SameExpiry,
+                    },
                 },
             });
         }
