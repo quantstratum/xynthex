@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use ironsbe_core::decoder::SbeDecoder;
 use ironsbe_core::header::MessageHeader;
 use xynthex_core::orders::{
-    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
-    Side, Tif,
+    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, PositionSide,
+    ReplaceOrder, Side, Tif,
 };
 use xynthex_core::triggers::{
     CancelTrigger, PlaceTrigger, TriggerChild, TriggerCommand, TriggerOp, TriggerSource,
@@ -127,6 +127,17 @@ const fn side(v: u8) -> Option<Side> {
     }
 }
 
+/// `positionSide` of `PlaceTrigger` (105), since version 5: 0 no leg, 1
+/// long, 2 short; absent from an older frame, which names none.
+const fn position_side(v: Option<u8>) -> Option<Option<PositionSide>> {
+    match v {
+        None | Some(0) => Some(None),
+        Some(1) => Some(Some(PositionSide::Long)),
+        Some(2) => Some(Some(PositionSide::Short)),
+        Some(_) => None,
+    }
+}
+
 /// `source` of `PlaceTrigger` (105): 0 last, 1 mark, 2 index.
 const fn trigger_source(v: u8) -> Option<TriggerSource> {
     match v {
@@ -183,11 +194,13 @@ pub fn request(
         reason,
     };
     let owner = Owner::Session(session);
-    let context = |instrument: Option<InstrumentId>, side: Option<Side>| RequestRef {
+    let context = |instrument: Option<InstrumentId>,
+                   side: Option<Side>,
+                   leg: Option<PositionSide>| RequestRef {
         opaque: sbe_ref(req_ref),
         instrument,
         side,
-        leg: None,
+        leg,
     };
     match template {
         codec::NewOrderDecoder::TEMPLATE_ID => {
@@ -216,15 +229,13 @@ pub fn request(
                 _ => return Err(refuse(cl, 0, S1::Unsupported)),
             };
             // `execInst` since version 4 (issue #20): a frame of an older
-            // version has no flag.
+            // version has no flag. The leg's bits (2 long, 3 short) since
+            // version 5 (ADR 0028): to a version 4 client they stay unknown.
             let flags = match d.exec_inst() {
                 None => OrderFlags::NONE,
-                Some(bits) => {
-                    OrderFlags::from_bits(bits)
-                        // The legs have no wire form yet (ADR 0028, step 3).
-                        .filter(|f| f.leg.is_none())
-                        .ok_or_else(|| refuse(cl, 0, S1::Unsupported))?
-                }
+                Some(bits) => OrderFlags::from_bits(bits)
+                    .filter(|f| f.leg.is_none() || version >= 5)
+                    .ok_or_else(|| refuse(cl, 0, S1::Unsupported))?,
             };
             let instrument = InstrumentId(d.instrument());
             Ok(Request::Command(
@@ -238,7 +249,7 @@ pub fn request(
                     qty: Lots(d.qty()),
                     kind,
                 }),
-                context(Some(instrument), Some(s)),
+                context(Some(instrument), Some(s), flags.leg),
             ))
         }
         codec::CancelOrderDecoder::TEMPLATE_ID => {
@@ -248,7 +259,7 @@ pub fn request(
                 .map_err(|r| refuse(d.cl_ord_id(), d.order_id(), r))?;
             Ok(Request::Command(
                 OrderCommand::Cancel(CancelOrder { owner, order }),
-                context(None, None),
+                context(None, None, None),
             ))
         }
         codec::ReplaceOrderDecoder::TEMPLATE_ID => {
@@ -263,7 +274,7 @@ pub fn request(
                     price: Ticks(ticks_of(&d.price())),
                     qty: Lots(d.qty()),
                 }),
-                context(None, None),
+                context(None, None, None),
             ))
         }
         // Version gating (13.5): the trigger templates are `sinceVersion`
@@ -316,6 +327,8 @@ pub fn request(
                 1 => true,
                 _ => return Err(refuse(cl, 0, S1::Unsupported)),
             };
+            let leg =
+                position_side(d.position_side()).ok_or_else(|| refuse(cl, 0, S1::Unsupported))?;
             let instrument = InstrumentId(d.instrument());
             Ok(Request::Trigger(
                 TriggerCommand::Place(PlaceTrigger {
@@ -331,9 +344,9 @@ pub fn request(
                     child,
                     reduce_only,
                     oco: (d.oco() != 0).then_some(d.oco()),
-                    leg: None,
+                    leg,
                 }),
-                context(Some(instrument), Some(s)),
+                context(Some(instrument), Some(s), leg),
             ))
         }
         codec::CancelTriggerDecoder::TEMPLATE_ID => {
@@ -349,7 +362,7 @@ pub fn request(
                     account,
                     cl_ord_id: ClOrdId(cl),
                 }),
-                context(None, None),
+                context(None, None, None),
             ))
         }
         // Issue #22: `MassCancel` (107) is `sinceVersion` 4. `scope` 0 all
@@ -381,7 +394,7 @@ pub fn request(
                     side,
                     triggers,
                 }),
-                context(instrument, side),
+                context(instrument, side, None),
             ))
         }
         codec::ReportReplayRequestDecoder::TEMPLATE_ID => {
@@ -750,6 +763,79 @@ mod tests {
         old[0..2].copy_from_slice(&39_u16.to_le_bytes());
         old[6..8].copy_from_slice(&3_u16.to_le_bytes());
         assert_eq!(flags_of(&old), Ok(OrderFlags::NONE));
+    }
+
+    /// ADR 0028: since version 5 bit 2 of `execInst` names the long leg and
+    /// bit 3 the short one, never both; the request's reference carries the
+    /// leg. From a version 4 frame both are unknown bits, as they were.
+    #[test]
+    fn exec_inst_names_the_leg_since_version_5() {
+        let ask = |bits: u8, version: u16| {
+            let mut b = new_order(5, 1, 0, 3001, 0);
+            assert_eq!(b[6..8], 5_u16.to_le_bytes(), "this schema's version");
+            b[MessageHeader::ENCODED_LENGTH + 39] = bits;
+            b[6..8].copy_from_slice(&version.to_le_bytes());
+            match trigger_request(&b) {
+                Ok(Request::Command(OrderCommand::New(n), ctx)) => {
+                    assert_eq!(ctx.leg, n.flags.leg);
+                    Ok(n.flags)
+                }
+                Ok(other) => panic!("{other:?}"),
+                Err(e) => Err(e.reason),
+            }
+        };
+        let on = |leg| OrderFlags {
+            leg: Some(leg),
+            ..OrderFlags::NONE
+        };
+        assert_eq!(ask(0, 5), Ok(OrderFlags::NONE));
+        assert_eq!(ask(4, 5), Ok(on(PositionSide::Long)));
+        assert_eq!(ask(8, 5), Ok(on(PositionSide::Short)));
+        assert_eq!(
+            ask(4 | 2, 5),
+            Ok(OrderFlags {
+                reduce_only: true,
+                ..on(PositionSide::Long)
+            })
+        );
+        assert_eq!(ask(4 | 8, 5), Err(S1::Unsupported), "both legs");
+        assert_eq!(ask(16, 5), Err(S1::Unsupported));
+        for bits in [4, 8] {
+            assert_eq!(ask(bits, 4), Err(S1::Unsupported), "version 4");
+        }
+        assert_eq!(ask(3, 4).map(OrderFlags::bits), Ok(3), "version 4");
+    }
+
+    /// ADR 0028: `PlaceTrigger.positionSide` since version 5; the frame of a
+    /// version 3 or 4 client, of block length 66, names no leg.
+    #[test]
+    fn a_trigger_names_its_leg_since_version_5() {
+        let leg = |b: &[u8]| match trigger_request(b) {
+            Ok(Request::Trigger(TriggerCommand::Place(p), ctx)) => {
+                assert_eq!(ctx.leg, p.leg);
+                Ok(p.leg)
+            }
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e.reason),
+        };
+        for (v, want) in [
+            (0, Ok(None)),
+            (1, Ok(Some(PositionSide::Long))),
+            (2, Ok(Some(PositionSide::Short))),
+            (3, Err(S1::Unsupported)),
+        ] {
+            let b = place_trigger(|e| {
+                e.set_position_side(v);
+            });
+            assert_eq!(leg(&b), want, "{v}");
+        }
+        for version in [3_u16, 4] {
+            let mut old = place_trigger(|_| {});
+            old.truncate(MessageHeader::ENCODED_LENGTH + 66);
+            old[0..2].copy_from_slice(&66_u16.to_le_bytes());
+            old[6..8].copy_from_slice(&version.to_le_bytes());
+            assert_eq!(leg(&old), Ok(None), "version {version}");
+        }
     }
 
     /// Version 3 adds templates only: a client of version 2 (or 1) that

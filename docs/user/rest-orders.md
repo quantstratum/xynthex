@@ -529,8 +529,21 @@ In hedge mode every order and trigger on a derivative names its leg in
 - When an instrument expires, `settled` of `GET /api/v1/account` has a row
   per open leg with its `positionSide`, and `cash` is that leg's own
   result: a future's against the leg's entry price.
-- FIX and SBE cannot name a leg yet: while the account is in hedge mode
-  their orders on derivatives are refused as `Unsupported`.
+- FIX names the leg with `PositionEffect (77)` on the `D`, for an order or
+  a trigger: `O` opens and `C` closes, so `54=1` with `77=O` adds to the
+  long and `54=1` with `77=C` reduces the short. Its execution reports
+  carry `77` too.
+- SBE names it in `NewOrder.execInst`: 4 for the long leg, 8 for the
+  short, added to 1 (post only) and 2 (reduce only). `PlaceTrigger` has
+  `positionSide`: 1 long, 2 short. The reports carry `positionSide`, 0
+  when there is no leg. This needs schema version 5.
+- A liquidation order names no leg on any protocol: its sell reduces the
+  long, its buy the short. WebSocket and REST show the leg left in the
+  positions; a FIX or SBE client works it out from the side.
+- A FIX order with `77` on a one way account or on spot is refused with
+  `PositionSide`, and `77` other than `O` or `C` with `Unsupported`.
+- A FIX or SBE order on a derivative that names no leg is refused as
+  `Unsupported` in hedge mode. Their spot orders and cancels do not change.
 
 ```sh
 curl -s -X POST -H "$auth" -H 'Content-Type: application/json' "$BASE/api/v1/orders" \

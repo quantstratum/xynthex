@@ -1305,7 +1305,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 32 | `PostOnlyWouldCross` | core `RejectReason::PostOnlyWouldCross` (a new post-only order that would trade on entry) and `ReplaceReject::PostOnlyWouldCross` (a replace of one to a price that would trade); issue #20 |
 | 33 | `ReduceOnlyWouldIncrease` | core `RejectReason::ReduceOnlyWouldIncrease` (a new reduce-only order whose side does not reduce the position, or whose quantity with the account's other reduce-only orders on that side exceeds it) and `ReplaceReject::ReduceOnlyWouldIncrease` (a replace growing one past it); issue #21. Distinct from 31, which is the account's state |
 | 34 | `UnknownPosition` | edge: REST `GET /api/v1/positions/{positionId}` names no open position of the account (issue #38, ADR 0024) |
-| 35 | `PositionSide` | core `RejectReason::PositionSide`: an order with no `positionSide` on a derivative of an account in hedge mode, or with one in one way mode or on the spot book (ADR 0028). WS and REST; FIX and SBE cannot name a leg and keep 25 `Unsupported` for it |
+| 35 | `PositionSide` | core `RejectReason::PositionSide`: an order with no `positionSide` on a derivative of an account in hedge mode, or with one in one way mode or on the spot book (ADR 0028). FIX and SBE give it to an order that named a leg; one that named none keeps 25 `Unsupported` there, as before they could name one |
 
 **`ReduceOnly` (XM6-06, X-M6 plan D13; applied by XM6-20).** Before
 XM6-20 the gate gave `InsufficientCollateral` for a risk-increasing
@@ -1570,7 +1570,7 @@ gate client loads.
 |---|---|
 | `A` Logon | `CancelOnDisconnect (20001)` optional; on the Logon response, `CashDecimals (20017)` and `XyzQuantum (20018)` required |
 | `8` ExecutionReport | `OwnerSession (20006)` required; `AccountSeq (20002)` on every stored report, optional in the dictionary because an edge reject (12.6) is not in the store and carries none; `AccountReportReqID (20003)` on a replay; `AdlLots (20010)`, `AdlPosition (20011)`, `AdlCash (20012)`, `AdlAtMark (20013)` (`Y`/`N`) on an ADL report; on a trigger's report (XM8-15b) `TriggerSource (20019)` and `TriggerDirection (20020)`, `OcoGroup (20021)` when grouped (issue #23), and `ExecType (150) = L` (triggered or activated by system, a value FIX added after 4.4) on its fire |
-| `D` NewOrderSingle | `TriggerSource (20019)` and `OcoGroup (20021)` (issue #23) optional on a trigger (12.4) |
+| `D` NewOrderSingle | `PositionEffect (77)` is FIX 4.4's own, as on `8` and `G` (ADR 0028), so the dictionary does not change for it; `TriggerSource (20019)` and `OcoGroup (20021)` (issue #23) optional on a trigger (12.4) |
 | `9` OrderCancelReject | `AccountSeq (20002)`, `OwnerSession (20006)` required; `AccountReportReqID (20003)` on a replay |
 | `r` OrderMassCancelReport | as `9` (issue #22) |
 | `y` SecurityList | `MinPriceIncrement (969)` (a FIX 5.0 tag, not in the 4.4 dictionary), `LotSize (20014)`, `MaxTradeVol (20016)` in the related symbol group |
@@ -1712,6 +1712,7 @@ account id, else `SessionAccountMismatch` at the edge.
 | `TimeInForce (59)` `1` GTC (default), `3` IOC, `4` FOK | the core's `Tif` |
 | `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99` |
 | `ExecInst (18)` `E` (do not increase) | `OrderFlags::reduce_only` (issue #21): rejected `ReduceOnlyWouldIncrease` (`103` `99`) unless it only reduces the position; a resting one is cancelled with `Text` `ReduceOnly` when the position no longer covers it. `6` and `E` may be sent together (space separated); other `ExecInst` values are ignored, as before |
+| `PositionEffect (77)` `O` (open), `C` (close) | the leg of a hedged account's derivative, with `Side` (ADR 0028): `1` `O` and `2` `C` the long one, `2` `O` and `1` `C` the short one. `R`, `F` and any other value are `Unsupported` at the edge. Without it there is no leg. The core refuses one missing on a derivative in hedge mode (`103` `11`, `Text` `Unsupported`) and one present in one way mode or on spot (`103` `99`, `Text` `PositionSide`). A `C` larger than the leg is `ReduceOnlyWouldIncrease` with no `ExecInst` |
 | owner, account | `Owner::Session(id)`, the session's account (section 4.1) |
 
 `Unsupported` at the edge, untaped, until the core has them:
@@ -1730,6 +1731,7 @@ limit) or `J` (take profit, market if touched) is a trigger
 | `OrdType` `3` or `J` | a market child: a `Price` is `InvalidPrice`, a `59` other than `1` is `Unsupported` |
 | `TriggerSource (20019)` | `1` last trade (the default), `2` mark, `3` index; other values `Unsupported` |
 | `ExecInst (18)` `E` | reduce only; any other `ExecInst` is `Unsupported` |
+| `PositionEffect (77)` | the leg its child trades, as on an order; one missing in hedge mode is `Text` `Invalid`, one present in one way mode or on spot `PositionSide` |
 | `OcoGroup (20021)` | issue #23: the trigger's OCO group, decimal digits of a `u64` (`0` or absent for none; anything else `Unsupported`), scoped by the session as on WS and SBE. When one trigger of the group fires, the others are cancelled and reported (`ExecType 4`, `Text Oco`). A plain `D` carrying it is `Unsupported` |
 
 OCO over FIX is a custom tag on each leg's `D`, not `NewOrderList (E)`
@@ -1785,7 +1787,9 @@ fix_f_answer_keeps_a_pending_g_name.
 `G` to a core `Replace` by S5, with `Price (44)` and `OrderQty (38)`.
 `OrderQty` is the new **open** quantity, as the core's `ReplaceOrder`
 defines it, not the FIX 4.4 total quantity. A `G` that changes side,
-instrument, order type or time in force is `Unsupported`. A replace is
+instrument, order type or time in force is `Unsupported`, and so is one
+whose `PositionEffect (77)` names another leg than the order's (ADR
+0028); without `77` the order keeps its leg. A replace is
 own-orders-only (section 5.4).
 
 `q` (issue #22) to one core `MassCancel { owner: Session(s), account,
@@ -1900,6 +1904,12 @@ came over another dialect and has no FIX ids, both are the order's
 the requester's session for an unknown order, never 0 there), `CxlRejResponseTo (434)`,
 `CxlRejReason (102)`, `AccountSeq` and `Text`; FIX 4.4
 allows no instrument or side on `9`, so it carries none.
+An `8` on an order or a trigger that names a leg (ADR 0028) has
+`PositionEffect (77)` right after `Side`: `C` when the side closes the
+leg, `O` when it opens it; the `8` of a `D` refused at the edge repeats
+its `O` or `C`. One that names none (one way mode, spot, a liquidation
+order) has no `77`: a liquidation's sell reduces the long leg and its buy
+the short.
 `SendingTime (52)` stays the engine's wall time (12.9).
 
 | Core output | FIX |
@@ -1912,7 +1922,7 @@ allows no instrument or side on `9`, so it carries none.
 | `Done { Cancelled(reason) }`, otherwise | `8`, `ExecType = 4`, `OrdStatus = 4`, `Text` the `CancelReason` variant name (`Requested` for another session's cancel, `IocRemainder`, `SelfTradePrevention`, `MassCancel`, `Liquidation`, `AutoDeleverage`, `ReplaceRejected`, `EngineAbort`, `ResidualRefused`; `SessionClose` from XM4-07a; `ReduceOnly` from issue #21; `PriceBand` from ADR 0027) |
 | `Replaced` | `8`, `ExecType = 5`, `OrdStatus` `0` or `1`, `Price`, `LeavesQty` the new open quantity |
 | `ReplaceRejected`, `CancelRejected` | `9`, `CxlRejResponseTo` `2` or `1` |
-| `AdlClose` | `8`, `ExecType = F`, `OrdStatus = 2`, `OrderID = NONE`, `LeavesQty = CumQty = AvgPx = 0`, no `LastPx` (the core's `AdlFill` has no price, and dividing its cash is not exact, ECON 2.2 rule 4): `AdlLots (20010)` and `LastQty` the lots, `AdlPosition (20011)` the position after, `AdlCash (20012)` the gross cash in quanta (signed integer), `AdlAtMark (20013)` `Y` or `N` (`AdlFill.at_mark`), `Side (54)` the side of the position before the close (from the record's `as_of`, S7), `OwnerSession` 0, `Text` `AutoDeleverage` |
+| `AdlClose` | `8`, `ExecType = F`, `OrdStatus = 2`, `OrderID = NONE`, `LeavesQty = CumQty = AvgPx = 0`, no `LastPx` (the core's `AdlFill` has no price, and dividing its cash is not exact, ECON 2.2 rule 4): `AdlLots (20010)` and `LastQty` the lots, `AdlPosition (20011)` the position after, `AdlCash (20012)` the gross cash in quanta (signed integer), `AdlAtMark (20013)` `Y` or `N` (`AdlFill.at_mark`), `Side (54)` the side of the position before the close (from the record's `as_of`, S7), which for a hedged account is the leg closed (`1` long, `2` short) and comes with no `77` (ADR 0028), `OwnerSession` 0, `Text` `AutoDeleverage` |
 | liquidation `Started`, `Ended { outcome }` | `U3` (12.8) |
 | `SessionOpened`, `SessionClosed` | none (the Logon ack and the Logout); store positions skipped |
 | `Posting`, `Trade`, `Level`, marks, funding | none: account views (XM4-15), SBE and WS market data |
@@ -1922,7 +1932,7 @@ allows no instrument or side on `9`, so it carries none.
 | trigger `Cancelled`, response to the session's `F` | the same fields, `ExecType = 4`, `OrdStatus = 4`, `LeavesQty = 0`, the request's `ClOrdID` and `OrigClOrdID` |
 | trigger `Cancelled`, otherwise | as above with the trigger's `ClOrdID` and `Text` the reason (`Requested`, `Liquidation`, `ReduceOnly`, `Oco`, `Expired`, `SessionClosed`) |
 | trigger `Deferred` | the same fields, `ExecType = D` (restated), `ExecRestatementReason (378) = 99`, `Text` `Deferred` |
-| trigger `Rejected` | for a `D`: `8`, `ExecType = 8`, `OrdStatus = 8`, `OrderID = NONE`, `OrdRejReason` (`UnknownInstrument` `1`, `DuplicateClOrdId` `6`, `QuantityOutOfRange` `13`, otherwise `99`), `Text` the name (`UnknownAccount`, `UnknownInstrument`, `Invalid`, `DuplicateClOrdId`, `Session`, `QuantityOutOfRange`); for an `F`, whatever the reason: `9`, `CxlRejResponseTo = 1`, `CxlRejReason` `1` for `UnknownTrigger`, otherwise `99` |
+| trigger `Rejected` | for a `D`: `8`, `ExecType = 8`, `OrdStatus = 8`, `OrderID = NONE`, `OrdRejReason` (`UnknownInstrument` `1`, `DuplicateClOrdId` `6`, `QuantityOutOfRange` `13`, otherwise `99`), `Text` the name (`UnknownAccount`, `UnknownInstrument`, `Invalid`, `DuplicateClOrdId`, `Session`, `QuantityOutOfRange`, `PositionSide` for a `77` the position mode refuses); for an `F`, whatever the reason: `9`, `CxlRejResponseTo = 1`, `CxlRejReason` `1` for `UnknownTrigger`, otherwise `99` |
 | edge rejects (S1) | `8` rejected for `D`, `9` for `F` and `G`, `j` otherwise; no `AccountSeq` (not in the store). The `8` echoes the client's `Symbol (55)`, `SecurityID (48)`, `SecurityIDSource (22)` and `Side (54)` as sent, since FIX 4.4 requires `Side` on an `8` |
 
 `OrdRejReason (103)`: `UnknownInstrument` `1`; `NotActive` `2`;
@@ -2092,6 +2102,7 @@ expected ingress item (or none) and the expected outbound message:
 | `fix_d_limit`, `fix_d_market`, `fix_d_ioc`, `fix_d_fok` | one `New` each |
 | `fix_d_iceberg`, `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
 | `fix_d_exec_inst_6_is_post_only` (issue #20) | `ExecInst 6` is a post-only `New` |
+| `fix_d_position_effect_names_the_leg`, `fix_g_cannot_change_the_leg`, `fix_d_of_a_hedged_account_names_its_leg` (ADR 0028) | `77` with `Side` is the leg of an order and of a trigger; a `G` keeps it; the core's refusals by the position mode |
 | `fix_d_oco_group_on_a_trigger`, `fix_trigger_oco_group` (issue #23) | `OcoGroup (20021)` on a trigger `D` is its group; when the stop loss fires the take profit of its group is cancelled and reported with `Text Oco`, both carrying the group |
 | `fix_q_is_one_mass_cancel` (issue #22) | a `q` of type `1` or `7` with an optional `Side` is one own-orders `MassCancel` with triggers; another type is `Unsupported` |
 | `fix_r_answers_a_mass_cancel` (issue #22) | the `r` goes to the requester only, with `531` and `533`; a refusal is `531 = 0` |
@@ -2573,7 +2584,7 @@ item 1, and so needs none of IronSBE.md issues 1 to 3:
   `char[8]`), and `<data>` with a `uint16` length for credentials,
   tokens and reject text only;
 - `schemaId` 22617 (0x5859; the parser reads the attribute as a decimal
-  number) and `version` 3. Version 2 (XM8-14) added `Fill.fee` and
+  number) and `version` 5. Version 2 (XM8-14) added `Fill.fee` and
   `Mark.openInterest` with its presence flag, both `sinceVersion` 2; a
   version 1 reader strides over them by the block length. Version 3
   (XM8-15b) adds the trigger templates, 105 and 106 inbound and 125 to
@@ -2582,7 +2593,16 @@ item 1, and so needs none of IronSBE.md issues 1 to 3:
   `Unsupported`). A client of version 2 never sends one, but it can still
   receive trigger reports of other sessions of its account (the cancels
   of a closing session's triggers go to every live session) and must
-  skip template ids it does not know, as SBE requires. A change adds fields with `sinceVersion` at
+  skip template ids it does not know, as SBE requires. Version 4 (issues
+  #20 to #22) adds `NewOrder.execInst` and the templates 107 and 130.
+  Version 5 (ADR 0028) adds the leg of a hedged account: two bits of
+  `execInst`, `positionSide` at the end of `PlaceTrigger` and of the
+  reports 111 to 117, 122 and 125, and `TriggerRejected.reason` 8; and
+  `OrderDone.reqRef` and `reqSession`. The edge takes the leg's bits from
+  a header of version 5 or later only, so an older client's frame means
+  what it did. The server writes the current version in every header, and
+  an older client reads its own fields where they were, striding by the
+  wire's block length. A change adds fields with `sinceVersion` at
   the end of a block, or adds templates; IronSBE honours `sinceVersion`
   for fields only (not for groups or var data) and strides by the wire
   block length. A removal or re-layout is a new `schemaId`.
@@ -2799,11 +2819,11 @@ except a `ReportReplayRequest` (none) and an edge reject (none).
 
 | Id | Template | Fields | Ingress item |
 |---|---|---|---|
-| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only, bit 1 reduce only; any other bit `Unsupported`). A frame of version 3 or older (block length 39) has no flag | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
+| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only, bit 1 reduce only; since version 5 bit 2 (value 4) the long leg and bit 3 (value 8) the short one, ADR 0028; both legs, any other bit, or a leg's bit under an older header `Unsupported`). A frame of version 3 or older (block length 39) has no flag | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
 | 102 | **`CancelOrder`** | `by` (0 `OrderId`, 1 `ClOrdId`), `orderId`, `clOrdId` | `Command(Cancel(CancelOrder { owner: Session(s), order }))`, the order resolved by S5 |
 | 103 | **`ReplaceOrder`** | `by`, `orderId`, `clOrdId`, `price`, `qty` | `Command(Replace(ReplaceOrder { .. }))`, own orders only |
 | 104 | **`ReportReplayRequest`** | `from` (`acctSeq`) | none: served by the hub's account store (S7) |
-| 105 | **`PlaceTrigger`** (since version 3) | `clOrdId`, `instrument`, `side`, `qty`, `source` (0 `Last`, 1 `Mark`, 2 `Index`), `op` (0 `AtOrAbove`, 1 `AtOrBelow`), `level` (`Ticks128`, not 0), `ordType` (0 `Limit`, 1 `Market`: the child), `price` (`Ticks128`; must be 0 for market, not 0 for limit), `tif` (as `NewOrder`; ignored for market), `reduceOnly` (0 or 1), `oco` (`uint64`, 0 for none) | `Trigger(Place(PlaceTrigger { owner: Session(s), account, .. }))` (core-sequencer 8.3.5) |
+| 105 | **`PlaceTrigger`** (since version 3) | `clOrdId`, `instrument`, `side`, `qty`, `source` (0 `Last`, 1 `Mark`, 2 `Index`), `op` (0 `AtOrAbove`, 1 `AtOrBelow`), `level` (`Ticks128`, not 0), `ordType` (0 `Limit`, 1 `Market`: the child), `price` (`Ticks128`; must be 0 for market, not 0 for limit), `tif` (as `NewOrder`; ignored for market), `reduceOnly` (0 or 1), `oco` (`uint64`, 0 for none); since version 5, `positionSide` (`uint8`, block length 67: 0 no leg, 1 long, 2 short; any other value `Unsupported`) | `Trigger(Place(PlaceTrigger { owner: Session(s), account, .. }))` (core-sequencer 8.3.5) |
 | 106 | **`CancelTrigger`** (since version 3) | `clOrdId` (the trigger's) | `Trigger(Cancel(CancelTrigger { owner: Session(s), account, .. }))` |
 | 107 | **`MassCancel`** (since version 4, issue #22) | `scope` (0 every instrument, 1 `instrument` only), `instrument`, `side` (0 `Buy`, 1 `Sell`, 2 both), `triggers` (0 or 1: also the open triggers) | `Command(MassCancel(MassCancel { owner: Session(s), account, instrument, side, triggers }))`, own orders only |
 
@@ -2842,7 +2862,9 @@ input, so `(seq, index)` is the `ExecId` on every report), `t`,
 `orderId`, `clOrdId`, `instrument`, `side`, `cumQty` (lots), `cumCash`
 (`Quanta128`), `leaves` and `status` (0 `New`, 1 `PartiallyFilled`,
 2 `Filled`, 3 `Cancelled`, 4 `Rejected`, 5 `Replaced`): S7's `as_of`,
-the order's state just after that output. A response (ack, reject,
+the order's state just after that output. Since version 5 they end with
+`positionSide` (`uint8`: 0 no leg, 1 long, 2 short; ADR 0028), the leg
+the order trades; of a refused order, the leg it named. A response (ack, reject,
 replace, cancel report or cancel reject) is replayed in its response
 form, with the requester's `reqRef` from the record's `request_ref`, to
 any session of the account that asks. A response report also carries
@@ -2850,10 +2872,12 @@ any session of the account that asks. A response report also carries
 per transport FIXP number, a per connection WS `reqId`) names a request
 only together with the session that sent it; `reqRef` is 0 when the
 request came over another dialect (its reference is not an SBE or WS
-one). The report of a requested cancel (`OrderDone`) carries them in the
-JSON form only (`orderDone` over WS and in the `reports` of a REST
-answer), and only when a request ended the order; SBE's template
-114 has no such fields yet, so an SBE client matches it by `orderId`. `session` is the record's
+one). `OrderDone` carries them too, for the request that ended the
+order: absent from the JSON form when none did, and in template 114
+(since version 5) both 0 then. Only a cancel of that order
+(`cancelReason` 0) counts: a mass cancel is answered by its own report
+(130) and a failed replace by `ReplaceRejected`, so the `OrderDone` of
+those has none. `session` is the record's
 `owner_session`: 0 for the venue (a liquidation order, an `AdlClose`),
 and the requesting session for a reject on an unknown order, which
 carries no order fields (they are 0).
@@ -2865,7 +2889,7 @@ carries no order fields (they are 0).
 | 111 | **`OrderAccepted`** | `Accepted` | `orderId`, `clOrdId`, `session` (the owner; 0 for liquidation), `instrument`, `limit` |
 | 112 | **`OrderRejected`** | `Rejected` | `clOrdId`, `session`, `instrument`, `side` (from the store record's request reference, S7), `reason`, `subCode`, `text` |
 | 113 | **`Fill`** | `Fill` | `execIndex`, `tradeId`, `orderId`, `session`, `instrument`, `side`, `liquidity` (0 `Maker`, 1 `Taker`), `price`, `qty`, `leaves`, `fee` (quanta, signed; since version 2) |
-| 114 | **`OrderDone`** | `Done` | `orderId`, `session`, `terminal` (0 `Filled`, 1 `Cancelled`), `cancelReason` |
+| 114 | **`OrderDone`** | `Done` | `orderId`, `session`, `terminal` (0 `Filled`, 1 `Cancelled`), `cancelReason`; since version 5, `reqRef`, `reqSession` |
 | 115 | **`OrderReplaced`** | `Replaced` | `orderId`, `session`, `price`, `qty` |
 | 116 | **`ReplaceRejected`** | `ReplaceRejected` | `orderId`, `session`, `reason`, `subCode` |
 | 117 | **`CancelRejected`** | `CancelRejected` | `orderId`, `session`, `reason` |
@@ -2873,11 +2897,11 @@ carries no order fields (they are 0).
 | 119 | **`ReplayGap`** | none | `oldest` |
 | 120 | **`ReplayComplete`** | none | `through`, `latest` |
 | 121 | **`SessionClosed`** | `SessionClosed` | `session`, `closeReason`, `cancelled` |
-| 122 | **`AdlClose`** | `AdlClose` | `execIndex`, `instrument`, `side` (of the position before the close, from `as_of`), `lots`, `position` (after the close), `cash` (`Quanta128`, gross, signed), `atMark` (`uint8`, 0 or 1) |
+| 122 | **`AdlClose`** | `AdlClose` | `execIndex`, `instrument`, `side` (of the position before the close, from `as_of`), `lots`, `position` (after the close), `cash` (`Quanta128`, gross, signed), `atMark` (`uint8`, 0 or 1); since version 5, `positionSide` (the leg closed, 0 in one way mode; `position` stays the net one) |
 | 123 | **`LiquidationStatus`** | `LiquidationRecord::Started`, `Ended` of the account | `state` (0 started, 1 ended; 0 too after a pass that ends `Open` or `PlanUnavailable`, QA N35), `outcome` (0 none on `Started`, 1 `Recovered`, 2 `Open`, 3 `Uncovered`, 4 `PlanUnavailable`, 5 `ClosedCovered`, 6 `ClosedByAdl`: the core `Outcome` variants) |
 | 124 | **`RunEnded`** | `Sealed` notice | `feedSeq` |
-| 125 | **`TriggerAccepted`** (since version 3) | `TriggerEvent::Accepted` | response: `reqRef`, `reqSession`; `triggerId`, then the trigger as 105 gave it: `clOrdId`, `instrument`, `side`, `qty`, `source`, `op`, `level`, `ordType`, `price`, `tif`, `reduceOnly`, `oco` |
-| 126 | **`TriggerRejected`** (since version 3) | `TriggerEvent::Rejected` | response: `reqRef`, `reqSession`; `clOrdId`, `reason` (0 `UnknownAccount`, 1 `UnknownInstrument`, 2 `Invalid`, 3 `DuplicateClOrdId`, 4 `UnknownTrigger`, 5 `NotOwner`, 6 `Session`, 7 `QuantityOutOfRange`, XM8-18) |
+| 125 | **`TriggerAccepted`** (since version 3) | `TriggerEvent::Accepted` | response: `reqRef`, `reqSession`; `triggerId`, then the trigger as 105 gave it: `clOrdId`, `instrument`, `side`, `qty`, `source`, `op`, `level`, `ordType`, `price`, `tif`, `reduceOnly`, `oco`; since version 5, `positionSide` |
+| 126 | **`TriggerRejected`** (since version 3) | `TriggerEvent::Rejected` | response: `reqRef`, `reqSession`; `clOrdId`, `reason` (0 `UnknownAccount`, 1 `UnknownInstrument`, 2 `Invalid`, 3 `DuplicateClOrdId`, 4 `UnknownTrigger`, 5 `NotOwner`, 6 `Session`, 7 `QuantityOutOfRange`, XM8-18; since version 5, 8 `PositionSide`: a leg named in one way mode or on spot; one missing in hedge mode is 2) |
 | 127 | **`TriggerFired`** (since version 3) | `TriggerEvent::Fired` | `triggerId`, `clOrdId` (the child's: the trigger's own, which the child order's reports then carry), `qty` (the child's: a reduce-only child's is clipped to the position) |
 | 128 | **`TriggerCancelled`** (since version 3) | `TriggerEvent::Cancelled` | `reqRef` and `reqSession` when it answers a 106 (0 otherwise); `triggerId`, `reason` (0 `Requested`, 1 `Liquidation`, 2 `ReduceOnly`, 3 `Oco`, 4 `Expired`, 5 `SessionClosed`) |
 | 129 | **`TriggerDeferred`** (since version 3) | `TriggerEvent::Deferred` | `triggerId`: past the cascade cap, it fires at the next input |
@@ -3614,11 +3638,13 @@ short leg in each derivative, and the wire names them:
   settled as its net position (one `atRunStart` row, or none for a
   matched pair); what the crossing had realised is then added to that
   `previousRun`, since no later run counts it.
-- **FIX and SBE** have no field for the leg yet (ADR 0028, step 3). An
-  order of theirs on a derivative of a hedged account is refused by the
-  core and reported `Unsupported` (12.1), a trigger `Invalid`; cancels,
-  mass cancels and spot orders work as before. Their position reports
-  stay the net ones.
+- **FIX and SBE** name the leg with `PositionEffect (77)` (12.4) and with
+  `execInst` and `positionSide` (13.6.3), and their reports tell it (12.6,
+  13.6.4). An order of theirs that names none on a derivative of a hedged
+  account is refused by the core and reported `Unsupported` (12.1), a
+  trigger `Invalid`, as to a client older than the legs; cancels, mass
+  cancels and spot orders need none. They have no position reports, and
+  the mode is read and set over REST and WS.
 
 **Mass cancel (issue #22).** A session sends
 `{"type":"massCancel","reqId","instrument"?,"side"?,"triggers"?}`:

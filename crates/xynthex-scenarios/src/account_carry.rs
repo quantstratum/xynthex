@@ -91,7 +91,7 @@ pub struct HeldPosition {
 /// ledger's counters (ECON 10.3) summed over every position the account
 /// had in the run, closed and settled ones included. A hedged account's
 /// (ADR 0028) are those of its legs, plus what its net positions realised
-/// before the mode was set (see [`HeldAccount::crossed`]). Display only: the
+/// before the mode was set. Display only: the
 /// next run's configuration, manifest and hashes never read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunTotals {

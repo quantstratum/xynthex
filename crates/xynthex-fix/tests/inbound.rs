@@ -3,7 +3,7 @@
 //! (untaped, so no `AccountSeq`).
 
 use std::collections::BTreeMap;
-use xynthex_core::orders::{OrderCommand, OrderKind, Owner, Side, Tif};
+use xynthex_core::orders::{OrderCommand, OrderKind, Owner, PositionSide, Side, Tif};
 use xynthex_core::triggers::{
     PlaceTrigger, TriggerChild, TriggerCommand, TriggerId, TriggerOp, TriggerSource,
 };
@@ -280,9 +280,81 @@ fn own() -> OwnOrders {
             order: OrderId(900),
             instrument: InstrumentId(2),
             side: Side::Buy,
+            leg: None,
         },
     );
     m
+}
+
+/// ADR 0028: `PositionEffect (77)` with `Side` names the leg of a `D`, of
+/// an order or a trigger; without it there is none. `R`, `F` and any other
+/// value are `Unsupported`.
+#[test]
+fn fix_d_position_effect_names_the_leg() {
+    use PositionSide::{Long, Short};
+    let none = OwnOrders::default();
+    let stop = [(40, "3"), (99, "90"), (44, "")];
+    for (side, effect, leg) in [
+        ("1", "O", Long),
+        ("1", "C", Short),
+        ("2", "O", Short),
+        ("2", "C", Long),
+    ] {
+        let named = [(54, side), (77, effect)];
+        let n = new_of(run("D", &d(&named), &none).unwrap());
+        assert_eq!(n.flags.leg, Some(leg), "{side} {effect}");
+        assert!(!n.flags.reduce_only, "closing is not reduce only");
+        let m = d(&[&stop[..], &named[..]].concat());
+        let p = place(run_any("D", &m, &none).unwrap());
+        assert_eq!(p.leg, Some(leg), "a trigger {side} {effect}");
+        let cx = SessionCx {
+            session: SESSION,
+            account: ACCT,
+            orders: &none,
+        };
+        for m in [d(&named), m] {
+            let (_, r) = command("D", &m, &cx, &view()).unwrap();
+            assert_eq!((r.leg, r.instrument), (Some(leg), Some(InstrumentId(2))));
+        }
+    }
+    assert_eq!(new_of(run("D", &d(&[]), &none).unwrap()).flags.leg, None);
+    assert_eq!(place(run_any("D", &d(&stop), &none).unwrap()).leg, None);
+    for effect in ["R", "F", "X"] {
+        let named = [(77, effect)];
+        assert_eq!(run("D", &d(&named), &none), Err(EdgeS1::Unsupported));
+        let m = d(&[&stop[..], &named[..]].concat());
+        assert_eq!(run_any("D", &m, &none), Err(EdgeS1::Unsupported));
+    }
+}
+
+/// ADR 0028: a `G` cannot move an order to the other leg: a `77` that
+/// names another than the order's is `Unsupported`; its own, or none, is
+/// taken.
+#[test]
+fn fix_g_cannot_change_the_leg() {
+    let ask = |leg: Option<PositionSide>, effect: Option<&str>| {
+        let mut orders = OwnOrders::default();
+        orders.accepted(
+            ClOrdId(42),
+            OwnOrder {
+                order: OrderId(900),
+                instrument: InstrumentId(2),
+                side: Side::Buy,
+                leg,
+            },
+        );
+        let mut g = d(&[(11, "43"), (41, "42")]);
+        if let Some(e) = effect {
+            g.insert(77, e.into());
+        }
+        run("G", &g, &orders).map(|_| ())
+    };
+    let long = Some(PositionSide::Long);
+    assert_eq!(ask(long, None), Ok(()));
+    assert_eq!(ask(long, Some("O")), Ok(()));
+    assert_eq!(ask(long, Some("C")), Err(EdgeS1::Unsupported));
+    assert_eq!(ask(None, None), Ok(()));
+    assert_eq!(ask(None, Some("O")), Err(EdgeS1::Unsupported));
 }
 
 #[test]

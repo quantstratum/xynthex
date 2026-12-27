@@ -1566,7 +1566,16 @@ fn order_answer(
     let frames: Vec<Option<Value>> = frames.into_iter().map(|f| f.map(rest_reasons)).collect();
     let answer_frame = response.and_then(|i| frames.get(i).cloned().flatten());
     let reports: Vec<Value> = frames.into_iter().flatten().collect();
-    let last = |key: &str| reports.iter().rev().find(|f| f.get(key).is_some());
+    // The state is that of the order or trigger asked for: the same input can
+    // end others of the account (QA P18), whose reports come after its own.
+    let last = |key: &str| {
+        reports.iter().rev().find(|f| {
+            f.get(key).is_some()
+                && answer_frame
+                    .as_ref()
+                    .is_none_or(|a| same_subject(a, f, key))
+        })
+    };
     let order = last("orderId").filter(|f| f["type"] != "triggerRejected");
     let trigger = last("triggerId");
     let rejected = answer_frame
@@ -1598,6 +1607,18 @@ fn order_answer(
         reports,
     };
     (code, answer)
+}
+
+/// Whether report `f` is on the order or trigger (`key` its id) that
+/// `answer`, the venue's answer to the request, is on: the same id, or the
+/// same client id for a refused order, which has none, and for the order a
+/// trigger sent at once. An order's answer is on no trigger.
+fn same_subject(answer: &Value, f: &Value, key: &str) -> bool {
+    match answer.get(key).and_then(Value::as_str) {
+        Some(id) if id != "0" => f[key] == id,
+        None if key == "triggerId" => false,
+        _ => f["clOrdId"] == answer["clOrdId"],
+    }
 }
 
 /// The answer's `reason` from its reject frame (already through
@@ -1944,7 +1965,7 @@ pub(super) async fn rest_position_mode(
     tag = "Account",
     operation_id = "setPositionMode",
     summary = "Set the account's position mode",
-    description = "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
+    description = "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. In hedge mode an order on a derivative names its leg: `positionSide` here and on the WebSocket, `PositionEffect (77)` in FIX, `execInst` in SBE; one that names none is rejected.",
     request_body(content = PositionModeBody, example = json!({"mode": "hedge"})),
     responses(
         (status = 200, description = "The account is in this mode.", body = PositionModeBody, example = json!({"mode": "hedge"})),
@@ -3032,6 +3053,24 @@ mod tests {
             (Some("partiallyFilled"), Some(Digits(1)), Some(Digits(1)))
         );
         assert_eq!(a.reports.len(), 2);
+        // QA P18: a fill that ends another order of the account, and a
+        // trigger, in the same input: the answer is on the order sent.
+        let sent = json!({"type":"orderAccepted","orderId":"41","clOrdId":"8","status":"new","cumQty":"0","leaves":"2","reqRef":"2"});
+        let done = json!({"type":"orderDone","orderId":"41","clOrdId":"8","status":"filled","cumQty":"2","leaves":"0"});
+        let other = json!({"type":"orderDone","orderId":"40","clOrdId":"7","status":"cancelled","cumQty":"0","leaves":"0","cancelReason":"reduceOnly"});
+        let stop =
+            json!({"type":"triggerCancelled","triggerId":"3","clOrdId":"6","reason":"reduceOnly"});
+        let frames = vec![frame(sent), frame(done), frame(other), frame(stop)];
+        let (_, a) = order_answer(frames, Some(0), true);
+        assert_eq!(
+            (a.order_id, a.cl_ord_id, a.trigger_id),
+            (Some(Digits(41)), Some(Digits(8)), None)
+        );
+        assert_eq!(
+            (a.status.as_deref(), a.cum_qty, a.leaves),
+            (Some("filled"), Some(Digits(2)), Some(Digits(0)))
+        );
+        assert_eq!(a.reports.len(), 4);
         let rejected = json!({"type":"orderRejected","orderId":"0","clOrdId":"8","status":"rejected","reason":"InsufficientCollateral","reqRef":"2"});
         let (code, a) = order_answer(vec![frame(rejected)], Some(0), true);
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);

@@ -499,6 +499,8 @@ impl Mirror {
             } => {
                 st.ref_seq = *ref_seq;
                 st.settlements.insert(*expiry, *price);
+                // The settlement price stands for both, as in the hub's view.
+                st.forwards.remove(expiry);
                 st.fixings.remove(expiry);
             }
         }
@@ -941,6 +943,37 @@ mod rest_tests {
         assert_eq!(v.mirror().state().ref_seq, 1);
         assert_eq!(v.mirror().state().feed_seq, 9);
     }
+
+    /// QA P17: a settled expiry has no forward left in the view, as in the
+    /// snapshots of the hub; the other expiries keep theirs.
+    #[test]
+    fn a_settled_expiry_has_no_forward() {
+        use xynthex_core::reference::{ForwardRule, MarkForward};
+        let mut m = Mirror::new(ViewState::default(), 10);
+        for (ref_seq, expiry) in [(1, SimTime(10)), (2, SimTime(20))] {
+            m.apply(&MdMessage::Forward {
+                ref_seq,
+                event_t: SimTime(5),
+                forward: xynthex_core::venue::ForwardEvent {
+                    t: SimTime(5),
+                    expiry,
+                    forward: MarkForward {
+                        value: Decimal::ONE,
+                        rule: ForwardRule::SameExpiry,
+                    },
+                },
+            });
+        }
+        m.apply(&MdMessage::Settlement {
+            ref_seq: 3,
+            event_t: SimTime(10),
+            expiry: SimTime(10),
+            price: Decimal::ONE,
+        });
+        let left: Vec<_> = m.state().forwards.keys().copied().collect();
+        assert_eq!(left, [SimTime(20)]);
+    }
+
     /// A trade reaches the candles at its release end, and the store
     /// outlives the view it came from (the mirror's resubscribe).
     #[test]

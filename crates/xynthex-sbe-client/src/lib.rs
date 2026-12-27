@@ -308,11 +308,17 @@ impl Client {
         Ok(cl)
     }
 
-    async fn send(&self, payload: Vec<u8>) -> Result<(), ClientError> {
+    /// Sends one encoded message; returns its FIXP sequence number, the
+    /// `reqRef` of its answers.
+    ///
+    /// # Errors
+    ///
+    /// The session is closed.
+    pub async fn send(&self, payload: Vec<u8>) -> Result<Option<u64>, ClientError> {
         self.connection
             .send(payload)
             .await
-            .map(|_| ())
+            .map(|seq| seq.map(|s| s.value()))
             .map_err(|e| ClientError::Engine(e.to_string()))
     }
 

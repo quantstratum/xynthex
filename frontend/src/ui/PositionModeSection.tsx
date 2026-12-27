@@ -13,7 +13,7 @@ const MODES: readonly { readonly mode: PositionMode; readonly text: string }[] =
 ];
 
 export const POSITION_MODE_HELP =
-  'One way: one net position per instrument. Hedge: a long and a short at once in each derivative, and each order opens or closes one of them. Margin is on the net of the two. FIX and SBE orders on derivatives are refused in hedge mode.';
+  'One way: one net position per instrument. Hedge: a long and a short at once in each derivative, and each order opens or closes one of them. Margin is on the net of the two. Over FIX, SBE and the API each order on a derivative must say which one it opens or closes.';
 
 /** Why the mode did not change, with what to do about it. */
 const REFUSED: Readonly<Record<string, string>> = {
