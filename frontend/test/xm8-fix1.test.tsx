@@ -1277,7 +1277,11 @@ describe('the header below 1024 px', () => {
   it('drops the stream words and the wordmark, then the stats and the account name', () => {
     const css = readFileSync(join(process.cwd(), 'src/ui/App.module.css'), 'utf8');
     const under = (w: number) =>
-      css.split(`@media (width < ${String(w)}px) {`)[1]?.split('\n}')[0] ?? '';
+      css
+        .split(`@media (width < ${String(w)}px) {`)
+        .slice(1)
+        .map((b) => b.split('\n}')[0] ?? '')
+        .join('\n');
     // From 1563 px down (the compact layout; 1280 px before QA 62) the marks
     // and words give way to the "2/2" count; the status regions (srOnly, not
     // aria-hidden) stay. The wordmark goes there too (QA 84; 1024 px before).
