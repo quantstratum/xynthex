@@ -161,10 +161,9 @@ impl From<&RejectReason> for Reason {
             RejectReason::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
             RejectReason::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
             RejectReason::PriceBand => S1::PriceBand.into(),
-            // FIX and SBE cannot name a leg (ADR 0028), so to them an order
-            // the position mode refuses is unsupported; the WS and REST
-            // edge names it [`S1::PositionSide`].
-            RejectReason::PositionSide => S1::Unsupported.into(),
+            // FIX and SBE keep `Unsupported` for an order that names no leg
+            // (`Record::reject_reason`).
+            RejectReason::PositionSide => S1::PositionSide.into(),
         }
     }
 }

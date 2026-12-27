@@ -1,5 +1,5 @@
-//! ADR 0028, step 2: hedge mode over REST and the WebSocket, through
-//! `serve` itself. An account sets the mode over REST and hears it on each
+//! ADR 0028, steps 2 and 3: hedge mode over REST, the WebSocket, FIX and
+//! SBE, through `serve` itself. An account sets the mode over REST and hears it on each
 //! of its WebSocket connections, opens both legs of the perpetual (one over
 //! REST, one over WS), is refused what the mode does not allow, rests an
 //! order and a trigger on a leg, closes one leg and part of the other, and
@@ -7,7 +7,8 @@
 //! the one after it, with nothing held, is in hedge mode still, and goes
 //! back to one way once no order and no trigger is open. In a run of its
 //! own an account with both legs open falls below its maintenance margin
-//! and is liquidated on the larger one. Every run's files replay to its
+//! and is liquidated on the larger one. In another it trades both legs over
+//! FIX and SBE, in one way mode and in hedge mode. Every run's files replay to its
 //! hashes, the mode changes included.
 
 use std::io::{Read, Write};
@@ -312,10 +313,31 @@ where
     operated(cfg, |addr, _| probe(addr))
 }
 
+/// The address `of` listens on.
+fn at(bound: &[(Protocol, SocketAddr)], of: Protocol) -> SocketAddr {
+    bound
+        .iter()
+        .find(|(p, _)| *p == of)
+        .map(|(_, a)| *a)
+        .expect("a listener")
+}
+
 /// [`run`], whose `probe` gets the operator's controls too.
 fn operated<T, F>(
     cfg: &ServeConfig,
     probe: impl FnOnce(SocketAddr, Sender<Control>) -> F + Send + 'static,
+) -> T
+where
+    T: Send + 'static,
+    F: Future<Output = T>,
+{
+    bound_to(cfg, |bound, stop| probe(at(&bound, Protocol::Ws), stop))
+}
+
+/// [`operated`], whose `probe` gets every listener's address.
+fn bound_to<T, F>(
+    cfg: &ServeConfig,
+    probe: impl FnOnce(Vec<(Protocol, SocketAddr)>, Sender<Control>) -> F + Send + 'static,
 ) -> T
 where
     T: Send + 'static,
@@ -326,18 +348,13 @@ where
     let stop: Sender<Control> = tx.clone();
     let prober = std::thread::spawn(move || {
         let bound = ready_rx.recv_timeout(BOUND).expect("ready");
-        let addr = bound
-            .iter()
-            .find(|(p, _)| *p == Protocol::Ws)
-            .map(|(_, a)| *a)
-            .expect("ws");
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()
                 .expect("runtime")
-                .block_on(probe(addr, stop.clone()))
+                .block_on(probe(bound, stop.clone()))
         }));
         stop.send(Control::Stop).expect("stop");
         out
@@ -885,6 +902,465 @@ fn a_liquidation_of_a_hedged_account_is_told_by_its_larger_leg() {
             (&json!("hedge"), &json!(2), &json!("ended")),
             "{account}"
         );
+    });
+    let _ = std::fs::remove_dir_all(&runs);
+}
+
+/// A FIX session and its next `ClOrdID`.
+struct Fix {
+    client: xynthex_fix_client::Client,
+    cl: u64,
+}
+
+impl Fix {
+    /// Sends a `D` of `fields` with the next `ClOrdID`; its first report
+    /// for which the order is acknowledged (when it `rests`) or over.
+    async fn order(&mut self, rests: bool, fields: &[(u32, &str)]) -> xynthex_fix_client::Msg {
+        self.cl += 1;
+        let cl = self.cl.to_string();
+        let mut body = vec![
+            (11, cl.clone()),
+            (22, "8".to_owned()),
+            (60, "20270104-09:00:00".to_owned()),
+        ];
+        body.extend(fields.iter().map(|(t, v)| (*t, (*v).to_owned())));
+        self.client.send("D", &body).await.expect("send");
+        self.answer(&cl, rests).await
+    }
+
+    async fn answer(&mut self, cl: &str, rests: bool) -> xynthex_fix_client::Msg {
+        let done = |m: &xynthex_fix_client::Msg| {
+            m.get(11) == Some(cl)
+                && (matches!(m.get(39), Some("2" | "4" | "8")) || (rests && m.get(39) == Some("0")))
+        };
+        tokio::time::timeout(BOUND, self.client.until("an order's answer", done))
+            .await
+            .expect("an answer in time")
+            .expect("the session is open")
+    }
+
+    /// A market order that trades in full, sent again while the makers do
+    /// not quote; every report on it carries `effect` in `77`.
+    async fn trade(&mut self, perp: &str, side: &str, qty: &str, effect: Option<&str>) {
+        let deadline = Instant::now() + BOUND;
+        let mut order = vec![(48, perp), (54, side), (38, qty), (40, "1")];
+        order.extend(effect.map(|e| (77, e)));
+        loop {
+            let end = self.order(false, &order).await;
+            if end.get(39) == Some("2") {
+                assert_eq!(end.get(14), Some(qty), "{end:?}");
+                break;
+            }
+            assert_eq!(end.get(58), Some("NoOppositePrice"), "{end:?}");
+            assert!(Instant::now() < deadline, "no fill in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let cl = self.cl.to_string();
+        let mine = |m: &&xynthex_fix_client::Msg| m.get(11) == Some(&cl);
+        let reports: Vec<_> = self.client.received.iter().filter(mine).collect();
+        assert!(reports.len() >= 2, "{reports:?}");
+        for m in reports {
+            assert_eq!(m.get(77), effect, "{m:?}");
+        }
+    }
+}
+
+/// The refusal of a FIX order: `OrdRejReason (103)`, `Text (58)` and
+/// `PositionEffect (77)`.
+fn refusal(m: &xynthex_fix_client::Msg) -> (&str, &str, Option<&str>) {
+    assert_eq!((m.msg_type(), m.get(150)), ("8", Some("8")), "{m:?}");
+    (m.get(103).expect("103"), m.get(58).expect("58"), m.get(77))
+}
+
+/// An SBE session and its next `clOrdId`.
+struct Sbe {
+    client: xynthex_sbe_client::Client,
+    cl: u64,
+}
+
+/// One `NewOrder` of template 101: a GTC limit at `price`, or a market
+/// order.
+#[derive(Clone, Copy)]
+struct SbeOrder {
+    instrument: u32,
+    side: u8,
+    qty: u64,
+    price: Option<u64>,
+    exec_inst: u8,
+    /// The schema version its header states.
+    version: u16,
+}
+
+impl Sbe {
+    /// Sends `o` and waits for its end, or its acknowledgement if it is a
+    /// limit; the message that is it.
+    async fn order(&mut self, o: SbeOrder) -> xynthex_sbe_client::Msg {
+        use xynthex_sbe::codec;
+        self.cl += 1;
+        let cl = self.cl;
+        let mut b = vec![0u8; 128];
+        let mut e = codec::NewOrderEncoder::wrap(&mut b, 0).expect("wrap");
+        e.set_cl_ord_id(cl)
+            .set_instrument(o.instrument)
+            .set_side(o.side)
+            .set_qty(o.qty)
+            .set_ord_type(u8::from(o.price.is_none()))
+            .set_tif(0)
+            .set_exec_inst(o.exec_inst);
+        e.set_price().set_lo(o.price.unwrap_or(0)).set_hi(0);
+        let n = e.finish();
+        b.truncate(n);
+        b[6..8].copy_from_slice(&o.version.to_le_bytes());
+        self.client.send(b).await.expect("send");
+        self.client
+            .until("an order's answer", |m| {
+                m.ends(cl)
+                    || (o.price.is_some()
+                        && m.cl_ord_id() == Some(cl)
+                        && m.template() == codec::OrderAcceptedDecoder::TEMPLATE_ID)
+            })
+            .await
+            .expect("an answer")
+    }
+
+    /// As [`Fix::trade`]: every report on it carries `leg` in
+    /// `positionSide`.
+    async fn trade(&mut self, o: SbeOrder, leg: u8) {
+        use ironsbe_core::decoder::SbeDecoder;
+        use xynthex_sbe::codec;
+        let deadline = Instant::now() + BOUND;
+        loop {
+            let end = self.order(o).await;
+            if end.template() == codec::FillDecoder::TEMPLATE_ID {
+                break;
+            }
+            let (reason, _) = sbe_refusal(&end);
+            assert_eq!(
+                reason,
+                xynthex_gateway::S1::NoOppositePrice.number(),
+                "{end:?}"
+            );
+            assert!(Instant::now() < deadline, "no fill in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let mut filled = 0;
+        for m in &self.client.received {
+            if m.cl_ord_id() != Some(self.cl) {
+                continue;
+            }
+            let told = match m.template() {
+                codec::OrderAcceptedDecoder::TEMPLATE_ID => {
+                    codec::OrderAcceptedDecoder::decode(&m.0)
+                        .expect("decode")
+                        .position_side()
+                }
+                codec::FillDecoder::TEMPLATE_ID => {
+                    let d = codec::FillDecoder::decode(&m.0).expect("decode");
+                    filled += d.qty();
+                    d.position_side()
+                }
+                codec::OrderDoneDecoder::TEMPLATE_ID => codec::OrderDoneDecoder::decode(&m.0)
+                    .expect("decode")
+                    .position_side(),
+                other => panic!("template {other}"),
+            };
+            assert_eq!(told, Some(leg), "{m:?}");
+        }
+        assert_eq!(filled, o.qty);
+    }
+}
+
+/// The reason and the `positionSide` of an `OrderRejected`.
+fn sbe_refusal(m: &xynthex_sbe_client::Msg) -> (u16, Option<u8>) {
+    use ironsbe_core::decoder::SbeDecoder;
+    use xynthex_sbe::codec;
+    assert_eq!(
+        m.template(),
+        codec::OrderRejectedDecoder::TEMPLATE_ID,
+        "{m:?}"
+    );
+    let d = codec::OrderRejectedDecoder::decode(&m.0).expect("decode");
+    (d.reason(), d.position_side())
+}
+
+/// ADR 0028, step 3: the legs over a real FIX session and a real SBE one.
+/// In one way mode an order without a leg trades as it always did and one
+/// that names a leg is refused; in hedge mode FIX opens the long leg and
+/// SBE the short one, each reduces its own, a close larger than the leg and
+/// an order of no leg are refused, and a client of schema version 4 still
+/// trades spot. The run's tape replays.
+#[test]
+#[allow(clippy::too_many_lines)] // one live scenario
+fn hedge_mode_over_fix_and_sbe() {
+    use ironsbe_core::decoder::SbeDecoder;
+    use xynthex_gateway::S1;
+    use xynthex_sbe::codec;
+    const LONG: u8 = 4;
+    const SHORT: u8 = 8;
+    let runs = runs_dir("fix-sbe");
+    let mut cfg = config(&runs, "n", false);
+    cfg.scenario.external[0].max_sessions = 4;
+    cfg.gateway.comp_ids = (1..=4).map(|i| (format!("HEDGE{i}"), ACCOUNT)).collect();
+    for p in [Protocol::Fix, Protocol::Sbe] {
+        cfg.gateway
+            .listeners
+            .push((p, "127.0.0.1:0".parse().unwrap()));
+    }
+    let (perp, spot) = (id_of(&cfg, PERP), id_of(&cfg, SPOT));
+    bound_to(&cfg, move |bound, _| async move {
+        let web = at(&bound, Protocol::Ws);
+        let (long, short) = (format!("{perp}:long"), format!("{perp}:short"));
+        let (perp_id, spot_id) = (perp.to_string(), spot.to_string());
+        let mut fix = Fix {
+            client: xynthex_fix_client::Client::connect(
+                &xynthex_fix_client::ClientConfig {
+                    comp_id: "HEDGE1".into(),
+                    target: "XYNTHEX".into(),
+                    account: ACCOUNT.get(),
+                    password: TOKEN.into(),
+                },
+                at(&bound, Protocol::Fix),
+            )
+            .await
+            .expect("a FIX session"),
+            cl: 0,
+        };
+        let mut sbe = Sbe {
+            client: xynthex_sbe_client::Client::connect(
+                &xynthex_sbe_client::ClientConfig {
+                    account: ACCOUNT.get(),
+                    cod: xynthex_sbe_client::COD_OFF,
+                    secret: TOKEN.as_bytes().to_vec(),
+                    session: [7; 16],
+                },
+                at(&bound, Protocol::Sbe),
+            )
+            .await
+            .expect("an SBE session"),
+            cl: 1_000,
+        };
+        let (sbe_session, _) = sbe.client.received[0].session_info().expect("SessionInfo");
+        let market = SbeOrder {
+            instrument: perp,
+            side: xynthex_sbe_client::BUY,
+            qty: 1,
+            price: None,
+            exec_inst: 0,
+            version: 5,
+        };
+        let sell = SbeOrder {
+            side: xynthex_sbe_client::SELL,
+            ..market
+        };
+        let bare = [(48, perp_id.as_str()), (54, "1"), (38, "1"), (40, "1")];
+        let with = |effect: &'static str| [&bare[..], &[(77, effect)]].concat();
+
+        // One way: no leg anywhere, and an order that names one is refused.
+        fix.trade(&perp_id, "1", "1", None).await;
+        let r = fix.order(false, &with("O")).await;
+        assert_eq!(refusal(&r), ("99", "PositionSide", Some("O")));
+        let r = sbe
+            .order(SbeOrder {
+                exec_inst: SHORT,
+                ..sell
+            })
+            .await;
+        assert_eq!(sbe_refusal(&r), (S1::PositionSide.number(), Some(2)));
+        // A client of version 4 closes the position.
+        sbe.trade(SbeOrder { version: 4, ..sell }, 0).await;
+        rows(web, <[Value]>::is_empty).await;
+
+        // Hedge mode, set over REST: an order of no leg reads what it did
+        // before FIX and SBE could name one, from any version.
+        let (code, body) = set_mode(web, "hedge").await;
+        assert_eq!((code, body), (200, json!({"mode": "hedge"})));
+        let r = fix.order(false, &bare).await;
+        assert_eq!(refusal(&r), ("11", "Unsupported", None));
+        for version in [4, 5] {
+            let r = sbe.order(SbeOrder { version, ..market }).await;
+            assert_eq!(sbe_refusal(&r), (S1::Unsupported.number(), Some(0)));
+        }
+        // To version 4 the leg's bits are unknown, at the edge.
+        let r = sbe
+            .order(SbeOrder {
+                version: 4,
+                exec_inst: LONG,
+                ..market
+            })
+            .await;
+        let d = codec::EdgeRejectDecoder::decode(&r.0).expect("an EdgeReject");
+        assert_eq!(d.reason(), S1::Unsupported.number());
+        // Its spot orders rest, and the end of one names its cancel.
+        let r = sbe
+            .order(SbeOrder {
+                instrument: spot,
+                price: Some(1),
+                version: 4,
+                ..market
+            })
+            .await;
+        let d = codec::OrderAcceptedDecoder::decode(&r.0).expect("an OrderAccepted");
+        assert_eq!(d.position_side(), Some(0));
+        let (order, cl) = (d.order_id(), sbe.cl);
+        let mut b = vec![0u8; 64];
+        let mut e = codec::CancelOrderEncoder::wrap(&mut b, 0).expect("wrap");
+        e.set_by(0).set_order_id(order).set_cl_ord_id(5_000);
+        let n = e.finish();
+        b.truncate(n);
+        let asked = sbe.client.send(b).await.expect("send");
+        assert!(asked.is_some());
+        let done = sbe
+            .client
+            .until("the cancel", |m| m.ends(cl))
+            .await
+            .expect("an answer");
+        let d = codec::OrderDoneDecoder::decode(&done.0).expect("an OrderDone");
+        assert_eq!((d.req_ref(), d.req_session()), (asked, Some(sbe_session)));
+        let on_spot = [
+            (48, spot_id.as_str()),
+            (54, "1"),
+            (38, "1"),
+            (40, "1"),
+            (77, "O"),
+        ];
+        let r = fix.order(false, &on_spot).await;
+        assert_eq!(refusal(&r), ("99", "PositionSide", Some("O")));
+
+        // Both legs, then a part of each.
+        fix.trade(&perp_id, "1", "5", Some("O")).await;
+        let open_short = SbeOrder {
+            qty: 3,
+            exec_inst: SHORT,
+            ..sell
+        };
+        sbe.trade(open_short, 2).await;
+        rows(web, |r| {
+            held(r) == [(long.as_str(), "5"), (short.as_str(), "-3")]
+        })
+        .await;
+        fix.trade(&perp_id, "2", "2", Some("C")).await;
+        let close_short = SbeOrder {
+            exec_inst: SHORT,
+            ..market
+        };
+        sbe.trade(close_short, 2).await;
+        // A close is never larger than its leg.
+        let over = [
+            (48, perp_id.as_str()),
+            (54, "2"),
+            (38, "4"),
+            (40, "1"),
+            (77, "C"),
+        ];
+        let r = fix.order(false, &over).await;
+        let (_, text, effect) = refusal(&r);
+        assert_eq!((text, effect), ("ReduceOnlyWouldIncrease", Some("C")));
+        let r = sbe
+            .order(SbeOrder {
+                qty: 3,
+                ..close_short
+            })
+            .await;
+        assert_eq!(
+            sbe_refusal(&r),
+            (S1::ReduceOnlyWouldIncrease.number(), Some(2))
+        );
+
+        // A resting order on the long leg: a replace keeps the leg.
+        let tick = |ticks: &'static str| (44, ticks);
+        let rest = [
+            (48, perp_id.as_str()),
+            (54, "1"),
+            (38, "1"),
+            (40, "2"),
+            tick("1"),
+            (77, "O"),
+        ];
+        let r = fix.order(true, &rest).await;
+        assert_eq!((r.get(39), r.get(77)), (Some("0"), Some("O")), "{r:?}");
+        let resting = fix.cl.to_string();
+        for (cl, effect, want) in [("800", "C", None), ("801", "O", Some("O"))] {
+            let g = [
+                (11, cl),
+                (41, &resting),
+                (48, &perp_id),
+                (22, "8"),
+                (54, "1"),
+                (40, "2"),
+                (44, "1"),
+                (38, "2"),
+                (60, "20270104-09:00:00"),
+                (77, effect),
+            ]
+            .map(|(t, v)| (t, v.to_owned()));
+            fix.client.send("G", &g).await.expect("send");
+            let m = tokio::time::timeout(
+                BOUND,
+                fix.client.until("the replace", |m| m.get(11) == Some(cl)),
+            )
+            .await
+            .expect("in time")
+            .expect("the session is open");
+            if want.is_some() {
+                assert_eq!((m.get(150), m.get(77)), (Some("5"), want), "{m:?}");
+            } else {
+                assert_eq!((m.msg_type(), m.get(58)), ("9", Some("Unsupported")));
+            }
+        }
+
+        // A trigger on each leg, one from each protocol.
+        let stop = [
+            (48, perp_id.as_str()),
+            (54, "2"),
+            (38, "1"),
+            (40, "3"),
+            (99, "1"),
+            (77, "C"),
+        ];
+        let r = fix.order(true, &stop).await;
+        assert_eq!((r.get(39), r.get(77)), (Some("0"), Some("C")), "{r:?}");
+        let mut b = vec![0u8; 128];
+        let mut e = codec::PlaceTriggerEncoder::wrap(&mut b, 0).expect("wrap");
+        e.set_cl_ord_id(6_000)
+            .set_instrument(perp)
+            .set_side(xynthex_sbe_client::BUY)
+            .set_qty(1)
+            .set_source(1)
+            .set_op(1)
+            .set_ord_type(1)
+            .set_position_side(2);
+        e.set_level().set_lo(1).set_hi(0);
+        let n = e.finish();
+        b.truncate(n);
+        sbe.client.send(b).await.expect("send");
+        let r = sbe
+            .client
+            .until("the trigger", |m| {
+                codec::TriggerAcceptedDecoder::decode(&m.0).is_ok_and(|d| d.cl_ord_id() == 6_000)
+            })
+            .await
+            .expect("an answer");
+        let d = codec::TriggerAcceptedDecoder::decode(&r.0).expect("decode");
+        assert_eq!(d.position_side(), Some(2));
+        let (_ws, body) = Ws::connect(web).await;
+        let legs = |list: &str| {
+            let mut legs: Vec<_> = body[list]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|o| o["positionSide"].as_str().expect("a leg").to_owned())
+                .collect();
+            legs.sort();
+            legs
+        };
+        assert_eq!(legs("orders"), ["long"], "{body}");
+        assert_eq!(legs("triggers"), ["long", "short"], "{body}");
+        rows(web, |r| {
+            held(r) == [(long.as_str(), "3"), (short.as_str(), "-2")]
+        })
+        .await;
+        fix.client.logout().await;
+        sbe.client.terminate().await;
     });
     let _ = std::fs::remove_dir_all(&runs);
 }

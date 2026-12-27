@@ -35,7 +35,7 @@ use ordstate_core::types::fixed::RawQty;
 use xynthex_core::ledger::PositionSide;
 use xynthex_core::liquidation::{LiquidationRecord, PlanOrder};
 use xynthex_core::orders::{NewOrder, OrderCommand, Owner, Side};
-use xynthex_core::outputs::{CancelReason, CoreOutput, Terminal};
+use xynthex_core::outputs::{CancelReason, CoreOutput, RejectReason, Terminal};
 use xynthex_core::triggers::{
     PlaceTrigger, TriggerCancelReason, TriggerCommand, TriggerEvent, TriggerId, TriggerReject,
 };
@@ -44,6 +44,7 @@ use xynthex_types::{AccountId, ClOrdId, InstrumentId, Lots, OrderId, SessionId, 
 
 use crate::outbound::Outbound;
 use crate::positions::LegLots;
+use crate::s1;
 
 /// The default number of records kept per account (gateway.md 5.6).
 pub const REPORT_RETENTION: usize = 100_000;
@@ -290,6 +291,31 @@ impl Record {
                 ..
             }) if !self.expired => Some(*r),
             _ => None,
+        }
+    }
+
+    /// The leg a refused order or trigger named (ADR 0028): its request's,
+    /// or that of the trigger whose child it is.
+    #[must_use]
+    pub fn requested_leg(&self) -> Option<PositionSide> {
+        self.request_ref
+            .as_ref()
+            .and_then(|r| r.leg)
+            .or_else(|| self.trigger.and_then(|t| t.trigger.leg))
+    }
+
+    /// The reason of this record's `Rejected` as FIX and SBE name it (ADR
+    /// 0028): an order the position mode refuses is `PositionSide` when it
+    /// named a leg, and `Unsupported` when it named none, as a client that
+    /// knows no legs has always read it. WS and REST say `PositionSide` for
+    /// both.
+    #[must_use]
+    pub fn reject_reason(&self, reason: &RejectReason) -> s1::Reason {
+        match reason {
+            RejectReason::PositionSide if self.requested_leg().is_none() => {
+                s1::S1::Unsupported.into()
+            }
+            _ => reason.into(),
         }
     }
 }

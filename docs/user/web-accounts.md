@@ -71,8 +71,9 @@ In hedge mode:
   short of the same size have none. Closing one leg can need margin, because it
   leaves the other uncovered.
 - The chart's position line is the net ("NET LONG 2").
-- FIX and SBE orders on derivatives are refused until those protocols can name
-  a leg. REST and WebSocket can: see [Hedge mode](rest-orders.md#hedge-mode).
+- Orders over REST, WebSocket, FIX and SBE name their leg: see
+  [Hedge mode](rest-orders.md#hedge-mode). One on a derivative that names none
+  is refused.
 
 ## Google accounts
 
@@ -208,7 +209,8 @@ an expiry settles it at that instant:
   `cash` booked. An account in hedge mode gets one per open leg, with
   `positionSide` and that leg's own result.
 - The instruments turn `Expired` (`instrumentStatus`) and their books
-  close. An order on an expired instrument is rejected `NotActive`; an
+  close. An order on an expired instrument is rejected `NotActive`,
+  and a new stop or TP/SL on it `Invalid`; an
   instrument id that this run never listed is `UnknownInstrument`.
 - The next date is listed at the same instant
   (`instrumentDefinition` messages, and `GET /api/v1/instruments`), so

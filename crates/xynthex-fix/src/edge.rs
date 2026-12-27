@@ -959,6 +959,7 @@ fn bind_own_order(
                     order: a.order,
                     instrument: a.instrument,
                     side: a.side,
+                    leg: a.leg,
                 },
             );
         }

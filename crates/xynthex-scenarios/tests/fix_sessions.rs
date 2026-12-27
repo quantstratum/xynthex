@@ -1660,11 +1660,12 @@ fn fix_d_duplicate_clordid() {
     assert_eq!(news(&h.finish(1)).len(), 2);
 }
 
-/// ADR 0028: FIX names no leg, so a hedged account's order on a derivative
-/// is refused `Unsupported` by the core and the session goes on: its spot
-/// orders, which have no leg, are taken.
+/// ADR 0028: a hedged account's order on a derivative names its leg with
+/// `PositionEffect (77)`. The core refuses one with none (`Unsupported`)
+/// and one on spot that names a leg (`PositionSide`); the named one rests
+/// and the session's spot orders, which have no leg, are taken.
 #[test]
-fn fix_d_of_a_hedged_account_is_unsupported() {
+fn fix_d_of_a_hedged_account_names_its_leg() {
     let h = Harness::with_extras(
         1,
         Extras {
@@ -1672,7 +1673,7 @@ fn fix_d_of_a_hedged_account_is_unsupported() {
             ..Extras::default()
         },
     );
-    let (perp, spot) = rt().block_on(async {
+    let (perp, spot, named, on_spot) = rt().block_on(async {
         let mut t = Trader::logon(&h, CLIENT_A).await;
         let mut order = d("1", "1", "1", "1", None, None);
         order[1].1 = xynthex_scenarios::rm2::PERP_ID.0.to_string();
@@ -1681,15 +1682,44 @@ fn fix_d_of_a_hedged_account_is_unsupported() {
         t.send("D", &refs(&d("2", "1", "1", "2", Some("0.05"), None)))
             .await;
         let spot = t.next().await;
+        let mut order = d("3", "2", "1", "2", Some("100000"), None);
+        order[1].1 = xynthex_scenarios::rm2::PERP_ID.0.to_string();
+        order.push((77, "O".to_owned()));
+        t.send("D", &refs(&order)).await;
+        let named = t.next().await;
+        let mut order = d("4", "1", "1", "2", Some("0.05"), None);
+        order.push((77, "O".to_owned()));
+        t.send("D", &refs(&order)).await;
+        let on_spot = t.next().await;
         t.bye().await;
-        (perp, spot)
+        (perp, spot, named, on_spot)
     });
     assert_eq!(
         (perp[&35].as_str(), perp[&150].as_str(), perp[&58].as_str()),
         ("8", "8", "Unsupported")
     );
     assert_eq!(spot[&150], "0");
-    assert_eq!(news(&h.finish(1)).len(), 2, "both reached the core");
+    assert!(!perp.contains_key(&77) && !spot.contains_key(&77));
+    assert_eq!(
+        (named[&150].as_str(), named[&77].as_str()),
+        ("0", "O"),
+        "{named:?}"
+    );
+    assert_eq!(
+        (on_spot[&58].as_str(), on_spot[&77].as_str()),
+        ("PositionSide", "O")
+    );
+    let taped = news(&h.finish(1));
+    let legs: Vec<_> = taped
+        .iter()
+        .map(|c| match c {
+            xynthex_core::orders::OrderCommand::New(n) => n.flags.leg,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let short = Some(xynthex_core::orders::PositionSide::Short);
+    let long = Some(xynthex_core::orders::PositionSide::Long);
+    assert_eq!(legs, [None, None, short, long], "all reached the core");
 }
 
 /// fix_f_by_origclordid, fix_f_unknown_ref, fix_9_cancel_reject,

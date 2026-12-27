@@ -133,10 +133,12 @@ less the two legs') is added, since no later run counts it.
 |---|---|---|
 | WS, REST | `positionSide` | one row per leg, id `<instrument>:long` or `:short` (already reserved by ADR 0024) |
 | FIX | `PositionEffect (77)`: `O` opens, `C` closes; with the side it gives the leg | none, as today |
-| SBE | two bits of `execInst`, new schema version | as WS, where it has positions |
+| SBE | two bits of `execInst` (`positionSide` on a trigger), schema version 5 | none, as today |
 | Account API | read and set the mode | |
 
-An existing client on a one way account sees no change. One that reads a
+An existing client on a one way account sees no change, but for a FIX
+client that sends `77`: it was ignored, and it is refused now, since a
+client that names a leg takes the account for a hedged one. One that reads a
 hedged account gets two rows for an instrument where it had one.
 
 **Web.** The mode is a setting in Account. In hedge mode the ticket shows
@@ -150,8 +152,12 @@ its own Close, TP and SL.
 2. WS, REST, OpenAPI, the account API, the web and the user guide.
    The server half (WS, REST, OpenAPI, the mode) is in; its wire is
    gateway.md 13.8.4 and 13.8.5. The web is still to do.
-3. FIX and SBE, then the five client libraries. Until then an order of
-   theirs on a derivative of a hedged account is refused, `Unsupported`.
+3. FIX and SBE, then the five client libraries. The server half is in;
+   its wire is gateway.md 12.4, 12.6, 13.5, 13.6.3 and 13.6.4. An order
+   of theirs that names no leg on a derivative of a hedged account is
+   refused `Unsupported`, so a client from before the legs reads what it
+   did; one that names a leg the mode refuses is `PositionSide`. The
+   client libraries are still to do.
 
 Each step can be released alone. The mode cannot be set until step 2.
 
