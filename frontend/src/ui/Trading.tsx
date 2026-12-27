@@ -1920,7 +1920,11 @@ export function legCloseProblem(
   const lots = ticketLots(qty, i);
   if (lots === null || lots <= room) return null;
   const whole = closable(account, i.id, leg, false);
-  return `Quantity must be at most ${room === whole ? `the ${leg} position` : `what is left of the ${leg} position to close`} (${showQuantity(room as Lots, i.lot)})`;
+  // Short: the field's line is one line high.
+  const most = showQuantity(room as Lots, i.lot);
+  return room === whole
+    ? `More than your ${leg} position (${most})`
+    : `Only ${most} of your ${leg} left to close`;
 }
 
 /** What is wrong with each field of the ticket, or `null` per field. */

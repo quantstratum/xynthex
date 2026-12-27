@@ -16,6 +16,8 @@ the project uses [Semantic Versioning](https://semver.org/).
   with margin on the net. The mode is on the account view as `positionMode` and stays from run to run. FIX and SBE
   orders on derivatives of a hedged account are refused until they can name a leg. Nothing else changes for a one
   way account.
+- Hedge mode on the web: Position mode in Account, Open and Close on the ticket and its Stop tab, a row per leg in
+  Positions with its own Close and TP/SL, and the leg beside the side in open orders, triggers, fills and history.
 
 ### Fixed
 

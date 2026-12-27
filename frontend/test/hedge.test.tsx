@@ -170,11 +170,9 @@ describe('what an order does to a leg', () => {
     expect(closable(a, 42, 'long', true)).toBe(100n);
     expect(legCloseProblem(a, i, 'long', '3', false)).toBeNull();
     expect(legCloseProblem(a, i, 'long', '3.01', false)).toBe(
-      'Quantity must be at most the long position (3.00)',
+      'More than your long position (3.00)',
     );
-    expect(legCloseProblem(a, i, 'long', '2', true)).toBe(
-      'Quantity must be at most what is left of the long position to close (1.00)',
-    );
+    expect(legCloseProblem(a, i, 'long', '2', true)).toBe('Only 1.00 of your long left to close');
     expect(legCloseProblem(a, i, 'short', '1', false)).toBe('No short position to close');
   });
 
