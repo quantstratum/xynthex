@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.71] - 2026-12-27
+
 ### Fixed
 
 - The header writes a dated contract by its day up to 720 px: from 640 to 655 px an option's price ran under
