@@ -136,7 +136,9 @@ less the two legs') is added, since no later run counts it.
 | SBE | two bits of `execInst` (`positionSide` on a trigger), schema version 5 | none, as today |
 | Account API | read and set the mode | |
 
-An existing client on a one way account sees no change. One that reads a
+An existing client on a one way account sees no change, but for a FIX
+client that sends `77`: it was ignored, and it is refused now, since a
+client that names a leg takes the account for a hedged one. One that reads a
 hedged account gets two rows for an instrument where it had one.
 
 **Web.** The mode is a setting in Account. In hedge mode the ticket shows

@@ -256,6 +256,21 @@ fn an_edge_reject_8_always_has_a_defined_side() {
     }
 }
 
+/// ADR 0028: the `8` of a `D` refused at the edge repeats the
+/// `PositionEffect (77)` that named its leg, right after `Side`; no other
+/// value, and never on a mass cancel's `r`.
+#[test]
+fn an_edge_reject_8_repeats_the_leg() {
+    for (effect, told) in [("O", true), ("C", true), ("R", false)] {
+        let echo = [(48, "2"), (54, "1"), (77, effect)];
+        let r = render_edge_reject(&rejected("D", &echo), 1, 3);
+        let at = r.fields.iter().position(|(t, _)| *t == 54).unwrap();
+        assert_eq!(r.fields[at + 1] == (77, effect.to_owned()), told);
+        let r = render_edge_reject(&rejected("q", &echo), 1, 3);
+        assert!(r.fields.iter().all(|(t, _)| *t != 77));
+    }
+}
+
 /// Issue #22: a mass cancel's answer is an `r` to the requester only:
 /// `MassCancelResponse (531)` repeats the request type and
 /// `TotalAffectedOrders (533)` counts orders and triggers; a refusal is

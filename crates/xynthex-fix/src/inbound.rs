@@ -225,8 +225,8 @@ pub struct Rejected {
     pub orig_cl_ord_id: Option<String>,
     /// `OrderID (37)` as sent.
     pub order_id: Option<String>,
-    /// The instrument and side fields as sent (`55`, `48`, `22`, `54`),
-    /// echoed on the `8` that FIX 4.4 requires them on.
+    /// The instrument and side fields as sent (`55`, `48`, `22`, `54`,
+    /// and `77`), echoed on the `8` that FIX 4.4 requires them on.
     pub echo: Vec<(u32, String)>,
 }
 
@@ -237,6 +237,7 @@ pub fn echo(m: &impl Fields) -> Vec<(u32, String)> {
         tag::SECURITY_ID,
         tag::SECURITY_ID_SOURCE,
         tag::SIDE,
+        tag::POSITION_EFFECT,
     ]
     .into_iter()
     .filter_map(|t| m.get(t).map(|v| (t, v.to_owned())))

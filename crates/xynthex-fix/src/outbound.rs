@@ -994,7 +994,12 @@ pub fn render_edge_reject(r: &Rejected, owner_session: u32, ref_seq_num: u64) ->
                 (531, "0".into()),
                 (532, why.into()),
             ];
-            fields.extend(r.echo.iter().filter(|(t, _)| *t != 530).cloned());
+            fields.extend(
+                r.echo
+                    .iter()
+                    .filter(|(t, _)| !matches!(t, 77 | 530))
+                    .cloned(),
+            );
             fields.push((58, name.into()));
             fields.push((OWNER_SESSION, owner_session.to_string()));
             Report {
@@ -1016,7 +1021,11 @@ fn echo_with_side(echo: &[(u32, String)]) -> Vec<(u32, String)> {
     const DEFINED: &[&str] = &[
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F", "G",
     ];
-    let mut out: Vec<(u32, String)> = echo.iter().filter(|(t, _)| *t != 54).cloned().collect();
+    let mut out: Vec<(u32, String)> = echo
+        .iter()
+        .filter(|(t, _)| !matches!(t, 54 | 77))
+        .cloned()
+        .collect();
     let side = echo
         .iter()
         .find(|(t, _)| *t == 54)
@@ -1024,6 +1033,12 @@ fn echo_with_side(echo: &[(u32, String)]) -> Vec<(u32, String)> {
         .filter(|v| DEFINED.contains(v))
         .unwrap_or(UNDISCLOSED_SIDE);
     out.push((54, side.to_owned()));
+    // The leg it named (ADR 0028); a value that names none is not repeated.
+    out.extend(
+        echo.iter()
+            .find(|(t, v)| *t == 77 && matches!(v.as_str(), "O" | "C"))
+            .cloned(),
+    );
     out
 }
 

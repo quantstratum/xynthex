@@ -1906,8 +1906,10 @@ the requester's session for an unknown order, never 0 there), `CxlRejResponseTo 
 allows no instrument or side on `9`, so it carries none.
 An `8` on an order or a trigger that names a leg (ADR 0028) has
 `PositionEffect (77)` right after `Side`: `C` when the side closes the
-leg, `O` when it opens it. One that names none (one way mode, spot, a
-liquidation order) has no `77`.
+leg, `O` when it opens it; the `8` of a `D` refused at the edge repeats
+its `O` or `C`. One that names none (one way mode, spot, a liquidation
+order) has no `77`: a liquidation's sell reduces the long leg and its buy
+the short.
 `SendingTime (52)` stays the engine's wall time (12.9).
 
 | Core output | FIX |
@@ -2872,7 +2874,10 @@ only together with the session that sent it; `reqRef` is 0 when the
 request came over another dialect (its reference is not an SBE or WS
 one). `OrderDone` carries them too, for the request that ended the
 order: absent from the JSON form when none did, and in template 114
-(since version 5) both 0 then. `session` is the record's
+(since version 5) both 0 then. Only a cancel of that order
+(`cancelReason` 0) counts: a mass cancel is answered by its own report
+(130) and a failed replace by `ReplaceRejected`, so the `OrderDone` of
+those has none. `session` is the record's
 `owner_session`: 0 for the venue (a liquidation order, an `AdlClose`),
 and the requesting session for a reject on an unknown order, which
 carries no order fields (they are 0).

@@ -537,6 +537,11 @@ In hedge mode every order and trigger on a derivative names its leg in
   short, added to 1 (post only) and 2 (reduce only). `PlaceTrigger` has
   `positionSide`: 1 long, 2 short. The reports carry `positionSide`, 0
   when there is no leg. This needs schema version 5.
+- A liquidation order names no leg on any protocol: its sell reduces the
+  long, its buy the short. WebSocket and REST show the leg left in the
+  positions; a FIX or SBE client works it out from the side.
+- A FIX order with `77` on a one way account or on spot is refused with
+  `PositionSide`, and `77` other than `O` or `C` with `Unsupported`.
 - A FIX or SBE order on a derivative that names no leg is refused as
   `Unsupported` in hedge mode. Their spot orders and cancels do not change.
 
