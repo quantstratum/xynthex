@@ -736,7 +736,8 @@
 
 /* A badge column (side, kind, status, liquidity) is left aligned, as its
    header (`sideCell` in Trading.module.css). */
-td:has(> .badge) {
+td:has(> .badge),
+td:has(> .sideLeg) {
   text-align: left;
 }
 

@@ -1922,9 +1922,7 @@ export function legCloseProblem(
   const whole = closable(account, i.id, leg, false);
   // Short: the field's line is one line high.
   const most = showQuantity(room as Lots, i.lot);
-  return room === whole
-    ? `More than your ${leg} position (${most})`
-    : `Only ${most} of your ${leg} left to close`;
+  return room === whole ? `At most ${most} (your ${leg})` : `At most ${most} left to close`;
 }
 
 /** What is wrong with each field of the ticket, or `null` per field. */

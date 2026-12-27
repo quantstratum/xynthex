@@ -169,10 +169,8 @@ describe('what an order does to a leg', () => {
     expect(closable(a, 42, 'long', false)).toBe(300n);
     expect(closable(a, 42, 'long', true)).toBe(100n);
     expect(legCloseProblem(a, i, 'long', '3', false)).toBeNull();
-    expect(legCloseProblem(a, i, 'long', '3.01', false)).toBe(
-      'More than your long position (3.00)',
-    );
-    expect(legCloseProblem(a, i, 'long', '2', true)).toBe('Only 1.00 of your long left to close');
+    expect(legCloseProblem(a, i, 'long', '3.01', false)).toBe('At most 3.00 (your long)');
+    expect(legCloseProblem(a, i, 'long', '2', true)).toBe('At most 1.00 left to close');
     expect(legCloseProblem(a, i, 'short', '1', false)).toBe('No short position to close');
   });
 

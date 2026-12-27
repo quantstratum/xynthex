@@ -392,7 +392,7 @@ export function TpSlFields({
         </span>
       )}
       <span className={ui.caption}>
-        Each leg closes up to the position at fire time, at most {capText(i, lots, qty)}.
+        Each closes up to the position at fire time, at most {capText(i, lots, qty)}.
       </span>
       {across.length > 0 && confirm === null && (
         <strong className={ui.noticeError} role="alert">
