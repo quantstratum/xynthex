@@ -44,6 +44,36 @@ reload of the tab reconnects with it, while a new tab, or the tab once
 closed, asks for it again. It has no effect on a temporary or Google
 account, whose session is the browser cookie.
 
+## Position mode
+
+Account, under Profile & Funds, has **Position mode**:
+
+- **One way** (the default): one net position per instrument. A sell reduces
+  your long, and past it opens a short.
+- **Hedge**: a long and a short at the same time in each derivative. Spot has
+  no legs.
+
+It can change only while your account has no derivative position, no open order
+on a derivative and no open stop or TP/SL, and it needs an open order session.
+The page says which of them is in the way. The mode stays from run to run.
+
+In hedge mode:
+
+- The ticket has **Open** and **Close** beside the order type. Open and Buy adds
+  to the long, Open and Sell to the short; Close and Sell reduces the long,
+  Close and Buy the short. The button says it: "Open short 1", "Close long 3".
+- A close is never larger than its leg, less your resting orders that already
+  close it, so it never opens the other leg.
+- Positions has a row per leg, each with its own Close and TP/SL. Close all
+  closes both, the larger one first.
+- Margin is on the net of the two legs, and shows on the leg on the side of the
+  net. Both legs have the liquidation price of the net position; a long and a
+  short of the same size have none. Closing one leg can need margin, because it
+  leaves the other uncovered.
+- The chart's position line is the net ("NET LONG 2").
+- FIX and SBE orders on derivatives are refused until those protocols can name
+  a leg. REST and WebSocket can: see [Hedge mode](rest-orders.md#hedge-mode).
+
 ## Google accounts
 
 **Continue with Google** keeps the account across sign ins; logging out
@@ -84,6 +114,11 @@ positions it ended the previous run with (ADR 0026):
 | order sessions (web, WebSocket, FIX, SBE, REST) | closed with the run; open a new one (the web app reopens its own, below) |
 | the account, its id, its API keys, the browser session | kept |
 | candles and market history | kept, by symbol (`GET /api/v1/candles` reaches back before the run) |
+
+A run starts an account with at most 10^15 quanta of cash (1,000,000,000
+USDC) and 10^15 of XYZ. A deposit that would take a balance above that is
+refused with 400; what trading earns above it is not carried to the next
+run.
 
 A cash balance below zero at a run's end (a loss beyond the account's
 collateral) is not carried as a debt: the next run starts it at zero.
@@ -170,7 +205,8 @@ an expiry settles it at that instant:
   size): a long receives it, a short pays it. Your account view gets a
   `settled` update per position (and the row in `settled` of `GET
   /api/v1/account`): `lots` before the close, the `price` and the
-  `cash` booked.
+  `cash` booked. An account in hedge mode gets one per open leg, with
+  `positionSide` and that leg's own result.
 - The instruments turn `Expired` (`instrumentStatus`) and their books
   close. An order on an expired instrument is rejected `NotActive`; an
   instrument id that this run never listed is `UnknownInstrument`.

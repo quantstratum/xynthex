@@ -17,7 +17,15 @@ import type { HeldAtEnd, OrdersClient } from '../client/orders';
 import { wallNow } from '../client/serverClock';
 import type { PublicStatus } from '../client/status';
 import type { Instrument, MarketStore } from '../store/market';
-import { notional, positionStats, quoteOf, realizedByFill } from '../store/pnl';
+import {
+  fillsByLeg,
+  groupLots,
+  historyComplete,
+  notional,
+  positionStats,
+  quoteOf,
+  realizedByFill,
+} from '../store/pnl';
 import type { RunPhase } from '../store/run';
 import {
   exactAdd,
@@ -43,9 +51,10 @@ import {
   priceDecimals,
 } from '../units';
 import type { InstrumentId, Unknown } from '../wire/messages';
-import type { Cod } from '../wire/orders';
+import type { Cod, PositionSide } from '../wire/orders';
 import { useStoreKey } from './hooks';
 import { Icon } from './Icon';
+import { rowKey } from './legs';
 import { specOf } from './TicketPreview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import { kCash } from '../store/preview';
@@ -169,8 +178,12 @@ export function csvField(v: string): string {
 }
 
 export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
+  // The leg each fill's order named (ADR 0028), a column of a hedged account's file only.
+  const hedged = orders.account
+    .ledgerInstruments()
+    .some((id) => orders.account.runFills(id).some((f) => f.positionSide !== undefined));
   const lines = [
-    'acct_seq,sim_time,instrument,side,price,qty,recovered,liquidity,trade_id,order_id,cash,fee',
+    `acct_seq,sim_time,instrument,side,price,qty,recovered,liquidity,trade_id,order_id,cash,fee${hedged ? ',position_side' : ''}`,
   ];
   // Each fill's cash, exact, as the Fills table: after its fee as the
   // ledger books it when the fill carries its fee, else before fees (an
@@ -183,10 +196,11 @@ export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
     if (!booked.has(id)) {
       const i = market.instrument(id);
       const k = i === undefined || d === null ? null : kCash(specOf(i), d);
-      const p = positionStats(orders.account, id, orders.account.positionLots(id));
       booked.set(
         id,
-        k !== null && p.complete ? ledgerRealisedByFill(orders.account.runFills(id), k) : null,
+        k !== null && historyComplete(orders.account, id)
+          ? ledgerRealisedByFill(orders.account.runFills(id), k)
+          : null,
       );
     }
     return booked.get(id) ?? null;
@@ -194,8 +208,10 @@ export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
   const realized = new Map<InstrumentId, ReadonlyMap<bigint, bigint> | null>();
   const realizedOf = (id: InstrumentId) => {
     if (!realized.has(id)) {
-      const p = positionStats(orders.account, id, orders.account.positionLots(id));
-      realized.set(id, p.complete ? realizedByFill(orders.account.runFills(id)) : null);
+      realized.set(
+        id,
+        historyComplete(orders.account, id) ? realizedByFill(orders.account.runFills(id)) : null,
+      );
     }
     return realized.get(id) ?? null;
   };
@@ -235,6 +251,7 @@ export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
         f.orderId.toString(),
         cashText(),
         f.fee === undefined || d === null ? '' : formatExact(quantaExact(f.fee, d)),
+        ...(hedged ? [f.positionSide ?? ''] : []),
       ]
         .map(csvField)
         .join(','),
@@ -321,16 +338,20 @@ export function positionRealizedNet(
   orders: OrdersClient,
   i: Instrument,
   lots: bigint,
+  leg?: PositionSide,
 ): Exact | null {
   const a = orders.account;
   const d = a.decimals();
-  const row = a.collateralView()?.positions?.find((r) => r.instrument === i.id);
+  const row = a
+    .collateralView()
+    ?.positions?.find((r) => r.instrument === i.id && r.positionSide === leg);
   if (d !== null && row !== undefined && row.lots === lots) {
     return quantaExact(row.realised - row.fees, d);
   }
-  const p = positionStats(a, i.id, lots);
+  const fills = leg === undefined ? a.runFills(i.id) : a.legFills(i.id, leg);
+  const p = positionStats(a, i.id, lots, fills);
   if (!p.complete) return null;
-  const net = d === null ? null : ledgerRealisedNet(a.runFills(i.id), specOf(i), d);
+  const net = d === null ? null : ledgerRealisedNet(fills, specOf(i), d);
   return net ?? quoteOf(p.stats.realized, i);
 }
 
@@ -359,27 +380,30 @@ export function runRealized(orders: OrdersClient, market: MarketStore): Exact | 
   }
   if (fillsMissingWhy(orders) !== null) return null;
   let sum: Exact = exactInt(0n);
-  const open = new Set<InstrumentId>();
-  for (const p of a.positionList()) {
+  const open = new Set<string>();
+  for (const p of a.positionRows()) {
     if (p.lots === 0n) continue;
     const i = market.instrument(p.instrument);
     if (i === undefined) return null;
     // Spot is not a position (its row is the XYZ balance): by its fills below.
     if (i.kind === 'Spot') continue;
-    const r = positionRealizedNet(orders, i, p.lots);
+    const r = positionRealizedNet(orders, i, p.lots, p.positionSide);
     if (r === null) return null;
     sum = exactAdd(sum, r);
-    open.add(p.instrument);
+    open.add(rowKey(p));
   }
   for (const id of a.ledgerInstruments()) {
-    if (open.has(id)) continue;
-    const i = market.instrument(id);
-    if (i === undefined) return null;
-    const p = positionStats(a, id, a.positionLots(id));
-    if (!p.complete) return null;
-    // After fees, as the ledger books it, when the fills carry their fee (XM8-14).
-    const net = d === null ? null : ledgerRealisedNet(a.runFills(id), specOf(i), d);
-    sum = exactAdd(sum, net ?? quoteOf(p.stats.realized, i));
+    for (const [leg, fills] of fillsByLeg(a.runFills(id))) {
+      if (open.has(leg === null ? String(id) : rowKey({ instrument: id, positionSide: leg })))
+        continue;
+      const i = market.instrument(id);
+      if (i === undefined) return null;
+      const p = positionStats(a, id, groupLots(a, id, leg), fills);
+      if (!p.complete) return null;
+      // After fees, as the ledger books it, when the fills carry their fee (XM8-14).
+      const net = d === null ? null : ledgerRealisedNet(fills, specOf(i), d);
+      sum = exactAdd(sum, net ?? quoteOf(p.stats.realized, i));
+    }
   }
   return sum;
 }
@@ -419,13 +443,15 @@ export function openPositionsRealized(orders: OrdersClient, market: MarketStore)
   const d = orders.account.decimals();
   const rows = orders.account.collateralView()?.positions ?? [];
   const open = orders.account
-    .positionList()
+    .positionRows()
     .filter((p) => p.lots !== 0n && market.instrument(p.instrument)?.kind !== 'Spot');
   if (d === null || open.length === 0) return null;
   let sum: Exact = exactInt(0n);
   for (const p of open) {
     // A row for another size is older than the position (as `viewRow`).
-    const row = rows.find((r) => r.instrument === p.instrument);
+    const row = rows.find(
+      (r) => r.instrument === p.instrument && r.positionSide === p.positionSide,
+    );
     if (row === undefined || row.lots !== p.lots) return null;
     sum = exactAdd(sum, quantaExact(row.realised - row.fees, d));
   }

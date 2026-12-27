@@ -25,12 +25,12 @@ and, for the account view, ADR 0024, the reference
   WebSocket, written as strings of digits (`"qty": "1"`, `"price":
   "101250"`). `GET /api/v1/instruments` gives each instrument's id
   (`instrument`), `tick` and `lot`.
-- **One net position per instrument.** Your account holds one signed
-  position in each instrument (one way mode), on every protocol: a buy
-  while short reduces or closes the short, and never opens a separate
-  long. To run two strategies that may hold opposite sides at once, use
-  one account for each. A hedge mode with a long and a short side is
-  tracked in issue #35.
+- **One net position per instrument, or two legs.** By default your
+  account holds one signed position in each instrument (one way mode),
+  on every protocol: a buy while short reduces or closes the short, and
+  never opens a separate long. In hedge mode it holds a long and a short
+  leg in each derivative at once, and each order names its own: see
+  [Hedge mode](#hedge-mode).
 - **Your REST session.** Your first order request opens a REST order
   session for your account; the server keeps it for the run and sends
   all your REST order requests through it. It has a slot of its own: it
@@ -384,8 +384,8 @@ from your last collateral view; `seq` and `t` are that view's, so when
 `seq` has not changed nothing has. Each row has:
 
 - `positionId`: use it to read the position again. It is the instrument
-  id today; treat it as an opaque string, since a hedge mode would add a
-  side to it;
+  id, or `<id>:long` and `<id>:short` in hedge mode, where a row also has
+  `positionSide`; treat it as an opaque string;
 - `lots`, `basis` (the signed cash value at your entry prices),
   `entryPrice` (the average entry price, USDC per unit of the
   underlying, the premium per unit for an option), `mark` and `upnl`
@@ -485,6 +485,60 @@ prices:
 
 A cash quantum is `10^-cashDecimals` USDC (`GET /api/v1/run`; with
 `cashDecimals` 6, a micro USDC).
+
+## Hedge mode
+
+In hedge mode your account can hold a long and a short in the same
+perpetual, future or option, for example to run two strategies on one
+account. Spot has no legs. Read the mode and set it:
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/account/position-mode"
+curl -s -X PUT -H "$auth" -H 'Content-Type: application/json' \
+  "$BASE/api/v1/account/position-mode" -d '{"mode": "hedge"}'
+```
+
+Both answer `{"mode": "hedge"}` (or `oneWay`). The mode changes only
+while you hold no derivative position and have no live order and no open
+trigger on a derivative (those on the spot book do not matter):
+otherwise the answer is 409 with `OpenPosition`, `LiveOrder` or
+`OpenTrigger` and nothing changes. It counts as an order for the rate
+limit, and it stays from run to run.
+
+In hedge mode every order and trigger on a derivative names its leg in
+`positionSide`:
+
+| `side` | `"positionSide": "long"` | `"positionSide": "short"` |
+|---|---|---|
+| `buy` | opens or adds | closes |
+| `sell` | closes | opens or adds |
+
+- An order without `positionSide` is 422 `PositionSide`, and so is one
+  with it in one way mode or on the spot book.
+- A closing order never turns the leg around: one larger than the leg is
+  422 `ReduceOnlyWouldIncrease`. `reduceOnly` changes nothing on it, and
+  is refused on an order that opens.
+- `GET /api/v1/positions` has a row per open leg, each with its own lots,
+  entry price, PnL, fees and funding. The orders, fills and triggers of a
+  leg carry `positionSide`.
+- Margin is on the net of the two legs, so a long and a short of the same
+  size need none. `im` and `mm` are on the leg on the side of the net and
+  `"0"` on the other. Closing one leg can need margin, because it leaves
+  the other uncovered. Both legs have the liquidation price of the net
+  position.
+- When an instrument expires, `settled` of `GET /api/v1/account` has a row
+  per open leg with its `positionSide`, and `cash` is that leg's own
+  result: a future's against the leg's entry price.
+- FIX and SBE cannot name a leg yet: while the account is in hedge mode
+  their orders on derivatives are refused as `Unsupported`.
+
+```sh
+curl -s -X POST -H "$auth" -H 'Content-Type: application/json' "$BASE/api/v1/orders" \
+  -d '{"clOrdId": "501", "symbol": "XYZ-PERP", "side": "sell", "qty": "1",
+       "ordType": "market", "positionSide": "short"}' | jq '{outcome, reason, status}'
+curl -s -H "$auth" "$BASE/api/v1/positions" \
+  | jq '[.positions[] | {positionId, positionSide, lots, upnl, im}]'
+```
 
 ## Errors
 

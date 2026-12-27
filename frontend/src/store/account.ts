@@ -11,8 +11,8 @@
 //   lists only: fills, rejections, ADL closes. A replayed report never
 //   overwrites the view.
 
-import type { Lots, Quanta, Ticks } from '../units';
-import { ledgerStats } from './pnl';
+import type { Lots, PositionLots, Quanta, Ticks } from '../units';
+import { fillsByLeg, ledgerStats } from './pnl';
 import type { Economics, InstrumentId, Unknown } from '../wire/messages';
 import type {
   Cod,
@@ -23,6 +23,8 @@ import type {
   OrderSide,
   OrdType,
   Outcome,
+  PositionMode,
+  PositionSide,
   PositionView,
   Reasoned,
   SettledRow,
@@ -46,8 +48,13 @@ export interface Rejection {
   readonly replayed: boolean;
 }
 
+/** An instrument's legs on a hedged account. */
+type Legs = Readonly<Partial<Record<PositionSide, Held<PositionView>>>>;
+
 export interface FillEvent {
   readonly acctSeq: bigint;
+  /** The leg its order named, on a hedged account. */
+  readonly positionSide?: PositionSide;
   /** The input that made it: an order's fills share one, and so do the positions they move. */
   readonly seq?: bigint;
   readonly t: bigint;
@@ -73,6 +80,8 @@ export interface AdlView {
   readonly position: bigint;
   readonly cash: Quanta;
   readonly atMark: boolean;
+  /** The leg it closed, on a hedged account, whose `position` is the net. */
+  readonly positionSide?: PositionSide;
   readonly replayed: boolean;
 }
 
@@ -104,6 +113,7 @@ export interface HistoryEntry {
   readonly clOrdId: bigint;
   readonly instrument: InstrumentId;
   readonly side: OrderSide | Unknown;
+  readonly positionSide?: PositionSide;
   /**
    * The limit from its accepted or replaced report, when this client saw
    * one. For a market order it is the server's protection limit, not a price.
@@ -286,7 +296,13 @@ export class AccountStore {
   private readonly gone = new Map<bigint, bigint>();
   /** The last snapshot's `seq`: no view update older than it applies (P7). */
   private snapshotSeq = -1n;
+  /** The net position per instrument, also on a hedged account. */
   private readonly positions = new Map<InstrumentId, Held<PositionView>>();
+  /** A hedged account's legs (ADR 0028): they add up to the net position. */
+  private readonly legs = new Map<InstrumentId, Legs>();
+  private mode: PositionMode = 'oneWay';
+  /** The `seq` the mode was told at: a replayed change older than the snapshot does not apply. */
+  private modeSeq = -1n;
   private collateral: CollateralView | null = null;
   private awaiting = false;
   private equity: { t: bigint; equity: CollateralView['equity'] }[] = [];
@@ -675,6 +691,30 @@ export class AccountStore {
       .sort((a, b) => a.instrument - b.instrument);
   }
 
+  /** What the account holds, as its rows show it: each leg of a hedged derivative, else the net position. */
+  positionRows(): readonly PositionView[] {
+    return this.positionList().flatMap((net) => {
+      const legs = this.legs.get(net.instrument);
+      if (legs === undefined) return [net];
+      return [legs.long, legs.short].flatMap((h) => (h === undefined ? [] : [h.value]));
+    });
+  }
+
+  /** ADR 0028: `hedge` when a derivative's order names its leg. */
+  positionMode(): PositionMode {
+    return this.mode;
+  }
+
+  /** The lots of a hedged account's leg, signed (the short one's negative); 0 when flat. */
+  legLots(instrument: InstrumentId, leg: PositionSide): bigint {
+    return this.legs.get(instrument)?.[leg]?.value.lots ?? 0n;
+  }
+
+  /** As `runFills`, those that moved `leg`. */
+  legFills(instrument: InstrumentId, leg: PositionSide): readonly FillEvent[] {
+    return fillsByLeg(this.runFills(instrument)).get(leg) ?? [];
+  }
+
   /** The account view's position in `instrument`, in lots (0 when flat or unknown). */
   positionLots(instrument: InstrumentId): bigint {
     return this.positions.get(instrument)?.value.lots ?? 0n;
@@ -717,7 +757,11 @@ export class AccountStore {
   private takeSettled(s: SettledRow): void {
     if (
       this.settled.some(
-        (x) => x.seq === s.seq && x.instrument === s.instrument && x.atRunStart === s.atRunStart,
+        (x) =>
+          x.seq === s.seq &&
+          x.instrument === s.instrument &&
+          x.positionSide === s.positionSide &&
+          x.atRunStart === s.atRunStart,
       )
     )
       return;
@@ -822,6 +866,9 @@ export class AccountStore {
     this.lost = [];
     this.snapshotSeq = -1n;
     this.positions.clear();
+    this.legs.clear();
+    // The mode itself carries over; the new run's snapshot says it again.
+    this.modeSeq = -1n;
     this.collateral = null;
     this.equity = [];
     this.liquidation = null;
@@ -1060,6 +1107,7 @@ export class AccountStore {
       tif: row.tif,
       reduceOnly: row.reduceOnly,
       oco: row.oco,
+      ...(row.positionSide === undefined ? {} : { positionSide: row.positionSide }),
     };
     const k = { shape, session: row.session };
     remember(this.knownById, row.triggerId, k);
@@ -1159,9 +1207,34 @@ export class AccountStore {
   private viewPosition(p: PositionView, seq: bigint): void {
     if (seq < this.snapshotSeq) return;
     const held = this.positions.get(p.instrument);
-    if (held !== undefined && seq < held.seq) return;
-    this.watchUnseen(p.instrument, held?.value.lots ?? 0n, p.lots, held?.seq ?? null, seq);
-    this.positions.set(p.instrument, { value: p, seq });
+    let net = p;
+    if (p.positionSide === undefined) {
+      if (held !== undefined && seq < held.seq) return;
+      this.legs.delete(p.instrument);
+    } else {
+      const legs = this.legs.get(p.instrument) ?? {};
+      const was = legs[p.positionSide];
+      if (was !== undefined && seq < was.seq) return;
+      this.legs.set(p.instrument, { ...legs, [p.positionSide]: { value: p, seq } });
+      net = this.netOfLegs(p.instrument);
+    }
+    this.watchUnseen(p.instrument, held?.value.lots ?? 0n, net.lots, held?.seq ?? null, seq);
+    this.positions.set(p.instrument, { value: net, seq });
+    this.notify('positions');
+  }
+
+  private netOfLegs(instrument: InstrumentId): PositionView {
+    const sum = this.legLots(instrument, 'long') + this.legLots(instrument, 'short');
+    return { instrument, lots: sum as PositionLots };
+  }
+
+  private setMode(mode: PositionMode, seq: bigint): void {
+    if (seq < this.modeSeq) return;
+    this.modeSeq = seq;
+    if (mode === this.mode) return;
+    this.mode = mode;
+    // Only an account with no derivative position changes: no leg is held.
+    if (mode === 'oneWay') this.legs.clear();
     this.notify('positions');
   }
 
@@ -1198,8 +1271,9 @@ export class AccountStore {
     const told = through === due;
     this.ledgerAt.set(instrument, told ? due : now);
     if (told || before === after || this.unseen || this.replaying || this.ledgerFull()) return;
+    // An expiry closes both legs, one update each: the net is not 0 between them.
     const settledNow =
-      after === 0n &&
+      (after === 0n || this.legs.has(instrument)) &&
       this.settled.some(
         (s) => s.instrument === instrument && s.seq <= seq && (from === null || s.seq >= from),
       );
@@ -1268,6 +1342,7 @@ export class AccountStore {
             liquidity:
               typeof m.liquidity === 'string' ? m.liquidity : `unknown ${m.liquidity.unknown}`,
             ...(m.fee === null ? {} : { fee: m.fee }),
+            ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),
           };
           this.record(f);
           this.insertFill(f);
@@ -1367,6 +1442,7 @@ export class AccountStore {
           position: m.position,
           cash: m.cash,
           atMark: m.atMark,
+          ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),
           replayed: m.replayed,
         });
         if (this.adl.length > KEPT) this.adl.length = KEPT;
@@ -1425,18 +1501,30 @@ export class AccountStore {
         }
         this.notify('triggers');
         for (const s of m.settled ?? []) this.takeSettled(s);
+        this.setMode(m.positionMode ?? 'oneWay', m.seq);
         // A snapshot after the view reconnected: what moved meanwhile.
         {
           const was = new Map(this.positions);
-          const ids = new Set([...was.keys(), ...m.positions.map((p) => p.instrument)]);
-          for (const id of ids) {
+          this.legs.clear();
+          this.positions.clear();
+          for (const p of m.positions) {
+            let net = p;
+            if (p.positionSide !== undefined) {
+              const legs = this.legs.get(p.instrument) ?? {};
+              this.legs.set(p.instrument, {
+                ...legs,
+                [p.positionSide]: { value: p, seq: m.seq },
+              });
+              net = this.netOfLegs(p.instrument);
+            }
+            this.positions.set(p.instrument, { value: net, seq: m.seq });
+          }
+          for (const id of new Set([...was.keys(), ...this.positions.keys()])) {
             const h = was.get(id);
-            const after = m.positions.find((p) => p.instrument === id)?.lots ?? 0n;
+            const after = this.positionLots(id);
             this.watchUnseen(id, h?.value.lots ?? 0n, after, h?.seq ?? null, m.seq);
           }
         }
-        this.positions.clear();
-        for (const p of m.positions) this.positions.set(p.instrument, { value: p, seq: m.seq });
         this.seedEquity(m.equityHistory ?? []);
         if ((m.settled ?? []).length > 0) this.notify('events');
         if (m.collateral !== null) this.takeCollateral(m.collateral);
@@ -1475,7 +1563,22 @@ export class AccountStore {
         if (this.once(m.acctSeq)) this.note(m, m.triggerId, null, 'deferred', null);
         return;
       case 'position':
-        this.viewPosition({ instrument: m.instrument, lots: m.lots }, m.seq);
+        this.viewPosition(
+          {
+            instrument: m.instrument,
+            ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),
+            lots: m.lots,
+          },
+          m.seq,
+        );
+        return;
+      case 'positionModeChanged':
+        this.once(m.acctSeq);
+        this.setMode(m.mode, m.seq);
+        return;
+      case 'positionModeRejected':
+        // Said where it was asked for, by its request.
+        this.once(m.acctSeq);
         return;
       case 'settled':
         this.takeSettled(m);
@@ -1537,6 +1640,7 @@ export class AccountStore {
       session: number;
       instrument: InstrumentId;
       side: OrderSide | Unknown;
+      positionSide?: PositionSide;
       cumQty: Lots;
       replayed: boolean;
     },
@@ -1551,6 +1655,7 @@ export class AccountStore {
       clOrdId: m.clOrdId,
       instrument: m.instrument,
       side: m.side,
+      ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),
       // A reject names no order id: the type and price come from the request.
       price: this.limits.get(m.orderId) ?? (s?.ordType === 'limit' ? s.price : null),
       ordType: this.ordTypes.get(m.orderId) ?? s?.ordType ?? null,

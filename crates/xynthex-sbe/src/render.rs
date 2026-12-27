@@ -661,6 +661,7 @@ mod tests {
                 owner_session: 1,
                 instrument,
                 side: Side::Buy,
+                leg: None,
                 cl_ord_id: ClOrdId(1),
                 cum_qty: u64::from(cum_cash > 0),
                 cum_cash,
@@ -668,6 +669,7 @@ mod tests {
                 status: OrderStatus::New,
             }),
             position_side: None,
+            legs: None,
             trigger: None,
             expired: false,
         }
@@ -692,6 +694,25 @@ mod tests {
             .expect("decode");
         let c = d.cum_cash();
         assert_eq!((c.lo(), c.hi()), (u64::MAX - 49, -1), "a buy pays 5 x 10");
+    }
+
+    /// ADR 0028: SBE cannot name a leg, so an order on a derivative of a
+    /// hedged account is refused by the core and reported `Unsupported`.
+    #[test]
+    fn an_order_of_a_hedged_account_is_unsupported() {
+        let mut r = accepted(0);
+        r.as_of = None;
+        r.output = VenueOutput::Core(CoreOutput::Rejected {
+            owner: Owner::Session(SessionId(1)),
+            cl_ord_id: ClOrdId(1),
+            reason: xynthex_core::outputs::RejectReason::PositionSide,
+        });
+        let f = record(&r, false, &|_: InstrumentId| Some(10))
+            .expect("rendered")
+            .expect("a frame");
+        let d = <codec::OrderRejectedDecoder as ironsbe_core::decoder::SbeDecoder>::decode(&f)
+            .expect("decode");
+        assert_eq!(d.reason(), s1::S1::Unsupported.number());
     }
 
     /// ADR 0025: a settlement's cancel (a core `MassCancel` of the expiry

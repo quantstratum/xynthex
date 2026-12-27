@@ -10,9 +10,9 @@
 //! `includeGreeks=true` asks for them.
 //!
 //! A `positionId` is the instrument id in decimal: one net position per
-//! account and instrument (one way mode). It is opaque to clients and
-//! stable for the run; a hedge mode (issue #35) would add a side suffix,
-//! `"<instrument>:long"`, without changing the ids of one way accounts.
+//! account and instrument. A derivative of an account in hedge mode (ADR
+//! 0028) has one row per open leg instead, `"<instrument>:long"` and
+//! `"<instrument>:short"`. It is opaque to clients and stable for the run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -23,6 +23,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use utoipa::IntoParams;
+use xynthex_core::ledger::PositionSide;
 use xynthex_gateway::hub::{HubRequest, PositionsState};
 use xynthex_gateway::positions::{
     GreekSet, OptionGreeks, PositionEconomics, greeks_of, linear_greeks, totals,
@@ -137,18 +138,39 @@ pub(crate) struct Selection {
     /// The requested ids, in request order, without repeats.
     ids: Option<Vec<String>>,
     limit: usize,
-    /// Rows after this instrument.
-    after: Option<InstrumentId>,
+    /// Rows after this one.
+    after: Option<Key>,
     greeks: bool,
 }
 
-/// A position id's instrument; `None` for a string that is not a
-/// position id's shape (the instrument id in decimal).
-pub(crate) fn instrument_of(id: &str) -> Option<InstrumentId> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+/// What a position id names: an instrument, and the leg for one of an
+/// account in hedge mode. The rows go in its order.
+pub(crate) type Key = (InstrumentId, Option<PositionSide>);
+
+/// A position id's key; `None` for a string that is not a position id's
+/// shape: the instrument id in decimal, then nothing, `:long` or `:short`.
+pub(crate) fn key_of(id: &str) -> Option<Key> {
+    let (number, leg) = match id.split_once(':') {
+        None => (id, None),
+        Some((n, "long")) => (n, Some(PositionSide::Long)),
+        Some((n, "short")) => (n, Some(PositionSide::Short)),
+        Some(_) => return None,
+    };
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    id.parse().ok().map(InstrumentId)
+    number.parse().ok().map(|n| (InstrumentId(n), leg))
+}
+
+const fn key(e: &PositionEconomics) -> Key {
+    (e.instrument, e.leg)
+}
+
+/// The net lots of `instrument` over its rows.
+fn net(rows: &[PositionEconomics], instrument: InstrumentId) -> i64 {
+    rows.iter()
+        .filter(|e| e.instrument == instrument)
+        .fold(0, |sum, e| sum.saturating_add(e.position.q))
 }
 
 /// The parameters that may be given once.
@@ -237,9 +259,9 @@ impl Selection {
             None => DEFAULT_LIMIT,
         };
         let after = match single.get("cursor") {
-            Some(v) => Some(
-                instrument_of(v).ok_or(BadParam::new("cursor", "the next of a previous answer"))?,
-            ),
+            Some(v) => {
+                Some(key_of(v).ok_or(BadParam::new("cursor", "the next of a previous answer"))?)
+            }
             None => None,
         };
         let greeks = match single.get("includeGreeks") {
@@ -262,12 +284,12 @@ impl Selection {
         e: &PositionEconomics,
         spec: &ValidatedSpec,
         specs: &BTreeMap<InstrumentId, ValidatedSpec>,
-        wanted: Option<&BTreeSet<InstrumentId>>,
+        wanted: Option<&BTreeSet<Key>>,
     ) -> bool {
         if self.instrument.is_some_and(|i| i != e.instrument) {
             return false;
         }
-        if wanted.is_some_and(|w| !w.contains(&e.instrument)) {
+        if wanted.is_some_and(|w| !w.contains(&key(e))) {
             return false;
         }
         if self.kind.is_some_and(|k| k != Kind::of(spec.spec().kind)) {
@@ -309,11 +331,16 @@ fn position_greeks(g: &OptionGreeks) -> PositionGreeks {
 /// option), which the view does not list. A short option or a linear
 /// position the view does not list could not be priced and stays without
 /// them, as every row under the scenario rule.
+///
+/// Margin is the net position's (ADR 0028): of a hedged account's two legs
+/// the one on the side of `net` has it whole and the other `"0"`, both
+/// `"0"` for a matched pair, so the rows never count it twice.
 fn row(
     e: &PositionEconomics,
     spec: Option<&ValidatedSpec>,
     margined: bool,
     margins: &BTreeMap<InstrumentId, (i128, i128)>,
+    net: i64,
     greeks: Option<&OptionGreeks>,
 ) -> PositionView {
     let mut v = crate::account::position_view(e);
@@ -324,9 +351,15 @@ fn row(
             InstrumentKind::Future | InstrumentKind::Perpetual => false,
         })
     };
+    let carries = match e.leg {
+        None => true,
+        Some(PositionSide::Long) => net > 0,
+        Some(PositionSide::Short) => net < 0,
+    };
     let margin = match margins.get(&e.instrument) {
-        Some(m) => Some(*m),
-        None => (margined && none()).then_some((0, 0)),
+        Some(m) if carries => Some(*m),
+        Some(_) => Some((0, 0)),
+        None => (margined && (!carries || none())).then_some((0, 0)),
     };
     if let Some((im, mm)) = margin {
         v.im = Some(Signed(im));
@@ -350,13 +383,13 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
         ),
         None => (0, 0, &[], BTreeMap::new()),
     };
-    let wanted: Option<BTreeSet<InstrumentId>> = sel
+    let wanted: Option<BTreeSet<Key>> = sel
         .ids
         .as_ref()
-        .map(|ids| ids.iter().filter_map(|id| instrument_of(id)).collect());
+        .map(|ids| ids.iter().filter_map(|id| key_of(id)).collect());
     let missing = sel.ids.as_ref().map_or_else(Vec::new, |ids| {
         ids.iter()
-            .filter(|id| instrument_of(id).is_none_or(|i| rows.iter().all(|r| r.instrument != i)))
+            .filter(|id| key_of(id).is_none_or(|k| rows.iter().all(|r| key(r) != k)))
             .cloned()
             .collect()
     });
@@ -367,17 +400,17 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
         .filter(|(e, spec)| sel.matches(e, spec, specs, wanted.as_ref()))
         .collect();
     // Greeks of every selected position, for the totals; none unless asked.
-    let greeks: BTreeMap<InstrumentId, OptionGreeks> = if sel.greeks {
+    let greeks: BTreeMap<Key, OptionGreeks> = if sel.greeks {
         selected
             .iter()
-            .filter_map(|(e, spec)| Some((e.instrument, greeks_of(e, spec)?)))
+            .filter_map(|(e, spec)| Some((key(e), greeks_of(e, spec)?)))
             .collect()
     } else {
         BTreeMap::new()
     };
     let mut page = selected
         .iter()
-        .filter(|(e, _)| sel.after.is_none_or(|a| e.instrument > a))
+        .filter(|(e, _)| sel.after.is_none_or(|a| key(e) > a))
         .peekable();
     let mut positions = Vec::new();
     while positions.len() < sel.limit {
@@ -389,7 +422,8 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
             Some(spec),
             state.margined,
             &margins,
-            greeks.get(&e.instrument),
+            net(rows, e.instrument),
+            greeks.get(&key(e)),
         ));
     }
     let next = page
@@ -400,7 +434,7 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
     // selected linear position's delta, all pages.
     let totals = sel.greeks.then(|| {
         totals(selected.iter().filter_map(|(e, spec)| {
-            let g = match greeks.get(&e.instrument) {
+            let g = match greeks.get(&key(e)) {
                 Some(g) => g.position,
                 None => linear_greeks(e, spec)?,
             };
@@ -432,9 +466,10 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
 /// The answer of `GET /api/v1/positions/{positionId}`; `None` when the
 /// view holds no such open position.
 pub(crate) fn one(state: &PositionsState, id: &str, greeks: bool) -> Option<PositionAnswer> {
-    let instrument = instrument_of(id)?;
+    let wanted = key_of(id)?;
+    let instrument = wanted.0;
     let h = state.view.as_ref()?;
-    let e = h.positions.iter().find(|e| e.instrument == instrument)?;
+    let e = h.positions.iter().find(|e| key(e) == wanted)?;
     let margins = h
         .margins
         .iter()
@@ -446,7 +481,14 @@ pub(crate) fn one(state: &PositionsState, id: &str, greeks: bool) -> Option<Posi
     Some(PositionAnswer {
         seq: Digits(h.seq),
         t: Digits(h.t.0),
-        position: row(e, spec, state.margined, &margins, g.as_ref()),
+        position: row(
+            e,
+            spec,
+            state.margined,
+            &margins,
+            net(&h.positions, instrument),
+            g.as_ref(),
+        ),
     })
 }
 
@@ -454,7 +496,7 @@ pub(crate) fn one(state: &PositionsState, id: &str, greeks: bool) -> Option<Posi
 /// parameter that is not valid: an id that is not a position id's shape
 /// is a 400, not a 404 (QA 35).
 fn one_query(id: &str, pairs: &[(String, String)]) -> Result<bool, BadParam> {
-    if instrument_of(id).is_none() {
+    if key_of(id).is_none() {
         return Err(BadParam::new(
             "positionId",
             "a position id, the positionId of a row",
@@ -520,7 +562,7 @@ async fn state_of(s: &Shared, headers: &HeaderMap) -> Result<PositionsState, Rej
     tag = "Account",
     operation_id = "listPositions",
     summary = "The account's open positions, with their economics and margin",
-    description = "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id today. Unknown query parameters are ignored. There is no account parameter.",
+    description = "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id, or `<instrument>:long` and `<instrument>:short` for the legs of a derivative while the account is in hedge mode (`PUT /api/v1/account/position-mode`): then each open leg is a row, the long one first, with its `positionSide` and its own lots, basis, entry price, PnL, fees, funding and Greeks. Margin is the net position's: `im` and `mm` are on the leg on the side of the net and `\"0\"` on the other (`\"0\"` on both when they are equal), so the rows add up to the account's; both legs share the net position's liquidation price. Unknown query parameters are ignored. There is no account parameter.",
     params(PositionsQuery),
     responses(
         (status = 200, description = "One page of positions.", body = PositionsAnswer),
@@ -672,6 +714,7 @@ mod tests {
         let positions = vec![
             economics_of(
                 InstrumentId(0),
+                None,
                 pos(2, 200_000_000),
                 &specs[&InstrumentId(0)],
                 Some(d("101")),
@@ -679,6 +722,7 @@ mod tests {
             ),
             economics_of(
                 InstrumentId(1),
+                None,
                 pos(-3, -30_000_000),
                 &specs[&InstrumentId(1)],
                 Some(d("99")),
@@ -686,6 +730,7 @@ mod tests {
             ),
             economics_of(
                 InstrumentId(2),
+                None,
                 pos(10, 15_000_000),
                 &specs[&InstrumentId(2)],
                 Some(c100),
@@ -693,6 +738,7 @@ mod tests {
             ),
             economics_of(
                 InstrumentId(3),
+                None,
                 pos(-10, -10_000_000),
                 &specs[&InstrumentId(3)],
                 Some(c110),
@@ -700,6 +746,7 @@ mod tests {
             ),
             economics_of(
                 InstrumentId(4),
+                None,
                 pos(1, 5_000_000),
                 &specs[&InstrumentId(4)],
                 Some(d("50")),
@@ -861,7 +908,17 @@ mod tests {
             one_query("9", &pairs(&[("includeGreeks", "true")])),
             Ok(true)
         );
-        for id in ["abc", "", "-1", "9:long", "99999999999"] {
+        assert_eq!(one_query("9:long", &[]), Ok(false));
+        for id in [
+            "abc",
+            "",
+            "-1",
+            "9:",
+            ":long",
+            "9:both",
+            "9:long:",
+            "99999999999",
+        ] {
             assert_eq!(
                 one_query(id, &[]).map_err(|b| b.param),
                 Err("positionId"),
@@ -881,6 +938,84 @@ mod tests {
             Err("given more than once")
         );
         assert!(one(&state(), "77", false).is_none());
+    }
+
+    /// ADR 0028: a hedged account's derivative has a row per open leg, by
+    /// its own id; the net position's margin is on the leg on its side.
+    #[test]
+    fn a_leg_is_a_row_and_the_margin_is_on_the_side_of_the_net() {
+        let hedged = |long: i64, short: i64, margins| {
+            let mut s = state();
+            let spec = s.specs[&InstrumentId(1)].clone();
+            let view = Arc::get_mut(s.view.as_mut().unwrap()).unwrap();
+            view.positions.remove(1);
+            for (at, leg, q) in [
+                (1, PositionSide::Long, long),
+                (2, PositionSide::Short, short),
+            ] {
+                let pos = Position {
+                    q,
+                    basis: i128::from(q) * 10_000_000,
+                    ..Position::default()
+                };
+                let row = economics_of(InstrumentId(1), Some(leg), pos, &spec, Some(d("99")), None);
+                view.positions.insert(at, row);
+            }
+            view.margins = margins;
+            s
+        };
+        let margin = |a: &PositionsAnswer| -> Vec<Option<(i128, i128)>> {
+            a.positions
+                .iter()
+                .filter(|p| p.instrument == 1)
+                .map(|p| Some((p.im?.0, p.mm?.0)))
+                .collect()
+        };
+        let m = |im, mm| vec![(InstrumentId(1), im, mm)];
+        let all = q(&[]).unwrap();
+        let s = hedged(2, -5, m(300, 150));
+        let a = select(&s, &all);
+        assert_eq!(ids(&a), ["0", "1:long", "1:short", "2", "3", "4"]);
+        assert_eq!(a.positions[2].position_side.as_deref(), Some("short"));
+        assert_eq!(margin(&a), [Some((0, 0)), Some((300, 150))]);
+        assert_eq!(
+            margin(&select(&hedged(5, -2, m(300, 150)), &all)),
+            [Some((300, 150)), Some((0, 0))]
+        );
+        // A matched pair has no margin; a net the view could not price
+        // has none to show.
+        assert_eq!(
+            margin(&select(&hedged(5, -5, Vec::new()), &all)),
+            [Some((0, 0)), Some((0, 0))]
+        );
+        assert_eq!(
+            margin(&select(&hedged(5, -2, Vec::new()), &all)),
+            [None, Some((0, 0))]
+        );
+
+        // Pages split between the legs; ids name one or the other.
+        let page = select(&s, &q(&[("limit", "2")]).unwrap());
+        assert_eq!(page.next.as_deref(), Some("1:long"));
+        let page = select(&s, &q(&[("limit", "2"), ("cursor", "1:long")]).unwrap());
+        assert_eq!(ids(&page), ["1:short", "2"]);
+        let page = select(&s, &q(&[("ids", "1:short,1,2:long")]).unwrap());
+        assert_eq!(ids(&page), ["1:short"]);
+        assert_eq!(page.missing, ["1", "2:long"]);
+        assert_eq!(
+            ids(&select(&s, &q(&[("instrument", "1")]).unwrap())).len(),
+            2
+        );
+        assert!(one(&s, "1", false).is_none());
+        let row = one(&s, "1:short", false).unwrap().position;
+        assert_eq!((row.lots.0, row.im), (-5, Some(Signed(300))));
+
+        // The totals take each leg's delta: -3 lots net of 0.1.
+        let g = select(
+            &s,
+            &q(&[("instrument", "1"), ("includeGreeks", "true")]).unwrap(),
+        );
+        let total = &g.greeks.unwrap()[0];
+        assert_eq!(total.delta, Published::from(d("-0.3")));
     }
 
     #[test]

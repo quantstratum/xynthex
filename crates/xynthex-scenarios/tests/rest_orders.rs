@@ -1045,7 +1045,20 @@ fn the_order_writes_take_the_shared_order_entry_tokens() {
         (429, Some("RateLimited"))
     );
     conforms("/api/v1/orders", "post", &over);
-    // Reads still pass.
+    // Setting the position mode is order entry too (ADR 0028); reading it
+    // is not.
+    let mode = "/api/v1/account/position-mode";
+    let over = http(addr, "PUT", mode, Some(&json!({"mode": "hedge"})));
+    assert_eq!(
+        (over.code, over.body["reason"].as_str()),
+        (429, Some("RateLimited"))
+    );
+    conforms(mode, "put", &over);
+    let read = http(addr, "GET", mode, None);
+    assert_eq!(
+        (read.code, read.body["mode"].as_str()),
+        (200, Some("oneWay"))
+    );
     assert_eq!(http(addr, "GET", "/api/v1/orders", None).code, 200);
     server.stop();
     venue.end();

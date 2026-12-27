@@ -78,6 +78,7 @@ import {
 import type { InstrumentId } from '../../wire/messages';
 import { underlyingStep } from '../contract';
 import { useStoreKey } from '../hooks';
+import { namesLeg } from '../legs';
 import { cancelName, triggerShort } from '../triggerText';
 import { Icon } from '../Icon';
 import { signTone } from '../tone';
@@ -980,7 +981,8 @@ export function positionLine(
   const mark = store.mark(i.id);
   return {
     avg,
-    text: `${lots > 0n ? 'LONG' : 'SHORT'} ${showQuantity((lots < 0n ? -lots : lots) as Lots, i.lot)} · avg ${showExact(shown, priceDecimals(i.tick))}`,
+    // A hedged account's line is the net of its two legs.
+    text: `${namesLeg(orders.account, i) ? 'NET ' : ''}${lots > 0n ? 'LONG' : 'SHORT'} ${showQuantity((lots < 0n ? -lots : lots) as Lots, i.lot)} · avg ${showExact(shown, priceDecimals(i.tick))}`,
     upnl: mark === null ? null : unrealized(stats, mark, i),
   };
 }

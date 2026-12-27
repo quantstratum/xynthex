@@ -37,6 +37,27 @@
   background: var(--sell-default);
   color: var(--text-on-side);
 }
+/* A hedged account's Open and Close beside the order type: one row, as
+   high as the type alone. */
+.typeAlone {
+  display: contents;
+}
+.typeRow {
+  display: flex;
+  gap: var(--space-8);
+}
+.typeRow > * {
+  flex: 3 1 0;
+  width: auto;
+}
+.typeRow > :first-child {
+  flex-grow: 2;
+  padding-right: var(--space-8);
+  border-right: 1px solid var(--border-subtle);
+}
+.typeRow button {
+  padding: 0 var(--space-4);
+}
 .shortcuts {
   display: flex;
   gap: 4px;

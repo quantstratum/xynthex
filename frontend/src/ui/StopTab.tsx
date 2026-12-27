@@ -23,7 +23,8 @@ import {
   showPrice,
   type Ticks,
 } from '../units';
-import type { OrderSide, Tif, TriggerOp, TriggerSource } from '../wire/orders';
+import type { OrderSide, PositionSide, Tif, TriggerOp, TriggerSource } from '../wire/orders';
+import { closesLeg, legFor, namesLeg } from './legs';
 import { TpSlFields } from './TpSl';
 import { cancelText, rejectText } from './triggerText';
 import {
@@ -37,7 +38,7 @@ import {
 import { ConfirmBar } from './ConfirmBar';
 import { triggerClosed } from '../store/run';
 import { Icon } from './Icon';
-import { sideBadge } from './sideBadge';
+import { orderSide } from './sideBadge';
 import { priceProblem, qtyShapeProblem } from './fieldProblems';
 import { sizeProblem } from './sizeLimits';
 import { AdvancedOptions } from './AdvancedOptions';
@@ -82,7 +83,16 @@ interface StopForm {
   tif: Tif;
   qty: string;
   reduceOnly: boolean;
+  /** The leg it names, on a derivative of a hedged account (ADR 0028). */
+  leg?: PositionSide | undefined;
 }
+
+/**
+ * Whether the form's order only closes: reduce only, or on a leg its side
+ * closes (the venue clips it to the leg when it fires).
+ */
+const closesOnly = (f: StopForm): boolean =>
+  f.leg === undefined ? f.reduceOnly : closesLeg(f.side, f.leg);
 
 /**
  * Why each field cannot be sent, or `null`, with the ticket's checks and
@@ -110,7 +120,7 @@ export function stopProblems(
         sizeProblem(
           i,
           parseQuantity(f.qty, i.lot),
-          f.reduceOnly && i.kind !== 'Spot' ? { position, side: f.side, atMarket: false } : null,
+          closesOnly(f) && i.kind !== 'Spot' ? { position, side: f.side, atMarket: false } : null,
         ));
   return {
     level: at('trigger', f.level),
@@ -142,7 +152,9 @@ export function stopTicket(
     ordType: f.kind === 'stopLimit' ? 'limit' : 'market',
     price,
     tif: f.tif,
-    reduceOnly: f.reduceOnly,
+    // A leg's close only reduces it by itself; an opening order may not say it.
+    reduceOnly: f.leg === undefined && f.reduceOnly,
+    ...(f.leg === undefined ? {} : { positionSide: f.leg }),
   };
 }
 
@@ -234,14 +246,14 @@ function Preview({
         aria-label="trigger preview"
         title={title}
       >
-        {sideBadge(t.side)} {what} · ≈ {showMoneyExact(cash)} USDC
+        {orderSide(t.side, t.positionSide)} {what} · ≈ {showMoneyExact(cash)} USDC
       </p>
     );
   }
   return (
     <p role="group" className={ui.caption} aria-label="trigger preview">
-      {sideBadge(t.side)} {t.ordType === 'limit' ? 'limit' : 'market'} when {t.source}{' '}
-      {t.op === 'atOrAbove' ? '≥' : '≤'} {showPrice(t.level, i.tick)}
+      {orderSide(t.side, t.positionSide)} {t.ordType === 'limit' ? 'limit' : 'market'} when{' '}
+      {t.source} {t.op === 'atOrAbove' ? '≥' : '≤'} {showPrice(t.level, i.tick)}
       {now === null ? ' (no value yet)' : ` (now ${showValue(now, i, t.level)})`}; child about{' '}
       {showMoneyExact(cash)} USDC{where}.
       {crossed && (
@@ -309,6 +321,8 @@ function KitSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
 export interface StopEmbed {
   /** The ticket's side toggle, in place of the form's Side select. */
   readonly side: OrderSide;
+  /** The leg the ticket's Open or Close and side name, on a hedged account. */
+  readonly leg?: PositionSide | undefined;
   /** The ticket's Cancel on disconnect box (none on the chain's ticket), under More. */
   readonly cod: ReactNode;
   readonly codOn: boolean;
@@ -369,22 +383,18 @@ export function StopTab({
     orders.account.sessionState() === 'open' && !orders.account.runEnded() && shut === null;
   const r = sent === null ? undefined : orders.request(sent);
   const pending = orders.pending('placeTrigger');
-  const ticket =
-    kind === 'tpsl'
-      ? 'n/a'
-      : stopTicket(
-          i,
-          { kind, side, source, level, price, tif, qty, reduceOnly },
-          orders.account.positionLots(i.id),
-        );
-  const problems =
-    kind === 'tpsl'
-      ? null
-      : stopProblems(
-          i,
-          { kind, side, source, level, price, tif, qty, reduceOnly },
-          orders.account.positionLots(i.id),
-        );
+  // The panel's own form has no Open and Close: reduce only closes.
+  const leg =
+    embedded === undefined
+      ? namesLeg(orders.account, i)
+        ? legFor(side, reduceOnly ? 'close' : 'open')
+        : undefined
+      : embedded.leg;
+  const position =
+    leg === undefined ? orders.account.positionLots(i.id) : orders.account.legLots(i.id, leg);
+  const form = { side, source, level, price, tif, qty, reduceOnly, leg };
+  const ticket = kind === 'tpsl' ? 'n/a' : stopTicket(i, { kind, ...form }, position);
+  const problems = kind === 'tpsl' ? null : stopProblems(i, { kind, ...form }, position);
   // A field is wrong once it holds text that is; an empty one is a prompt.
   const levelBad = level.trim() === '' ? null : (problems?.level ?? null);
   const qtyBad = qty.trim() === '' ? null : (problems?.qty ?? null);
@@ -407,11 +417,7 @@ export function StopTab({
   const send = () => {
     setConfirm(null);
     if (kind === 'tpsl') return;
-    const t = stopTicket(
-      i,
-      { kind, side, source, level, price, tif, qty, reduceOnly },
-      orders.account.positionLots(i.id),
-    );
+    const t = stopTicket(i, { kind, ...form }, position);
     if (typeof t === 'string') {
       setProblem(t);
       return;
@@ -570,14 +576,19 @@ export function StopTab({
               </Field>
             </div>
             {kind === 'tpsl' ? (
-              market === undefined ? null : orders.account.positionLots(i.id) === 0n ? (
-                <p className={ui.caption}>No position to protect</p>
+              market === undefined ? null : position === 0n ? (
+                <p className={ui.caption}>
+                  {leg === undefined ? 'No position to protect' : `No ${leg} position to protect`}
+                </p>
               ) : (
                 <TpSlFields
+                  // Another leg's levels are not this one's.
+                  key={leg ?? 'net'}
                   orders={orders}
                   market={market}
                   instrument={i}
-                  lots={orders.account.positionLots(i.id)}
+                  lots={position}
+                  leg={leg}
                   source={source}
                   paired
                 />
@@ -664,9 +675,9 @@ export function StopTab({
                       </p>
                     )}
                     <AdvancedOptions
-                      summary={`${kind === 'stopLimit' ? tif.toUpperCase() : 'GTC'}${reduceOnly ? ' · Reduce only' : ''} · COD ${embedded.codOn ? 'on' : 'off'}`}
+                      summary={`${kind === 'stopLimit' ? tif.toUpperCase() : 'GTC'}${leg === undefined && reduceOnly ? ' · Reduce only' : ''} · COD ${embedded.codOn ? 'on' : 'off'}`}
                     >
-                      {reduceBox(false)}
+                      {leg === undefined && reduceBox(false)}
                       {embedded.cod}
                     </AdvancedOptions>
                   </>

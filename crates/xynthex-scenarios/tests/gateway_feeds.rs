@@ -1606,6 +1606,7 @@ fn rest_and_ws_read_one_account_snapshot() {
             fixings: Vec::new(),
             carried: None,
             stale_count: 0,
+            legs: Vec::new(),
             settlements: vec![SettlementRecord {
                 seq: Seq(2),
                 t: SimTime(2),

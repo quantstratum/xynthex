@@ -20,6 +20,7 @@ import {
   exactAdd,
 } from '../units';
 import type { FillEvent } from './account';
+import type { PositionSide } from '../wire/orders';
 
 export interface FillStats {
   /** Signed lots: positive long. */
@@ -50,8 +51,45 @@ export function realizedByFill(fills: readonly FillEvent[]): ReadonlyMap<bigint,
   const hit = byFill.get(fills);
   if (hit !== undefined && hit.n === fills.length) return hit.out;
   const out = new Map<bigint, bigint>();
-  foldFills(fills, out);
+  for (const own of fillsByLeg(fills).values()) foldFills(own, out);
   byFill.set(fills, { n: fills.length, out });
+  return out;
+}
+
+const legs = new WeakMap<
+  readonly FillEvent[],
+  { readonly n: number; readonly out: ReadonlyMap<PositionSide | null, readonly FillEvent[]> }
+>();
+
+/**
+ * One instrument's fills (oldest first) by the leg they moved, on a hedged
+ * account (ADR 0028); under `null` those of the net position, which are all
+ * of them on a one way account. A liquidation's fill names no leg: it
+ * closes the one its side closes.
+ */
+export function fillsByLeg(
+  fills: readonly FillEvent[],
+): ReadonlyMap<PositionSide | null, readonly FillEvent[]> {
+  const hit = legs.get(fills);
+  if (hit?.n === fills.length) return hit.out;
+  const out = new Map<PositionSide | null, readonly FillEvent[]>();
+  if (fills.every((f) => f.positionSide === undefined)) {
+    out.set(null, fills);
+  } else {
+    const held = { long: 0n, short: 0n };
+    const groups = { long: [] as FillEvent[], short: [] as FillEvent[], net: [] as FillEvent[] };
+    for (const f of fills) {
+      const closes = f.side === 'sell' ? 'long' : 'short';
+      const leg = f.positionSide ?? (held[closes] > 0n ? closes : null);
+      groups[leg ?? 'net'].push(f);
+      const qty: bigint = f.qty;
+      if (leg !== null) held[leg] += leg === closes ? -qty : qty;
+    }
+    if (groups.net.length > 0) out.set(null, groups.net);
+    out.set('long', groups.long);
+    out.set('short', groups.short);
+  }
+  legs.set(fills, { n: fills.length, out });
   return out;
 }
 
@@ -150,6 +188,8 @@ export function ledgerStats(fills: readonly FillEvent[]): FillStats {
 /** What the fill-derived figures of a position need from the account store. */
 export interface FillSource {
   runFills(instrument: number): readonly FillEvent[];
+  positionLots(instrument: number): bigint;
+  legLots(instrument: number, leg: PositionSide): bigint;
   ledgerFull(): boolean;
   replayGap(): bigint | null;
   isReplaying(): boolean;
@@ -171,8 +211,10 @@ export function positionStats(
   account: FillSource,
   instrument: number,
   viewLots: bigint,
+  /** Those of one leg, on a hedged account. */
+  fills: readonly FillEvent[] = account.runFills(instrument),
 ): PositionStats {
-  const stats = ledgerStats(account.runFills(instrument));
+  const stats = ledgerStats(fills);
   const complete =
     stats.lots === viewLots &&
     stats.skipped === 0 &&
@@ -180,6 +222,28 @@ export function positionStats(
     account.replayGap() === null &&
     !account.isReplaying();
   return { stats, complete };
+}
+
+/** What a group of `fillsByLeg` holds in the view: its leg, or what is on no leg. */
+export function groupLots(
+  account: FillSource,
+  instrument: number,
+  leg: PositionSide | null,
+): bigint {
+  if (leg !== null) return account.legLots(instrument, leg);
+  const legs = account.legLots(instrument, 'long') + account.legLots(instrument, 'short');
+  return account.positionLots(instrument) - legs;
+}
+
+/**
+ * Whether the run's fills explain the whole position in `instrument`, each
+ * leg on its own: a carried pair and a carried flat have the same net.
+ */
+export function historyComplete(account: FillSource, instrument: number): boolean {
+  return [...fillsByLeg(account.runFills(instrument))].every(
+    ([leg, fills]) =>
+      positionStats(account, instrument, groupLots(account, instrument, leg), fills).complete,
+  );
 }
 
 /** A market order walked through the live book: the cash of what the levels hold, and how much they hold. */

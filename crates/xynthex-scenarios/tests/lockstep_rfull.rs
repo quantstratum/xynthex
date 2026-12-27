@@ -708,6 +708,7 @@ fn lifecycle_events_reach_only_the_named_account() {
             fixings: Vec::new(),
             carried: None,
             stale_count: 0,
+            legs: Vec::new(),
             settlements: vec![SettlementRecord {
                 seq: Seq(9),
                 t,

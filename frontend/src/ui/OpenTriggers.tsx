@@ -12,7 +12,7 @@ import type { TriggerRow } from '../wire/orders';
 import type { InstrumentId, Unknown } from '../wire/messages';
 import { ConfirmBar } from './ConfirmBar';
 import { useStoreKey } from './hooks';
-import { sideBadge } from './sideBadge';
+import { orderSide } from './sideBadge';
 import { useAccountKey, useOrdersVersion } from './StopTab';
 import { acrossText, sourceValue, triggerCrossed } from './triggerCross';
 import { cancelName, cancelText, rejectText, triggerName } from './triggerText';
@@ -33,7 +33,7 @@ function Row({ orders, market, t }: { orders: OrdersClient; market: MarketStore;
   return (
     <tr>
       <td className={ui.text}>{i?.symbol ?? t.instrument}</td>
-      <td>{sideBadge(text(t.side))}</td>
+      <td>{orderSide(text(t.side), t.positionSide)}</td>
       <td className={ui.num}>
         {i === undefined ? t.qty.toString() : formatQuantity(t.qty, i.lot)}
       </td>
@@ -42,7 +42,10 @@ function Row({ orders, market, t }: { orders: OrdersClient; market: MarketStore;
       </td>
       <td className={ui.text}>{child}</td>
       <td className={ui.text}>
-        {[t.reduceOnly ? 'reduce only' : null, t.oco === 0n ? null : `OCO ${t.oco.toString()}`]
+        {[
+          t.reduceOnly && t.positionSide === undefined ? 'reduce only' : null,
+          t.oco === 0n ? null : `OCO ${t.oco.toString()}`,
+        ]
           .filter((x) => x !== null)
           .join(', ')}
       </td>
@@ -196,6 +199,7 @@ export function ticketOf(r: TriggerShape): TriggerTicket | null {
     price: r.price,
     tif: r.tif === '' ? 'gtc' : r.tif,
     reduceOnly: r.reduceOnly,
+    ...(r.positionSide === undefined ? {} : { positionSide: r.positionSide }),
   };
 }
 

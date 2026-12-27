@@ -64,6 +64,10 @@
   color: var(--sell-text);
 }
 
+/* An order's side with its leg, on a hedged account: one line. */
+.sideLeg {
+  white-space: nowrap;
+}
 /* Badge: neutral (the accent is for the main action and what is active),
    NeedsBackend (dashed), side tones. */
 .badge {
@@ -732,7 +736,8 @@
 
 /* A badge column (side, kind, status, liquidity) is left aligned, as its
    header (`sideCell` in Trading.module.css). */
-td:has(> .badge) {
+td:has(> .badge),
+td:has(> .sideLeg) {
   text-align: left;
 }
 

@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.74"
+    "version": "1.2.75"
   },
   "servers": [
     {
@@ -953,7 +953,7 @@
           "Account"
         ],
         "summary": "Deposit test funds",
-        "description": "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^15. Recorded in the audit log.",
+        "description": "Adds cash and base (XYZ) quanta to the trading account in the current run. Both amounts are non negative, at least one positive, each at most 10^15, and neither may take its balance above 10^15 quanta, the most a run starts an account with. Recorded in the audit log.",
         "operationId": "deposit",
         "requestBody": {
           "content": {
@@ -977,7 +977,7 @@
             }
           },
           "400": {
-            "description": "An amount is negative or above the limit, or both are zero; or the body is not JSON of this shape (an unknown field such as `amount`, a wrong type, not JSON), named in `error`.",
+            "description": "An amount is negative or above the limit, both are zero, or a balance would pass the limit; or the body is not JSON of this shape (an unknown field such as `amount`, a wrong type, not JSON), named in `error`.",
             "content": {
               "application/json": {
                 "schema": {

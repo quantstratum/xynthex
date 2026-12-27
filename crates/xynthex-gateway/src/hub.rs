@@ -329,10 +329,13 @@ impl Hub {
             .iter()
             .map(|f| (f.id, FeedView::new(f, trades_kept)))
             .collect();
-        // The margin rule set by `with_margin` survives, in either order.
+        // The margin rule set by `with_margin` and the modes set by
+        // `with_hedged` survive, in either order.
         let margin = self.held.margin();
+        let hedged = self.held.hedged().clone();
         self.held = HeldViews::new(accounts, collateral_held);
         self.held.set_margin(margin);
+        self.held.set_hedged(hedged);
         if let Some((account, feed)) = self
             .held
             .feeds_of()
@@ -364,6 +367,22 @@ impl Hub {
         self
     }
 
+    /// The accounts that start the run in hedge mode (ADR 0028): the
+    /// venue's own set, which no output tells.
+    #[must_use]
+    pub fn with_hedged(
+        mut self,
+        accounts: impl IntoIterator<Item = AccountId, IntoIter: Clone>,
+    ) -> Self {
+        let accounts = accounts.into_iter();
+        self.reports.set_hedged(accounts.clone());
+        if let Some(log) = &mut self.account_log {
+            log.set_hedged(accounts.clone());
+        }
+        self.held.set_hedged(accounts);
+        self
+    }
+
     /// The accounts' fills, ADL closes, funding payments and settlements
     /// go to `sink`, input by input (ADR 0026 addendum): the history
     /// store's. Only a hub with sessions has accounts.
@@ -373,6 +392,7 @@ impl Hub {
         for spec in self.held.specs().values() {
             log.define(spec.clone());
         }
+        log.set_hedged(self.held.hedged().iter().copied());
         self.account_log = Some(log);
         self
     }

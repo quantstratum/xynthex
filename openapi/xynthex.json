@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.74"
+    "version": "1.2.75"
   },
   "servers": [
     {
@@ -1724,13 +1724,260 @@
         ]
       }
     },
+    "/api/v1/account/position-mode": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "The account's position mode",
+        "description": "`oneWay` (the default): one net position per instrument, and no order names a `positionSide`. `hedge`: in each derivative the account holds a long and a short leg at once, each order names its own, and `GET /api/v1/positions` has a row per open leg. The same as `positionMode` in `GET /api/v1/account`. The mode stays from run to run.",
+        "operationId": "getPositionMode",
+        "responses": {
+          "200": {
+            "description": "The mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionModeBody"
+                },
+                "example": {
+                  "mode": "oneWay"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address: `RateLimited`. Retry after `Retry-After` seconds.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not ask the venue in time, or the run is over: `IngressFull:hub`, `RunEnded:sealing`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull:hub"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Set the account's position mode",
+        "description": "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
+        "operationId": "setPositionMode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PositionModeBody"
+              },
+              "example": {
+                "mode": "hedge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The account is in this mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionModeBody"
+                },
+                "example": {
+                  "mode": "hedge"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "No answer within the wait: `Pending`. Read the mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not this JSON, or a `mode` that is not `oneWay` or `hedge`: `Unsupported`, with `param` and `detail`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "oneWay or hedge",
+                  "param": "mode",
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotAuthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "NotExternal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST order entry is off on this server: `Unsupported`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account cannot change its mode now: `OpenPosition` (a derivative position is open), `LiveOrder` (an order on a derivative is live), `OpenTrigger` (a trigger on a derivative is open); the mode stays as it was. Or the session: `SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "OpenPosition"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the rate limit of your token's account or of your address (a write also counts as order entry), or past the REST order routes' own limit: `RateLimited`. Retry after `Retry-After` seconds when the answer gives it.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds to wait before the next request."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "RateLimited"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`IngressFull`, `IngressFull:hub`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "reason": "IngressFull"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/positions": {
       "get": {
         "tags": [
           "Account"
         ],
         "summary": "The account's open positions, with their economics and margin",
-        "description": "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id today. Unknown query parameters are ignored. There is no account parameter.",
+        "description": "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id, or `<instrument>:long` and `<instrument>:short` for the legs of a derivative while the account is in hedge mode (`PUT /api/v1/account/position-mode`): then each open leg is a row, the long one first, with its `positionSide` and its own lots, basis, entry price, PnL, fees, funding and Greeks. Margin is the net position's: `im` and `mm` are on the leg on the side of the net and `\"0\"` on the other (`\"0\"` on both when they are equal), so the rows add up to the account's; both legs share the net position's liquidation price. Unknown query parameters are ignored. There is no account parameter.",
         "operationId": "listPositions",
         "parameters": [
           {
@@ -2149,7 +2396,7 @@
           "Orders"
         ],
         "summary": "Place a limit or market order",
-        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. A limit order needs a `price` that is not 0, else 400 `InvalidPrice` naming `price`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. A limit order needs a `price` that is not 0, else 400 `InvalidPrice` naming `price`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. In hedge mode (`PUT /api/v1/account/position-mode`) an order on a derivative names its leg in `positionSide`: a buy on `long` or a sell on `short` opens, the reverse closes and is never more than the leg holds less its other closing orders (422 `ReduceOnlyWouldIncrease`); without it, or with it in one way mode or on the spot book, the order is 422 `PositionSide`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
         "operationId": "placeOrder",
         "requestBody": {
           "content": {
@@ -2262,7 +2509,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PriceBand` for an order beyond the price band, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).",
+            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PositionSide` for a `positionSide` missing in hedge mode or given outside it, `PriceBand` for an order beyond the price band, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4131,6 +4378,7 @@
         "required": [
           "seq",
           "t",
+          "positionMode",
           "positionCount",
           "collateral",
           "liquidation",
@@ -4145,10 +4393,14 @@
             "$ref": "#/components/schemas/U64",
             "description": "That input's simulated time, ns."
           },
+          "positionMode": {
+            "$ref": "#/components/schemas/PositionMode",
+            "description": "The account's position mode, `oneWay` or `hedge` (ADR 0028;\n`PUT /api/v1/account/position-mode` sets it)."
+          },
           "positionCount": {
             "type": "integer",
             "format": "int64",
-            "description": "The number of open positions at `seq`. Not known, and may read `0` or\nless than the account holds, while `collateral` is `null` (the first\nseconds of a run): read it once `collateral` is there.",
+            "description": "The number of open positions at `seq` (of open legs in hedge mode).\nNot known, and may read `0` or\nless than the account holds, while `collateral` is `null` (the first\nseconds of a run): read it once `collateral` is there.",
             "minimum": 0
           },
           "collateral": {
@@ -5511,7 +5763,7 @@
             "items": {
               "type": "object"
             },
-            "description": "The reports, in order: each cancelled order's `orderDone` (reason\n`massCancel`) and trigger's `triggerCancelled`, then the\n`massCancelReport` or `massCancelRejected`; or the edge's\n`edgeReject`."
+            "description": "The reports, in order: each cancelled order's `orderDone` (reason\n`massCancel`) and trigger's `triggerCancelled`, then the\n`massCancelReport` or `massCancelRejected`; or the edge's\n`edgeReject`. `reqRef` and `reqSession` are on the last report, not\non each `orderDone`."
           }
         }
       },
@@ -5580,6 +5832,10 @@
           "reduceOnly": {
             "type": "boolean",
             "description": "Reduce only (issue #21): the order may only reduce your position on\nthe instrument; one that would increase it is rejected\n`ReduceOnlyWouldIncrease`, and a resting one the position no longer\ncovers is cancelled with reason `reduceOnly`. False when absent.\nNot on the spot book, which holds balances and no position: `true`\nthere is 400 `Unsupported` naming `reduceOnly`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades, `long` or `short`: required on a\nderivative while the account is in hedge mode, and refused in one\nway mode and on the spot book (422 `PositionSide`). A buy opens or\nadds to the long leg and closes the short one; a sell the reverse."
           }
         },
         "additionalProperties": false
@@ -5622,6 +5878,10 @@
           "side": {
             "$ref": "#/components/schemas/OrderSide",
             "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg it trades, `long` or `short`: only an order of an account\nin hedge mode has one (ADR 0028)."
           },
           "price": {
             "$ref": "#/components/schemas/U128",
@@ -5712,7 +5972,7 @@
             "items": {
               "type": "object"
             },
-            "description": "The reports, in order: `orderAccepted`, `fill`, `orderDone`,\n`orderReplaced`, `triggerAccepted`, `triggerCancelled`, the\nrejections, or the edge's `edgeReject`. `reqRef` is the request's\nnumber in the REST session."
+            "description": "The reports, in order: `orderAccepted`, `fill`, `orderDone`,\n`orderReplaced`, `triggerAccepted`, `triggerCancelled`, the\nrejections, or the edge's `edgeReject`. `reqRef` is the request's\nnumber in the REST session. An `orderDone` carries `reqRef` and\n`reqSession` only when a request ended the order (a cancel): that\nrequest's number, and the session that sent it."
           }
         }
       },
@@ -5965,6 +6225,10 @@
                 "description": "A one cancels other group of your REST session: when one trigger of\nthe group fires the others are cancelled. Absent or `\"0\"`: none."
               }
             ]
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the child trades, `long` or `short`, as a new order's\n`positionSide`."
           }
         },
         "additionalProperties": false
@@ -6072,6 +6336,36 @@
         },
         "additionalProperties": false
       },
+      "PositionMode": {
+        "type": "string",
+        "description": "How the account holds derivatives: `oneWay` (one net position per instrument) or `hedge` (a long and a short leg).",
+        "enum": [
+          "oneWay",
+          "hedge"
+        ]
+      },
+      "PositionModeBody": {
+        "type": "object",
+        "description": "The account's position mode (ADR 0028): the body of `PUT\n/api/v1/account/position-mode` and the 200 of it and of its GET.",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/PositionMode",
+            "description": "`oneWay`: one net position per instrument. `hedge`: a long and a\nshort leg per derivative, each order naming its own."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PositionSide": {
+        "type": "string",
+        "description": "A leg of a derivative in hedge mode: `long` or `short`.",
+        "enum": [
+          "long",
+          "short"
+        ]
+      },
       "PositionView": {
         "type": "object",
         "description": "One open position at the collateral view's `seq`: the ledger's counters, its average entry price, its unrealised PnL at the instrument's last mark, its margin under the M2 rule and, when asked for, an option's Greeks. Units: `lots` in lots; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` signed digit strings in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal strings in USDC per unit of the underlying (not ticks, unlike a fill's `price`).",
@@ -6087,13 +6381,17 @@
         "properties": {
           "positionId": {
             "type": "string",
-            "description": "The position's id: opaque and stable for the run. Today the\ninstrument id in decimal (one net position per instrument); a hedge\nmode would add a side, `\"<instrument>:long\"` (ADR 0024)."
+            "description": "The position's id: opaque and stable for the run. The instrument id\nin decimal for a net position; `\"<instrument>:long\"` or\n`\"<instrument>:short\"` for a leg of an account in hedge mode (ADR\n0028)."
           },
           "instrument": {
             "type": "integer",
             "format": "int32",
             "description": "The instrument id.",
             "minimum": 0
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg, `long` or `short`: only on a derivative of an account in\nhedge mode, which has one row per open leg."
           },
           "lots": {
             "$ref": "#/components/schemas/I64",
@@ -6129,7 +6427,7 @@
           },
           "im": {
             "$ref": "#/components/schemas/I128",
-            "description": "Its initial margin under the M2 rule, cash quanta (REST only; the\nWebSocket view lists it in `margins`). On every REST row under the\nM2 rules: `\"0\"` for a position with no margin (spot, a long option).\nAbsent under the scenario rule (`xynthex-scenario-pm/1`, one\nmargin for the whole account) and on the WebSocket rows."
+            "description": "Its initial margin under the M2 rule, cash quanta (REST only; the\nWebSocket view lists it in `margins`). On every REST row under the\nM2 rules: `\"0\"` for a position with no margin (spot, a long option).\nAbsent under the scenario rule (`xynthex-scenario-pm/1`, one\nmargin for the whole account) and on the WebSocket rows. Margin is\nthe net position's: of the two legs of an account in hedge mode the\none on the side of the net carries it whole and the other `\"0\"`\n(both `\"0\"` when they are equal), so the rows never count it twice."
           },
           "mm": {
             "$ref": "#/components/schemas/I128",
@@ -6612,7 +6910,7 @@
       },
       "SettledRow": {
         "type": "object",
-        "description": "A position closed by its instrument's expiry, or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`).",
+        "description": "A position closed by its instrument's expiry (one row per open leg for an account in hedge mode, with `positionSide`), or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`).",
         "required": [
           "seq",
           "t",
@@ -6636,6 +6934,10 @@
             "description": "The instrument id; `0` for a position settled at the run change\n(this run does not list its instrument: `atRunStart` names it).",
             "minimum": 0
           },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg closed, `long` or `short`, for an account in hedge mode\n(ADR 0028); absent otherwise."
+          },
           "lots": {
             "$ref": "#/components/schemas/I64",
             "description": "The position closed, in lots, signed (its side)."
@@ -6646,7 +6948,7 @@
           },
           "cash": {
             "$ref": "#/components/schemas/I128",
-            "description": "The cash it moved to the account, in quanta (negative when paid).\nAt the run change it is already in the run's opening balance."
+            "description": "The cash it moved to the account, in quanta (negative when paid).\nFor a leg, what it settled for on its own: a future's profit or loss\nagainst the leg's entry, an option's exercise cash. The rows of both\nlegs of a future can add up to more or less than the cash moved: a\nfill that opened a leg against the other one already moved the\ndifference. At the run change it is already in the run's opening balance."
           },
           "atRunStart": {
             "type": "string",
@@ -6884,6 +7186,10 @@
           "side": {
             "$ref": "#/components/schemas/OrderSide",
             "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg its child trades, `long` or `short`: only a trigger of an\naccount in hedge mode has one (ADR 0028)."
           },
           "qty": {
             "$ref": "#/components/schemas/U64",

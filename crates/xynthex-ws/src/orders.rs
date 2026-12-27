@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use xynthex_core::ledger::PositionSide;
 use xynthex_core::orders::{
     CancelOrder, MassCancel, NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, ReplaceOrder,
     Side, Tif,
@@ -85,6 +86,45 @@ fn side(s: &str) -> Option<Side> {
     }
 }
 
+/// The leg a request names: none, or `None` for a name that is not one.
+fn leg(s: Option<&str>) -> Option<Option<PositionSide>> {
+    match s {
+        None => Some(None),
+        Some("long") => Some(Some(PositionSide::Long)),
+        Some("short") => Some(Some(PositionSide::Short)),
+        Some(_) => None,
+    }
+}
+
+/// A `setPositionMode` as the mode asked for and its request reference, or
+/// the edge's refusal (ADR 0028).
+///
+/// # Errors
+///
+/// [`EdgeRefusal`] for a mode that is not `oneWay` or `hedge`, untaped.
+pub fn position_mode(req_id: u64, mode: &str) -> Result<(bool, RequestRef), EdgeRefusal> {
+    let hedge = match mode {
+        "oneWay" => false,
+        "hedge" => true,
+        _ => {
+            return Err(EdgeRefusal {
+                ref_template: "setPositionMode",
+                req_id,
+                cl_ord_id: 0,
+                order_id: 0,
+                reason: "Unsupported",
+            });
+        }
+    };
+    Ok((
+        hedge,
+        RequestRef {
+            opaque: ws_ref(req_id),
+            ..RequestRef::default()
+        },
+    ))
+}
+
 fn tif(s: &str) -> Option<Tif> {
     match s {
         "gtc" => Some(Tif::Gtc),
@@ -121,6 +161,7 @@ pub fn command(
             tif: t,
             post_only,
             reduce_only,
+            position_side,
         } => {
             let refuse = |reason| EdgeRefusal {
                 ref_template: "newOrder",
@@ -149,13 +190,14 @@ pub fn command(
                 }
                 _ => return Err(refuse("Unsupported")),
             };
+            let leg = leg(position_side.as_deref()).ok_or_else(|| refuse("Unsupported"))?;
             let instrument = InstrumentId(*instrument);
             Ok((
                 OrderCommand::New(NewOrder {
                     flags: OrderFlags {
                         post_only: *post_only,
                         reduce_only: *reduce_only,
-                        leg: None,
+                        leg,
                     },
                     owner,
                     account,
@@ -169,6 +211,7 @@ pub fn command(
                     opaque: ws_ref(req_id.0),
                     instrument: Some(instrument),
                     side: Some(s),
+                    leg,
                 },
             ))
         }
@@ -185,6 +228,7 @@ pub fn command(
                     opaque: ws_ref(req_id.0),
                     instrument: None,
                     side: None,
+                    leg: None,
                 },
             ))
         }
@@ -208,6 +252,7 @@ pub fn command(
                     opaque: ws_ref(req_id.0),
                     instrument: None,
                     side: None,
+                    leg: None,
                 },
             ))
         }
@@ -240,6 +285,7 @@ pub fn command(
                     opaque: ws_ref(req_id.0),
                     instrument,
                     side,
+                    leg: None,
                 },
             ))
         }
@@ -285,10 +331,11 @@ pub fn trigger(
     if cl == 0 {
         return Err(refuse("InvalidClOrdId"));
     }
-    let context = |instrument, side| RequestRef {
+    let context = |instrument, side, leg| RequestRef {
         opaque: ws_ref(req_id),
         instrument,
         side,
+        leg,
     };
     match req {
         OrderClient::PlaceTrigger {
@@ -303,6 +350,7 @@ pub fn trigger(
             tif: t,
             reduce_only,
             oco,
+            position_side,
             ..
         } => {
             let s = side(s).ok_or_else(|| refuse("Unsupported"))?;
@@ -346,6 +394,7 @@ pub fn trigger(
                 }
                 _ => return Err(refuse("Unsupported")),
             };
+            let leg = leg(position_side.as_deref()).ok_or_else(|| refuse("Unsupported"))?;
             let instrument = InstrumentId(*instrument);
             Ok((
                 TriggerCommand::Place(PlaceTrigger {
@@ -361,9 +410,9 @@ pub fn trigger(
                     child,
                     reduce_only: *reduce_only,
                     oco: (oco.0 != 0).then_some(oco.0),
-                    leg: None,
+                    leg,
                 }),
-                context(Some(instrument), Some(s)),
+                context(Some(instrument), Some(s), leg),
             ))
         }
         OrderClient::CancelTrigger { .. } => Ok((
@@ -372,7 +421,7 @@ pub fn trigger(
                 account,
                 cl_ord_id: ClOrdId(cl),
             }),
-            context(None, None),
+            context(None, None, None),
         )),
         _ => Err(refuse("Unsupported")),
     }
@@ -432,6 +481,7 @@ pub const fn req_id_of(req: &OrderClient) -> (&'static str, u64, u64, u64) {
         OrderClient::CancelTrigger { req_id, cl_ord_id } => {
             ("cancelTrigger", req_id.0, cl_ord_id.0, 0)
         }
+        OrderClient::SetPositionMode { req_id, .. } => ("setPositionMode", req_id.0, 0, 0),
         OrderClient::OpenSession { .. } => ("openSession", 0, 0, 0),
         OrderClient::CloseSession {} => ("closeSession", 0, 0, 0),
         OrderClient::Subscribe { .. } => ("subscribe", 0, 0, 0),
@@ -455,6 +505,7 @@ mod tests {
             tif: "gtc".to_owned(),
             post_only: false,
             reduce_only: false,
+            position_side: None,
         }
     }
 
@@ -483,6 +534,7 @@ mod tests {
             },
             reduce_only: true,
             oco: Digits(5),
+            position_side: None,
         }
     }
 

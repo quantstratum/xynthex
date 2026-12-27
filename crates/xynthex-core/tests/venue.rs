@@ -5562,6 +5562,57 @@ fn the_position_mode_changes_only_when_flat_and_orders_name_their_leg() {
     );
 }
 
+/// ADR 0028: a resting order and an open trigger on the spot book name no
+/// leg in either mode, so they do not hold the mode.
+#[test]
+fn a_spot_order_and_a_spot_trigger_do_not_hold_the_position_mode() {
+    let mut r = hedge_run();
+    let out = r.step(
+        sec(1),
+        order(TAKER, 1, SPOT, Side::Buy, 9_600, 1_000, Tif::Gtc),
+    );
+    let id = accepted(&out);
+    let on_spot = PlaceTrigger {
+        qty: Lots(1_000),
+        ..trigger(
+            TAKER,
+            2,
+            SPOT,
+            Side::Buy,
+            TriggerSource::Last,
+            TriggerOp::AtOrBelow,
+            1,
+        )
+    };
+    assert!(matches!(
+        place(&mut r, sec(1), on_spot)[..],
+        [TriggerEvent::Accepted { .. }]
+    ));
+    for hedge in [false, true] {
+        let out = r.step(sec(1), mode(TAKER, hedge));
+        assert!(
+            matches!(out[..], [VenueOutput::PositionModeChanged(_)]),
+            "{out:?}"
+        );
+        assert_eq!(r.v.exchange().ledger().is_hedged(TAKER), hedge);
+    }
+    // Both are still there.
+    assert!(r.v.triggers().open().any(|(_, p)| p.instrument == SPOT));
+    let out = r.step(
+        sec(1),
+        VenueInput::Order(CoreInput::Order(OrderCommand::Cancel(
+            xynthex_core::orders::CancelOrder {
+                owner: Owner::Agent(AgentId(TAKER.get())),
+                order: id,
+            },
+        ))),
+    );
+    assert_eq!(
+        cancelled_with(&out, xynthex_core::outputs::CancelReason::Requested),
+        vec![id]
+    );
+}
+
 /// ADR 0028: a matched pair needs no margin and keeps its equity when the
 /// mark halves; a close never flips its leg; a stop at market closes its leg
 /// though a take profit rests on it, which is then cancelled; the other

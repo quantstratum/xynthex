@@ -3,6 +3,7 @@
 import type { TriggerShape } from '../store/account';
 import type { Instrument, MarketStore } from '../store/market';
 import { showPrice } from '../units';
+import { closesLeg, legText, rowName } from './legs';
 import { triggerOp } from './StopTab';
 
 const REJECTED: Record<string, string> = {
@@ -14,6 +15,8 @@ const REJECTED: Record<string, string> = {
   notOwner: 'it belongs to another order session',
   session: 'no order session is open',
   quantityOutOfRange: "the quantity is outside the instrument's min and max order size",
+  positionSide:
+    'it does not match the position mode: in hedge mode it names long or short, in one way mode neither',
   // The gateway's own, before the venue.
   InvalidPrice: 'the price is not valid',
   InvalidQuantity: 'the quantity is not valid',
@@ -48,18 +51,24 @@ export function triggerName(market: MarketStore, r: TriggerShape): string {
   const i = market.instrument(r.instrument);
   const op = r.op === 'atOrAbove' ? '≥' : r.op === 'atOrBelow' ? '≤' : name(r.op);
   const level = i === undefined ? r.level.toString() : showPrice(r.level, i.tick);
-  return `${i?.symbol ?? String(r.instrument)} ${name(r.side)}, ${name(r.source)} ${op} ${level}`;
+  const does = r.positionSide === undefined ? '' : ` to ${legText(r.side, r.positionSide)}`;
+  return `${i?.symbol ?? String(r.instrument)} ${name(r.side)}${does}, ${name(r.source)} ${op} ${level}`;
 }
 
 /**
  * What a trigger is in two to four letters: a reduce-only one is its
- * position's TP or SL; one that may open a position, a STP or a TP.
+ * position's TP or SL (one that closes a leg always is); one that may open
+ * a position, a STP or a TP.
  */
 export function triggerShort(r: TriggerShape): string {
   if (typeof r.side !== 'string' || typeof r.op !== 'string') return 'TRIGGER';
   if (r.op !== triggerOp('stop', r.side)) return 'TP';
-  return r.reduceOnly ? 'SL' : 'STP';
+  return protects(r) ? 'SL' : 'STP';
 }
+
+/** Whether a trigger only closes: reduce only, or on a leg its side closes. */
+export const protects = (r: TriggerShape): boolean =>
+  r.positionSide === undefined ? r.reduceOnly : closesLeg(r.side, r.positionSide);
 
 /** The open triggers that protect a position of `lots` (signed) on `i`: the take profits first. */
 export function protecting<T extends TriggerShape>(
@@ -69,7 +78,15 @@ export function protecting<T extends TriggerShape>(
 ): T[] {
   if (lots === 0n) return [];
   const closing = lots > 0n ? 'sell' : 'buy';
-  const own = triggers.filter((t) => t.instrument === i.id && t.reduceOnly && t.side === closing);
+  // On a hedged account the position is a leg: only what names it.
+  const leg = lots > 0n ? 'long' : 'short';
+  const own = triggers.filter(
+    (t) =>
+      t.instrument === i.id &&
+      protects(t) &&
+      t.side === closing &&
+      (t.positionSide === undefined || t.positionSide === leg),
+  );
   return ['TP', 'SL'].flatMap((k) => own.filter((t) => triggerShort(t) === k));
 }
 
@@ -114,5 +131,5 @@ export function cancelName(market: MarketStore, r: TriggerShape): string {
         : 'take profit'
       : 'trigger';
   const level = i === undefined ? r.level.toString() : showPrice(r.level, i.tick);
-  return `Cancel ${side} ${kind} ${i?.symbol ?? String(r.instrument)} at ${level}`;
+  return `Cancel ${side} ${kind} ${rowName(i?.symbol ?? String(r.instrument), r.positionSide)} at ${level}`;
 }

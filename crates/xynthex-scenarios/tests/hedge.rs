@@ -104,21 +104,14 @@ fn recorded(
     for (second, batch) in extra {
         let at = SimTime(cfg.start.0 + second * SEC);
         let i = inputs.iter().position(|(_, k, _)| k.t > at).unwrap();
-        // A mode change opens the next instant (row 0), an order ends this one
-        // (row 3), as the driver would place them.
-        let row = |input: &VenueInput| match input {
-            VenueInput::PositionMode(_) => OrderKey {
-                class: 0,
-                sub: 0,
-                ..inputs[i].1
-            },
-            _ => OrderKey {
-                class: 3,
-                sub: 0,
-                ..inputs[i - 1].1
-            },
+        // A session's commands, a mode change among them, end the instant (row
+        // 3), as the driver would place them.
+        let row = OrderKey {
+            class: 3,
+            sub: 0,
+            ..inputs[i - 1].1
         };
-        let rows: Vec<_> = batch.iter().map(|b| (0, row(b), b.clone())).collect();
+        let rows: Vec<_> = batch.iter().map(|b| (0, row, b.clone())).collect();
         for input in &batch {
             let bytes = input_bytes(input).unwrap();
             assert_eq!(&input_from_bytes(&bytes).unwrap(), input, "tape round trip");
@@ -218,6 +211,7 @@ fn a_hedged_run_replays_restores_and_carries_its_legs() {
     // The next run starts 30 s before the 16:00 UTC funding, which its
     // carried legs are paid.
     let carry = AccountCarry::of_ledger(
+        &first,
         "first",
         live.venue.references().index(),
         ledger,
@@ -225,6 +219,16 @@ fn a_hedged_run_replays_restores_and_carries_its_legs() {
         &BTreeMap::new(),
     );
     let carry = AccountCarry::from_json(&carry.to_json()).unwrap();
+    // The run's totals are the legs': the pair's net position realised part
+    // of it at the opening of the short, which the next run would count
+    // again as the legs close.
+    let net = ledger.position(HEDGER, PERP);
+    let crossed = held.long.basis + held.short.basis - net.basis;
+    assert_ne!(crossed, 0);
+    let totals = carry.accounts[0].totals.unwrap();
+    assert_eq!(totals.realised, held.long.realised + held.short.realised);
+    assert_eq!(totals.realised, net.realised + crossed);
+    assert_eq!(totals.fees, net.fees);
     let mut second = scenario();
     let eight_hours = 8 * 3_600 * SEC;
     let funding = second.start.0.next_multiple_of(eight_hours);
@@ -236,6 +240,10 @@ fn a_hedged_run_replays_restores_and_carries_its_legs() {
     assert_eq!(
         second.carried_legs[0].short,
         (held.short.q, held.short.basis)
+    );
+    assert_eq!(
+        carry.previous_run(&second).totals.get(&HEDGER),
+        Some(&totals)
     );
     let m = xynthex_scenarios::run_files::rfull_manifest(&second, fingerprint_input()).unwrap();
     assert_eq!(m.carry.map(|b| b.version), Some(CARRY_VERSION_HEDGE));
@@ -255,4 +263,16 @@ fn a_hedged_run_replays_restores_and_carries_its_legs() {
     assert_ne!(l.short.funding, 0);
     assert_eq!(l.long.funding + l.short.funding, net.funding);
     assert_eq!(l.long.fees + l.short.fees, net.fees);
+    // The short closed: what it realised is in this run's totals, once.
+    let next = AccountCarry::of_ledger(
+        &second,
+        "second",
+        live.venue.references().index(),
+        ledger,
+        &[HEDGER],
+        &BTreeMap::new(),
+    );
+    let totals = next.accounts[0].totals.unwrap();
+    assert_eq!(totals.realised, l.long.realised + l.short.realised);
+    assert_ne!(totals.realised, net.realised);
 }

@@ -46,6 +46,8 @@ export const REASON_TEXT: Readonly<Record<Reason, string>> = {
   ReduceOnlyWouldIncrease:
     'Reduce only: check the side, and that your reduce only orders together are within the position',
   UnknownPosition: 'The account holds no such position',
+  PositionSide:
+    'The order does not match the account’s position mode: in hedge mode it names long or short, in one way mode neither',
 };
 
 /** The plain text of a known reject reason, for a title; `undefined` for an unknown one. */

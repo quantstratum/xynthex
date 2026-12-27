@@ -80,6 +80,8 @@ seconds: wait that long before the next request.";
         crate::server::rest_triggers,
         crate::server::rest_equity,
         crate::server::rest_account,
+        crate::server::rest_orders::rest_position_mode,
+        crate::server::rest_orders::rest_set_position_mode,
         crate::server::rest_positions::rest_positions,
         crate::server::rest_positions::rest_position,
         crate::server::rest_orders::rest_place_order,
@@ -461,6 +463,20 @@ names!(
     "OrderSide",
     "The order's side.",
     ["buy", "sell"]
+);
+names!(
+    /// `positionSide`.
+    PositionSide,
+    "PositionSide",
+    "A leg of a derivative in hedge mode: `long` or `short`.",
+    crate::wire_orders::names::POSITION_SIDES
+);
+names!(
+    /// The account's position mode.
+    PositionMode,
+    "PositionMode",
+    "How the account holds derivatives: `oneWay` (one net position per instrument) or `hedge` (a long and a short leg).",
+    crate::wire_orders::names::POSITION_MODES
 );
 names!(
     /// A trigger's `source`.

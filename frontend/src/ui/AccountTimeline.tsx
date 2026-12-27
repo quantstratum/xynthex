@@ -18,6 +18,7 @@ import type { FillEvent } from '../store/account';
 import type { MarketStore } from '../store/market';
 import { formatSimTime, showPrice, showQuantity } from '../units';
 import type { InstrumentId } from '../wire/messages';
+import { legText } from './legs';
 import { adlText, liquidationText } from './liquidation';
 import { noteText } from './OpenTriggers';
 import { rejectLine } from './rejects';
@@ -70,7 +71,8 @@ export function fillText(market: MarketStore, f: FillEvent): string {
 /** A fill line's title: its order, and its trade when the report names it. */
 export function fillTitle(f: FillEvent): string {
   const trade = f.tradeId === undefined ? '' : `, trade ${f.tradeId.toString()}`;
-  return `Order ${f.orderId.toString()}${trade}`;
+  const leg = f.positionSide === undefined ? '' : `, ${legText(f.side, f.positionSide)}`;
+  return `Order ${f.orderId.toString()}${trade}${leg}`;
 }
 
 /**
