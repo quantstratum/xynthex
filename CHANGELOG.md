@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An order refused because it would trade with your own resting order says so in the ticket, and Order
+  history shows the book's reason beside `BookRefused` (QA N128).
+
 ### Changed
 
 - The REST guide and the API document say what happens when an order meets another of the same account:
