@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The REST guide and the API document say what happens when an order meets another of the same account:
+  `BookRefused` with `SelfTradePrevention`, or the rest cancelled after trading with others (QA P12).
+
 ## [1.2.66] - 2026-12-27
 
 ### Fixed
