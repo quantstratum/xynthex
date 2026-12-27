@@ -64,6 +64,6 @@ export function settledTotal(rows: readonly SettledRow[], decimals: number | nul
 export const settledAtRunStart = (list: readonly SettledRow[]): number =>
   list.filter((s) => s.atRunStart !== undefined).length;
 
-/** The key of a settlement row: its expiry input and instrument, or its symbol at the run change. */
+/** The key of a settlement row: its expiry input, instrument and leg, or its symbol at the run change. */
 export const settledKey = (s: SettledRow): string =>
-  `${s.seq.toString()}:${s.atRunStart ?? String(s.instrument)}`;
+  `${s.seq.toString()}:${s.atRunStart ?? String(s.instrument)}:${s.positionSide ?? ''}`;

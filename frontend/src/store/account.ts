@@ -80,6 +80,8 @@ export interface AdlView {
   readonly position: bigint;
   readonly cash: Quanta;
   readonly atMark: boolean;
+  /** The leg it closed, on a hedged account, whose `position` is the net. */
+  readonly positionSide?: PositionSide;
   readonly replayed: boolean;
 }
 
@@ -755,7 +757,11 @@ export class AccountStore {
   private takeSettled(s: SettledRow): void {
     if (
       this.settled.some(
-        (x) => x.seq === s.seq && x.instrument === s.instrument && x.atRunStart === s.atRunStart,
+        (x) =>
+          x.seq === s.seq &&
+          x.instrument === s.instrument &&
+          x.positionSide === s.positionSide &&
+          x.atRunStart === s.atRunStart,
       )
     )
       return;

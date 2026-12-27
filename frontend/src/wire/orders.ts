@@ -417,6 +417,8 @@ export interface SettledRow {
   readonly seq: bigint;
   readonly t: bigint;
   readonly instrument: InstrumentId;
+  /** The leg, a row each, on a hedged account. */
+  readonly positionSide?: PositionSide;
   readonly lots: PositionLots;
   readonly price: PublishedDecimal;
   readonly cash: Quanta;
@@ -841,6 +843,7 @@ const settledRow = (o: Obj): SettledRow => ({
   lots: position(o, 'lots'),
   price: published(o, 'price'),
   cash: quanta(o, 'cash'),
+  ...legOf(o),
   ...('atRunStart' in o ? { atRunStart: str(o, 'atRunStart') } : {}),
 });
 

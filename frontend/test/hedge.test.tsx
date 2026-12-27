@@ -11,6 +11,7 @@ import { ledgerRealisedByFill } from '../src/store/ledgerFills';
 import { fillsByLeg, historyComplete, positionStats, realizedByFill } from '../src/store/pnl';
 import { closable, legFor, legText } from '../src/ui/legs';
 import { PositionModeSection } from '../src/ui/PositionModeSection';
+import { settledKey } from '../src/ui/settledText';
 import { stopTicket } from '../src/ui/StopTab';
 import { tpSlTickets } from '../src/ui/TpSl';
 import { triggerShort } from '../src/ui/triggerText';
@@ -121,6 +122,28 @@ describe('the account store on a hedged account', () => {
     expect(a.legLots(42, 'short')).toBe(-300n);
     // A matched pair is two rows, not none.
     expect(a.positionRows().filter((p) => p.lots !== 0n)).toHaveLength(2);
+  });
+
+  it('an expiry settles each leg: two rows, and no fill counted as missing', () => {
+    const { a, s } = venue([leg('long', '300'), leg('short', '-300')]);
+    const row = (positionSide: string, lots: string, cash: string) => ({
+      type: 'settled',
+      seq: '20',
+      t: '5',
+      instrument: 42,
+      positionSide,
+      lots,
+      price: '1010.00',
+      cash,
+    });
+    s.emit(row('long', '300', '900'));
+    s.emit(row('short', '-300', '-400'));
+    s.emit({ type: 'position', seq: '20', t: '5', ...leg('long', '0') });
+    s.emit({ type: 'position', seq: '20', t: '5', ...leg('short', '0') });
+    expect(a.settlements().map((x) => x.cash)).toEqual([-400n, 900n]);
+    expect(new Set(a.settlements().map(settledKey)).size).toBe(2);
+    expect(a.fillsUnseen()).toBe(false);
+    expect(a.positionLots(42)).toBe(0n);
   });
 
   it('a one way account has its net position only', () => {
