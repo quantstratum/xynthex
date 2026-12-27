@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.67] - 2026-12-27
+
 ### Fixed
 
 - An order refused because it would trade with your own resting order says so in the ticket, and Order
