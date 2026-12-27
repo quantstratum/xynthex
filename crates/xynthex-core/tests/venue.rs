@@ -5645,6 +5645,90 @@ fn a_matched_pair_is_flat_risk_and_each_leg_closes_alone() {
     r.v.exchange().ledger().check_zero_sum().unwrap();
 }
 
+/// ADR 0028: a market close leaves the take profit of its leg uncovered; a
+/// trigger of another account fired by the same trade finds it cancelled,
+/// so the close never opens the other leg.
+#[test]
+fn an_uncovered_close_of_a_leg_is_gone_before_the_triggers_of_its_input() {
+    use xynthex_core::orders::PositionSide::Long;
+    use xynthex_core::outputs::CancelReason;
+    let mut r = hedge_run();
+    open_pair(&mut r, 5, 3);
+    let t = sec(1);
+    let sell = |cl, price, tif| order(TAKER, cl, PERP, Side::Sell, price, 5, tif);
+    let take_profit = accepted(&r.step(t, on_leg(sell(1, 10_300, Tif::Gtc), Long)));
+    let buyer = PlaceTrigger {
+        qty: Lots(5),
+        child: TriggerChild::Limit {
+            price: Ticks(10_300),
+            tif: Tif::Ioc,
+        },
+        ..trigger(
+            MM,
+            300,
+            PERP,
+            Side::Buy,
+            TriggerSource::Last,
+            TriggerOp::AtOrBelow,
+            9_900,
+        )
+    };
+    place(&mut r, t, buyer);
+    r.step(t, order(MM, 301, PERP, Side::Buy, 9_900, 5, Tif::Gtc));
+    let out = r.step(t, on_leg(sell(2, 9_900, Tif::Ioc), Long));
+    assert!(
+        trigger_events(&out)
+            .iter()
+            .any(|e| matches!(e, TriggerEvent::Fired { .. })),
+        "{out:?}"
+    );
+    assert_eq!(
+        cancelled_with(&out, CancelReason::ReduceOnly),
+        vec![take_profit]
+    );
+    assert_eq!(legs_of(&r, PERP), (0, -3), "{out:?}");
+}
+
+/// ADR 0028: a stop whose child rests takes the place of the take profit
+/// that covers the same leg, instead of being refused and lost.
+#[test]
+fn a_stop_with_a_resting_child_replaces_the_take_profit_of_its_leg() {
+    use xynthex_core::orders::PositionSide::{Long, Short};
+    use xynthex_core::outputs::CancelReason;
+    let mut r = hedge_run();
+    open_pair(&mut r, 5, 3);
+    let t = sec(1);
+    let sell = |cl, price, qty, tif| order(TAKER, cl, PERP, Side::Sell, price, qty, tif);
+    let take_profit = accepted(&r.step(t, on_leg(sell(1, 10_300, 5, Tif::Gtc), Long)));
+    let stop = PlaceTrigger {
+        qty: Lots(5),
+        leg: Some(Long),
+        child: TriggerChild::Limit {
+            price: Ticks(9_950),
+            tif: Tif::Gtc,
+        },
+        ..trigger(
+            TAKER,
+            2,
+            PERP,
+            Side::Sell,
+            TriggerSource::Last,
+            TriggerOp::AtOrBelow,
+            9_900,
+        )
+    };
+    place(&mut r, t, stop);
+    r.step(t, order(MM, 301, PERP, Side::Buy, 9_900, 1, Tif::Gtc));
+    let out = r.step(t, on_leg(sell(3, 9_900, 1, Tif::Ioc), Short));
+    assert_eq!(rejected_for(&out, 2), None, "{out:?}");
+    assert_eq!(
+        cancelled_with(&out, CancelReason::ReduceOnly),
+        vec![take_profit]
+    );
+    r.step(t, order(MM, 302, PERP, Side::Buy, 9_950, 5, Tif::Ioc));
+    assert_eq!(legs_of(&r, PERP), (0, -4));
+}
+
 /// ADR 0028: a liquidation closes net exposure on the larger leg and never
 /// touches the smaller one.
 #[test]

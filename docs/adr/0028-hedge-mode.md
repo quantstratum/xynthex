@@ -68,8 +68,11 @@ In hedge mode an order on a derivative names its side, `positionSide`
   rules of ADR 0023 against the leg. One that rests is refused when it is
   larger than the leg less the other resting closes; one that executes at
   once (market, IOC, FOK) only when it is larger than the leg, so a stop
-  is not refused because a take profit rests. After each input the
-  resting closes are trimmed to what is left.
+  is not refused because a take profit rests. A trigger's child that
+  rests is bounded in the same way, and the older closes it leaves
+  uncovered are cancelled. Resting closes are trimmed to what is left
+  after the order, after each trigger child and after each liquidation,
+  so a later fill of the same input never opens the other leg.
   `reduceOnly` is accepted on a closing order, where it changes nothing,
   and refused on an opening one.
 - Post only, IOC and FOK do not change.
