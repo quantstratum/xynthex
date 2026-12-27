@@ -3520,8 +3520,11 @@ describe('the sent order is matched by session and ClOrdId', () => {
     const reason = [
       ...screen.getByLabelText('order history').querySelectorAll('tbody tr span'),
     ].find((e) => e.textContent.includes('BookRefused'));
-    // History keeps the S1 name only (no sub-reason): the generic text.
-    expect(reason?.getAttribute('title')).toBe('The book refused the order');
+    // With the book's own word beside it, and that word's text (QA N128).
+    expect(reason?.textContent).toContain('BookRefused (InsufficientLiquidity)');
+    expect(reason?.getAttribute('title')).toBe(
+      'Not enough resting liquidity to fill it now; try a smaller size or a limit order that can rest',
+    );
   });
 
   it("a second session's ClOrdId 1 does not change the first session's row", () => {
