@@ -669,8 +669,9 @@ pub fn restore_account_carry(cfg: &mut ServeConfig) -> Vec<String> {
         .as_deref()
         .map(read_kept)
         .unwrap_or_default();
-    cfg.previous_run = Some(carry.previous_run());
-    crate::account_carry::restore(&mut cfg.scenario, &carry, &kept)
+    let warnings = crate::account_carry::restore(&mut cfg.scenario, &carry, &kept);
+    cfg.previous_run = Some(carry.previous_run(&cfg.scenario));
+    warnings
 }
 
 /// The account carry of a run that ended (ADR 0026): every external
@@ -695,6 +696,7 @@ fn account_carry_of(
         .map(read_kept)
         .unwrap_or_default();
     crate::account_carry::AccountCarry::of_ledger(
+        scenario,
         run_id,
         live.venue.references().index(),
         ledger,

@@ -140,6 +140,7 @@ impl AccountSink for HistorySink {
                 index: c.index,
                 kind: c.kind.name().to_owned(),
                 symbol: c.symbol.clone(),
+                position_side: c.leg.map(|l| crate::render::position_side(l).to_owned()),
                 t,
                 lots: c.lots,
                 price: c.price.map(|p| p.to_string()),

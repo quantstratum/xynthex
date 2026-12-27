@@ -29,9 +29,10 @@ pub enum IngressSession {
     /// A trigger command (class 3 at `t_adm + L`, as an order command;
     /// XM8-15b). Its owner and account are replaced by the session's.
     Trigger(TriggerCommand),
-    /// Set the position mode of the session's account (ADR 0028; class 0
-    /// at `t_adm + L`). Of two items of one session admitted together,
-    /// the mode goes before the commands of its instant.
+    /// Set the position mode of the session's account (ADR 0028; class 3
+    /// at `t_adm + L`, as an order command): it goes after the commands the
+    /// session sent before it and before those it sent after it, also when
+    /// one drain admits them all.
     PositionMode {
         /// Hedge mode, or one way.
         hedge: bool,
@@ -44,8 +45,7 @@ impl SessionItem for IngressSession {
     fn kind(&self) -> SessionKind {
         match self {
             Self::Open { .. } => SessionKind::Open,
-            Self::Command(_) | Self::Trigger(_) => SessionKind::Command,
-            Self::PositionMode { .. } => SessionKind::Control,
+            Self::Command(_) | Self::Trigger(_) | Self::PositionMode { .. } => SessionKind::Command,
             Self::Close(_) => SessionKind::Close,
         }
     }

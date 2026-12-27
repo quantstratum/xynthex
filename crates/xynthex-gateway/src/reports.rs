@@ -110,8 +110,9 @@ pub struct OpenOrder {
 /// Settlements an account snapshot keeps, the latest (XM8-18).
 pub const MAX_SETTLED: usize = 64;
 
-/// One position closed by its instrument's expiry (XM8-18): the account's
-/// row of a settlement record, with the record's input; or a carried
+/// One position closed by its instrument's expiry (XM8-18), or one leg of
+/// it for a hedged account (ADR 0028): the account's row of a settlement
+/// record, with the record's input; or a carried
 /// position settled at the run change (ADR 0026), told at `t_0`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
@@ -124,12 +125,15 @@ pub struct Settled {
     /// The instrument; `InstrumentId(0)` for a position settled at the
     /// run change, which this run does not list.
     pub instrument: InstrumentId,
+    /// The leg closed, for a hedged account's.
+    pub leg: Option<PositionSide>,
     /// The position closed, in lots, signed.
     pub lots: i64,
     /// The settlement price `A_T`; at the run change, the index the
     /// previous run ended at.
     pub price: xynthex_types::Decimal,
-    /// The cash moved to the account, in quanta (negative when paid).
+    /// The cash moved to the account, in quanta (negative when paid); for a
+    /// leg what it settled for on its own.
     pub cash: i128,
     /// The symbol of a carried position settled at the run change (ADR
     /// 0026); `None` for an expiry in this run.
@@ -258,7 +262,8 @@ pub struct Record {
     /// For an `AdlClose`: the side of the position before the close.
     pub position_side: Option<Side>,
     /// For a `Fill`, an `AdlClose` or a `CarriedLegs` of a hedged account's
-    /// derivative (ADR 0028): its legs after the output.
+    /// derivative (ADR 0028): its legs after the output. For a `Carried`
+    /// whose legs follow in the same input, those.
     pub legs: Option<LegLots>,
     /// For a trigger report of a known trigger (`Accepted`, `Fired`,
     /// `Cancelled`, `Deferred`): the trigger, so an edge renders its
@@ -1423,9 +1428,8 @@ impl Reports {
 
     /// The routes of one output: one per external account it concerns. An
     /// expiry concerns each account with a settlement row, and each hedged
-    /// one whose matched pair it closed (ADR 0028), which has none; its
-    /// record holds that account's rows only, and a pair's settlement no
-    /// row.
+    /// one whose matched pair it closed (ADR 0028), which has none but its
+    /// legs; its record holds that account's rows and legs only.
     fn routes(
         &mut self,
         dir: &impl SessionDirectory,
@@ -1436,24 +1440,21 @@ impl Reports {
             let mut accounts: BTreeSet<AccountId> = BTreeSet::new();
             for s in &expiry.settlements {
                 accounts.extend(s.rows.iter().map(|r| r.account));
-                accounts.extend(
-                    self.legs
-                        .iter()
-                        .filter(|((_, i), legs)| *i == s.instrument && !legs.is_flat())
-                        .map(|((account, _), _)| *account),
-                );
             }
+            accounts.extend(expiry.legs.iter().map(|l| l.account));
             return accounts
                 .into_iter()
                 .filter(|a| dir.store(*a).is_some())
                 .map(|account| {
                     let mut own = expiry.clone();
+                    own.legs.retain(|l| l.account == account);
+                    let legs = &own.legs;
                     own.settlements.retain_mut(|s| {
                         s.rows.retain(|r| r.account == account);
                         // Settled: the position on the expired instrument is closed.
                         self.positions.remove(&(account, s.instrument));
-                        let legs = self.legs.remove(&(account, s.instrument));
-                        !s.rows.is_empty() || legs.is_some_and(|l| !l.is_flat())
+                        self.legs.remove(&(account, s.instrument));
+                        !s.rows.is_empty() || legs.iter().any(|l| l.instrument == s.instrument)
                     });
                     let routed = Routed {
                         account,
@@ -1486,7 +1487,25 @@ impl Reports {
         let request = self.requests.remove(&seq);
         let outputs: Vec<&VenueOutput> = outputs.into_iter().collect();
         self.expiry_input = outputs.iter().any(|o| matches!(o, VenueOutput::Expiry(_)));
-        for (index, out) in outputs.into_iter().enumerate() {
+        for (index, out) in outputs.iter().copied().enumerate() {
+            // A carried net position that a hedged account holds as legs:
+            // its `CarriedLegs` comes later in this input, and a view shows
+            // those. Its spot position has none and is shown as it is.
+            if let VenueOutput::Carried(c) = out
+                && self.hedged.contains(&c.account)
+            {
+                self.routed_legs = outputs.iter().find_map(|o| match o {
+                    VenueOutput::CarriedLegs(l)
+                        if (l.account, l.instrument) == (c.account, c.instrument) =>
+                    {
+                        Some(LegLots {
+                            long: l.long.0,
+                            short: l.short.0,
+                        })
+                    }
+                    _ => None,
+                });
+            }
             for (routed, own) in self.routes(dir, out, request.as_ref()) {
                 self.append_and_route(dir, seq, t, index, &own, routed, request.as_ref());
             }
@@ -1565,7 +1584,7 @@ impl Reports {
             if let VenueOutput::Expiry(e) = &record.output {
                 let kept = self.settled.entry(routed.account).or_default();
                 for st in &e.settlements {
-                    for row in &st.rows {
+                    for row in e.closed(st) {
                         if kept.len() == MAX_SETTLED {
                             kept.pop_front();
                         }
@@ -1574,9 +1593,10 @@ impl Reports {
                             seq,
                             t,
                             instrument: st.instrument,
+                            leg: row.leg,
                             lots: row.q,
                             price: st.price,
-                            cash: row.transfer,
+                            cash: row.amount,
                             at_run_start: None,
                         });
                     }
@@ -1593,6 +1613,7 @@ impl Reports {
                     seq,
                     t,
                     instrument: InstrumentId(0),
+                    leg: None,
                     lots: c.q,
                     price: c.price,
                     cash: c.cash,
@@ -1739,6 +1760,7 @@ mod tests {
             fixings: Vec::new(),
             carried: None,
             stale_count: 0,
+            legs: Vec::new(),
             settlements: vec![
                 settlement(3, vec![row(1, 2), row(9, -2)]),
                 settlement(4, vec![row(2, -1), row(9, 1)]),
@@ -1787,6 +1809,7 @@ mod tests {
                 fixings: Vec::new(),
                 carried: None,
                 stale_count: 0,
+                legs: Vec::new(),
                 settlements: vec![SettlementRecord {
                     seq: Seq(seq),
                     t: SimTime(seq),
@@ -1814,6 +1837,7 @@ mod tests {
                 seq: 7,
                 t: SimTime(7),
                 instrument: InstrumentId(3),
+                leg: None,
                 lots: 10,
                 price,
                 cash: 100_000_000,
@@ -1905,6 +1929,7 @@ mod tests {
                 seq: 1,
                 t: SimTime(5),
                 instrument: InstrumentId(0),
+                leg: None,
                 lots: 3,
                 price,
                 cash: 1_030_000,
@@ -2278,6 +2303,7 @@ mod tests {
             fixings: Vec::new(),
             carried: None,
             stale_count: 0,
+            legs: Vec::new(),
             settlements: vec![SettlementRecord {
                 seq: Seq(2),
                 t: SimTime(2),
@@ -2298,6 +2324,99 @@ mod tests {
         assert_eq!(snap.positions.get(&future), None, "settled: closed");
         assert_eq!(snap.positions.get(&perp), Some(&-3));
         assert_eq!((snap.seq, snap.acct_seq), (2, 2));
+    }
+
+    /// ADR 0028: a hedged account's carried derivative says its legs follow
+    /// in the input, so a view shows those, and its carried spot position
+    /// has none; the expiry of a matched pair is a settled row a leg.
+    #[test]
+    fn a_hedged_accounts_carry_and_expiry_go_by_leg() {
+        use xynthex_core::ledger::{CarriedLegs, CarriedPosition, LegSettlement, SettlementRecord};
+        use xynthex_core::lifecycle::ExpiryRecord;
+        use xynthex_types::{Decimal, Seq};
+        let account = AccountId(1);
+        let dir = OneSession {
+            account,
+            store: Arc::new(AccountStore::new(64)),
+        };
+        let mut reports = Reports::new();
+        reports.set_hedged([account]);
+        let (spot, future, pair) = (InstrumentId(0), InstrumentId(7), InstrumentId(8));
+        let net = |instrument, q| {
+            VenueOutput::Carried(CarriedPosition {
+                account,
+                instrument,
+                q,
+                basis: 0,
+            })
+        };
+        let legs = |instrument, long, short| {
+            VenueOutput::CarriedLegs(CarriedLegs {
+                account,
+                instrument,
+                long: (long, 0),
+                short: (short, 0),
+            })
+        };
+        let carried = [
+            net(spot, 5),
+            net(future, 2),
+            legs(future, 3, -1),
+            legs(pair, 1, -1),
+        ];
+        reports.on_committed(&dir, 1, SimTime(1), &carried);
+        let told: Vec<_> = dir
+            .store
+            .replay(1, 10)
+            .records
+            .iter()
+            .map(|r| r.legs.map(|l| (l.long, l.short)))
+            .collect();
+        assert_eq!(told, [None, Some((3, -1)), Some((3, -1)), Some((1, -1))]);
+
+        let leg = |leg, q, transfer| LegSettlement {
+            account,
+            instrument: pair,
+            leg,
+            q,
+            basis: 0,
+            transfer,
+            realised: transfer,
+        };
+        let expiry = VenueOutput::Expiry(ExpiryRecord {
+            expiry: SimTime(2),
+            price: Decimal::ONE,
+            samples: 1,
+            fixings: Vec::new(),
+            carried: None,
+            stale_count: 0,
+            settlements: vec![SettlementRecord {
+                seq: Seq(2),
+                t: SimTime(2),
+                instrument: pair,
+                expiry: SimTime(2),
+                price: Decimal::ONE,
+                rows: Vec::new(),
+            }],
+            legs: vec![
+                leg(PositionSide::Long, 1, 20),
+                leg(PositionSide::Short, -1, -10),
+            ],
+        });
+        reports.on_committed(&dir, 2, SimTime(2), [&expiry]);
+        let snap = reports.snapshot_of(&dir, account).unwrap();
+        assert_eq!(
+            snap.settled
+                .iter()
+                .map(|s| (s.instrument, s.leg, s.lots, s.cash))
+                .collect::<Vec<_>>(),
+            [
+                (pair, Some(PositionSide::Long), 1, 20),
+                (pair, Some(PositionSide::Short), -1, -10),
+            ]
+        );
+        assert!(!snap.legs.contains_key(&pair));
+        assert!(snap.legs.contains_key(&future));
     }
 
     /// Two sessions of one account (XM8-15b): which are live is set by

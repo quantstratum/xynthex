@@ -47,8 +47,10 @@ the sum of the realised amounts of the legs.
 ### 2. The mode
 
 Per account: `oneWay` (default) or `hedge`. It is changed by a taped
-input and refused while the account has an open position, a live order or
-an open trigger, with a reason for each. It is kept between runs. It
+input and refused while the account has an open derivative position, or a
+live order or an open trigger on a derivative, with a reason for each. The
+spot balance, and orders and triggers on the spot book, do not count: they
+name no leg in either mode. It is kept between runs. It
 applies to perpetuals, futures and options; spot has no legs. Agents and
 RL accounts stay one way.
 
@@ -106,6 +108,9 @@ second margin path in both rules.
   so it never goes below zero. The smaller leg is not touched.
 - Funding and settlement move the net amount. The long leg's part is
   computed and rounded; the short leg takes the rest, so they add up.
+- An expiry is told by leg: a row per open leg with the leg's own result,
+  a matched pair's included. The rows add up to what the legs earned, not
+  to the cash moved at the expiry (section 1).
 - A fill's fee goes to the leg its order names.
 
 ### 6. Carry between runs
@@ -115,6 +120,12 @@ position, in version 4 of the manifest's carry block, written only when a
 declared account is in hedge mode. A leg whose instrument expired
 between runs goes with its net position, whose settlement is all the cash
 that was owed. The mode is carried too, with or without positions.
+
+The previous run's realised total is the legs', plus what the net
+positions realised before the mode was set. Those of a net position would
+count the profit of a pair opened in one run and closed in the next twice.
+For a leg pair the next run does not list, the difference (the net basis
+less the two legs') is added, since no later run counts it.
 
 ### 7. Protocols
 

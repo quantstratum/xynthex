@@ -8,8 +8,8 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use rust_decimal_macros::dec;
 use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
 use xynthex_core::ledger::{
-    Asset, Cause, Fill, Ledger, LedgerAccount, LedgerError, LedgerInput, Refs, SettlementRow, Side,
-    replay_journal,
+    Asset, Cause, Fill, Ledger, LedgerAccount, LedgerError, LedgerInput, PositionSide, Refs,
+    SettlementRow, Side, replay_journal,
 };
 use xynthex_types::{
     AccountId, AssetCode, CashQ, CashQuantum, DatedTerms, Decimal, ExecId, FeeScheduleId,
@@ -212,6 +212,90 @@ fn apply(l: &mut Ledger, input: &LedgerInput) -> xynthex_core::ledger::Applied {
     let out = l.apply(input).unwrap();
     l.check_zero_sum().unwrap();
     out
+}
+
+/// ADR 0028: a settlement tells each open leg of a hedged account, a
+/// matched pair's included, and the legs' amounts are what the ledger earned
+/// since they opened: the net row leaves out what the crossing realised.
+#[test]
+fn a_settlement_tells_each_open_leg_of_a_hedged_account() {
+    let trade = |l: &mut Ledger, id, instrument, side, price, n, leg| {
+        let LedgerInput::Fill(f) = fill(id, instrument, B, A, side, price, n) else {
+            unreachable!()
+        };
+        apply(
+            l,
+            &LedgerInput::Fill(Fill {
+                taker_leg: Some(leg),
+                ..f
+            }),
+        );
+    };
+    let told = |out: &xynthex_core::ledger::Applied| -> Vec<_> {
+        out.settled_legs
+            .iter()
+            .map(|s| (s.account, s.leg, s.q, s.transfer, s.realised))
+            .collect()
+    };
+    use PositionSide::{Long, Short};
+    // One lot is 10 XYZ. A long of 2 from 100 and a short of 1 from 110.
+    let mut l = ledger();
+    l.set_hedged(A, true).unwrap();
+    trade(&mut l, 1, FUT10, Side::Buy, 10_000, 2, Long);
+    trade(&mut l, 2, FUT10, Side::Sell, 11_000, 1, Short);
+    let crossed = l.position(A, FUT10).realised;
+    assert_eq!(crossed, 100_000_000);
+    let out = apply(&mut l, &settle(3, FUT10, dec!(120)));
+    let usdc = 1_000_000;
+    assert_eq!(
+        told(&out),
+        [
+            (A, Long, 2, 400 * usdc, 400 * usdc),
+            (A, Short, -1, -100 * usdc, -100 * usdc),
+        ]
+    );
+    let net = out.settlement.unwrap().rows[0];
+    assert_eq!((net.account, net.q, net.transfer), (A, 1, 200 * usdc));
+    assert_eq!(crossed + net.transfer, 300 * usdc, "what the legs earned");
+    assert_eq!(l.legs(A, FUT10).long.realised, 400 * usdc);
+
+    // A matched pair: no net row, two legs.
+    let mut l = ledger();
+    l.set_hedged(A, true).unwrap();
+    trade(&mut l, 1, FUT10, Side::Buy, 10_000, 1, Long);
+    trade(&mut l, 2, FUT10, Side::Sell, 11_000, 1, Short);
+    let out = apply(&mut l, &settle(3, FUT10, dec!(120)));
+    assert_eq!(
+        told(&out),
+        [
+            (A, Long, 1, 200 * usdc, 200 * usdc),
+            (A, Short, -1, -100 * usdc, -100 * usdc),
+        ]
+    );
+    let rows = out.settlement.unwrap().rows;
+    assert!(rows.iter().all(|r| r.account != A), "{rows:?}");
+
+    // An option's leg is told its exercise cash, as a net position is: 10
+    // USDC a unit in the money, 0.1 XYZ a contract.
+    let mut l = ledger();
+    l.set_hedged(A, true).unwrap();
+    trade(&mut l, 1, CALL, Side::Buy, 300, 2, Long);
+    trade(&mut l, 2, CALL, Side::Sell, 400, 1, Short);
+    let out = apply(&mut l, &settle(3, CALL, dec!(110)));
+    let cash: Vec<_> = out.settled_legs.iter().map(|s| s.transfer).collect();
+    assert_eq!(cash, [2 * usdc, -usdc]);
+    let premium: Vec<_> = out
+        .settled_legs
+        .iter()
+        .map(|s| s.transfer - s.realised)
+        .collect();
+    assert_eq!(premium, [600_000, -400_000], "the bases");
+
+    // A one way account has none.
+    let mut l = ledger();
+    apply(&mut l, &fill(1, FUT10, B, A, Side::Buy, 10_000, 1));
+    let out = apply(&mut l, &settle(2, FUT10, dec!(120)));
+    assert!(out.settled_legs.is_empty());
 }
 
 #[test]

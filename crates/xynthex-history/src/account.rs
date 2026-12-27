@@ -34,12 +34,41 @@ CREATE TABLE IF NOT EXISTS cash(
   account INTEGER NOT NULL, run_id TEXT NOT NULL, seq INTEGER NOT NULL,
   idx INTEGER NOT NULL, kind TEXT NOT NULL, symbol TEXT NOT NULL,
   t INTEGER NOT NULL, lots INTEGER NOT NULL, price TEXT, amount TEXT NOT NULL,
-  UNIQUE(account, run_id, seq, idx, kind, symbol));
+  position_side TEXT NOT NULL DEFAULT '',
+  UNIQUE(account, run_id, seq, idx, kind, symbol, position_side));
 CREATE INDEX IF NOT EXISTS cash_age ON cash(account);
 CREATE TABLE IF NOT EXISTS account_runs(
   account INTEGER NOT NULL, run_id TEXT NOT NULL, latest INTEGER NOT NULL DEFAULT 0,
   pruned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, run_id)) WITHOUT ROWID;
 ";
+
+/// Adds `cash.position_side` (ADR 0028) to a file written before it: a
+/// hedged account's expiry has a row per leg, which the old unique key would
+/// take for one. The table is copied, rows and row ids, in one transaction;
+/// the schema version does not move, since an earlier build reads and writes
+/// the new table as it did the old one.
+pub(crate) fn add_position_side(conn: &Connection) -> Result<(), HistoryError> {
+    let old: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cash')
+           AND NOT EXISTS(SELECT 1 FROM pragma_table_info('cash') WHERE name = 'position_side')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !old {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("ALTER TABLE cash RENAME TO cash_before; DROP INDEX IF EXISTS cash_age;")?;
+    tx.execute_batch(TABLES)?;
+    tx.execute_batch(
+        "INSERT INTO cash(rowid, account, run_id, seq, idx, kind, symbol, t, lots, price, amount)
+           SELECT rowid, account, run_id, seq, idx, kind, symbol, t, lots, price, amount
+           FROM cash_before ORDER BY rowid;
+         DROP TABLE cash_before;",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
 
 /// The default number of fill rows, and of cash rows, kept per account
 /// across runs (`history.retention.account_rows`): past it the oldest go.
@@ -132,6 +161,9 @@ pub struct CashRow {
     pub kind: String,
     /// The instrument's symbol.
     pub symbol: String,
+    /// `long` or `short` for a leg of a hedged account settled at its
+    /// expiry (ADR 0028), a row per open leg; `None` for a net amount.
+    pub position_side: Option<String>,
     /// The input's time, absolute simulated ns.
     pub t: u64,
     /// The position, lots, signed: held at the funding, or closed by the
@@ -139,7 +171,9 @@ pub struct CashRow {
     pub lots: i64,
     /// A settlement's price, decimal; `None` for funding.
     pub price: Option<String>,
-    /// The cash moved to the account in quanta (negative: paid).
+    /// The cash moved to the account in quanta (negative: paid); for a leg
+    /// what it settled for on its own, which with the realised amounts of
+    /// its fills adds up to what it earned.
     pub amount: i128,
 }
 
@@ -258,8 +292,8 @@ pub(crate) fn apply(
             for c in cash {
                 conn.prepare_cached(
                     "INSERT OR IGNORE INTO cash(account, run_id, seq, idx, kind, symbol, t, lots,
-                       price, amount)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                       price, amount, position_side)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 )?
                 .execute(params![
                     c.account,
@@ -271,7 +305,8 @@ pub(crate) fn apply(
                     int(c.t)?,
                     c.lots,
                     c.price,
-                    c.amount.to_string()
+                    c.amount.to_string(),
+                    c.position_side.as_deref().unwrap_or_default()
                 ])?;
                 conn.prepare_cached(
                     "INSERT OR IGNORE INTO account_runs(account, run_id) VALUES (?1, ?2)",
@@ -505,8 +540,8 @@ pub(crate) fn cash(
     run_id: &str,
 ) -> Result<Vec<CashRow>, HistoryError> {
     let mut q = conn.prepare_cached(
-        "SELECT seq, idx, kind, symbol, t, lots, price, amount FROM cash
-         WHERE account = ?1 AND run_id = ?2 ORDER BY seq, idx, kind, symbol",
+        "SELECT seq, idx, kind, symbol, t, lots, price, amount, position_side FROM cash
+         WHERE account = ?1 AND run_id = ?2 ORDER BY seq, idx, kind, symbol, position_side",
     )?;
     q.query_map(params![account, run_id], |r| {
         Ok((
@@ -518,6 +553,7 @@ pub(crate) fn cash(
             r.get::<_, i64>(5)?,
             r.get::<_, Option<String>>(6)?,
             r.get::<_, String>(7)?,
+            r.get::<_, String>(8)?,
         ))
     })?
     .map(|r| {
@@ -529,6 +565,7 @@ pub(crate) fn cash(
                 .map_err(|_| HistoryError::Corrupt(format!("index {}", v.1)))?,
             kind: v.2,
             symbol: v.3,
+            position_side: Some(v.8).filter(|s| !s.is_empty()),
             t: uint(v.4)?,
             lots: v.5,
             price: v.6,

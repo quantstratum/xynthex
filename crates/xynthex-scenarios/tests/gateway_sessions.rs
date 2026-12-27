@@ -1594,6 +1594,69 @@ mod reports {
         }
     }
 
+    /// ADR 0028: a mode change takes its place among the session's commands,
+    /// also when one drain admits them all: after those sent before it and
+    /// before those sent after it, on the tape and so in a replay.
+    #[test]
+    fn a_position_mode_change_keeps_its_place_among_the_commands() {
+        let (ingress, registry) =
+            Registry::with_ingress(IngressLimits::default(), START, (), accounts());
+        let r = Arc::clone(&registry);
+        let mut logon: Option<PendingLogon> = None;
+        let mut open: Vec<GatewaySession> = Vec::new();
+        let mut steps = 0;
+        let step: Box<dyn FnMut()> = Box::new(move || {
+            steps += 1;
+            if steps == 2 {
+                logon = Some(r.logon(auth(MM), None).unwrap());
+            }
+            let Some(answer) = logon.as_ref().and_then(PendingLogon::try_answer) else {
+                return;
+            };
+            logon = None;
+            let LogonOutcome::Opened(s) = answer else {
+                panic!("not opened")
+            };
+            // One step: nothing is drained between them.
+            s.command(new(&s, 1, Side::Sell, 5, 10_000), RequestRef::default())
+                .unwrap();
+            s.position_mode(true, RequestRef::default()).unwrap();
+            s.command(new(&s, 2, Side::Sell, 5, 10_000), RequestRef::default())
+                .unwrap();
+            s.position_mode(false, RequestRef::default()).unwrap();
+            open.push(s);
+        });
+        let tape = run_on_accounts(
+            ingress,
+            &[(MM, 2), (ARB, 2)],
+            60_000,
+            step,
+            InlineHub::new(Arc::clone(&registry)),
+        );
+        let sent: Vec<_> = tape
+            .inputs
+            .iter()
+            .filter_map(|(_, key, i)| match i {
+                VenueInput::Order(xynthex_core::exchange::CoreInput::Order(OrderCommand::New(
+                    o,
+                ))) => Some((key.t, key.class, format!("order {}", o.cl_ord_id.0))),
+                VenueInput::PositionMode(c) => {
+                    Some((key.t, key.class, format!("hedge {}", c.hedge)))
+                }
+                _ => None,
+            })
+            .collect();
+        let names: Vec<&str> = sent.iter().map(|(_, _, n)| n.as_str()).collect();
+        assert_eq!(names, ["order 1", "hedge true", "order 2", "hedge false"]);
+        assert!(sent.iter().all(|(_, class, _)| *class == 3), "{sent:?}");
+        assert!(sent.is_sorted_by_key(|(t, _, _)| *t), "{sent:?}");
+        let modes = outputs(&tape)
+            .iter()
+            .filter(|o| matches!(o, VenueOutput::PositionModeChanged(_)))
+            .count();
+        assert_eq!(modes, 2, "the resting spot orders hold nothing");
+    }
+
     /// S6 item 3: an order whose owner session closed (without cancel on
     /// disconnect) keeps reporting, to every live session of its account,
     /// and its records stay in the store.

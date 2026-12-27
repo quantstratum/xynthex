@@ -1819,7 +1819,7 @@
           "Account"
         ],
         "summary": "Set the account's position mode",
-        "description": "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order on a derivative and no open trigger can change it, whatever session they are of; the spot balance does not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
+        "description": "Changes how the account holds derivatives: `oneWay` or `hedge` (any case). Only an account with no derivative position, no live order and no open trigger on a derivative can change it, whatever session they are of; the spot balance, orders and triggers do not matter. Setting the mode it already has is a 200. Goes through your account's REST session as an order does and counts against the same rate limit; every WebSocket order connection of the account hears `positionModeChanged`. The mode stays from run to run. FIX and SBE cannot name a leg: while the account is in hedge mode their orders on derivatives are rejected.",
         "operationId": "setPositionMode",
         "requestBody": {
           "content": {
@@ -1916,7 +1916,7 @@
             }
           },
           "409": {
-            "description": "The account cannot change its mode now: `OpenPosition` (a derivative position is open), `LiveOrder` (an order on a derivative is live), `OpenTrigger` (a trigger is open); the mode stays as it was. Or the session: `SessionLimit`, `SessionNotOpen`, `RunEnded`.",
+            "description": "The account cannot change its mode now: `OpenPosition` (a derivative position is open), `LiveOrder` (an order on a derivative is live), `OpenTrigger` (a trigger on a derivative is open); the mode stays as it was. Or the session: `SessionLimit`, `SessionNotOpen`, `RunEnded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5763,7 +5763,7 @@
             "items": {
               "type": "object"
             },
-            "description": "The reports, in order: each cancelled order's `orderDone` (reason\n`massCancel`) and trigger's `triggerCancelled`, then the\n`massCancelReport` or `massCancelRejected`; or the edge's\n`edgeReject`."
+            "description": "The reports, in order: each cancelled order's `orderDone` (reason\n`massCancel`) and trigger's `triggerCancelled`, then the\n`massCancelReport` or `massCancelRejected`; or the edge's\n`edgeReject`. `reqRef` and `reqSession` are on the last report, not\non each `orderDone`."
           }
         }
       },
@@ -5972,7 +5972,7 @@
             "items": {
               "type": "object"
             },
-            "description": "The reports, in order: `orderAccepted`, `fill`, `orderDone`,\n`orderReplaced`, `triggerAccepted`, `triggerCancelled`, the\nrejections, or the edge's `edgeReject`. `reqRef` is the request's\nnumber in the REST session."
+            "description": "The reports, in order: `orderAccepted`, `fill`, `orderDone`,\n`orderReplaced`, `triggerAccepted`, `triggerCancelled`, the\nrejections, or the edge's `edgeReject`. `reqRef` is the request's\nnumber in the REST session. An `orderDone` carries `reqRef` and\n`reqSession` only when a request ended the order (a cancel): that\nrequest's number, and the session that sent it."
           }
         }
       },
@@ -6910,7 +6910,7 @@
       },
       "SettledRow": {
         "type": "object",
-        "description": "A position closed by its instrument's expiry, or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`).",
+        "description": "A position closed by its instrument's expiry (one row per open leg for an account in hedge mode, with `positionSide`), or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`).",
         "required": [
           "seq",
           "t",
@@ -6934,6 +6934,10 @@
             "description": "The instrument id; `0` for a position settled at the run change\n(this run does not list its instrument: `atRunStart` names it).",
             "minimum": 0
           },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg closed, `long` or `short`, for an account in hedge mode\n(ADR 0028); absent otherwise."
+          },
           "lots": {
             "$ref": "#/components/schemas/I64",
             "description": "The position closed, in lots, signed (its side)."
@@ -6944,7 +6948,7 @@
           },
           "cash": {
             "$ref": "#/components/schemas/I128",
-            "description": "The cash it moved to the account, in quanta (negative when paid).\nAt the run change it is already in the run's opening balance."
+            "description": "The cash it moved to the account, in quanta (negative when paid).\nFor a leg, what it settled for on its own: a future's profit or loss\nagainst the leg's entry, an option's exercise cash. The rows of both\nlegs of a future can add up to more or less than the cash moved: a\nfill that opened a leg against the other one already moved the\ndifference. At the run change it is already in the run's opening balance."
           },
           "atRunStart": {
             "type": "string",

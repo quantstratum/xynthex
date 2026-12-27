@@ -569,8 +569,9 @@ section 6).
 **Hedge mode** (ADR 0028). `VenueInput::PositionMode { account, hedge }`
 sets an external account's mode, answered by `PositionModeChanged` or
 `PositionModeRejected` (`UnknownAccount`, `OpenPosition`, `LiveOrder`,
-`OpenTrigger`). A `New` or a trigger on a derivative then names its leg;
-one that names none, or names one on a one way account or on spot, is
+`OpenTrigger`; an order or a trigger on spot does not hold the mode). It
+is a class 3 input, in the order of the session's commands. A `New` or a
+trigger on a derivative then names its leg; one that names none, or names one on a one way account or on spot, is
 rejected with `PositionSide`. A close of a leg follows the reduce only
 rules against that leg.
 

@@ -561,6 +561,31 @@ pub struct SettlementRow {
     pub realised: i128,
 }
 
+/// One leg of a hedged account closed by a settlement (ADR 0028), a matched
+/// pair's included. The account's `transfer` and `realised` over both legs
+/// are not its [`SettlementRow`]'s for a future: an opening fill that
+/// crossed the other leg realised part of the net position already, and no
+/// leg did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LegSettlement {
+    /// The account.
+    pub account: AccountId,
+    /// The instrument.
+    pub instrument: InstrumentId,
+    /// The leg.
+    pub leg: PositionSide,
+    /// Its lots before the settlement, signed.
+    pub q: i64,
+    /// Its basis before the settlement, in quanta.
+    pub basis: i128,
+    /// What it is settled for, as [`SettlementRow::transfer`] of a position
+    /// of its own: the realised amount for a future, the exercise cash for
+    /// an option.
+    pub transfer: i128,
+    /// The realised amount added to its counter, in quanta.
+    pub realised: i128,
+}
+
 /// The ledger's record of a settlement. The record of ECON 9 step 2
 /// (fixing count, fixings hash, staleness) belongs to the driver.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -605,6 +630,9 @@ pub struct Applied {
     pub fill: Option<FillRecord>,
     /// The settlement record, for a settlement.
     pub settlement: Option<SettlementRecord>,
+    /// The legs a settlement closed, in account order, the long one first;
+    /// empty with no hedged account (ADR 0028).
+    pub settled_legs: Vec<LegSettlement>,
     /// True if the input was an identical repeat and changed nothing.
     pub duplicate: bool,
 }
@@ -1602,11 +1630,13 @@ impl Ledger {
             }
         }
         let settlement = stage.settlement.clone();
+        let settled_legs = std::mem::take(&mut stage.settled_legs);
         let entries = self.commit(stage, input, record.as_ref())?;
         Ok(Applied {
             entries,
             fill: record,
             settlement,
+            settled_legs,
             duplicate: false,
         })
     }
@@ -2033,8 +2063,20 @@ impl Ledger {
             let long = value_of(held.long.q)?;
             let short = net.checked_sub(long).ok_or_else(over)?;
             let mut legs = *held;
-            for (leg, value) in [(&mut legs.long, long), (&mut legs.short, short)] {
+            for (side, value) in [(PositionSide::Long, long), (PositionSide::Short, short)] {
+                let leg = legs.leg_mut(side);
                 let realised = value.checked_sub(leg.basis).ok_or_else(over)?;
+                if leg.q != 0 {
+                    stage.settled_legs.push(LegSettlement {
+                        account: key.0,
+                        instrument,
+                        leg: side,
+                        q: leg.q,
+                        basis: leg.basis,
+                        transfer: if payoff.is_none() { realised } else { value },
+                        realised,
+                    });
+                }
                 leg.realised = add(leg.realised, realised)?;
                 leg.q = 0;
                 leg.basis = 0;
@@ -2327,6 +2369,7 @@ struct Stage {
     positions: BTreeMap<(AccountId, InstrumentId), Position>,
     legs: BTreeMap<(AccountId, InstrumentId), Legs>,
     settlement: Option<SettlementRecord>,
+    settled_legs: Vec<LegSettlement>,
 }
 
 impl Stage {
