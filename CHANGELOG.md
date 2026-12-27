@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.76] - 2026-12-27
+
 ### Added
 
 - FIX: `PositionEffect (77)` `O` or `C` on a `D` names the leg of a hedged account's order or trigger, and its
