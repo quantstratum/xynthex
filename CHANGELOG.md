@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.72] - 2026-12-27
+
 ### Added
 
 - Core of hedge mode (ADR 0028, issue #35): an account can hold a long and a short in the same derivative, with
