@@ -829,6 +829,9 @@ export function wallAheadNs(at: bigint, nowMs: number): bigint {
   return at - BigInt(Math.trunc(nowMs)) * 1_000_000n;
 }
 
+/** The whole minutes of a span in ns, rounded down. */
+export const wholeMinutes = (ns: bigint): bigint => ns / 60_000_000_000n;
+
 /**
  * A wall instant in Unix ns against the wall clock (`wallNow()` ms):
  * whether it is still ahead, and the distance as `mm:ss`.

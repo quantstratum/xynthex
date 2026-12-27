@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { wallNow } from '../client/serverClock';
 import type { PublicStatus } from '../client/status';
 import type { RunPhase } from '../store/run';
-import { wallAheadNs, wallCountdown } from '../units';
+import { wallAheadNs, wallCountdown, wholeMinutes } from '../units';
 import styles from './App.module.css';
 import ui from './ui.module.css';
 
@@ -32,7 +32,7 @@ export interface RunBrief {
 
 /** In whole minutes: a name that changed each second would be read each second. */
 function endsIn(ns: bigint): string {
-  const min = ns / 60_000_000_000n;
+  const min = wholeMinutes(ns);
   return min < 1n ? 'ends in under 1 min' : `ends in ${String(min)} min`;
 }
 
