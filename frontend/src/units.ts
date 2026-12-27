@@ -728,6 +728,17 @@ export function formatExpiryShort(ns: bigint): string {
 }
 
 /**
+ * An expiry where there is no room for its date: `22 Jan`, with its year
+ * (`25 Jun 28`) when it is neither of this year nor within 365 days.
+ */
+export function formatExpiryBrief(ns: bigint, now: bigint | null): string {
+  const text = formatExpiryShort(ns);
+  if (now === null || ns - now <= 365n * NS_PER_DAY) return text;
+  const { y } = civilFromDays(ns / NS_PER_DAY);
+  return y === civilFromDays(now / NS_PER_DAY).y ? text : `${text} ${two(y % 100n)}`;
+}
+
+/**
  * Whole days from `now` to `then`, rounded down (24 for 24d 22h), 0 once
  * past: the one rule for days to an expiry (the expiry strip and the term
  * structure's axis).

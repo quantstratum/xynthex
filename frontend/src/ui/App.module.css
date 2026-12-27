@@ -55,17 +55,21 @@
 .selector > :last-child {
   color: var(--text-muted);
 }
-/* An option's name gives way before its strike (QA N127). */
-.symbolName {
-  display: inline-flex;
-  min-width: 0;
+/* A dated contract's short name on a phone (QA N130). */
+.symbolBrief {
+  display: none;
 }
-.symbolHead {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.symbolTail {
-  flex: none;
+@media (width < 540px) {
+  .symbolFull {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .symbolBrief {
+    display: inline;
+  }
 }
 .popover {
   position: absolute;

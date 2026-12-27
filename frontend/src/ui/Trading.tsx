@@ -90,7 +90,7 @@ import { fitTabs, onTabKeys, tabProps, useTabRoom } from './tabs';
 import {
   optionPreview,
   optionPreviewOfPremium,
-  optionShortName,
+  contractBrief,
   type OptionPreview,
 } from '../store/optionTicket';
 import { exactGeometry } from './chart/geometry';
@@ -1247,7 +1247,7 @@ export function TicketPanel({
                     ref={sendRef}
                     className={`${ui.button} ${ui.large} ${buy ? ui.buyButton : ui.sellButton}`}
                     disabled={pending || problem !== null}
-                    title={problem ?? undefined}
+                    title={problem ?? (isOption ? i.symbol : undefined)}
                     aria-describedby={
                       [
                         sendProblem === null ? null : 'ticket-problem',
@@ -1261,7 +1261,16 @@ export function TicketPanel({
                   >
                     {/* A value the ticket refuses, for any reason, is left out. */}
                     {buy ? 'Buy' : 'Sell'} {qtyBad === null ? sendQuantity(qty, i.lot) : ''}
-                    {isOption ? optionShortName(i.symbol) : i.symbol}{' '}
+                    {isOption ? (
+                      <>
+                        ·{' '}
+                        <span className={styles.contract}>
+                          {contractBrief(i, market?.simulatedTime() ?? null)}
+                        </span>
+                      </>
+                    ) : (
+                      i.symbol
+                    )}{' '}
                     {ordType === 'market'
                       ? 'at market'
                       : priceBad !== null || sendPrice(price, i.tick) === ''

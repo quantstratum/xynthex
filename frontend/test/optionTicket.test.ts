@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Instrument } from '../src/store/market';
-import { optionPreview, optionShortName } from '../src/store/optionTicket';
+import { contractBrief, optionPreview } from '../src/store/optionTicket';
 import { formatExact, publishedFromWire } from '../src/units';
 
 const opt = (putCall: 'Call' | 'Put') =>
@@ -33,6 +33,20 @@ describe('the option ticket', () => {
   });
 
   it('names the contract shortly', () => {
-    expect(optionShortName('XYZ-20270129-1000-C')).toBe('1000-C');
+    const at = (y: number, m: number, d: number) => BigInt(Date.UTC(y, m - 1, d, 8)) * 1_000_000n;
+    const now = at(2027, 1, 5);
+    const c = (kind: 'Option' | 'Future' | 'Perpetual', symbol: string, expiry: bigint) =>
+      contractBrief({ kind, symbol, expiry }, now);
+    expect(c('Option', 'XYZ-20270129-1000-C', at(2027, 1, 29))).toBe('29 Jan 1000-C');
+    expect(c('Future', 'XYZ-20270625', at(2027, 6, 25))).toBe('25 Jun');
+    expect(c('Future', 'XYZ-20280625', at(2028, 6, 25))).toBe('25 Jun 28');
+    // The next calendar year, within 365 days: no year.
+    expect(
+      contractBrief(
+        { kind: 'Future', symbol: 'XYZ-20280107', expiry: at(2028, 1, 7) },
+        at(2027, 6, 1),
+      ),
+    ).toBe('07 Jan');
+    expect(c('Perpetual', 'XYZ-PERP', 0n)).toBeNull();
   });
 });

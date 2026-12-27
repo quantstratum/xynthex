@@ -43,6 +43,7 @@ import {
   settlementText,
   type PublishedDecimal,
 } from '../units';
+import { contractBrief } from '../store/optionTicket';
 import type { InstrumentId } from '../wire/messages';
 import { chainRows, optionExpiries } from './chainRows';
 import { Clock } from './Clock';
@@ -778,21 +779,19 @@ export function statusLabel(i: Pick<Instrument, 'status'>): string | null {
 }
 
 /**
- * An instrument's name that gives way in its middle (QA N127): on a phone
- * an option keeps its strike and right ("XYZ-20…-1300-C"), which say what
- * is traded. The whole name stays the text read aloud and in the title.
+ * The picker's instrument. On a phone a dated contract takes its short
+ * name ("XYZ 25 Jun", "XYZ 22 Jan 1300-C", QA N127, N130): cut at its end
+ * or by its digits, contracts read the same. The whole name stays the
+ * text read aloud and the button's title.
  */
-function SymbolName({ symbol }: { symbol: string }) {
-  const tail = /-[^-]+-[CP]$/.exec(symbol)?.[0];
-  if (tail === undefined) return <span className={ui.title}>{symbol}</span>;
+function SymbolName({ i, now }: { i: Instrument; now: bigint | null }) {
+  const brief = contractBrief(i, now);
+  if (brief === null) return <span className={ui.title}>{i.symbol}</span>;
   return (
     <span className={`${ui.title} ${styles.symbolName}`}>
-      <span className={ui.srOnly}>{symbol}</span>
-      <span className={styles.symbolHead} aria-hidden="true">
-        {symbol.slice(0, -tail.length)}
-      </span>
-      <span className={styles.symbolTail} aria-hidden="true">
-        {tail}
+      <span className={styles.symbolFull}>{i.symbol}</span>
+      <span className={styles.symbolBrief} aria-hidden="true">
+        <span className={styles.symbolHead}>{i.symbol.split('-')[0]}</span> {brief}
       </span>
     </span>
   );
@@ -849,7 +848,11 @@ function InstrumentSelector({
         }}
       >
         {/* The name is the visible text and what the button does (WCAG 2.5.3, label in name). */}
-        <SymbolName symbol={i?.symbol ?? 'Instruments'} />{' '}
+        {i === undefined ? (
+          <span className={ui.title}>Instruments</span>
+        ) : (
+          <SymbolName i={i} now={market.store.simulatedTime()} />
+        )}{' '}
         {i !== undefined && <span className={ui.badge}>{kindBadge(i)}</span>}
         {/* Not trading: the status as the picker lists it (Halted, Settling, Expired). */}
         {i !== undefined && statusLabel(i) !== null && (
@@ -969,7 +972,9 @@ export function TopBar({
         phase={phase}
         runId={market.welcomeMessage()?.runId ?? null}
         endWall={store.runStatus()?.endWall}
-        mark={note === null ? null : (left) => <RunVerificationMark note={note} left={left} />}
+        mark={(run) =>
+          note === null && run.left === null ? null : <RunVerificationMark note={note} run={run} />
+        }
       />
       <span className={styles.streams}>
         <StreamIndicator

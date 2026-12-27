@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The send button of an option names its expiry ("BUY 1 · 22 Jan 1300-C @ 20.00"): on a phone nothing else
+  on the screen said which one was bought (QA N129).
+- On a phone the header writes a dated contract by its day ("XYZ 25 Jun", "XYZ 22 Jan 1300-C"): cut at its
+  end, every future read the same (QA N130).
+- The run pill opens its popover, with the time left in the run, also when every past run is verified, and
+  its name says the run, its phase and the minutes left (QA N131).
+
 ## [1.2.67] - 2026-12-27
 
 ### Fixed

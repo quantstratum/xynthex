@@ -9,6 +9,7 @@ import {
   exactInt,
   exactMul,
   exactSub,
+  formatExpiryBrief,
   type Exact,
 } from '../units';
 import type { Instrument } from './market';
@@ -70,5 +71,15 @@ export function optionPreviewOfPremium(
   return price === null ? null : previewAt(i, side, premium, price, lots);
 }
 
-/** The ticket's short name of an option: `1000-C` from `XYZ-20270129-1000-C`. */
-export const optionShortName = (symbol: string): string => symbol.split('-').slice(-2).join('-');
+/**
+ * A dated contract without its underlying, as its short name ends:
+ * `29 Jan 1000-C` for an option, `25 Jun` for a future (QA N129, N130);
+ * `null` for the spot book and the perpetual.
+ */
+export function contractBrief(
+  i: Pick<Instrument, 'kind' | 'symbol' | 'expiry'>,
+  now: bigint | null,
+): string | null {
+  const day = i.kind === 'Option' || i.kind === 'Future' ? formatExpiryBrief(i.expiry, now) : null;
+  return i.kind === 'Option' ? `${day ?? ''} ${i.symbol.split('-').slice(-2).join('-')}` : day;
+}
