@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Order history and Account events can be scrolled with the keyboard in a browser that does not make a scrolling area a
+  Tab stop (QA N148).
+
 ## [1.2.77] - 2026-12-27
 
 ### Fixed

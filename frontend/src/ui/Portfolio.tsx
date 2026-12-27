@@ -617,7 +617,14 @@ function OrdersPanel({
           <Bulk orders={orders} market={market} kind="cancel" phase={phase} match={() => true} />
         )}
       </div>
-      <div id={panel} role="tabpanel" className={styles.tableScroll} aria-label={`orders: ${tab}`}>
+      <div
+        id={panel}
+        role="tabpanel"
+        className={styles.tableScroll}
+        aria-label={`orders: ${tab}`}
+        // It scrolls with no control inside: a Tab stop (QA N148).
+        {...(tab === 'history' ? { tabIndex: 0 } : {})}
+      >
         {tab === 'open' ? (
           <OpenOrders orders={orders} market={market} phase={phase} wide />
         ) : tab === 'triggers' ? (
