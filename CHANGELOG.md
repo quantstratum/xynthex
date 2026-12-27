@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.76] - 2026-12-27
+
 ### Added
 
 - FIX: `PositionEffect (77)` `O` or `C` on a `D` names the leg of a hedged account's order or trigger, and its
@@ -25,6 +27,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `GET /api/v1/reference` no longer gives the forward of an expiry that has settled (QA P17).
+- REST: the answer of an order that ends another order of the account at once (a close that leaves a resting reduce
+  only order with nothing to reduce) gave the state of that other order, so a filled order read as cancelled with
+  nothing filled. It is now always that of the order sent; `reports` was right (QA P18).
 
 ## [1.2.75] - 2026-12-27
 
