@@ -79,9 +79,10 @@
 
 pub mod collateral;
 pub mod fees;
+mod legs;
 mod memo;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use xynthex_types::{
     AccountId, AssetCode, BaseQ, CashQ, CashQuantum, Decimal, Exact, ExecId, Factor, InstrumentId,
     InstrumentKind, Lots, OptionRight, Rounding, Seq, SimTime, Ticks, TradeId, TypesError,
@@ -89,6 +90,7 @@ use xynthex_types::{
 };
 
 use fees::FeeSchedule;
+pub use legs::{Legs, PositionSide};
 
 /// Errors of the ledger.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -278,7 +280,7 @@ impl Side {
 
 /// A fill between a resting maker and an aggressing taker (the input
 /// contract for the router, XM2-06).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Fill {
     /// The core input that produced it.
     pub seq: Seq,
@@ -307,10 +309,43 @@ pub struct Fill {
     /// The instrument's mark published at the fill instant, kept for PnL
     /// analytics (ECON 10.3); `None` before the first mark.
     pub mark: Option<Decimal>,
+    /// The leg the maker's order names (ADR 0028), read only for a hedged
+    /// account.
+    pub maker_leg: Option<PositionSide>,
+    /// The leg the taker's order names, likewise.
+    pub taker_leg: Option<PositionSide>,
+}
+
+// The derived form before ADR 0028, with the legs last and only when set:
+// run goldens hash this text.
+impl core::fmt::Debug for Fill {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("Fill");
+        d.field("seq", &self.seq)
+            .field("t", &self.t)
+            .field("trade", &self.trade)
+            .field("maker_exec", &self.maker_exec)
+            .field("taker_exec", &self.taker_exec)
+            .field("instrument", &self.instrument)
+            .field("maker", &self.maker)
+            .field("taker", &self.taker)
+            .field("aggressor", &self.aggressor)
+            .field("price", &self.price)
+            .field("quantity", &self.quantity)
+            .field("index", &self.index)
+            .field("mark", &self.mark);
+        if let Some(maker_leg) = &self.maker_leg {
+            d.field("maker_leg", maker_leg);
+        }
+        if let Some(taker_leg) = &self.taker_leg {
+            d.field("taker_leg", taker_leg);
+        }
+        d.finish()
+    }
 }
 
 /// A per-account flow with the CCP, before rounding (ECON 2.2 rule 4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CcpFlow {
     /// The account; a positive amount is received from the CCP.
     pub account: AccountId,
@@ -318,6 +353,24 @@ pub struct CcpFlow {
     pub instrument: Option<InstrumentId>,
     /// The exact amount in USDC.
     pub amount: Exact,
+    /// For a hedged account, the exact part of its long leg (ADR 0028);
+    /// the short leg takes the rest of the rounded `amount`.
+    pub long: Option<Exact>,
+}
+
+// The derived form before ADR 0028, with the legs last and only when set:
+// run goldens hash this text.
+impl core::fmt::Debug for CcpFlow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("CcpFlow");
+        d.field("account", &self.account)
+            .field("instrument", &self.instrument)
+            .field("amount", &self.amount);
+        if let Some(long) = &self.long {
+            d.field("long", long);
+        }
+        d.finish()
+    }
 }
 
 /// One side of an auto-deleveraging close (ADR 0014 section 5).
@@ -451,6 +504,31 @@ pub enum LedgerInput {
         /// The position.
         position: CarriedPosition,
     },
+    /// The legs of a hedged account carried from the previous run (ADR
+    /// 0028), after the net position they add up to, if it is open. No cash
+    /// moves and their counters start at zero.
+    CarryLegs {
+        /// Input sequence.
+        seq: Seq,
+        /// Instant.
+        t: SimTime,
+        /// The legs.
+        legs: CarriedLegs,
+    },
+}
+
+/// The legs of a hedged account carried from the previous run
+/// ([`LedgerInput::CarryLegs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CarriedLegs {
+    /// The account, in hedge mode.
+    pub account: AccountId,
+    /// The instrument, as listed in this run.
+    pub instrument: InstrumentId,
+    /// Signed lots and basis of the long leg: `q` is not negative.
+    pub long: (i64, i128),
+    /// Signed lots and basis of the short leg: `q` is not positive.
+    pub short: (i64, i128),
 }
 
 /// A position carried from the previous run ([`LedgerInput::Carry`]).
@@ -568,6 +646,11 @@ pub struct Ledger {
     /// Positions of released instruments (ECON 3.10): flat, kept with their
     /// counters to the end of the run.
     closed: BTreeMap<(AccountId, InstrumentId), Position>,
+    /// The accounts in hedge mode (ADR 0028); every other one is one way.
+    hedged: BTreeSet<AccountId>,
+    /// The legs of the hedged accounts, per derivative traded since the
+    /// mode was set. Empty when no account is hedged.
+    legs: BTreeMap<(AccountId, InstrumentId), Legs>,
     /// Memoised pure terms of admission (XM3-18b); not part of the state.
     memo: memo::Memo,
     /// The highest trade id applied: trade ids increase, so every fill at
@@ -642,6 +725,8 @@ impl Ledger {
             instruments: map,
             positions: crate::dirty::Journaled::default(),
             closed: BTreeMap::new(),
+            hedged: BTreeSet::new(),
+            legs: BTreeMap::new(),
             memo: memo::Memo::default(),
             applied_high: None,
             applied_now: BTreeMap::new(),
@@ -683,6 +768,92 @@ impl Ledger {
     #[must_use]
     pub fn taker_tier(&self, account: AccountId) -> Option<Decimal> {
         self.taker_tiers.get(&account).copied()
+    }
+
+    /// Puts `account` in hedge mode or back in one way mode (ADR 0028). The
+    /// legs start flat, with their counters at zero, and leave with the
+    /// mode. Setting the mode it has changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`LedgerError::UnknownAccount`], and [`LedgerError::InvalidInput`]
+    /// for a change with an open derivative position or leg.
+    pub fn set_hedged(&mut self, account: AccountId, hedge: bool) -> Result<()> {
+        if !self.slots.contains_key(&account) {
+            return Err(LedgerError::UnknownAccount(account));
+        }
+        if self.is_hedged(account) == hedge {
+            return Ok(());
+        }
+        if self.holds_derivatives(account) {
+            return Err(LedgerError::InvalidInput {
+                reason: "a position mode change with an open position",
+            });
+        }
+        if hedge {
+            self.hedged.insert(account);
+        } else {
+            self.hedged.remove(&account);
+            self.legs.retain(|(a, _), _| *a != account);
+        }
+        Ok(())
+    }
+
+    /// Whether `account` is in hedge mode.
+    #[must_use]
+    pub fn is_hedged(&self, account: AccountId) -> bool {
+        self.hedged.contains(&account)
+    }
+
+    /// The accounts in hedge mode.
+    #[must_use]
+    pub const fn hedged(&self) -> &BTreeSet<AccountId> {
+        &self.hedged
+    }
+
+    /// The legs of the hedged accounts.
+    #[must_use]
+    pub const fn all_legs(&self) -> &BTreeMap<(AccountId, InstrumentId), Legs> {
+        &self.legs
+    }
+
+    /// The legs of a hedged account in `instrument`, flat if it never
+    /// traded it.
+    #[must_use]
+    pub fn legs(&self, account: AccountId, instrument: InstrumentId) -> Legs {
+        self.legs
+            .get(&(account, instrument))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Whether `account` has an open derivative position, or an open leg
+    /// of a matched pair. A spot holding is a balance, not a position.
+    #[must_use]
+    pub fn holds_derivatives(&self, account: AccountId) -> bool {
+        let all = (account, InstrumentId(u32::MIN))..=(account, InstrumentId(u32::MAX));
+        self.positions.range(all.clone()).any(|((_, id), p)| {
+            p.q != 0
+                && self
+                    .instruments
+                    .get(id)
+                    .is_none_or(|i| i.spec.spec().kind != InstrumentKind::Spot)
+        }) || self.legs.range(all).any(|(_, l)| !l.is_flat())
+    }
+
+    /// The signed lots an order that names `leg` closes against: the leg's
+    /// own size, or the net position when it names none.
+    #[must_use]
+    pub fn closable_q(
+        &self,
+        account: AccountId,
+        instrument: InstrumentId,
+        leg: Option<PositionSide>,
+    ) -> i64 {
+        match leg {
+            None => self.position(account, instrument).q,
+            Some(side) => self.legs(account, instrument).leg(side).q,
+        }
     }
 
     /// The positions written since the last call, `(account, instrument)`
@@ -848,6 +1019,8 @@ impl Ledger {
             instruments,
             positions,
             closed,
+            hedged,
+            legs,
             memo: _,
             applied_high,
             applied_now: _,
@@ -869,16 +1042,25 @@ impl Ledger {
         closed.put(out)?;
         settled.put(out)?;
         settle_prices.put(out)?;
-        applied_high.put(out)
+        applied_high.put(out)?;
+        // Schema 3 (ADR 0028): appended only when an account is hedged, so
+        // any other state keeps its bytes.
+        if !hedged.is_empty() {
+            hedged.put(out)?;
+            legs.put(out)?;
+        }
+        Ok(())
     }
 
     /// Restores the section of [`Self::put_state`] over this ledger, which
     /// must have the same cash quantum and participants. Every position is
     /// written through the journaled map, so the incremental records
-    /// rebuild from scratch; the journal is empty after it.
+    /// rebuild from scratch; the journal is empty after it. `with_legs`
+    /// is whether the section ends with the hedged accounts (schema 3).
     pub(crate) fn get_state(
         &mut self,
         d: &mut xynthex_types::xenc::Decoder<'_>,
+        with_legs: bool,
     ) -> crate::checkpoint::codec::R<()> {
         use crate::checkpoint::codec::{Ck, invalid};
         if <CashQuantum as Ck>::get(d)? != self.c_q {
@@ -926,6 +1108,25 @@ impl Ledger {
         let settled = Ck::get(d)?;
         let settle_prices = Ck::get(d)?;
         let applied_high: Option<TradeId> = Ck::get(d)?;
+        let mut hedged = BTreeSet::new();
+        let mut legs: BTreeMap<(AccountId, InstrumentId), Legs> = BTreeMap::new();
+        if with_legs {
+            hedged = Ck::get(d)?;
+            legs = Ck::get(d)?;
+            if hedged.is_empty() || !hedged.iter().all(|a| slots.contains_key(a)) {
+                return Err(invalid("hedged accounts"));
+            }
+            let adds_up = |(key, l): (&(AccountId, InstrumentId), &Legs)| {
+                let net = positions.get(key).map_or(0, |p| p.q);
+                hedged.contains(&key.0)
+                    && l.long.q >= 0
+                    && l.short.q <= 0
+                    && l.long.q.checked_add(l.short.q) == Some(net)
+            };
+            if !legs.iter().all(adds_up) {
+                return Err(invalid("hedged legs"));
+            }
+        }
         let mut journaled = crate::dirty::Journaled::default();
         for (key, p) in positions {
             journaled.insert(key, p);
@@ -942,6 +1143,8 @@ impl Ledger {
         self.instruments = map;
         self.positions = journaled;
         self.closed = closed;
+        self.hedged = hedged;
+        self.legs = legs;
         self.settled = settled;
         self.settle_prices = settle_prices;
         self.applied_high = applied_high;
@@ -1213,6 +1416,20 @@ impl Ledger {
                         let mut pos = stage.position(self, key);
                         pos.funding = add(pos.funding, amount)?;
                         stage.positions.insert(key, pos);
+                        if self.is_hedged(flow.account)
+                            && let Some(exact) = &flow.long
+                        {
+                            let long = round_flow(exact, self.c_q)?.get();
+                            let mut legs = stage.legs(self, key);
+                            legs.long.funding = add(legs.long.funding, long)?;
+                            legs.short.funding = add(
+                                legs.short.funding,
+                                amount
+                                    .checked_sub(long)
+                                    .ok_or(TypesError::Overflow { op: "funding" })?,
+                            )?;
+                            stage.legs.insert(key, legs);
+                        }
                     }
                 }
             }
@@ -1332,6 +1549,38 @@ impl Ledger {
                         q: c.q,
                         basis: c.basis,
                         ..Position::default()
+                    },
+                );
+            }
+            LedgerInput::CarryLegs { legs: c, .. } => {
+                let invalid = |reason| Err(LedgerError::InvalidInput { reason });
+                self.instrument(c.instrument)?;
+                if self.settled.contains_key(&c.instrument) {
+                    return Err(LedgerError::InstrumentSettled(c.instrument));
+                }
+                if !self.is_hedged(c.account) {
+                    return invalid("carried legs of a one way account");
+                }
+                let key = (c.account, c.instrument);
+                if c.long.0 < 0 || c.short.0 > 0 || (c.long.0 == 0 && c.short.0 == 0) {
+                    return invalid("carried legs with no open leg or a leg of the other sign");
+                }
+                if !self.legs(c.account, c.instrument).is_flat() {
+                    return invalid("carried legs over open ones");
+                }
+                if c.long.0.checked_add(c.short.0) != Some(self.position(key.0, key.1).q) {
+                    return invalid("carried legs that do not add up to the position");
+                }
+                let leg = |(q, basis)| Position {
+                    q,
+                    basis,
+                    ..Position::default()
+                };
+                stage.legs.insert(
+                    key,
+                    Legs {
+                        long: leg(c.long),
+                        short: leg(c.short),
                     },
                 );
             }
@@ -1479,9 +1728,21 @@ impl Ledger {
 
         // Positions and realisations, maker then taker.
         let mut realised = [0i128; 2];
-        for (i, (id, side, exec, fee)) in [
-            (fill.maker, maker_side, fill.maker_exec, maker_fee),
-            (fill.taker, taker_side, fill.taker_exec, taker_fee),
+        for (i, (id, side, exec, fee, leg)) in [
+            (
+                fill.maker,
+                maker_side,
+                fill.maker_exec,
+                maker_fee,
+                fill.maker_leg,
+            ),
+            (
+                fill.taker,
+                taker_side,
+                fill.taker_exec,
+                taker_fee,
+                fill.taker_leg,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -1492,6 +1753,11 @@ impl Ledger {
             pos.realised = add(pos.realised, r)?;
             pos.fees = add(pos.fees, fee)?;
             stage.positions.insert(key, pos);
+            if kind != InstrumentKind::Spot && self.is_hedged(id) {
+                let mut legs = stage.legs(self, key);
+                legs.apply_fill(leg, side, p, n, fee, &inst.spec)?;
+                stage.legs.insert(key, legs);
+            }
             realised[i] = r;
             if matches!(kind, InstrumentKind::Future | InstrumentKind::Perpetual) {
                 stage.signed_transfer(
@@ -1580,6 +1846,11 @@ impl Ledger {
                 let q_abs = pos.q.unsigned_abs();
                 if line.lots == 0 || line.lots > q_abs {
                     return invalid("an ADL close larger than the position");
+                }
+                if self.is_hedged(line.account) {
+                    let mut legs = stage.legs(self, key);
+                    legs.apply_adl(pos.q, line.lots, line.cash)?;
+                    stage.legs.insert(key, legs);
                 }
                 let realised = apply_adl_to_position(&mut pos, line.lots, line.cash)?;
                 stage.positions.insert(key, pos);
@@ -1677,6 +1948,23 @@ impl Ledger {
             _ => (Cause::FuturesSettlement, None),
         };
         let (lot, m) = (Factor::Dec(s.lot), Factor::Dec(s.contract_size));
+        // The value of `q` lots at `A_T`, rounded once: a future's at the
+        // price, an option's exercise cash.
+        let value_of = |q: i64| -> Result<i128> {
+            let (long, short) = (Factor::Int(i128::from(q)), Factor::Int(-i128::from(q)));
+            let exact = match payoff {
+                None => Exact::product(&[long, lot, m, Factor::Dec(price)], "settle")?,
+                Some(None) => return Ok(0),
+                Some(Some((high, low))) => Exact::sum_of_products(
+                    &[
+                        &[long, lot, m, Factor::Dec(high)],
+                        &[short, lot, m, Factor::Dec(low)],
+                    ],
+                    "exercise",
+                )?,
+            };
+            Ok(round_flow(&exact, self.c_q)?.get())
+        };
         let refs = Refs::Settlement { instrument, expiry };
         let mut rows = Vec::new();
         for (&(account, _), pos) in self.positions.iter().filter(|((_, i), _)| *i == instrument) {
@@ -1687,43 +1975,13 @@ impl Ledger {
                 }
                 continue;
             }
-            let q = Factor::Int(i128::from(pos.q));
-            let (cash, realised) = match payoff {
-                // Future: the position's value at A_T, rounded once, less
-                // its basis is paid.
-                None => {
-                    let value = round_flow(
-                        &Exact::product(&[q, lot, m, Factor::Dec(price)], "settle")?,
-                        self.c_q,
-                    )?
-                    .get();
-                    let r = value
-                        .checked_sub(pos.basis)
-                        .ok_or(TypesError::Overflow { op: "settle" })?;
-                    (r, r)
-                }
-                // Option: the exercise cash is paid; the basis is released.
-                Some(itm) => {
-                    let cash = match itm {
-                        None => 0,
-                        Some((high, low)) => {
-                            let neg_q = Factor::Int(-i128::from(pos.q));
-                            let exact = Exact::sum_of_products(
-                                &[
-                                    &[q, lot, m, Factor::Dec(high)],
-                                    &[neg_q, lot, m, Factor::Dec(low)],
-                                ],
-                                "exercise",
-                            )?;
-                            round_flow(&exact, self.c_q)?.get()
-                        }
-                    };
-                    let r = cash
-                        .checked_sub(pos.basis)
-                        .ok_or(TypesError::Overflow { op: "settle" })?;
-                    (cash, r)
-                }
-            };
+            // The basis is released: a future pays its value less it, an
+            // option its exercise cash.
+            let value = value_of(pos.q)?;
+            let realised = value
+                .checked_sub(pos.basis)
+                .ok_or(TypesError::Overflow { op: "settle" })?;
+            let cash = if payoff.is_none() { realised } else { value };
             stage.signed_transfer(
                 seq,
                 t,
@@ -1746,6 +2004,26 @@ impl Ledger {
                 transfer: cash,
                 realised,
             });
+        }
+        // The legs of the hedged accounts (ADR 0028), a matched pair's
+        // included: the long one at its own value, the short one at the rest
+        // of the net position's.
+        for (key, held) in self.legs.iter().filter(|((_, i), _)| *i == instrument) {
+            if held.is_flat() {
+                continue;
+            }
+            let over = || TypesError::Overflow { op: "settle" };
+            let net = value_of(held.long.q.checked_add(held.short.q).ok_or_else(over)?)?;
+            let long = value_of(held.long.q)?;
+            let short = net.checked_sub(long).ok_or_else(over)?;
+            let mut legs = *held;
+            for (leg, value) in [(&mut legs.long, long), (&mut legs.short, short)] {
+                let realised = value.checked_sub(leg.basis).ok_or_else(over)?;
+                leg.realised = add(leg.realised, realised)?;
+                leg.q = 0;
+                leg.basis = 0;
+            }
+            stage.legs.insert(*key, legs);
         }
         Ok(SettlementRecord {
             seq,
@@ -1792,6 +2070,7 @@ impl Ledger {
         for (key, pos) in stage.positions {
             self.positions.insert(key, pos);
         }
+        self.legs.extend(stage.legs);
         if let (LedgerInput::Fill(fill), Some(_)) = (input, record) {
             if self
                 .applied_now
@@ -2030,6 +2309,7 @@ fn shift_q(q: i64, dir: i64, lots: u64) -> Result<i64> {
 struct Stage {
     entries: Vec<JournalEntry>,
     positions: BTreeMap<(AccountId, InstrumentId), Position>,
+    legs: BTreeMap<(AccountId, InstrumentId), Legs>,
     settlement: Option<SettlementRecord>,
 }
 
@@ -2040,6 +2320,14 @@ impl Stage {
             .get(&key)
             .copied()
             .unwrap_or_else(|| ledger.position(key.0, key.1))
+    }
+
+    /// The legs as staged so far, or as in the ledger.
+    fn legs(&self, ledger: &Ledger, key: (AccountId, InstrumentId)) -> Legs {
+        self.legs
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| ledger.legs(key.0, key.1))
     }
 
     /// `amount` (non-negative) from `debit` to `credit`; zero is not booked.

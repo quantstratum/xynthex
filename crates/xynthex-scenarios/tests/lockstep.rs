@@ -338,6 +338,7 @@ fn a_funding_flow_is_delivered_at_the_marks_latency() {
         account,
         instrument: Some(rm2::PERP_ID),
         amount: Exact::ZERO,
+        long: None,
     };
     let record = FundingRecord {
         instrument: rm2::PERP_ID,

@@ -746,6 +746,7 @@ fn the_hedge_stops_at_max_orders_on_its_side() {
             qty: Lots(100),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         },
     )));
     let hedge = OptionsAction::new(OptionsKind::Hedge, Lane::Hedge, 0, 0, 0);
@@ -833,6 +834,7 @@ fn own_sizes_follow_the_reports() {
         qty: Lots(2),
         leaves: Lots(3),
         fee: 0,
+        leg: None,
     })));
     assert_eq!(
         view.own_at(series, Side::Sell, Ticks(107)),

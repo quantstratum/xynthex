@@ -2405,6 +2405,7 @@ fn trigger(
         },
         reduce_only: false,
         oco: None,
+        leg: None,
     }
 }
 
@@ -5406,4 +5407,345 @@ fn an_option_order_beyond_the_band_is_refused_or_clipped() {
     assert_eq!(rejected_for(&out, 5), Some(RejectReason::PriceBand));
     let out = r.step(sec(2), order(MM, 6, CALL, Side::Sell, low, 1, Tif::Gtc));
     assert_eq!(accepted_limit(&out), Some(Ticks(low)));
+}
+
+/// `flags_run` with TAKER an external account in hedge mode (ADR 0028).
+fn hedge_run() -> Run {
+    let r = flags_run();
+    let mut r = Run {
+        v: r.v.with_external_accounts([(TAKER, 1)]).unwrap(),
+        ..r
+    };
+    let out = r.step(sec(1), mode(TAKER, true));
+    assert!(matches!(out[..], [VenueOutput::PositionModeChanged(_)]));
+    r
+}
+
+fn mode(account: AccountId, hedge: bool) -> VenueInput {
+    VenueInput::PositionMode(xynthex_core::venue::PositionModeChange { account, hedge })
+}
+
+fn mode_refusal(out: &[VenueOutput]) -> Option<xynthex_core::venue::PositionModeReject> {
+    match out {
+        [VenueOutput::PositionModeRejected { reason, .. }] => Some(*reason),
+        _ => None,
+    }
+}
+
+fn on_leg(input: VenueInput, leg: xynthex_core::orders::PositionSide) -> VenueInput {
+    with_flags(
+        input,
+        xynthex_core::orders::OrderFlags {
+            leg: Some(leg),
+            ..xynthex_core::orders::OrderFlags::NONE
+        },
+    )
+}
+
+fn legs_of(r: &Run, id: InstrumentId) -> (i64, i64) {
+    let l = r.v.exchange().ledger().legs(TAKER, id);
+    (l.long.q, l.short.q)
+}
+
+/// TAKER opens a long of `long` and a short of `short` perps at 100.
+fn open_pair(r: &mut Run, long: u64, short: u64) {
+    use xynthex_core::orders::PositionSide::{Long, Short};
+    r.step(
+        sec(1),
+        order(MM, 101, PERP, Side::Sell, 10_000, long, Tif::Gtc),
+    );
+    r.step(
+        sec(1),
+        on_leg(
+            order(TAKER, 101, PERP, Side::Buy, 10_000, long, Tif::Ioc),
+            Long,
+        ),
+    );
+    r.step(
+        sec(1),
+        order(MM, 102, PERP, Side::Buy, 10_000, short, Tif::Gtc),
+    );
+    r.step(
+        sec(1),
+        on_leg(
+            order(TAKER, 102, PERP, Side::Sell, 10_000, short, Tif::Ioc),
+            Short,
+        ),
+    );
+    let (l, s) = (i64::try_from(long).unwrap(), i64::try_from(short).unwrap());
+    assert_eq!(legs_of(r, PERP), (l, -s));
+    assert_eq!(r.v.exchange().ledger().position(TAKER, PERP).q, l - s);
+}
+
+/// ADR 0028: the mode changes only for an external account with no open
+/// derivative position, live order or trigger, and an order names a leg
+/// exactly when its account is hedged and its instrument a derivative.
+#[test]
+fn the_position_mode_changes_only_when_flat_and_orders_name_their_leg() {
+    use xynthex_core::orders::PositionSide::Long;
+    use xynthex_core::venue::PositionModeReject as No;
+    let mut r = hedge_run();
+    let out = r.step(sec(1), mode(MM, true));
+    assert_eq!(mode_refusal(&out), Some(No::UnknownAccount), "an agent");
+    let refused =
+        |out: &[VenueOutput], cl| rejected_for(out, cl) == Some(RejectReason::PositionSide);
+    let out = r.step(sec(1), order(TAKER, 1, PERP, Side::Buy, 9_600, 1, Tif::Gtc));
+    assert!(refused(&out, 1), "a hedged perp order with no leg");
+    let spot = order(TAKER, 2, SPOT, Side::Buy, 9_600, 1_000, Tif::Gtc);
+    let out = r.step(sec(1), on_leg(spot, Long));
+    assert!(refused(&out, 2), "a leg on spot");
+    let out = r.step(
+        sec(1),
+        on_leg(order(MM, 3, PERP, Side::Buy, 9_600, 1, Tif::Gtc), Long),
+    );
+    assert!(refused(&out, 3), "a leg on a one way account");
+    // The same three for a trigger.
+    let bare = any_mark(TAKER, 4, PERP);
+    assert!(matches!(
+        place(&mut r, sec(1), bare)[..],
+        [TriggerEvent::Rejected {
+            reason: TriggerReject::PositionSide,
+            ..
+        }]
+    ));
+    // A live order, then a trigger, then a position hold the mode.
+    let out = r.step(
+        sec(1),
+        on_leg(order(TAKER, 5, PERP, Side::Buy, 9_600, 1, Tif::Gtc), Long),
+    );
+    let id = accepted(&out);
+    let out = r.step(sec(1), mode(TAKER, false));
+    assert_eq!(mode_refusal(&out), Some(No::LiveOrder));
+    let out = r.step(sec(1), mode(TAKER, true));
+    assert!(mode_refusal(&out).is_none(), "the mode it has is accepted");
+    r.step(
+        sec(1),
+        VenueInput::Order(CoreInput::Order(OrderCommand::Cancel(
+            xynthex_core::orders::CancelOrder {
+                owner: Owner::Agent(AgentId(TAKER.get())),
+                order: id,
+            },
+        ))),
+    );
+    let armed = PlaceTrigger {
+        leg: Some(Long),
+        ..trigger(
+            TAKER,
+            6,
+            PERP,
+            Side::Buy,
+            TriggerSource::Last,
+            TriggerOp::AtOrBelow,
+            1,
+        )
+    };
+    assert!(matches!(
+        place(&mut r, sec(1), armed)[..],
+        [TriggerEvent::Accepted { .. }]
+    ));
+    let out = r.step(sec(1), mode(TAKER, false));
+    assert_eq!(mode_refusal(&out), Some(No::OpenTrigger));
+    r.step(
+        sec(1),
+        VenueInput::Trigger(TriggerCommand::Cancel(CancelTrigger {
+            owner: Owner::Agent(AgentId(TAKER.get())),
+            account: TAKER,
+            cl_ord_id: ClOrdId(6),
+        })),
+    );
+    open_pair(&mut r, 5, 5);
+    let out = r.step(sec(1), mode(TAKER, false));
+    assert_eq!(
+        mode_refusal(&out),
+        Some(No::OpenPosition),
+        "a matched pair is open though its net position is flat"
+    );
+}
+
+/// ADR 0028: a matched pair needs no margin and keeps its equity when the
+/// mark halves; a close never flips its leg; a stop at market closes its leg
+/// though a take profit rests on it, which is then cancelled; the other
+/// leg and its trigger stay.
+#[test]
+fn a_matched_pair_is_flat_risk_and_each_leg_closes_alone() {
+    use xynthex_core::orders::PositionSide::{Long, Short};
+    use xynthex_core::outputs::CancelReason;
+    let mut r = hedge_run();
+    open_pair(&mut r, 5, 5);
+    let before = r.v.margin_view(TAKER).unwrap().view;
+    assert_eq!((before.im, before.mm), (0, 0));
+    let xyz =
+        r.v.exchange()
+            .ledger()
+            .balance(LedgerAccount::Participant(TAKER), Asset::Base)
+            .unwrap();
+    let of_xyz = |r: &Run| {
+        // 1 lot of spot is 0.001 XYZ: its value in quanta at the index.
+        let index = r.v.references().index();
+        (Decimal::from(xyz) * dec!(0.001) * index * dec!(1_000_000)).normalize()
+    };
+    let rest = Decimal::from(before.equity) - of_xyz(&r);
+    marks_at(&mut r, 2, dec!(50));
+    let after = r.v.margin_view(TAKER).unwrap().view;
+    assert_eq!((after.im, after.mm), (0, 0));
+    let moved = Decimal::from(after.equity) - of_xyz(&r) - rest;
+    assert!(moved.abs() <= Decimal::ONE, "the pair moved {moved} quanta");
+
+    let tick = |r: &Run, k: Decimal| -> u128 {
+        (r.mark(PERP) * k / dec!(0.01))
+            .floor()
+            .to_string()
+            .parse()
+            .unwrap()
+    };
+    let (up, down) = (tick(&r, dec!(1.03)), tick(&r, dec!(0.97)));
+    let refused = |out: &[VenueOutput], cl| {
+        rejected_for(out, cl) == Some(RejectReason::ReduceOnlyWouldIncrease)
+    };
+    let sell = |cl, qty| order(TAKER, cl, PERP, Side::Sell, up, qty, Tif::Gtc);
+    let out = r.step(sec(2), on_leg(sell(1, 6), Long));
+    assert!(refused(&out, 1), "past the leg: {out:?}");
+    let out = r.step(sec(2), on_leg(sell(2, 5), Long));
+    let take_profit = accepted(&out);
+    let out = r.step(sec(2), on_leg(sell(3, 1), Long));
+    assert!(refused(&out, 3), "the resting close covers the leg");
+    // Each leg's stop, reached only by a trade at or below its level.
+    let stop = |cl, side, leg, level| PlaceTrigger {
+        qty: Lots(9),
+        leg: Some(leg),
+        child: TriggerChild::Market,
+        ..trigger(
+            TAKER,
+            cl,
+            PERP,
+            side,
+            TriggerSource::Last,
+            TriggerOp::AtOrBelow,
+            level,
+        )
+    };
+    place(&mut r, sec(2), stop(4, Side::Sell, Long, down));
+    place(&mut r, sec(2), stop(5, Side::Buy, Short, 1));
+    // MM trades with itself through a third price: TAKER's own short adds 1.
+    r.step(sec(2), order(MM, 201, PERP, Side::Buy, down, 9, Tif::Gtc));
+    let out = r.step(
+        sec(2),
+        on_leg(order(TAKER, 6, PERP, Side::Sell, down, 1, Tif::Ioc), Short),
+    );
+    // The trade fires the long's stop, clipped to the leg: 5 of its 9.
+    let sold: u64 = trades_of(&out).iter().map(|t| t.qty.0).sum();
+    assert_eq!(sold, 6, "{out:?}");
+    assert_eq!(legs_of(&r, PERP), (0, -6));
+    assert_eq!(
+        cancelled_with(&out, CancelReason::ReduceOnly),
+        vec![take_profit]
+    );
+    let open: Vec<u64> = r.v.triggers().open().map(|(_, p)| p.cl_ord_id.0).collect();
+    assert_eq!(open, vec![5], "the short keeps its stop");
+    r.v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+/// ADR 0028: a liquidation closes net exposure on the larger leg and never
+/// touches the smaller one.
+#[test]
+fn a_liquidation_of_a_hedged_account_closes_the_larger_leg() {
+    use xynthex_core::orders::PositionSide::Long;
+    let r = live_run(
+        &[
+            (MM, 10_000_000 * USDC, 1_000_000),
+            (TAKER, 15_100 * USDC, 0),
+        ],
+        Target::Maintenance,
+    );
+    let mut r = Run {
+        v: r.v.with_external_accounts([(TAKER, 1)]).unwrap(),
+        ..r
+    };
+    r.step(sec(1), mode(TAKER, true));
+    open_pair(&mut r, 1_000, 300);
+    r.step(
+        sec(1),
+        order(MM, 1, PERP, Side::Sell, 10_000, 300, Tif::Gtc),
+    );
+    r.step(
+        sec(1),
+        on_leg(
+            order(TAKER, 1, PERP, Side::Buy, 10_000, 300, Tif::Ioc),
+            Long,
+        ),
+    );
+    assert_eq!(legs_of(&r, PERP), (1_300, -300));
+    marks_at(&mut r, 2, dec!(89));
+    let bid = (r.mark(PERP) / dec!(0.01)).floor().to_string();
+    let bid = order(
+        MM,
+        2,
+        PERP,
+        Side::Buy,
+        bid.parse().unwrap(),
+        1_000,
+        Tif::Gtc,
+    );
+    r.step(sec(2), bid);
+    let (_, pass) = views_at(&mut r, 2);
+    assert_eq!(outcome_of(&pass, TAKER), Some(Outcome::Recovered));
+    let (long, short) = legs_of(&r, PERP);
+    assert_eq!(short, -300, "the smaller leg is not touched");
+    assert!((300..1_300).contains(&long), "{long}");
+    let net = r.v.exchange().ledger().position(TAKER, PERP).q;
+    assert_eq!(net, long + short);
+    r.v.exchange().ledger().check_zero_sum().unwrap();
+}
+
+/// ADR 0028: a hedged account makes the checkpoint schema 3, which restores
+/// the mode, the legs and an order's leg and writes itself again; the same
+/// inputs then give the same outputs. Back in one way mode it is schema 1.
+#[test]
+fn a_hedged_account_is_kept_by_a_schema_3_checkpoint() {
+    use xynthex_core::orders::PositionSide::Long;
+    let mut r = hedge_run();
+    let mut idle = hedge_run();
+    assert_eq!(idle.v.checkpoint(header()).unwrap().header.schema, 3);
+    idle.step(sec(1), mode(TAKER, false));
+    assert_eq!(idle.v.checkpoint(header()).unwrap().header.schema, 1);
+    open_pair(&mut r, 5, 3);
+    let out = r.step(
+        sec(1),
+        on_leg(order(TAKER, 1, PERP, Side::Sell, 10_300, 5, Tif::Gtc), Long),
+    );
+    let id = accepted(&out);
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    // The golden file of schema 3: never rewritten once shipped.
+    check_writer("checkpoint-v3-hedge.xc", &file);
+    let (read, _) = Checkpoint::from_file(&fixture("checkpoint-v3-hedge.xc")).unwrap();
+    assert_eq!(read.header.schema, 3);
+    let (fresh, mut setter) = venue_with(&[MM, TAKER], 0);
+    setter.set(sec(1)).unwrap();
+    let mut restored = fresh.restore(&read).unwrap();
+    let ledger = restored.exchange().ledger();
+    assert!(ledger.is_hedged(TAKER) && !ledger.is_hedged(MM));
+    assert_eq!(
+        ledger.legs(TAKER, PERP),
+        r.v.exchange().ledger().legs(TAKER, PERP)
+    );
+    let entry = restored.exchange().exchange().table().get(id).copied();
+    assert_eq!(entry.and_then(|e| e.flags.leg), Some(Long));
+    let again = restored.checkpoint(meta_of(&read)).unwrap();
+    assert!(again.to_file().unwrap().0 == file, "the same file");
+    // MM lifts the resting close in both.
+    let lift = order(MM, 900, PERP, Side::Buy, 10_300, 5, Tif::Ioc);
+    let a = r.v.apply(Seq(900), sec(1), &lift);
+    let b = restored.apply(Seq(900), sec(1), &lift);
+    assert_eq!(a, b);
+    assert_eq!(legs_of(&r, PERP), (0, -3));
+    assert_eq!(
+        state_digest(&restored).unwrap(),
+        state_digest(&r.v).unwrap()
+    );
+    // An older header over the section is refused, not read without legs.
+    let mut header2 = read.header;
+    header2.schema = 2;
+    let forged = Checkpoint::from_sections(header2, read.sections().to_vec());
+    let (fresh, _) = venue_with(&[MM, TAKER], 0);
+    assert!(fresh.restore(&forged).is_err());
 }

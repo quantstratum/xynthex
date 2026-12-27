@@ -95,6 +95,7 @@ fn fill(
         qty: Lots(qty),
         leaves: Lots(leaves),
         fee: 0,
+        leg: None,
     }))
 }
 
@@ -451,6 +452,7 @@ fn funding(id: InstrumentId, t: u64, flows: Vec<(AccountId, i128)>) -> VenueOutp
                     // `q` is in cash quanta (micro USDC); the flow is in USDC.
                     amount: Exact::product(&[Factor::Dec(dec(q.try_into().unwrap(), 6))], "flow")
                         .unwrap(),
+                    long: None,
                 })
                 .collect(),
         },

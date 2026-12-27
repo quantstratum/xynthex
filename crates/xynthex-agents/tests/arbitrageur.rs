@@ -163,6 +163,7 @@ impl Run {
             qty: Lots(qty),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         })));
         out.extend(self.send(ArbEvent::Report(CoreOutput::Done {
             order: OrderId(order),

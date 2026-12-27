@@ -7,8 +7,8 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use rust_decimal_macros::dec;
 use xynthex_core::ledger::fees::{FeeBasis, FeeSchedule};
 use xynthex_core::ledger::{
-    Asset, CarriedPosition, Cause, CcpFlow, Fill, JournalEntry, Ledger, LedgerAccount, LedgerError,
-    LedgerInput, Refs, Side, replay_journal,
+    AdlClose, AdlLine, Asset, CarriedLegs, CarriedPosition, Cause, CcpFlow, Fill, JournalEntry,
+    Ledger, LedgerAccount, LedgerError, LedgerInput, PositionSide, Refs, Side, replay_journal,
 };
 use xynthex_types::{
     AccountId, AssetCode, BaseQ, CashQ, CashQuantum, DatedTerms, Decimal, Exact, ExecId, Factor,
@@ -170,6 +170,8 @@ fn fill(
         quantity: Lots(n),
         index: dec!(101.4037),
         mark: Some(dec!(100)),
+        maker_leg: None,
+        taker_leg: None,
     })
 }
 
@@ -490,11 +492,13 @@ fn an_overflow_in_the_middle_of_an_input_leaves_no_trace() {
                 account: A,
                 instrument: None,
                 amount: Exact::product(&[Factor::Dec(dec!(1))], "t").unwrap(),
+                long: None,
             },
             CcpFlow {
                 account: B,
                 instrument: None,
                 amount: huge,
+                long: None,
             },
         ],
     };
@@ -509,6 +513,7 @@ fn ccp_flows_round_per_account_and_the_ccp_absorbs_the_residual() {
         account,
         instrument: Some(FUT),
         amount: Exact::product(&[Factor::Dec(x)], "t").unwrap(),
+        long: None,
     };
     // 0.0000015 each rounds half to even to 2 quanta: the CCP pays 4 for an
     // exact total of 3, a residual of 1 quantum.
@@ -641,6 +646,7 @@ fn property_zero_sum_and_replay_after_every_input() {
                                     "t",
                                 )
                                 .unwrap(),
+                                long: None,
                             })
                             .collect(),
                     };
@@ -680,6 +686,7 @@ fn journal_replay_applies_each_input_atomically_near_max() {
         account: A,
         instrument: None,
         amount: Exact::product(&[Factor::Dec(x)], "t").unwrap(),
+        long: None,
     };
     journal.extend(
         l.apply(&LedgerInput::CcpFlows {
@@ -1451,4 +1458,230 @@ fn a_carried_position_realises_as_the_fills_that_built_it() {
         Err(LedgerError::UnknownInstrument(_))
     ));
     assert!(l.same_state(&snapshot));
+}
+
+/// ADR 0028: whatever the fills, funding, ADL closes and settlements, the
+/// legs of a hedged account add up to its net position (size, fees, funding
+/// and `realised - basis`, to the quantum), neither leg changes sign, and the
+/// balances and net positions are those of a one way account.
+#[test]
+fn property_the_legs_add_up_and_the_net_ledger_is_the_one_way_one() {
+    let accounts = [A, B, C];
+    let ids = [SPOT, FUT, CALL, FUT10];
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            cases: 300,
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, &[28; 32]),
+    );
+    let step = (
+        0usize..3,
+        0usize..3,
+        0usize..4,
+        any::<bool>(),
+        1u128..20_000,
+        1u64..50,
+        0u8..3,
+    );
+    let named = |k: u8| match k {
+        0 => None,
+        1 => Some(PositionSide::Long),
+        _ => Some(PositionSide::Short),
+    };
+    runner
+        .run(&proptest::collection::vec(step, 1..60), |steps| {
+            let mut hedged = ledger();
+            hedged.set_hedged(A, true).unwrap();
+            hedged.set_hedged(B, true).unwrap();
+            let mut one_way = ledger();
+            let adds_up = |hedged: &Ledger, one_way: &Ledger| {
+                hedged.check_zero_sum().unwrap();
+                assert_eq!(hedged.balances(), one_way.balances());
+                assert_eq!(hedged.positions(), one_way.positions());
+                for account in [A, B] {
+                    for id in [FUT, CALL, FUT10] {
+                        let net = hedged.position(account, id);
+                        let l = hedged.legs(account, id);
+                        assert!(l.long.q >= 0 && l.short.q <= 0, "{l:?}");
+                        assert_eq!(l.long.q + l.short.q, net.q);
+                        assert_eq!(l.long.fees + l.short.fees, net.fees);
+                        assert_eq!(l.long.funding + l.short.funding, net.funding);
+                        assert_eq!(
+                            l.long.realised - l.long.basis + l.short.realised - l.short.basis,
+                            net.realised - net.basis
+                        );
+                        for leg in [l.long, l.short] {
+                            assert!(leg.q != 0 || leg.basis == 0, "{leg:?}");
+                        }
+                    }
+                    assert!(!hedged.all_legs().contains_key(&(account, SPOT)));
+                }
+                assert!(hedged.all_legs().keys().all(|(a, _)| *a != C));
+            };
+            for (i, (m, t, inst, buy, price, n, leg)) in steps.into_iter().enumerate() {
+                if m == t {
+                    continue;
+                }
+                let side = if buy { Side::Buy } else { Side::Sell };
+                let trade = u64::try_from(i).unwrap() + 1;
+                let plain = fill(trade, ids[inst], accounts[m], accounts[t], side, price, n);
+                let LedgerInput::Fill(f) = plain.clone() else {
+                    unreachable!()
+                };
+                let with_legs = LedgerInput::Fill(Fill {
+                    maker_leg: named(leg),
+                    taker_leg: named((leg + 1) % 3),
+                    ..f
+                });
+                hedged.apply(&with_legs).unwrap();
+                one_way.apply(&plain).unwrap();
+                adds_up(&hedged, &one_way);
+                if i % 5 == 3 {
+                    let rate = |q: i64| {
+                        Exact::product(
+                            &[Factor::Int(-i128::from(q)), Factor::Dec(dec!(0.00000123))],
+                            "t",
+                        )
+                        .unwrap()
+                    };
+                    let flows = LedgerInput::CcpFlows {
+                        seq: Seq(1000 + trade),
+                        t: ms(0),
+                        cause: Cause::Funding,
+                        refs: Refs::FundingInstant(ms(0)),
+                        flows: accounts
+                            .iter()
+                            .map(|a| CcpFlow {
+                                account: *a,
+                                instrument: Some(FUT10),
+                                amount: rate(hedged.position(*a, FUT10).q),
+                                long: hedged
+                                    .is_hedged(*a)
+                                    .then(|| rate(hedged.legs(*a, FUT10).long.q)),
+                            })
+                            .collect(),
+                    };
+                    hedged.apply(&flows).unwrap();
+                    one_way.apply(&flows).unwrap();
+                    adds_up(&hedged, &one_way);
+                }
+                let q = hedged.position(A, FUT).q;
+                if i % 7 == 5 && q != 0 {
+                    let cash = i128::from(q.signum()) * 1_234_567;
+                    let adl = LedgerInput::Adl {
+                        seq: Seq(2000 + trade),
+                        t: ms(0),
+                        closes: vec![AdlClose {
+                            instrument: FUT,
+                            lines: vec![AdlLine {
+                                account: A,
+                                exec: ExecId {
+                                    seq: Seq(2000 + trade),
+                                    index: 0,
+                                },
+                                lots: q.unsigned_abs().div_ceil(2),
+                                cash,
+                            }],
+                        }],
+                        top_up: (A, 0),
+                    };
+                    hedged.apply(&adl).unwrap();
+                    one_way.apply(&adl).unwrap();
+                    adds_up(&hedged, &one_way);
+                }
+            }
+            for id in [FUT, CALL] {
+                let settle = LedgerInput::Settle {
+                    seq: Seq(9000),
+                    t: expiry(),
+                    instrument: id,
+                    expiry: expiry(),
+                    price: dec!(103.337),
+                };
+                hedged.apply(&settle).unwrap();
+                one_way.apply(&settle).unwrap();
+                adds_up(&hedged, &one_way);
+                assert!(hedged.legs(A, id).is_flat());
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// ADR 0028: the pair of the ADR's example. A short of 1 opened at 110 over a
+/// long of 1 from 100 books its 10 at once on the net position; the legs show
+/// nothing realised. Closing either leg realises that leg's own result.
+#[test]
+fn a_matched_pair_realises_leg_by_leg() {
+    let mut l = ledger();
+    l.set_hedged(A, true).unwrap();
+    let trade = |l: &mut Ledger, id: u64, side: Side, price: u128, leg: PositionSide| {
+        let LedgerInput::Fill(f) = fill(id, FUT10, C, A, side, price, 1) else {
+            unreachable!()
+        };
+        l.apply(&LedgerInput::Fill(Fill {
+            taker_leg: Some(leg),
+            ..f
+        }))
+        .unwrap();
+    };
+    trade(&mut l, 1, Side::Buy, 10_000, PositionSide::Long);
+    trade(&mut l, 2, Side::Sell, 11_000, PositionSide::Short);
+    // One lot is 10 XYZ: 10 USDC a unit is 100 USDC.
+    let gain = 100_000_000;
+    assert_eq!(l.position(A, FUT10).q, 0);
+    assert_eq!(l.position(A, FUT10).realised, gain);
+    let legs = l.legs(A, FUT10);
+    assert_eq!((legs.long.q, legs.short.q), (1, -1));
+    assert_eq!((legs.long.realised, legs.short.realised), (0, 0));
+    assert!(
+        l.set_hedged(A, false).is_err(),
+        "a matched pair is an open position"
+    );
+    // The long closes at 120: it made 20 a unit; the short is untouched.
+    trade(&mut l, 3, Side::Sell, 12_000, PositionSide::Long);
+    let legs = l.legs(A, FUT10);
+    assert_eq!((legs.long.q, legs.short.q), (0, -1));
+    assert_eq!((legs.long.realised, legs.short.realised), (2 * gain, 0));
+    // The short closes at 105: it made 5 a unit.
+    trade(&mut l, 4, Side::Buy, 10_500, PositionSide::Short);
+    let legs = l.legs(A, FUT10);
+    assert!(legs.is_flat());
+    assert_eq!(legs.short.realised, gain / 2);
+    l.set_hedged(A, false).unwrap();
+    assert!(l.all_legs().is_empty());
+}
+
+/// ADR 0028: carried legs need a hedged account, the net position they add
+/// up to, and the sign of each side; a matched pair has no net position.
+#[test]
+fn carried_legs_must_add_up_to_the_carried_position() {
+    let mut l = ledger();
+    let carry = |instrument, long, short| LedgerInput::CarryLegs {
+        seq: Seq(1),
+        t: ms(1_798_761_700_000),
+        legs: CarriedLegs {
+            account: A,
+            instrument,
+            long,
+            short,
+        },
+    };
+    assert!(l.apply(&carry(FUT, (2, 5), (-2, -7))).is_err(), "one way");
+    l.set_hedged(A, true).unwrap();
+    l.apply(&carry(FUT, (2, 5), (-2, -7))).unwrap();
+    assert!(l.holds_derivatives(A));
+    for bad in [
+        carry(FUT, (2, 5), (-2, -7)),
+        carry(FUT10, (3, 5), (-2, -7)),
+        carry(FUT10, (-1, 5), (1, -7)),
+        carry(FUT10, (0, 0), (0, 0)),
+    ] {
+        assert!(l.apply(&bad).is_err(), "{bad:?}");
+    }
+    let legs = l.legs(A, FUT);
+    assert_eq!((legs.long.q, legs.long.basis), (2, 5));
+    assert_eq!((legs.short.q, legs.short.basis), (-2, -7));
 }

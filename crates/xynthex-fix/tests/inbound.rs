@@ -147,7 +147,8 @@ fn fix_d_exec_inst_6_is_post_only() {
         n.flags,
         OrderFlags {
             post_only: true,
-            reduce_only: true
+            reduce_only: true,
+            leg: None,
         }
     );
     let n = new_of(run("D", &d(&[(18, "6"), (40, "1"), (44, "")]), &none).unwrap());

@@ -6,6 +6,7 @@
 //! session's while it is open): removing a terminal order from the table
 //! does not free its `ClOrdId`.
 
+pub use crate::ledger::PositionSide;
 use std::collections::{BTreeMap, BTreeSet};
 use xynthex_types::{
     AccountId, AgentId, ClOrdId, InstrumentId, Lots, OrderId, SessionId, SimTime, Ticks,
@@ -66,7 +67,7 @@ pub enum OrderKind {
 /// replace keeps it. An order with no flag encodes as it did before the
 /// flags existed, in the input tape and in the checkpoint
 /// (`docs/adr/0023-order-flags-and-mass-cancel.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct OrderFlags {
     /// Post only (maker only): the order is rejected, and nothing trades,
     /// if it would take liquidity on entry (its limit reaches the best
@@ -79,6 +80,24 @@ pub struct OrderFlags {
     /// position's size; while it rests, it is cancelled when the position
     /// no longer covers it (`CancelReason::ReduceOnly`).
     pub reduce_only: bool,
+    /// The leg of a hedged account the order trades (ADR 0028): `None` for
+    /// a one way account and on spot. An order that closes its leg follows
+    /// the reduce-only rules against that leg, whether or not
+    /// `reduce_only` is set.
+    pub leg: Option<PositionSide>,
+}
+
+// The derived form before ADR 0028, with `leg` last and only when set.
+impl core::fmt::Debug for OrderFlags {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("OrderFlags");
+        d.field("post_only", &self.post_only)
+            .field("reduce_only", &self.reduce_only);
+        if let Some(leg) = &self.leg {
+            d.field("leg", leg);
+        }
+        d.finish()
+    }
 }
 
 impl OrderFlags {
@@ -86,42 +105,67 @@ impl OrderFlags {
     pub const NONE: Self = Self {
         post_only: false,
         reduce_only: false,
+        leg: None,
     };
 
     /// Post only.
     pub const POST_ONLY: Self = Self {
         post_only: true,
         reduce_only: false,
+        leg: None,
     };
 
     /// Reduce only.
     pub const REDUCE_ONLY: Self = Self {
         post_only: false,
         reduce_only: true,
+        leg: None,
     };
 
     /// True when no flag is set.
     #[must_use]
     pub const fn is_none(self) -> bool {
-        !self.post_only && !self.reduce_only
+        !self.post_only && !self.reduce_only && self.leg.is_none()
+    }
+
+    /// Whether an order of `side` with these flags may only reduce: it is
+    /// reduce only, or it closes the leg it names (ADR 0028).
+    #[must_use]
+    pub const fn only_reduces(self, side: Side) -> bool {
+        self.reduce_only
+            || match self.leg {
+                Some(leg) => leg.closed_by(matches!(side, Side::Buy)),
+                None => false,
+            }
     }
 
     /// The flags as the bits of one byte, as the input tape and the
-    /// checkpoint carry them: bit 0 post only, bit 1 reduce only.
+    /// checkpoint carry them: bit 0 post only, bit 1 reduce only, bit 2 the
+    /// long leg, bit 3 the short leg.
     #[must_use]
     pub const fn bits(self) -> u8 {
-        self.post_only as u8 | (self.reduce_only as u8) << 1
+        let leg = match self.leg {
+            None => 0,
+            Some(PositionSide::Long) => 0b100,
+            Some(PositionSide::Short) => 0b1000,
+        };
+        self.post_only as u8 | (self.reduce_only as u8) << 1 | leg
     }
 
-    /// The flags of `bits`, `None` when an unknown bit is set.
+    /// The flags of `bits`, `None` when an unknown bit or both
+    /// legs are set.
     #[must_use]
     pub const fn from_bits(bits: u8) -> Option<Self> {
-        if bits & !0b11 != 0 {
-            return None;
-        }
+        let leg = match bits & !0b11 {
+            0 => None,
+            0b100 => Some(PositionSide::Long),
+            0b1000 => Some(PositionSide::Short),
+            _ => return None,
+        };
         Some(Self {
             post_only: bits & 1 != 0,
             reduce_only: bits & 0b10 != 0,
+            leg,
         })
     }
 }
@@ -405,7 +449,8 @@ pub struct OrderTable {
     live: crate::dirty::Journaled<OrderId, OrderEntry>,
     cl_ord_ids: BTreeMap<Owner, UsedIds>,
     last_order_id: u64,
-    /// The live reduce-only orders (issue #21): an index of `live`, kept
+    /// The live orders that may only reduce (issue #21, and the closes of a
+    /// hedged account's legs, ADR 0028): an index of `live`, kept
     /// by every write and rebuilt on restore, never recorded.
     reduce_only: BTreeSet<OrderId>,
     /// The live orders by account, instrument and side, in `OrderId` order
@@ -553,7 +598,7 @@ impl OrderTable {
 
     /// Adds a live order.
     pub(crate) fn insert(&mut self, entry: OrderEntry) {
-        if entry.flags.reduce_only {
+        if entry.flags.only_reduces(entry.side) {
             self.reduce_only.insert(entry.id);
         }
         if let Some(old) = self.live.insert(entry.id, entry) {

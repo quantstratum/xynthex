@@ -17,7 +17,12 @@ struct Host {
 }
 
 impl TriggerHost for Host {
-    fn position(&self, account: AccountId, instrument: InstrumentId) -> i64 {
+    fn position(
+        &self,
+        account: AccountId,
+        instrument: InstrumentId,
+        _leg: Option<PositionSide>,
+    ) -> i64 {
         self.positions
             .get(&(account, instrument))
             .copied()
@@ -81,6 +86,7 @@ fn place(cl: u64, side: Side, source: TriggerSource, op: TriggerOp, level: u128)
         child: TriggerChild::Market,
         reduce_only: false,
         oco: None,
+        leg: None,
     }
 }
 
@@ -606,6 +612,7 @@ fn op() -> impl Strategy<Value = Op> {
                 child: TriggerChild::Market,
                 reduce_only: ro,
                 oco,
+                leg: None,
             }))
         });
     let cancelled = (1_u32..4, 1_u64..12).prop_map(|(a, cl)| {
@@ -718,4 +725,44 @@ fn last_widens_with_the_childs_trades() {
     assert_eq!(f.len(), 2, "{f:?}");
     assert!(f[0].contains("TriggerId(1)") && f[1].contains("TriggerId(2)"));
     assert_eq!(t.open().count(), 1);
+}
+
+/// ADR 0028: a trigger's leg shares the byte of its reduce-only flag, so one
+/// with no leg keeps its bytes, and every combination decodes to itself.
+#[test]
+fn a_triggers_leg_shares_the_reduce_only_byte() {
+    let plain = place(1, Side::Sell, TriggerSource::Mark, TriggerOp::AtOrBelow, 5);
+    let bytes = |p: &PlaceTrigger| {
+        let mut out = Vec::new();
+        encode_place(p, &mut out).unwrap();
+        out
+    };
+    let base = bytes(&PlaceTrigger {
+        reduce_only: false,
+        ..plain
+    });
+    let at = base.len() - 2;
+    for (reduce_only, leg, byte) in [
+        (false, None, 0),
+        (true, None, 1),
+        (false, Some(PositionSide::Long), 2),
+        (true, Some(PositionSide::Long), 3),
+        (false, Some(PositionSide::Short), 4),
+        (true, Some(PositionSide::Short), 5),
+    ] {
+        let p = PlaceTrigger {
+            reduce_only,
+            leg,
+            oco: None,
+            ..plain
+        };
+        let b = bytes(&p);
+        assert_eq!((b[at], b.len()), (byte, base.len()));
+        assert_eq!(decode_place(&mut Decoder::new(&b)), Ok(p));
+    }
+    for bad in [6, 7, 8, 128, 255] {
+        let mut b = base.clone();
+        b[at] = bad;
+        assert!(decode_place(&mut Decoder::new(&b)).is_err(), "{bad}");
+    }
 }

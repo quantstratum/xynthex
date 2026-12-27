@@ -2066,6 +2066,7 @@ mod tests {
                 leaves: Lots(leaves),
                 liquidity: Liquidity::Maker,
                 fee: 0,
+                leg: None,
             }))
         };
         // Order 1 rests; four more records push its accept out of a store
@@ -2238,6 +2239,7 @@ mod tests {
                 },
                 reduce_only: false,
                 oco: None,
+                leg: None,
             }
         }
 

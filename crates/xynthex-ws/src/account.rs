@@ -545,6 +545,7 @@ mod tests {
             qty: Lots(qty),
             leaves: Lots(leaves),
             fee: 0,
+            leg: None,
         }))
     }
 

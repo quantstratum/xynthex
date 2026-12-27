@@ -293,6 +293,7 @@ fn the_trigger_records_round_trip() {
         },
         reduce_only: true,
         oco: Some(4),
+        leg: None,
     };
     let cancel = CancelTrigger {
         owner: place.owner,

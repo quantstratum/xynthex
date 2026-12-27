@@ -1313,6 +1313,7 @@ mod oi_tests {
             qty: Lots(qty),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         }))
     }
 
@@ -1615,6 +1616,8 @@ mod oi_tests {
                 quantity: Lots(qty),
                 index: Decimal::ONE_HUNDRED,
                 mark: None,
+                maker_leg: None,
+                taker_leg: None,
             };
             let rec = ledger
                 .apply(&LedgerInput::Fill(fill))
@@ -1637,6 +1640,7 @@ mod oi_tests {
                     qty: Lots(qty),
                     leaves: Lots(0),
                     fee,
+                    leg: None,
                 }))
             };
             let (mine, theirs) = match side {
@@ -1659,6 +1663,7 @@ mod oi_tests {
                 account: a,
                 instrument: Some(PERP),
                 amount: Exact::product(&[Factor::Dec(Decimal::new(12_345_675, 7))], "t").unwrap(),
+                long: None,
             }],
         };
         ledger.apply(&flows).unwrap();

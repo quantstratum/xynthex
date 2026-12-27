@@ -107,7 +107,10 @@ impl BookReplica {
                 | VenueOutput::AccountAdjustRejected(_)
                 | VenueOutput::AccountOpened(_)
                 | VenueOutput::AccountOpenRejected(_)
+                | VenueOutput::PositionModeChanged(_)
+                | VenueOutput::PositionModeRejected { .. }
                 | VenueOutput::Carried(_)
+                | VenueOutput::CarriedLegs(_)
                 | VenueOutput::CarrySettled(_)
                 | VenueOutput::SessionOpened { .. }
                 | VenueOutput::SessionOpenRejected { .. }

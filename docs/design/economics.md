@@ -1644,6 +1644,13 @@ Equity: USDC balance, plus XYZ balance at `I_t`, plus `upnl` on futures and
 perps, plus the option marks of long positions, minus those of short
 positions.
 
+Legs (ADR 0028): an account in hedge mode also keeps, per derivative, a
+long and a short leg with the same fields, `long.q + short.q = Q`. A fill
+goes to the leg its order names, by the rules above; funding and
+settlement are computed for the long leg and the short leg takes the rest
+of the net amount. The legs move no cash and no rule of margin, admission,
+liquidation or ADL reads their amounts.
+
 PnL decomposition for vision 6 (spread, inventory, hedge, funding) is
 computed by analytics (M5) from the journal. The ledger supplies, per fill,
 the mark at fill time and the aggressor side, so that edge

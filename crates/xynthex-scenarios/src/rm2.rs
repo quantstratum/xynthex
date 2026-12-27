@@ -1798,7 +1798,8 @@ const fn row_of(input: &VenueInput) -> (u8, u8) {
         | VenueInput::SpeedChange(_)
         | VenueInput::SessionOpen(_)
         | VenueInput::AccountAdjust(_)
-        | VenueInput::AccountOpen(_) => (0, 0),
+        | VenueInput::AccountOpen(_)
+        | VenueInput::PositionMode(_) => (0, 0),
         VenueInput::Fundamental(_) => (1, 0),
         VenueInput::Step(step) => {
             let system = match step {

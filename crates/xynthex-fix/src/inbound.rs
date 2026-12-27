@@ -363,6 +363,7 @@ fn place_trigger(
         child,
         reduce_only: exec_inst.contains(&"E"),
         oco: oco_group(m)?,
+        leg: None,
     })
 }
 
@@ -551,6 +552,7 @@ pub fn command(
                 let flags = OrderFlags {
                     post_only: exec_inst.contains(&"6"),
                     reduce_only: exec_inst.contains(&"E"),
+                    leg: None,
                 };
                 let tif = match m.get(tag::TIME_IN_FORCE) {
                     None | Some("1") => Tif::Gtc,

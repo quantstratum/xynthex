@@ -537,6 +537,7 @@ fn filled(r: &mut Run, order: u64, instrument: u32, side: Side, qty: u64) -> Vec
             qty: Lots(qty),
             leaves: Lots(0),
             fee: 0,
+            leg: None,
         },
     )));
     sent.extend(r.send(&LmmEvent::Report(CoreOutput::Done {
