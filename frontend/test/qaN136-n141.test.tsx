@@ -125,4 +125,8 @@ describe('N143: the focus follows the login card', () => {
     rerender(gate({ resume: { label: 'Resume it', onResume: () => undefined } }));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Resume it' }));
   });
+  it('to the way back in on a new card after a Cancel while the screen loads (QA N144)', () => {
+    render(gate({ resume: { label: 'Resume it', onResume: () => undefined } }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Resume it' }));
+  });
 });

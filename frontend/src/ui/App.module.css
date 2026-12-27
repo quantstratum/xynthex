@@ -1101,10 +1101,10 @@
   }
 }
 
-/* From 640 to 719 px high (a laptop's window) the book keeps two levels a
+/* From 640 to 759 px high (a laptop's window) the book keeps two levels a
    side, not four: the ticket's price and quantity were under its Send
    (QA N136). Lower than that the panels stack. */
-@media (max-width: 1563px) and (640px <= height < 720px) {
+@media (max-width: 1563px) and (640px <= height < 760px) {
   .body {
     grid-template-rows: minmax(0, 1fr) fit-content(calc(100% - 222px));
   }

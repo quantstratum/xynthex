@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A Cancel while the trading screen loads leaves the keyboard focus on the button that resumes the account
+  (QA N144).
+- The ticket is whole up to 759 px high: at 720 px it lost the room it had at 719.
+
 ## [1.2.74] - 2026-12-27
 
 ### Fixed
