@@ -374,6 +374,9 @@ export function TicketPanel({
       : !holds(picked) && holds(other)
         ? other
         : picked;
+  // While it shows, the side is the one that closes that leg.
+  const protects = onStop ? guarded : undefined;
+  const shownBuy = protects === undefined ? side === 'buy' : protects === 'short';
   const [ordType, setOrdType] = useState<OrdType>('limit');
   const [tif, setTif] = useState<Tif>('gtc');
   // Post only (issue #20), on a limit order: it rests or is rejected.
@@ -909,36 +912,46 @@ export function TicketPanel({
             <div className={styles.side} role="group" aria-label="side">
               <button
                 type="button"
-                aria-pressed={buy}
-                className={buy ? styles.buyOn : ''}
+                aria-pressed={shownBuy}
+                className={shownBuy ? styles.buyOn : ''}
                 onClick={() => {
-                  setSide('buy');
+                  if (protects === undefined) setSide('buy');
+                  else setPicked('short');
                   setFarAsk(null);
                 }}
               >
-                {closesA !== undefined ? 'Buy / Close short' : isOption ? 'Buy' : 'Buy / Long'}
+                {closesA !== undefined || protects !== undefined
+                  ? 'Buy / Close short'
+                  : isOption
+                    ? 'Buy'
+                    : 'Buy / Long'}
               </button>
               <button
                 type="button"
-                aria-pressed={!buy}
-                className={!buy ? styles.sellOn : ''}
+                aria-pressed={!shownBuy}
+                className={!shownBuy ? styles.sellOn : ''}
                 onClick={() => {
-                  setSide('sell');
+                  if (protects === undefined) setSide('sell');
+                  else setPicked('long');
                   setFarAsk(null);
                 }}
               >
-                {closesA !== undefined ? 'Sell / Close long' : isOption ? 'Sell' : 'Sell / Short'}
+                {closesA !== undefined || protects !== undefined
+                  ? 'Sell / Close long'
+                  : isOption
+                    ? 'Sell'
+                    : 'Sell / Short'}
               </button>
             </div>
             <div className={leg === undefined ? styles.typeAlone : styles.typeRow}>
-              {onStop && guarded !== undefined ? (
+              {protects !== undefined ? (
                 <div className={ui.segment} role="group" aria-label="position to protect">
                   {(['long', 'short'] as const).map((x) => (
                     <button
                       key={x}
                       type="button"
                       className={ui.segmentTab}
-                      aria-pressed={guarded === x}
+                      aria-pressed={protects === x}
                       disabled={!holds(x)}
                       title={
                         holds(x) ? `Take profit and stop loss on your ${x}` : `No ${x} position`

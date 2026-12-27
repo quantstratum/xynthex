@@ -291,7 +291,12 @@ describe('the ticket', () => {
     expect(screen.getByText(/^Each closes up to your long at fire time, at most 3/)).toBeTruthy();
     fireEvent.click(pick.getByRole('button', { name: 'Short' }));
     expect(screen.getByText(/^Each closes up to your short at fire time, at most 2/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Sell / Short' }));
+    // The side is the one that closes the leg, and picks it too.
+    const closes = screen.getByRole('button', { name: 'Buy / Close short' });
+    expect(closes.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Sell / Close long' }));
+    expect(pick.getByRole('button', { name: 'Long' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(closes);
     fireEvent.change(screen.getByLabelText(/stop loss/i), { target: { value: '3000' } });
     fireEvent.click(screen.getByRole('button', { name: 'Place TP/SL on short' }));
     expect(sent('placeTrigger')).toMatchObject([{ side: 'buy', positionSide: 'short' }]);
