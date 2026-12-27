@@ -209,7 +209,8 @@ an expiry settles it at that instant:
   `cash` booked. An account in hedge mode gets one per open leg, with
   `positionSide` and that leg's own result.
 - The instruments turn `Expired` (`instrumentStatus`) and their books
-  close. An order on an expired instrument is rejected `NotActive`; an
+  close. An order on an expired instrument is rejected `NotActive`,
+  and a new stop or TP/SL on it `Invalid`; an
   instrument id that this run never listed is `UnknownInstrument`.
 - The next date is listed at the same instant
   (`instrumentDefinition` messages, and `GET /api/v1/instruments`), so

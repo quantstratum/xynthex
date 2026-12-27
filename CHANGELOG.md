@@ -22,6 +22,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 - FIX and SBE: an order that names a leg on a one way account or on spot is refused `PositionSide`; before, FIX
   ignored `77`. A `77` other than `O` or `C`, or one on a `G` that is not the order's leg, is `Unsupported`. One that names none on a derivative in hedge mode is still `Unsupported`.
 
+### Fixed
+
+- `GET /api/v1/reference` no longer gives the forward of an expiry that has settled (QA P17).
+
 ## [1.2.75] - 2026-12-27
 
 ### Added
