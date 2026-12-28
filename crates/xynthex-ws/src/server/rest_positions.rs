@@ -25,19 +25,15 @@ use axum::response::{IntoResponse, Response};
 use utoipa::IntoParams;
 use xynthex_core::ledger::PositionSide;
 use xynthex_gateway::hub::{HubRequest, PositionsState};
-use xynthex_gateway::positions::{
-    GreekSet, OptionGreeks, PositionEconomics, greeks_of, linear_greeks, totals,
-};
+use xynthex_gateway::positions::{OptionGreeks, PositionEconomics, greeks_of};
 use xynthex_gateway::s1::S1;
 use xynthex_types::{AssetCode, InstrumentId, InstrumentKind, ValidatedSpec};
 
 use super::{BadParam, Rejection, Shared, ask, error, role};
 use crate::config::Role;
 use crate::openapi::shapes::ErrorBody;
-use crate::wire::{Digits, Published};
-use crate::wire_orders::{
-    Greeks, PositionAnswer, PositionGreeks, PositionView, PositionsAnswer, Signed, UnderlyingGreeks,
-};
+use crate::wire::Digits;
+use crate::wire_orders::{PositionAnswer, PositionView, PositionsAnswer, Signed};
 
 /// Positions per page by default.
 pub(crate) const DEFAULT_LIMIT: usize = 100;
@@ -186,6 +182,19 @@ const SINGLE: [&str; 6] = [
 /// `includeGreeks` that is not `true` or `false`.
 const INCLUDE_GREEKS: BadParam = BadParam::new("includeGreeks", "true or false");
 
+/// The `includeGreeks` of a query that takes no other parameter (`GET
+/// /api/v1/marks`): `false` when it is not there.
+pub(super) fn include_greeks(pairs: &[(String, String)]) -> Result<bool, BadParam> {
+    let mut greeks = None;
+    for (_, v) in pairs.iter().filter(|(k, _)| k == "includeGreeks") {
+        if greeks.is_some() {
+            return Err(BadParam::new("includeGreeks", "given more than once"));
+        }
+        greeks = Some(flag(v).ok_or(INCLUDE_GREEKS)?);
+    }
+    Ok(greeks.unwrap_or(false))
+}
+
 fn flag(v: &str) -> Option<bool> {
     match v {
         "true" => Some(true),
@@ -305,24 +314,6 @@ impl Selection {
     }
 }
 
-fn greek_set(g: &GreekSet) -> Greeks {
-    Greeks {
-        delta: g.delta.into(),
-        gamma: g.gamma.into(),
-        vega: g.vega.into(),
-        theta: g.theta.into(),
-    }
-}
-
-fn position_greeks(g: &OptionGreeks) -> PositionGreeks {
-    PositionGreeks {
-        forward: g.forward.into(),
-        iv: g.iv.map(Published::from),
-        unit: greek_set(&g.unit),
-        position: greek_set(&g.position),
-    }
-}
-
 /// One row: the view's economics with its margin and, when priced, its
 /// Greeks.
 ///
@@ -365,7 +356,7 @@ fn row(
         v.im = Some(Signed(im));
         v.mm = Some(Signed(mm));
     }
-    v.greeks = greeks.map(position_greeks);
+    v.greeks = greeks.map(crate::greeks::position);
     v
 }
 
@@ -433,25 +424,11 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
     // The portfolio's totals: every selected option's Greeks and every
     // selected linear position's delta, all pages.
     let totals = sel.greeks.then(|| {
-        totals(selected.iter().filter_map(|(e, spec)| {
-            let g = match greeks.get(&key(e)) {
-                Some(g) => g.position,
-                None => linear_greeks(e, spec)?,
-            };
-            Some((e.underlying, g))
-        }))
-        .into_iter()
-        .map(|u| {
-            let g = greek_set(&u.total);
-            UnderlyingGreeks {
-                underlying: u.underlying.to_string(),
-                delta: g.delta,
-                gamma: g.gamma,
-                vega: g.vega,
-                theta: g.theta,
-            }
-        })
-        .collect()
+        crate::greeks::portfolio(
+            selected
+                .iter()
+                .map(|(e, spec)| (*e, *spec, greeks.get(&key(e)))),
+        )
     });
     PositionsAnswer {
         seq: Digits(seq),
@@ -502,16 +479,7 @@ fn one_query(id: &str, pairs: &[(String, String)]) -> Result<bool, BadParam> {
             "a position id, the positionId of a row",
         ));
     }
-    let mut greeks = None;
-    for (k, v) in pairs {
-        if k == "includeGreeks" {
-            if greeks.is_some() {
-                return Err(BadParam::new("includeGreeks", "given more than once"));
-            }
-            greeks = Some(flag(v).ok_or(INCLUDE_GREEKS)?);
-        }
-    }
-    Ok(greeks.unwrap_or(false))
+    include_greeks(pairs)
 }
 
 /// Asks the hub for the account's positions state.
@@ -562,7 +530,7 @@ async fn state_of(s: &Shared, headers: &HeaderMap) -> Result<PositionsState, Rej
     tag = "Account",
     operation_id = "listPositions",
     summary = "The account's open positions, with their economics and margin",
-    description = "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id, or `<instrument>:long` and `<instrument>:short` for the legs of a derivative while the account is in hedge mode (`PUT /api/v1/account/position-mode`): then each open leg is a row, the long one first, with its `positionSide` and its own lots, basis, entry price, PnL, fees, funding and Greeks. Margin is the net position's: `im` and `mm` are on the leg on the side of the net and `\"0\"` on the other (`\"0\"` on both when they are equal), so the rows add up to the account's; both legs share the net position's liquidation price. Unknown query parameters are ignored. There is no account parameter.",
+    description = "The token's account's open positions at its last released collateral view, in instrument order, a page at a time: each with its lots, the ledger's `basis`, `realised`, `fees` and `funding`, its average entry price, its unrealised PnL at the instrument's last mark and its margin under the M2 rule. Units: `lots` in lots of the instrument; `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta (`10^-cashDecimals` USDC, `GET /api/v1/run`; micro USDC by default); `entryPrice` and `mark` decimal USDC per unit of the underlying (not ticks); Greeks decimal, in the units of `Greeks`. `seq` and `t` are the view's (the `seq` of `collateral` in `GET /api/v1/account` and of the WebSocket `collateral` message): an unchanged `seq` means nothing changed. The view is computed with the marks, about once per simulated second: it includes a fill once its `seq` is greater than the `fill` report's, so a read right after an order fills may not show it yet. Filters combine (all must hold): `instrument`, `underlying`, `kind` (any case), and a list of ids (`positionId`, repeated, or `ids`, comma separated; at most 200 in all), of which those with no open position are listed in `missing` (the request does not fail for them). The next page is `cursor` set to the answer's `next`, with the same filters. With `includeGreeks=true` each option position carries its Black-76 Greeks (per unit and per position) and the answer `greeks`, the portfolio's totals per underlying over every position the filters select, all pages: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` units of the underlying (so `kind=option` gives the options' totals alone); Greeks are priced only then. A `positionId` is opaque and stable for the run: the instrument id, or `<instrument>:long` and `<instrument>:short` for the legs of a derivative while the account is in hedge mode (`PUT /api/v1/account/position-mode`): then each open leg is a row, the long one first, with its `positionSide` and its own lots, basis, entry price, PnL, fees, funding and Greeks. Margin is the net position's: `im` and `mm` are on the leg on the side of the net and `\"0\"` on the other (`\"0\"` on both when they are equal), so the rows add up to the account's; both legs share the net position's liquidation price. Unknown query parameters are ignored. There is no account parameter.",
     params(PositionsQuery),
     responses(
         (status = 200, description = "One page of positions.", body = PositionsAnswer),
@@ -630,6 +598,7 @@ pub(super) async fn rest_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::Published;
     use xynthex_core::ledger::Position;
     use xynthex_core::ledger::collateral::{AccountState, CollateralView};
     use xynthex_gateway::feeds::HeldCollateral;
@@ -770,6 +739,7 @@ mod tests {
                 },
                 margins: vec![(InstrumentId(1), 300, 150), (InstrumentId(4), 50, 25)],
                 positions,
+                specs: Arc::default(),
                 closed: xynthex_gateway::feeds::ClosedTotals::default(),
             })),
             specs: Arc::new(specs),

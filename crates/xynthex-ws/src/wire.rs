@@ -190,6 +190,32 @@ pub struct PredictedFunding {
     pub next_funding_t: Digits,
 }
 
+/// An option's Greeks at a mark (ADR 0024 section 7), carried by its
+/// `mark` when the subscription asked for them and by `GET
+/// /api/v1/marks?includeGreeks=true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(
+    description = "An option's Greeks per unit of the underlying at its mark: the undiscounted Black-76 at the forward published with the mark, the option's strike, the time from the mark to its expiry (years of 365 days) and the volatility that prices the mark, rounded half to even to 12 places. With no such volatility they are the intrinsic limit and `iv` is absent. The `unit` of a position's Greeks (`PositionGreeks`)."
+)]
+pub struct MarkGreeks {
+    /// The forward used: the `OptionForward` of the expiry at the mark.
+    pub forward: Published,
+    /// The implied volatility, a fraction (0.8 is 80 percent); absent for
+    /// the intrinsic limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub iv: Option<Published>,
+    /// `dV/dF`, units of the underlying.
+    pub delta: Published,
+    /// `d2V/dF2`, units of the underlying per USDC of the forward.
+    pub gamma: Published,
+    /// USDC per volatility point (0.01).
+    pub vega: Published,
+    /// USDC per day (1/365 year).
+    pub theta: Published,
+}
+
 /// A fixing in a reference snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -331,6 +357,10 @@ pub enum Server {
         /// every other kind, or before the view has an index.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         predicted_funding: Option<PredictedFunding>,
+        /// An option's Greeks at this mark, only for a subscription with
+        /// `greeks` (13.8.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        greeks: Option<MarkGreeks>,
     },
     FundingRate {
         feed_seq: Digits,
@@ -516,6 +546,10 @@ pub enum Client {
         scope: Scope,
         #[serde(default)]
         instruments: Vec<u32>,
+        /// Scopes `instruments` and `all`: an option's `mark` carries its
+        /// Greeks (13.8.2); false when absent and left out when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        greeks: bool,
     },
     Unsubscribe {
         id: u32,
@@ -537,11 +571,13 @@ impl std::fmt::Debug for Client {
                 id,
                 scope,
                 instruments,
+                greeks,
             } => f
                 .debug_struct("Subscribe")
                 .field("id", id)
                 .field("scope", scope)
                 .field("instruments", &instruments.len())
+                .field("greeks", greeks)
                 .finish(),
             Self::Unsubscribe {
                 id,

@@ -20,6 +20,7 @@ import type {
   Kind,
   Level,
   Phase,
+  MarkGreeks,
   PredictedFunding,
   PreviousRun,
   PutCall,
@@ -147,6 +148,17 @@ function predictedFunding(p: Obj): PredictedFunding {
     premium: published(p, 'premium'),
     interest: published(p, 'interest'),
     nextFundingT: u64(p, 'nextFundingT'),
+  };
+}
+
+function markGreeks(g: Obj): MarkGreeks {
+  return {
+    forward: published(g, 'forward'),
+    ...(has(g, 'iv') ? { iv: published(g, 'iv') } : {}),
+    delta: published(g, 'delta'),
+    gamma: published(g, 'gamma'),
+    vega: published(g, 'vega'),
+    theta: published(g, 'theta'),
   };
 }
 
@@ -328,6 +340,7 @@ export function decodeServer(text: string): ServerMessage {
         ...(has(o, 'predictedFunding')
           ? { predictedFunding: predictedFunding(obj(o.predictedFunding, 'predictedFunding')) }
           : {}),
+        ...(has(o, 'greeks') ? { greeks: markGreeks(obj(o.greeks, 'greeks')) } : {}),
       };
     case 'fundingRate':
       return {

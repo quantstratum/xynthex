@@ -8,6 +8,27 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- WebSocket: option Greeks when you ask for them. `greeks: true` on the account `subscribe` adds them to your option
+  positions and, per underlying, to your account; on a market data `subscribe` it adds them to every option's `mark`.
+  Frames of a client that does not ask are unchanged (ADR 0024).
+- `GET /api/v1/marks?includeGreeks=true`: the Greeks and implied volatility of every option.
+- OpenAPI: every order report and fill has its own schema, chosen by `type`, so a generated client gets their fields
+  typed. They were plain objects.
+- `GET /api/v1/status`: `arbitrage`, the packages the market's arbitrageurs have started and executed in this run.
+
+### Fixed
+
+- REST: an order sent right after `DELETE /api/v1/session` waits for the old session to close and opens a new one. It
+  could be refused with 409 `SessionLimit`.
+- The image and title a shared link shows say that the exchange and its USDC are simulated.
+
+### Changed
+
+- Docs: `GET /api/v1/account` and `GET /api/v1/positions` can lag a fill by about a second, and how to know that they
+  include it (QA P24).
+
 ## [1.2.79] - 2026-12-28
 
 ### Fixed

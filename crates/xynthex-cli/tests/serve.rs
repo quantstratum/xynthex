@@ -617,6 +617,14 @@ fn serve_runs_the_ws_and_rest_edge() {
         let live: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(live["phase"], "live", "{live}");
         assert!(live["startWall"].as_str().is_some(), "{live}");
+        // The packages of the run's own arbitrageurs, none executed that
+        // was not started.
+        let packages = |name: &str| -> u64 {
+            let text = live["arbitrage"][name].as_str();
+            text.and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("{live}"))
+        };
+        assert!(packages("executed") <= packages("started"), "{live}");
         // Issue #4: the OpenAPI document needs no token, is the one the
         // code generates, and the run's answers conform to it.
         let (code, body) = get(addr, "/api/v1/openapi.json", None);

@@ -210,8 +210,8 @@ pub struct Collateral {
     pub margins: Vec<PositionMargin>,
     /// Each open position's economics at the view's own input (ADR 0024):
     /// the ledger's counters, entry price and unrealised PnL at the mark,
-    /// with no Greeks (REST `GET /api/v1/positions?includeGreeks=true`); a
-    /// row per open leg for an account in hedge mode (ADR 0028). Absent
+    /// with an option's Greeks only for a view subscribed with `greeks`
+    /// (and REST `GET /api/v1/positions?includeGreeks=true`); a row per open leg for an account in hedge mode (ADR 0028). Absent
     /// when the account holds nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positions: Vec<PositionView>,
@@ -220,6 +220,12 @@ pub struct Collateral {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub closed: Option<ClosedTotals>,
+    /// The portfolio's Greeks per underlying over `positions`, as `greeks`
+    /// of `GET /api/v1/positions?includeGreeks=true` with no filter: only
+    /// for a view subscribed with `greeks` (ADR 0024 section 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub greeks: Option<Vec<UnderlyingGreeks>>,
 }
 
 /// The counters of the positions closed in the run (QA N55).
@@ -352,7 +358,8 @@ pub struct PositionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub mm: Option<Signed>,
-    /// An option's Greeks, only with `includeGreeks=true` (REST); absent
+    /// An option's Greeks, only with `includeGreeks=true` (REST) or
+    /// `greeks` in the account subscribe (WebSocket); absent
     /// for any other kind (a spot, future or perpetual position's delta is
     /// its size, `lots * lot * contractSize`, counted in the answer's
     /// totals) and for an option with no mark.
@@ -1037,6 +1044,10 @@ pub enum OrderServer {
         /// The counters of the positions closed in the run (QA N55).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         closed: Option<ClosedTotals>,
+        /// The portfolio's Greeks per underlying, only for a view
+        /// subscribed with `greeks` (ADR 0024 section 4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        greeks: Option<Vec<UnderlyingGreeks>>,
     },
 }
 
@@ -1157,9 +1168,14 @@ pub enum OrderClient {
         req_id: Digits,
         mode: String,
     },
+    /// `greeks`: the view's `collateral`, live and in the snapshot, also
+    /// carries each option row's Greeks and the portfolio's (ADR 0024
+    /// section 4); false when absent and left out when false.
     Subscribe {
         id: u32,
         scope: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        greeks: bool,
     },
 }
 

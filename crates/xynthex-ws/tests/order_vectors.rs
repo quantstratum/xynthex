@@ -75,7 +75,11 @@ fn normal(frame: &OrderServer) -> Value {
     if map.get("cancelReason").is_some_and(Value::is_string) {
         known(map, "cancelReason", &names::CANCEL_REASONS);
     }
-    reason(map);
+    if map.get("type").and_then(Value::as_str) == Some("positionModeRejected") {
+        known(map, "reason", &names::POSITION_MODE_REJECT_REASONS);
+    } else {
+        reason(map);
+    }
     // The TypeScript client reads absent snapshot triggers as `[]`
     // (XM8-15b).
     if map.get("type").and_then(Value::as_str) == Some("accountSnapshot")
