@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The auth service logs each guest account it deletes and why: signed out, or idle for 24 hours. The line `serve` writes
+  for an account that does not carry on says how many positions it held.
+
 ## [1.2.86] - 2026-12-28
 
 ### Fixed

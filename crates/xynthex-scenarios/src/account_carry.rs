@@ -667,8 +667,9 @@ pub fn restore(
         let Some(e) = cfg.external.iter_mut().find(|e| e.account == held.account) else {
             if !held.positions.is_empty() || held.cash != 0 || held.base != 0 {
                 warnings.push(format!(
-                    "carried account {} not declared by this run: its carry is dropped",
-                    held.account.0
+                    "carried account {} not declared by this run: its carry is dropped ({} position(s))",
+                    held.account.0,
+                    held.positions.len()
                 ));
             }
             continue;
