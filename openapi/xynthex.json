@@ -728,7 +728,7 @@
           "Market data"
         ],
         "summary": "A full depth order book snapshot",
-        "description": "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. To keep a live book, subscribe on the WebSocket instead.",
+        "description": "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. With `orders=true` each level carries its orders too, first to trade first. To keep a live book, subscribe on the WebSocket instead.",
         "operationId": "getBook",
         "parameters": [
           {
@@ -740,6 +740,15 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "orders",
+            "in": "query",
+            "description": "`true` adds the orders of each level, first to trade first;\n`false` by default. Exactly `true` or `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -755,7 +764,7 @@
             }
           },
           "400": {
-            "description": "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.",
+            "description": "The id is not a `u32`, or `orders` is not `true` or `false`: `Unsupported`, with `param` and `detail`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6019,6 +6028,35 @@
           "qty": {
             "$ref": "#/components/schemas/U64",
             "description": "Lots, the resulting quantity (0 removes the level)."
+          },
+          "orders": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/LevelOrder"
+            },
+            "description": "The level's orders, first to trade first; their quantities sum to\n`qty`. Only when asked for (ADR 0032): `\"orders\": true` in the\n`subscribe`, `orders=true` over REST. In a `bookDelta` it is the whole\nqueue of the level now, empty for a level that emptied."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LevelOrder": {
+        "type": "object",
+        "description": "One order of a book level, in its place in the queue.",
+        "required": [
+          "orderId",
+          "qty"
+        ],
+        "properties": {
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The order's id, the one its owner's reports carry."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The lots it shows."
           }
         },
         "additionalProperties": false

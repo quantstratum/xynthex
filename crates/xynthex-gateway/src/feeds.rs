@@ -299,6 +299,11 @@ pub struct ViewState {
     pub ref_seq: u64,
 }
 
+/// An output read and not released; a `Level` with its queue.
+type Kept = (VenueOutput, Option<Queue>);
+/// The levels of one book that a release changes, each with its queue.
+type Changed = BTreeMap<(Side, Ticks), (Lots, Queue)>;
+
 /// A position change of one input, for the open interest (XM8-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OiChange {
@@ -317,7 +322,7 @@ pub struct FeedView {
     id: u32,
     filter: FeedFilter,
     /// The outputs read and not released, each `Level` with its queue.
-    pending: VecDeque<(u64, SimTime, Vec<(VenueOutput, Option<Queue>)>)>,
+    pending: VecDeque<(u64, SimTime, Vec<Kept>)>,
     /// The queues at the last committed input: never served, only what
     /// `pending` took of them.
     queues: Queues,
@@ -392,7 +397,7 @@ impl FeedView {
         t: SimTime,
         outputs: impl IntoIterator<Item = &'a VenueOutput>,
     ) {
-        let mut mine: Vec<(VenueOutput, Option<Queue>)> = Vec::new();
+        let mut mine: Vec<Kept> = Vec::new();
         let mut oi: Vec<OiChange> = Vec::new();
         for o in outputs {
             let admitted = self.filter.admit(o);
@@ -507,8 +512,7 @@ impl FeedView {
     pub fn release(&mut self, seq: u64, release_t: SimTime) -> Vec<Arc<MdMessage>> {
         self.snapshot = None;
         let mut defs: Vec<MdMessage> = Vec::new();
-        let mut books: BTreeMap<InstrumentId, BTreeMap<(Side, Ticks), (Lots, Queue)>> =
-            BTreeMap::new();
+        let mut books: BTreeMap<InstrumentId, Changed> = BTreeMap::new();
         let mut trades: Vec<(SimTime, Trade)> = Vec::new();
         let mut marks: BTreeMap<InstrumentId, (SimTime, MarkEvent)> = BTreeMap::new();
         let mut fundings: BTreeMap<InstrumentId, (SimTime, FundingRecord)> = BTreeMap::new();
