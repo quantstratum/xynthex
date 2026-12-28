@@ -379,6 +379,15 @@ curl -s -H "$auth" "$BASE/api/v1/account" | jq '{seq, positionCount, collateral,
   of the WebSocket `collateral` message and of `GET /api/v1/positions`.
   To follow equity and margin, compare `collateral.seq`; to follow
   orders and fills, the top level `seq`.
+- **Right after a fill.** The collateral view is computed with the
+  marks, about once per simulated second, so for up to about a second at
+  speed 1 the `collateral` here and all of `GET /api/v1/positions` can
+  be from before a fill you already have. Do not take a missing position
+  for an order that did not trade: the order's answer says what filled.
+  The view includes a fill once its `seq` (`collateral.seq` here, `seq`
+  in `/positions`) is greater than the `seq` of the `fill` report.
+  `positionCount` does not wait for it. A `seq` compares only within
+  one run.
 
 `GET /api/v1/positions` lists your open positions, in instrument order,
 from your last collateral view; `seq` and `t` are that view's, so when
