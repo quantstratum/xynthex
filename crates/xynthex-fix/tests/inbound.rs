@@ -3,7 +3,7 @@
 //! (untaped, so no `AccountSeq`).
 
 use std::collections::BTreeMap;
-use xynthex_core::orders::{OrderCommand, OrderKind, Owner, PositionSide, Side, Tif};
+use xynthex_core::orders::{OrderCommand, OrderFlags, OrderKind, Owner, PositionSide, Side, Tif};
 use xynthex_core::triggers::{
     PlaceTrigger, TriggerChild, TriggerCommand, TriggerId, TriggerOp, TriggerSource,
 };
@@ -136,7 +136,6 @@ fn fix_d_limit_market_ioc_fok() {
 /// `E` is reduce only, alone or with `6`.
 #[test]
 fn fix_d_exec_inst_6_is_post_only() {
-    use xynthex_core::orders::OrderFlags;
     let none = OwnOrders::default();
     let n = new_of(run("D", &d(&[(18, "6")]), &none).unwrap());
     assert_eq!(n.flags, OrderFlags::POST_ONLY);
@@ -413,6 +412,97 @@ fn fix_g_replace_and_change_side() {
         g2.insert(t, v.into());
         assert_eq!(run("G", &g2, &orders), Err(EdgeS1::Unsupported), "{t}={v}");
     }
+}
+
+/// QA P26: a `D` (an order or a trigger) or a `G` with a field that would
+/// change its execution, and that the venue does not apply, is refused.
+#[test]
+fn fix_d_and_g_refuse_the_fields_they_do_not_apply() {
+    let (none, orders) = (OwnOrders::default(), own());
+    let stop = [(40, "3"), (99, "90"), (44, "")];
+    let g = [(11, "43"), (41, "42")];
+    for (field, taken) in [
+        ((110, "5"), false),
+        ((111, "5"), false),
+        ((126, "20270101-00:00:00"), false),
+        ((152, "100"), false),
+        ((168, "20270101-00:00:00"), false),
+        ((210, "5"), false),
+        ((211, "1"), false),
+        ((388, "0"), false),
+        ((389, "1"), false),
+        ((432, "20270101"), false),
+        ((516, "10"), false),
+        ((847, "1"), false),
+        ((849, "10"), false),
+        ((423, "1"), false),
+        ((423, "2"), true),
+        ((854, "2"), false),
+        ((854, "1"), true),
+        ((15, "EUR"), false),
+        ((15, "USDC"), true),
+        ((18, "G"), false),
+        ((21, "1"), true),
+        ((58, "a note"), true),
+    ] {
+        let want = if taken {
+            Ok(())
+        } else {
+            Err(EdgeS1::Unsupported)
+        };
+        assert_eq!(
+            run("D", &d(&[field]), &none).map(|_| ()),
+            want,
+            "D {field:?}"
+        );
+        let t = d(&[&stop[..], &[field]].concat());
+        assert_eq!(
+            run_any("D", &t, &none).map(|_| ()),
+            want,
+            "trigger {field:?}"
+        );
+        let r = d(&[&g[..], &[field]].concat());
+        assert_eq!(run("G", &r, &orders).map(|_| ()), want, "G {field:?}");
+    }
+}
+
+/// QA P26: an `ExecInst (18)` on a `G` restates the order's flags; one the
+/// order does not have is refused. A trigger's child keeps the trigger's.
+#[test]
+fn fix_g_cannot_add_a_flag() {
+    let own = OwnOrder {
+        order: OrderId(900),
+        instrument: InstrumentId(2),
+        side: Side::Buy,
+        leg: None,
+    };
+    let g = |orders: &OwnOrders, inst: &str| {
+        run("G", &d(&[(11, "43"), (41, "42"), (18, inst)]), orders).map(|_| ())
+    };
+    let refused = Err(EdgeS1::Unsupported);
+    for (flags, six, e) in [
+        (OrderFlags::NONE, refused, refused),
+        (OrderFlags::POST_ONLY, Ok(()), refused),
+        (OrderFlags::REDUCE_ONLY, refused, Ok(())),
+    ] {
+        let mut orders = OwnOrders::default();
+        orders.reserve(ClOrdId(42));
+        orders.ask(ClOrdId(42), flags);
+        orders.accepted(ClOrdId(42), own);
+        orders.release(&ClOrdId(42));
+        assert_eq!((g(&orders, "6"), g(&orders, "E")), (six, e), "{flags:?}");
+        assert_eq!(g(&orders, ""), Ok(()));
+        orders.done(own.order);
+        assert_eq!(orders.flags_of(own.order), None);
+    }
+    let mut orders = OwnOrders::default();
+    orders.reserve(ClOrdId(42));
+    orders.ask(ClOrdId(42), OrderFlags::REDUCE_ONLY);
+    orders.trigger_accepted(ClOrdId(42), TriggerId(7));
+    orders.release(&ClOrdId(42));
+    orders.trigger_ended(TriggerId(7));
+    orders.accepted(ClOrdId(42), own);
+    assert_eq!((g(&orders, "6"), g(&orders, "E")), (refused, Ok(())));
 }
 
 #[test]

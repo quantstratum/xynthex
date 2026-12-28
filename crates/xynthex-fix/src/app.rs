@@ -631,10 +631,23 @@ impl FixApp {
                     _ => None,
                 };
                 if let Some(name) = reserved {
-                    live.orders
+                    let mut orders = live
+                        .orders
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .reserve(name);
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    orders.reserve(name);
+                    match &cmd {
+                        SessionCommand::Order(OrderCommand::New(n)) => orders.ask(name, n.flags),
+                        SessionCommand::Trigger(TriggerCommand::Place(p)) => orders.ask(
+                            name,
+                            xynthex_core::orders::OrderFlags {
+                                post_only: false,
+                                reduce_only: p.reduce_only,
+                                leg: p.leg,
+                            },
+                        ),
+                        _ => {}
+                    }
                 }
                 let pushed = match cmd {
                     SessionCommand::Order(cmd) => live.gateway.command(cmd, request_ref),

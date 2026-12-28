@@ -53,7 +53,7 @@ use xynthex_gateway::reports::{Record, SessionDirectory};
 use xynthex_gateway::s1::S1;
 use xynthex_types::{AccountId, InstrumentId, InstrumentKind, OrderId, SessionId};
 
-use super::{BadParam, Rejection, Shared, ask, error, role};
+use super::{BadParam, Params, Rejection, Shared, ask, error, role};
 use crate::config::Role;
 use crate::openapi::shapes::ErrorBody;
 use crate::orders::{self, EdgeRefusal, OrderBookOfSession};
@@ -2602,7 +2602,7 @@ async fn past_fills(s: &Shared, account: AccountId, sel: FillsSelection) -> Resp
     params(FillsQuery),
     responses(
         (status = 200, description = "A page of fills.", body = FillsAnswer),
-        (status = 400, description = "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is not a run id (a UUID, as `GET /api/v1/runs` lists it): `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
+        (status = 400, description = "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is not a run id (a UUID, as `GET /api/v1/runs` lists it), or one of them is given more than once: `Unsupported`, with `param` the parameter and `detail` what it takes.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 1000"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account, or the account has no report store: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`; or `runId` is a well formed run id the history store does not know: `UnknownRun`, with `param` `runId`.", body = ErrorBody, example = json!({"reason": "UnknownRun", "param": "runId", "detail": "no run with this id in the history store (GET /api/v1/runs lists them)"})),
@@ -2614,7 +2614,7 @@ async fn past_fills(s: &Shared, account: AccountId, sel: FillsSelection) -> Resp
 pub(super) async fn rest_fills(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Query(q): Query<BTreeMap<String, String>>,
+    Params(q): Params,
 ) -> Response {
     let caller = match caller(&s, &headers, false) {
         Ok(c) => c,
@@ -2668,7 +2668,7 @@ pub(super) async fn rest_fills(
     params(RunsQuery),
     responses(
         (status = 200, description = "A page of runs.", body = RunsAnswer),
-        (status = 400, description = "`before` or `limit` is not valid: `Unsupported`, with `param` and `detail`.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 100"})),
+        (status = 400, description = "`before` or `limit` is not valid or is given more than once: `Unsupported`, with `param` and `detail`.", body = ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "1 to 100"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not bound to a trading account: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -2680,7 +2680,7 @@ pub(super) async fn rest_fills(
 pub(super) async fn rest_runs(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Query(q): Query<BTreeMap<String, String>>,
+    Params(q): Params,
 ) -> Response {
     if let Err(e) = caller(&s, &headers, false) {
         return *e;

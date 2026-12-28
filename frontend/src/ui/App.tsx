@@ -1,4 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { isSealRefusal, persistentFault } from '../client/connection';
 import type { MarketClient } from '../client/market';
 import type { OrdersClient } from '../client/orders';
@@ -87,6 +96,8 @@ export function App({
   const [view, setViewState] = useState<View>(() => readRoute(location.hash).screen);
   // The route as last written (the hash), read by the navigation callbacks.
   const route = useRef<Route>({ ...chosen, screen: view });
+  // Set by a move to another screen, until that screen is drawn.
+  const moved = useRef(false);
   const [pickedExpiry, setPickedExpiry] = useState<bigint | null>(null);
   const [prefill, setPrefill] = useState<(Prefill & { id: InstrumentId }) | null>(null);
   useStoreKey(store, 'connection');
@@ -181,13 +192,23 @@ export function App({
             : { symbol: null, id, screen };
       route.current = next;
       const hash = writeRoute(next);
-      if (next.screen !== was.screen) history.pushState(null, '', hash);
-      else history.replaceState(null, '', hash);
+      if (next.screen !== was.screen) {
+        history.pushState(null, '', hash);
+        moved.current = true;
+      } else history.replaceState(null, '', hash);
       if (id !== null) setChosen({ symbol: next.symbol, id: next.id });
       setViewState(next.screen);
     },
     [store],
   );
+  // A screen opens at its top (QA N151): on a phone the page itself scrolls,
+  // and kept the screen before's place. Back and Forward are left to the
+  // browser, which restores the entry's own.
+  useLayoutEffect(() => {
+    if (!moved.current) return;
+    moved.current = false;
+    document.documentElement.scrollTop = 0;
+  }, [view]);
   const select = useCallback(
     (id: InstrumentId) => {
       navigate(id, route.current.screen);

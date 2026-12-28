@@ -350,6 +350,9 @@
 }
 .smile,
 .term {
+  /* The containing block of the panel's sr-only title: positioned against
+     the page, it would extend it below the fold (QA N152). */
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
