@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.81] - 2026-12-28
+
 ### Added
 
 - Value agents: eight market participants that estimate what XYZ is worth without the order flow's impact and trade when
