@@ -28,7 +28,8 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -1856,6 +1857,42 @@ impl BadParam {
     }
 }
 
+/// The query parameters that a read takes once.
+const ONCE: [&str; 9] = [
+    "adl", "before", "from", "limit", "runId", "segment", "status", "tf", "to",
+];
+
+/// The query of a read whose parameters are each given once: one given
+/// again is a 400 that names it, never the last value taken unsaid (QA
+/// N154). A parameter that no such route takes is ignored.
+pub(crate) struct Params(pub(crate) BTreeMap<String, String>);
+
+impl Params {
+    fn of(pairs: Vec<(String, String)>) -> Result<Self, BadParam> {
+        let mut params = BTreeMap::new();
+        for (k, v) in pairs {
+            let once = ONCE.into_iter().find(|n| *n == k);
+            if params.insert(k, v).is_some()
+                && let Some(name) = once
+            {
+                return Err(BadParam::new(name, "given more than once"));
+            }
+        }
+        Ok(Self(params))
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Params {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        let Query(pairs) = Query::<Vec<(String, String)>>::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Self::of(pairs).map_err(BadParam::response)
+    }
+}
+
 fn role(shared: &Shared, headers: &HeaderMap) -> Result<Role, Rejection> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -1944,6 +1981,7 @@ fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
     params(shapes::InstrumentsQuery),
     responses(
         (status = 200, description = "The definitions.", body = shapes::InstrumentsAnswer),
+        (status = 400, description = "`status` is given more than once: `Unsupported`, with `param` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "status", "detail": "given more than once"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "`Unsupported:history`: `status=all` and the history store is unavailable. Or your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
@@ -1953,7 +1991,7 @@ fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
 async fn rest_instruments(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Query(q): Query<BTreeMap<String, String>>,
+    Params(q): Params,
 ) -> Response {
     let all = q.get("status").is_some_and(|v| v == "all");
     let Some(h) = store(&s).filter(|_| all) else {
@@ -2081,7 +2119,7 @@ fn past_json(r: &xynthex_history::InstrumentRow) -> Value {
     params(shapes::CandlesQuery),
     responses(
         (status = 200, description = "The index candles.", body = shapes::IndexAnswer),
-        (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`, with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
+        (status = 400, description = "Invalid `tf`, `from`, `to`, `limit` or `segment`, or one given more than once: `Unsupported`, with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "No history store, or it could not be read (`Unsupported:history`); or your feed's view is not available (`IngressFull:hub`, `RunEnded:sealing`, `RunEnded`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported:history"})),
@@ -2091,7 +2129,7 @@ fn past_json(r: &xynthex_history::InstrumentRow) -> Value {
 async fn rest_index(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Query(q): Query<BTreeMap<String, String>>,
+    Params(q): Params,
 ) -> Response {
     let role = match role(&s, &headers) {
         Ok(r) => r,
@@ -2237,7 +2275,7 @@ async fn rest_book(
     params(shapes::InstrumentPath, shapes::TradesQuery),
     responses(
         (status = 200, description = "The trades.", body = shapes::TradesAnswer),
-        (status = 400, description = "`limit` is not an integer from 0 to the trades kept, or the id is not a `u32`: `Unsupported`, with `param` (`limit` or `id`) and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "0 to the trades kept per instrument (1000 by default)"})),
+        (status = 400, description = "`limit` is not an integer from 0 to the trades kept, or is given more than once, or the id is not a `u32`: `Unsupported`, with `param` (`limit` or `id`) and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "limit", "detail": "0 to the trades kept per instrument (1000 by default)"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2249,7 +2287,7 @@ async fn rest_trades(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(q): Query<BTreeMap<String, String>>,
+    Params(q): Params,
 ) -> Response {
     let kept = s.cfg.trades_kept;
     with_view(&s, &headers, |m| {
@@ -2346,7 +2384,7 @@ fn candle_query(q: &BTreeMap<String, String>) -> Result<CandleQuery, BadParam> {
     params(shapes::CandlesPath, shapes::CandlesQuery),
     responses(
         (status = 200, description = "The candles.", body = shapes::CandlesAnswer),
-        (status = 400, description = "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
+        (status = 400, description = "A parameter out of bounds, not a number or given more than once, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "tf", "detail": "1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "An id not in your feed, or a symbol neither the run nor the history store knows: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2358,7 +2396,7 @@ async fn rest_candles(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
     Path(key): Path<String>,
-    Query(q): Query<BTreeMap<String, String>>,
+    Params(q): Params,
 ) -> Response {
     let role = match role(&s, &headers) {
         Ok(r) => r,
@@ -3323,6 +3361,31 @@ mod tests {
             q(&[("from", "5"), ("to", "5")]).map_err(|e| e.0),
             Err("from")
         );
+    }
+
+    /// QA N154: a parameter of a read given twice is named, the same value
+    /// too; one that no read takes is ignored.
+    #[test]
+    fn a_parameter_given_twice_is_named() {
+        let of = |pairs: &[(&str, &str)]| {
+            let pairs = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            Params::of(pairs)
+                .map(|p| p.0.len())
+                .map_err(|b| (b.param, b.detail))
+        };
+        assert_eq!(of(&[("tf", "1m"), ("limit", "2")]), Ok(2));
+        for name in ONCE {
+            for second in ["1", "2"] {
+                assert_eq!(
+                    of(&[(name, "1"), (name, second)]),
+                    Err((name, "given more than once"))
+                );
+            }
+        }
+        assert_eq!(of(&[("x", "1"), ("x", "2")]), Ok(1));
     }
 
     /// A sink that never accepts: a client that stopped reading.

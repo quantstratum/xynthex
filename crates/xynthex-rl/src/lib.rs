@@ -18,6 +18,8 @@
 //!   series slots (XM6-10 part 1).
 //! - [`options_env`]: the options quoting agent's environment over that
 //!   mapping (XM6-10 part 2).
+//! - [`execution_env`]: the execution agent's environment, a parent order
+//!   worked inside a window (ADR 0030).
 //! - [`replay`]: the reward recomputed from a replayed tape.
 //! - [`tessera`]: the environments as tessera-rl 0.3 host environments
 //!   and their pools (ADR 0016 sections 16 and 19, XM6-07, XM6-10c).
@@ -30,6 +32,7 @@
 pub mod account;
 pub mod core_env;
 pub mod environment;
+pub mod execution_env;
 pub mod host;
 pub mod options;
 pub mod options_env;

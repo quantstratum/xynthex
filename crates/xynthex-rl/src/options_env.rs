@@ -348,6 +348,7 @@ impl Mapping for OptionsMapping {
                 window_cancels: info.window_cancels,
                 commands: u64::try_from(info.commands.len()).unwrap_or(u64::MAX),
             }),
+            execution: None,
         }
     }
 

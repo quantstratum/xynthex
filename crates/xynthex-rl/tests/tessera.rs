@@ -162,17 +162,19 @@ fn rust_episode(
 }
 
 #[test]
-fn both_ids_are_registered_with_the_section_16_flags() {
+fn the_ids_are_registered_with_the_section_16_flags() {
     let mut ids: Vec<(&str, usize)> = registered_host()
         .expect("registry")
         .iter()
         .map(|r: &HostRegistration| (r.id(), r.max_agents()))
         .collect();
     ids.sort_unstable();
-    // The options ids of XM6-10c beside the lockstep ids.
+    // The options ids of XM6-10c and the execution id of ADR 0030 beside
+    // the lockstep ids.
     assert_eq!(
         ids,
         vec![
+            (xynthex_rl::tessera::EXECUTION1_ID, 1),
             (LOCKSTEP1_ID, 1),
             (LOCKSTEP2_ID, 2),
             (xynthex_rl::tessera::OPTIONS1_ID, 1),

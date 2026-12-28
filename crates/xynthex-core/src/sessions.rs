@@ -42,8 +42,9 @@ pub const MAX_EXTERNAL_ENDOWMENT: i128 = 1_000_000_000_000_000;
 
 /// The most external accounts a run may declare: each
 /// gets a collateral view at every 2.8, so the bound keeps a crafted
-/// manifest from making a replay arbitrarily slow. Far above any lab use.
-pub const MAX_EXTERNAL_ACCOUNTS: usize = 1_024;
+/// manifest from making a replay arbitrarily slow. A public venue that is
+/// asked for more declares the ones with something to lose first (QA N155).
+pub const MAX_EXTERNAL_ACCOUNTS: usize = 4_096;
 
 /// An account id no run may declare as external: the release-build mapping
 /// of a session item no handle can push opens it (`xynthex-driver`

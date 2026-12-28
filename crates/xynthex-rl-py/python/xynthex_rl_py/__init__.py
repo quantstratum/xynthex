@@ -11,6 +11,7 @@ which imports Stable-Baselines3) sit on it with no logic of their own.
 from ._common import AbortError
 from ._native import (
     ACTION_HEAD_COUNT,
+    EXECUTION1_ID,
     LOCKSTEP1_ID,
     LOCKSTEP2_ID,
     OPTIONS1_ID,
@@ -24,6 +25,7 @@ from ._native import (
 __all__ = [
     "ACTION_HEAD_COUNT",
     "AbortError",
+    "EXECUTION1_ID",
     "LOCKSTEP1_ID",
     "LOCKSTEP2_ID",
     "OPTIONS1_ID",

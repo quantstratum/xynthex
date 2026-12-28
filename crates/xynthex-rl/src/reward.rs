@@ -17,7 +17,7 @@
 use rust_decimal::Decimal;
 use rust_decimal::RoundingStrategy;
 use xynthex_core::ledger::collateral::{AccountState, CollateralView};
-use xynthex_core::orders::Owner;
+use xynthex_core::orders::{Owner, Side};
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::venue::VenueOutput;
 use xynthex_types::{AccountId, AgentId, InstrumentId, SimTime};
@@ -176,9 +176,9 @@ pub fn refusals(list: &[(AgentId, SimTime)], agent: AgentId, from: SimTime, to: 
 /// One step's reward, exact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReward {
-    /// `Eq_a(b_j)`.
+    /// `Eq_a(b_j)`; the execution result for the execution environment.
     pub before: Decimal,
-    /// `Eq_a(b_(j+1))`.
+    /// `Eq_a(b_(j+1))`, or the execution result.
     pub after: Decimal,
     /// Taped rejections in the window: the venue's, plus the refused
     /// actions of [`StepReward::refusals`].
@@ -246,6 +246,156 @@ pub fn trading_step_reward(
 ) -> Result<StepReward, RewardError> {
     let before = trading_equity_at(outputs, account, from)?;
     let after = trading_equity_at(outputs, account, to)?;
+    charged(outputs, agent, from, to, penalty, refused, before, after)
+}
+
+/// What an execution reward is measured against (ADR 0030): the parent
+/// order, its window and the price of what it leaves unexecuted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionTerms {
+    /// The instrument traded.
+    pub instrument: InstrumentId,
+    /// The parent order's side.
+    pub side: Side,
+    /// The parent order's lots.
+    pub lots: u64,
+    /// The arrival: the first decision, `b_0`.
+    pub start: SimTime,
+    /// The end of the window: the last decision, `b_(max_steps)`.
+    pub end: SimTime,
+    /// The price of one tick, in USDC per unit of XYZ.
+    pub tick: Decimal,
+    /// Units of XYZ per lot.
+    pub lot_base: Decimal,
+    /// The charge on each lot left unexecuted at the end, in basis points
+    /// of the arrival price.
+    pub unexecuted_bps: u64,
+}
+
+/// The parent order's fills of `account` at or before `b`: on its
+/// instrument and side, from its arrival.
+fn parent_fills<'a>(
+    outputs: &'a [TimedOutput],
+    account: AccountId,
+    terms: &'a ExecutionTerms,
+    b: SimTime,
+) -> impl Iterator<Item = &'a xynthex_core::outputs::Fill> {
+    outputs[..end_of(outputs, b)]
+        .iter()
+        .filter_map(move |(_, t, o)| match o {
+            VenueOutput::Core(CoreOutput::Fill(f))
+                if *t >= terms.start
+                    && f.account == account
+                    && f.instrument == terms.instrument
+                    && f.side == terms.side =>
+            {
+                Some(f)
+            }
+            _ => None,
+        })
+}
+
+/// The lots of the parent order `account` executed at or before `b`.
+#[must_use]
+pub fn executed_lots(
+    outputs: &[TimedOutput],
+    account: AccountId,
+    terms: &ExecutionTerms,
+    b: SimTime,
+) -> u64 {
+    parent_fills(outputs, account, terms, b).fold(0, |n, f| n.saturating_add(f.qty.0))
+}
+
+/// The arrival price of the parent order: its instrument's last mark
+/// published at or before the arrival.
+///
+/// # Errors
+///
+/// [`RewardError::NoMark`].
+pub fn arrival_price(
+    outputs: &[TimedOutput],
+    terms: &ExecutionTerms,
+) -> Result<Decimal, RewardError> {
+    outputs[..end_of(outputs, terms.start)]
+        .iter()
+        .rev()
+        .find_map(|(_, _, o)| match o {
+            VenueOutput::Mark(m) if m.instrument == terms.instrument => Some(m.value),
+            _ => None,
+        })
+        .ok_or(RewardError::NoMark(terms.start))
+}
+
+/// The execution result of the parent order at `b` in USDC, exact (ADR
+/// 0030): over its fills up to `b`, the distance from the arrival price in
+/// the order's favour times the quantity, less their fees; once the window
+/// is over (`b` at its end, or the account in `Default`), less the charge on
+/// the lots left unexecuted. It is minus the implementation shortfall.
+///
+/// # Errors
+///
+/// [`RewardError::NoMark`] with no arrival price, [`RewardError::Overflow`].
+pub fn execution_result(
+    outputs: &[TimedOutput],
+    account: AccountId,
+    terms: &ExecutionTerms,
+    b: SimTime,
+) -> Result<Decimal, RewardError> {
+    let arrival = arrival_price(outputs, terms)?;
+    let overflow = RewardError::Overflow;
+    let mut result = Decimal::ZERO;
+    let mut executed = 0_u64;
+    for f in parent_fills(outputs, account, terms, b) {
+        let price = u64::try_from(f.price.0)
+            .ok()
+            .and_then(|p| Decimal::from(p).checked_mul(terms.tick))
+            .ok_or(overflow)?;
+        let edge = match terms.side {
+            Side::Buy => arrival.checked_sub(price),
+            Side::Sell => price.checked_sub(arrival),
+        };
+        let fee = Decimal::try_from_i128_with_scale(f.fee, CASH_SCALE).map_err(|_| overflow)?;
+        result = edge
+            .and_then(|e| e.checked_mul(Decimal::from(f.qty.0)))
+            .and_then(|e| e.checked_mul(terms.lot_base))
+            .and_then(|e| e.checked_sub(fee))
+            .and_then(|e| e.checked_add(result))
+            .ok_or(overflow)?;
+        executed = executed.saturating_add(f.qty.0);
+    }
+    if b < terms.end && !in_default(outputs, account, b) {
+        return Ok(result);
+    }
+    arrival
+        .checked_mul(terms.lot_base)
+        .and_then(|v| v.checked_mul(Decimal::from(terms.lots.saturating_sub(executed))))
+        .and_then(|v| v.checked_mul(Decimal::from(terms.unexecuted_bps)))
+        .and_then(|v| v.checked_div(Decimal::from(10_000)))
+        .and_then(|charge| result.checked_sub(charge))
+        .ok_or(overflow)
+}
+
+/// The execution environment's reward over `(from, to]` (ADR 0030): the
+/// change of [`execution_result`], less the rejection penalty of
+/// [`step_reward`]. Its sum over an episode is the result of the parent
+/// order at the end, less the penalties.
+///
+/// # Errors
+///
+/// As [`execution_result`].
+#[allow(clippy::too_many_arguments)]
+pub fn execution_step_reward(
+    outputs: &[TimedOutput],
+    account: AccountId,
+    agent: AgentId,
+    terms: &ExecutionTerms,
+    from: SimTime,
+    to: SimTime,
+    penalty: Decimal,
+    refused: &[(AgentId, SimTime)],
+) -> Result<StepReward, RewardError> {
+    let before = execution_result(outputs, account, terms, from)?;
+    let after = execution_result(outputs, account, terms, to)?;
     charged(outputs, agent, from, to, penalty, refused, before, after)
 }
 

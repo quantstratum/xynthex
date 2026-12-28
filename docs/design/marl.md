@@ -41,7 +41,8 @@ The `HostEnvironment` ids are those of 16.1: `xynthex/Lockstep1-v1` for
 one controlled agent and `xynthex/Lockstep2-v1` for two over the M4-01
 profile, and (amended by XM6-10c, ADR 0016 section 19)
 `xynthex/Options1-v1` and `xynthex/Options2-v1` for the options quoting
-agent of sections 4 to 6. `xynthex_rl_py::Config` selects the
+agent of sections 4 to 6, and (ADR 0030) `xynthex/Execution1-v1` for one
+agent working a parent order. `xynthex_rl_py::Config` selects the
 environment and its scenario: a library row on the live process
 (XM6-14) with the feedback of XM6-13. X-M6 needs no other width; a
 further id is an amendment of 16.1.

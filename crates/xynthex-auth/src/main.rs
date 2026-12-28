@@ -10,9 +10,10 @@ use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 use xynthex_auth::db::AuthDb;
 use xynthex_auth::server::{
-    AppState, AuthServerConfig, GoogleOAuthConfig, PublicEndpoints, router,
+    AppState, AuthServerConfig, GoogleOAuthConfig, PublicEndpoints, guest_limit, router,
 };
 use xynthex_gateway::auth::SignedTokenSigner;
+use xynthex_gateway::edge_limits::{IpNet, private_blocks};
 use xynthex_gateway::rate_limit::RateLimitPolicy;
 
 #[tokio::main]
@@ -77,6 +78,12 @@ async fn main() {
             sbe_md_endpoint: std::env::var("XYNTHEX_SBE_MD_ENDPOINT").unwrap_or_default(),
         },
         rate_limit: RateLimitPolicy::Disabled,
+        guest_limit: guest_limit(
+            env_or("XYNTHEX_GUEST_BURST_PER_IP", "30")
+                .parse()
+                .expect("XYNTHEX_GUEST_BURST_PER_IP must be a number"),
+            trusted_proxies(&env_or("XYNTHEX_TRUSTED_PROXIES", "private")),
+        ),
     };
 
     let state = AppState::new(db, signer, cfg).expect("build auth state");
@@ -92,7 +99,8 @@ async fn main() {
 
     let listener = TcpListener::bind(listen).await.expect("bind auth listener");
     eprintln!("xynthex-auth listening on {listen}");
-    axum::serve(listener, router(state))
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("serve xynthex-auth");
@@ -100,6 +108,22 @@ async fn main() {
 
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// The proxies whose `X-Forwarded-For` is read: address blocks, comma
+/// separated, or `private` for the private and local ones.
+fn trusted_proxies(list: &str) -> Vec<IpNet> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .flat_map(|s| match s {
+            "private" => private_blocks(),
+            net => vec![
+                net.parse()
+                    .expect("XYNTHEX_TRUSTED_PROXIES: an address block"),
+            ],
+        })
+        .collect()
 }
 
 fn env_or(key: &str, default: &str) -> String {

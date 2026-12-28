@@ -60,7 +60,7 @@ use xynthex_tape::diag::{DIAG, DiagFile, GATEWAY};
 use xynthex_tape::manifest::Manifest;
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, InstrumentId, SimDuration, SimTime};
 
-use crate::rfull::{MarketProfile, RFullConfig, run_live};
+use crate::rfull::{RFullConfig, run_live};
 use crate::rm2::Out;
 use crate::run_files::{RunFileError, fingerprint_input, rfull_manifest, write_rfull_run_paced};
 
@@ -273,6 +273,11 @@ pub const CARRY_FILE: &str = "carry.json";
 /// runs (ADR 0019), kept for the next runs ([`KeptAccounts`]).
 pub const ACCOUNTS_FILE: &str = "accounts.json";
 
+/// The most accounts [`KeptAccounts`] holds. More than a run declares
+/// ([`MAX_EXTERNAL_ACCOUNTS`]): the others are kept, and a run opens one
+/// when `xynthex-auth` asks for it (QA N155).
+const MAX_KEPT_ACCOUNTS: usize = 65_536;
+
 /// The accounts opened during runs through `admin/account/open` (guests,
 /// Google sign ups; ADR 0019), kept in the runs directory so every later
 /// run declares them as external accounts from its start: their order
@@ -330,7 +335,7 @@ impl KeptAccounts {
             }
             return false;
         }
-        if kept.len() >= MAX_EXTERNAL_ACCOUNTS {
+        if kept.len() >= MAX_KEPT_ACCOUNTS {
             return false;
         }
         kept.insert(account.account, account);
@@ -349,6 +354,12 @@ impl KeptAccounts {
         a.cash = CashQ(bound(a.cash.0.saturating_add(cash)));
         a.base = BaseQ(bound(a.base.0.saturating_add(base)));
         write_kept(&self.path, &kept);
+    }
+
+    /// The kept cash and base of `account`, `None` when it is not kept.
+    #[must_use]
+    pub fn balance(&self, account: AccountId) -> Option<(CashQ, BaseQ)> {
+        self.lock().get(&account).map(|a| (a.cash, a.base))
     }
 
     /// A retired account: no later run declares it.
@@ -387,7 +398,7 @@ fn read_kept(path: &Path) -> BTreeMap<AccountId, ExternalAccount> {
         .into_iter()
         .flatten()
         .filter_map(one)
-        .take(MAX_EXTERNAL_ACCOUNTS)
+        .take(MAX_KEPT_ACCOUNTS)
         .map(|a| (a.account, a))
         .collect()
 }
@@ -568,9 +579,14 @@ fn write_revocations(path: &Path, kept: &Revocations) {
 /// Declares the accounts kept by earlier runs ([`KeptAccounts`]) as
 /// external accounts of this run, from its start, beside the configured
 /// ones (a configured account wins). An account the run could not declare
-/// (its feed is not declared, its id is an agent's or reserved, the
-/// external account cap) is left out with a warning; the run starts
-/// either way. Returns the warnings.
+/// (its feed is not declared, its id is an agent's or reserved) is left
+/// out with a warning; the run starts either way. Returns the warnings.
+///
+/// Above the external account cap the accounts with something to lose go
+/// first: the ones whose balance or positions in the previous run's
+/// account carry are not their opening ones. Then the newest. One left out
+/// has its opening balance, and opens with it when `xynthex-auth` asks
+/// again (QA N155).
 pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
     let mut warnings = Vec::new();
     let Some(path) = cfg.continuity.accounts.clone() else {
@@ -583,14 +599,12 @@ pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
     let before = cfg.scenario.external.clone();
     let agents = crate::rfull::agent_ids(&cfg.scenario);
     let feeds: Vec<u32> = cfg.scenario.external_feeds.iter().map(|f| f.id).collect();
-    let mut restored = 0usize;
+    let mut fit: Vec<ExternalAccount> = Vec::new();
     for (id, a) in kept {
-        if cfg.scenario.external.iter().any(|e| e.account == id) {
+        if before.iter().any(|e| e.account == id) {
             continue;
         }
-        let why = if cfg.scenario.external.len() >= MAX_EXTERNAL_ACCOUNTS {
-            Some("the external account cap")
-        } else if id == RESERVED_ACCOUNT || agents.contains(&id.0) {
+        let why = if id == RESERVED_ACCOUNT || agents.contains(&id.0) {
             Some("an agent's or a reserved id")
         } else if !feeds.contains(&a.feed.0) {
             Some("its feed is not declared")
@@ -607,9 +621,24 @@ pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
             warnings.push(format!("kept account {} not declared: {why}", id.0));
             continue;
         }
-        cfg.scenario.external.push(a);
-        restored += 1;
+        fit.push(a);
     }
+    let room = MAX_EXTERNAL_ACCOUNTS.saturating_sub(before.len());
+    if fit.len() > room {
+        let used = used_accounts(cfg);
+        fit.sort_by_key(|a| std::cmp::Reverse((used.contains(&a.account), a.account)));
+        let lost = fit[room..]
+            .iter()
+            .filter(|a| used.contains(&a.account))
+            .count();
+        warnings.push(format!(
+            "{} kept account(s) not declared: the external account cap ({MAX_EXTERNAL_ACCOUNTS}); {lost} of them with a carry",
+            fit.len() - room
+        ));
+        fit.truncate(room);
+    }
+    let restored = fit.len();
+    cfg.scenario.external.extend(fit);
     cfg.scenario.external.sort_by_key(|e| e.account);
     if let Err(field) = cfg.scenario.validate_serve() {
         warnings.push(format!(
@@ -623,6 +652,23 @@ pub fn restore_accounts(cfg: &mut ServeConfig) -> Vec<String> {
         ));
     }
     warnings
+}
+
+/// The accounts of the previous run's account carry with something to
+/// lose: a position, or a balance that is not their kept one. Empty when
+/// this run does not continue the previous one or the carry is unusable.
+fn used_accounts(cfg: &ServeConfig) -> std::collections::BTreeSet<AccountId> {
+    account_carry_path(&cfg.continuity)
+        .filter(|_| cfg.continuity.resume)
+        .and_then(|p| crate::account_carry::AccountCarry::read(&p).ok())
+        .map(|c| {
+            c.accounts
+                .iter()
+                .filter(|a| !a.positions.is_empty() || a.kept != Some((a.cash, a.base)))
+                .map(|a| a.account)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Where the account carry (ADR 0026) is read from and written to:
@@ -2482,7 +2528,8 @@ pub struct BadConfigFile(pub &'static str);
 /// minutes), `rm3_days` (with `length` in days), `rm3`, `b4` and
 /// `continuous` (XM9-M4; an optional `length` in days, none for a run
 /// with no end in practice).
-/// `seconds` and `short` run with [`MarketProfile::LAYERED`] (XM8-26): a
+/// `seconds` and `short` run with
+/// [`MarketProfile::LAYERED`](crate::rfull::MarketProfile::LAYERED) (XM8-26): a
 /// live market a trader can read, several makers on every linear book
 /// resting depth at different distances from the mark, and an option
 /// surface at the fundamental's volatility. A feed's
@@ -2535,22 +2582,11 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // feat/liquidation-impact: liquidation and the insurance fund on
         // (ADR 0014), and taker flow moves the index (ADR 0017, a transient
         // linear impact). ADR 0029: value agents trade on that impact.
-        "seconds" => RFullConfig::seconds(seed, length()?)
-            .with_market(MarketProfile::LAYERED)
-            .with_funding_on_grid()
-            .with_roll()
-            .with_takers(crate::takers::TakerProfile::live())
-            .with_live_liquidation()
-            .with_live_impact()
-            .with_value_agents(),
-        "short" => RFullConfig::short(seed, length()?)
-            .with_market(MarketProfile::LAYERED)
-            .with_funding_on_grid()
-            .with_roll()
-            .with_takers(crate::takers::TakerProfile::live())
-            .with_live_liquidation()
-            .with_live_impact()
-            .with_value_agents(),
+        "seconds" => RFullConfig::live_market(seed, length()?),
+        "short" => RFullConfig::live_market(
+            seed,
+            length()?.checked_mul(60).ok_or(bad("scenario.length"))?,
+        ),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.
@@ -3043,8 +3079,14 @@ impl xynthex_ws::RunControl for ServeControl {
     }
     fn open_account(
         &self,
-        open: xynthex_core::venue::AccountOpen,
+        mut open: xynthex_core::venue::AccountOpen,
     ) -> Result<(), xynthex_ws::RunControlRefused> {
+        // A kept account the run did not declare (the cap) opens with what
+        // it has, its deposits included. The run refuses the open of one it
+        // declared.
+        if let Some((cash, base)) = self.kept.as_ref().and_then(|k| k.balance(open.account)) {
+            (open.cash, open.base) = (cash.0, base.0);
+        }
         self.send(Control::AccountOpen(open))
     }
     fn adjust_account(
@@ -4320,6 +4362,109 @@ mod tests {
             Some((2, CashQ(7)))
         );
         assert_eq!(sessions(&with_rest_slots(&next)), [(100, 2), (5_000, 3)]);
+        let _ = std::fs::remove_dir_all(&runs);
+    }
+
+    /// QA N155: with more kept accounts than a run declares, the ones left
+    /// out were the newest, whatever they held, and lost it. The ones with
+    /// a position or a changed balance go first, then the newest; one left
+    /// out opens with its kept balance.
+    #[test]
+    fn above_the_account_cap_the_accounts_with_something_to_lose_go_first() {
+        use crate::account_carry::{ACCOUNT_CARRY_FILE, AccountCarry, HeldAccount};
+        let runs = std::env::temp_dir().join(format!("xynthex-account-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runs);
+        std::fs::create_dir_all(&runs).expect("runs dir");
+        let text = format!(
+            r#"{{
+                "scenario": {{ "preset": "continuous", "seed": 7 }},
+                "run_dir": "{}",
+                "runs_dir": "{}",
+                "speed": "1",
+                "continue": true,
+                "external_feeds": [ {{ "id": 1, "set": "listed", "latency": {{ "fixed_ns": 1000000 }} }} ],
+                "gateway": {{}}
+            }}"#,
+            runs.join("run").display(),
+            runs.display()
+        );
+        let mut cfg = parse_config(&text).expect("valid config");
+        let guest = |id: u32| ExternalAccount {
+            account: AccountId(id),
+            cash: CashQ(10),
+            base: BaseQ(0),
+            inbound_latency_ns: 0,
+            max_sessions: 1,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        };
+        let over = 3u32;
+        let first = 100_000u32;
+        let last = first + u32::try_from(MAX_EXTERNAL_ACCOUNTS).unwrap() + over - 1;
+        let path = runs.join(ACCOUNTS_FILE);
+        let all: BTreeMap<_, _> = (first..=last).map(|i| (AccountId(i), guest(i))).collect();
+        write_kept(&path, &all);
+        // The oldest traded; every other one is as it was opened.
+        let held = |id: u32, cash: i128| HeldAccount {
+            account: AccountId(id),
+            cash,
+            base: 0,
+            kept: Some((10, 0)),
+            positions: Vec::new(),
+            totals: None,
+            hedge: false,
+            legs: Vec::new(),
+        };
+        AccountCarry {
+            run_id: "r".to_owned(),
+            index: Decimal::from(1_000),
+            accounts: std::iter::once(held(first, 9))
+                .chain((first + 1..=last).map(|i| held(i, 10)))
+                .collect(),
+        }
+        .write(&runs.join(ACCOUNT_CARRY_FILE))
+        .expect("carry");
+        let warnings = restore_accounts(&mut cfg);
+        let ids: Vec<u32> = cfg.scenario.external.iter().map(|e| e.account.0).collect();
+        assert_eq!(ids.len(), MAX_EXTERNAL_ACCOUNTS, "{warnings:?}");
+        assert_eq!((ids[0], ids[1]), (first, first + over + 1));
+        assert_eq!(ids.last(), Some(&last));
+        assert!(
+            warnings[0].contains("3 kept account(s) not declared"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[0].ends_with("; 0 of them with a carry"),
+            "{warnings:?}"
+        );
+        let _ = restore_account_carry(&mut cfg);
+        assert_eq!(cfg.scenario.external[0].cash, CashQ(9));
+        check(&cfg).expect("the run starts with them");
+        // One left out, with a deposit since: `xynthex-auth` asks with the
+        // opening balance, the run opens it with the kept one.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let control = ServeControl {
+            tx: std::sync::Mutex::new(tx),
+            sealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            state: Arc::new(xynthex_ws::RunState::new()),
+            kept: Some(KeptAccounts::open(&path)),
+            revocations: None,
+        };
+        let kept = control.kept.as_ref().expect("kept");
+        assert_eq!(kept.accounts().len(), all.len(), "all stay kept");
+        kept.adjust(AccountId(first + 1), 5, 0);
+        control
+            .open_account(xynthex_core::venue::AccountOpen {
+                account: AccountId(first + 1),
+                max_sessions: 1,
+                cash: 10,
+                base: 0,
+            })
+            .expect("queued");
+        assert!(
+            matches!(rx.try_recv(), Ok(Control::AccountOpen(o)) if o.cash == 15),
+            "opened with its deposit"
+        );
         let _ = std::fs::remove_dir_all(&runs);
     }
 

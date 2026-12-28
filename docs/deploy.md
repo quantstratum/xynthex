@@ -381,6 +381,11 @@ limited.
 | `XYNTHEX_REST_RATE_PER_IP`, `XYNTHEX_REST_BURST_PER_IP` | `50`, `250` | REST per client address |
 | `XYNTHEX_TRUSTED_PROXIES` | empty | proxies whose `X-Forwarded-For` is read: address blocks, comma separated, or `private` |
 
+`xynthex-auth` limits new guest accounts per client address:
+`XYNTHEX_GUEST_BURST_PER_IP` (`30`) at once, then one a minute; `0` is no
+limit. It reads `XYNTHEX_TRUSTED_PROXIES` too, `private` when empty: it is
+always behind the web nginx, which appends the address it saw.
+
 A rate or burst of 0 is no limit for that bucket. The client address is
 the TCP peer when it is routable; a peer on a private network (the web
 nginx, the TLS stream proxies, the Swarm ingress) is not limited per
