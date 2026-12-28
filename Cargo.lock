@@ -3936,6 +3936,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "tungstenite 0.29.0",
  "utoipa",
  "uuid",
  "xynthex-core",

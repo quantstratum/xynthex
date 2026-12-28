@@ -2172,7 +2172,7 @@ HTTP request headers and the upgrade, and from each response to the
 next request's headers it bounds an idle keep-alive connection);
 `ws_max_message` (default 64 KiB: the largest WS message or frame a
 client may send, set at the upgrade; a larger one closes the
-connection); `write_timeout` (default 5 wall seconds: a WS frame not
+connection with 1009, 13.8.1); `write_timeout` (default 5 wall seconds: a WS frame not
 written by then, a client that stopped reading, closes the connection
 and frees its slot); `hub_answer_timeout` (default 10 wall seconds: how
 long the WS edge waits for the hub's answer to a request); `open_wait`
@@ -3045,7 +3045,12 @@ or `{"type":"error","reason":"NotAuthorized"}` and closes; a protocol
 mismatch is `{"type":"error","reason":"Unsupported"}` and close (ADR
 0015 decision 6: the client refuses a mismatch too). A later frame the
 server cannot read is `error` `Unsupported` with the `id`, `reqId` and
-`clOrdId` the frame carries, each only if it can be read. Nothing is read
+`clOrdId` the frame carries, each only if it can be read. A binary frame is
+not read: `error` `Unsupported` with no ids, and as the hello it closes the
+connection with 1003. A message or frame over `ws_max_message` closes it with
+1009, a text that is not UTF-8 with 1007 and any other frame against RFC 6455
+with 1002, each with a short reason; a client that sent one should not send it
+again after it reconnects. Nothing is read
 before the hello (section 7.2). `account` is the token's account, or
 `null` for the operator token. The welcome also carries `cashDecimals`
 and `xyzQuantum`, as `MdLogonAck` does (13.4), and, under `serve`, the
