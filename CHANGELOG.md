@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.85] - 2026-12-28
+
 ### Changed
 
 - WebSocket: the close frame of a client that stopped answering pings is 4008 `HeartbeatTimeout`, and of one that does
