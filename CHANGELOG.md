@@ -10,6 +10,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Value agents: eight market participants that estimate what XYZ is worth without the order flow's impact and trade when
+  the price is away from it, so part of a large order's move is traded back (ADR 0029).
 - WebSocket: option Greeks when you ask for them. `greeks: true` on the account `subscribe` adds them to your option
   positions and, per underlying, to your account; on a market data `subscribe` it adds them to every option's `mark`.
   Frames of a client that does not ask are unchanged (ADR 0024).

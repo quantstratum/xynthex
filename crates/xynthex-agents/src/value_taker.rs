@@ -14,6 +14,8 @@
 //! - **Orders.** The size goes linearly from `min_lots` at the threshold to
 //!   `max_lots` at [`FULL_SIZE_AT`] times the threshold, cut to the room
 //!   left in `[-max_position, max_position]`. One order in flight at a time.
+//! - **Exit.** Within `exit_bps` of its estimate it closes its position, at
+//!   most `max_lots` at a time, so it is free to trade the next move.
 //! - **Draws.** One normal per observation on the agent's `INFO` stream, and
 //!   one exponential gap at the start and at each arrival on its `AGENT`
 //!   stream, so the draws do not depend on the market.
@@ -51,6 +53,9 @@ pub struct ValueConfig {
     pub weight: u32,
     /// The least distance to trade, in basis points, in `1..=10_000`.
     pub threshold_bps: u32,
+    /// The distance, in basis points and below the threshold, at which it
+    /// closes its position; 0 closes it only at the estimate.
+    pub exit_bps: u32,
     /// Smallest order in lots, at least 1.
     pub min_lots: Lots,
     /// Largest order in lots, at least `min_lots`.
@@ -90,6 +95,9 @@ impl ValueConfig {
         }
         if self.threshold_bps == 0 || self.threshold_bps > 10_000 {
             return Err(ValueConfigError("threshold_bps"));
+        }
+        if self.exit_bps >= self.threshold_bps {
+            return Err(ValueConfigError("exit_bps"));
         }
         if self.min_lots.0 == 0 || self.max_lots < self.min_lots {
             return Err(ValueConfigError("lots"));
@@ -237,7 +245,8 @@ impl ValueTaker {
     }
 
     /// The side and size its estimate asks for with `top`, before the
-    /// position bound: `None` inside the threshold or with an empty side.
+    /// position bound: `None` with an empty side, or inside the threshold
+    /// with nothing to close.
     #[must_use]
     pub fn decision(&self, top: &BookTop) -> Option<(Side, u64)> {
         let estimate = self.estimate?;
@@ -257,7 +266,15 @@ impl ValueTaker {
         let threshold = Decimal::from(self.config.threshold_bps);
         let over = gap.abs().checked_sub(threshold)?;
         if over < Decimal::ZERO {
-            return None;
+            // Near its estimate it closes what it holds.
+            let side = if self.position > 0 {
+                Side::Sell
+            } else {
+                Side::Buy
+            };
+            let lots = self.position.unsigned_abs().min(self.config.max_lots.0);
+            let near = gap.abs() <= Decimal::from(self.config.exit_bps);
+            return (near && lots > 0).then_some((side, lots));
         }
         let share = over
             .checked_div(threshold * Decimal::from(FULL_SIZE_AT - 1))?
@@ -398,6 +415,7 @@ mod tests {
             noise_bps,
             weight: 500,
             threshold_bps: 10,
+            exit_bps: 2,
             min_lots: Lots(1),
             max_lots: Lots(31),
             max_position: 100,
@@ -431,6 +449,21 @@ mod tests {
             assert_eq!(t.decision(&top()), None, "no estimate yet");
             t.observe(Decimal::new(value, 2));
             assert_eq!(t.decision(&top()), want, "{value}");
+        }
+    }
+
+    #[test]
+    fn near_its_estimate_it_closes_its_position() {
+        for (value, position, want) in [
+            (100_010, 40, Some((Side::Sell, 31))),
+            (99_990, -5, Some((Side::Buy, 5))),
+            (100_050, 40, None),
+            (100_010, 0, None),
+        ] {
+            let mut t = taker(0);
+            t.observe(Decimal::new(value, 2));
+            t.position = position;
+            assert_eq!(t.decision(&top()), want, "{value} {position}");
         }
     }
 
@@ -479,6 +512,7 @@ mod tests {
         assert_eq!(bad(|c| c.noise_bps = 1_001), Err("noise_bps"));
         assert_eq!(bad(|c| c.weight = 0), Err("weight"));
         assert_eq!(bad(|c| c.threshold_bps = 0), Err("threshold_bps"));
+        assert_eq!(bad(|c| c.exit_bps = 10), Err("exit_bps"));
         assert_eq!(bad(|c| c.max_lots = Lots(0)), Err("lots"));
         assert_eq!(bad(|c| c.max_position = 30), Err("max_position"));
     }

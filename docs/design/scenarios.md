@@ -527,6 +527,40 @@ liquidates an account a crash takes under water and measures the
 impact of an injected order and its decay;
 `examples/impact_probe.rs` prints the figures.
 
+**As implemented (value agents, ADR 0029).** The `serve` presets
+`seconds` and `short` add eight value agents to the taker population
+(`TakerProfile::value`, set by `RFullConfig::with_value_agents`;
+`xynthex_agents::value_taker`), five on the perpetual and three on spot,
+ids from 4,401. The host keeps the index without the order flow's impact,
+`I_t * exp(-L_t)` with `L_t` the impact level of ADR 0017 section 2.1
+(`xynthex_kernels::fundamental::without_impact`), and at each delivery of
+marks gives each agent the value of its delay before (0.2 to 5 s). The
+agent adds its own noise (5 to 20 bp, on its `INFO` stream), averages,
+and at its Poisson arrivals (a mean of 1 to 15 s) sends a market order
+toward its estimate when the book's middle is at least its threshold away
+(8 to 20 bp); within a quarter of the threshold it closes its position.
+
+Measured with `examples/impact_probe.rs` (two strikes a chain, 480 s, a
+1,000 lot perpetual buy at 120 s), the index move against the same run
+without the order:
+
+| Seed | Value agents | 1 s | 5 s | 30 s | 60 s | 120 s | 180 s |
+|---|---|---|---|---|---|---|---|
+| 7 | no | 29.7 | 28.9 | 22.3 | 15.5 | 8.2 | 4.8 |
+| 7 | yes | 29.6 | 25.6 | 14.8 | 8.8 | 9.2 | 5.3 |
+| 11 | no | 29.9 | 28.5 | 19.6 | 14.7 | 10.7 | 5.6 |
+| 11 | yes | 29.9 | 25.0 | 11.0 | 11.2 | 11.5 | 6.2 |
+
+In basis points. They take back a third or more of what is left at 30 s,
+and as they close their positions the later path is about the one without
+them. With no large order they send 70 to 110 orders in the 480 s. The
+agents are recorded in the fundamental block at version 20
+(`RFULL_CONFIG_SCHEMA_MARKET_VALUE`: version 19's bytes followed by the
+list) and need the bounded impact (`takers.value` otherwise); a run
+without them keeps its version byte for byte. They are not part of the
+soft continuity identity. `crates/xynthex-scenarios/tests/value_agents.rs`
+runs, replays and re-simulates one.
+
 **As implemented (XM6-22).** A lockstep run over R-FULL, an R-M3 variant
 or a library scenario declares its controlled agents in
 `RFullConfig::controlled`: `count` agents from id 41 (`CONTROLLED_FIRST`),

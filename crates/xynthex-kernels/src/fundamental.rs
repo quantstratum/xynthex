@@ -625,6 +625,19 @@ pub fn impact_retain(half_life: u32) -> Option<f64> {
     (half_life > 0).then(|| libm::exp2(-1.0 / f64::from(half_life)))
 }
 
+/// `value` without a transient impact of `level` log units, `value *
+/// exp(-level)` on `libm`, rounded as a published value (ADR 0029);
+/// `value` itself at a zero level. `None` for a value with more than 9
+/// decimals or a result out of range.
+#[must_use]
+pub fn without_impact(value: Decimal, level: f64) -> Option<Decimal> {
+    if level == 0.0 {
+        return Some(value);
+    }
+    let v = param(value, "value").ok()?;
+    published(v * libm::exp(-level)).ok()
+}
+
 /// The bound of a transient impact level (ADR 0017 section 2.1, QA N37), the
 /// nearest `f64` of `cap`; `None` outside `(0, 2]` or with more than 9
 /// decimals, the domain of the term's own cap.
@@ -692,6 +705,14 @@ mod linear_impact_tests {
 
     fn d(s: &str) -> Decimal {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_value_is_read_without_its_impact() {
+        assert_eq!(without_impact(d("1000"), 0.0), Some(d("1000")));
+        let v = without_impact(d("1003.004504504"), 0.003).expect("a value");
+        assert!((v - d("1000")).abs() < d("0.00000001"), "{v}");
+        assert_eq!(without_impact(d("0"), 0.1), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # ADR 0029: value agents
 
-Status: proposed (28 December 2026).
+Status: accepted (28 December 2026).
 
 ## Context
 
@@ -45,7 +45,8 @@ with the middle of the book it trades, spot or the perpetual. When the
 distance is at least its threshold it sends one market order toward the
 estimate. The size grows with the distance, from its smallest order at the
 threshold to its largest at four times the threshold. It has at most one
-order in flight and a position limit. The market order goes through the
+order in flight and a position limit. When the price is back within its exit
+distance it closes its position. The market order goes through the
 collar and the price band as everyone's.
 
 ### 3. What it changes in the market
