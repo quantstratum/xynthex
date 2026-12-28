@@ -1542,8 +1542,8 @@ resting orders when the flag is set, in trigger id order, each with
 `SessionClosed`: a closed session's trigger could never send its child.
 `SessionClosed.cancelled` counts orders only (XM8-15b). The `Fired`
 output carries the child's quantity since XM8-15b, which changes its
-stable encoding; no golden has a trigger. WS and REST
-carry triggers (gateway.md 13.8); SBE and FIX are pending for XM8-15b-2.
+stable encoding; no golden has a trigger. Every order protocol carries
+triggers: WS and REST (gateway.md 13.8), FIX (12.4, 12.6) and SBE (13.6).
 
 ### 8.4 Components the core hosts on driver schedules
 

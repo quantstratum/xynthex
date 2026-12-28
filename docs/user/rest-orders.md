@@ -124,10 +124,13 @@ curl -s -H "$auth" "$BASE/api/v1/client-orders/1" | jq '.order'
 
 Replace it (a new price and quantity), by order id or by client id.
 A replace is a full cancel and replace, as FIX `35=G`: the body must
-carry both `price` and `qty`, the order's whole new state (`qty` is its
-new total quantity, filled lots included); a body without either is a
-400 `Unsupported` naming the missing field. To change only the price,
-send the current `qty` again:
+carry both `price` and `qty`; a body without either is a 400
+`Unsupported` naming the missing field. `qty` is the new **open**
+quantity: what is left to trade, without the lots already filled (not
+the total of FIX 4.4). To change only the price, send the order's
+current `leaves`, not the `qty` you placed: an order of 6 with 3 filled
+has `leaves` 3, and a replace with `qty` 6 would leave 6 more to trade,
+9 in all:
 
 ```sh
 curl -s -H "$auth" -H 'Content-Type: application/json' -X PUT "$BASE/api/v1/orders/$ORDER" \
@@ -181,6 +184,12 @@ meet yours, and yours keeps resting.
 - **It traded with others first:** 200 `accepted` with those fills, then
   `orderDone` with `cancelReason` `selfTradePrevention`: the rest is
   cancelled and does not rest.
+- **A replace whose new price meets your own order first:** 422
+  `rejected`, one `replaceRejected` with `reason` `BookRefused`, then
+  `orderDone` with `cancelReason` `replaceRejected`. The order you were
+  replacing is cancelled (`status` `cancelled`, `leaves` 0); your other
+  order keeps resting. After any other `replaceRejected` the order stays
+  as it was.
 
 A FOK fills whole or is rejected; it never trades in part. A market
 order is an IOC at the opposite side within the venue's collar: with an

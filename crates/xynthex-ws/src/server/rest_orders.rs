@@ -574,7 +574,7 @@ pub(crate) struct MassCancelQuery {
 pub struct ReplaceBody {
     /// The new limit price, ticks.
     pub price: Digits128,
-    /// The new quantity, lots.
+    /// The new open quantity, lots: what is left to trade, without the lots already filled.
     pub qty: Digits,
 }
 
@@ -2201,7 +2201,7 @@ pub(super) async fn rest_get_order(
     tag = "Orders",
     operation_id = "replaceOrder",
     summary = "Replace an order's price and quantity",
-    description = "Changes an open order of your REST session: its new limit price and quantity (cancel and replace; it may trade at once). An order of another session of the account is `NotOwner`.",
+    description = "Changes an open order of your REST session: its new limit price and open quantity (cancel and replace; it may trade at once). An order of another session of the account is `NotOwner`.",
     params(OrderIdPath),
     request_body = ReplaceBody,
     responses(
@@ -2212,7 +2212,7 @@ pub(super) async fn rest_get_order(
         (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
-        (status = 422, description = "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, `PostOnlyWouldCross` for a post only order moved to a crossing price, `ReduceOnlyWouldIncrease` for a reduce only order grown past the position, `PriceBand` for a new price beyond the price band, ...); the order stays as it was.", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, `PostOnlyWouldCross` for a post only order moved to a crossing price, `ReduceOnlyWouldIncrease` for a reduce only order grown past the position, `PriceBand` for a new price beyond the price band, ...); the order stays as it was. With `BookRefused` the order is gone instead: the new price met an order of your own account first (self-trade prevention), `status` is `cancelled` and an `orderDone` with `cancelReason` `replaceRejected` follows.", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),
@@ -2353,7 +2353,7 @@ pub(super) async fn rest_get_client_order(
         (status = 403, description = "The token is not an account's: `NotExternal`; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
         (status = 409, description = "`SessionLimit`, `SessionNotOpen`, `RunEnded`.", body = ErrorBody, example = json!({"reason": "SessionLimit"})),
-        (status = 422, description = "Rejected by the venue: `replaceRejected` (`PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...); the order stays as it was.", body = OrderAnswer),
+        (status = 422, description = "Rejected by the venue: `replaceRejected` (`PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, ...); the order stays as it was. With `BookRefused` the order is gone instead: the new price met an order of your own account first (self-trade prevention), `status` is `cancelled` and an `orderDone` with `cancelReason` `replaceRejected` follows.", body = OrderAnswer),
         (status = 429, description = "Past the REST order routes' rate limit: `RateLimited`.", body = ErrorBody, example = json!({"reason": "RateLimited"})),
         (status = 503, description = "`IngressFull`, `IngressFull:hub`.", body = ErrorBody, example = json!({"reason": "IngressFull"})),
     ),

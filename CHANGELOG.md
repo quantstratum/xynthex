@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.88] - 2026-12-28
+
+### Fixed
+
+- Design docs: `gateway.md` 13.8.4 and `core-sequencer.md` 8.3.5 said that SBE and FIX did not carry trigger orders yet.
+  They do, since SBE schema version 3 (QA P30).
+- REST docs (`rest-orders.md` and the OpenAPI document): the `qty` of a replace, and of `orderReplaced`, is the new open
+  quantity, without the lots already filled. The text said the total. To change only the price, send the order's
+  `leaves` (QA P31).
+- REST docs: a replace refused with `BookRefused` (its new price met an order of the same account) cancels the order; the
+  text said it stayed as it was (QA P32).
+
 ## [1.2.87] - 2026-12-28
 
 ### Fixed

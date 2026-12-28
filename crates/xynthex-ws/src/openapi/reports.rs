@@ -325,7 +325,12 @@ const SHAPES: &[Shape] = &[
             REQUEST,
             &[
                 ("price", Always, U128, "Its new limit price, ticks."),
-                ("qty", Always, U64, "Its new total quantity, lots."),
+                (
+                    "qty",
+                    Always,
+                    U64,
+                    "Its new open quantity, lots: what is left to trade, without the lots already filled.",
+                ),
             ],
         ],
     },

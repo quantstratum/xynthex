@@ -3763,7 +3763,8 @@ quantity from `Fired` (a reduce-only child may be clipped, CORE 8.3.5),
 never from the request of the input it fired in; an order output takes
 a request's fields only when its owner and client id are the request's.
 The child is then an open order like any other, cancellable by client
-id. SBE and FIX trigger messages are XM8-15b-2.
+id. FIX carries the same triggers in `D`, `F` and `8` (12.4, 12.6), and
+SBE in templates 105, 106 and 125 to 129 (13.6).
 
 Marks and the index shown beside positions come from the feed view
 (I19). X-M4 had no P&L display: a correct one needs the entry cost of
