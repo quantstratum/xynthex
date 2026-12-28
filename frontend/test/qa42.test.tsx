@@ -14,6 +14,7 @@ import {
 import { ACCOUNT_ANSWER_MS, ACCOUNT_RETRY_MS, OrdersClient } from '../src/client/orders';
 import { logoutFailed, resumeLabel, Root } from '../src/main';
 import { PhoneTradeBar } from '../src/ui/PhoneTradeBar';
+import { guestLimitText } from '../src/ui/TokenGate';
 import ui from '../src/ui/ui.module.css';
 import { FakeNet, FakeTimers } from './fake';
 
@@ -222,6 +223,43 @@ describe('errors of the auth service in plain words (QA N66)', () => {
     answers['/auth/guest'] = () => json({ error: 'rate limited' }, 429);
     expect((await failed(startGuestAccount())).message).toBe(
       'Too many requests. Try again in a moment.',
+    );
+  });
+
+  it('too many new temporary accounts: counts down, then offers it again (T15)', async () => {
+    answers['/auth/me'] = () => json({ error: 'no session' }, 401);
+    answers['/auth/guest'] = () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: 'too many' }), {
+          status: 429,
+          headers: { 'Retry-After': '2' },
+        }),
+      );
+    render(<Root />);
+    const start = await screen.findByRole('button', {
+      name: 'Continue with Temporary Account (24h)',
+    });
+    await vi.waitFor(() => {
+      expect(start.hasAttribute('disabled')).toBe(false);
+    });
+    start.focus();
+    fireEvent.click(start);
+    // Announced once, with the first seconds; the count that is seen is not.
+    const said = await screen.findByRole('alert');
+    expect(said.textContent).toBe(guestLimitText(2, false));
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(start);
+    fireEvent.click(start);
+    await vi.waitFor(() => {
+      expect(screen.getByText(guestLimitText(1, false))).toBeTruthy();
+    }, SLOW);
+    expect(said.textContent).toBe(guestLimitText(2, false));
+    expect(await screen.findByText('You can try again now.', {}, SLOW)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(start.getAttribute('aria-disabled')).toBe('false');
+    expect(calls.filter((c) => c === '/auth/guest')).toHaveLength(1);
+    expect(guestLimitText(60, true)).toBe(
+      'Too many new temporary accounts from your network. Try again in 60 s, or continue with Google.',
     );
   });
 

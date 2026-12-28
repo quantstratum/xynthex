@@ -73,6 +73,8 @@ export class AuthRequestError extends Error {
   constructor(
     message: string,
     readonly unsure = false,
+    /** On a 429, the seconds until the next try, when the service says them. */
+    readonly retryAfter: number | null = null,
   ) {
     super(message);
     this.name = 'AuthRequestError';
@@ -115,8 +117,13 @@ async function readJson<T>(res: Response): Promise<T> {
   }
   if (res.status === 429) {
     const wait = res.headers.get('Retry-After') ?? '';
+    const seconds = /^\d{1,5}$/.test(wait)
+      ? [...wait].reduce((n, c) => n * 10 + c.charCodeAt(0) - 48, 0)
+      : null;
     throw new AuthRequestError(
-      `Too many requests. Try again in ${/^\d{1,5}$/.test(wait) ? `${wait} s` : 'a moment'}.`,
+      `Too many requests. Try again in ${seconds === null ? 'a moment' : `${String(seconds)} s`}.`,
+      false,
+      seconds,
     );
   }
   if (!res.ok) {

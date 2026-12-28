@@ -20,6 +20,10 @@ the project uses [Semantic Versioning](https://semver.org/).
   lots it shows. WebSocket `"orders": true` in `subscribe`, `GET /api/v1/book/{id}?orders=true`, SBE `Subscribe.orders`
   and `BookOrders` (25). Frames of a client that does not ask are unchanged.
 
+### Changed
+
+- Web: the login says when there are too many new temporary accounts from your network, and counts down to the next try.
+
 ## [1.2.82] - 2026-12-28
 
 ### Added
