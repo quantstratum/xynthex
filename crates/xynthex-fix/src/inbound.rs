@@ -93,6 +93,11 @@ pub struct OwnOrders {
     /// The session's open triggers by `ClOrdID`, from its `Accepted`
     /// reports until they fire or are cancelled (XM8-15b).
     triggers: BTreeMap<ClOrdId, TriggerId>,
+    /// The flags each `D` asked for, by its `ClOrdID`, until its order is
+    /// accepted (a trigger's: until its child is).
+    asked: BTreeMap<ClOrdId, OrderFlags>,
+    /// The flags of the live orders the session's `D`s placed.
+    flags: BTreeMap<OrderId, OrderFlags>,
 }
 
 impl OwnOrders {
@@ -106,6 +111,29 @@ impl OwnOrders {
     /// if any, takes it as an order name on its `Accepted`).
     pub fn trigger_ended(&mut self, id: TriggerId) {
         self.triggers.retain(|_, t| *t != id);
+    }
+
+    /// A trigger was cancelled: it leaves with the flags of the child it
+    /// will not have.
+    pub fn trigger_cancelled(&mut self, id: TriggerId) {
+        if let Some(name) = self.trigger_name(id) {
+            self.asked.remove(&name);
+        }
+        self.trigger_ended(id);
+    }
+
+    /// The `D` carrying `name` asks for `flags`.
+    pub fn ask(&mut self, name: ClOrdId, flags: OrderFlags) {
+        if !self.by_name.contains_key(&name) {
+            self.asked.insert(name, flags);
+        }
+    }
+
+    /// The flags of the live order `order`, when a `D` of the session
+    /// placed it.
+    #[must_use]
+    pub fn flags_of(&self, order: OrderId) -> Option<OrderFlags> {
+        self.flags.get(&order).copied()
     }
 
     /// Whether `name` is an open trigger of the session.
@@ -163,6 +191,10 @@ impl OwnOrders {
     /// pushed: the reservation ends (a bound name stays live).
     pub fn release(&mut self, name: &ClOrdId) {
         self.pending.remove(name);
+        // An accepted trigger keeps them for its child.
+        if !self.triggers.contains_key(name) {
+            self.asked.remove(name);
+        }
     }
 
     /// An accepted `New`: the order by its `D`'s `ClOrdID`. A name already
@@ -172,6 +204,9 @@ impl OwnOrders {
             return;
         }
         self.pending.remove(&name);
+        if let Some(flags) = self.asked.remove(&name) {
+            self.flags.insert(own.order, flags);
+        }
         self.by_name.insert(name, own.order);
         self.by_order.insert(own.order, (name, own, false));
     }
@@ -197,6 +232,7 @@ impl OwnOrders {
         if let Some((name, _, _)) = self.by_order.remove(&order) {
             self.by_name.remove(&name);
         }
+        self.flags.remove(&order);
     }
 }
 
@@ -248,6 +284,7 @@ pub fn echo(m: &impl Fields) -> Vec<(u32, String)> {
 mod tag {
     pub const ACCOUNT: u32 = 1;
     pub const CL_ORD_ID: u32 = 11;
+    pub const CURRENCY: u32 = 15;
     pub const EXEC_INST: u32 = 18;
     pub const SECURITY_ID_SOURCE: u32 = 22;
     pub const ORDER_ID: u32 = 37;
@@ -261,7 +298,8 @@ mod tag {
     pub const TIME_IN_FORCE: u32 = 59;
     pub const POSITION_EFFECT: u32 = 77;
     pub const STOP_PX: u32 = 99;
-    pub const MAX_FLOOR: u32 = 111;
+    pub const PRICE_TYPE: u32 = 423;
+    pub const QTY_TYPE: u32 = 854;
     pub const MASS_CANCEL_REQUEST_TYPE: u32 = 530;
     pub const TRIGGER_SOURCE: u32 = crate::dictionary::TRIGGER_SOURCE;
     pub const OCO_GROUP: u32 = crate::dictionary::OCO_GROUP;
@@ -282,6 +320,39 @@ pub fn trigger_of_order_id(text: &str) -> Option<TriggerId> {
         return None;
     }
     digits.parse().ok().map(TriggerId)
+}
+
+/// Fields of a `D` or `G` that would change when, how much or at what
+/// price it trades, none of which the venue applies (QA P26): `MinQty`,
+/// `MaxFloor`, `ExpireTime`, `CashOrderQty`, `EffectiveTime`, `MaxShow`,
+/// `PegOffsetValue`, `DiscretionInst`, `DiscretionOffsetValue`,
+/// `ExpireDate`, `OrderPercent`, `TargetStrategy` and `ParticipationRate`.
+const NOT_APPLIED: [u32; 13] = [
+    110, 111, 126, 152, 168, 210, 211, 388, 389, 432, 516, 847, 849,
+];
+
+/// Refuses a `D` or `G` that asks for what the venue would not do: a field
+/// of [`NOT_APPLIED`], a `PriceType (423)` other than `2` (per unit), a
+/// `QtyType (854)` other than `0` or `1`, a `Currency (15)` other than
+/// `USDC`, or `ExecInst (18)` `G` (all or none).
+fn only_what_is_applied(m: &impl Fields) -> Result<(), EdgeS1> {
+    let differs = |t: u32, taken: &[&str]| m.get(t).is_some_and(|v| !taken.contains(&v));
+    if NOT_APPLIED.iter().any(|t| m.get(*t).is_some())
+        || differs(tag::PRICE_TYPE, &["2"])
+        || differs(tag::QTY_TYPE, &["0", "1"])
+        || differs(tag::CURRENCY, &["USDC"])
+        || exec_inst(m).contains(&"G")
+    {
+        return Err(EdgeS1::Unsupported);
+    }
+    Ok(())
+}
+
+/// The values of `ExecInst (18)`, space separated.
+fn exec_inst(m: &impl Fields) -> Vec<&str> {
+    m.get(tag::EXEC_INST)
+        .map(|v| v.split(' ').collect())
+        .unwrap_or_default()
 }
 
 /// `TriggerSource (20019)`: absent or 1 last, 2 mark, 3 index.
@@ -313,11 +384,8 @@ fn place_trigger(
 ) -> Result<PlaceTrigger, EdgeS1> {
     let listed = instrument(m, view)?;
     let side = side(m)?;
-    let exec_inst: Vec<&str> = m
-        .get(tag::EXEC_INST)
-        .map(|v| v.split(' ').collect())
-        .unwrap_or_default();
-    if exec_inst.iter().any(|x| *x != "E") || m.get(tag::MAX_FLOOR).is_some() {
+    let exec_inst = exec_inst(m);
+    if exec_inst.iter().any(|x| *x != "E") {
         return Err(EdgeS1::Unsupported);
     }
     let level = m
@@ -547,6 +615,7 @@ pub fn command(
                 {
                     return Err(EdgeS1::DuplicateClOrdId);
                 }
+                only_what_is_applied(m)?;
                 if let Some(t @ ("3" | "4" | "J")) = m.get(tag::ORD_TYPE) {
                     let p = place_trigger(m, cx, view, t, cl)?;
                     return Ok((
@@ -561,16 +630,13 @@ pub fn command(
                 let side = side(m)?;
                 // An OCO group is a trigger's (issue #23), never a plain
                 // order's.
-                if m.get(tag::MAX_FLOOR).is_some() || m.get(tag::OCO_GROUP).is_some() {
+                if m.get(tag::OCO_GROUP).is_some() {
                     return Err(EdgeS1::Unsupported);
                 }
                 // `ExecInst (18)` `6` (participate do not initiate) is post
                 // only (issue #20), `E` (do not increase) reduce only (issue
-                // #21); other values are ignored, as before.
-                let exec_inst: Vec<&str> = m
-                    .get(tag::EXEC_INST)
-                    .map(|v| v.split(' ').collect())
-                    .unwrap_or_default();
+                // #21); `G` is refused above and other values are ignored.
+                let exec_inst = exec_inst(m);
                 let flags = OrderFlags {
                     post_only: exec_inst.contains(&"6"),
                     reduce_only: exec_inst.contains(&"E"),
@@ -662,6 +728,7 @@ pub fn command(
                 {
                     return Err(EdgeS1::Unsupported);
                 }
+                only_what_is_applied(m)?;
                 // An open trigger is cancelled and placed again, never
                 // replaced (QA P13): named as on an `F`.
                 let names_trigger = match m.get(tag::ORDER_ID) {
@@ -692,6 +759,15 @@ pub fn command(
                     && (own.side != side
                         || own.instrument != listed.id
                         || (leg.is_some() && own.leg != leg))
+                {
+                    return Err(EdgeS1::Unsupported);
+                }
+                // A replace keeps the order's flags: an `ExecInst` may
+                // restate them, never add one (QA P26).
+                let exec_inst = exec_inst(m);
+                if let Some(has) = cx.orders.flags_of(order)
+                    && ((exec_inst.contains(&"6") && !has.post_only)
+                        || (exec_inst.contains(&"E") && !has.reduce_only))
                 {
                     return Err(EdgeS1::Unsupported);
                 }

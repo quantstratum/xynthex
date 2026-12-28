@@ -938,9 +938,8 @@ fn bind_own_order(
             {
                 orders.trigger_accepted(trigger.cl_ord_id, *id);
             }
-            TriggerEvent::Fired { id, .. } | TriggerEvent::Cancelled { id, .. } => {
-                orders.trigger_ended(*id);
-            }
+            TriggerEvent::Fired { id, .. } => orders.trigger_ended(*id),
+            TriggerEvent::Cancelled { id, .. } => orders.trigger_cancelled(*id),
             _ => {}
         }
         return;

@@ -1711,13 +1711,29 @@ account id, else `SessionAccountMismatch` at the edge.
 | `OrdType (40)` `1` Market, no `Price` | `OrderKind::Market` (the core applies the instrument's collar); a `TimeInForce` `1`, `3` or `4` is taken and ignored (a market IOC is common FIX), any other `Unsupported` |
 | `TimeInForce (59)` `1` GTC (default), `3` IOC, `4` FOK | the core's `Tif` |
 | `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99` |
-| `ExecInst (18)` `E` (do not increase) | `OrderFlags::reduce_only` (issue #21): rejected `ReduceOnlyWouldIncrease` (`103` `99`) unless it only reduces the position; a resting one is cancelled with `Text` `ReduceOnly` when the position no longer covers it. `6` and `E` may be sent together (space separated); other `ExecInst` values are ignored, as before |
+| `ExecInst (18)` `E` (do not increase) | `OrderFlags::reduce_only` (issue #21): rejected `ReduceOnlyWouldIncrease` (`103` `99`) unless it only reduces the position; a resting one is cancelled with `Text` `ReduceOnly` when the position no longer covers it. `6` and `E` may be sent together (space separated); `G` (all or none) is `Unsupported` and other `ExecInst` values are ignored |
 | `PositionEffect (77)` `O` (open), `C` (close) | the leg of a hedged account's derivative, with `Side` (ADR 0028): `1` `O` and `2` `C` the long one, `2` `O` and `1` `C` the short one. `R`, `F` and any other value are `Unsupported` at the edge. Without it there is no leg. The core refuses one missing on a derivative in hedge mode (`103` `11`, `Text` `Unsupported`) and one present in one way mode or on spot (`103` `99`, `Text` `PositionSide`). A `C` larger than the leg is `ReduceOnlyWouldIncrease` with no `ExecInst` |
 | owner, account | `Owner::Session(id)`, the session's account (section 4.1) |
 
 `Unsupported` at the edge, untaped, until the core has them:
 `MaxFloor (111)` (iceberg), a client collar, `TimeInForce` `6` GTD,
 `0` Day (CORE 3.2), any other `OrdType`.
+
+A `D` (an order or a trigger) or a `G` with a field that would change
+when, how much or at what price it trades is `Unsupported` at the edge
+too, as the venue does not apply it (QA P26): `MinQty (110)`,
+`ExpireTime (126)`, `CashOrderQty (152)`, `EffectiveTime (168)`,
+`MaxShow (210)`, `PegOffsetValue (211)`, `DiscretionInst (388)`,
+`DiscretionOffsetValue (389)`, `ExpireDate (432)`, `OrderPercent (516)`,
+`TargetStrategy (847)`, `ParticipationRate (849)`, a `PriceType (423)`
+other than `2`, a `QtyType (854)` other than `0` or `1`, and a
+`Currency (15)` other than `USDC`. An `ExecInst (18)` `6` or `E` on a
+`G` may restate a flag of the order; one the order does not have is
+`Unsupported`, since a replace keeps the order's flags. Every other
+field of the message that this section does not name (for example
+`HandlInst (21)`, `Text (58)`, `SettlType (63)`, the parties, or the
+`SecurityType (167)` and strike that repeat the instrument) is ignored:
+the instrument is the one S2 names.
 
 **Triggers (XM8-15b).** A `D` with `OrdType (40)` `3` (stop), `4` (stop
 limit) or `J` (take profit, market if touched) is a trigger

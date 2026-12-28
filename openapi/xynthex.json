@@ -178,6 +178,21 @@
               }
             }
           },
+          "400": {
+            "description": "`status` is given more than once: `Unsupported`, with `param` and `detail`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "given more than once",
+                  "param": "status",
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing, malformed, expired or revoked token: `NotAuthorized`.",
             "content": {
@@ -880,7 +895,7 @@
             }
           },
           "400": {
-            "description": "`limit` is not an integer from 0 to the trades kept, or the id is not a `u32`: `Unsupported`, with `param` (`limit` or `id`) and `detail`.",
+            "description": "`limit` is not an integer from 0 to the trades kept, or is given more than once, or the id is not a `u32`: `Unsupported`, with `param` (`limit` or `id`) and `detail`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1062,7 +1077,7 @@
             }
           },
           "400": {
-            "description": "A parameter out of bounds or not a number, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).",
+            "description": "A parameter out of bounds, not a number or given more than once, a `tf` that is not a supported timeframe, `from` not below `to`, or a `segment` that is not earlier than the current one: `Unsupported`. `param` names the parameter and `detail` says what it takes (for `tf` the supported timeframes: `1s, 5s, 15s, 1m, 5m, 15m, 1h, 4h or 1d`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1234,7 +1249,7 @@
             }
           },
           "400": {
-            "description": "Invalid `tf`, `from`, `to`, `limit` or `segment`: `Unsupported`, with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).",
+            "description": "Invalid `tf`, `from`, `to`, `limit` or `segment`, or one given more than once: `Unsupported`, with `param` the parameter and `detail` what it takes (for `tf` the supported timeframes).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3939,7 +3954,7 @@
             }
           },
           "400": {
-            "description": "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is not a run id (a UUID, as `GET /api/v1/runs` lists it): `Unsupported`, with `param` the parameter and `detail` what it takes.",
+            "description": "`from` or `limit` is not in range, `adl` is not `true` or `false`, or `runId` is not a run id (a UUID, as `GET /api/v1/runs` lists it), or one of them is given more than once: `Unsupported`, with `param` the parameter and `detail` what it takes.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4081,7 +4096,7 @@
             }
           },
           "400": {
-            "description": "`before` or `limit` is not valid: `Unsupported`, with `param` and `detail`.",
+            "description": "`before` or `limit` is not valid or is given more than once: `Unsupported`, with `param` and `detail`.",
             "content": {
               "application/json": {
                 "schema": {

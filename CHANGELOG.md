@@ -14,6 +14,17 @@ the project uses [Semantic Versioning](https://semver.org/).
   window on the live market, with market and limit orders, and is paid against the arrival price, fees included, with a
   charge on what it leaves unexecuted (ADR 0030). From Python: `env="execution", execution=("buy", 2000)`.
 
+### Fixed
+
+- FIX: a `D` or `G` with a field that would change its execution and that the venue does not apply (`MinQty`,
+  `ExpireTime`, `EffectiveTime`, `MaxShow`, a peg, a discretion, a percentage price, another currency) is refused as
+  `Unsupported`; it used to be accepted and the field ignored. An `ExecInst` on a `G` that names a flag the order does
+  not have is refused too (QA P26).
+- REST: a query parameter given more than once on `/instruments`, `/trades/{id}`, `/candles/{key}`, `/index`, `/fills`
+  and `/runs` is a 400 that names it, as on `/positions` and `/marks`; the last value used to be taken (QA N154).
+- Web: on a phone a screen opens at its top instead of at the place of the one before (QA N151); the Options chain no
+  longer scrolls into an empty area on a phone held sideways (QA N152).
+
 ## [1.2.81] - 2026-12-28
 
 ### Added
