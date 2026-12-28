@@ -141,7 +141,7 @@ describe('iceberg (ADR 0031)', () => {
     render(<TicketPanel orders={orders} instrument={instrument} />);
     moreOptions();
     fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '5' } });
-    fireEvent.change(screen.getByLabelText('limit price'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('price'), { target: { value: '100' } });
     const shown = screen.getByLabelText('Show at a time');
     fireEvent.change(shown, { target: { value: '6' } });
     expect(shown.getAttribute('aria-invalid')).toBe('true');
@@ -160,7 +160,8 @@ describe('iceberg (ADR 0031)', () => {
   it('a part under a hundredth of the quantity is named with the least that goes', () => {
     expect(shownProblem(instrument, '0.01', '1')).toBeNull();
     expect(shownProblem(instrument, '0.01', '1.01')).toMatch(/at least 0\.02/);
-    expect(shownProblem(instrument, '0', '1')).toMatch(/at least 0\.01/);
+    const large = { ...instrument, minQty: 5n } as unknown as Instrument;
+    expect(shownProblem(large, '0.04', '1')).toMatch(/at least 0\.05/);
   });
 });
 

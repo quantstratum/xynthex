@@ -2052,8 +2052,7 @@ export function shownProblem(i: Instrument, shown: string, qty: string): string 
     if (err instanceof UnitsError) return `Show at a time: ${err.message}`;
     throw err;
   }
-  if (part < i.minQty || part === 0n)
-    return `Show at least ${showQuantity(i.minQty, i.lot)} at a time`;
+  if (part < i.minQty) return `Show at least ${showQuantity(i.minQty, i.lot)} at a time`;
   let whole: bigint;
   try {
     whole = parseQuantity(qty, i.lot);

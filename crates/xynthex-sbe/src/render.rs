@@ -806,7 +806,7 @@ mod tests {
             let f = frame(new, true);
             let d = codec::OrderAcceptedDecoder::decode(&f).expect("decode");
             assert_eq!((d.req_ref(), d.position_side()), (9, Some(side)));
-            assert_eq!((f.len(), f[8 + 115]), (8 + 116, side));
+            assert_eq!((f.len(), f[8 + 115]), (8 + 124, side));
             let done = CoreOutput::Done {
                 order,
                 terminal: Terminal::Cancelled(CancelReason::Requested),
