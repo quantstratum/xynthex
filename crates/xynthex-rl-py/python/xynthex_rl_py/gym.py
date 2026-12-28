@@ -1,5 +1,6 @@
-"""The Gymnasium single-agent view (DES-MARL 2.3): ``xynthex/Lockstep1-v1``
-or ``xynthex/Options1-v1`` over the pool directly, not over the PettingZoo view. ``A >= 2`` is
+"""The Gymnasium single-agent view (DES-MARL 2.3): ``xynthex/Lockstep1-v1``,
+``xynthex/Options1-v1`` or, with ``env="execution"`` and
+``execution=(side, lots)``, ``xynthex/Execution1-v1`` (ADR 0030) over the pool directly, not over the PettingZoo view. ``A >= 2`` is
 refused: one policy per agent is the PettingZoo case."""
 
 from __future__ import annotations
@@ -27,12 +28,13 @@ class XynthexGymEnv(gymnasium.Env):
         env: str = "lockstep",
         scenario: str | None = None,
         feedback: tuple[str, str] | None = None,
+        execution: tuple[str, int] | None = None,
     ):
         if agents != 1:
             raise ValueError(f"the Gymnasium view takes one agent, not {agents}: use the PettingZoo view")
         self._pool = Pool(
             1, max_steps, 1, seed, run_dir, role=role, training_ref=training_ref, next_step=False,
-            env=env, scenario=scenario, feedback=feedback,
+            env=env, scenario=scenario, feedback=feedback, execution=execution,
         )
         self.env_id = self._pool.env_id
         self.observation_space, self.action_space = spaces(self._pool)

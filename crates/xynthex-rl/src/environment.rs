@@ -337,6 +337,7 @@ impl Mapping for ProfileMapping {
             skipped_quote: info.skipped_quote,
             refused: info.refused.clone(),
             options: None,
+            execution: None,
         }
     }
 

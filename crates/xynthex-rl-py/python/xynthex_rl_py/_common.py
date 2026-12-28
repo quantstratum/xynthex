@@ -54,6 +54,9 @@ def agent_info(out: dict, entry: int, instance: int) -> dict:
         # The options mapping's own fields (``OptionsInfo``, XM6-10c).
         if step.get("options") is not None:
             info.update(step["options"])
+        # The parent order's progress (ADR 0030).
+        if step.get("execution") is not None:
+            info.update(step["execution"])
     if out["aborted"][instance]:
         info["aborted"] = True
         info["abort_code"] = out["abort_code"][instance]

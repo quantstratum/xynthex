@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use std::path::Path;
 use xynthex_core::venue::VenueInput;
 use xynthex_scenarios::lockstep::reward_output;
+use xynthex_scenarios::lockstep_rfull::rfull_reward_output;
 use xynthex_scenarios::rm2::{self, Recorded};
 use xynthex_scenarios::run_files::{self, ReplayedRun, RunFileError};
 use xynthex_types::{AccountId, AgentId, Seq, SimTime};
@@ -144,7 +145,7 @@ pub fn recompute_trading_for(
 
 /// [`replay`] for an R-FULL lockstep episode (XM6-23): replays `dir`,
 /// checking its output hash, and returns the replay with the outputs a
-/// reward reads ([`reward_output`]), each with its sequence and instant.
+/// reward reads ([`rfull_reward_output`]), each with its sequence and instant.
 ///
 /// # Errors
 ///
@@ -154,6 +155,12 @@ pub fn replay_rfull(
 ) -> Result<(run_files::ReplayedRFull, Vec<TimedOutput>), RunFileError> {
     let replayed = run_files::replay_rfull_dir(dir, &run_files::fingerprint_input())?;
     let recorded = run_files::read_unverified_inputs(dir)?;
+    let accounts: Vec<AccountId> = replayed
+        .config
+        .controlled
+        .as_ref()
+        .map(|c| c.agents().into_iter().map(|(_, a)| a).collect())
+        .unwrap_or_default();
     let (per_input, _) = xynthex_scenarios::rfull::replay_outputs(&replayed.config, &recorded)
         .map_err(RunFileError::Io)?;
     let outputs = recorded
@@ -162,8 +169,9 @@ pub fn replay_rfull(
         .take_while(|((_, _, input), _)| !matches!(input, VenueInput::Stop))
         .flat_map(|((seq, key, _), outs)| {
             outs.into_iter()
-                .filter(reward_output)
-                .map(move |o| (*seq, key.t, o))
+                .filter(|o| rfull_reward_output(o, &accounts))
+                .map(|o| (*seq, key.t, o))
+                .collect::<Vec<_>>()
         })
         .collect();
     Ok((replayed, outputs))

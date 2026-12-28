@@ -40,13 +40,14 @@ class XynthexVecEnv(VecEnv):
         env: str = "lockstep",
         scenario: str | None = None,
         feedback: tuple[str, str] | None = None,
+        execution: tuple[str, int] | None = None,
     ):
         if episodes_per_instance < 1:
             raise ValueError("episodes_per_instance must be at least 1")
         self._pool = Pool(
             agents, max_steps, instances, pool_seed, run_dir,
             role="training", training_ref=training_ref, next_step=True,
-            env=env, scenario=scenario, feedback=feedback,
+            env=env, scenario=scenario, feedback=feedback, execution=execution,
         )
         self._agents = agents
         self._instances = instances

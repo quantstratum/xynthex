@@ -60,7 +60,7 @@ use xynthex_tape::diag::{DIAG, DiagFile, GATEWAY};
 use xynthex_tape::manifest::Manifest;
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, InstrumentId, SimDuration, SimTime};
 
-use crate::rfull::{MarketProfile, RFullConfig, run_live};
+use crate::rfull::{RFullConfig, run_live};
 use crate::rm2::Out;
 use crate::run_files::{RunFileError, fingerprint_input, rfull_manifest, write_rfull_run_paced};
 
@@ -2535,22 +2535,11 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // feat/liquidation-impact: liquidation and the insurance fund on
         // (ADR 0014), and taker flow moves the index (ADR 0017, a transient
         // linear impact). ADR 0029: value agents trade on that impact.
-        "seconds" => RFullConfig::seconds(seed, length()?)
-            .with_market(MarketProfile::LAYERED)
-            .with_funding_on_grid()
-            .with_roll()
-            .with_takers(crate::takers::TakerProfile::live())
-            .with_live_liquidation()
-            .with_live_impact()
-            .with_value_agents(),
-        "short" => RFullConfig::short(seed, length()?)
-            .with_market(MarketProfile::LAYERED)
-            .with_funding_on_grid()
-            .with_roll()
-            .with_takers(crate::takers::TakerProfile::live())
-            .with_live_liquidation()
-            .with_live_impact()
-            .with_value_agents(),
+        "seconds" => RFullConfig::live_market(seed, length()?),
+        "short" => RFullConfig::live_market(
+            seed,
+            length()?.checked_mul(60).ok_or(bad("scenario.length"))?,
+        ),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.

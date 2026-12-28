@@ -153,6 +153,7 @@ gate:
 	cargo test --release --locked -p xynthex-registry --test registry -- --ignored --exact an_rfull_lockstep_episode_adds_as_an_episode
 	cargo test --release --locked -p xynthex-rl --test rfull_env -- --ignored
 	cargo test --release --locked -p xynthex-rl --test options_env -- --ignored
+	cargo test --release --locked -p xynthex-rl --test execution_env -- --ignored --nocapture
 	cargo test --release --locked -p xynthex-scenarios --test baseline_run -- --ignored
 	cargo test --release --locked -p xynthex-scenarios --test checkpoint -- --ignored --nocapture
 	cargo test --release --locked -p xynthex-scenarios --test arb_packages -- --ignored --nocapture

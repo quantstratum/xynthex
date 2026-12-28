@@ -23,9 +23,10 @@ use tessera_rl_engine::{AutoReset, Outputs, PoolOptions, Reseed};
 use tessera_rl_num::identity::Seed;
 use xynthex_driver::fundamental::{FeedbackKinds, LinearImpactParams};
 use xynthex_rl::core_env::Mapping;
+use xynthex_rl::execution_env::{ExecutionEnvConfig, ExecutionTask, FEATURES, Side};
 use xynthex_rl::host::Scenario;
 use xynthex_rl::options_env::OptionsEnvConfig;
-use xynthex_rl::tessera::{LockstepPool, OptionsPool, PoolError, SeedRule};
+use xynthex_rl::tessera::{ExecutionPool, LockstepPool, OptionsPool, PoolError, SeedRule};
 use xynthex_rl::{EnvConfig, gate_profile};
 use xynthex_scenarios::rfull::RFullConfig;
 use xynthex_scenarios::rm2::Rm2Config;
@@ -40,7 +41,8 @@ mod python;
 
 pub use market_maker_rs::rl::ACTION_HEAD_COUNT;
 pub use xynthex_rl::tessera::{
-    LOCKSTEP1_ID, LOCKSTEP2_ID, OPTIONS1_ID, OPTIONS2_ID, OptionsStepInfo, StepInfo,
+    EXECUTION1_ID, ExecutionStepInfo, LOCKSTEP1_ID, LOCKSTEP2_ID, OPTIONS1_ID, OPTIONS2_ID,
+    OptionsStepInfo, StepInfo,
 };
 pub use xynthex_tape::manifest::EvalRole;
 
@@ -159,6 +161,14 @@ pub enum Environment {
         /// The fundamental's feedback (`Exogenous`, or `LinearImpact` for
         /// the feedback run).
         feedback: Feedback,
+    },
+    /// `xynthex/Execution1-v1` (ADR 0030): a parent order of the perpetual
+    /// worked inside a window of `max_steps` seconds.
+    Execution {
+        /// True to buy, false to sell.
+        buy: bool,
+        /// The parent order's lots.
+        lots: u64,
     },
 }
 
@@ -280,6 +290,30 @@ pub fn options_config(cfg: &Config) -> Result<OptionsEnvConfig, Error> {
     Ok(env)
 }
 
+/// The execution environment configuration of `cfg`, the one each instance
+/// of a [`Pool`] of `cfg` runs.
+///
+/// # Errors
+///
+/// [`Error::Config`] for another environment or an agent count other than 1.
+pub fn execution_config(cfg: &Config) -> Result<ExecutionEnvConfig, Error> {
+    let Environment::Execution { buy, lots } = cfg.env else {
+        return Err(Error::Config("not the execution environment".to_owned()));
+    };
+    if cfg.agents != 1 {
+        return Err(Error::Config(format!(
+            "{} controlled agents: the execution environment has 1",
+            cfg.agents
+        )));
+    }
+    let side = if buy { Side::Buy } else { Side::Sell };
+    let mut env = ExecutionEnvConfig::new(ExecutionTask::perpetual(side, lots, cfg.max_steps));
+    env.run_dir.clone_from(&cfg.run_dir);
+    env.role = cfg.role;
+    env.training_ref = cfg.training_ref;
+    Ok(env)
+}
+
 /// The environment configuration of `cfg`, the one each instance of a
 /// [`Pool`] of `cfg` runs.
 ///
@@ -320,6 +354,7 @@ enum Inner {
     Two(LockstepPool<2>),
     Options1(OptionsPool<1>),
     Options2(OptionsPool<2>),
+    Execution(ExecutionPool),
 }
 
 /// Calls `$f` on the pool inside `$inner`, whatever its environment.
@@ -330,6 +365,7 @@ macro_rules! each {
             Inner::Two($p) => $f,
             Inner::Options1($p) => $f,
             Inner::Options2($p) => $f,
+            Inner::Execution($p) => $f,
         }
     };
 }
@@ -367,29 +403,34 @@ impl Pool {
             AutoReset::Disabled
         };
         let rule = cfg.seed_rule();
-        let (inner, env_id, observation_len, action_nvec) = if cfg.env == Environment::Lockstep {
-            let env = env_config(cfg)?;
-            let observation_len = env.profile.spec().shape().features;
-            let action_nvec = env.profile.spec().action_head_sizes().to_vec();
-            if env.second_agent {
-                let p = Inner::Two(LockstepPool::new(env, rule, options)?);
-                (p, LOCKSTEP2_ID, observation_len, action_nvec)
+        let (inner, env_id, observation_len, action_nvec) =
+            if matches!(cfg.env, Environment::Execution { .. }) {
+                let p = ExecutionPool::new(execution_config(cfg)?, rule, options)?;
+                let action_nvec = p.mapping().head_sizes();
+                (Inner::Execution(p), EXECUTION1_ID, FEATURES, action_nvec)
+            } else if cfg.env == Environment::Lockstep {
+                let env = env_config(cfg)?;
+                let observation_len = env.profile.spec().shape().features;
+                let action_nvec = env.profile.spec().action_head_sizes().to_vec();
+                if env.second_agent {
+                    let p = Inner::Two(LockstepPool::new(env, rule, options)?);
+                    (p, LOCKSTEP2_ID, observation_len, action_nvec)
+                } else {
+                    let p = Inner::One(LockstepPool::new(env, rule, options)?);
+                    (p, LOCKSTEP1_ID, observation_len, action_nvec)
+                }
             } else {
-                let p = Inner::One(LockstepPool::new(env, rule, options)?);
-                (p, LOCKSTEP1_ID, observation_len, action_nvec)
-            }
-        } else {
-            let env = options_config(cfg)?;
-            let observation_len = env.mapping.profile.observation_len();
-            let action_nvec = env.mapping.profile.action_head_sizes().to_vec();
-            if env.agents == 2 {
-                let p = Inner::Options2(OptionsPool::new(env, rule, options)?);
-                (p, OPTIONS2_ID, observation_len, action_nvec)
-            } else {
-                let p = Inner::Options1(OptionsPool::new(env, rule, options)?);
-                (p, OPTIONS1_ID, observation_len, action_nvec)
-            }
-        };
+                let env = options_config(cfg)?;
+                let observation_len = env.mapping.profile.observation_len();
+                let action_nvec = env.mapping.profile.action_head_sizes().to_vec();
+                if env.agents == 2 {
+                    let p = Inner::Options2(OptionsPool::new(env, rule, options)?);
+                    (p, OPTIONS2_ID, observation_len, action_nvec)
+                } else {
+                    let p = Inner::Options1(OptionsPool::new(env, rule, options)?);
+                    (p, OPTIONS1_ID, observation_len, action_nvec)
+                }
+            };
         Ok(Self {
             inner,
             env_id,

@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- RL: the execution environment `xynthex/Execution1-v1`. One agent works a large perpetual or futures order inside a
+  window on the live market, with market and limit orders, and is paid against the arrival price, fees included, with a
+  charge on what it leaves unexecuted (ADR 0030). From Python: `env="execution", execution=("buy", 2000)`.
+
 ## [1.2.81] - 2026-12-28
 
 ### Added

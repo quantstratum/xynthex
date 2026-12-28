@@ -273,6 +273,19 @@ pub enum LockstepRFullError {
     Schedule(ScheduleError),
 }
 
+/// True for an output a reward of an R-FULL run reads: those of
+/// [`reward_output`], and what an execution reward needs (ADR 0030), the
+/// fills of the controlled `accounts` and the published marks of the linear
+/// instruments listed at `t_0` (ids 0 to [`rfull::PERP`]).
+#[must_use]
+pub fn rfull_reward_output(output: &VenueOutput, accounts: &[AccountId]) -> bool {
+    match output {
+        VenueOutput::Core(Order::Fill(fill)) => accounts.contains(&fill.account),
+        VenueOutput::Mark(mark) => mark.instrument.0 <= rfull::PERP.0,
+        other => reward_output(other),
+    }
+}
+
 /// The in-memory tape of an R-FULL episode: the R-FULL tape (recording
 /// every input, hashing every output line and journal entry as the run
 /// file will), the lockstep outcome for the seal, the outputs a reward
@@ -282,9 +295,11 @@ pub struct RFullEpisodeTape {
     pub tape: Tape,
     /// The lockstep outcome recorded at the seal.
     pub lockstep: Option<LockstepOutcome>,
-    /// The outputs [`reward_output`] keeps, with their sequence and
+    /// The outputs [`rfull_reward_output`] keeps, with their sequence and
     /// instant, in tape order.
     pub outputs: Vec<(u64, SimTime, VenueOutput)>,
+    /// The controlled agents' accounts, whose fills `outputs` keeps.
+    accounts: Vec<AccountId>,
     /// The tape's hashes and lengths, once sealed.
     pub summary: Option<xynthex_tape::writer::SealSummary>,
     last_t: Option<SimTime>,
@@ -314,7 +329,7 @@ impl InputTape<VenueInput, Out> for RFullEpisodeTape {
         self.outputs.extend(
             outputs
                 .iter()
-                .filter(|o| reward_output(&o.0))
+                .filter(|o| rfull_reward_output(&o.0, &self.accounts))
                 .map(|o| (seq, t, o.0.clone())),
         );
         self.tape.append_outputs(seq, outputs)
@@ -589,6 +604,7 @@ impl LockstepConfig for LockstepRFull {
         }
         let (venue, clock) = rfull::fresh_venue(&cfg);
         let journal = Arc::new(Mutex::new(Vec::new()));
+        let accounts_kept = accounts.iter().map(|(_, a)| *a).collect();
         Ok(LockstepParts {
             queue,
             limits,
@@ -605,6 +621,7 @@ impl LockstepConfig for LockstepRFull {
                 tape: Tape::recording(journal),
                 lockstep: None,
                 outputs: Vec::new(),
+                accounts: accounts_kept,
                 summary: None,
                 last_t: None,
             },

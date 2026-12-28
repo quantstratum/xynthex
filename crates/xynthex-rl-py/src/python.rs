@@ -7,8 +7,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::{
-    ACTION_HEAD_COUNT, Config, Environment, Error, EvalRole, LOCKSTEP1_ID, LOCKSTEP2_ID,
-    OPTIONS1_ID, OPTIONS2_ID, Row, Step,
+    ACTION_HEAD_COUNT, Config, EXECUTION1_ID, Environment, Error, EvalRole, LOCKSTEP1_ID,
+    LOCKSTEP2_ID, OPTIONS1_ID, OPTIONS2_ID, Row, Step,
 };
 
 fn py_err(e: Error) -> PyErr {
@@ -22,13 +22,39 @@ fn py_err(e: Error) -> PyErr {
 
 /// The environment of `env`, `scenario` and `feedback` (DES-MARL 2.1):
 /// `lockstep` takes neither; `options` takes a library row (required) and an
-/// optional linear impact term `(lambda, cap)` as decimal strings.
+/// optional linear impact term `(lambda, cap)` as decimal strings;
+/// `execution` takes the parent order `(side, lots)` alone (ADR 0030).
 fn environment(
     env: &str,
     scenario: Option<&str>,
     feedback: Option<(String, String)>,
+    execution: Option<(String, u64)>,
 ) -> PyResult<Environment> {
+    if execution.is_some() != (env == "execution") {
+        return Err(PyValueError::new_err(
+            "the execution environment, and only it, takes execution=(side, lots)",
+        ));
+    }
     match env {
+        "execution" => {
+            if scenario.is_some() || feedback.is_some() {
+                return Err(PyValueError::new_err(
+                    "the execution environment takes no scenario or feedback",
+                ));
+            }
+            let (side, lots) = execution
+                .ok_or_else(|| PyValueError::new_err("the execution environment needs an order"))?;
+            let buy = match side.as_str() {
+                "buy" => true,
+                "sell" => false,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown side {other:?}: buy or sell"
+                    )));
+                }
+            };
+            Ok(Environment::Execution { buy, lots })
+        }
         "lockstep" => {
             if scenario.is_some() || feedback.is_some() {
                 return Err(PyValueError::new_err(
@@ -90,6 +116,18 @@ fn step_dict<'py>(py: Python<'py>, s: Step) -> PyResult<Bound<'py, PyDict>> {
                         e.set_item("options", od)?;
                     }
                 }
+                match i.execution {
+                    None => e.set_item("execution", py.None())?,
+                    Some(x) => {
+                        let xd = PyDict::new(py);
+                        xd.set_item("executed", x.executed)?;
+                        xd.set_item("working", x.working)?;
+                        xd.set_item("remaining", x.remaining)?;
+                        xd.set_item("skipped", x.skipped)?;
+                        xd.set_item("commands", x.commands)?;
+                        e.set_item("execution", xd)?;
+                    }
+                }
                 info.append(e)?;
             }
         }
@@ -106,7 +144,8 @@ fn step_dict<'py>(py: Python<'py>, s: Step) -> PyResult<Bound<'py, PyDict>> {
 }
 
 /// A pool of the environment given (`lockstep`, the short R-M2 lockstep
-/// variant, by default; or `options` over a library row), of the role
+/// variant, by default; `options` over a library row; or `execution` of a
+/// parent order), of the role
 /// given (`none` by default); `None` once closed.
 #[pyclass(unsendable, module = "xynthex_rl_py._native")]
 struct Pool(Option<crate::Pool>);
@@ -128,7 +167,7 @@ impl Pool {
 #[pymethods]
 impl Pool {
     #[new]
-    #[pyo3(signature = (agents, max_steps, num_envs, seed, run_dir=None, role="none", training_ref=None, next_step=true, env="lockstep", scenario=None, feedback=None))]
+    #[pyo3(signature = (agents, max_steps, num_envs, seed, run_dir=None, role="none", training_ref=None, next_step=true, env="lockstep", scenario=None, feedback=None, execution=None))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the Python constructor's keywords"
@@ -145,6 +184,7 @@ impl Pool {
         env: &str,
         scenario: Option<&str>,
         feedback: Option<(String, String)>,
+        execution: Option<(String, u64)>,
     ) -> PyResult<Self> {
         let training_ref = training_ref
             .map(|h| {
@@ -153,7 +193,7 @@ impl Pool {
             })
             .transpose()?;
         let cfg = Config {
-            env: environment(env, scenario, feedback)?,
+            env: environment(env, scenario, feedback, execution)?,
             role: self::role(role)?,
             training_ref,
             next_step,
@@ -287,6 +327,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LOCKSTEP2_ID", LOCKSTEP2_ID)?;
     m.add("OPTIONS1_ID", OPTIONS1_ID)?;
     m.add("OPTIONS2_ID", OPTIONS2_ID)?;
+    m.add("EXECUTION1_ID", EXECUTION1_ID)?;
     m.add(
         "SCENARIOS",
         Row::ALL.iter().map(|r| r.name()).collect::<Vec<_>>(),
