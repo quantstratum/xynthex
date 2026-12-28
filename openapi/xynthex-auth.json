@@ -272,6 +272,19 @@
               }
             }
           },
+          "429": {
+            "description": "Too many new guest accounts from the client's address: 30 at once, then one a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "too many new guest accounts from this address: try again in 60 seconds"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The account or the session could not be stored.",
             "content": {

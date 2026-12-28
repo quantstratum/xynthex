@@ -68,6 +68,7 @@ async fn spawn(serve: &str) -> (String, AuthDb) {
         admin_emails: BTreeSet::new(),
         endpoints: PublicEndpoints::default(),
         rate_limit: RateLimitPolicy::Disabled,
+        guest_limit: xynthex_gateway::edge_limits::RateLimiter::default(),
     };
     let db = AuthDb::open_in_memory().expect("db");
     let state =

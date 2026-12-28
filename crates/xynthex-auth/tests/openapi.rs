@@ -111,6 +111,7 @@ async fn spawn() -> String {
             sbe_md_endpoint: "example.test:9880".to_owned(),
         },
         rate_limit: RateLimitPolicy::Disabled,
+        guest_limit: xynthex_gateway::edge_limits::RateLimiter::default(),
     };
     let state = AppState::new(
         AuthDb::open_in_memory().expect("db"),

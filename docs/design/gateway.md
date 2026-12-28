@@ -677,7 +677,7 @@ Points the text above left open, fixed by the implementation:
   with the reasons `SessionNotOpen` (new, cancel and replace) and
   `SessionAccountMismatch` (new); the cross-session cancel is applied as
   the owner session's cancel, so the core's own owner check is
-  unchanged for every other case. A run declares at most 1,024 external
+  unchanged for every other case. A run declares at most 4,096 external
   accounts (`external.count`). Collateral views are emitted in list order:
   the agents' accounts, then the external accounts by id. Declaring an
   account is not hash neutral: it adds the account's views to the outputs
