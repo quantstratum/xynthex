@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.84] - 2026-12-28
+
 ### Fixed
 
 - FIX: a `TestRequest` with no `TestReqID (112)`, and an application message with `PossDupFlag (43)` `Y` whose
