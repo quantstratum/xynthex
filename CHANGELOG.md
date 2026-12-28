@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.85] - 2026-12-28
+
+### Changed
+
+- WebSocket: the close frame of a client that stopped answering pings is 4008 `HeartbeatTimeout`, and of one that does
+  not read fast enough 4009 `SlowConsumer`. Both were empty (QA P29).
+- Web: what is wrong in a Modify of Open orders wraps to a second line in a narrow row. It ended in an ellipsis, which a
+  touch screen has no way to read past. An iceberg order's most is said shorter: "At most 300: it shows 3 at a time".
+
 ## [1.2.84] - 2026-12-28
 
 ### Fixed

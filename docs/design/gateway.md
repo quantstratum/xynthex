@@ -3422,13 +3422,14 @@ session per WS connection:
   recovery runs at a time per session: a new `reportReplayRequest`
   replaces the one in progress, so `replayGap` and `replayComplete` carry
   no `reqRef` (13.6.4). No pong within three
-  heartbeat intervals pushes `HeartbeatTimeout`; a full outbound queue
-  closes the connection and pushes `SlowConsumer`; an operator close
-  pushes `Operator`. Exactly one per open session (I12). The `sessionClosed`
-  report naming the session goes to the connection that closes it too
-  (before the session leaves the routing), whatever the reason, so a
-  client leaves its open state on that report, or on the connection's
-  loss. After `closeSession` the connection stays open for market data
+  heartbeat intervals closes the connection with 4008 `HeartbeatTimeout`
+  and pushes that reason; a full outbound queue closes it with 4009
+  `SlowConsumer` and pushes that one, if the client still reads; an
+  operator close pushes `Operator`. Exactly one per open session (I12).
+  When the connection outlives its session (a `closeSession`, an operator
+  close, a takeover) it gets the `sessionClosed` report that names it,
+  before the session leaves the routing. A client leaves its open state on
+  that report, or on the connection's loss. After `closeSession` the connection stays open for market data
   and the account view.
 
 A message that needs a session before `sessionInfo` is an edge reject

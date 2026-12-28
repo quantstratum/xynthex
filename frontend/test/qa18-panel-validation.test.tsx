@@ -176,12 +176,12 @@ describe('76: the account panel keeps one height whatever it shows', () => {
     expect(rows()).toHaveLength(1);
   });
 
-  it('the line is one line high whatever it says; a wrong cell has the red border', () => {
+  it('the line is kept one line high and wraps rather than cut a figure; a wrong cell has the red border', () => {
     const trading = css('Trading.module.css');
     const line = ruleAfter(trading, '', '.editLine');
-    expect(line).toMatch(/\bheight: 16px;/);
-    expect(line).toMatch(/white-space: nowrap;/);
-    expect(line).toMatch(/overflow: hidden;/);
+    expect(line).toMatch(/\bmin-height: 16px;/);
+    expect(line).toMatch(/white-space: normal;/);
+    expect(line).not.toMatch(/overflow|\s\sheight:/);
     expect(ruleAfter(trading, '', ".cellInput[aria-invalid='true']")).toMatch(
       /border-color: var\(--status-error\);/,
     );
@@ -382,9 +382,7 @@ describe('an iceberg order in Open orders (QA N157, T16)', () => {
     const qty = screen.getByLabelText('new quantity 13672');
     fireEvent.change(qty, { target: { value: '301' } });
     expect(qty.getAttribute('aria-invalid')).toBe('true');
-    expect(describedText(qty)).toBe(
-      'This order shows 3 at a time, so its quantity can be at most 300.',
-    );
+    expect(describedText(qty)).toBe('At most 300: it shows 3 at a time');
     fireEvent.change(qty, { target: { value: '2' } });
     expect(qty.getAttribute('aria-invalid')).toBe('false');
   });

@@ -2085,7 +2085,7 @@ export function shownProblem(i: Instrument, shown: string, qty: string): string 
 export function icebergQtyProblem(i: Instrument, shown: Lots, qty: string): string | null {
   const most = shown * MAX_TRANCHES;
   if (parseQuantity(qty, i.lot) <= most) return null;
-  return `This order shows ${showQuantity(shown, i.lot)} at a time, so its quantity can be at most ${showQuantity(most as Lots, i.lot)}.`;
+  return `At most ${showQuantity(most as Lots, i.lot)}: it shows ${showQuantity(shown, i.lot)} at a time`;
 }
 
 /** The liquidation prefills a ticket applied, per orders client. */
@@ -2818,9 +2818,10 @@ function OpenOrderRow({
       </span>
     </>
   );
-  // While the order is modified its line is kept, one line high whatever
-  // it says (QA 76): a field's problem comes and goes as it is typed and
-  // nothing under the row moves; each sentence's whole text is its title.
+  // While the order is modified its line is kept, empty or not (QA 76): a
+  // field's problem comes and goes as it is typed and the rows under it do
+  // not move, unless the row is so narrow that its text wraps: a figure is
+  // never cut, as a touch screen has no title to read it from.
   const problems =
     editing || note !== null || noAnswer || rowText.trim() !== '' ? (
       <tr className={styles.rowProblems}>

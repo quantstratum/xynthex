@@ -916,22 +916,16 @@ table td.sideCell {
   text-align: left;
   white-space: normal;
 }
-/* The line under an order being modified (QA 76, 77): one line high,
-   kept while the editor is open, empty or not; each sentence ends in an
-   ellipsis when the row is narrow, its whole text in its title and in
-   the field's description. */
+/* The line under an order being modified (QA 76, 77): kept while the
+   editor is open, empty or not, one line high; in a narrow row it wraps to
+   a second one, so a figure is never cut. */
 .editLine {
-  display: flex;
-  gap: 12px;
-  height: 16px;
+  min-height: 16px;
   line-height: 16px;
-  white-space: nowrap;
-  overflow: hidden;
+  white-space: normal;
 }
-.editLine > * {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.editLine > :not(:last-child) {
+  margin-right: 12px;
 }
 
 /* What one unit of the quantity is, on its own line under the field: the
