@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.89] - 2026-12-28
+
 ### Fixed
 
 - Web: a Modify whose new price meets one of your own orders cancels the order, and the screen now says so and why. The
