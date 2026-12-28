@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Web: the accessible name of a contract's mark in Chain says its status, as the screen does: "mark 62.21 Expired" (QA
+  N159).
+
 ### Changed
 
 - The auth service logs each guest account it deletes and why: signed out, or idle for 24 hours. The line `serve` writes

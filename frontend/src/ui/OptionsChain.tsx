@@ -361,7 +361,7 @@ function SideCells({
         className={styles.priceButton}
         // The visible mark is in the name (what a speech user says, what a
         // screen reader user hears on the chain's only Tab stops).
-        aria-label={`select ${i.symbol}, mark ${mark === null ? 'none' : showPublished(mark, priceDecimals(i.tick))}${itm ? ', in the money' : ''}; Enter opens the ticket`}
+        aria-label={`select ${i.symbol}, mark ${mark === null ? 'none' : showPublished(mark, priceDecimals(i.tick))}${status === 'Active' ? '' : ` ${status}`}${itm ? ', in the money' : ''}; Enter opens the ticket`}
         aria-pressed={isSelected}
         data-mark-of={i.id}
         onClick={(e) => {
