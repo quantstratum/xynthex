@@ -48,6 +48,7 @@ import {
   Fills,
   isPosition,
   nothingToClose,
+  ModifyEndNote,
   OpenOrders,
   OrderHistory,
   Positions,
@@ -617,6 +618,7 @@ function OrdersPanel({
           <Bulk orders={orders} market={market} kind="cancel" phase={phase} match={() => true} />
         )}
       </div>
+      <ModifyEndNote orders={orders} market={market} />
       <div
         key={tab}
         id={panel}

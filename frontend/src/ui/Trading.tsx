@@ -15,6 +15,7 @@ import {
   NO_ANSWER_MS,
   OPEN_TIMEOUT_MS,
   BUSY_RETRIES,
+  type ModifyEnd,
   type RequestEntry,
   type Ticket,
   refusalKind,
@@ -2614,8 +2615,10 @@ function OpenOrderRow({
   const [lastReplace, setLastReplace] = useState<string | null>(null);
   const replacing = orders.pendingRequest('replaceOrder', o.orderId);
   const lastAnswer = lastReplace === null ? undefined : orders.request(lastReplace);
+  // A Modify the book refused ended the order: `ModifyEndNote` says so, as
+  // this row goes away, and "Modify rejected" would read as still open (QA N160).
   const replaceRejected =
-    lastAnswer?.state === 'rejected'
+    lastAnswer?.state === 'rejected' && lastAnswer.reason?.startsWith('BookRefused') !== true
       ? (() => {
           const { text, code } = rejectText(lastAnswer.reason ?? '');
           return `Modify rejected: ${text}${code === null ? '' : ` · ${code}`} `;
@@ -2862,6 +2865,39 @@ function OpenOrderRow({
       {row}
       {problems}
     </>
+  );
+}
+
+/** What the end of an order by its own Modify says (QA N160). */
+function modifyEndText(e: ModifyEnd, symbol: string): string {
+  const which = `order ${e.orderId.toString()} on ${symbol}`;
+  if (e.reason === null) {
+    return `The rest of ${which} was cancelled: at the new price it would trade with your own order`;
+  }
+  const { text, code } = rejectText(e.reason);
+  const why =
+    e.reason === 'BookRefused (SelfTradePrevention)'
+      ? 'the new price would trade with your own order'
+      : `it could not move to the new price. ${text}`;
+  return `O${which.slice(1)} was cancelled: ${why}${code === null ? '' : ` · ${code}`}`;
+}
+
+/**
+ * Over the open orders, outside their scroll box: the order the last Modify
+ * ended, whose row is gone. It stays until the next request. The live region
+ * is always mounted, so the text is announced when it comes.
+ */
+export function ModifyEndNote({ orders, market }: { orders: OrdersClient; market: MarketStore }) {
+  useOrders(orders);
+  const e = orders.endedByModify();
+  return (
+    <div role="status">
+      {e !== null && (
+        <p className={`${styles.note} ${ui.sell}`}>
+          {modifyEndText(e, lookup(market, e.instrument)?.symbol ?? String(e.instrument))}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -4907,6 +4943,7 @@ export function AccountTabs({
           {note}
         </p>
       )}
+      {!collapsed && <ModifyEndNote orders={orders} market={market} />}
       {collapsed ? (
         <AccountSummary orders={orders} market={market} />
       ) : (

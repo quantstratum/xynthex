@@ -23,6 +23,7 @@
 import { AccountStore, triggerKind, type TriggerShape } from '../store/account';
 import type { InstrumentId, ServerMessage, Welcome } from '../wire/messages';
 import {
+  bookReason,
   decodeOrder,
   encodeOrder,
   OrderDecodeError,
@@ -149,6 +150,14 @@ export interface RequestEntry {
   readonly detail: string | null;
   /** Issue #22: the open orders a mass cancel was sent for; each reads as cancel pending. */
   readonly covers?: ReadonlySet<bigint>;
+}
+
+/** An open order that its own Modify ended (QA N160). */
+export interface ModifyEnd {
+  readonly orderId: bigint;
+  readonly instrument: InstrumentId;
+  /** The rejection of the Modify, or `null` when it traded first and the rest met an own order. */
+  readonly reason: string | null;
 }
 
 /** A rejection's S1 name with its text, `BookRefused (InsufficientLiquidity)`. */
@@ -299,6 +308,8 @@ export class OrdersClient {
   /** Requests sent so far (new, cancel, replace): a view can tell a later action from its own. */
   private sentRequests = 0;
   private readonly ended = new Set<bigint>();
+  /** The last order its own Modify ended, and the requests sent by then. */
+  private modifyEnd: { readonly end: ModifyEnd; readonly sent: number } | null = null;
   /** The last `through` of a recovery, to stop one that does not advance (O8). */
   private lastThrough: bigint | null = null;
   /** The `reqId` of the recovery request in flight (P9). */
@@ -486,6 +497,7 @@ export class OrdersClient {
     // Before the reset drops the session: it was open when its run ended.
     this.noteOpenAtEnd();
     this.requests.clear();
+    this.modifyEnd = null;
     this.ended.clear();
     // The last run's refusal, wait and "Connection closed" are not this run's.
     this.clearRefusal();
@@ -512,6 +524,7 @@ export class OrdersClient {
           this.runChanged = true;
           this.account.reset();
           this.requests.clear();
+          this.modifyEnd = null;
           this.ended.clear();
           this.clearRefusal();
         } else if (this.welcome === null && this.account.runEnded()) {
@@ -748,6 +761,31 @@ export class OrdersClient {
    */
   orderEnded(orderId: bigint): boolean {
     return this.ended.has(orderId);
+  }
+
+  /**
+   * The order this client's last Modify ended, until the next request: its
+   * row is gone from the open orders, so the panel says it (QA N160).
+   */
+  endedByModify(): ModifyEnd | null {
+    const m = this.modifyEnd;
+    return m !== null && m.sent === this.sentRequests ? m.end : null;
+  }
+
+  /**
+   * A Modify moves the order by cancelling it first: a new price that meets
+   * an order of the same account ends it, at once (`replaceRejected`) or
+   * after some fills (`selfTradePrevention`).
+   */
+  private noteModifyEnd(orderId: bigint, instrument: InstrumentId, why: string): void {
+    if (why !== 'replaceRejected' && why !== 'selfTradePrevention') return;
+    let last: RequestEntry | undefined;
+    for (const r of this.requests.values()) {
+      if (r.kind === 'replaceOrder' && r.orderId === orderId) last = r;
+    }
+    if (last === undefined) return;
+    const reason = why === 'replaceRejected' ? (last.reason ?? 'BookRefused') : null;
+    this.modifyEnd = { end: { orderId, instrument, reason }, sent: this.sentRequests };
   }
 
   /** A pending request of `kind` (for `orderId`, when given), as `pendingRequest`. */
@@ -1686,7 +1724,10 @@ export class OrdersClient {
           order.reqRef,
           order.reqSession,
           'rejected',
-          withText(order.reason, order.type === 'orderRejected' ? order.text : ''),
+          withText(
+            order.reason,
+            order.type === 'orderRejected' ? order.text : bookReason(order.reason, order.subCode),
+          ),
         );
         break;
       }
@@ -1705,6 +1746,7 @@ export class OrdersClient {
           const first = this.ended.values().next();
           if (first.done !== true) this.ended.delete(first.value);
         }
+        if (!order.replayed) this.noteModifyEnd(order.orderId, order.instrument, why);
         this.changed();
         for (const [k, r] of this.requests) {
           if (
