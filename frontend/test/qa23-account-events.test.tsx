@@ -129,6 +129,7 @@ function tradeEvents() {
   if (tab === undefined) throw new Error('no Account events tab');
   fireEvent.click(tab);
   const panel = screen.getByRole('tabpanel', { name: 'account: events' });
+  expect(panel.tabIndex).toBe(0);
   return within(panel).getByRole('region', { name: 'account events' });
 }
 

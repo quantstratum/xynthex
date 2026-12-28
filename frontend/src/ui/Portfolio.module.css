@@ -298,6 +298,10 @@
   overflow: auto;
 }
 
+.tableScroll:focus-visible {
+  outline-offset: -2px;
+}
+
 /* Under 600 px four cards across leave each too narrow: two across, and
    the seventh card takes the whole last row rather than sit alone. */
 @media (width < 600px) {

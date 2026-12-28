@@ -176,7 +176,8 @@ meet yours, and yours keeps resting.
 
 - **Nothing traded before:** 422 `rejected`, one `orderRejected` with
   `reason` `BookRefused` and `text` `SelfTradePrevention`, for a limit
-  or a market order.
+  or a market order. A FOK that finds only your own order is refused
+  with `text` `InsufficientLiquidity` instead.
 - **It traded with others first:** 200 `accepted` with those fills, then
   `orderDone` with `cancelReason` `selfTradePrevention`: the rest is
   cancelled and does not rest.
@@ -589,9 +590,12 @@ parameter or path id it is about:
   `InvalidClOrdId`, `InvalidQuantity`, `InvalidPrice`,
   `UnknownOrderRef`) and its `edgeReject` in `reports`;
 - a request that is not the route's JSON (not JSON, an unknown or
-  missing field, a value not of its type, an unknown query parameter, a
-  path id that is not a `u64`): `Unsupported`, `reports` empty. `param`
-  is `body` for a body that is not a JSON object.
+  missing field, a value not of its type, a path id that is not a
+  `u64`): `Unsupported`, `reports` empty. `param` is `body` for a body
+  that is not a JSON object. The mass cancel (`DELETE /api/v1/orders`)
+  also refuses a query parameter it does not know, or one given more
+  than once, and cancels nothing: a typo must not cancel more than you
+  asked. The other order writes ignore the query.
 
 ```json
 {"outcome": "rejected", "reason": "Unsupported", "param": "tif",
