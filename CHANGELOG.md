@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Web: what is wrong in a Modify of Open orders wraps to a second line in a narrow row. It ended in an ellipsis, which a
+  touch screen has no way to read past. An iceberg order's most is said shorter: "At most 300: it shows 3 at a time".
+
 ## [1.2.84] - 2026-12-28
 
 ### Fixed
