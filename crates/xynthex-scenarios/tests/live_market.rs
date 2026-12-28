@@ -41,8 +41,9 @@ use xynthex_types::{AccountId, Decimal, SimDuration, SimTime};
 #[path = "support/mod.rs"]
 mod support;
 
-/// The `seconds` preset as `serve` builds it, over `seconds`, with two
-/// strikes a chain (fewer option books; the linear books are unchanged).
+/// The `seconds` preset as `serve` builds it but for the value agents (ADR
+/// 0029), over `seconds`, with two strikes a chain (fewer option books; the
+/// linear books are unchanged).
 fn live(seed: u64, seconds: u64) -> RFullConfig {
     let mut cfg = RFullConfig::seconds(seed, seconds)
         .with_market(MarketProfile::LAYERED)
@@ -237,6 +238,21 @@ fn impact_of(cfg: &RFullConfig, delays: &[u64]) -> Vec<f64> {
             (shocked.at(t) / plain.at(t) - 1.0) * 1e4
         })
         .collect()
+}
+
+/// ADR 0029: the value agents trade part of a large order's move back, so
+/// 30 seconds later less of it is left than its decay alone leaves.
+#[test]
+#[ignore = "release gate: make gate"]
+fn the_value_agents_take_back_part_of_a_large_order() {
+    let cfg = live(7, 180);
+    let delays = [2, 30];
+    let alone = impact_of(&cfg, &delays);
+    let traded = impact_of(&cfg.with_value_agents(), &delays);
+    eprintln!("impact at {delays:?} s: {alone:?} bp, with value agents {traded:?} bp");
+    assert!(traded[0] >= 20.0, "{traded:?}");
+    assert!(traded[1] < 0.85 * alone[1], "{traded:?} against {alone:?}");
+    assert!(traded[1] > 0.0, "{traded:?}");
 }
 
 #[test]

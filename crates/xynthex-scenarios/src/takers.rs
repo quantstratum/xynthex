@@ -79,7 +79,8 @@
 //! | 4,101 to 4,200 | limit order takers ([`LIMIT_FIRST`]) |
 //! | 4,201 to 4,300 | parity arbitrageurs of the profile ([`PARITY_FIRST`]) |
 //! | 4,301 to 4,400 | relation arbitrageurs of the profile ([`RELATION_FIRST`]) |
-//! | 4,401 to 10,000 | free |
+//! | 4,401 to 4,500 | value agents ([`VALUE_FIRST`]) |
+//! | 4,501 to 10,000 | free |
 //! | 10,001 to 10,056 | extra linear makers of a roster ([`crate::rfull::LMM_EXTRA_FIRST`]; 10,057 to 10,999 kept for more) |
 //! | 11,000 to 99,999 | free |
 //! | from 100,000 | external (guest) accounts (`xynthex_auth::db::FIRST_PUBLIC_ACCOUNT_ID`) |
@@ -102,7 +103,7 @@
 use crate::live::Arrival;
 use crate::rfull::Delivery;
 use crate::rm2::Control;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use xynthex_agents::arbitrageur::{ArbEvent, ArbParams, Arbitrageur, BookTop};
 use xynthex_agents::limit_taker::{LimitConfig, LimitCounts, LimitEvent, LimitTaker};
 use xynthex_agents::linear_mm::LinearBook;
@@ -111,6 +112,7 @@ use xynthex_agents::relation_arb::{
     RelArbParams, RelEvent, Relation, RelationArbitrageur, Slippage,
 };
 use xynthex_agents::signal_taker::{Signal, SignalConfig, SignalEvent, SignalTaker};
+use xynthex_agents::value_taker::{ValueConfig, ValueEvent, ValueTaker};
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::reference::MarkEvent;
 use xynthex_driver::agent::{Agent, AgentApi, AgentSlot};
@@ -129,6 +131,8 @@ pub const LIMIT_FIRST: u32 = 4_101;
 pub const PARITY_FIRST: u32 = 4_201;
 /// First relation arbitrageur of a profile.
 pub const RELATION_FIRST: u32 = 4_301;
+/// First value agent (ADR 0029).
+pub const VALUE_FIRST: u32 = 4_401;
 /// The most takers of one kind (each kind has 100 ids).
 pub const MAX_PER_KIND: usize = 100;
 /// The largest weight of a book kind.
@@ -140,6 +144,8 @@ const FUTURES: usize = 5;
 /// The longest latency a profile arbitrageur declares (each part of a
 /// model).
 const MAX_LATENCY: SimDuration = SimDuration(1_000_000_000);
+/// The longest delay of a value agent's observations.
+const MAX_DELAY: SimDuration = SimDuration(60_000_000_000);
 /// The most packages a profile arbitrageur starts per run.
 const MAX_PACKAGES: u64 = 1_000;
 /// The taker rate of the live desks' fee tier, in basis points
@@ -279,6 +285,59 @@ pub struct ArbitrageSpec {
     pub taker_bps: Decimal,
 }
 
+/// One value agent of a profile (ADR 0029, [`xynthex_agents::value_taker`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueSpec {
+    /// Its parameters.
+    pub config: ValueConfig,
+    /// How old the value it observes is, at most one minute.
+    pub delay: SimDuration,
+}
+
+/// The live market's value agents (ADR 0029): five on the perpetual and
+/// three on spot, from a quick one that acts on small distances with small
+/// orders to a slow one that waits for a large distance.
+#[must_use]
+pub fn live_value_agents() -> Vec<ValueSpec> {
+    LIVE_VALUE
+        .iter()
+        .map(
+            |&(perp, delay, gap, noise_bps, weight, threshold_bps, min, max, max_position)| {
+                ValueSpec {
+                    config: ValueConfig {
+                        instrument: if perp { crate::rfull::PERP } else { SPOT },
+                        tick: LINEAR_TICK,
+                        mean_gap: SimDuration(gap * MS),
+                        noise_bps,
+                        weight,
+                        threshold_bps,
+                        exit_bps: threshold_bps / 4,
+                        min_lots: Lots(min),
+                        max_lots: Lots(max),
+                        max_position,
+                    },
+                    delay: SimDuration(delay * MS),
+                }
+            },
+        )
+        .collect()
+}
+
+/// The live value agents: the perpetual or spot, delay and mean gap in ms,
+/// observation noise in basis points, weight in thousandths, threshold in
+/// basis points, smallest and largest order and largest position in lots.
+type LiveValue = (bool, u64, u64, u32, u32, u32, u64, u64, u64);
+const LIVE_VALUE: [LiveValue; 8] = [
+    (true, 200, 1_000, 5, 500, 8, 1, 10, 60),
+    (true, 500, 2_000, 8, 300, 10, 5, 30, 150),
+    (true, 1_000, 5_000, 10, 200, 12, 10, 60, 300),
+    (true, 2_000, 8_000, 15, 200, 16, 20, 100, 400),
+    (true, 5_000, 15_000, 20, 100, 20, 30, 150, 500),
+    (false, 500, 2_000, 6, 400, 9, 50, 500, 5_000),
+    (false, 1_000, 6_000, 12, 200, 13, 100, 1_000, 10_000),
+    (false, 3_000, 12_000, 20, 150, 18, 200, 2_000, 20_000),
+];
+
 /// A taker population (feat/takers). See the module documentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakerProfile {
@@ -299,6 +358,13 @@ pub struct TakerProfile {
     /// The arbitrage desks' terms (feat/arb-packages); `None` runs the
     /// arbitrageurs as before it (versions 15 and 16).
     pub arbitrage: Option<ArbitrageSpec>,
+    /// The value agents (ADR 0029), from [`VALUE_FIRST`]; none in
+    /// [`TakerProfile::live`], which
+    /// [`crate::rfull::RFullConfig::with_value_agents`] adds to. Only in a
+    /// run whose transient impact is bounded, and recorded as fundamental
+    /// block version
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_VALUE`].
+    pub value: Vec<ValueSpec>,
 }
 
 /// Where a noise trader of the live profile sends its orders.
@@ -635,11 +701,12 @@ impl TakerProfile {
             arbitrage: Some(ArbitrageSpec {
                 taker_bps: LIVE_ARB_TAKER_BPS,
             }),
+            value: Vec::new(),
         }
     }
 
     /// The agent ids of its takers other than the noise traders,
-    /// ascending: signal, limit, parity, relation.
+    /// ascending: signal, limit, parity, relation, value.
     #[must_use]
     pub fn ids(&self) -> Vec<u32> {
         let block = |first: u32, n: usize| {
@@ -649,6 +716,7 @@ impl TakerProfile {
             .chain(block(LIMIT_FIRST, self.limit.len()))
             .chain(block(PARITY_FIRST, self.parity.len()))
             .chain(block(RELATION_FIRST, self.relation.len()))
+            .chain(block(VALUE_FIRST, self.value.len()))
             .collect()
     }
 
@@ -724,6 +792,7 @@ impl TakerProfile {
             self.limit.len(),
             self.parity.len(),
             self.relation.len(),
+            self.value.len(),
         ]
         .iter()
         .any(|n| *n > MAX_PER_KIND)
@@ -752,6 +821,16 @@ impl TakerProfile {
         for l in &self.limit {
             if !linear(l.instrument) || l.tick != LINEAR_TICK || l.validate().is_err() {
                 return Err("takers.limit");
+            }
+        }
+        for v in &self.value {
+            let c = &v.config;
+            if !linear(c.instrument)
+                || c.tick != LINEAR_TICK
+                || c.validate().is_err()
+                || v.delay > MAX_DELAY
+            {
+                return Err("takers.value");
             }
         }
         let packages = |m: u64| (1..=MAX_PACKAGES).contains(&m);
@@ -895,6 +974,14 @@ pub struct TakerCounts {
     pub parity_scans: u64,
     /// Market updates the profile's relation arbitrageurs evaluated.
     pub relation_scans: u64,
+    /// Orders the value agents sent.
+    pub value_sent: u64,
+    /// Of them, buys.
+    pub value_buys: u64,
+    /// Rejections of the value agents' orders.
+    pub value_rejected: u64,
+    /// Lots the value agents' orders filled.
+    pub value_filled: u64,
 }
 
 /// A parity arbitrageur of the profile: built at the first listing on the
@@ -931,6 +1018,7 @@ enum Who {
     Limit(usize),
     Parity(usize),
     Relation(usize),
+    Value(usize),
 }
 
 type Cx<'a> = AgentCx<'a, Control, Arrival, Delivery>;
@@ -957,6 +1045,10 @@ pub(crate) struct TakerHost {
     limit: Vec<(LimitTaker, AgentSlot, Option<SimTime>)>,
     parity: Vec<ParityArb>,
     relation: Vec<RelArb>,
+    /// Each value agent, its slot and its observation delay.
+    value: Vec<(ValueTaker, AgentSlot, SimDuration)>,
+    /// The values the value agents may still observe, oldest first.
+    values: VecDeque<(SimTime, Decimal)>,
     who: BTreeMap<AgentId, Who>,
     /// The latest reference price of spot (the index) and the perpetual
     /// (its mark).
@@ -1073,11 +1165,26 @@ impl TakerHost {
                 }
             })
             .collect();
+        let value = profile
+            .value
+            .iter()
+            .enumerate()
+            .map(|(n, v)| {
+                let a = id(VALUE_FIRST, n);
+                who.insert(a, Who::Value(n));
+                let t = ValueTaker::new(seed, a, v.config)
+                    .expect("value agent: validated with the profile");
+                let s = slot(a, t.descriptor(), inbound);
+                (t, s, v.delay)
+            })
+            .collect();
         Self {
             signal,
             limit,
             parity,
             relation,
+            value,
+            values: VecDeque::new(),
             who,
             prices: BTreeMap::new(),
             expiries: BTreeSet::new(),
@@ -1086,6 +1193,35 @@ impl TakerHost {
             funding_prior: terms.funding_prior.filter(|_| profile.arbitrage.is_some()),
             sweep: profile.arbitrage.is_some(),
         }
+    }
+
+    /// True if it has a value agent, which reads the value.
+    pub(crate) fn wants_value(&self) -> bool {
+        !self.value.is_empty()
+    }
+
+    /// The value of XYZ at `t`, the index without the order flow's impact
+    /// (ADR 0029), kept for the longest delay.
+    pub(crate) fn value(&mut self, t: SimTime, value: Decimal) {
+        self.values.push_back((t, value));
+        // The entry in force `MAX_DELAY` ago stays.
+        while self
+            .values
+            .get(1)
+            .is_some_and(|(next, _)| next.0.saturating_add(MAX_DELAY.0) <= t.0)
+        {
+            self.values.pop_front();
+        }
+    }
+
+    /// Arms value agent `n`'s wakeup at its next arrival.
+    fn arm_value(&self, cx: &mut Cx<'_>, n: usize) -> Result<(), ScheduleError> {
+        if let Some((t, _, _)) = self.value.get(n)
+            && let Some(at) = t.next_arrival().filter(|at| *at <= self.end)
+        {
+            cx.push_timer(at, Delivery::Wake(t.agent()))?;
+        }
+        Ok(())
     }
 
     /// True if it has a relation arbitrageur, which reads the funding
@@ -1168,6 +1304,12 @@ impl TakerHost {
                 t.on_start(&mut AgentApi::new(slot, cx));
             }
             self.arm(cx, n)?;
+        }
+        for n in 0..self.value.len() {
+            if let Some((t, slot, _)) = self.value.get_mut(n) {
+                t.on_start(&mut AgentApi::new(slot, cx));
+            }
+            self.arm_value(cx, n)?;
         }
         Ok(())
     }
@@ -1264,7 +1406,7 @@ impl TakerHost {
     }
 
     /// One step's marks and index: the reference prices, then each signal
-    /// taker's price.
+    /// taker's price and each value agent's observation.
     pub(crate) fn marks(&mut self, cx: &mut Cx<'_>, marks: &[MarkEvent], index: Decimal) {
         self.prices.insert(SPOT, index);
         for m in marks {
@@ -1286,6 +1428,17 @@ impl TakerHost {
         for (t, slot) in &mut self.signal {
             if let Some(p) = self.prices.get(&t.config().instrument) {
                 t.on_event(&mut AgentApi::new(slot, cx), &SignalEvent::Price(*p));
+            }
+        }
+        let now = cx.now();
+        for (t, slot, delay) in &mut self.value {
+            let seen = self
+                .values
+                .iter()
+                .rev()
+                .find(|(at, _)| at.0.saturating_add(delay.0) <= now.0);
+            if let Some((_, v)) = seen {
+                t.on_event(&mut AgentApi::new(slot, cx), &ValueEvent::Value(*v));
             }
         }
     }
@@ -1427,12 +1580,18 @@ impl TakerHost {
                     );
                 }
             }
+            Some(Who::Value(n)) => {
+                if let Some((t, slot, _)) = self.value.get_mut(n) {
+                    t.on_event(&mut AgentApi::new(slot, cx), &ValueEvent::Report(report));
+                }
+            }
             None => return Ok(false),
         }
         Ok(true)
     }
 
-    /// A wakeup of `agent`, a limit taker, with the top of its book on
+    /// A wakeup of `agent`, a limit taker or a value agent, with the top of
+    /// its book on
     /// `feed` (the run's feed 0) and the market's activity `rate` its next
     /// gap is drawn at; false if it is not one.
     pub(crate) fn wake(
@@ -1442,8 +1601,21 @@ impl TakerHost {
         feed: &Feed,
         rate: Option<u32>,
     ) -> Result<bool, ScheduleError> {
-        let Some(Who::Limit(n)) = self.who.get(&agent).copied() else {
-            return Ok(false);
+        let n = match self.who.get(&agent).copied() {
+            Some(Who::Limit(n)) => n,
+            Some(Who::Value(n)) => {
+                if let Some((t, slot, _)) = self.value.get_mut(n) {
+                    let top = feed.top(t.config().instrument);
+                    let top = BookTop {
+                        bid: top.bid,
+                        ask: top.ask,
+                    };
+                    t.on_event(&mut AgentApi::new(slot, cx), &ValueEvent::Wake(top));
+                }
+                self.arm_value(cx, n)?;
+                return Ok(true);
+            }
+            _ => return Ok(false),
         };
         if let Some((t, slot, armed)) = self.limit.get_mut(n) {
             *armed = None;
@@ -1487,6 +1659,13 @@ impl TakerHost {
             c.limit.timeouts += l.timeouts;
             c.limit.rejected += l.rejected;
             c.limit.filled += l.filled;
+        }
+        for (t, _, _) in &self.value {
+            let v = t.counts();
+            c.value_sent += v.sent;
+            c.value_buys += v.buys;
+            c.value_rejected += v.rejected;
+            c.value_filled += v.filled;
         }
         for p in &self.parity {
             c.parity_rolls += p.rolls;

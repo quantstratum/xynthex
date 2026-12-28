@@ -14,7 +14,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP, fingerprint_input, replay_any, resim, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_VALUE, fingerprint_input, replay_any, resim, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
     AFTER_EXPIRY, CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config,
@@ -269,14 +269,14 @@ fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
     (live, hub.0)
 }
 
-/// The run's record replays and re-simulates to its hashes, at version 18
+/// The run's record replays and re-simulates to its hashes, at version 20
 /// (the preset has a roster of makers and a taker population with its
-/// market activity and its arbitrage desks' terms, and the transient order
-/// flow impact).
+/// market activity, its arbitrage desks' terms and its value agents, and
+/// the bounded transient order flow impact).
 fn replays(runs: &Path, name: &str, cfg: &RFullConfig, live: &RFullRun) {
     let dir = runs.join(name);
     let m = write_rfull_run(&dir, cfg, live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_VALUE);
     assert!(
         replay_any(&dir, &fingerprint_input(), false).is_ok(),
         "{name}"

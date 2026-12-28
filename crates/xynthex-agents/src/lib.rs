@@ -5,8 +5,8 @@
 //! the in process options mapping (`options`), moved here by XM6-17a so
 //! that re-simulated runs can call them; and the in process baselines of
 //! the reference benchmark (`baseline`, XM6-17b); and the live market's
-//! signal takers (`signal_taker`: momentum and mean reversion) and limit
-//! order takers (`limit_taker`).
+//! signal takers (`signal_taker`: momentum and mean reversion), limit
+//! order takers (`limit_taker`) and value agents (`value_taker`).
 //!
 //! Agent rules apply (CORE 2.4 rules 3 and 5, X-M2 plan section 5): no
 //! wall clock, threads, random sources outside the agent's stream, or
@@ -29,3 +29,4 @@ pub mod options_mm;
 pub mod orders;
 pub mod relation_arb;
 pub mod signal_taker;
+pub mod value_taker;

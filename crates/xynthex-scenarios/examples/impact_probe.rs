@@ -11,7 +11,8 @@
 //! [--seed S] [--seconds L] [--lots N] [--at S] [--impact 0|1]
 //! [--strikes K] [--orders N] [--every MS] [--cap 0|1]`. `--orders` chains
 //! that many orders, `--every` milliseconds apart, and `--cap 0` drops the
-//! bound of the impact level (QA N37); the furthest index, perpetual mark and
+//! bound of the impact level (QA N37); `--value 0` runs without the value
+//! agents (ADR 0029); the furthest index, perpetual mark and
 //! perpetual trade from the run without the orders are printed.
 
 use std::time::Instant;
@@ -95,6 +96,9 @@ fn main() {
         .with_takers(TakerProfile::live())
         .with_live_liquidation()
         .with_live_impact();
+    if arg(&args, "--value") != Some(0) && impact {
+        cfg = cfg.with_value_agents();
+    }
     if !impact {
         cfg.feedback = Feedback::Exogenous;
         cfg.impact_half_life = None;
