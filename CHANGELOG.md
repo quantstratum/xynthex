@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.86] - 2026-12-28
+
 ### Fixed
 
 - Web: once an expiry settles, Chain's header says "Settled" with its settlement price where it said "Forward", the
