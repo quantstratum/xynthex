@@ -3234,7 +3234,8 @@ account routes answer a query or path parameter that is not valid with
 `/orders/{orderId}`, `/client-orders/{clOrdId}` for an id that is not a
 `u64`, QA 39): `reason` unchanged, `param` the parameter and `detail`
 what it takes. Unknown query parameters are
-ignored on every route:
+ignored on every route but the mass cancel (`DELETE /api/v1/orders`), which
+refuses them, and a repeated one, with 400 (QA P20, P21):
 
 | Path | Answer |
 |---|---|
@@ -3783,7 +3784,7 @@ this, so `IOC` and `ioc` are the same body:
 |---|---|
 | 200 | `accepted` |
 | 202 | `pending`: no answer within the wait |
-| 400 | `rejected`: an `edgeReject` (`InvalidClOrdId`, `UnknownOrderRef`, ...), or `Unsupported` with no report for a body that is not the JSON, an unknown query parameter or a path id that is not a `u64`. Both add `param` (the body field, query parameter or path id, as written; `body` for a body that is not a JSON object) and `detail` (what it takes, for people) (QA 39 N15) |
+| 400 | `rejected`: an `edgeReject` (`InvalidClOrdId`, `UnknownOrderRef`, ...), or `Unsupported` with no report for a body that is not the JSON, a path id that is not a `u64` or, on the mass cancel, an unknown or repeated query parameter. Both add `param` (the body field, query parameter or path id, as written; `body` for a body that is not a JSON object) and `detail` (what it takes, for people) (QA 39 N15) |
 | 401 | `NotAuthorized` |
 | 403 | `NotExternal`, `NotAuthorized` (an operator token, an account that cannot trade) |
 | 404 | `Unsupported` (REST order entry off), `SessionNotOpen` (`DELETE /api/v1/session` with none), `UnknownOrder` (a read) |

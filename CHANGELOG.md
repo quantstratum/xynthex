@@ -12,6 +12,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Order history and Account events can be scrolled with the keyboard in a browser that does not make a scrolling area a
   Tab stop (QA N148).
+- `DELETE /api/v1/orders` refuses a filter given more than once with 400, and cancels nothing. It used the last value
+  alone, so the orders of the other stayed open (QA P20).
+- Docs: only the mass cancel refuses an unknown query parameter (QA P21), `acctSeq` has holes where a protocol has no
+  message (QA P19), and what a FOK that meets only your own order answers.
 
 ## [1.2.77] - 2026-12-27
 
