@@ -19,7 +19,11 @@ const EXPIRY = '1799107200000000000';
 const LATER = '1799193600000000000';
 const STRIKES = Array.from({ length: 13 }, (_, n) => 920 + 10 * n);
 
-function setup(forwards: readonly { expiry: string; value: string }[], get: CandleGet) {
+function setup(
+  forwards: readonly { expiry: string; value: string }[],
+  get: CandleGet,
+  status = 'Active',
+) {
   let feed = 1;
   // Every release is at the expiry or after it.
   const rel = () => {
@@ -56,6 +60,8 @@ function setup(forwards: readonly { expiry: string; value: string }[], get: Cand
             expiry,
             strike: String(k),
             putCall,
+            tick: '0.01',
+            status: expiry === EXPIRY ? status : 'Active',
           }),
         );
         id += 1;
@@ -153,6 +159,38 @@ describe('QA N158: a settled expiry in Chain', () => {
     setup([{ expiry: LATER, value: '981.00' }], none);
     expect(screen.getByText('Waiting for the settlement price to place the strikes.')).toBeTruthy();
   });
+
+  for (const [status, name, shown] of [
+    ['Expired', 'mark 57.20 Expired, in the money;', '57.20 Expired'],
+    ['Active', 'mark 57.20, in the money;', '57.20'],
+  ] as const)
+    it(`the name of a mark says what shows: ${status} (QA N159)`, () => {
+      const c = setup([{ expiry: EXPIRY, value: '977.16' }], none, status);
+      act(() => {
+        c.ms.emit({
+          type: 'bookSnapshot',
+          ...c.rel(),
+          instrument: 100,
+          instSeq: '1',
+          part: 0,
+          lastPart: true,
+          levels: [],
+        });
+        c.ms.emit({
+          type: 'mark',
+          ...c.rel(),
+          instrument: 100,
+          instSeq: '2',
+          eventT: '2',
+          value: '57.20',
+          status: 'Fair',
+        });
+        c.ms.emit({ type: 'releaseEnd', ...c.rel() });
+      });
+      const mark = document.querySelector('[data-mark-of="100"]');
+      expect(mark?.getAttribute('aria-label')).toContain(name);
+      expect(mark?.textContent).toContain(shown);
+    });
 
   it('the label and the decoder', () => {
     const p = publishedFromWire;

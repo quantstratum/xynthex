@@ -219,6 +219,7 @@ impl AppState {
             return 0;
         };
         for acc in &accounts {
+            eprintln!("xynthex-auth: guest account {acc} deleted: idle for 24 hours");
             self.notify_serve_revoke(
                 None,
                 Some(*acc),
@@ -665,6 +666,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "logout failed");
     };
     if let Some(guest_acc) = guest {
+        eprintln!("xynthex-auth: guest account {guest_acc} deleted: signed out");
         // Every token of a guest expires by its expiry, at most a day on.
         state
             .notify_serve_revoke(
