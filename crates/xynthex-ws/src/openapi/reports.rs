@@ -243,12 +243,20 @@ const SHAPES: &[Shape] = &[
             RECORD,
             ORDER,
             REQUEST,
-            &[(
-                "limit",
-                Always,
-                U128,
-                "Its limit price, ticks (a market order's is its collar).",
-            )],
+            &[
+                (
+                    "limit",
+                    Always,
+                    U128,
+                    "Its limit price, ticks (a market order's is its collar).",
+                ),
+                (
+                    "displayQty",
+                    Absent,
+                    U64,
+                    "The lots it shows in the book at a time: only for an iceberg order.",
+                ),
+            ],
         ],
     },
     Shape {

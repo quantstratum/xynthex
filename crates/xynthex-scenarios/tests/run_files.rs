@@ -717,6 +717,28 @@ fn a_run_with_order_flags_replays_to_the_same_fingerprint() {
             // the position is refused.
             flagged(3, Side::Sell, 1_000_000_000, 1, OrderFlags::REDUCE_ONLY),
             flagged(4, Side::Sell, 1_000_000_000, 50, OrderFlags::REDUCE_ONLY),
+            // ADR 0031: an iceberg order that rests, post only too, and one
+            // that shows less than a hundredth of itself, refused.
+            flagged(
+                5,
+                Side::Buy,
+                1,
+                100,
+                OrderFlags {
+                    display: Some(Lots(1)),
+                    ..OrderFlags::POST_ONLY
+                },
+            ),
+            flagged(
+                6,
+                Side::Buy,
+                1,
+                101,
+                OrderFlags {
+                    display: Some(Lots(1)),
+                    ..OrderFlags::NONE
+                },
+            ),
             // Issue #22: NOISE's own sells on instrument 1 go, its triggers
             // with them; the report closes the input.
             VenueInput::Order(CoreInput::Order(OrderCommand::MassCancel(

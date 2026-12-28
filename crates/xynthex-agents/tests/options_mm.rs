@@ -173,6 +173,9 @@ impl Run {
                         cl_ord_id: o.cl_ord_id,
                         instrument: o.instrument,
                         limit: price,
+                        side: xynthex_core::orders::Side::Buy,
+                        qty: xynthex_types::Lots(1),
+                        display: None,
                     }));
                 }
                 OrderCommand::Replace(x) => {

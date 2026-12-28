@@ -967,6 +967,9 @@ fn liquidation_order_fills_reach_their_account() {
         cl_ord_id: ClOrdId(1),
         instrument: InstrumentId(1),
         limit: Ticks(90),
+        side: xynthex_core::orders::Side::Buy,
+        qty: xynthex_types::Lots(1),
+        display: None,
     };
     let liq = fill(20, a, 1);
     let outputs = vec![

@@ -18,9 +18,8 @@ pub fn top(router: &Router, id: InstrumentId) -> BookTop {
     let Some(slot) = router.slot(id) else {
         return BookTop::default();
     };
-    let side = |price: Option<xynthex_types::Ticks>, s: Side| {
-        price.and_then(|p| slot.book.level(s, p).ok().map(|q| (p, q)))
-    };
+    let side =
+        |price: Option<xynthex_types::Ticks>, s: Side| price.map(|p| (p, slot.book.level(s, p)));
     BookTop {
         bid: side(slot.book.best_bid(), Side::Buy),
         ask: side(slot.book.best_ask(), Side::Sell),

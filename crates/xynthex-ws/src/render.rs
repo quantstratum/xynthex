@@ -353,7 +353,12 @@ pub fn record(record: &Record, replayed: bool, scale: &dyn CashScale) -> Option<
                 OrderAccepted {
                     req_ref: rr,
                     req_session: rs,
-                    limit: Digits128(limit.0)
+                    limit: Digits128(limit.0),
+                    display_qty: record
+                        .as_of
+                        .as_ref()
+                        .and_then(|a| a.display)
+                        .map(|d| Digits(d.0)),
                 }
             )
         }

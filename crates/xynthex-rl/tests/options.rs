@@ -392,6 +392,9 @@ fn accept(view: &mut OptionsView, commands: &[AgentCommand], next: &mut u64) {
                 cl_ord_id: *cl,
                 instrument: *instrument,
                 limit: *price,
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             }));
         }
     }
@@ -872,6 +875,9 @@ fn own_sizes_follow_the_reports() {
         cl_ord_id: cl,
         instrument: other,
         limit: Ticks(103),
+        side: xynthex_core::orders::Side::Buy,
+        qty: xynthex_types::Lots(1),
+        display: None,
     }));
     assert_eq!(
         view.own_at(other, Side::Buy, Ticks(103)),

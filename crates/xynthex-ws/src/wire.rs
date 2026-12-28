@@ -146,6 +146,23 @@ pub struct Level {
     pub price: Digits128,
     /// Lots, the resulting quantity (0 removes the level).
     pub qty: Digits,
+    /// The level's orders, first to trade first; their quantities sum to
+    /// `qty`. Only when asked for (ADR 0032): `"orders": true` in the
+    /// `subscribe`, `orders=true` over REST. In a `bookDelta` it is the whole
+    /// queue of the level now, empty for a level that emptied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orders: Option<Vec<LevelOrder>>,
+}
+
+/// One order of a book level (ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(description = "One order of a book level, in its place in the queue.")]
+pub struct LevelOrder {
+    /// The order's id, the one its owner's reports carry.
+    pub order_id: Digits,
+    /// The lots it shows.
+    pub qty: Digits,
 }
 
 /// The index in a reference snapshot.
@@ -550,6 +567,10 @@ pub enum Client {
         /// Greeks (13.8.2); false when absent and left out when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         greeks: bool,
+        /// Scopes `instruments` and `all`: every book level carries its
+        /// orders (ADR 0032); false when absent and left out when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        orders: bool,
     },
     Unsubscribe {
         id: u32,
@@ -572,12 +593,14 @@ impl std::fmt::Debug for Client {
                 scope,
                 instruments,
                 greeks,
+                orders,
             } => f
                 .debug_struct("Subscribe")
                 .field("id", id)
                 .field("scope", scope)
                 .field("instruments", &instruments.len())
                 .field("greeks", greeks)
+                .field("orders", orders)
                 .finish(),
             Self::Unsubscribe {
                 id,

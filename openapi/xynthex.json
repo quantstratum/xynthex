@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.82"
+    "version": "1.2.83"
   },
   "servers": [
     {
@@ -728,7 +728,7 @@
           "Market data"
         ],
         "summary": "A full depth order book snapshot",
-        "description": "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. To keep a live book, subscribe on the WebSocket instead.",
+        "description": "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. With `orders=true` each level carries its orders too, first to trade first. To keep a live book, subscribe on the WebSocket instead.",
         "operationId": "getBook",
         "parameters": [
           {
@@ -740,6 +740,15 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "orders",
+            "in": "query",
+            "description": "`true` adds the orders of each level, first to trade first;\n`false` by default. Exactly `true` or `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -755,7 +764,7 @@
             }
           },
           "400": {
-            "description": "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.",
+            "description": "The id is not a `u32`, or `orders` is not `true` or `false`: `Unsupported`, with `param` and `detail`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2437,7 +2446,7 @@
           "Orders"
         ],
         "summary": "Place a limit or market order",
-        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. A limit order needs a `price` that is not 0, else 400 `InvalidPrice` naming `price`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. In hedge mode (`PUT /api/v1/account/position-mode`) an order on a derivative names its leg in `positionSide`: a buy on `long` or a sell on `short` opens, the reverse closes and is never more than the leg holds less its other closing orders (422 `ReduceOnlyWouldIncrease`); without it, or with it in one way mode or on the spot book, the order is 422 `PositionSide`. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
+        "description": "Places an order through your account's REST session (opened by the first order request; see `GET /api/v1/session`) and answers once the venue has answered it, with every report of that input: an order that trades at once carries its fills and, when it is done, its `orderDone`. A limit order has a time in force: `gtc` (the default) rests, `ioc` cancels what does not fill at once, `fok` fills all or nothing. An `ioc` or `fok` that trades nothing at once (no crossing liquidity, or for `fok` not enough for all of it) is never accepted: 422 `rejected`, one `orderRejected` with `reason` `BookRefused` and `text` `InsufficientLiquidity`. An `ioc` that trades in part is 200 `accepted` with its fills and an `orderDone` with `cancelReason` `iocRemainder` (`status` `cancelled`); a `fok` never trades in part. This is the venue's rule, the same on every protocol. A market order has no price and no time in force: a nonzero `price` is 400 `InvalidPrice` naming `price`, a `tif` is 400 `Unsupported` naming `tif`. A limit order needs a `price` that is not 0, else 400 `InvalidPrice` naming `price`. Price band (ADR 0027): on the spot book, the futures and the perpetual a buy may not be priced above 5 % over the instrument's last mark, nor a sell below 5 % under it; on an option the distance is 5 % of the index, or 10 % of its mark if that is more; a `gtc` order (or a replace) beyond that is 422 `PriceBand`, and a market, `ioc` or `fok` order is clipped to the band: it trades what the band allows, the rest is cancelled (`orderDone` with `cancelReason` `priceBand`), or it is 422 `PriceBand` when nothing inside the band can trade. An order that reduces a position but is priced through the mark must be payable: its loss against the mark and its fee, with the losses of your resting orders, may not exceed your collateral (your equity when you sell an option you hold). A `gtc` order (or a replace) that does not fit is 422 `InsufficientCollateral`; a market, `ioc` or `fok` one is clipped to the worst price you can pay. Name the instrument by `instrument`, this run's id, or by `symbol`, which stays the same from run to run (ids are given in listing order at each run): a `symbol` the run does not list, or one that names another instrument than `instrument`, is 400 with `param` `symbol`. `postOnly` (a limit order that would trade at once is rejected `PostOnlyWouldCross` instead of trading) and `reduceOnly` (an order that would increase your position is rejected `ReduceOnlyWouldIncrease`; a resting one the position no longer covers is cancelled, `orderDone` reason `reduceOnly`) are optional, false when absent. The spot book holds balances and no position, so `reduceOnly` `true` on it is 400 `Unsupported` naming `reduceOnly`. In hedge mode (`PUT /api/v1/account/position-mode`) an order on a derivative names its leg in `positionSide`: a buy on `long` or a sell on `short` opens, the reverse closes and is never more than the leg holds less its other closing orders (422 `ReduceOnlyWouldIncrease`); without it, or with it in one way mode or on the spot book, the order is 422 `PositionSide`. `displayQty` makes an iceberg order (ADR 0031): the book shows that many lots at a time and hides the rest; each time what shows is filled the same quantity shows again, at the back of the queue of its price, and one incoming order can take several of these in one go, a `fill` for each. Only a `limit` `gtc` order takes it, at most `qty` and at least a hundredth of it, else 422 `InvalidDisplayQty` (400 naming `displayQty` for `\"0\"`). The hidden part is in no public market data, mark or depth; your own open orders tell it. The same `clOrdId` with the same body gets the first answer again (header `Idempotency-Replayed: true`); with another body, 409 `DuplicateClOrdId`. The edge's and the venue's reasons are the WebSocket's. `side`, `ordType` and `tif` are taken in any case (`IOC` is `ioc`). A 400 names the field it is about in `param`, with what it takes in `detail` (`reason` unchanged): `price` and the other tick and lot fields are digit strings of integers (ticks are price / tick), never decimals.",
         "operationId": "placeOrder",
         "requestBody": {
           "content": {
@@ -2550,7 +2559,7 @@
             }
           },
           "422": {
-            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PositionSide` for a `positionSide` missing in hedge mode or given outside it, `PriceBand` for an order beyond the price band, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).",
+            "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PositionSide` for a `positionSide` missing in hedge mode or given outside it, `PriceBand` for an order beyond the price band, `InvalidDisplayQty` for an iceberg order whose `displayQty` is not allowed, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6019,6 +6028,35 @@
           "qty": {
             "$ref": "#/components/schemas/U64",
             "description": "Lots, the resulting quantity (0 removes the level)."
+          },
+          "orders": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/LevelOrder"
+            },
+            "description": "The level's orders, first to trade first; their quantities sum to\n`qty`. Only when asked for (ADR 0032): `\"orders\": true` in the\n`subscribe`, `orders=true` over REST. In a `bookDelta` it is the whole\nqueue of the level now, empty for a level that emptied."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LevelOrder": {
+        "type": "object",
+        "description": "One order of a book level, in its place in the queue.",
+        "required": [
+          "orderId",
+          "qty"
+        ],
+        "properties": {
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The order's id, the one its owner's reports carry."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The lots it shows."
           }
         },
         "additionalProperties": false
@@ -6596,6 +6634,10 @@
           "positionSide": {
             "$ref": "#/components/schemas/PositionSide",
             "description": "The leg the order trades, `long` or `short`: required on a\nderivative while the account is in hedge mode, and refused in one\nway mode and on the spot book (422 `PositionSide`). A buy opens or\nadds to the long leg and closes the short one; a sell the reverse."
+          },
+          "displayQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Iceberg order: the lots it shows in the book at a time, the rest\nhidden. Each time what shows is filled, the same quantity shows\nagain at the back of the queue of its price. Only on a `limit`\n`gtc` order; at most `qty` and at least a hundredth of it, else\n422 `InvalidDisplayQty`. Absent for an order that shows whole."
           }
         },
         "additionalProperties": false
@@ -6642,6 +6684,10 @@
           "positionSide": {
             "$ref": "#/components/schemas/PositionSide",
             "description": "The leg it trades, `long` or `short`: only an order of an account\nin hedge mode has one (ADR 0028)."
+          },
+          "displayQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The lots it shows in the book at a time: only an iceberg order has\none (ADR 0031). Nobody else is told it."
           },
           "price": {
             "$ref": "#/components/schemas/U128",
@@ -6786,6 +6832,10 @@
           "limit": {
             "$ref": "#/components/schemas/U128",
             "description": "Its limit price, ticks (a market order's is its collar)."
+          },
+          "displayQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The lots it shows in the book at a time: only for an iceberg order."
           }
         }
       },

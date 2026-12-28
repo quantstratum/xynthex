@@ -85,7 +85,17 @@ pub struct OrderFlags {
     /// the reduce-only rules against that leg, whether or not
     /// `reduce_only` is set.
     pub leg: Option<PositionSide>,
+    /// Iceberg (ADR 0031): at most this many lots of the order show in the
+    /// book at a time; the rest is hidden, and each time what shows is
+    /// filled the book shows this many again, at the back of its level.
+    /// `None` for an order that shows whole.
+    pub display: Option<Lots>,
 }
+
+/// The most times an iceberg order shows its display quantity: its quantity
+/// is at most this many of them (ADR 0031), which bounds the fills that one
+/// order can make of another.
+pub const MAX_TRANCHES: u64 = 100;
 
 // The derived form before ADR 0028, with `leg` last and only when set.
 impl core::fmt::Debug for OrderFlags {
@@ -95,6 +105,9 @@ impl core::fmt::Debug for OrderFlags {
             .field("reduce_only", &self.reduce_only);
         if let Some(leg) = &self.leg {
             d.field("leg", leg);
+        }
+        if let Some(display) = &self.display {
+            d.field("display", display);
         }
         d.finish()
     }
@@ -106,6 +119,7 @@ impl OrderFlags {
         post_only: false,
         reduce_only: false,
         leg: None,
+        display: None,
     };
 
     /// Post only.
@@ -113,6 +127,7 @@ impl OrderFlags {
         post_only: true,
         reduce_only: false,
         leg: None,
+        display: None,
     };
 
     /// Reduce only.
@@ -120,12 +135,13 @@ impl OrderFlags {
         post_only: false,
         reduce_only: true,
         leg: None,
+        display: None,
     };
 
     /// True when no flag is set.
     #[must_use]
     pub const fn is_none(self) -> bool {
-        !self.post_only && !self.reduce_only && self.leg.is_none()
+        !self.post_only && !self.reduce_only && self.leg.is_none() && self.display.is_none()
     }
 
     /// Whether an order of `side` with these flags may only reduce: it is
@@ -141,7 +157,8 @@ impl OrderFlags {
 
     /// The flags as the bits of one byte, as the input tape and the
     /// checkpoint carry them: bit 0 post only, bit 1 reduce only, bit 2 the
-    /// long leg, bit 3 the short leg.
+    /// long leg, bit 3 the short leg, bit 4 ([`Self::DISPLAY_BIT`]) a display
+    /// quantity, whose lots follow the byte.
     #[must_use]
     pub const fn bits(self) -> u8 {
         let leg = match self.leg {
@@ -149,11 +166,20 @@ impl OrderFlags {
             Some(PositionSide::Long) => 0b100,
             Some(PositionSide::Short) => 0b1000,
         };
-        self.post_only as u8 | (self.reduce_only as u8) << 1 | leg
+        let display = match self.display {
+            None => 0,
+            Some(_) => Self::DISPLAY_BIT,
+        };
+        self.post_only as u8 | (self.reduce_only as u8) << 1 | leg | display
     }
 
+    /// The bit of [`Self::bits`] that says a display quantity follows.
+    pub const DISPLAY_BIT: u8 = 0b1_0000;
+
     /// The flags of `bits`, `None` when an unknown bit or both
-    /// legs are set.
+    /// legs are set. [`Self::DISPLAY_BIT`] is unknown here: the reader of a
+    /// form that carries the quantity takes the bit off and sets
+    /// [`Self::display`].
     #[must_use]
     pub const fn from_bits(bits: u8) -> Option<Self> {
         let leg = match bits & !0b11 {
@@ -166,6 +192,7 @@ impl OrderFlags {
             post_only: bits & 1 != 0,
             reduce_only: bits & 0b10 != 0,
             leg,
+            display: None,
         })
     }
 }

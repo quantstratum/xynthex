@@ -26,6 +26,7 @@ pub mod feeds;
 pub mod hub;
 pub mod outbound;
 pub mod positions;
+pub mod queues;
 pub mod rate_limit;
 pub mod registry;
 pub mod replica;

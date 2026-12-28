@@ -128,6 +128,7 @@ impl AccountView {
                 instrument: o.instrument.0,
                 side: render::side(o.side).to_owned(),
                 position_side: o.leg.map(|l| render::position_side(l).to_owned()),
+                display_qty: o.display.map(|d| Digits(d.0)),
                 price: Digits128(o.price.0),
                 leaves: Digits(o.open.0),
                 cum_qty: Digits(o.filled.0),
@@ -321,6 +322,7 @@ impl AccountView {
             instrument: a.instrument.0,
             side: render::side(a.side).to_owned(),
             position_side: a.leg.map(|l| render::position_side(l).to_owned()),
+            display_qty: a.display.map(|d| Digits(d.0)),
             price: Digits128(price),
             leaves: Digits(a.leaves.0),
             cum_qty: Digits(a.cum_qty),
@@ -341,6 +343,7 @@ impl AccountView {
             instrument: row.instrument,
             side: row.side,
             position_side: row.position_side,
+            display_qty: row.display_qty,
             price: row.price,
             leaves: row.leaves,
             cum_qty: row.cum_qty,
@@ -643,6 +646,7 @@ mod tests {
             instrument: InstrumentId(42),
             side: Side::Buy,
             leg: None,
+            display: None,
             cl_ord_id: ClOrdId(12),
             cum_qty: cum,
             cum_cash: 0,
@@ -698,6 +702,9 @@ mod tests {
             cl_ord_id: ClOrdId(12),
             instrument: InstrumentId(42),
             limit: Ticks(3001),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         });
         let up = v.apply(&rec(1, accepted, Some(as_of(10, 0, OrderStatus::New))));
         assert!(

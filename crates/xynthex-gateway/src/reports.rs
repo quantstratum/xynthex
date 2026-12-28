@@ -106,6 +106,8 @@ pub struct OpenOrder {
     pub status: OrderStatus,
     /// The leg it trades, for a hedged account's (ADR 0028).
     pub leg: Option<PositionSide>,
+    /// The lots it shows at a time, for an iceberg order (ADR 0031).
+    pub display: Option<Lots>,
 }
 
 /// Settlements an account snapshot keeps, the latest (XM8-18).
@@ -237,6 +239,8 @@ pub struct AsOf {
     /// The leg it trades, for a hedged account's (ADR 0028); `None` for a
     /// liquidation order, which names none.
     pub leg: Option<PositionSide>,
+    /// The lots it shows at a time, for an iceberg order (ADR 0031).
+    pub display: Option<Lots>,
 }
 
 /// One stored report (S7).
@@ -806,24 +810,25 @@ impl Reports {
                 cl_ord_id,
                 instrument,
                 limit,
+                ..
             }) => {
                 let mut response = true;
-                let (account, side, qty, leg, known) = match owner {
+                let (account, side, qty, leg, display, known) = match owner {
                     Owner::Session(_) => {
                         let account = Self::account_of_owner(dir, *owner)?;
                         if let Some((t, qty)) = self.children.remove(&(*owner, *cl_ord_id)) {
                             // A trigger's child: no request of its own.
                             response = false;
-                            (account, t.trigger.side, qty, t.trigger.leg, true)
+                            (account, t.trigger.side, qty, t.trigger.leg, None, true)
                         } else if let Some(n) = new_of(request, *owner, *cl_ord_id) {
-                            (account, n.side, n.qty, n.flags.leg, true)
+                            (account, n.side, n.qty, n.flags.leg, n.flags.display, true)
                         } else {
                             // No `New` to take the side and quantity from:
                             // no order fields, counted, and no request to
                             // answer.
                             self.unknown_orders += 1;
                             response = false;
-                            (account, Side::Buy, Lots(0), None, false)
+                            (account, Side::Buy, Lots(0), None, None, false)
                         }
                     }
                     Owner::Liquidation => {
@@ -837,7 +842,7 @@ impl Reports {
                         if p.instrument != *instrument {
                             self.plan_mismatches += 1;
                         }
-                        (*account, p.side, p.qty, None, true)
+                        (*account, p.side, p.qty, None, None, true)
                     }
                     Owner::Agent(_) => return None,
                 };
@@ -853,6 +858,7 @@ impl Reports {
                     leaves: qty,
                     status: OrderStatus::New,
                     leg,
+                    display,
                 };
                 let mut row = OrderRow {
                     account,
@@ -1346,6 +1352,7 @@ impl Reports {
                 filled: Lots(r.as_of.cum_qty),
                 status: r.as_of.status,
                 leg: r.as_of.leg,
+                display: r.as_of.display,
             })
             .collect()
     }
@@ -2005,6 +2012,9 @@ mod tests {
                 cl_ord_id: ClOrdId(order),
                 instrument: x,
                 limit: Ticks(1),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             })
         };
         let rejected = VenueOutput::Core(CoreOutput::Rejected {
@@ -2092,6 +2102,9 @@ mod tests {
             cl_ord_id: ClOrdId(1),
             instrument: InstrumentId(3),
             limit: Ticks(1),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         });
         reports.on_committed(&dir, 2, SimTime(2), [&accepted]);
         assert_eq!(reports.unknown_orders(), 1);
@@ -2145,6 +2158,7 @@ mod tests {
                         instrument: a.instrument,
                         side: a.side,
                         leg: a.leg,
+                        display: a.display,
                         cl_ord_id: a.cl_ord_id,
                         owner_session: a.owner_session,
                         price,
@@ -2231,6 +2245,9 @@ mod tests {
                 cl_ord_id: ClOrdId(order),
                 instrument: x,
                 limit: Ticks(100 + u128::from(order)),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             });
             reports.on_committed(&dir, seq, SimTime(seq), [&accepted]);
             seq
@@ -2582,6 +2599,9 @@ mod tests {
                 cl_ord_id: ClOrdId(30),
                 instrument: X,
                 limit: Ticks(150),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             })
         }
 
@@ -2651,6 +2671,9 @@ mod tests {
                 cl_ord_id: ClOrdId(5),
                 instrument: X,
                 limit: Ticks(1),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             });
             r.on_committed(&dir, 2, SimTime(2), [&own, &fired(3), &child_accepted(12)]);
             let two = dir.drain(2);
@@ -2883,6 +2906,7 @@ mod tests {
                     instrument: InstrumentId(1),
                     side: Side::Buy,
                     leg: None,
+                    display: None,
                     cl_ord_id: ClOrdId(1),
                     cum_qty: 0,
                     cum_cash: 0,

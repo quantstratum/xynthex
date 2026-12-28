@@ -1313,9 +1313,28 @@ fn the_openapi_document_describes_the_real_answers() {
             "/api/v1/trades/{id}",
             format!("/api/v1/trades/{first}?limit=2"),
         ),
+        (
+            "/api/v1/book/{id}",
+            format!("/api/v1/book/{first}?orders=true"),
+        ),
     ] {
         let (code, body) = http(addr, &url);
         assert_eq!(code, 200, "{url}");
+        // ADR 0032: a level's orders sum to its quantity.
+        if path == "/api/v1/book/{id}" {
+            let n = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+            let levels = body["book"]["levels"].as_array().unwrap();
+            assert!(!levels.is_empty(), "{url}");
+            for l in levels {
+                let sum: u64 = l["orders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|o| n(&o["qty"]))
+                    .sum();
+                assert_eq!(sum, n(&l["qty"]), "{url}: {l}");
+            }
+        }
         conforms(&doc, path, 200, &body);
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -1437,6 +1456,7 @@ fn the_openapi_document_describes_the_real_answers() {
     // The JSON of a parameter that is not valid names it (QA P4).
     for (path, url, param) in [
         ("/api/v1/book/{id}", "/api/v1/book/abc", "id"),
+        ("/api/v1/book/{id}", "/api/v1/book/1?orders=1", "orders"),
         ("/api/v1/trades/{id}", "/api/v1/trades/abc", "id"),
         ("/api/v1/trades/{id}", "/api/v1/trades/1?limit=-1", "limit"),
     ] {

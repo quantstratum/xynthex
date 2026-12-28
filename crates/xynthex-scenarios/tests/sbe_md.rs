@@ -138,7 +138,10 @@ fn logon(token: &[u8]) -> Vec<u8> {
 fn subscribe(id: u32, scope: u8, instruments: &[u32]) -> Vec<u8> {
     let mut b = vec![0u8; 64 * 1024];
     let mut e = codec::SubscribeEncoder::wrap(&mut b, 0).expect("wrap");
-    e.set_request_id(id).set_scope(scope);
+    // Scope all with the orders of each level (ADR 0032).
+    e.set_request_id(id)
+        .set_scope(scope)
+        .set_orders(u8::from(scope == 1));
     {
         let n = u16::try_from(instruments.len()).expect("u16");
         let mut g = e.instruments_count(n).expect("group");
@@ -187,6 +190,28 @@ fn check(reader: &Reader, view: &ViewState) {
             *book,
             "book {id} (I21)"
         );
+        let queues = &view.instruments[&xynthex_types::InstrumentId(*id)].queues;
+        let queues: xynthex_sbe::reader::BookQueues = queues
+            .iter()
+            .map(|((side, price), q)| {
+                (
+                    (xynthex_sbe::values::side(*side), price.0),
+                    q.iter().map(|o| (o.order.0, o.qty.0)).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reader.queues.get(id).cloned().unwrap_or_default(),
+            queues,
+            "the orders of book {id} (ADR 0032)"
+        );
+        for (level, orders) in &queues {
+            assert_eq!(
+                orders.iter().map(|(_, q)| q).sum::<u64>(),
+                book[level],
+                "book {id} {level:?}"
+            );
+        }
         assert_eq!(
             reader.inst_seq.get(id).copied().unwrap_or(0),
             view.instruments[&xynthex_types::InstrumentId(*id)].inst_seq,

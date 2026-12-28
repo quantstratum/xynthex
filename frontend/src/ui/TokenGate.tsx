@@ -123,6 +123,39 @@ function SlowSignIn() {
   );
 }
 
+/** One more temporary account was refused: the wait, and when it ends (Unix ms). */
+export interface GuestLimit {
+  readonly seconds: number;
+  readonly until: number;
+}
+
+/** What the login says then (T15); `null`: the service did not say how long. */
+export function guestLimitText(seconds: number | null, google: boolean): string {
+  const wait = seconds === null ? 'a minute' : `${String(seconds)}\u00a0s`;
+  return `Too many new temporary accounts from your network. Try again in ${wait}${
+    google ? ', or continue with Google' : ''
+  }.`;
+}
+
+/** The seconds left of `limit`, counted down; 0 with none. */
+function useSecondsLeft(limit: GuestLimit | null): number {
+  const [clock, setClock] = useState(0);
+  useEffect(() => {
+    if (limit === null) return;
+    const t = setInterval(() => {
+      const now = Date.now();
+      setClock(now);
+      if (now >= limit.until) clearInterval(t);
+    }, 250);
+    return () => {
+      clearInterval(t);
+    };
+  }, [limit]);
+  if (limit === null) return 0;
+  // Until the first tick the clock is of before the refusal.
+  return Math.max(0, Math.min(limit.seconds, Math.ceil((limit.until - clock) / 1000)));
+}
+
 /** A pressed button's words while it works. */
 function Working({ children }: { children: string }) {
   return (
@@ -156,6 +189,7 @@ export function TokenGate({
   onGuestLogin,
   authBusy = false,
   authError = null,
+  guestLimit = null,
   authLoading = false,
   onRenew,
   resume,
@@ -185,6 +219,8 @@ export function TokenGate({
   authBusy?: boolean;
   /** Error message from public auth actions. */
   authError?: string | null;
+  /** The service refused one more temporary account: the wait it asked for. */
+  guestLimit?: GuestLimit | null;
   /**
    * The wall clock of the stale pill's age (Unix ms). Not `now`: that is
    * the connecting card's clock, which turns into the page's monotonic
@@ -217,6 +253,7 @@ export function TokenGate({
   /** One read of the public status (tests pass a fake). */
   readPublicStatus?: () => Promise<StatusRead>;
 }) {
+  const guestWait = useSecondsLeft(guestLimit);
   const [clock, setClock] = useState(() => now());
   useEffect(() => {
     if (retryAt === null) return;
@@ -539,11 +576,11 @@ export function TokenGate({
                 className={look('guest')}
                 {...(resume === undefined ? { 'data-sign-in': true } : {})}
                 disabled={authLoading || logout?.sending === true}
-                aria-disabled={authBusy}
-                data-shut={authBusy || undefined}
+                aria-disabled={authBusy || guestWait > 0}
+                data-shut={authBusy || guestWait > 0 || undefined}
                 aria-busy={authBusy}
                 onClick={() => {
-                  if (!authBusy) onGuestLogin?.();
+                  if (!authBusy && guestWait === 0) onGuestLogin?.();
                 }}
               >
                 {authBusy ? (
@@ -582,6 +619,20 @@ export function TokenGate({
                 {authError}
               </span>
             )}
+            {guestLimit !== null && guestWait > 0 && (
+              // Said once, with the first seconds: the count is only seen.
+              <>
+                <span className={ui.srOnly} role="alert">
+                  {guestLimitText(guestLimit.seconds, authConfig?.googleEnabled === true)}
+                </span>
+                <span className={`${ui.caption} ${styles.error}`} aria-hidden="true">
+                  {guestLimitText(guestWait, authConfig?.googleEnabled === true)}
+                </span>
+              </>
+            )}
+            <span className={ui.srOnly} role="status">
+              {guestLimit !== null && guestWait === 0 ? 'You can try again now.' : ''}
+            </span>
             <span className={styles.orRule}>or use an API key</span>
           </div>
         )}

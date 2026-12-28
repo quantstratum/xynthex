@@ -86,6 +86,11 @@ pub struct OpenOrder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, value_type = Option<crate::openapi::PositionSide>)]
     pub position_side: Option<String>,
+    /// The lots it shows in the book at a time: only an iceberg order has
+    /// one (ADR 0031). Nobody else is told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub display_qty: Option<Digits>,
     /// The limit price, ticks.
     pub price: Digits128,
     /// Open lots.
@@ -643,6 +648,10 @@ pub enum OrderServer {
         req_ref: Digits,
         req_session: u32,
         limit: Digits128,
+        /// The lots an iceberg order shows at a time (ADR 0031): absent on
+        /// an order that shows whole.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_qty: Option<Digits>,
     },
     OrderRejected {
         acct_seq: Digits,
@@ -994,6 +1003,9 @@ pub enum OrderServer {
         side: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position_side: Option<String>,
+        /// The lots an iceberg order shows at a time (ADR 0031).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_qty: Option<Digits>,
         price: Digits128,
         leaves: Digits,
         cum_qty: Digits,
@@ -1104,6 +1116,10 @@ pub enum OrderClient {
         /// derivative in hedge mode and refused otherwise (ADR 0028).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position_side: Option<String>,
+        /// The lots the order shows in the book at a time (an iceberg
+        /// order, ADR 0031): absent for an order that shows whole.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_qty: Option<Digits>,
     },
     CancelOrder {
         req_id: Digits,

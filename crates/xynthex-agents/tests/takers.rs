@@ -105,6 +105,9 @@ fn accepted(order: u64, cl: ClOrdId) -> CoreOutput {
         cl_ord_id: cl,
         instrument: PERP,
         limit: Ticks(100_000),
+        side: xynthex_core::orders::Side::Buy,
+        qty: xynthex_types::Lots(1),
+        display: None,
     }
 }
 

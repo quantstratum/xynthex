@@ -1580,10 +1580,10 @@ fn fix_d_edge_rejects_are_untaped() {
         (
             [
                 d("11", "1", "1", "2", Some("1"), None),
-                vec![(111, "1".into())],
+                vec![(111, "0".into())],
             ]
             .concat(),
-            "Unsupported",
+            "InvalidDisplayQty",
         ),
         (d("12", "1", "1", "2", Some("1"), Some("6")), "Unsupported"),
         (d("13", "1", "1", "2", Some("1"), Some("0")), "Unsupported"),

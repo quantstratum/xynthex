@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  AuthRequestError,
   checkSession,
   fetchAuthConfig,
   fetchMe,
@@ -27,7 +28,13 @@ import { About } from './ui/Landing';
 import { clearRoute } from './ui/selection';
 import { NewVersionNotice } from './ui/newVersion';
 import { browserReloadEnv, importOrReload, StaleBuildBoundary } from './ui/staleBuild';
-import { connectingProps, TokenGate, type LoginChoice } from './ui/TokenGate';
+import {
+  connectingProps,
+  guestLimitText,
+  TokenGate,
+  type GuestLimit,
+  type LoginChoice,
+} from './ui/TokenGate';
 import { tokenAction } from './ui/tokenStore';
 import './ui/tokens.css';
 
@@ -187,6 +194,8 @@ export function Root() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  // The service refused one more temporary account from this network (T15).
+  const [guestLimit, setGuestLimit] = useState<GuestLimit | null>(null);
   // Until /auth/config answers, the login keeps room for its sign-in buttons.
   const [authLoaded, setAuthLoaded] = useState(false);
   // A Cancel on the connecting card kept the cookie session: the login
@@ -303,6 +312,7 @@ export function Root() {
     setResumable(false);
     setAuthBusy(true);
     setAuthError(null);
+    setGuestLimit(null);
     let made = false;
     void (pending ? logoutAuth() : Promise.resolve(true))
       .then(async (done) => {
@@ -323,6 +333,15 @@ export function Root() {
       })
       .catch((e: unknown) => {
         setResumable(made);
+        const wait = !made && e instanceof AuthRequestError ? e.retryAfter : undefined;
+        if (wait === null) {
+          setAuthError(guestLimitText(null, authConfig?.googleEnabled === true));
+          return;
+        }
+        if (wait !== undefined) {
+          setGuestLimit({ seconds: wait, until: Date.now() + wait * 1000 });
+          return;
+        }
         setAuthError(e instanceof Error ? e.message : 'Failed to create guest account');
       })
       .finally(() => {
@@ -407,6 +426,7 @@ export function Root() {
           }
           authBusy={authBusy}
           authError={authError}
+          guestLimit={guestLimit}
           onToken={(token, choice) => {
             setLogout(null);
             setResumable(false);

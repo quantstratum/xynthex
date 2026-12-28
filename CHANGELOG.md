@@ -8,6 +8,22 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.83] - 2026-12-28
+
+### Added
+
+- Iceberg orders on every protocol and in the web ticket (ADR 0031): a `gtc` limit order shows `displayQty` lots at a
+  time and hides the rest; each refill is of the same quantity and goes to the back of the queue. WebSocket and REST
+  `displayQty`, SBE `displayQty` (schema version 6), FIX `MaxFloor (111)`. The hidden part is in no level, mark or
+  depth.
+- The book by orders, on request (ADR 0032): every level with its orders in queue order, each with its `orderId` and the
+  lots it shows. WebSocket `"orders": true` in `subscribe`, `GET /api/v1/book/{id}?orders=true`, SBE `Subscribe.orders`
+  and `BookOrders` (25). Frames of a client that does not ask are unchanged.
+
+### Changed
+
+- Web: the login says when there are too many new temporary accounts from your network, and counts down to the next try.
+
 ## [1.2.82] - 2026-12-28
 
 ### Added

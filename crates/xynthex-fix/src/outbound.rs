@@ -317,6 +317,9 @@ pub fn render(
     let order_fields = |f: &mut Vec<(u32, String)>, a: &AsOf| {
         f.push((54, side_code(a.side).into()));
         position_effect(f, a.side, a.leg);
+        if let Some(display) = a.display {
+            f.push((111, display.0.to_string()));
+        }
         f.push((151, a.leaves.0.to_string()));
         f.push((14, a.cum_qty.to_string()));
         f.push((6, avg_px(a, tick)));

@@ -41,8 +41,10 @@
 //! `take_trade_result`, `add_limit_order_with_tif_and_user_full`,
 //! `cancel_order`, `best_bid` and `best_ask`. Through the leaf's inner
 //! book, which never leaves this module, it reads `get_order`,
-//! `total_quantity_at_price`, `clock` and `order_state_tracker`, and makes
-//! one write: the size-down `update_order(UpdateQuantity)` of a replace.
+//! `visible_quantity_at_price`, `hidden_quantity_at_price`, `clock` and
+//! `order_state_tracker`, and makes two writes: the size-down
+//! `update_order(UpdateQuantity)` of a replace and the
+//! `add_order_with_committed` of an iceberg order (ADR 0031).
 //! Pricing, Greeks, expiry lifecycle, index feeds, symbol lookups and the
 //! NATS and sequencer features are never used.
 //!
@@ -61,6 +63,7 @@ use orderbook_rs::{
 };
 use pricelevel::{Hash32, Id, OrderType, OrderUpdate, Price, Quantity, TimeInForce, TimestampMs};
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
@@ -303,6 +306,75 @@ pub(crate) struct BookOrder {
     pub(crate) tif: Tif,
     /// The account's STP identity ([`user_id`]).
     pub(crate) user: Hash32,
+    /// The part of `qty` that does not show, if any (ADR 0031).
+    pub(crate) iceberg: Option<Iceberg>,
+}
+
+/// The hidden part of an iceberg order as the books take it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Iceberg {
+    /// Lots of the order that do not show.
+    hidden: NonZeroU64,
+    /// Lots that show again each time what shows is filled.
+    display: NonZeroU64,
+}
+
+impl Iceberg {
+    /// An order of `qty` lots that shows `display`; `None` when it shows
+    /// whole.
+    pub(crate) fn of(qty: Lots, display: Option<Lots>) -> Option<Self> {
+        let display = display?;
+        Self::resting(Lots(qty.0.saturating_sub(display.0)), display)
+    }
+
+    /// An order with `hidden` lots left to show, `display` at a time.
+    pub(crate) fn resting(hidden: Lots, display: Lots) -> Option<Self> {
+        Some(Self {
+            hidden: NonZeroU64::new(hidden.0)?,
+            display: NonZeroU64::new(display.0)?,
+        })
+    }
+}
+
+impl BookOrder {
+    /// The order as orderbook-rs takes it. An iceberg order is its
+    /// `ReserveOrder`, which shows the same quantity at every refill; its
+    /// `IcebergOrder` refills with what showed before the last fill, so a
+    /// partial fill would shrink every later tranche (pricelevel
+    /// `match_against`).
+    fn order_type(&self, timestamp_ms: u64) -> OrderType<()> {
+        let id = book_id(self.id);
+        let price = Price::new(self.price.0);
+        let side = book_side(self.side);
+        let timestamp = TimestampMs::new(timestamp_ms);
+        let time_in_force = book_tif(self.tif);
+        match self.iceberg {
+            None => OrderType::Standard {
+                id,
+                price,
+                quantity: Quantity::new(self.qty.0),
+                side,
+                user_id: self.user,
+                timestamp,
+                time_in_force,
+                extra_fields: (),
+            },
+            Some(Iceberg { hidden, display }) => OrderType::ReserveOrder {
+                id,
+                price,
+                visible_quantity: Quantity::new(self.qty.0.saturating_sub(hidden.get())),
+                hidden_quantity: Quantity::new(hidden.get()),
+                side,
+                user_id: self.user,
+                timestamp,
+                time_in_force,
+                replenish_threshold: Quantity::new(1),
+                replenish_amount: Some(display),
+                auto_replenish: true,
+                extra_fields: (),
+            },
+        }
+    }
 }
 
 const fn book_tif(tif: Tif) -> TimeInForce {
@@ -329,15 +401,13 @@ fn resting(book: &OrderBook<()>, id: OrderId) -> Option<(Ticks, Lots)> {
     })
 }
 
-/// Quantity resting at `price` on `side` of `book`, 0 if no level.
-fn resting_at(
-    book: &OrderBook<()>,
-    side: Side,
-    price: Ticks,
-) -> Result<Lots, orderbook_rs::RejectReason> {
-    book.total_quantity_at_price(price.0, book_side(side))
-        .map(|qty| Lots(qty.unwrap_or(0)))
-        .map_err(|error| orderbook_rs::RejectReason::from(&error))
+/// Quantity showing at `price` on `side` of `book`, 0 if no level: the
+/// hidden part of an iceberg order is left out (ADR 0031).
+fn resting_at(book: &OrderBook<()>, side: Side, price: Ticks) -> Lots {
+    Lots(
+        book.visible_quantity_at_price(price.0, book_side(side))
+            .unwrap_or(0),
+    )
 }
 
 /// What a linear book's listener saw in one call.
@@ -465,16 +535,7 @@ impl LinearBook {
     }
 
     fn add(&mut self, timestamp_ms: u64, order: &BookOrder) -> Result<Submitted, FatalReason> {
-        let submitted = OrderType::Standard {
-            id: book_id(order.id),
-            price: Price::new(order.price.0),
-            quantity: Quantity::new(order.qty.0),
-            side: book_side(order.side),
-            user_id: order.user,
-            timestamp: TimestampMs::new(timestamp_ms),
-            time_in_force: book_tif(order.tif),
-            extra_fields: (),
-        };
+        let submitted = order.order_type(timestamp_ms);
         self.begin_call();
         let result = self.book.add_order_with_committed(submitted);
         #[cfg(test)]
@@ -561,8 +622,8 @@ impl LinearBook {
 /// An option leaf of the run's OCOB hierarchy.
 ///
 /// The leaf and its inner book mutate through `&self`, so neither is handed
-/// out: the inner book is read only inside this module, and its only write
-/// is the size-down of a replace. This does not compile:
+/// out: the inner book is read only inside this module, and its only writes
+/// are the size-down of a replace and the add of an iceberg order. This does not compile:
 ///
 /// ```compile_fail,E0616
 /// fn escape(leaf: &xynthex_core::router::OptionLeaf) {
@@ -612,7 +673,38 @@ impl OptionLeaf {
         }
     }
 
-    fn add(&self, order: &BookOrder) -> Result<Submitted, FatalReason> {
+    /// An iceberg order goes to the inner book: the leaf's own iceberg call
+    /// submits an `IcebergOrder` ([`BookOrder::order_type`]). The capture
+    /// is the inner book's listener, so it sees this call too.
+    fn add_iceberg(&self, timestamp_ms: u64, order: &BookOrder) -> Result<Submitted, FatalReason> {
+        self.leaf.clear_trade_capture();
+        let result = self
+            .leaf
+            .inner()
+            .add_order_with_committed(order.order_type(timestamp_ms));
+        let captured = self.leaf.take_trade_result().map(|seen| seen.engine_seq);
+        let submitted = match result {
+            Ok((_, trades)) => Submitted::Taken(trades),
+            Err(failure) => Submitted::Refused {
+                committed: failure.committed.map(|committed| *committed),
+                error: BookFailure::Engine(failure.error),
+            },
+        };
+        let returned = match &submitted {
+            Submitted::Taken(trades) => trades.as_ref(),
+            Submitted::Refused { committed, .. } => committed.as_ref(),
+        };
+        if returned.map(|result| result.engine_seq) == captured {
+            Ok(submitted)
+        } else {
+            Err(FatalReason::CaptureMismatch(order.id))
+        }
+    }
+
+    fn add(&self, timestamp_ms: u64, order: &BookOrder) -> Result<Submitted, FatalReason> {
+        if order.iceberg.is_some() {
+            return self.add_iceberg(timestamp_ms, order);
+        }
         self.leaf.clear_trade_capture();
         let result = self.leaf.add_limit_order_with_tif_and_user_full(
             book_id(order.id),
@@ -714,7 +806,7 @@ impl Book {
         self.inner().and_then(|book| resting(book, id))
     }
 
-    /// Every level of the book with its resting quantity, bids then asks,
+    /// Every level of the book with the quantity it shows, bids then asks,
     /// each by price ascending; empty for a released book. A read for
     /// replicas and their differential test (XM4-09); it changes nothing.
     ///
@@ -735,7 +827,7 @@ impl Book {
             prices.sort_unstable();
             prices.dedup();
             for price in prices {
-                let qty = resting_at(book, side, price)?;
+                let qty = resting_at(book, side, price);
                 if qty.0 != 0 {
                     out.push((side, price, qty));
                 }
@@ -744,19 +836,17 @@ impl Book {
         Ok(out)
     }
 
-    /// Quantity resting at `price` on `side`, 0 if no level.
-    ///
-    /// # Errors
-    ///
-    /// The book's typed reject code.
-    pub fn level(&self, side: Side, price: Ticks) -> Result<Lots, orderbook_rs::RejectReason> {
+    /// Quantity showing at `price` on `side`, 0 if no level.
+    #[must_use]
+    pub fn level(&self, side: Side, price: Ticks) -> Lots {
         self.inner()
-            .map_or(Ok(Lots(0)), |book| resting_at(book, side, price))
+            .map_or(Lots(0), |book| resting_at(book, side, price))
     }
 
     /// The volume-weighted price, in ticks, of a market order of `qty` lots
     /// on `side`, from the book's integer fills (ECON 5); `None` only without
-    /// enough depth. A fraction is rounded by `Decimal` division.
+    /// enough depth. Only what shows counts, so the mark tells nothing of a
+    /// hidden quantity (ADR 0031). A fraction is rounded by `Decimal` division.
     ///
     /// # Errors
     ///
@@ -770,26 +860,75 @@ impl Book {
         let simulation = book
             .simulate_market_order(qty.0, book_side(side))
             .map_err(|error| ImpactError::Book(orderbook_rs::RejectReason::from(&error)))?;
-        if simulation.remaining_quantity > 0 || simulation.total_filled == 0 {
+        let maker = book_side(match side {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
+        });
+        let hides = simulation.fills.iter().any(|(price, _)| {
+            book.hidden_quantity_at_price(*price, maker)
+                .is_some_and(|hidden| hidden > 0)
+        });
+        let (fills, total_filled) = if hides {
+            self.shown_fills(side, qty).map_err(ImpactError::Book)?
+        } else if simulation.remaining_quantity > 0 {
+            return Ok(None);
+        } else {
+            (simulation.fills, simulation.total_filled)
+        };
+        if total_filled == 0 || (hides && total_filled < qty.0) {
             return Ok(None);
         }
         let mut notional = 0_u128;
-        for (price, filled) in simulation.fills {
+        for (price, filled) in fills {
             notional = price
                 .checked_mul(u128::from(filled))
                 .and_then(|value| notional.checked_add(value))
                 .ok_or(ImpactError::Overflow)?;
         }
-        let total = u128::from(simulation.total_filled);
+        let total = u128::from(total_filled);
         let whole = i128::try_from(notional / total).map_err(|_| ImpactError::Overflow)?;
         let rest = i128::try_from(notional % total).map_err(|_| ImpactError::Overflow)?;
         let whole =
             Decimal::try_from_i128_with_scale(whole, 0).map_err(|_| ImpactError::Overflow)?;
         let rest = Decimal::try_from_i128_with_scale(rest, 0).map_err(|_| ImpactError::Overflow)?;
-        rest.checked_div(Decimal::from(simulation.total_filled))
+        rest.checked_div(Decimal::from(total_filled))
             .and_then(|fraction| whole.checked_add(fraction))
             .map(Some)
             .ok_or(ImpactError::Overflow)
+    }
+
+    /// The fills of a market order of `qty` lots on `side` against what
+    /// shows, best price first, and their sum.
+    fn shown_fills(
+        &self,
+        side: Side,
+        qty: Lots,
+    ) -> Result<(Vec<(u128, u64)>, u64), orderbook_rs::RejectReason> {
+        let maker = match side {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
+        };
+        // Both sides come by price ascending.
+        let mut levels: Vec<(Ticks, Lots)> = self
+            .levels()?
+            .into_iter()
+            .filter(|(s, _, _)| *s == maker)
+            .map(|(_, price, shown)| (price, shown))
+            .collect();
+        if maker == Side::Buy {
+            levels.reverse();
+        }
+        let mut left = qty.0;
+        let mut fills = Vec::new();
+        for (price, shown) in levels {
+            if left == 0 {
+                break;
+            }
+            let filled = left.min(shown.0);
+            fills.push((price.0, filled));
+            left = left.saturating_sub(filled);
+        }
+        Ok((fills, qty.0.saturating_sub(left)))
     }
 
     /// Best bid in ticks.
@@ -850,7 +989,7 @@ impl Book {
     ) -> Result<Submitted, FatalReason> {
         match self {
             Self::Linear(book) => book.add(timestamp_ms, order),
-            Self::Leaf(leaf) => leaf.add(order),
+            Self::Leaf(leaf) => leaf.add(timestamp_ms, order),
             Self::Released(id) => Err(FatalReason::Released(*id)),
         }
     }
@@ -892,7 +1031,7 @@ pub struct Resting {
     pub price: Ticks,
     /// Its visible open quantity, in lots.
     pub visible: Lots,
-    /// Its hidden open quantity, in lots (0: the core sends no iceberg).
+    /// Its hidden open quantity, in lots (0 but for an iceberg order).
     pub hidden: Lots,
 }
 

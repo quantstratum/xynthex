@@ -14,7 +14,7 @@ use xynthex_core::triggers::{
 };
 use xynthex_gateway::registry::RequestRef;
 use xynthex_gateway::reports::SessionCommand;
-use xynthex_types::{AccountId, ClOrdId, Decimal, InstrumentId, OrderId, SessionId};
+use xynthex_types::{AccountId, ClOrdId, Decimal, InstrumentId, Lots, OrderId, SessionId};
 
 use crate::numbers::{cl_ord_id, price_to_ticks, qty_to_lots};
 
@@ -287,6 +287,7 @@ mod tag {
     pub const CURRENCY: u32 = 15;
     pub const EXEC_INST: u32 = 18;
     pub const SECURITY_ID_SOURCE: u32 = 22;
+    pub const MAX_FLOOR: u32 = 111;
     pub const ORDER_ID: u32 = 37;
     pub const ORDER_QTY: u32 = 38;
     pub const ORD_TYPE: u32 = 40;
@@ -324,12 +325,10 @@ pub fn trigger_of_order_id(text: &str) -> Option<TriggerId> {
 
 /// Fields of a `D` or `G` that would change when, how much or at what
 /// price it trades, none of which the venue applies (QA P26): `MinQty`,
-/// `MaxFloor`, `ExpireTime`, `CashOrderQty`, `EffectiveTime`, `MaxShow`,
+/// `ExpireTime`, `CashOrderQty`, `EffectiveTime`, `MaxShow`,
 /// `PegOffsetValue`, `DiscretionInst`, `DiscretionOffsetValue`,
 /// `ExpireDate`, `OrderPercent`, `TargetStrategy` and `ParticipationRate`.
-const NOT_APPLIED: [u32; 13] = [
-    110, 111, 126, 152, 168, 210, 211, 388, 389, 432, 516, 847, 849,
-];
+const NOT_APPLIED: [u32; 12] = [110, 126, 152, 168, 210, 211, 388, 389, 432, 516, 847, 849];
 
 /// Refuses a `D` or `G` that asks for what the venue would not do: a field
 /// of [`NOT_APPLIED`], a `PriceType (423)` other than `2` (per unit), a
@@ -346,6 +345,18 @@ fn only_what_is_applied(m: &impl Fields) -> Result<(), EdgeS1> {
         return Err(EdgeS1::Unsupported);
     }
     Ok(())
+}
+
+/// `MaxFloor (111)`: the lots an iceberg order shows at a time (ADR 0031);
+/// absent for an order that shows whole.
+fn max_floor(m: &impl Fields) -> Result<Option<Lots>, EdgeS1> {
+    m.get(tag::MAX_FLOOR)
+        .map(|v| {
+            qty_to_lots(v)
+                .filter(|q| q.0 > 0)
+                .ok_or(EdgeS1::InvalidDisplayQty)
+        })
+        .transpose()
 }
 
 /// The values of `ExecInst (18)`, space separated.
@@ -385,7 +396,8 @@ fn place_trigger(
     let listed = instrument(m, view)?;
     let side = side(m)?;
     let exec_inst = exec_inst(m);
-    if exec_inst.iter().any(|x| *x != "E") {
+    // A trigger's child shows whole (ADR 0031).
+    if exec_inst.iter().any(|x| *x != "E") || m.get(tag::MAX_FLOOR).is_some() {
         return Err(EdgeS1::Unsupported);
     }
     let level = m
@@ -641,6 +653,7 @@ pub fn command(
                     post_only: exec_inst.contains(&"6"),
                     reduce_only: exec_inst.contains(&"E"),
                     leg: position_effect(m, side)?,
+                    display: max_floor(m)?,
                 };
                 let tif = match m.get(tag::TIME_IN_FORCE) {
                     None | Some("1") => Tif::Gtc,
@@ -762,11 +775,14 @@ pub fn command(
                 {
                     return Err(EdgeS1::Unsupported);
                 }
-                // A replace keeps the order's flags: an `ExecInst` may
-                // restate them, never add one (QA P26).
+                // A replace keeps the order's flags: an `ExecInst` or a
+                // `MaxFloor` may restate them, never add or change one (QA
+                // P26).
                 let exec_inst = exec_inst(m);
+                let display = max_floor(m)?;
                 if let Some(has) = cx.orders.flags_of(order)
-                    && ((exec_inst.contains(&"6") && !has.post_only)
+                    && ((display.is_some() && display != has.display)
+                        || (exec_inst.contains(&"6") && !has.post_only)
                         || (exec_inst.contains(&"E") && !has.reduce_only))
                 {
                     return Err(EdgeS1::Unsupported);

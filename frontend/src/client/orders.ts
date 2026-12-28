@@ -63,6 +63,8 @@ export interface Ticket {
   readonly reduceOnly?: boolean;
   /** The leg, on a derivative of a hedged account (ADR 0028). */
   readonly positionSide?: PositionSide | undefined;
+  /** An iceberg order's lots shown at a time (ADR 0031); absent when it shows whole. */
+  readonly displayQty?: Lots | undefined;
 }
 
 /**
@@ -1052,6 +1054,7 @@ export class OrdersClient {
       ...(t.postOnly === true ? { postOnly: true as const } : {}),
       ...(t.reduceOnly === true ? { reduceOnly: true as const } : {}),
       ...(t.positionSide === undefined ? {} : { positionSide: t.positionSide }),
+      ...(t.displayQty === undefined ? {} : { displayQty: t.displayQty.toString() }),
     });
     if (!sent) return null;
     const session = this.account.currentSession();

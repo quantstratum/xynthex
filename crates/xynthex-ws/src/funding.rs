@@ -195,6 +195,7 @@ mod tests {
                 .iter()
                 .map(|(s, p, q)| ((*s, Ticks(*p)), Lots(*q)))
                 .collect::<BTreeMap<_, _>>(),
+            queues: BTreeMap::new(),
             mark: None,
             open_interest: None,
             funding: None,

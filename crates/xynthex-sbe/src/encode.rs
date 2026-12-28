@@ -3,7 +3,9 @@
 //! integer, set at encode; no wall time (except `RunStatus`, not here).
 
 use ironsbe_core::error::EncodeError;
+use xynthex_core::orders::Side;
 use xynthex_gateway::feeds::{InstrumentView, MdMessage, ViewState};
+use xynthex_gateway::queues::{Queue, QueuedOrder};
 use xynthex_types::{Decimal, InstrumentId, Ticks};
 
 use crate::codec;
@@ -16,6 +18,8 @@ pub const MAX_FRAME: usize = 64 * 1024;
 /// a part always fits one frame (header, block, group header, 25 bytes a
 /// level).
 pub const MAX_LEVELS: usize = (MAX_FRAME - 64) / 25;
+/// The most orders (33 bytes each) one `BookOrders` part holds.
+pub const MAX_ORDERS: usize = (MAX_FRAME - 64) / 33;
 
 /// A reusable scratch buffer for one connection's frames.
 pub struct Frames {
@@ -299,6 +303,60 @@ impl Frames {
         Ok(out)
     }
 
+    /// The `BookOrders` (25) parts of a book's levels, or of a delta's
+    /// (ADR 0032): one row per order, a level's rows together and in queue
+    /// order. A level that emptied has none. Always at least one part, so a
+    /// reader knows the queues of every `instSeq` that changed them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::logon_ack`].
+    pub fn book_orders<'a>(
+        &mut self,
+        id: InstrumentId,
+        inst_seq: u64,
+        levels: impl IntoIterator<Item = (Side, Ticks, &'a Queue)>,
+        part_rows: usize,
+        r: Release,
+    ) -> Result<Vec<Vec<u8>>, EncodeError> {
+        let rows: Vec<(Side, Ticks, QueuedOrder)> = levels
+            .into_iter()
+            .flat_map(|(s, p, q)| q.iter().map(move |o| (s, p, *o)))
+            .collect();
+        let size = part_rows.clamp(1, MAX_ORDERS);
+        let chunks: Vec<_> = if rows.is_empty() {
+            vec![&rows[..]]
+        } else {
+            rows.chunks(size).collect()
+        };
+        let last = chunks.len() - 1;
+        let mut out = Vec::with_capacity(chunks.len());
+        for (part, chunk) in chunks.into_iter().enumerate() {
+            out.push(self.frame(|b| {
+                let mut e = codec::BookOrdersEncoder::wrap(b, 0)?;
+                e.set_feed_seq(r.0)
+                    .set_release_t(r.1)
+                    .set_instrument(id.0)
+                    .set_inst_seq(inst_seq)
+                    .set_part(u32::try_from(part).unwrap_or(u32::MAX))
+                    .set_last_part(u8::from(part == last));
+                {
+                    let n = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
+                    let mut g = e.orders_count(n)?;
+                    for (side, price, o) in chunk {
+                        let Some(mut l) = g.next_entry()? else { break };
+                        l.set_side(values::side(*side))
+                            .set_order_id(o.order.0)
+                            .set_qty(o.qty.0);
+                        ticks(&mut l.set_price(), *price);
+                    }
+                }
+                e.finish()
+            })?);
+        }
+        Ok(out)
+    }
+
     /// `RefSnapshot` (19) of a view.
     ///
     /// # Errors
@@ -390,6 +448,7 @@ impl Frames {
                 inst_seq,
                 instrument,
                 levels,
+                queues: _,
             } => {
                 // Split like a snapshot (13.4): every part within the frame
                 // limit, all with the delta's `instSeq` and release, in
@@ -570,6 +629,7 @@ mod tests {
             inst_seq: 1,
             instrument: InstrumentId(4),
             levels,
+            queues: Vec::new(),
         };
         let mut f = Frames::default();
         let parts = f.released(&m, (7, 70), 2_048).expect("encodes");

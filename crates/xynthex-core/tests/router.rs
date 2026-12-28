@@ -135,7 +135,6 @@ impl<A: Admission> Venue<A> {
             .unwrap()
             .book
             .level(side, Ticks(price))
-            .unwrap()
             .0
     }
 
@@ -152,13 +151,24 @@ impl<A: Admission> Venue<A> {
     }
 }
 
-fn accepted(order: u64, owner: u32, cl: u64, instrument: InstrumentId, limit: u128) -> CoreOutput {
+fn accepted(
+    order: u64,
+    owner: u32,
+    cl: u64,
+    instrument: InstrumentId,
+    limit: u128,
+    side: Side,
+    qty: u64,
+) -> CoreOutput {
     CoreOutput::Accepted {
         order: OrderId(order),
         owner: agent(owner),
         cl_ord_id: ClOrdId(cl),
         instrument,
         limit: Ticks(limit),
+        side,
+        qty: Lots(qty),
+        display: None,
     }
 }
 
@@ -177,7 +187,7 @@ fn a_crossing_limit_fills_maker_then_taker_legs_then_trades_then_l2() {
     assert_eq!(
         v.send(1, limit(1, 1, SPOT, Side::Sell, 100, 3, Tif::Gtc)),
         [
-            accepted(1, 1, 1, SPOT, 100),
+            accepted(1, 1, 1, SPOT, 100, Side::Sell, 3),
             level(SPOT, Side::Sell, 100, 3)
         ]
     );
@@ -214,7 +224,7 @@ fn a_crossing_limit_fills_maker_then_taker_legs_then_trades_then_l2() {
     assert_eq!(
         out,
         [
-            accepted(3, 2, 1, SPOT, 101),
+            accepted(3, 2, 1, SPOT, 101, Side::Buy, 4),
             fill(1, 1, 1, 1, Side::Sell, Liquidity::Maker, 100, 3, 0),
             fill(2, 1, 3, 2, Side::Buy, Liquidity::Taker, 100, 3, 1),
             fill(3, 2, 2, 1, Side::Sell, Liquidity::Maker, 101, 1, 1),
@@ -242,7 +252,7 @@ fn an_ioc_remainder_is_accepted_filled_then_cancelled_and_a_fok_that_cannot_fill
     let mut v = venue(5);
     v.send(1, limit(1, 1, SPOT, Side::Sell, 100, 2, Tif::Gtc));
     let out = v.send(2, limit(2, 1, SPOT, Side::Buy, 100, 5, Tif::Ioc));
-    assert_eq!(out[0], accepted(2, 2, 1, SPOT, 100));
+    assert_eq!(out[0], accepted(2, 2, 1, SPOT, 100, Side::Buy, 5));
     let fills: Vec<&Fill> = out
         .iter()
         .filter_map(|o| match o {
@@ -270,7 +280,7 @@ fn an_ioc_remainder_is_accepted_filled_then_cancelled_and_a_fok_that_cannot_fill
     ));
     // The next accepted order takes id 4, so the FOK consumed none.
     let out = v.send(5, limit(2, 3, SPOT, Side::Buy, 90, 1, Tif::Gtc));
-    assert_eq!(out[0], accepted(4, 2, 3, SPOT, 90));
+    assert_eq!(out[0], accepted(4, 2, 3, SPOT, 90, Side::Buy, 1));
     assert_eq!(v.level(SPOT, Side::Sell, 100), 2);
 }
 
@@ -282,7 +292,7 @@ fn a_market_order_is_an_ioc_at_the_collar_and_never_trades_through_it() {
     }
     // Collar 2 above the best ask 100: limit 102, so 103 is never touched.
     let out = v.send(2, market(2, 1, SPOT, Side::Buy, 3));
-    assert_eq!(out[0], accepted(4, 2, 1, SPOT, 102));
+    assert_eq!(out[0], accepted(4, 2, 1, SPOT, 102, Side::Buy, 3));
     let prices: Vec<u128> = out
         .iter()
         .filter_map(|o| match o {
@@ -312,13 +322,13 @@ fn collar_edges() {
     // A sell whose collar reaches below 1 tick is floored at 1.
     v.send(1, limit(2, 1, SPOT, Side::Buy, 2, 1, Tif::Gtc));
     let out = v.send(2, market(1, 2, SPOT, Side::Sell, 1));
-    assert_eq!(out[0], accepted(2, 1, 2, SPOT, 1));
+    assert_eq!(out[0], accepted(2, 1, 2, SPOT, 1, Side::Sell, 1));
     // Collar 0: the limit is the best opposite price itself.
     let mut v = venue(0);
     v.send(1, limit(2, 1, SPOT, Side::Sell, 50, 1, Tif::Gtc));
     v.send(1, limit(2, 2, SPOT, Side::Sell, 51, 1, Tif::Gtc));
     let out = v.send(2, market(1, 1, SPOT, Side::Buy, 2));
-    assert_eq!(out[0], accepted(3, 1, 1, SPOT, 50));
+    assert_eq!(out[0], accepted(3, 1, 1, SPOT, 50, Side::Buy, 2));
     assert_eq!(v.level(SPOT, Side::Sell, 51), 1);
     // A buy collar past u128::MAX is rejected before any book call.
     let mut v = venue(5);
@@ -845,7 +855,7 @@ fn a_market_sell_into_a_lone_far_bid_prints_there_without_the_band_only() {
     let mut v = venue(1_000);
     v.send(1, limit(1, 1, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
     let out = v.send(2, market(2, 1, PERP, Side::Sell, 1));
-    assert_eq!(out[0], accepted(2, 2, 1, PERP, 89_000));
+    assert_eq!(out[0], accepted(2, 2, 1, PERP, 89_000, Side::Sell, 1));
     assert_eq!(trade_prices(&out), [90_000], "the 900.00 print");
 
     let mut v = venue_with(Banded(Some(band_1038())), 1_000);
@@ -868,7 +878,7 @@ fn a_sweep_stops_at_the_band_and_the_remainder_is_cancelled_price_band() {
     v.send(1, limit(1, 3, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
     let out = v.send(2, market(2, 1, PERP, Side::Sell, 5));
     // The collar limit 837.00 is clipped to the band's 986.10.
-    assert_eq!(out[0], accepted(4, 2, 1, PERP, 98_610));
+    assert_eq!(out[0], accepted(4, 2, 1, PERP, 98_610, Side::Sell, 5));
     assert_eq!(trade_prices(&out), [103_700, 98_610]);
     assert!(out.contains(&CoreOutput::Done {
         order: OrderId(4),
@@ -879,7 +889,7 @@ fn a_sweep_stops_at_the_band_and_the_remainder_is_cancelled_price_band() {
     let mut v = venue_with(Banded(Some(band_1038())), 100);
     v.send(1, limit(1, 1, PERP, Side::Buy, 103_700, 1, Tif::Gtc));
     let out = v.send(2, market(2, 1, PERP, Side::Sell, 2));
-    assert_eq!(out[0], accepted(2, 2, 1, PERP, 103_600));
+    assert_eq!(out[0], accepted(2, 2, 1, PERP, 103_600, Side::Sell, 2));
     assert!(out.contains(&CoreOutput::Done {
         order: OrderId(2),
         terminal: Terminal::Cancelled(CancelReason::IocRemainder)
@@ -894,9 +904,9 @@ fn limits_beyond_the_band() {
     let mut v = venue_with(Banded(Some(band_1038())), 1_000);
     // Passive: a bid far below and an ask far above rest.
     let out = v.send(1, limit(1, 1, PERP, Side::Buy, 90_000, 1, Tif::Gtc));
-    assert_eq!(out[0], accepted(1, 1, 1, PERP, 90_000));
+    assert_eq!(out[0], accepted(1, 1, 1, PERP, 90_000, Side::Buy, 1));
     let out = v.send(1, limit(1, 2, PERP, Side::Sell, 120_000, 1, Tif::Gtc));
-    assert_eq!(out[0], accepted(2, 1, 2, PERP, 120_000));
+    assert_eq!(out[0], accepted(2, 1, 2, PERP, 120_000, Side::Sell, 1));
     // Aggressive and resting: refused.
     for (cl, side, price) in [(3, Side::Sell, 98_609), (4, Side::Buy, 108_991)] {
         let out = v.send(2, limit(2, cl, PERP, side, price, 1, Tif::Gtc));
@@ -908,7 +918,7 @@ fn limits_beyond_the_band() {
     }
     // At the edge: rests.
     let out = v.send(2, limit(2, 5, PERP, Side::Sell, 98_610, 1, Tif::Gtc));
-    assert_eq!(out[0], accepted(3, 2, 5, PERP, 98_610));
+    assert_eq!(out[0], accepted(3, 2, 5, PERP, 98_610, Side::Sell, 1));
     v.send(
         2,
         OrderCommand::Cancel(CancelOrder {
@@ -919,7 +929,7 @@ fn limits_beyond_the_band() {
     // An IOC sell at 1 tick is clipped to 986.10 and trades a bid inside.
     v.send(3, limit(1, 6, PERP, Side::Buy, 103_700, 1, Tif::Gtc));
     let out = v.send(4, limit(2, 7, PERP, Side::Sell, 1, 2, Tif::Ioc));
-    assert_eq!(out[0], accepted(5, 2, 7, PERP, 98_610));
+    assert_eq!(out[0], accepted(5, 2, 7, PERP, 98_610, Side::Sell, 2));
     assert_eq!(trade_prices(&out), [103_700]);
     assert!(out.contains(&CoreOutput::Done {
         order: OrderId(5),

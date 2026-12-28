@@ -1113,6 +1113,39 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
     assert_eq!(types(&r), ["orderRejected"]);
     conforms("/api/v1/orders", "post", &r);
 
+    // ADR 0031: an iceberg order rests and its owner reads what it shows;
+    // one that shows nothing is refused by the edge, one that shows less
+    // than a hundredth of itself by the venue.
+    let mut iceberg = new_order(300, "limit", Some("1"), None, 100);
+    iceberg["displayQty"] = json!("1");
+    let a = http(addr, "POST", "/api/v1/orders", Some(&iceberg));
+    assert_eq!(
+        (a.code, a.body["reports"][0]["displayQty"].as_str()),
+        (200, Some("1")),
+        "{a:?}"
+    );
+    conforms("/api/v1/orders", "post", &a);
+    let open = http(addr, "GET", "/api/v1/orders", None);
+    let shows: Vec<_> = open.body["orders"]
+        .as_array()
+        .expect("orders")
+        .iter()
+        .filter_map(|o| o["displayQty"].as_str())
+        .collect();
+    assert_eq!(shows, ["1"], "{open:?}");
+    conforms("/api/v1/orders", "get", &open);
+    for (cl, qty, display, code) in [(301, 100, "0", 400), (302, 101, "1", 422)] {
+        let mut bad = new_order(cl, "limit", Some("1"), None, qty);
+        bad["displayQty"] = json!(display);
+        let a = http(addr, "POST", "/api/v1/orders", Some(&bad));
+        assert_eq!(
+            (a.code, a.body["reason"].as_str()),
+            (code, Some("InvalidDisplayQty")),
+            "{a:?}"
+        );
+        conforms("/api/v1/orders", "post", &a);
+    }
+
     // Reduce only with no position on the perpetual: any order would
     // increase it.
     let mut reduce = new_order(3, "limit", Some("1"), None, 1);
@@ -1193,7 +1226,7 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
     assert_eq!(m.body["reports"][0]["reason"], "UnknownInstrument", "{m:?}");
     conforms("/api/v1/orders", "delete", &m);
 
-    // The sells: none. The buys: both orders, not the trigger.
+    // The sells: none. The buys: the three orders, not the trigger.
     let m = http(addr, "DELETE", "/api/v1/orders?side=sell", None);
     assert_eq!(
         (
@@ -1218,10 +1251,13 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
             m.body["outcome"].as_str(),
             m.body["orders"].as_u64()
         ),
-        (200, Some("accepted"), Some(2)),
+        (200, Some("accepted"), Some(3)),
         "{m:?}"
     );
-    assert_eq!(types(&m), ["orderDone", "orderDone", "massCancelReport"]);
+    assert_eq!(
+        types(&m),
+        ["orderDone", "orderDone", "orderDone", "massCancelReport"]
+    );
     assert!(
         m.body["reports"]
             .as_array()

@@ -241,6 +241,23 @@ curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/ord
   | jq '{outcome, reason, status}'
 ```
 
+Iceberg orders (ADR 0031). `displayQty` on a `limit` `gtc` order is how
+many lots the book shows at a time; the rest is hidden. Each time what
+shows is filled, the same quantity shows again at the back of the queue
+of its price. One incoming order can take several of these in one go: a
+`fill` for each. It is at most `qty` and at least a hundredth of it,
+else 422 `InvalidDisplayQty`. A replace keeps it, and one that changes
+the price or the quantity, a smaller one too, sends the order to the back
+of the queue. The hidden part is in no public market data; your own
+`orderAccepted` and open orders carry `displayQty`. SBE has the same field
+(schema version 6, 0 for none) and FIX has `MaxFloor (111)`:
+
+```sh
+curl -s -H "$auth" -H 'Content-Type: application/json' -X POST "$BASE/api/v1/orders" \
+  -d "{\"clOrdId\":\"6\",\"instrument\":$ID,\"side\":\"buy\",\"qty\":\"100\",\"ordType\":\"limit\",\"price\":\"1\",\"displayQty\":\"10\"}" \
+  | jq '{outcome, reason, status}'
+```
+
 Cancel all your REST session's open orders at once (ADR 0023), or only
 those on one `instrument` and of one `side`; `triggers=true` also
 cancels its open triggers on them. Orders of your other sessions stay.
@@ -482,6 +499,19 @@ or `"greeks":true` on a WebSocket `subscribe` with scope `instruments` or
 
 ```sh
 curl -s -H "$auth" "$BASE/api/v1/marks?includeGreeks=true" | jq '[.marks[] | select(.greeks)][0]'
+```
+
+**The book by orders.** `GET /api/v1/book/{id}?orders=true` gives each
+level its `orders`, first to trade first: the `orderId` and the lots it
+shows. Your own orders are there under the `orderId` your reports carry,
+so you can see your place in the queue. To keep it live, add
+`"orders":true` to a WebSocket `subscribe` with scope `instruments` or
+`all`: each level of a `bookSnapshot` or `bookDelta` then carries its
+whole queue, which replaces the one you had. SBE has `Subscribe.orders`
+and the message `BookOrders`.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/book/$ID?orders=true" | jq '.book.levels[0]'
 ```
 
 **Units.** Numbers are strings, never JSON numbers. Fills keep the order

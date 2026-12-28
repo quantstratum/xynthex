@@ -8,7 +8,7 @@ use crate::checkpoint::{
     KIND_VENUE, RestoreError, SCHEMA_HEDGE, SCHEMA_ORDER_FLAGS, SegmentMeta, refuse, section,
 };
 use crate::orders::{OrderEntry, OrderFlags, Owner, UsedIds};
-use crate::router::{Book, BookOrder, InstrumentStatus, user_id};
+use crate::router::{Book, BookOrder, Iceberg, InstrumentStatus, user_id};
 use crate::sessions::Sessions;
 use crate::triggers::Triggers;
 use orderbook_rs::STPMode;
@@ -371,8 +371,12 @@ impl Venue {
                 if entry.instrument != instrument
                     || entry.side != r.side
                     || entry.limit != r.price
-                    || r.hidden.0 != 0
-                    || entry.leaves != r.visible
+                    || r.visible.0.checked_add(r.hidden.0) != Some(entry.leaves.0)
+                    || (r.hidden.0 != 0
+                        && !entry
+                            .flags
+                            .display
+                            .is_some_and(|d| r.visible.0 > 0 && r.visible <= d))
                 {
                     return Err(fail(format!("order {} differs from its entry", r.id)));
                 }
@@ -383,9 +387,13 @@ impl Venue {
                     id: r.id,
                     side: r.side,
                     price: r.price,
-                    qty: r.visible,
+                    qty: entry.leaves,
                     tif: entry.tif,
                     user: user_id(entry.account),
+                    iceberg: entry
+                        .flags
+                        .display
+                        .and_then(|display| Iceberg::resting(r.hidden, display)),
                 };
                 self.exchange
                     .exchange_mut()

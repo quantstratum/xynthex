@@ -68,14 +68,14 @@
 //! then refused) is passed to [`Admission::released`] once.
 
 use crate::orders::{
-    CancelOrder, MassCancel, NewOrder, OrderCommand, OrderEntry, OrderKind, OrderTable,
-    ReplaceOrder, Side, Tif,
+    CancelOrder, MAX_TRANCHES, MassCancel, NewOrder, OrderCommand, OrderEntry, OrderKind,
+    OrderTable, ReplaceOrder, Side, Tif,
 };
 use crate::outputs::{
     AdmissionReject, CancelReason, CancelReject, CoreOutput, FatalReason, Fill, LevelDelta,
     Liquidity, MassCancelReport, RejectReason, ReplaceReject, Terminal, Trade,
 };
-use crate::router::{Book, BookOrder, InstrumentStatus, Router, Submitted, user_id};
+use crate::router::{Book, BookOrder, Iceberg, InstrumentStatus, Router, Submitted, user_id};
 use orderbook_rs::{STPMode, TradeResult};
 use pricelevel::Id;
 use std::collections::BTreeSet;
@@ -765,6 +765,17 @@ impl<A: Admission> Exchange<A> {
             Some(payable) if tif != Tif::Gtc => (payable, Some(Clip::Loss)),
             _ => (limit, clipped),
         };
+        // Iceberg (ADR 0031): only an order that can rest hides a part, and
+        // it shows at least a hundredth of itself.
+        if let Some(display) = order.flags.display
+            && (tif != Tif::Gtc
+                || display.0 == 0
+                || display < spec.min_qty
+                || display > order.qty
+                || order.qty.0 > display.0.saturating_mul(MAX_TRANCHES))
+        {
+            return Err(RejectReason::DisplayQuantity);
+        }
         // Post only: nothing may trade on entry. A market order always
         // reaches the opposite side, so it is refused here too.
         if order.flags.post_only && would_cross(&slot.book, order.side, limit) {
@@ -870,6 +881,7 @@ impl<A: Admission> Exchange<A> {
             qty: taker.leaves,
             tif: taker.tif,
             user: user_id(taker.account),
+            iceberg: Iceberg::of(taker.leaves, taker.flags.display),
         };
         let submitted = match slot.book.add(timestamp, &call) {
             Ok(submitted) => submitted,
@@ -915,6 +927,9 @@ impl<A: Admission> Exchange<A> {
                     cl_ord_id: order.cl_ord_id,
                     instrument: taker.instrument,
                     limit: taker.limit,
+                    side: taker.side,
+                    qty: taker.qty,
+                    display: taker.flags.display,
                 });
             }
             Incoming::Replace(_) => out.push(CoreOutput::Replaced {
@@ -1253,6 +1268,13 @@ impl<A: Admission> Exchange<A> {
             Some(ReplaceReject::QuantityOutOfRange)
         } else if replace.price.0 == 0 {
             Some(ReplaceReject::ZeroPrice)
+        } else if entry
+            .flags
+            .display
+            .is_some_and(|d| replace.qty.0 > d.0.saturating_mul(MAX_TRANCHES))
+        {
+            // An iceberg order keeps its display quantity (ADR 0031).
+            Some(ReplaceReject::DisplayQuantity)
         } else if entry.flags.post_only
             && replace.price != entry.limit
             && would_cross(&slot.book, entry.side, replace.price)
@@ -1326,7 +1348,9 @@ impl<A: Admission> Exchange<A> {
             ..entry
         };
         let mut hold = Some(hold);
-        if same_price && replace.qty < entry.leaves {
+        // An iceberg order is always added again: the book sizes only what
+        // shows of it in place (ADR 0031).
+        if same_price && replace.qty < entry.leaves && entry.flags.display.is_none() {
             self.size_down(out, &entry, updated, &mut hold);
         } else {
             self.move_order(out, &entry, updated, &mut hold);
@@ -1442,25 +1466,19 @@ impl<A: Admission> Exchange<A> {
     }
 
     /// Emits the L2 delta of every touched price: bids then asks, each by
-    /// ascending price, with the quantity resting there now.
+    /// ascending price, with the quantity showing there now.
     fn levels(&self, out: &mut Outputs, instrument: InstrumentId, touched: &Touched) {
         let Some(slot) = self.router.slot(instrument) else {
             return;
         };
         for &(rank, price) in touched {
             let side = if rank == 0 { Side::Buy } else { Side::Sell };
-            match slot.book.level(side, Ticks(price)) {
-                Ok(qty) => out.push(CoreOutput::Level(LevelDelta {
-                    instrument,
-                    side,
-                    price: Ticks(price),
-                    qty,
-                })),
-                Err(error) => {
-                    out.fatal(FatalReason::BookQuery(error));
-                    return;
-                }
-            }
+            out.push(CoreOutput::Level(LevelDelta {
+                instrument,
+                side,
+                price: Ticks(price),
+                qty: slot.book.level(side, Ticks(price)),
+            }));
         }
     }
 }

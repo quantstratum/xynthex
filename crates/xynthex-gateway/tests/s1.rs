@@ -52,12 +52,13 @@ fn golden_numbers() {
     assert_eq!(S1::ReduceOnlyWouldIncrease.number(), 33);
     assert_eq!(S1::UnknownPosition.number(), 34);
     assert_eq!(S1::PositionSide.number(), 35);
+    assert_eq!(S1::InvalidDisplayQty.number(), 36);
 }
 
 #[test]
 fn every_core_reason_has_its_name() {
     let name = |r: Reason| r.name;
-    let cases: [(RejectReason, S1); 18] = [
+    let cases: [(RejectReason, S1); 19] = [
         (RejectReason::UnknownInstrument, S1::UnknownInstrument),
         (RejectReason::NotActive, S1::NotActive),
         (RejectReason::DuplicateClOrdId, S1::DuplicateClOrdId),
@@ -92,6 +93,7 @@ fn every_core_reason_has_its_name() {
         ),
         // ADR 0027: the linear price band shares the leaves' name.
         (RejectReason::PriceBand, S1::PriceBand),
+        (RejectReason::DisplayQuantity, S1::InvalidDisplayQty),
     ];
     for (r, s) in &cases {
         assert_eq!(name(r.into()), *s, "{r:?}");
@@ -129,6 +131,7 @@ fn every_core_reason_has_its_name() {
             S1::ReduceOnlyWouldIncrease,
         ),
         (ReplaceReject::PriceBand, S1::PriceBand),
+        (ReplaceReject::DisplayQuantity, S1::InvalidDisplayQty),
     ] {
         assert_eq!(name((&r).into()), s, "{r:?}");
     }

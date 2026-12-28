@@ -104,7 +104,21 @@
   font-family: var(--font-num);
   text-align: right;
 }
+/* The ticket's "Show at a time" (iceberg, ADR 0031), under More. */
+.shownInput {
+  width: 72px;
+  height: 28px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: var(--font-num);
+  font-size: 12px;
+  text-align: right;
+}
 /* A Modify field holding text that is wrong, as the ticket's fields are. */
+.shownInput[aria-invalid='true'],
 .cellInput[aria-invalid='true'] {
   border-color: var(--status-error);
 }

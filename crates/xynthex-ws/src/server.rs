@@ -2240,11 +2240,11 @@ async fn rest_instrument(
     tag = "Market data",
     operation_id = "getBook",
     summary = "A full depth order book snapshot",
-    description = "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. To keep a live book, subscribe on the WebSocket instead.",
-    params(shapes::InstrumentPath),
+    description = "Every level of one instrument in one answer, aggregated by price, at the last release of your feed. With `orders=true` each level carries its orders too, first to trade first. To keep a live book, subscribe on the WebSocket instead.",
+    params(shapes::InstrumentPath, shapes::BookQuery),
     responses(
         (status = 200, description = "The book.", body = shapes::BookAnswer),
-        (status = 400, description = "The id is not a `u32`: `Unsupported`, with `param` `id` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "id", "detail": "an instrument id, a decimal integer 0 to 4294967295"})),
+        (status = 400, description = "The id is not a `u32`, or `orders` is not `true` or `false`: `Unsupported`, with `param` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "id", "detail": "an instrument id, a decimal integer 0 to 4294967295"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),
@@ -2256,11 +2256,21 @@ async fn rest_book(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Params(q): Params,
 ) -> Response {
     with_view(&s, &headers, |m| {
         let id = instrument_or_404(m, instrument_path(&id)?)?;
+        let orders = match q.get("orders").map(String::as_str) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => {
+                return Err(Box::new(
+                    BadParam::new("orders", "true or false").response(),
+                ));
+            }
+        };
         // One part: REST answers the whole book at once.
-        let parts = m.book(id, usize::MAX).unwrap_or_default();
+        let parts = m.book(id, usize::MAX, orders).unwrap_or_default();
         Ok(json!({ "book": parts.into_iter().next() }))
     })
 }

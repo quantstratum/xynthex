@@ -276,6 +276,7 @@ pub fn record(
             response!(e, r);
             let (lo, hi) = split_ticks(*limit);
             e.set_limit().set_lo(lo).set_hi(hi);
+            e.set_display_qty(r.as_of.as_ref().and_then(|a| a.display).map_or(0, |d| d.0));
             e.finish()
         }
         VenueOutput::Core(CoreOutput::Rejected {
@@ -673,6 +674,9 @@ mod tests {
                 cl_ord_id: ClOrdId(1),
                 instrument,
                 limit: Ticks(100),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             }),
             owner_session: 1,
             requesting_session: Some(SessionId(1)),
@@ -683,6 +687,7 @@ mod tests {
                 instrument,
                 side: Side::Buy,
                 leg: None,
+                display: None,
                 cl_ord_id: ClOrdId(1),
                 cum_qty: u64::from(cum_cash > 0),
                 cum_cash,
@@ -804,7 +809,7 @@ mod tests {
             let f = frame(new, true);
             let d = codec::OrderAcceptedDecoder::decode(&f).expect("decode");
             assert_eq!((d.req_ref(), d.position_side()), (9, Some(side)));
-            assert_eq!((f.len(), f[8 + 115]), (8 + 116, side));
+            assert_eq!((f.len(), f[8 + 115]), (8 + 124, side));
             let done = CoreOutput::Done {
                 order,
                 terminal: Terminal::Cancelled(CancelReason::Requested),
@@ -875,6 +880,22 @@ mod tests {
                 .expect("a frame");
             let d = codec::AdlCloseDecoder::decode(&f).expect("decode");
             assert_eq!((d.side(), d.position_side()), (1, Some(side)));
+        }
+    }
+
+    /// ADR 0031, version 6: an accepted iceberg order tells what it shows;
+    /// 0 for one that shows whole.
+    #[test]
+    fn an_accepted_iceberg_tells_what_it_shows() {
+        use ironsbe_core::decoder::SbeDecoder;
+        for (display, told) in [(None, 0), (Some(Lots(4)), 4)] {
+            let mut r = accepted(0);
+            r.as_of = r.as_of.map(|a| AsOf { display, ..a });
+            let f = record(&r, false, &|_: InstrumentId| Some(10))
+                .expect("rendered")
+                .expect("a frame");
+            let d = codec::OrderAcceptedDecoder::decode(&f).expect("decode");
+            assert_eq!(d.display_qty(), Some(told));
         }
     }
 
