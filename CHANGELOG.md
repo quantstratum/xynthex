@@ -13,6 +13,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Web: a Modify whose new price meets one of your own orders cancels the order, and the screen now says so and why. The
   order's row went away with no visible text (QA N160).
 - Web: Account events name the reason of a Modify the book refused, as they do for a new order.
+- Web: the notes of a liquidation in progress and of a failed recovery of reports show in red, as intended; they were grey.
 
 ## [1.2.88] - 2026-12-28
 
