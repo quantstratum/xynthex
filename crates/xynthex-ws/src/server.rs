@@ -1374,6 +1374,17 @@ where
                     }
                     return End::Abrupt;
                 }
+                Action::CloseRunOver => {
+                    for f in out.drain(..) {
+                        let _ = write(tx, f, cfg.write_timeout).await;
+                    }
+                    let frame = CloseFrame {
+                        code: close_code::AWAY,
+                        reason: "the run is over".into(),
+                    };
+                    send_close(tx, frame, cfg.write_timeout).await;
+                    return End::Abrupt;
+                }
             }
         }
         for f in out.drain(..) {
@@ -1858,8 +1869,8 @@ impl BadParam {
 }
 
 /// The query parameters that a read takes once.
-const ONCE: [&str; 9] = [
-    "adl", "before", "from", "limit", "runId", "segment", "status", "tf", "to",
+const ONCE: [&str; 10] = [
+    "adl", "before", "from", "limit", "orders", "runId", "segment", "status", "tf", "to",
 ];
 
 /// The query of a read whose parameters are each given once: one given
@@ -2244,7 +2255,7 @@ async fn rest_instrument(
     params(shapes::InstrumentPath, shapes::BookQuery),
     responses(
         (status = 200, description = "The book.", body = shapes::BookAnswer),
-        (status = 400, description = "The id is not a `u32`, or `orders` is not `true` or `false`: `Unsupported`, with `param` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "id", "detail": "an instrument id, a decimal integer 0 to 4294967295"})),
+        (status = 400, description = "The id is not a `u32`, or `orders` is not `true` or `false` or is given more than once: `Unsupported`, with `param` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "id", "detail": "an instrument id, a decimal integer 0 to 4294967295"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 404, description = "No instrument with this id in your feed: `UnknownInstrument`.", body = shapes::ErrorBody, example = json!({"reason": "UnknownInstrument"})),

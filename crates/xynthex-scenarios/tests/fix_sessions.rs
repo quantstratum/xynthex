@@ -1573,6 +1573,50 @@ fn fix_d_limit_market_ioc_fok() {
 /// fix_d_account_mismatch, fix_d_not_in_feed, fix_d_symbol_id_mismatch):
 /// an `8` rejected with the S1 name and no `AccountSeq`, nothing taped;
 /// fix_j_unsupported: `H` answered by `j`.
+/// QA P27: a session field that FIX requires, missing or wrong, was taken:
+/// a `1` with no `TestReqID` got a Heartbeat that names none, and a `D`
+/// that says it may be a duplicate was accepted without its first time.
+#[test]
+fn fix_missing_session_fields_are_rejected() {
+    let h = Harness::new(1, Duration::from_secs(10), false);
+    rt().block_on(async {
+        let mut t = Trader::logon(&h, CLIENT_A).await;
+        let order = |cl: &str, extra: &[(u32, &str)]| {
+            let mut f: Vec<(u32, String)> =
+                extra.iter().map(|(t, v)| (*t, (*v).to_owned())).collect();
+            f.extend(d(cl, "1", "1", "2", Some("1"), None));
+            f
+        };
+        let late = "20991231-00:00:00.000";
+        let cases = [
+            ("1", vec![], "112", "1"),
+            ("1", vec![(112, String::new())], "112", "4"),
+            ("D", order("11", &[(43, "Y")]), "122", "1"),
+            ("D", order("12", &[(43, "Y"), (122, late)]), "122", "10"),
+        ];
+        for (kind, fields, tag, code) in cases {
+            let seq = t.seq.to_string();
+            t.send(kind, &refs(&fields)).await;
+            let m = t.next().await;
+            let got = [35, 45, 371, 372, 373].map(|k| m.get(&k).map_or("", String::as_str));
+            assert_eq!(got, ["3", &seq, tag, kind, code], "{m:?}");
+        }
+        // The session goes on: a request with its id is answered with it, and
+        // a duplicate with its first time is an order as any other.
+        t.send("1", &[(112, "ping")]).await;
+        let beat = t.c.recv().await.expect("a heartbeat");
+        assert_eq!((beat[&35].as_str(), beat[&112].as_str()), ("0", "ping"));
+        let first = "20200101-00:00:00";
+        t.send("D", &refs(&order("13", &[(43, "Y"), (122, first)])))
+            .await;
+        // No Reject comes before the next answer.
+        t.send("1", &[(112, "after")]).await;
+        let beat = t.c.recv().await.expect("a heartbeat");
+        assert_eq!((beat[&35].as_str(), beat[&112].as_str()), ("0", "after"));
+        let _ = t.bye().await;
+    });
+}
+
 #[test]
 fn fix_d_edge_rejects_are_untaped() {
     let h = Harness::new(1, Duration::from_secs(10), false);

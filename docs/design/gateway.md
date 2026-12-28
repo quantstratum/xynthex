@@ -2096,6 +2096,12 @@ and the `ExecType` value `L` added to the 4.4 dictionary.
   from the wall clock, and inbound `SendingTime` is validated by the
   engine; both go to `diag/gateway.jsonl` only, never to a record (D9
   (a): no wait for UP-9).
+- A message with `PossDupFlag (43)` `Y` needs `OrigSendingTime (122)`, no
+  later than its `SendingTime`: else a session `Reject (3)` with
+  `SessionRejectReason (373)` `1` or `10`, and the session goes on. One
+  whose `MsgSeqNum` is below the expected is dropped with no answer,
+  whatever its fields. A `TestRequest (1)` needs `TestReqID (112)` (QA
+  P27).
 - `TransactTime (60)` outbound is the simulated `t` of the input whose
   output the message carries, in UTC with all nine fractional digits
   (`YYYYMMDD-HH:MM:SS.nnnnnnnnn`; IronFix accepts up to 12), so it is
@@ -2612,7 +2618,7 @@ item 1, and so needs none of IronSBE.md issues 1 to 3:
   `char[8]`), and `<data>` with a `uint16` length for credentials,
   tokens and reject text only;
 - `schemaId` 22617 (0x5859; the parser reads the attribute as a decimal
-  number) and `version` 5. Version 2 (XM8-14) added `Fill.fee` and
+  number) and `version` 6. Version 2 (XM8-14) added `Fill.fee` and
   `Mark.openInterest` with its presence flag, both `sinceVersion` 2; a
   version 1 reader strides over them by the block length. Version 3
   (XM8-15b) adds the trigger templates, 105 and 106 inbound and 125 to
@@ -2645,8 +2651,9 @@ and `takerSide` 0 bid (buy), 1 ask (sell); `kind` 0 `Spot`, 1 `Future`,
 `status` 0 `Active`, 1 `Halted`, 2 `Settling`, 3 `Expired`; `lastPart`,
 `stale`, `sealed` and `hasIndex` 0 or 1. `RefSnapshot` carries
 `hasIndex` (0: no index yet, and the index fields are zero). A
-`Subscribe` or `Unsubscribe` whose `scope` is not listed closes the
-connection (market data has no edge reject). The schema states every
+`Subscribe` or `Unsubscribe` whose `scope` is not listed, or a `Subscribe`
+whose `orders` is not 0 or 1, closes the connection (market data has no
+edge reject). The schema states every
 field's `offset` and every message's and group's `blockLength`:
 IronSBE 0.8.0 validates them only when declared.
 
@@ -3147,7 +3154,8 @@ both on one connection for other clients, and states the risk.
   an instrument decides. With `definitions` or `reference` it is `error`
   `Unsupported:orders`;
 - `unsubscribe` likewise;
-- `heartbeat`, `runStatus` and `runEnded` as 13.4.
+- `heartbeat`, `runStatus` and `runEnded` as 13.4. After `runEnded` the
+  server closes with 1001, `the run is over`.
 
 **Predicted funding (QA item 10).** A funding record exists only at a
 funding instant, every `H` (8 h by default, ECON 15.3), so a run shorter

@@ -2956,6 +2956,13 @@ fn run_status_public_status_and_the_seal_reason() {
         (body["phase"].as_str(), body["k"].as_str()),
         (Some("live"), Some("0.5"))
     );
+    // A connection that is there when the run ends.
+    let watching = rt();
+    let mut there = watching.block_on(async {
+        let mut ws = client(addr, "operator-token").await;
+        until_type(&mut ws, "runStatus", |_| true).await;
+        ws
+    });
     // The run ends: the driver's run is over, its files are written.
     state.set_sealing(2_000);
     sender
@@ -2966,6 +2973,21 @@ fn run_status_public_status_and_the_seal_reason() {
         })
         .expect("hub");
     let _ = hub.join();
+    // `runEnded`, then a close that says why (1001, going away).
+    watching.block_on(async {
+        until_type(&mut there, "runEnded", |_| true).await;
+        let close = loop {
+            match tokio::time::timeout(BOUND, there.next()).await {
+                Ok(Some(Ok(Message::Close(f)))) => break f.expect("a code"),
+                Ok(Some(Ok(_))) => {}
+                other => panic!("no close frame: {other:?}"),
+            }
+        };
+        assert_eq!(
+            (u16::from(close.code), close.reason.as_str()),
+            (1001, "the run is over")
+        );
+    });
     rt().block_on(async {
         let mut ws = client(addr, "operator-token").await;
         until_type(&mut ws, "welcome", |_| true).await;

@@ -8,6 +8,24 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.84] - 2026-12-28
+
+### Fixed
+
+- FIX: a `TestRequest` with no `TestReqID (112)`, and an application message with `PossDupFlag (43)` `Y` whose
+  `OrigSendingTime (122)` is missing or after its `SendingTime`, get a session `Reject`; they used to be taken (QA
+  P27).
+- REST: `orders` given more than once on `GET /api/v1/book/{id}` is a 400 `Unsupported` that names it. The last value
+  was taken (QA P28).
+- Web: an iceberg order in Open orders says what it shows only while a part is hidden. One with 2 left that shows 3 at a
+  time said "2 shows 3" (QA N157).
+
+### Changed
+
+- WebSocket: the close frame after `runEnded` has the code 1001 and the reason `the run is over`. It was empty.
+- Web: a wrong "Show at a time" is said in the words of the other fields. A Modify of an iceberg order over a hundred
+  times what it shows is held, with the most it can be.
+
 ## [1.2.83] - 2026-12-28
 
 ### Added

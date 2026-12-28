@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.83"
+    "version": "1.2.84"
   },
   "servers": [
     {
@@ -764,7 +764,7 @@
             }
           },
           "400": {
-            "description": "The id is not a `u32`, or `orders` is not `true` or `false`: `Unsupported`, with `param` and `detail`.",
+            "description": "The id is not a `u32`, or `orders` is not `true` or `false` or is given more than once: `Unsupported`, with `param` and `detail`.",
             "content": {
               "application/json": {
                 "schema": {

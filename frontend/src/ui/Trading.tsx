@@ -83,6 +83,9 @@ import {
   quantaExact,
   exactDiv,
   exactRound,
+  plainDecimal,
+  textSign,
+  QuantityTooLarge,
 } from '../units';
 import { priceProblem, qtyProblem } from './fieldProblems';
 import { shownNow, shownTitle } from '../store/greeks';
@@ -2045,14 +2048,21 @@ const MAX_TRANCHES = 100n;
 
 /** Why the venue would refuse an iceberg order of `qty` that shows `shown`, or `null`. */
 export function shownProblem(i: Instrument, shown: string, qty: string): string | null {
+  if (plainDecimal(shown) === null) return 'Show at a time is not a number';
+  const least = `Show at least ${showQuantity(i.minQty, i.lot)} at a time`;
+  // The sign first: 0 or below is a multiple of any lot.
+  const sign = textSign(shown);
+  if (sign !== null && sign <= 0) return least;
   let part: bigint;
   try {
     part = parseQuantity(shown, i.lot);
   } catch (err) {
-    if (err instanceof UnitsError) return `Show at a time: ${err.message}`;
+    if (err instanceof QuantityTooLarge) return 'Show at a time is more than the quantity';
+    if (err instanceof UnitsError)
+      return `Show at a time must be a multiple of the lot ${formatPublished(i.lot)}`;
     throw err;
   }
-  if (part < i.minQty) return `Show at least ${showQuantity(i.minQty, i.lot)} at a time`;
+  if (part < i.minQty) return least;
   let whole: bigint;
   try {
     whole = parseQuantity(qty, i.lot);
@@ -2065,6 +2075,17 @@ export function shownProblem(i: Instrument, shown: string, qty: string): string 
   if (whole > part * MAX_TRANCHES)
     return `Show at least ${showQuantity(((whole + MAX_TRANCHES - 1n) / MAX_TRANCHES) as Lots, i.lot)} at a time: a hundredth of the quantity`;
   return null;
+}
+
+/**
+ * Why the venue would refuse to change an iceberg order that shows `shown`
+ * to `qty` (a quantity that parses), or `null`. Less than it shows is
+ * fine: the book shows the whole order then.
+ */
+export function icebergQtyProblem(i: Instrument, shown: Lots, qty: string): string | null {
+  const most = shown * MAX_TRANCHES;
+  if (parseQuantity(qty, i.lot) <= most) return null;
+  return `This order shows ${showQuantity(shown, i.lot)} at a time, so its quantity can be at most ${showQuantity(most as Lots, i.lot)}.`;
 }
 
 /** The liquidation prefills a ticket applied, per orders client. */
@@ -2575,10 +2596,16 @@ function OpenOrderRow({
   // waits until both are right, as the ticket's submit does.
   const typed =
     edit !== null && i !== null ? ticketProblems(i, 'limit', edit.price, edit.qty) : null;
+  const icebergBad =
+    edit !== null && i !== null && o.displayQty !== undefined && typed?.qty === null
+      ? icebergQtyProblem(i, o.displayQty, edit.qty)
+      : null;
   const saveProblem =
-    edit !== null && i !== null ? ticketProblem(i, 'limit', edit.price, edit.qty) : null;
+    edit !== null && i !== null
+      ? (ticketProblem(i, 'limit', edit.price, edit.qty) ?? icebergBad)
+      : null;
   const priceBad = edit !== null && edit.price.trim() !== '' ? (typed?.price ?? null) : null;
-  const qtyBad = edit !== null && edit.qty.trim() !== '' ? (typed?.qty ?? null) : null;
+  const qtyBad = edit !== null && edit.qty.trim() !== '' ? (typed?.qty ?? icebergBad) : null;
   const fieldIds = useId();
   const priceErrId = `${fieldIds}-price`;
   const qtyErrId = `${fieldIds}-qty`;
@@ -2730,7 +2757,8 @@ function OpenOrderRow({
       {edit === null ? (
         <>
           {i ? showQuantity(o.leaves, i.lot) : o.leaves.toString()}
-          {o.displayQty !== undefined && (
+          {/* Once what is left fits in what it shows, nothing is hidden (QA N157). */}
+          {o.displayQty !== undefined && o.displayQty < o.leaves && (
             <span className={`${ui.caption} ${ui.secondary}`}>
               {' '}
               shows {i ? showQuantity(o.displayQty, i.lot) : o.displayQty.toString()}

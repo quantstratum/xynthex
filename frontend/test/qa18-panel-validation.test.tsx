@@ -363,3 +363,29 @@ describe('77: every order form validates as the ticket does', () => {
     expect(row?.contains(screen.getByLabelText('TP/SL quantity'))).toBe(false);
   });
 });
+
+describe('an iceberg order in Open orders (QA N157, T16)', () => {
+  it('says what it shows only while a part is hidden, and holds a change at a hundred times it', () => {
+    const { orders, s, market } = trading();
+    act(() => {
+      s.emit({ ...openOrder, leaves: '2', displayQty: '3' });
+    });
+    const { unmount } = render(<OpenOrders orders={orders} market={market} />);
+    expect(screen.queryByText(/shows/)).toBeNull();
+    unmount();
+    act(() => {
+      s.emit({ ...openOrder, seq: '11', orderId: '13672', leaves: '5', displayQty: '3' });
+    });
+    render(<OpenOrders orders={orders} market={market} />);
+    expect(screen.getAllByText(/shows 3/)).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'modify 13672' }));
+    const qty = screen.getByLabelText('new quantity 13672');
+    fireEvent.change(qty, { target: { value: '301' } });
+    expect(qty.getAttribute('aria-invalid')).toBe('true');
+    expect(describedText(qty)).toBe(
+      'This order shows 3 at a time, so its quantity can be at most 300.',
+    );
+    fireEvent.change(qty, { target: { value: '2' } });
+    expect(qty.getAttribute('aria-invalid')).toBe('false');
+  });
+});
