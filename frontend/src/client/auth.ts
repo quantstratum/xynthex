@@ -118,7 +118,7 @@ async function readJson<T>(res: Response): Promise<T> {
   if (res.status === 429) {
     const wait = res.headers.get('Retry-After') ?? '';
     const seconds = /^\d{1,5}$/.test(wait)
-      ? [...wait].reduce((n, c) => n * 10 + c.charCodeAt(0) - 48, 0)
+      ? Array.from(wait).reduce((n, c) => n * 10 + c.charCodeAt(0) - 48, 0)
       : null;
     throw new AuthRequestError(
       `Too many requests. Try again in ${seconds === null ? 'a moment' : `${String(seconds)} s`}.`,
