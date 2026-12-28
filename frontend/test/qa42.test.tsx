@@ -251,7 +251,7 @@ describe('errors of the auth service in plain words (QA N66)', () => {
     expect(document.activeElement).toBe(start);
     fireEvent.click(start);
     await vi.waitFor(() => {
-      expect(screen.getByText(guestLimitText(1, false))).toBeTruthy();
+      expect(screen.getByText(/Try again in 1\ss\./)).toBeTruthy();
     }, SLOW);
     expect(said.textContent).toBe(guestLimitText(2, false));
     expect(await screen.findByText('You can try again now.', {}, SLOW)).toBeTruthy();
@@ -259,7 +259,7 @@ describe('errors of the auth service in plain words (QA N66)', () => {
     expect(start.getAttribute('aria-disabled')).toBe('false');
     expect(calls.filter((c) => c === '/auth/guest')).toHaveLength(1);
     expect(guestLimitText(60, true)).toBe(
-      'Too many new temporary accounts from your network. Try again in 60 s, or continue with Google.',
+      'Too many new temporary accounts from your network. Try again in 60\u00a0s, or continue with Google.',
     );
   });
 

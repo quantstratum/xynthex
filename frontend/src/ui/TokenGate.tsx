@@ -131,7 +131,7 @@ export interface GuestLimit {
 
 /** What the login says then (T15). */
 export function guestLimitText(seconds: number, google: boolean): string {
-  return `Too many new temporary accounts from your network. Try again in ${String(seconds)} s${
+  return `Too many new temporary accounts from your network. Try again in ${String(seconds)}\u00a0s${
     google ? ', or continue with Google' : ''
   }.`;
 }
