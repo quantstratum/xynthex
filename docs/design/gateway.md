@@ -1730,7 +1730,9 @@ too, as the venue does not apply it (QA P26): `MinQty (110)`,
 other than `2`, a `QtyType (854)` other than `0` or `1`, and a
 `Currency (15)` other than `USDC`. An `ExecInst (18)` `6` or `E` on a
 `G` may restate a flag of the order; one the order does not have is
-`Unsupported`, since a replace keeps the order's flags. Every other
+`Unsupported`, since a replace keeps the order's flags. A value the FIX
+dictionary does not have for its field, such as `854=2`, is a session
+`Reject (3)` before any of this. Every other
 field of the message that this section does not name (for example
 `HandlInst (21)`, `Text (58)`, `SettlType (63)`, the parties, or the
 `SecurityType (167)` and strike that repeat the instrument) is ignored:
