@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Web: when an order ends while the keyboard focus is in its row, as after a Modify that fills it, the focus goes to the
+  next order's Modify, or to the panel. It fell to the page (QA N161).
+
 ## [1.2.89] - 2026-12-28
 
 ### Fixed

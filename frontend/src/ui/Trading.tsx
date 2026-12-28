@@ -2642,6 +2642,34 @@ function OpenOrderRow({
       refocus.current = false;
     }
   }, [editing, idle]);
+  // An order that ends takes its row, and the focus in it, away (QA N161):
+  // focus goes on to the next row's Modify, never to its Cancel, which a
+  // second Enter would send; from a field being typed in, to the panel.
+  // Noted while the row still holds it: a disabled button loses it.
+  const cell = useRef<HTMLTableCellElement>(null);
+  const typing = useRef(false);
+  useLayoutEffect(() => {
+    const at = document.activeElement;
+    if (!ended || at === null || cell.current?.closest('tr')?.contains(at) !== true) return;
+    refocus.current = true;
+    typing.current = at instanceof HTMLInputElement;
+  }, [ended]);
+  useLayoutEffect(() => {
+    const td = cell.current;
+    return () => {
+      if (td === null) return;
+      const at = document.activeElement;
+      const here = at !== null && td.closest('tr')?.contains(at) === true;
+      // The user has moved it elsewhere: it stays there.
+      if (!here && !(refocus.current && (at === null || at === document.body))) return;
+      const field = typing.current || at instanceof HTMLInputElement;
+      const to = focusPastRow(td, field ? null : 'modify');
+      // After React's commit, which puts the focus back where it was.
+      queueMicrotask(() => {
+        if (to?.isConnected === true) to.focus();
+      });
+    };
+  }, []);
   // Enter saves and Escape keeps the order, as in the ticket form.
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -2677,7 +2705,7 @@ function OpenOrderRow({
   // text and covers the inputs: the live region in it is visually hidden,
   // and what it says shows in a full-width row under the order.
   const actions = (
-    <td className={styles.actions} data-sticky="end">
+    <td ref={cell} className={styles.actions} data-sticky="end">
       {/* Short feedback of the row's own action; it clears when the report answers it. */}
       {/* The live region stays mounted and polite; while a bulk note speaks
           for the row, its text sits in an aria-hidden child. */}
@@ -3040,38 +3068,36 @@ function CancelCell({
 }
 
 /**
- * A row's Cancel is disabled at once and its row goes with the order:
- * focus moves to the next row's Cancel (else the one before), else to the
- * panel's selected tab or the panel itself, never to the page.
+ * Where focus goes when a row goes with its order: the same action of the
+ * next row (else of the one before), else the panel's selected tab or the
+ * panel itself, never the page. With no `action`, straight to the panel.
  */
-function focusAfterCancel(button: HTMLButtonElement): void {
-  const row = button.closest('tr');
-  const cancelOf = (r: Element | null) =>
-    r?.querySelector<HTMLButtonElement>('button[aria-label^="cancel "]:not(:disabled)') ?? null;
-  for (let r = row?.nextElementSibling ?? null; r !== null; r = r.nextElementSibling) {
-    const c = cancelOf(r);
-    if (c !== null) {
-      c.focus();
-      return;
+function focusPastRow(from: Element, action: 'cancel' | 'modify' | null): HTMLElement | null {
+  const row = from.closest('tr');
+  const step = (next: (r: Element) => Element | null): HTMLElement | null => {
+    for (let r = row === null ? null : next(row); r !== null; r = next(r)) {
+      const b = r.querySelector<HTMLElement>(
+        `button[aria-label^="${action ?? ''} "]:not(:disabled)`,
+      );
+      if (b !== null) return b;
     }
-  }
-  for (let r = row?.previousElementSibling ?? null; r !== null; r = r.previousElementSibling) {
-    const c = cancelOf(r);
-    if (c !== null) {
-      c.focus();
-      return;
-    }
-  }
-  const panel = button.closest('section');
+    return null;
+  };
+  const beside =
+    action === null
+      ? null
+      : (step((r) => r.nextElementSibling) ?? step((r) => r.previousElementSibling));
+  if (beside !== null) return beside;
+  const panel = from.closest('section');
   const tab = panel?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-  if (tab) {
-    tab.focus();
-    return;
-  }
-  if (panel !== null) {
-    if (!panel.hasAttribute('tabindex')) panel.tabIndex = -1;
-    panel.focus();
-  }
+  if (tab) return tab;
+  if (panel?.hasAttribute('tabindex') === false) panel.tabIndex = -1;
+  return panel;
+}
+
+/** A row's Cancel is disabled at once and its row goes with the order. */
+function focusAfterCancel(button: HTMLButtonElement): void {
+  focusPastRow(button, 'cancel')?.focus();
 }
 
 /**
