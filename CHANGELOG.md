@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Design docs: `gateway.md` 13.8.4 and `core-sequencer.md` 8.3.5 said that SBE and FIX did not carry trigger orders yet.
+  They do, since SBE schema version 3 (QA P30).
+
 ## [1.2.87] - 2026-12-28
 
 ### Fixed
