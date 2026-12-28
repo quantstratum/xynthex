@@ -652,7 +652,13 @@ export function AccountModal({
           {user.isAdmin && tabButton('admin')}
         </div>
 
-        <div id={panelId} role="tabpanel" aria-label={TAB_LABEL[tab]} className={styles.body}>
+        <div
+          key={tab}
+          id={panelId}
+          role="tabpanel"
+          aria-label={TAB_LABEL[tab]}
+          className={styles.body}
+        >
           {notice !== null && (
             <div
               className={styles.notice}

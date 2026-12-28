@@ -618,6 +618,7 @@ function OrdersPanel({
         )}
       </div>
       <div
+        key={tab}
         id={panel}
         role="tabpanel"
         className={styles.tableScroll}

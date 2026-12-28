@@ -156,8 +156,7 @@ table.positionsTable .tpSlCell > button {
   overflow: auto;
 }
 /* The ring inside the box: the panel clips what passes its edges. */
-.accountBody:focus-visible,
-.accountBody > section:focus-visible {
+.accountBody:focus-visible {
   outline-offset: -2px;
 }
 .events {
