@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.83] - 2026-12-28
+
 ### Added
 
 - Iceberg orders on every protocol and in the web ticket (ADR 0031): a `gtc` limit order shows `displayQty` lots at a
