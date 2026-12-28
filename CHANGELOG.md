@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.90] - 2026-12-28
+
 ### Fixed
 
 - Web: when an order ends while the keyboard focus is in its row, as after a Modify that fills it, the focus goes to the
