@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: `GET /api/v1/account` and `GET /api/v1/positions` can lag a fill by about a second, and how to know that they
+  include it (QA P24).
+
 ## [1.2.79] - 2026-12-28
 
 ### Fixed
