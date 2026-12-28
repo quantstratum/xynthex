@@ -16,6 +16,7 @@
 
 import { type HistorySource, MarketStore, type Resync } from '../store/market';
 import { decodeCandlePage } from '../wire/candles';
+import { decodeSettlements } from '../wire/settlements';
 import type { InstrumentId, Scope, Welcome } from '../wire/messages';
 import { Connection, type ConnectionOptions, type Handshake, isSealRefusal } from './connection';
 
@@ -113,6 +114,10 @@ export function candleSource(
   };
 }
 
+/** Reads of the settlement prices per expiry, and the wait between them (ms). */
+const SETTLEMENT_READS = 5;
+const SETTLEMENT_WAIT_MS = 5_000;
+
 export class MarketClient {
   readonly store: MarketStore;
   private readonly connection: Connection;
@@ -162,9 +167,12 @@ export class MarketClient {
   private fatalReason: string | null = null;
   private refusalList: readonly Refusal[] = [];
   private readonly timers: ConnectionOptions['timers'];
+  private readonly bearer: () => string;
   /** The run this client has seen live (its `runId`): a reconnect in it keeps the phase live. */
   private liveRun: string | null = null;
   private readonly runListeners = new Set<(runId: string) => void>();
+  /** Expiries whose settlement price is being read. */
+  private readonly settling = new Set<bigint>();
 
   /** Called with the new `runId` when a welcome comes from another run than the last one. */
   onNewRun(listener: (runId: string) => void): () => void {
@@ -177,18 +185,15 @@ export class MarketClient {
   constructor(
     options: ConnectionOptions,
     /** How REST is read (the page's `fetch`; tests pass their own). */
-    get: CandleGet = (u, init) => fetch(u, init),
+    private readonly get: CandleGet = (u, init) => fetch(u, init),
   ) {
+    this.bearer = () => options.tokens?.current() ?? options.token;
     this.timers = options.timers;
     this.store = new MarketStore((r) => {
       this.resync(r);
     });
     this.store.setHistorySource(
-      candleSource(
-        () => options.tokens?.current() ?? options.token,
-        get,
-        () => this.welcome?.runId ?? null,
-      ),
+      candleSource(this.bearer, get, () => this.welcome?.runId ?? null),
       (ms) =>
         new Promise((resolve) => {
           options.timers.setTimeout(resolve, ms);
@@ -267,6 +272,44 @@ export class MarketClient {
         if (isSealRefusal(reason)) this.store.endRun();
       },
     });
+  }
+
+  /**
+   * Reads the settlement price of a past `expiry` the stream did not give:
+   * the page was opened after it (QA N158). A few tries, then it stays unknown.
+   */
+  readSettlement(expiry: bigint): void {
+    if (this.settling.has(expiry)) return;
+    this.settling.add(expiry);
+    void this.settlementReads(expiry).finally(() => {
+      this.settling.delete(expiry);
+    });
+  }
+
+  private async settlementReads(expiry: bigint): Promise<void> {
+    const run = this.welcome?.runId ?? null;
+    for (let n = 0; n < SETTLEMENT_READS; n += 1) {
+      if (n > 0)
+        await new Promise<void>((resolve) => {
+          this.timers.setTimeout(resolve, SETTLEMENT_WAIT_MS);
+        });
+      // Another run, or the stream gave it meanwhile.
+      if ((this.welcome?.runId ?? null) !== run || this.store.settlement(expiry) !== null) return;
+      try {
+        const r = await this.get('/api/v1/reference', {
+          headers: { Authorization: `Bearer ${this.bearer()}` },
+        });
+        const rows = r.ok ? decodeSettlements(await r.json()) : null;
+        if ((this.welcome?.runId ?? null) !== run) return;
+        const own = rows?.find((s) => s.expiry === expiry);
+        if (own !== undefined) {
+          this.store.settle(own.expiry, own.price);
+          return;
+        }
+      } catch {
+        // The next try, or unknown.
+      }
+    }
   }
 
   start(): void {

@@ -3424,7 +3424,9 @@ session per WS connection:
   no `reqRef` (13.6.4). No pong within three
   heartbeat intervals closes the connection with 4008 `HeartbeatTimeout`
   and pushes that reason; a full outbound queue closes it with 4009
-  `SlowConsumer` and pushes that one, if the client still reads; an
+  `SlowConsumer` and pushes that one, if the client still reads (a write
+  blocked for `write_timeout`, 5 s by default, ends the connection first
+  with no close frame: a slow client often sees that and not 4009); an
   operator close pushes `Operator`. Exactly one per open session (I12).
   When the connection outlives its session (a `closeSession`, an operator
   close, a takeover) it gets the `sessionClosed` report that names it,
