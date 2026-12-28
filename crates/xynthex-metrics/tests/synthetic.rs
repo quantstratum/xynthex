@@ -302,6 +302,9 @@ fn perp_funding_liquidation_and_a_reduced_order() {
             cl_ord_id: ClOrdId(order),
             instrument: PERP,
             limit: Ticks(10_000),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         })
     };
     let run = Run {

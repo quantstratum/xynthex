@@ -1279,6 +1279,15 @@ pub(crate) mod shapes {
         status: Option<InstrumentsFilter>,
     }
 
+    /// Query of `GET /api/v1/book/{id}`.
+    #[derive(IntoParams)]
+    #[into_params(parameter_in = Query)]
+    pub(crate) struct BookQuery {
+        /// `true` adds the orders of each level, first to trade first;
+        /// `false` by default. Exactly `true` or `false`.
+        orders: Option<bool>,
+    }
+
     /// Query of `GET /api/v1/trades/{id}`.
     #[derive(IntoParams)]
     #[into_params(parameter_in = Query)]

@@ -927,6 +927,9 @@ impl<A: Admission> Exchange<A> {
                     cl_ord_id: order.cl_ord_id,
                     instrument: taker.instrument,
                     limit: taker.limit,
+                    side: taker.side,
+                    qty: taker.qty,
+                    display: taker.flags.display,
                 });
             }
             Incoming::Replace(_) => out.push(CoreOutput::Replaced {

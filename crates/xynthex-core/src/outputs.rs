@@ -366,7 +366,7 @@ pub enum FatalReason {
 }
 
 /// One core output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CoreOutput {
     /// A ledger movement of a committed trade.
     Posting(JournalEntry),
@@ -383,6 +383,14 @@ pub enum CoreOutput {
         /// The limit submitted to the book (the collar limit for a market
         /// order).
         limit: Ticks,
+        /// Its side. This and the two after it are the order's own, for the
+        /// book by orders (ADR 0032): left out of the stable output encoding
+        /// and of `Debug`, as a fill's fee is.
+        side: crate::orders::Side,
+        /// Its quantity.
+        qty: Lots,
+        /// The lots it shows at a time, for an iceberg order (ADR 0031).
+        display: Option<Lots>,
     },
     /// A new order was rejected.
     Rejected {
@@ -469,6 +477,91 @@ pub struct AdlFill {
     pub cash: i128,
     /// True if closed at the mark (against a bankrupt counterparty).
     pub at_mark: bool,
+}
+
+/// The derived `Debug` without the `side`, `qty` and `display` of
+/// `Accepted`: run goldens hash this text (see [`Fill`]).
+impl core::fmt::Debug for CoreOutput {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut one =
+            |name: &str, inner: &dyn core::fmt::Debug| f.debug_tuple(name).field(inner).finish();
+        match self {
+            Self::Posting(x) => one("Posting", x),
+            Self::Fill(x) => one("Fill", x),
+            Self::Trade(x) => one("Trade", x),
+            Self::Level(x) => one("Level", x),
+            Self::AdlClose(x) => one("AdlClose", x),
+            Self::MassCancelled(x) => one("MassCancelled", x),
+            Self::Fatal(x) => one("Fatal", x),
+            Self::Accepted {
+                order,
+                owner,
+                cl_ord_id,
+                instrument,
+                limit,
+                ..
+            } => f
+                .debug_struct("Accepted")
+                .field("order", order)
+                .field("owner", owner)
+                .field("cl_ord_id", cl_ord_id)
+                .field("instrument", instrument)
+                .field("limit", limit)
+                .finish(),
+            Self::Rejected {
+                owner,
+                cl_ord_id,
+                reason,
+            } => f
+                .debug_struct("Rejected")
+                .field("owner", owner)
+                .field("cl_ord_id", cl_ord_id)
+                .field("reason", reason)
+                .finish(),
+            Self::Replaced {
+                order,
+                owner,
+                price,
+                qty,
+            } => f
+                .debug_struct("Replaced")
+                .field("order", order)
+                .field("owner", owner)
+                .field("price", price)
+                .field("qty", qty)
+                .finish(),
+            Self::ReplaceRejected {
+                owner,
+                order,
+                reason,
+            } => f
+                .debug_struct("ReplaceRejected")
+                .field("owner", owner)
+                .field("order", order)
+                .field("reason", reason)
+                .finish(),
+            Self::CancelRejected {
+                owner,
+                order,
+                reason,
+            } => f
+                .debug_struct("CancelRejected")
+                .field("owner", owner)
+                .field("order", order)
+                .field("reason", reason)
+                .finish(),
+            Self::Done { order, terminal } => f
+                .debug_struct("Done")
+                .field("order", order)
+                .field("terminal", terminal)
+                .finish(),
+            Self::MassCancelRejected { command, reason } => f
+                .debug_struct("MassCancelRejected")
+                .field("command", command)
+                .field("reason", reason)
+                .finish(),
+        }
+    }
 }
 
 impl CoreOutput {

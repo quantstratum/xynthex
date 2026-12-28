@@ -158,6 +158,9 @@ fn accepted(order: u64, owner: u32, cl: u64, instrument: InstrumentId, limit: u1
         cl_ord_id: ClOrdId(cl),
         instrument,
         limit: Ticks(limit),
+        side: xynthex_core::orders::Side::Buy,
+        qty: xynthex_types::Lots(1),
+        display: None,
     }
 }
 

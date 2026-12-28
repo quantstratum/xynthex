@@ -810,6 +810,7 @@ impl Reports {
                 cl_ord_id,
                 instrument,
                 limit,
+                ..
             }) => {
                 let mut response = true;
                 let (account, side, qty, leg, display, known) = match owner {
@@ -2011,6 +2012,9 @@ mod tests {
                 cl_ord_id: ClOrdId(order),
                 instrument: x,
                 limit: Ticks(1),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             })
         };
         let rejected = VenueOutput::Core(CoreOutput::Rejected {
@@ -2098,6 +2102,9 @@ mod tests {
             cl_ord_id: ClOrdId(1),
             instrument: InstrumentId(3),
             limit: Ticks(1),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         });
         reports.on_committed(&dir, 2, SimTime(2), [&accepted]);
         assert_eq!(reports.unknown_orders(), 1);
@@ -2238,6 +2245,9 @@ mod tests {
                 cl_ord_id: ClOrdId(order),
                 instrument: x,
                 limit: Ticks(100 + u128::from(order)),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             });
             reports.on_committed(&dir, seq, SimTime(seq), [&accepted]);
             seq
@@ -2589,6 +2599,9 @@ mod tests {
                 cl_ord_id: ClOrdId(30),
                 instrument: X,
                 limit: Ticks(150),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             })
         }
 
@@ -2658,6 +2671,9 @@ mod tests {
                 cl_ord_id: ClOrdId(5),
                 instrument: X,
                 limit: Ticks(1),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             });
             r.on_committed(&dir, 2, SimTime(2), [&own, &fired(3), &child_accepted(12)]);
             let two = dir.drain(2);

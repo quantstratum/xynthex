@@ -2357,6 +2357,9 @@ mod probes_q {
             cl_ord_id: ClOrdId(2),
             instrument: x,
             limit: Ticks(1),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         });
         reports.on_committed(&dir, 5, SimTime(5), [&plan, &rejected, &accepted]);
         // M1: the reject is stored and uses up the first plan order; the

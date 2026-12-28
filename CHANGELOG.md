@@ -14,6 +14,9 @@ the project uses [Semantic Versioning](https://semver.org/).
   time and hides the rest; each refill is of the same quantity and goes to the back of the queue. WebSocket and REST
   `displayQty`, SBE `displayQty` (schema version 6), FIX `MaxFloor (111)`. The hidden part is in no level, mark or
   depth.
+- The book by orders, on request (ADR 0032): every level with its orders in queue order, each with its `orderId` and the
+  lots it shows. WebSocket `"orders": true` in `subscribe`, `GET /api/v1/book/{id}?orders=true`, SBE `Subscribe.orders`
+  and `BookOrders` (25). Frames of a client that does not ask are unchanged.
 
 ## [1.2.82] - 2026-12-28
 

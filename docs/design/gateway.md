@@ -2503,7 +2503,7 @@ sent on subscribe (`BookSnapshot`, `RefSnapshot`, and the
 | 1 | **`MdLogon`** | `token` (data) | client, first frame (13.5.1) |
 | 2 | **`MdLogonAck`** | `feed`, `protocolVersion`, `heartbeatMs`, `snapshotPartLevels`, `cashDecimals`, `xyzQuantum` | answer to 1 |
 | 3 | **`MdLogonReject`** | `reason` | answer to 1, then close |
-| 4 | **`Subscribe`** | `requestId`, `scope`, group `instruments { instrument }` | client |
+| 4 | **`Subscribe`** | `requestId`, `scope`, since version 6 `orders` (0 or 1: `BookOrders` too, ADR 0032), group `instruments { instrument }` | client |
 | 5 | **`Unsubscribe`** | `requestId`, `scope`, group `instruments { instrument }` | client |
 | 6 | **`SubscribeAck`** | `requestId` | answer to 4 or 5 |
 | 7 | **`SubscribeReject`** | `requestId`, `reason`, `instrument` | answer to 4, an id not in the feed |
@@ -2524,6 +2524,7 @@ sent on subscribe (`BookSnapshot`, `RefSnapshot`, and the
 | 22 | **`RunStatus`** | `k`, `lagNs`, `lateCount`, `sealed` | each status notice of section 3.3; `lagNs` is wall time, never shown as simulated time. The WS form adds the run's phase and times (13.8.2) |
 | 23 | **`RunEnded`** | `feedSeq` of the last release | after `Sealed` (section 6.4), then the connection closes |
 | 24 | **`DefinitionsEnd`** | `requestId`, `defSeq` (the list's counter) | after the instrument list sent for a `Definitions` or `All` subscription, before any later definition or status |
+| 25 | **`BookOrders`** (version 6, ADR 0032) | `instrument`, `instSeq`, `part`, `lastPart`, group `orders { side, price, orderId, qty }`: one row per order, a level's rows together and in queue order. The queues of the levels of the `BookSnapshot` or `BookDelta` with the same `instSeq`, which they replace; a level with no row is empty | after each of those messages' last part, for a subscription with `orders` 1 |
 
 A book snapshot is split in parts of at most `snapshot_part_levels`
 levels, so a frame stays below the transport's 64 KiB frame limit (a
@@ -2624,7 +2625,8 @@ item 1, and so needs none of IronSBE.md issues 1 to 3:
   `execInst`, `positionSide` at the end of `PlaceTrigger` and of the
   reports 111 to 117, 122 and 125, and `TriggerRejected.reason` 8; and
   `OrderDone.reqRef` and `reqSession`. Version 6 (ADR 0031) adds
-  `displayQty` at the end of `NewOrder` and of `OrderAccepted`. The edge takes the leg's bits from
+  `displayQty` at the end of `NewOrder` and of `OrderAccepted`, and (ADR 0032)
+  `Subscribe.orders` and `BookOrders` (25). The edge takes the leg's bits from
   a header of version 5 or later only, so an older client's frame means
   what it did. The server writes the current version in every header, and
   an older client reads its own fields where they were, striding by the
@@ -3136,6 +3138,12 @@ both on one connection for other clients, and states the risk.
   task as REST's `unit` (13.8.4); `iv` is absent when no volatility
   prices the mark. The last `subscribe` of an instrument decides. With
   `definitions` or `reference` it is `error` `Unsupported:greeks`;
+- with `"orders":true` (same scopes; ADR 0032) every level of a
+  `bookSnapshot` or `bookDelta` carries `"orders":[{"orderId":"..","qty":".."}]`,
+  the level's whole queue, first to trade first, empty for a level that
+  emptied; the quantities sum to the level's `qty`. The last `subscribe` of
+  an instrument decides. With `definitions` or `reference` it is `error`
+  `Unsupported:orders`;
 - `unsubscribe` likewise;
 - `heartbeat`, `runStatus` and `runEnded` as 13.4.
 
@@ -3276,7 +3284,7 @@ refuses them, and a repeated one, with 400 (QA P20, P21):
 |---|---|
 | `/api/v1/instruments` | every definition with its status and `defSeq`, `?status=active` filters; `?status=all` adds `past`, the history store's symbols the run does not list, with their listing and last status, only those this feed has released (a status change it has not released is null) (XM9-M1b) |
 | `/api/v1/instruments/{id}` | one definition |
-| `/api/v1/book/{id}` | full depth snapshot with `instSeq` |
+| `/api/v1/book/{id}?orders=` | full depth snapshot with `instSeq`; `orders=true` adds each level's orders (ADR 0032) |
 | `/api/v1/trades/{id}?limit=n` | the last trades kept (13.2), newest first, `n <= trades_kept` |
 | `/api/v1/reference` | index, live forwards, open fixings, last settlements |
 | `/api/v1/marks?includeGreeks=` | the last mark of every instrument, with `instSeq`, and `openInterest` for a future, perpetual or option (XM8-14). `includeGreeks=true` adds to an option's the `greeks` of the WS `mark` (13.8.2; ADR 0024 section 7); a value that is not `true` or `false`, or two of them, is 400 `Unsupported` with `param` |

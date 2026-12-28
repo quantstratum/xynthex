@@ -225,6 +225,9 @@ impl Run {
             cl_ord_id: ClOrdId(s.cl),
             instrument: s.id,
             limit: Ticks(1),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         });
         order
     }

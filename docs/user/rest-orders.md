@@ -501,6 +501,19 @@ or `"greeks":true` on a WebSocket `subscribe` with scope `instruments` or
 curl -s -H "$auth" "$BASE/api/v1/marks?includeGreeks=true" | jq '[.marks[] | select(.greeks)][0]'
 ```
 
+**The book by orders.** `GET /api/v1/book/{id}?orders=true` gives each
+level its `orders`, first to trade first: the `orderId` and the lots it
+shows. Your own orders are there under the `orderId` your reports carry,
+so you can see your place in the queue. To keep it live, add
+`"orders":true` to a WebSocket `subscribe` with scope `instruments` or
+`all`: each level of a `bookSnapshot` or `bookDelta` then carries its
+whole queue, which replaces the one you had. SBE has `Subscribe.orders`
+and the message `BookOrders`.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/book/$ID?orders=true" | jq '.book.levels[0]'
+```
+
 **Units.** Numbers are strings, never JSON numbers. Fills keep the order
 entry units; the positions and the account use cash quanta and decimal
 prices:

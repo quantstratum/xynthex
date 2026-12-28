@@ -702,6 +702,9 @@ mod tests {
             cl_ord_id: ClOrdId(12),
             instrument: InstrumentId(42),
             limit: Ticks(3001),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         });
         let up = v.apply(&rec(1, accepted, Some(as_of(10, 0, OrderStatus::New))));
         assert!(

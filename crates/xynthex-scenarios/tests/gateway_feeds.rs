@@ -283,7 +283,14 @@ impl Client {
                 inst_seq,
                 instrument,
                 levels,
+                queues,
             } => {
+                // ADR 0032: each level's orders sum to its quantity.
+                assert_eq!(levels.len(), queues.len());
+                for ((side, price, qty), queue) in levels.iter().zip(queues) {
+                    let sum: u64 = queue.iter().map(|o| o.qty.0).sum();
+                    assert_eq!(sum, qty.0, "{instrument} {side:?} {price:?}");
+                }
                 assert!(
                     self.defined.contains(instrument),
                     "a delta before its definition"
@@ -1548,6 +1555,9 @@ fn rest_and_ws_read_one_account_snapshot() {
             cl_ord_id: ClOrdId(order),
             instrument,
             limit: Ticks(10_000),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         })
     };
     let fill = |order: u64, instrument, price: u128, qty: u64, fee: i128| {

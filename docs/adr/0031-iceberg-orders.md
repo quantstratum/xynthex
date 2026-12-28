@@ -80,6 +80,7 @@ next order as the one that wrote it.
 
 ## Consequences
 
-- A client learns of a hidden quantity only by trading with it.
+- In the aggregated book a client learns of a hidden quantity only by trading
+  with it. The book by orders shows each refill (ADR 0032).
 - No participant of the simulated market sends iceberg orders yet, so recorded
   runs do not change.

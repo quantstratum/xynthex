@@ -14,10 +14,11 @@ use std::sync::Arc;
 use xynthex_core::orders::Side;
 use xynthex_core::router::InstrumentStatus;
 use xynthex_gateway::feeds::{InstrumentView, MdMessage, ViewState};
+use xynthex_gateway::queues::Queue;
 use xynthex_types::{InstrumentId, InstrumentKind, OptionRight, SimTime, ValidatedSpec};
 
 use crate::wire::{
-    Digits, Digits128, FixingPoint, ForwardPoint, IndexPoint, Level, Published, Server,
+    Digits, Digits128, FixingPoint, ForwardPoint, IndexPoint, Level, LevelOrder, Published, Server,
 };
 
 /// The released view a connection holds.
@@ -409,6 +410,7 @@ impl Mirror {
                         spec: spec.clone(),
                         status: InstrumentStatus::Active,
                         levels: BTreeMap::new(),
+                        queues: BTreeMap::new(),
                         mark: None,
                         open_interest: None,
                         funding: None,
@@ -432,14 +434,19 @@ impl Mirror {
                 inst_seq,
                 instrument,
                 levels,
+                queues,
             } => {
                 if let Some(i) = st.instruments.get_mut(instrument) {
                     i.inst_seq = *inst_seq;
-                    for (side, price, qty) in levels {
+                    for (n, (side, price, qty)) in levels.iter().enumerate() {
+                        let key = (*side, *price);
                         if qty.0 == 0 {
-                            i.levels.remove(&(*side, *price));
+                            i.levels.remove(&key);
+                            i.queues.remove(&key);
                         } else {
-                            i.levels.insert((*side, *price), *qty);
+                            i.levels.insert(key, *qty);
+                            i.queues
+                                .insert(key, queues.get(n).cloned().unwrap_or_default());
                         }
                     }
                 }
@@ -538,15 +545,19 @@ impl Mirror {
             .collect()
     }
 
-    /// The book snapshot of `id`, in parts of at most `part_levels` levels.
+    /// The book snapshot of `id`, in parts of at most `part_levels` levels;
+    /// each level with its orders when `orders` (ADR 0032).
     #[must_use]
-    pub fn book(&self, id: InstrumentId, part_levels: usize) -> Option<Vec<Server>> {
+    pub fn book(&self, id: InstrumentId, part_levels: usize, orders: bool) -> Option<Vec<Server>> {
         let (feed_seq, release_t) = self.release();
         let i = self.state.instruments.get(&id)?;
         let mut bids: Vec<Level> = Vec::new();
         let mut asks: Vec<Level> = Vec::new();
         for ((side, price), qty) in &i.levels {
-            let l = level(*side, price.0, qty.0);
+            let mut l = level(*side, price.0, qty.0);
+            if orders {
+                l.orders = Some(level_orders(i.queues.get(&(*side, *price))));
+            }
             if matches!(side, Side::Buy) {
                 bids.push(l);
             } else {
@@ -665,7 +676,20 @@ fn level(side: Side, price: u128, qty: u64) -> Level {
         side: side_name(side).to_owned(),
         price: Digits128(price),
         qty: Digits(qty),
+        orders: None,
     }
+}
+
+/// The orders of a level on the wire.
+pub(crate) fn level_orders(queue: Option<&Queue>) -> Vec<LevelOrder> {
+    queue
+        .iter()
+        .flat_map(|q| q.iter())
+        .map(|o| LevelOrder {
+            order_id: Digits(o.order.0),
+            qty: Digits(o.qty.0),
+        })
+        .collect()
 }
 
 /// `Buy` is the bid side.
@@ -782,6 +806,7 @@ pub fn frame(m: &MdMessage, feed_seq: Digits, release_t: Digits) -> Server {
             inst_seq,
             instrument,
             levels,
+            queues: _,
         } => Server::BookDelta {
             feed_seq,
             release_t,

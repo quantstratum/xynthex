@@ -46,6 +46,7 @@ use xynthex_types::{
 };
 
 use crate::outbound::{Outbound, OutboundState};
+use crate::queues::{Queue, Queues};
 
 /// The default number of trades kept per instrument (13.2 `trades_kept`).
 pub const TRADES_KEPT: usize = 1_000;
@@ -109,6 +110,9 @@ pub enum MdMessage {
         /// `(side, price, qty)`: every changed bid, then every changed
         /// ask, each in ascending price.
         levels: Vec<(Side, Ticks, Lots)>,
+        /// The orders of each entry of `levels`, in the same order
+        /// (ADR 0032).
+        queues: Vec<Queue>,
     },
     /// One trade, in output order.
     Trade {
@@ -257,6 +261,8 @@ pub struct InstrumentView {
     pub status: InstrumentStatus,
     /// Its book, full depth.
     pub levels: BTreeMap<(Side, Ticks), Lots>,
+    /// The orders of each level of `levels` (ADR 0032).
+    pub queues: BTreeMap<(Side, Ticks), Queue>,
     /// Its last mark.
     pub mark: Option<MarkEvent>,
     /// Its open interest in lots at the last release; `None` for spot.
@@ -310,7 +316,11 @@ enum OiChange {
 pub struct FeedView {
     id: u32,
     filter: FeedFilter,
-    pending: VecDeque<(u64, SimTime, Vec<VenueOutput>)>,
+    /// The outputs read and not released, each `Level` with its queue.
+    pending: VecDeque<(u64, SimTime, Vec<(VenueOutput, Option<Queue>)>)>,
+    /// The queues at the last committed input: never served, only what
+    /// `pending` took of them.
+    queues: Queues,
     /// Position changes of the feed's instruments, by input, not released
     /// yet (XM8-14). Kept apart from `pending`, which also drives the hold
     /// of collateral views (I29): an input with only private outputs
@@ -337,6 +347,7 @@ impl FeedView {
             id: spec.id,
             filter: FeedFilter::new(&spec.set),
             pending: VecDeque::new(),
+            queues: Queues::default(),
             oi_pending: VecDeque::new(),
             positions: BTreeMap::new(),
             state: ViewState::default(),
@@ -381,11 +392,23 @@ impl FeedView {
         t: SimTime,
         outputs: impl IntoIterator<Item = &'a VenueOutput>,
     ) {
-        let mut mine: Vec<VenueOutput> = Vec::new();
+        let mut mine: Vec<(VenueOutput, Option<Queue>)> = Vec::new();
         let mut oi: Vec<OiChange> = Vec::new();
         for o in outputs {
-            if self.filter.admit(o) {
-                mine.push(o.clone());
+            let admitted = self.filter.admit(o);
+            // The orders of another feed's instruments are never entered.
+            let queue = match o {
+                VenueOutput::Core(CoreOutput::Accepted { instrument, .. })
+                    if !self.filter.members().contains(instrument) =>
+                {
+                    None
+                }
+                VenueOutput::Core(CoreOutput::Level(_)) if !admitted => None,
+                VenueOutput::Core(c) => self.queues.apply(c),
+                _ => None,
+            };
+            if admitted {
+                mine.push((o.clone(), queue));
             }
             let member = |id: InstrumentId| self.filter.members().contains(&id);
             match o {
@@ -484,7 +507,8 @@ impl FeedView {
     pub fn release(&mut self, seq: u64, release_t: SimTime) -> Vec<Arc<MdMessage>> {
         self.snapshot = None;
         let mut defs: Vec<MdMessage> = Vec::new();
-        let mut books: BTreeMap<InstrumentId, BTreeMap<(Side, Ticks), Lots>> = BTreeMap::new();
+        let mut books: BTreeMap<InstrumentId, BTreeMap<(Side, Ticks), (Lots, Queue)>> =
+            BTreeMap::new();
         let mut trades: Vec<(SimTime, Trade)> = Vec::new();
         let mut marks: BTreeMap<InstrumentId, (SimTime, MarkEvent)> = BTreeMap::new();
         let mut fundings: BTreeMap<InstrumentId, (SimTime, FundingRecord)> = BTreeMap::new();
@@ -494,7 +518,7 @@ impl FeedView {
             let Some((_, t, outputs)) = self.pending.pop_front() else {
                 break;
             };
-            for out in outputs {
+            for (out, queue) in outputs {
                 match out {
                     VenueOutput::Listed(spec, ..) => {
                         let id = spec.spec().id;
@@ -507,6 +531,7 @@ impl FeedView {
                                 spec: spec.clone(),
                                 status: InstrumentStatus::Active,
                                 levels: BTreeMap::new(),
+                                queues: BTreeMap::new(),
                                 mark: None,
                                 open_interest: (!matches!(
                                     spec.spec().kind,
@@ -528,12 +553,18 @@ impl FeedView {
                     VenueOutput::Core(CoreOutput::Level(d)) => {
                         if let Some(inst) = st.instruments.get_mut(&d.instrument) {
                             let key = (d.side, d.price);
+                            let queue = queue.unwrap_or_default();
                             if d.qty.0 == 0 {
                                 inst.levels.remove(&key);
+                                inst.queues.remove(&key);
                             } else {
                                 inst.levels.insert(key, d.qty);
+                                inst.queues.insert(key, Arc::clone(&queue));
                             }
-                            books.entry(d.instrument).or_default().insert(key, d.qty);
+                            books
+                                .entry(d.instrument)
+                                .or_default()
+                                .insert(key, (d.qty, queue));
                         }
                     }
                     VenueOutput::Core(CoreOutput::Trade(trade)) => {
@@ -631,13 +662,17 @@ impl FeedView {
                 continue;
             };
             inst.inst_seq += 1;
-            let mut levels: Vec<(Side, Ticks, Lots)> =
-                changed.into_iter().map(|((s, p), q)| (s, p, q)).collect();
-            levels.sort_by_key(|(s, p, _)| (matches!(s, Side::Sell), *p));
+            let mut changed: Vec<_> = changed.into_iter().collect();
+            changed.sort_by_key(|((s, p), _)| (matches!(s, Side::Sell), *p));
+            let (levels, queues) = changed
+                .into_iter()
+                .map(|((s, p), (q, queue))| ((s, p, q), queue))
+                .unzip();
             out.push(MdMessage::BookDelta {
                 inst_seq: inst.inst_seq,
                 instrument: id,
                 levels,
+                queues,
             });
         }
         for (t, trade) in trades {

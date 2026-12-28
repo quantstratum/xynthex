@@ -16,10 +16,11 @@
 //!
 //! **Edge state only (D6).** Nothing here creates an ingress item.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use ironsbe_core::decoder::SbeDecoder;
+use ironsbe_core::error::EncodeError;
 use ironsbe_core::header::MessageHeader;
 use xynthex_gateway::feeds::{MdMessage, ViewState};
 use xynthex_gateway::s1::S1;
@@ -210,6 +211,8 @@ struct Request {
     scope: Scope,
     instruments: Vec<u32>,
     subscribe: bool,
+    /// The orders of each level too (ADR 0032).
+    orders: bool,
 }
 
 /// One snapshot step.
@@ -243,6 +246,10 @@ pub struct Session {
     definitions: Option<u64>,
     reference: Option<u64>,
     instruments: BTreeMap<InstrumentId, u64>,
+    /// The subscription to all asked for the orders of each level.
+    orders_all: bool,
+    /// The instruments whose subscription asked for them.
+    orders: BTreeSet<InstrumentId>,
     /// The release being received.
     release: Vec<Arc<MdMessage>>,
     /// Requests waiting for a view, one at a time.
@@ -281,6 +288,8 @@ impl Session {
             definitions: None,
             reference: None,
             instruments: BTreeMap::new(),
+            orders_all: false,
+            orders: BTreeSet::new(),
             release: Vec::new(),
             pending: VecDeque::new(),
             asked: false,
@@ -458,9 +467,13 @@ impl Session {
             Scope::Instruments => {
                 for i in &r.instruments {
                     self.instruments.remove(&InstrumentId(*i));
+                    self.orders.remove(&InstrumentId(*i));
                 }
             }
-            Scope::All => self.all = None,
+            Scope::All => {
+                self.all = None;
+                self.orders_all = false;
+            }
             Scope::Definitions => self.definitions = None,
             Scope::Reference => self.reference = None,
         }
@@ -509,6 +522,14 @@ impl Session {
         };
         let at = view.feed_seq;
         let known = view.instruments.len();
+        if r.orders && matches!(r.scope, Scope::Definitions | Scope::Reference) {
+            let f = self
+                .frames
+                .subscribe_reject(r.id, reason(S1::Unsupported), 0);
+            self.send(&mut out, f);
+            self.next_request(&mut out);
+            return out;
+        }
         match r.scope {
             Scope::Instruments => {
                 // Bounded by the view (as WS): at most `known + 1`
@@ -540,6 +561,12 @@ impl Session {
                     r.instruments.iter().map(|i| InstrumentId(*i)).collect();
                 for i in ids {
                     self.instruments.insert(i, at);
+                    // The last subscribe of an instrument decides.
+                    if r.orders {
+                        self.orders.insert(i);
+                    } else {
+                        self.orders.remove(&i);
+                    }
                     self.job.push_back(Step::Definition(i));
                     self.job.push_back(Step::Book(i));
                 }
@@ -550,6 +577,7 @@ impl Session {
                 let ids: Vec<InstrumentId> = view.instruments.keys().copied().collect();
                 if r.scope == Scope::All {
                     self.all = Some(at);
+                    self.orders_all = r.orders;
                 } else {
                     self.definitions = Some(at);
                 }
@@ -609,6 +637,16 @@ impl Session {
                             }
                             Err(e) => self.send(&mut out, Err(e)),
                         }
+                        if self.wants_orders(i) {
+                            let parts = self.frames.book_orders(
+                                i,
+                                v.inst_seq,
+                                v.queues.iter().map(|((s, p), q)| (*s, *p, q)),
+                                self.cfg.snapshot_part_levels,
+                                r,
+                            );
+                            self.send_all(&mut out, parts);
+                        }
                     }
                 }
                 Step::Reference => {
@@ -643,6 +681,21 @@ impl Session {
             out.extend(self.pump(usize::MAX));
         }
         out
+    }
+
+    fn wants_orders(&self, id: InstrumentId) -> bool {
+        self.orders_all || self.orders.contains(&id)
+    }
+
+    fn send_all(&mut self, out: &mut Vec<Action>, frames: Result<Vec<Vec<u8>>, EncodeError>) {
+        match frames {
+            Ok(frames) => {
+                for f in frames {
+                    self.send(out, Ok(f));
+                }
+            }
+            Err(e) => self.send(out, Err(e)),
+        }
     }
 
     /// One message of the hub's stream.
@@ -692,6 +745,21 @@ impl Session {
                                 }
                             }
                             Err(e) => self.send(&mut out, Err(e)),
+                        }
+                        if let MdMessage::BookDelta {
+                            inst_seq,
+                            instrument,
+                            levels,
+                            queues,
+                        } = &**m
+                            && self.wants_orders(*instrument)
+                        {
+                            let levels =
+                                levels.iter().zip(queues).map(|((s, p, _), q)| (*s, *p, q));
+                            let fs =
+                                self.frames
+                                    .book_orders(*instrument, *inst_seq, levels, parts, r);
+                            self.send_all(&mut out, fs);
                         }
                     }
                 }
@@ -750,7 +818,7 @@ impl Session {
 /// A `Subscribe` or `Unsubscribe`, `None` when it does not decode or names
 /// a scope not listed (13.5: closed on market data).
 fn decode_request(frame: &[u8], subscribe: bool) -> Option<Request> {
-    let (id, scope, ids) = if subscribe {
+    let (id, scope, ids, orders) = if subscribe {
         let d = codec::SubscribeDecoder::decode(frame).ok()?;
         let ids: Vec<u32> = d
             .instruments()
@@ -758,7 +826,7 @@ fn decode_request(frame: &[u8], subscribe: bool) -> Option<Request> {
             .map(|e| e.map(|e| e.instrument()))
             .collect::<Result<_, _>>()
             .ok()?;
-        (d.request_id(), d.scope(), ids)
+        (d.request_id(), d.scope(), ids, d.orders().unwrap_or(0))
     } else {
         let d = codec::UnsubscribeDecoder::decode(frame).ok()?;
         let ids: Vec<u32> = d
@@ -767,13 +835,18 @@ fn decode_request(frame: &[u8], subscribe: bool) -> Option<Request> {
             .map(|e| e.map(|e| e.instrument()))
             .collect::<Result<_, _>>()
             .ok()?;
-        (d.request_id(), d.scope(), ids)
+        (d.request_id(), d.scope(), ids, 0)
     };
     Some(Request {
         id,
         scope: Scope::from_wire(scope)?,
         instruments: ids,
         subscribe,
+        orders: match orders {
+            0 => false,
+            1 => true,
+            _ => return None,
+        },
     })
 }
 
@@ -805,6 +878,24 @@ mod tests {
         };
         b.truncate(n);
         b
+    }
+
+    /// ADR 0032: the orders of each level are asked for with `orders`, 0 or
+    /// 1; a frame of version 5 or older has no such field and asks for none.
+    #[test]
+    fn a_subscribe_before_version_6_asks_for_no_orders() {
+        let mut f = request(true, 1, Scope::All);
+        assert_eq!(decode_request(&f, true).map(|r| r.orders), Some(false));
+        f[8 + 5] = 1;
+        assert_eq!(decode_request(&f, true).map(|r| r.orders), Some(true));
+        f[8 + 5] = 2;
+        assert!(decode_request(&f, true).is_none());
+        // Its block is one byte shorter: blockLength 5, version 5.
+        f.remove(8 + 5);
+        f[..2].copy_from_slice(&5_u16.to_le_bytes());
+        f[6..8].copy_from_slice(&5_u16.to_le_bytes());
+        let r = decode_request(&f, true).expect("an old frame");
+        assert_eq!((r.id, r.orders), (1, false));
     }
 
     fn session() -> Session {

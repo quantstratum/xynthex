@@ -79,6 +79,9 @@ impl Run {
             cl_ord_id: ClOrdId(cl),
             instrument: I,
             limit: Ticks(limit),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         }));
     }
     fn fill(&mut self, order: u64, side: Side, qty: u64) {

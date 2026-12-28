@@ -26,11 +26,17 @@ pub enum ReadError {
 /// A book: `(side, price) -> qty`.
 pub type Book = BTreeMap<(u8, u128), u64>;
 
+/// The orders of a book: `(side, price) -> [(orderId, qty)]`, first to trade
+/// first (ADR 0032).
+pub type BookQueues = BTreeMap<(u8, u128), Vec<(u64, u64)>>;
+
 /// The reader's state.
 #[derive(Debug, Default, Clone)]
 pub struct Reader {
     /// Books per instrument.
     pub books: BTreeMap<u32, Book>,
+    /// The orders of each book, for a subscription that asked for them.
+    pub queues: BTreeMap<u32, BookQueues>,
     /// `instSeq` per instrument.
     pub inst_seq: BTreeMap<u32, u64>,
     /// The feed's `defSeq`.
@@ -109,6 +115,7 @@ impl Reader {
                 let book = self.books.entry(id).or_default();
                 if d.part() == 0 {
                     book.clear();
+                    self.queues.remove(&id);
                 }
                 for l in d.levels().map_err(|_| ReadError::Decode(t))? {
                     let l = l.map_err(|_| ReadError::Decode(t))?;
@@ -131,6 +138,10 @@ impl Reader {
                 for l in d.levels().map_err(|_| ReadError::Decode(t))? {
                     let l = l.map_err(|_| ReadError::Decode(t))?;
                     let key = (l.side(), ticks_of(&l.price()));
+                    // Its orders, if asked for, follow in `BookOrders`.
+                    if let Some(q) = self.queues.get_mut(&id) {
+                        q.remove(&key);
+                    }
                     if l.qty() == 0 {
                         book.remove(&key);
                     } else {
@@ -138,6 +149,22 @@ impl Reader {
                     }
                 }
                 self.live.push((d.feed_seq(), d.release_t()));
+            }
+            codec::BookOrdersDecoder::TEMPLATE_ID => {
+                let d = dec!(codec::BookOrdersDecoder, frame);
+                let id = d.instrument();
+                let at = self.inst_seq.get(&id).copied().unwrap_or(0);
+                if d.inst_seq() != at {
+                    return Err(ReadError::Gap("orders instSeq", at, d.inst_seq()));
+                }
+                let queues = self.queues.entry(id).or_default();
+                for o in d.orders().map_err(|_| ReadError::Decode(t))? {
+                    let o = o.map_err(|_| ReadError::Decode(t))?;
+                    queues
+                        .entry((o.side(), ticks_of(&o.price())))
+                        .or_default()
+                        .push((o.order_id(), o.qty()));
+                }
             }
             codec::TradeDecoder::TEMPLATE_ID => {
                 let d = dec!(codec::TradeDecoder, frame);

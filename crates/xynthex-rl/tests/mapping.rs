@@ -67,6 +67,9 @@ fn accepted(view: &mut AccountView, commands: &[AgentCommand], first: u64) -> Ve
                 cl_ord_id: *cl,
                 instrument: *instrument,
                 limit: Ticks(1),
+                side: xynthex_core::orders::Side::Buy,
+                qty: xynthex_types::Lots(1),
+                display: None,
             }));
             ids.push(order);
         }

@@ -20,7 +20,7 @@ use xynthex_gateway::feeds::{MdMessage, ViewState};
 use xynthex_types::{AccountId, InstrumentId, SimTime};
 
 use crate::config::{Role, Tokens};
-use crate::view::{Mirror, frame, instrument_of};
+use crate::view::{Mirror, frame, instrument_of, level_orders};
 use crate::wire::{Client, Digits, PROTOCOL_VERSION, Published, Scope, Server};
 
 /// What the server must do after a call.
@@ -96,6 +96,10 @@ pub struct Session {
     greeks_all: bool,
     /// The instruments whose subscription asked for Greeks.
     greeks: BTreeSet<InstrumentId>,
+    /// The subscription to `all` asked for the orders of each level.
+    orders_all: bool,
+    /// The instruments whose subscription asked for them.
+    orders: BTreeSet<InstrumentId>,
     release: Vec<Arc<MdMessage>>,
     deferred: VecDeque<Client>,
     sent_since_tick: bool,
@@ -133,6 +137,8 @@ impl Session {
             instruments: BTreeSet::new(),
             greeks_all: false,
             greeks: BTreeSet::new(),
+            orders_all: false,
+            orders: BTreeSet::new(),
             release: Vec::new(),
             deferred: VecDeque::new(),
             sent_since_tick: false,
@@ -190,6 +196,29 @@ impl Session {
             *greeks = crate::greeks::mark(&view.spec, mark);
         }
         s
+    }
+
+    fn wants_orders(&self, id: InstrumentId) -> bool {
+        self.orders_all || self.orders.contains(&id)
+    }
+
+    /// The frame of `m`; a `bookDelta` with the orders of each level when
+    /// its subscription asked for them (ADR 0032).
+    fn live_frame(&self, m: &MdMessage, feed_seq: Digits, release_t: Digits) -> Server {
+        let mut f = frame(m, feed_seq, release_t);
+        if let (
+            Server::BookDelta { levels, .. },
+            MdMessage::BookDelta {
+                instrument, queues, ..
+            },
+        ) = (&mut f, m)
+            && self.wants_orders(*instrument)
+        {
+            for (n, l) in levels.iter_mut().enumerate() {
+                l.orders = Some(level_orders(queues.get(n)));
+            }
+        }
+        f
     }
 
     /// A perpetual's `mark` with its predicted funding (13.8.2; QA item
@@ -351,7 +380,8 @@ impl Session {
                     MdMessage::Mark { mark, .. } => Some(mark),
                     _ => None,
                 };
-                self.send_mark(&mut out, frame(m, feed_seq, release_t), live);
+                let f = self.live_frame(m, feed_seq, release_t);
+                self.send_mark(&mut out, f, live);
             }
         }
         self.serve(&mut out);
@@ -445,7 +475,9 @@ impl Session {
                 // The book, then the last mark and funding rate at the
                 // book's `instSeq` (13.8.2).
                 Step::Book(i) => {
-                    let mut frames = mirror.book(i, parts).unwrap_or_default();
+                    let mut frames = mirror
+                        .book(i, parts, self.wants_orders(i))
+                        .unwrap_or_default();
                     if !frames.is_empty() {
                         frames.extend(mirror.last_values(i));
                     }
@@ -495,6 +527,21 @@ impl Session {
             Client::Subscribe {
                 id,
                 scope: Scope::Definitions | Scope::Reference,
+                orders: true,
+                ..
+            } => self.send(
+                out,
+                Server::Error {
+                    reason: "Unsupported:orders".to_owned(),
+                    id: Some(id),
+                    instrument: None,
+                    req_id: None,
+                    cl_ord_id: None,
+                },
+            ),
+            Client::Subscribe {
+                id,
+                scope: Scope::Definitions | Scope::Reference,
                 greeks: true,
                 ..
             } => self.send(
@@ -512,6 +559,7 @@ impl Session {
                 scope,
                 instruments,
                 greeks,
+                orders,
             } => match scope {
                 Scope::Instruments => {
                     // Bounded by the view: at most `known + 1`
@@ -561,6 +609,11 @@ impl Session {
                         } else {
                             self.greeks.remove(&i);
                         }
+                        if orders {
+                            self.orders.insert(i);
+                        } else {
+                            self.orders.remove(&i);
+                        }
                         self.job.push_back(Step::Definition(i));
                         self.job.push_back(Step::Book(i));
                     }
@@ -571,6 +624,7 @@ impl Session {
                     if scope == Scope::All {
                         self.all = true;
                         self.greeks_all = greeks;
+                        self.orders_all = orders;
                     } else {
                         self.definitions = true;
                     }
@@ -614,11 +668,13 @@ impl Session {
                         for i in instruments {
                             self.instruments.remove(&InstrumentId(i));
                             self.greeks.remove(&InstrumentId(i));
+                            self.orders.remove(&InstrumentId(i));
                         }
                     }
                     Scope::All => {
                         self.all = false;
                         self.greeks_all = false;
+                        self.orders_all = false;
                     }
                     Scope::Definitions => self.definitions = false,
                     Scope::Reference => self.reference = false,
@@ -664,6 +720,16 @@ mod tests {
 
     const PERP: InstrumentId = InstrumentId(1);
 
+    fn queue(orders: &[(u64, u64)]) -> xynthex_gateway::queues::Queue {
+        orders
+            .iter()
+            .map(|(order, qty)| xynthex_gateway::queues::QueuedOrder {
+                order: xynthex_types::OrderId(*order),
+                qty: Lots(*qty),
+            })
+            .collect()
+    }
+
     /// A feed view at a release with the perpetual's book, its last mark
     /// and its last funding rate, at `instSeq` 7.
     fn state() -> ViewState {
@@ -688,6 +754,7 @@ mod tests {
             spec: spec.validate(CashQuantum::MICRO).expect("spec"),
             status: InstrumentStatus::Active,
             levels: BTreeMap::from([((Side::Buy, Ticks(100)), Lots(2))]),
+            queues: BTreeMap::from([((Side::Buy, Ticks(100)), queue(&[(7, 2)]))]),
             mark: Some(MarkEvent {
                 instrument: PERP,
                 t,
@@ -778,6 +845,102 @@ mod tests {
             frames[1].get("predictedFunding").is_none(),
             "no funding terms, no prediction: {}",
             frames[1]
+        );
+    }
+
+    /// ADR 0032: every level carries its orders for the subscription that
+    /// asked, in the snapshot and live; without `orders` the frame is as
+    /// before, and the last subscribe of an instrument decides.
+    #[test]
+    fn a_level_carries_its_orders_when_asked() {
+        let tokens = Tokens::new([("op".to_owned(), Role::Operator { feed: 1 })]).expect("tokens");
+        let mut session = Session::new(
+            SessionConfig {
+                heartbeat_ms: 1_000,
+                snapshot_part_levels: 16,
+                trades_kept: 10,
+                run: RunInfo {
+                    run_id: "r".to_owned(),
+                    cash_decimals: 6,
+                    xyz_quantum: Published::new("0.001").expect("decimal"),
+                    clock: None,
+                    economics: None,
+                    funding: None,
+                },
+            },
+            Arc::new(tokens),
+        );
+        let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"op"}"#);
+        let _ = session.on_snapshot(state());
+        let books = |actions: &[Action]| -> Vec<serde_json::Value> {
+            actions
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Send(f) => serde_json::from_str::<serde_json::Value>(&f.to_json()).ok(),
+                    _ => None,
+                })
+                .filter(|v| matches!(v["type"].as_str(), Some("bookSnapshot" | "bookDelta")))
+                .map(|v| v["levels"].clone())
+                .collect()
+        };
+        let mut inst_seq = 7;
+        let mut live = |session: &mut Session| {
+            inst_seq += 1;
+            let mut out = session.on_hub(Arc::new(MdMessage::BookDelta {
+                inst_seq,
+                instrument: PERP,
+                levels: vec![
+                    (Side::Buy, Ticks(100), Lots(5)),
+                    (Side::Sell, Ticks(102), Lots(0)),
+                ],
+                queues: vec![queue(&[(7, 2), (9, 3)]), queue(&[])],
+            }));
+            out.extend(session.on_hub(Arc::new(MdMessage::ReleaseEnd {
+                feed_seq: inst_seq,
+                release_t: SimTime(inst_seq),
+            })));
+            out
+        };
+        let ask = |session: &mut Session, text: &str| {
+            let mut out = session.on_client(text);
+            out.extend(session.pump_all());
+            out
+        };
+        let asked =
+            r#"{"type":"subscribe","id":1,"scope":"instruments","instruments":[1],"orders":true}"#;
+        assert_eq!(
+            books(&ask(&mut session, asked)),
+            [serde_json::json!([
+                {"side": "bid", "price": "100", "qty": "2", "orders": [{"orderId": "7", "qty": "2"}]}
+            ])]
+        );
+        assert_eq!(
+            books(&live(&mut session)),
+            [serde_json::json!([
+                {"side": "bid", "price": "100", "qty": "5",
+                 "orders": [{"orderId": "7", "qty": "2"}, {"orderId": "9", "qty": "3"}]},
+                {"side": "ask", "price": "102", "qty": "0", "orders": []}
+            ])]
+        );
+        let plain = r#"{"type":"subscribe","id":2,"scope":"instruments","instruments":[1]}"#;
+        assert_eq!(
+            books(&ask(&mut session, plain)),
+            [serde_json::json!([{"side": "bid", "price": "100", "qty": "5"}])]
+        );
+        assert_eq!(books(&live(&mut session))[0][0].get("orders"), None);
+        // A later snapshot comes from the connection's own view.
+        assert_eq!(
+            books(&ask(&mut session, asked))[0][0]["orders"][1]["orderId"],
+            "9"
+        );
+        let refused = ask(
+            &mut session,
+            r#"{"type":"subscribe","id":3,"scope":"reference","orders":true}"#,
+        );
+        assert!(
+            matches!(&refused[..], [Action::Send(Server::Error { reason, .. })]
+                if reason == "Unsupported:orders"),
+            "{refused:?}"
         );
     }
 
@@ -1011,6 +1174,7 @@ mod tests {
                 (Side::Buy, Ticks(101), Lots(1)),
                 (Side::Sell, Ticks(102), Lots(1)),
             ],
+            queues: vec![queue(&[(8, 1)]), queue(&[(9, 1)])],
         });
         let t = SimTime(8 * HOUR + 1);
         let mark = Arc::new(MdMessage::Mark {

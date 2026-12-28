@@ -240,6 +240,10 @@ fn core(o: &CoreOutput, out: Out<'_>) -> R {
             cl_ord_id,
             instrument,
             limit,
+            // Derived from the order's own record, as a fill's fee.
+            side: _,
+            qty: _,
+            display: _,
         } => {
             tag(out, 1)?;
             order.encode(out)?;

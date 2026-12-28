@@ -59,6 +59,9 @@ fn a_feed_does_not_change_an_agents_report_latency() {
                     cl_ord_id: ClOrdId(n + 1),
                     instrument: I,
                     limit: Ticks(100),
+                    side: xynthex_core::orders::Side::Buy,
+                    qty: xynthex_types::Lots(1),
+                    display: None,
                 },
                 level(Side::Buy, 100, n + 1),
             ];
@@ -188,6 +191,9 @@ fn reports_go_to_the_owner_of_the_order() {
             cl_ord_id: ClOrdId(1),
             instrument: I,
             limit: Ticks(1),
+            side: xynthex_core::orders::Side::Buy,
+            qty: xynthex_types::Lots(1),
+            display: None,
         },
         level(Side::Buy, 1, 1),
         CoreOutput::Done {
