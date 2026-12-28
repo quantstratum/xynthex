@@ -2482,7 +2482,8 @@ pub struct BadConfigFile(pub &'static str);
 /// minutes), `rm3_days` (with `length` in days), `rm3`, `b4` and
 /// `continuous` (XM9-M4; an optional `length` in days, none for a run
 /// with no end in practice).
-/// `seconds` and `short` run with [`MarketProfile::LAYERED`] (XM8-26): a
+/// `seconds` and `short` run with
+/// [`MarketProfile::LAYERED`](crate::rfull::MarketProfile::LAYERED) (XM8-26): a
 /// live market a trader can read, several makers on every linear book
 /// resting depth at different distances from the mark, and an option
 /// surface at the fundamental's volatility. A feed's
