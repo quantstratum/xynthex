@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- FIX: a `TestRequest` with no `TestReqID (112)`, and an application message with `PossDupFlag (43)` `Y` whose
+  `OrigSendingTime (122)` is missing or after its `SendingTime`, get a session `Reject`; they used to be taken (QA
+  P27).
+
 ## [1.2.83] - 2026-12-28
 
 ### Added

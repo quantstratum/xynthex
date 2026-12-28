@@ -908,6 +908,62 @@ pub fn close_reason_of(reason: Option<&FixClose>) -> CloseReason {
     }
 }
 
+const SENDING_TIME: u32 = 52;
+const POSS_DUP_FLAG: u32 = 43;
+const TEST_REQ_ID: u32 = 112;
+const ORIG_SENDING_TIME: u32 = 122;
+
+/// `SessionRejectReason (373)`: a required tag is missing.
+const REQUIRED_TAG_MISSING: u32 = 1;
+/// `SessionRejectReason (373)`: a tag has no value.
+const TAG_WITHOUT_VALUE: u32 = 4;
+/// `SessionRejectReason (373)`: a `SendingTime` accuracy problem.
+const SENDING_TIME_ACCURACY: u32 = 10;
+
+/// Refuses a `TestRequest (1)` with no `TestReqID (112)`: the engine would
+/// answer a Heartbeat that names no request (QA P27).
+fn test_request_id(message: &RawMessage<'_>) -> Result<(), RejectReason> {
+    if message.msg_type().as_str() != "1" {
+        return Ok(());
+    }
+    let (code, text) = match message.get_field_str(TEST_REQ_ID) {
+        None => (REQUIRED_TAG_MISSING, "required tag missing"),
+        Some("") => (TAG_WITHOUT_VALUE, "tag specified without a value"),
+        Some(_) => return Ok(()),
+    };
+    Err(RejectReason::new(code, text).with_ref_tag(TEST_REQ_ID))
+}
+
+/// Refuses an application message that says it may be a duplicate
+/// (`PossDupFlag (43)` `Y`) without the time it was first sent
+/// (`OrigSendingTime (122)`), or with one after its `SendingTime (52)` (QA
+/// P27). One below the expected number never comes here: the engine drops it.
+fn possible_duplicate(message: &RawMessage<'_>) -> Result<(), RejectReason> {
+    if message.get_field_str(POSS_DUP_FLAG) != Some("Y") {
+        return Ok(());
+    }
+    // `YYYYMMDD-HH:MM:SS[.fraction]` sorts as text without the fraction's
+    // trailing zeros.
+    let time = |tag| {
+        message.get_field_str(tag).map(|v| {
+            if v.contains('.') {
+                v.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                v
+            }
+        })
+    };
+    let (code, text) = match (time(ORIG_SENDING_TIME), time(SENDING_TIME)) {
+        (None, _) => (REQUIRED_TAG_MISSING, "required tag missing"),
+        (Some(first), Some(now)) if first > now => (
+            SENDING_TIME_ACCURACY,
+            "OrigSendingTime is after SendingTime",
+        ),
+        _ => return Ok(()),
+    };
+    Err(RejectReason::new(code, text).with_ref_tag(ORIG_SENDING_TIME))
+}
+
 #[async_trait]
 impl Application for FixApp {
     async fn on_create(&self, _session_id: &SessionId) {}
@@ -936,7 +992,7 @@ impl Application for FixApp {
         // context: admin messages inside an established session come from
         // the engine's reactor task, where the context is not set.
         if message.msg_type().as_str() != "A" {
-            return Ok(());
+            return test_request_id(message);
         }
         // A Logon outside a connection task (no context) is refused: fail
         // closed (review L1).
@@ -960,6 +1016,7 @@ impl Application for FixApp {
         message: &RawMessage<'_>,
         session_id: &SessionId,
     ) -> Result<(), RejectReason> {
+        possible_duplicate(message)?;
         self.on_app(message, session_id).await;
         Ok(())
     }
