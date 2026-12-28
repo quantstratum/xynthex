@@ -220,6 +220,8 @@ interface RowProps {
    * Plain values, not an object, so the row's memo holds.
    */
   forwardBelow?: boolean;
+  /** `forward` is the price the expiry settled at (QA N158). */
+  settled?: boolean;
   /** With `forwardBelow`: the index the line's label shows (null elsewhere). */
   forwardIndex?: PublishedDecimal | null;
   /** With `forwardBelow`: the next strike shown, under the line (null after the last). */
@@ -260,7 +262,14 @@ function SideCells({
   onTrade,
 }: Omit<
   RowProps,
-  'row' | 'atm' | 'forwardBelow' | 'forwardIndex' | 'nextStrike' | 'forwardEdge' | 'forwardDetail'
+  | 'row'
+  | 'atm'
+  | 'settled'
+  | 'forwardBelow'
+  | 'forwardIndex'
+  | 'nextStrike'
+  | 'forwardEdge'
+  | 'forwardDetail'
 > & {
   i: Instrument | null;
   side: 'call' | 'put';
@@ -418,7 +427,15 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
   useStoreKey(store, 'connection');
   useAccount(orders.account, 'positions');
   const selected = p.selected !== null && (p.selected === c || p.selected === q);
-  const { forwardBelow, forwardIndex, nextStrike, forwardEdge: edge, forwardDetail, ...cells } = p;
+  const {
+    settled,
+    forwardBelow,
+    forwardIndex,
+    nextStrike,
+    forwardEdge: edge,
+    forwardDetail,
+    ...cells
+  } = p;
   const fwd = forwardBelow === true ? p.forward : null;
   // The ATM strike cell names the forward line's detail when one is drawn.
   const detail = p.atm ? (forwardDetail ?? undefined) : undefined;
@@ -435,10 +452,12 @@ const StrikeRow = memo(function StrikeRow(p: RowProps) {
         title={
           fwd === null
             ? undefined
-            : forwardLabel(fwd, row.strike, {
-                index: forwardIndex ?? null,
-                next: nextStrike ?? null,
-              }).title
+            : forwardLabel(
+                fwd,
+                row.strike,
+                { index: forwardIndex ?? null, next: nextStrike ?? null },
+                settled,
+              ).title
         }
       >
         {p.atm ? (
@@ -1219,8 +1238,13 @@ export const TermStructure = memo(function TermStructure({
   useStoreKey(store, 'reference');
   const index = store.indexValue()?.value ?? null;
   const points = expiries.map((e) => {
-    const f = store.forward(e)?.value ?? null;
-    return { e, f, iv: atmIv(store, chainRows(list, e), f, now) };
+    const f = store.strikeCentre(e);
+    return {
+      e,
+      f,
+      settled: store.settlement(e) !== null,
+      iv: atmIv(store, chainRows(list, e), f, now),
+    };
   });
   const days = (e: bigint) => {
     const d = now === null ? null : exactDiv(exactInt(e - now), exactInt(86_400_000_000_000n), 2);
@@ -1282,9 +1306,12 @@ export const TermStructure = memo(function TermStructure({
                 {points.map((p) => (
                   <tr key={p.e.toString()} data-selected={p.e === chosen}>
                     <td className={ui.text}>{formatExpiryShort(p.e)}</td>
-                    <td>{p.f === null ? '—' : showPublished(p.f, 2)}</td>
                     <td>
-                      {p.f === null || index === null
+                      {p.settled && <span className={styles.settledWord}>Settled </span>}
+                      {p.f === null ? '—' : showPublished(p.f, 2)}
+                    </td>
+                    <td>
+                      {p.f === null || index === null || p.settled
                         ? '—'
                         : (() => {
                             const b = exactSub(exact(p.f), exact(index));
@@ -1506,7 +1533,9 @@ export function CompactChain({
   const [picked, setPicked] = useState<bigint>(expiry);
   const chosen = expiries.includes(picked) ? picked : (expiries[0] ?? null);
   const [windowAt, setWindowAt] = useState(0);
-  const forward = chosen === null ? null : (store.forward(chosen)?.value ?? null);
+  const settled = chosen !== null && store.settlement(chosen) !== null;
+  const forward = chosen === null ? null : store.strikeCentre(chosen);
+  useSettlement(market, chosen, now);
   const index = store.indexValue()?.value ?? null;
   const cache = useMemo(() => new Map<string, ChainRow>(), []);
   const rows = useStableRows(cache, list, chosen);
@@ -1608,6 +1637,7 @@ export function CompactChain({
                 Strike
                 <ForwardTag
                   forward={fAfter < 0 ? null : forward}
+                  settled={settled}
                   strike={shown[fAfter]?.strike ?? null}
                   index={index}
                   next={underLine}
@@ -1634,6 +1664,7 @@ export function CompactChain({
                 row={r}
                 forward={forward}
                 forwardBelow={n === fAfter}
+                settled={settled}
                 forwardIndex={n === fAfter ? index : null}
                 nextStrike={n === fAfter ? underLine : null}
                 forwardEdge={
@@ -1652,7 +1683,7 @@ export function CompactChain({
         </table>
       </div>
       {shown.length === 0 && rows.length > 0 && (
-        <p className={ui.empty}>Waiting for the forward to place the strikes.</p>
+        <p className={ui.empty}>{waitingText(chosen, now)}</p>
       )}
     </section>
   );
@@ -1715,7 +1746,9 @@ export function OptionsChain({
     keep({ ...prefs, window: WINDOWS[w]?.id ?? 'atm6' });
   };
   const [contractOpen, setContractOpen] = useState(true);
-  const forward = chosen === null ? null : (store.forward(chosen)?.value ?? null);
+  const settled = chosen !== null && store.settlement(chosen) !== null;
+  const forward = chosen === null ? null : store.strikeCentre(chosen);
+  useSettlement(market, chosen, now);
   const tableRef = usePricesInView(
     `${String(chosen)} ${columns.join(' ')} ${String(windowAt)} ${String(forward !== null)}`,
   );
@@ -1795,7 +1828,7 @@ export function OptionsChain({
     return er[
       atmIndex(
         er.map((r) => r.strike),
-        store.forward(e)?.value ?? null,
+        store.strikeCentre(e),
       )
     ];
   });
@@ -1905,6 +1938,7 @@ export function OptionsChain({
                     Strike
                     <ForwardTag
                       forward={fAfter < 0 ? null : forward}
+                      settled={settled}
                       strike={shown[fAfter]?.strike ?? null}
                       index={index}
                       next={underLine}
@@ -1936,6 +1970,7 @@ export function OptionsChain({
                     row={r}
                     forward={forward}
                     forwardBelow={n === fAfter}
+                    settled={settled}
                     forwardIndex={n === fAfter ? index : null}
                     nextStrike={n === fAfter ? underLine : null}
                     forwardEdge={
@@ -1954,12 +1989,12 @@ export function OptionsChain({
             </table>
           </div>
           {shown.length === 0 && rows.length > 0 && (
-            <p className={ui.empty}>Waiting for the forward to place the strikes.</p>
+            <p className={ui.empty}>{waitingText(chosen, now)}</p>
           )}
           <div className={styles.legendRow}>
             <span>
               <span className={styles.swatch} data-kind="itm" />
-              In the money (vs forward)
+              In the money (vs {settled ? 'settlement' : 'forward'})
             </span>
             <span>
               <span className={styles.swatch} data-kind="atm" />
@@ -2043,6 +2078,21 @@ export function OptionsChain({
   );
 }
 
+/** Asks for the settlement price of a past expiry the stream did not give (QA N158). */
+function useSettlement(market: MarketClient, expiry: bigint | null, now: bigint | null): void {
+  const missing =
+    expiry !== null && now !== null && expiry <= now && market.store.settlement(expiry) === null;
+  useEffect(() => {
+    if (missing) market.readSettlement(expiry);
+  }, [market, expiry, missing]);
+}
+
+/** Why no strike is shown yet: a past expiry waits for the price it settled at. */
+const waitingText = (expiry: bigint | null, now: bigint | null): string =>
+  expiry !== null && now !== null && expiry <= now
+    ? 'Waiting for the settlement price to place the strikes.'
+    : 'Waiting for the forward to place the strikes.';
+
 /** What the forward line between two strikes says: the index, and the strike under the line. */
 export interface ForwardLine {
   readonly index: PublishedDecimal | null;
@@ -2060,6 +2110,8 @@ export function forwardLabel(
   forward: PublishedDecimal,
   strike: PublishedDecimal,
   line: ForwardLine,
+  /** The expiry has settled: the figure is its settlement price. */
+  settled = false,
 ): { text: string; aria: string; title: string } {
   const f = showPublished(forward, 2);
   const index = line.index === null ? null : showPublished(line.index, 2);
@@ -2068,6 +2120,12 @@ export function forwardLabel(
     line.next === null
       ? `above strike ${k}`
       : `between strikes ${k} and ${showPublished(line.next, decimalsOf(line.next))}`;
+  if (settled)
+    return {
+      text: `S ${f}`,
+      aria: `settled at ${f}, ${where}`,
+      title: `Settled at ${f}: the line ${where}`,
+    };
   return {
     text: `F ${f}`,
     aria: `forward ${f}${index === null ? '' : `, index ${index}`}, ${where}`,
@@ -2082,12 +2140,14 @@ export function forwardLabel(
  */
 const ForwardTag = memo(function ForwardTag({
   forward,
+  settled,
   strike,
   index,
   next,
   detailId,
 }: {
   forward: PublishedDecimal | null;
+  settled: boolean;
   /** The last strike shown before the line, or null with no line. */
   strike: PublishedDecimal | null;
   index: PublishedDecimal | null;
@@ -2098,7 +2158,7 @@ const ForwardTag = memo(function ForwardTag({
 }) {
   if (forward === null || strike === null)
     return <span className={styles.forwardTag} aria-hidden="true" />;
-  const l = forwardLabel(forward, strike, { index, next });
+  const l = forwardLabel(forward, strike, { index, next }, settled);
   return (
     <span
       className={styles.forwardTag}

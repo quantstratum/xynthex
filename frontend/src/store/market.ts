@@ -223,6 +223,8 @@ export class MarketStore {
   private endedAt: bigint | null = null;
   private readonly indexSeries: Point[] = [];
   private readonly forwards = new Map<bigint, Point>();
+  /** The settlement price of each expiry settled in this run, as far as this client knows. */
+  private readonly settlements = new Map<bigint, PublishedDecimal>();
   /** The first mark seen of each instrument in this run (one per instrument: bounded by the listing). */
   private readonly firstMarks = new Map<InstrumentId, FirstMark>();
   private ended = false;
@@ -567,6 +569,23 @@ export class MarketStore {
     return this.forwards.get(expiry) ?? null;
   }
 
+  /** The price an expiry settled at, or `null` (live, or not known yet). */
+  settlement(expiry: bigint): PublishedDecimal | null {
+    return this.settlements.get(expiry) ?? null;
+  }
+
+  /** What places an expiry's strikes: the price it settled at, or its live forward. */
+  strikeCentre(expiry: bigint): PublishedDecimal | null {
+    return this.settlement(expiry) ?? this.forward(expiry)?.value ?? null;
+  }
+
+  /** An expiry's settlement price: it has no forward any more (QA N158). */
+  settle(expiry: bigint, price: PublishedDecimal): void {
+    this.settlements.set(expiry, price);
+    this.forwards.delete(expiry);
+    this.notify('reference');
+  }
+
   indexHistory(): readonly Point[] {
     return this.indexSeries;
   }
@@ -631,6 +650,7 @@ export class MarketStore {
     this.simTime = null;
     this.indexSeries.length = 0;
     this.forwards.clear();
+    this.settlements.clear();
     this.ended = false;
     this.endedAt = null;
     this.sortedCache = null;
@@ -1066,8 +1086,11 @@ export class MarketStore {
         this.forwards.set(m.expiry, { t: m.eventT, value: m.value });
         this.notify('reference');
         return;
-      case 'fixing':
       case 'settlement':
+        if (!this.acceptRef(m.refSeq)) return;
+        this.settle(m.expiry, m.price);
+        return;
+      case 'fixing':
         // Not shown in X-M4 (plan row 18 names index, marks and funding);
         // the counter must still advance.
         this.acceptRef(m.refSeq);

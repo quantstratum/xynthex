@@ -477,6 +477,9 @@
 .termTable td:first-child {
   text-align: left;
 }
+.settledWord {
+  color: var(--text-secondary);
+}
 .termTable tr[data-selected='true'] td {
   background: var(--accent-subtle);
   color: var(--accent-text);

@@ -498,7 +498,9 @@ function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint 
   const expiries = useMemo(() => optionExpiries(list), [list]);
   const rows = expiry === null ? [] : chainRows(list, expiry);
   const index = store.indexValue();
-  const forward = expiry === null ? null : (store.forward(expiry)?.value ?? null);
+  // A settled expiry has no forward: the price it settled at takes its place (QA N158).
+  const settled = expiry !== null && store.settlement(expiry) !== null;
+  const forward = expiry === null ? null : store.strikeCentre(expiry);
   const iv = expiry === null ? null : atmIv(store, rows, forward, now);
   const under = list.find((i) => i.kind === 'Option')?.underlying ?? 'XYZ';
   const label = expiry === null ? '' : ` ${formatExpiryShort(expiry)}`;
@@ -524,8 +526,12 @@ function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint 
         {index === null ? '—' : showPublished(index.value, 2)}
       </Stat>
       <Stat
-        label={`Forward${label}`}
-        {...(forward === null ? {} : { title: `Forward${label} ${showPublished(forward, 2)}` })}
+        label={`${settled ? 'Settled' : 'Forward'}${label}`}
+        {...(forward === null
+          ? {}
+          : {
+              title: `${settled ? 'Settled' : 'Forward'}${label} ${showPublished(forward, 2)}`,
+            })}
       >
         {forward === null ? '—' : showPublished(forward, 2)}
       </Stat>

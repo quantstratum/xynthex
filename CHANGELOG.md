@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Web: once an expiry settles, Chain says "Settled" with its settlement price where it said "Forward", and its basis is
+  "—". It kept the last forward and gave a basis against the index of now. A page opened after the expiry reads the
+  price and shows the strikes; it waited for a forward that never came (QA N158).
+
 ## [1.2.85] - 2026-12-28
 
 ### Changed
