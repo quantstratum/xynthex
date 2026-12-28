@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.80] - 2026-12-28
+
 ### Added
 
 - WebSocket: option Greeks when you ask for them. `greeks: true` on the account `subscribe` adds them to your option
