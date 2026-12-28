@@ -1296,6 +1296,10 @@ fn the_openapi_document_describes_the_real_answers() {
         ),
         ("/api/v1/reference", "/api/v1/reference".to_owned()),
         ("/api/v1/marks", "/api/v1/marks".to_owned()),
+        (
+            "/api/v1/marks",
+            "/api/v1/marks?includeGreeks=true".to_owned(),
+        ),
         ("/api/v1/candles/{key}", format!("/api/v1/candles/{symbol}")),
         (
             "/api/v1/candles/{key}",
@@ -1368,6 +1372,19 @@ fn the_openapi_document_describes_the_real_answers() {
         marks["marks"].as_array().is_some_and(|m| !m.is_empty()),
         "marks"
     );
+    // `includeGreeks` adds each option's Greeks and nothing else.
+    assert!(
+        marks["marks"]
+            .as_array()
+            .is_some_and(|m| m.iter().all(|r| r.get("greeks").is_none())),
+        "{marks}"
+    );
+    for bad in ["yes", "true&includeGreeks=true"] {
+        let url = format!("/api/v1/marks?includeGreeks={bad}");
+        let (code, body) = http(addr, &url);
+        assert_eq!((code, body["param"].as_str()), (400, Some("includeGreeks")));
+        conforms(&doc, "/api/v1/marks", 400, &body);
+    }
 
     // The error answers.
     for (path, url, token, want) in [

@@ -379,6 +379,15 @@ curl -s -H "$auth" "$BASE/api/v1/account" | jq '{seq, positionCount, collateral,
   of the WebSocket `collateral` message and of `GET /api/v1/positions`.
   To follow equity and margin, compare `collateral.seq`; to follow
   orders and fills, the top level `seq`.
+- **Right after a fill.** The collateral view is computed with the
+  marks, about once per simulated second, so for up to about a second at
+  speed 1 the `collateral` here and all of `GET /api/v1/positions` can
+  be from before a fill you already have. Do not take a missing position
+  for an order that did not trade: the order's answer says what filled.
+  The view includes a fill once its `seq` (`collateral.seq` here, `seq`
+  in `/positions`) is greater than the `seq` of the `fill` report.
+  `positionCount` does not wait for it. A `seq` compares only within
+  one run.
 
 `GET /api/v1/positions` lists your open positions, in instrument order,
 from your last collateral view; `seq` and `t` are that view's, so when
@@ -458,8 +467,22 @@ Errors); a query parameter the route does not know is ignored, so a
 typo in its name is not an error: check the spelling if a filter seems
 to do nothing.
 
-The WebSocket account view sends the same rows, without `im`, `mm` and
-Greeks, in each `collateral` message as `positions`.
+The WebSocket account view sends the same rows, without `im` and `mm`,
+in each `collateral` message as `positions`. Subscribe with
+`{"type":"subscribe","id":1,"scope":"account","greeks":true}` and its
+option rows carry `greeks` too, and the message the totals per
+underlying.
+
+**Greeks of the market.** The options you do not hold have theirs on the
+marks, per unit of the underlying: `GET /api/v1/marks?includeGreeks=true`,
+or `"greeks":true` on a WebSocket `subscribe` with scope `instruments` or
+`all`, which adds `greeks` (`forward`, `iv`, `delta`, `gamma`, `vega`,
+`theta`) to each option's `mark`. A server older than 1.2.80 answers a
+`subscribe` with `greeks` by `error` `Unsupported`.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/marks?includeGreeks=true" | jq '[.marks[] | select(.greeks)][0]'
+```
 
 **Units.** Numbers are strings, never JSON numbers. Fills keep the order
 entry units; the positions and the account use cash quanta and decimal

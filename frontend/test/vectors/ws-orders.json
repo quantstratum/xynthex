@@ -1255,6 +1255,119 @@
       }
     },
     {
+      "name": "collateral_with_greeks",
+      "frame": {
+        "type": "collateral",
+        "seq": "130",
+        "t": "1806048000000000000",
+        "cash": "1000000",
+        "xyz": "0",
+        "equity": "1000500",
+        "collateral": "1000500",
+        "im": "0",
+        "mm": "0",
+        "positions": [
+          {
+            "positionId": "9",
+            "instrument": 9,
+            "lots": "30",
+            "basis": "45000000",
+            "entryPrice": "15",
+            "mark": "15.96",
+            "upnl": "2880000",
+            "realised": "0",
+            "fees": "3000",
+            "funding": "0",
+            "greeks": {
+              "forward": "100",
+              "iv": "0.8",
+              "unit": {
+                "delta": "0.579259709439",
+                "gamma": "0.009776067349",
+                "vega": "0.195521346988",
+                "theta": "-0.085707987721"
+              },
+              "position": {
+                "delta": "1.737779128317",
+                "gamma": "0.029328202047",
+                "vega": "0.586564040964",
+                "theta": "-0.257123963163"
+              }
+            }
+          }
+        ],
+        "closed": {
+          "realised": "0",
+          "fees": "0",
+          "funding": "0"
+        },
+        "greeks": [
+          {
+            "underlying": "XYZ",
+            "delta": "1.737779128317",
+            "gamma": "0.029328202047",
+            "vega": "0.586564040964",
+            "theta": "-0.257123963163"
+          }
+        ]
+      },
+      "expect": {
+        "type": "collateral",
+        "seq": "130",
+        "t": "1806048000000000000",
+        "cash": "1000000",
+        "xyz": "0",
+        "equity": "1000500",
+        "collateral": "1000500",
+        "im": "0",
+        "mm": "0",
+        "positions": [
+          {
+            "positionId": "9",
+            "instrument": 9,
+            "lots": "30",
+            "basis": "45000000",
+            "entryPrice": "15",
+            "mark": "15.96",
+            "upnl": "2880000",
+            "realised": "0",
+            "fees": "3000",
+            "funding": "0",
+            "greeks": {
+              "forward": "100",
+              "iv": "0.8",
+              "unit": {
+                "delta": "0.579259709439",
+                "gamma": "0.009776067349",
+                "vega": "0.195521346988",
+                "theta": "-0.085707987721"
+              },
+              "position": {
+                "delta": "1.737779128317",
+                "gamma": "0.029328202047",
+                "vega": "0.586564040964",
+                "theta": "-0.257123963163"
+              }
+            }
+          }
+        ],
+        "closed": {
+          "realised": "0",
+          "fees": "0",
+          "funding": "0"
+        },
+        "greeks": [
+          {
+            "underlying": "XYZ",
+            "delta": "1.737779128317",
+            "gamma": "0.029328202047",
+            "vega": "0.586564040964",
+            "theta": "-0.257123963163"
+          }
+        ]
+      }
+    },
+    {
       "name": "liquidation_ended_by_adl",
       "frame": {
         "type": "liquidationStatus",
@@ -1463,6 +1576,60 @@
           "seq": "120",
           "t": "1806048000000000000"
         }
+      }
+    },
+    {
+      "name": "position_mode_changed",
+      "frame": {
+        "type": "positionModeChanged",
+        "acctSeq": "18",
+        "seq": "122",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "mode": "hedge"
+      },
+      "expect": {
+        "type": "positionModeChanged",
+        "acctSeq": "18",
+        "seq": "122",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "mode": "hedge"
+      }
+    },
+    {
+      "name": "position_mode_rejected",
+      "frame": {
+        "type": "positionModeRejected",
+        "acctSeq": "18",
+        "seq": "122",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "reason": "OpenPosition"
+      },
+      "expect": {
+        "type": "positionModeRejected",
+        "acctSeq": "18",
+        "seq": "122",
+        "index": 0,
+        "t": "1806048000000000000",
+        "session": 3,
+        "replayed": false,
+        "reqRef": "15",
+        "reqSession": 3,
+        "reason": "OpenPosition"
       }
     }
   ],
@@ -1717,6 +1884,15 @@
         "type": "subscribe",
         "id": 2,
         "scope": "account"
+      }
+    },
+    {
+      "name": "subscribe_account_greeks",
+      "message": {
+        "type": "subscribe",
+        "id": 2,
+        "scope": "account",
+        "greeks": true
       }
     },
     {

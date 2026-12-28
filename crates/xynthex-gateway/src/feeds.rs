@@ -216,6 +216,9 @@ pub struct HeldCollateral {
     /// mark and, for an option, what its Greeks are priced at (they are
     /// priced only when asked for), by instrument.
     pub positions: Vec<crate::positions::PositionEconomics>,
+    /// Every spec known at the same point, shared: what a connection that
+    /// asked for Greeks prices the rows from, off the hub thread.
+    pub specs: Arc<BTreeMap<InstrumentId, ValidatedSpec>>,
     /// The counters of the instruments the account holds no position in
     /// at the same point (QA N55): with the rows of `positions`, all the
     /// account realised, paid in fees and received in funding this run.
@@ -1319,6 +1322,7 @@ impl HeldViews {
                     view: *view,
                     margins,
                     positions,
+                    specs: Arc::clone(&self.committed.specs),
                     closed,
                 });
                 if q.len() > self.capacity {

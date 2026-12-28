@@ -497,6 +497,82 @@
       }
     },
     {
+      "name": "mark_with_greeks",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "15.96",
+        "openInterest": "7",
+        "greeks": {
+          "forward": "100",
+          "iv": "0.80000000001",
+          "delta": "0.579259709439",
+          "gamma": "0.009776067349",
+          "vega": "0.195521346988",
+          "theta": "-0.085707987721"
+        }
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "15.96",
+        "openInterest": "7",
+        "greeks": {
+          "forward": "100",
+          "iv": "0.80000000001",
+          "delta": "0.579259709439",
+          "gamma": "0.009776067349",
+          "vega": "0.195521346988",
+          "theta": "-0.085707987721"
+        }
+      }
+    },
+    {
+      "name": "mark_with_intrinsic_greeks",
+      "frame": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "0",
+        "openInterest": "7",
+        "greeks": {
+          "forward": "100",
+          "delta": "0",
+          "gamma": "0",
+          "vega": "0",
+          "theta": "0"
+        }
+      },
+      "expect": {
+        "feedSeq": "10",
+        "releaseT": "10000",
+        "type": "mark",
+        "instrument": 42,
+        "instSeq": "10",
+        "eventT": "8",
+        "value": "0",
+        "openInterest": "7",
+        "greeks": {
+          "forward": "100",
+          "delta": "0",
+          "gamma": "0",
+          "vega": "0",
+          "theta": "0"
+        }
+      }
+    },
+    {
       "name": "funding_rate",
       "frame": {
         "feedSeq": "10",

@@ -1762,4 +1762,43 @@ fn rest_and_ws_read_one_account_snapshot() {
     assert_eq!(totals[0].total.gamma, g.position.gamma);
     // Under the M2 rule the REST rows carry every position's margin.
     assert!(state.margined);
+    // An account view that asked for Greeks: the same snapshot, with the
+    // call's Greeks on its row and the portfolio's totals (ADR 0024
+    // section 4).
+    let mut asked = xynthex_ws::order_conn::OrderConn::new(None);
+    asked.set_greeks(true);
+    let frames = asked
+        .snapshot(
+            2,
+            Some(Ok(snap)),
+            Outbound::new(ConnectionKind::Subscriber, 64, || {}),
+            Outbound::new(ConnectionKind::Subscriber, 64, || {}),
+            String::new(),
+        )
+        .expect("a snapshot");
+    let priced: Value = serde_json::from_str(&frames[0]).unwrap();
+    let rows = &priced["collateral"]["positions"];
+    assert!(rows[0].get("greeks").is_none(), "the perp's: {rows}");
+    assert_eq!(rows[1]["greeks"]["forward"], "101");
+    assert_eq!(
+        rows[1]["greeks"]["position"]["delta"],
+        g.position.delta.to_string()
+    );
+    assert_eq!(
+        rows[1]["greeks"]["iv"],
+        g.iv.expect("an iv").to_string(),
+        "{rows}"
+    );
+    assert_eq!(priced["collateral"]["greeks"][0]["underlying"], "XYZ");
+    assert_eq!(
+        priced["collateral"]["greeks"][0]["delta"],
+        totals[0].total.delta.to_string()
+    );
+    let mut without = priced["collateral"].clone();
+    without.as_object_mut().unwrap().remove("greeks");
+    without["positions"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("greeks");
+    assert_eq!(without, ws["collateral"], "nothing else changes");
 }

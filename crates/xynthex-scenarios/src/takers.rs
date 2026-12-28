@@ -1463,6 +1463,15 @@ impl TakerHost {
         Ok(true)
     }
 
+    /// The packages its arbitrageurs have started, and those executed.
+    pub(crate) fn packages(&self) -> (u64, u64) {
+        let c = self.counts();
+        (
+            c.parity_started + c.relation_started,
+            c.parity_executed + c.relation_executed,
+        )
+    }
+
     /// The counts of the run so far.
     pub(crate) fn counts(&self) -> TakerCounts {
         let mut c = TakerCounts::default();

@@ -92,6 +92,32 @@ pub struct RunState {
     /// The run holds in `starting` until a past run is verified (the
     /// backlog cap).
     waiting: AtomicBool,
+    /// The packages of the run's arbitrageurs, when the run counts them.
+    packages: OnceLock<Arc<Packages>>,
+}
+
+/// The multi-leg packages of the run's arbitrageurs so far, written by the
+/// run and read by the status. Nothing in the run reads them back.
+#[derive(Debug, Default)]
+pub struct Packages {
+    started: AtomicU64,
+    executed: AtomicU64,
+}
+
+impl Packages {
+    /// Sets the counts of the run so far.
+    pub fn set(&self, started: u64, executed: u64) {
+        self.started.store(started, Ordering::Relaxed);
+        self.executed.store(executed, Ordering::Relaxed);
+    }
+
+    /// The packages started, and those of them with a fill on every leg.
+    #[must_use]
+    pub fn get(&self) -> (u64, u64) {
+        // Executed first: read so, it is never above the started ones.
+        let executed = self.executed.load(Ordering::Relaxed);
+        (self.started.load(Ordering::Relaxed).max(executed), executed)
+    }
 }
 
 /// The file a closed run waits for its verification with.
@@ -421,6 +447,18 @@ impl RunState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Sets where the run counts its arbitrage packages (once; a second
+    /// call is ignored).
+    pub fn set_packages(&self, packages: Arc<Packages>) {
+        let _ = self.packages.set(packages);
+    }
+
+    /// The arbitrage packages started and executed, if the run counts them.
+    #[must_use]
+    pub fn packages(&self) -> Option<(u64, u64)> {
+        self.packages.get().map(|p| p.get())
     }
 
     /// The run holds (`true`) or no longer holds for the backlog cap.

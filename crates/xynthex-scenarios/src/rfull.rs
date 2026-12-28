@@ -2812,6 +2812,9 @@ pub struct RFullHooks {
     /// The market activity of a taker profile that has one
     /// (feat/volume-activity); `None` otherwise.
     activity: Option<crate::activity::ActivityHost>,
+    /// Where the arbitrageurs' packages are counted for the run's status;
+    /// written only, so no output depends on it.
+    packages: Option<Arc<xynthex_ws::status::Packages>>,
 }
 
 /// How long before an expiry the makers of a continuous run stop quoting
@@ -3137,7 +3140,30 @@ impl RFullHooks {
                 crate::activity::ActivityHost::new(a, cfg.seed, cfg.start)
                     .expect("activity: validated with the profile")
             }),
+            packages: None,
         }
+    }
+
+    /// Writes the packages every arbitrageur of the run has started and
+    /// executed where the run's status reads them, if it does: after each
+    /// report to one of them, so a package counts from its first answer.
+    fn count_packages(&self) {
+        let Some(packages) = &self.packages else {
+            return;
+        };
+        let (mut started, mut executed) = self
+            .takers
+            .as_ref()
+            .map_or((0, 0), crate::takers::TakerHost::packages);
+        if let Some((a, _, _)) = &self.arb {
+            started += a.started();
+            executed += a.executed();
+        }
+        if let Some((a, _)) = &self.rel {
+            started += u64::try_from(a.records().len()).unwrap_or(u64::MAX);
+            executed += a.executed_by_relation().values().sum::<u64>();
+        }
+        packages.set(started, executed);
     }
 
     /// A continuous run's counts (XM9-M4); `None` in any other run.
@@ -4310,11 +4336,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     if let Some((a, slot)) = &mut self.rel {
                         a.on_event(&mut AgentApi::new(slot, cx), &RelEvent::Report(report));
                     }
+                    self.count_packages();
                 }
                 Some(Who::Arb) => {
                     if let Some((a, slot, _)) = &mut self.arb {
                         a.on_event(&mut AgentApi::new(slot, cx), &ArbEvent::Report(report));
                     }
+                    self.count_packages();
                 }
                 Some(Who::Noise(n)) => {
                     if let Some((trader, slot)) = self.noise.get_mut(*n) {
@@ -4325,6 +4353,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 None => {
                     if let Some(t) = &mut self.takers {
                         t.report(cx, agent, report)?;
+                        self.count_packages();
                     }
                 }
             },
@@ -5032,6 +5061,27 @@ pub fn run_with_ingress_and_hub<
     ingress: &mut P,
     hub: &mut B,
 ) -> RFullRun {
+    run_live(cfg, mode, ingress, hub, None)
+}
+
+/// As [`run_with_ingress_and_hub`], counting the arbitrageurs' packages in
+/// `packages` for the run's status. Nothing in the run reads the counts, so
+/// its records and hashes are the same with them and without.
+///
+/// # Panics
+///
+/// On a configuration [`RFullConfig::validate`] refuses.
+pub fn run_live<
+    W: IngressClock,
+    P: IngressPort<Control, Arrival, Delivery>,
+    B: xynthex_driver::scheduler::HubSink<Out>,
+>(
+    cfg: &RFullConfig,
+    mode: &mut W,
+    ingress: &mut P,
+    hub: &mut B,
+    packages: Option<Arc<xynthex_ws::status::Packages>>,
+) -> RFullRun {
     run_inner(
         cfg,
         true,
@@ -5039,6 +5089,7 @@ pub fn run_with_ingress_and_hub<
         true,
         None,
         |d, h, c, t, s| {
+            h.packages = packages;
             d.run_with_ingress_and_hub(h, c, t, s, mode, ingress, hub)
                 .ok()
         },

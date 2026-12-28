@@ -854,7 +854,7 @@ pub struct OrderAnswer {
     /// number in the REST session. An `orderDone` carries `reqRef` and
     /// `reqSession` only when a request ended the order (a cancel): that
     /// request's number, and the session that sent it.
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Vec<crate::openapi::reports::Report>)]
     pub reports: Vec<Value>,
 }
 
@@ -896,7 +896,7 @@ pub struct MassCancelAnswer {
     /// `massCancelReport` or `massCancelRejected`; or the edge's
     /// `edgeReject`. `reqRef` and `reqSession` are on the last report, not
     /// on each `orderDone`.
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Vec<crate::openapi::reports::Report>)]
     pub reports: Vec<Value>,
 }
 
@@ -915,7 +915,7 @@ pub struct OrderView {
     pub order: Option<OpenOrder>,
     /// Its reports the account's store still keeps, oldest first (at most
     /// 1,000): the last one has its final state.
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Vec<crate::openapi::reports::Report>)]
     pub reports: Vec<Value>,
 }
 
@@ -926,7 +926,7 @@ pub struct FillsAnswer {
     /// The account's fills, every session's, oldest first, as the WebSocket
     /// `fill` reports (`acctSeq` orders them); with `adl=true` its
     /// `adlClose` reports too.
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Vec<crate::openapi::reports::FillReport>)]
     pub fills: Vec<Value>,
     /// The last store position read: the next page is `from` = `through + 1`.
     pub through: Digits,
@@ -1439,6 +1439,17 @@ async fn session_of(
     let Some(auth) = s.authenticate(caller) else {
         return Err(reject(StatusCode::FORBIDDEN, S1::NotAuthorized.name()));
     };
+    // The account's requests come one at a time and none is open, so a REST
+    // session the registry still counts is closing: its slot is free once
+    // the hub has its close, and this logon waits for that instead of
+    // answering `SessionLimit` to an order right after `DELETE /session`.
+    let deadline = tokio::time::Instant::now() + s.cfg.open_wait;
+    while port.registry.rest_sessions_of(auth.account()) > 0
+        && !port.registry.is_ended()
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(POLL).await;
+    }
     let wake = Arc::new(Notify::new());
     let notify = Arc::clone(&wake);
     let cod = s.cfg.rest_orders.cod;
