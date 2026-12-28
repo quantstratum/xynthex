@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.77"
+    "version": "1.2.78"
   },
   "servers": [
     {
@@ -2620,7 +2620,7 @@
             }
           },
           "400": {
-            "description": "`outcome` `rejected`, `reason` `Unsupported`: a `side` that is not `buy` or `sell` in any case (an `edgeReject` in `reports`), or a query key or value that is not one of this route's (no report). `param` names the parameter and `detail` says what it takes.",
+            "description": "`outcome` `rejected`, `reason` `Unsupported`: a `side` that is not `buy` or `sell` in any case (an `edgeReject` in `reports`), a query key or value that is not one of this route's, or a key given more than once (no report; nothing is cancelled). `param` names the parameter and `detail` says what it takes.",
             "content": {
               "application/json": {
                 "schema": {

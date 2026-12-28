@@ -1157,6 +1157,14 @@ fn post_only_reduce_only_and_mass_cancel_over_rest() {
     assert_eq!(types(&bad), ["edgeReject"]);
     assert_eq!(bad.body["param"], "side", "{bad:?}");
     conforms("/api/v1/orders", "delete", &bad);
+    // QA P20: a repeated filter cancels nothing.
+    let bad = http(addr, "DELETE", "/api/v1/orders?side=buy&side=sell", None);
+    assert_eq!(
+        (bad.code, bad.body["param"].as_str()),
+        (400, Some("side")),
+        "{bad:?}"
+    );
+    conforms("/api/v1/orders", "delete", &bad);
     let bad = http(addr, "DELETE", "/api/v1/orders?expiry=1", None);
     assert_eq!(
         (

@@ -1515,7 +1515,7 @@ an unknown order carries the requesting session, never 0.
 - **Membership.** `Accepted`, `Rejected`, `Replaced`, `ReplaceRejected`,
   `CancelRejected`, `Fill`, `Done`, `AdlClose`, `SessionOpened`,
   `SessionClosed`, the liquidation `Started` and `Ended` of the
-  account, and an `Expiry` with a settlement row of the account, stored
+  account, a position mode change, and an `Expiry` with a settlement row of the account, stored
   once per settled account with that account's rows only (XM4-09d), so
   folding records gives the account's lots. Each gets the next `acct_seq`. A dialect skips the positions
   it has no message for, so `acct_seq` is not contiguous on the wire.
@@ -2261,9 +2261,12 @@ them. What SBE and WS add is only their carriage:
   at a time per session; a second request during one is
   `IngressFull`. Positions are always `acctSeq`, never a FIXP sequence
   number, since those are per transport (13.6.6). Which outputs are in
-  the store, and so take an `acctSeq`, is S7's list; SBE and WS have a
-  message for every member (13.6.4), so a replay, or the live flow of
-  an account with one live session, has no hole in `acctSeq`. With two
+  the store, and so take an `acctSeq`, is S7's list. A member
+  that a dialect has no message for takes its position all the same:
+  `SessionOpened` on SBE and WS, for one, and a position mode change on
+  SBE (WS sends `positionModeChanged`). So a
+  replay, or a live flow, has a hole in `acctSeq` there, and a hole is
+  not a loss: `through` and `latest` tell what the answer covered. With two
   live sessions each receives only what S6 routes to it, so a live flow
   may skip positions; a client resyncs on a jump only after a reconnect,
   never on a live jump alone.
@@ -3231,7 +3234,8 @@ account routes answer a query or path parameter that is not valid with
 `/orders/{orderId}`, `/client-orders/{clOrdId}` for an id that is not a
 `u64`, QA 39): `reason` unchanged, `param` the parameter and `detail`
 what it takes. Unknown query parameters are
-ignored on every route:
+ignored on every route but the mass cancel (`DELETE /api/v1/orders`), which
+refuses them, and a repeated one, with 400 (QA P20, P21):
 
 | Path | Answer |
 |---|---|
@@ -3780,7 +3784,7 @@ this, so `IOC` and `ioc` are the same body:
 |---|---|
 | 200 | `accepted` |
 | 202 | `pending`: no answer within the wait |
-| 400 | `rejected`: an `edgeReject` (`InvalidClOrdId`, `UnknownOrderRef`, ...), or `Unsupported` with no report for a body that is not the JSON, an unknown query parameter or a path id that is not a `u64`. Both add `param` (the body field, query parameter or path id, as written; `body` for a body that is not a JSON object) and `detail` (what it takes, for people) (QA 39 N15) |
+| 400 | `rejected`: an `edgeReject` (`InvalidClOrdId`, `UnknownOrderRef`, ...), or `Unsupported` with no report for a body that is not the JSON, a path id that is not a `u64` or, on the mass cancel, an unknown or repeated query parameter. Both add `param` (the body field, query parameter or path id, as written; `body` for a body that is not a JSON object) and `detail` (what it takes, for people) (QA 39 N15) |
 | 401 | `NotAuthorized` |
 | 403 | `NotExternal`, `NotAuthorized` (an operator token, an account that cannot trade) |
 | 404 | `Unsupported` (REST order entry off), `SessionNotOpen` (`DELETE /api/v1/session` with none), `UnknownOrder` (a read) |
@@ -3817,7 +3821,7 @@ New invariants, in the form of section 11:
 | I23 | No subscribe, unsubscribe, resync, query, account view or replay request pushes an ingress item, and none can make the hub close a connection that keeps reading: a replay answer holds at most 1,000 reports. A run with any number of these, and the same scripted admission order, has the same input and output hashes |
 | I24 | No market data or report message carries a wall time; `RunStatus.lagNs` and the WS `runStatus` wall times (`startWall`, `endWall`, 13.8.2; with `/api/v1/run` and `/api/v1/status`) are the only wall values on a wire, and none is ever in a record |
 | I25 | Each SBE or WS order entry message accepted at the edge is exactly one ingress item; an undecodable one, one with an enumerated field out of range, or an edge rejected one is none |
-| I26 | Every stored report carries `acctSeq`; per account, `acctSeq` is contiguous from 1 in commit order in the store, and in a replay on SBE and WS (which have a message for every member); a live flow may skip positions routed to another session (S6); and a replay request from `from` returns exactly the kept reports from `max(from, oldest)` to `through`, at most 1,000, after a `ReplayGap` when `from` is older than the oldest kept, with `latest` the store's latest position |
+| I26 | Every stored report carries `acctSeq`; per account, `acctSeq` is contiguous from 1 in commit order in the store, and a replay on SBE and WS skips only the members that dialect has no message for (`SessionOpened`, and on SBE a position mode change, among them); a live flow may skip positions routed to another session (S6); and a replay request from `from` returns exactly the kept reports from `max(from, oldest)` to `through`, at most 1,000, after a `ReplayGap` when `from` is older than the oldest kept, with `latest` the store's latest position |
 | I27 | `instSeq`, `defSeq` and `refSeq` are contiguous per feed; the first message after a snapshot carries the snapshot's counter plus 1; a new listing's first market message has `instSeq` 1 |
 | I28 | The SBE `reason` values follow the explicit S1 numbers and the `cancelReason` and other enumerated values follow the lists of 13.1 and 13.6; all are append-only: a golden list of `(field, value, name)` fails when a value changes meaning or disappears, or when an S1 name or a core `Outcome` variant has no value |
 | I29 | A collateral view of `seq` s reaches a connection only when no committed input with seq at most s that carries outputs of the account's feed is unreleased, and then without waiting for a later release; held views are dropped at `Sealed` (an extension of I19) |

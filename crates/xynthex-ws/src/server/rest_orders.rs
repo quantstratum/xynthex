@@ -490,10 +490,16 @@ struct MassCancelAsk {
 
 impl MassCancelAsk {
     /// The query's fields, `side` in any case; an unknown key or a value
-    /// out of its type is named (QA 39 N15).
-    fn of(q: &BTreeMap<String, String>) -> Result<Self, Bad> {
+    /// out of its type is named (QA 39 N15), and so is a filter given more
+    /// than once: only one of its values would count, and the orders of the
+    /// other would stay live unsaid (QA P20).
+    fn of(q: &[(String, String)]) -> Result<Self, Bad> {
         let mut ask = Self::default();
+        let mut seen = BTreeSet::new();
         for (k, v) in q {
+            if !seen.insert(k.as_str()) {
+                return Err(Bad::new(k, "given more than once"));
+            }
             match k.as_str() {
                 "instrument" => {
                     ask.instrument = Some(v.parse().map_err(|_| Bad::new(k, INSTRUMENT))?);
@@ -2007,7 +2013,7 @@ pub(super) async fn rest_set_position_mode(
     responses(
         (status = 200, description = "Applied: `orders` and `triggersCancelled` count what it cancelled.", body = MassCancelAnswer),
         (status = 202, description = "No answer within the wait: `outcome` `pending`. Read the orders.", body = MassCancelAnswer),
-        (status = 400, description = "`outcome` `rejected`, `reason` `Unsupported`: a `side` that is not `buy` or `sell` in any case (an `edgeReject` in `reports`), or a query key or value that is not one of this route's (no report). `param` names the parameter and `detail` says what it takes.", body = MassCancelAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "triggers", "detail": "true or false", "reports": []})),
+        (status = 400, description = "`outcome` `rejected`, `reason` `Unsupported`: a `side` that is not `buy` or `sell` in any case (an `edgeReject` in `reports`), a query key or value that is not one of this route's, or a key given more than once (no report; nothing is cancelled). `param` names the parameter and `detail` says what it takes.", body = MassCancelAnswer, example = json!({"outcome": "rejected", "reason": "Unsupported", "param": "triggers", "detail": "true or false", "reports": []})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The token is not an account's (`NotExternal`), cannot open an order session (`NotAuthorized`), or the account cannot trade; or the key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = ErrorBody, example = json!({"reason": "NotExternal"})),
         (status = 404, description = "REST order entry is off on this server: `Unsupported`.", body = ErrorBody, example = json!({"reason": "Unsupported"})),
@@ -2021,7 +2027,7 @@ pub(super) async fn rest_set_position_mode(
 pub(super) async fn rest_mass_cancel(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
-    Query(q): Query<BTreeMap<String, String>>,
+    Query(q): Query<Vec<(String, String)>>,
 ) -> Response {
     let caller = match caller(&s, &headers, true) {
         Ok(c) => c,
@@ -3203,8 +3209,7 @@ mod tests {
         );
         let ask = Ask::Trigger(t);
         assert!(orders::trigger(&ask.client(1), SessionId(1), AccountId(1)).is_ok());
-        let mut q = BTreeMap::new();
-        q.insert("side".to_owned(), "SELL".to_owned());
+        let q = [("side".to_owned(), "SELL".to_owned())];
         assert_eq!(
             MassCancelAsk::of(&q).map(|m| m.side),
             Ok(Some("sell".to_owned()))
@@ -3317,10 +3322,23 @@ mod tests {
     #[test]
     fn a_bad_query_or_path_id_is_named() {
         let q = |k: &str, v: &str| {
-            let mut q = BTreeMap::new();
-            q.insert(k.to_owned(), v.to_owned());
-            MassCancelAsk::of(&q).map(|_| ()).map_err(|b| b.param)
+            MassCancelAsk::of(&[(k.to_owned(), v.to_owned())])
+                .map(|_| ())
+                .map_err(|b| b.param)
         };
+        // QA P20: a repeated filter is refused, the same value too.
+        for (k, a, b) in [
+            ("instrument", "6", "1"),
+            ("side", "sell", "buy"),
+            ("side", "buy", "buy"),
+            ("triggers", "true", "false"),
+        ] {
+            let pairs = [(k.to_owned(), a.to_owned()), (k.to_owned(), b.to_owned())];
+            assert_eq!(
+                MassCancelAsk::of(&pairs).map(|_| ()),
+                Err(Bad::new(k, "given more than once"))
+            );
+        }
         assert_eq!(q("instrument", "x"), Err("instrument".to_owned()));
         assert_eq!(q("triggers", "yes"), Err("triggers".to_owned()));
         assert_eq!(q("expiry", "1"), Err("expiry".to_owned()));
