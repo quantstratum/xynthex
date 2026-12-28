@@ -2449,9 +2449,20 @@ fn a_dropped_subscriber_is_closed() {
     let _ = run_with_hub(&cfg, &mut Afap, false, HostOptions::BENCH, &mut sender);
     drop(sender);
     let _ = hub.join();
-    // A close, waited for explicitly: silence is not a close.
-    let closed = rt.block_on(until_closed(&mut ws, |_| {}));
-    assert!(closed, "the dropped subscriber's connection is closed");
+    // A close, waited for explicitly: silence is not a close. It says why.
+    let close = rt.block_on(async {
+        loop {
+            match tokio::time::timeout(BOUND, ws.next()).await {
+                Ok(Some(Ok(Message::Close(f)))) => break f.expect("a code"),
+                Ok(Some(Ok(_))) => {}
+                other => panic!("no close frame: {other:?}"),
+            }
+        }
+    });
+    assert_eq!(
+        (u16::from(close.code), close.reason.as_str()),
+        (4009, "SlowConsumer")
+    );
     server.stop();
 }
 

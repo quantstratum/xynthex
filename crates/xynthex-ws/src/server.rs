@@ -1011,6 +1011,12 @@ where
     let _ = tokio::time::timeout(deadline, tx.send(Message::Close(Some(frame)))).await;
 }
 
+/// The close code of a client that stopped answering pings (13.8.4).
+const HEARTBEAT_CLOSE_CODE: u16 = 4008;
+/// The close code of a client that does not read as fast as it is sent to
+/// (8.3, 13.8.4).
+const SLOW_CLOSE_CODE: u16 = 4009;
+
 /// How a connection's loop ended, for the order session's close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -1290,7 +1296,24 @@ async fn connection_io<S, R>(
         }
         End::Abrupt => orders.end(false, now, cfg.close_drain),
     }
+    if let Some(frame) = end_close(end) {
+        send_close(&mut tx, frame, shared.cfg.write_timeout).await;
+    }
     let _ = tx.close().await;
+}
+
+/// The close frame of an end that no frame told the client of before (QA
+/// P29); `None` for one it asked for, was told of or cannot be told.
+fn end_close(end: End) -> Option<CloseFrame> {
+    let (code, reason) = match end {
+        End::HeartbeatTimeout => (HEARTBEAT_CLOSE_CODE, "HeartbeatTimeout"),
+        End::SlowConsumer => (SLOW_CLOSE_CODE, "SlowConsumer"),
+        End::Clean | End::Abrupt | End::Revoked => return None,
+    };
+    Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    })
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the one connection loop
@@ -3480,6 +3503,19 @@ mod tests {
         assert_eq!(close_reason(End::Abrupt), CloseReason::Disconnect);
         assert_eq!(close_reason(End::Clean), CloseReason::Disconnect);
         assert_eq!(close_reason(End::Revoked), CloseReason::Operator);
+        // What the client reads of it (QA P29).
+        let told = |end| end_close(end).map(|f| (f.code, f.reason.to_string()));
+        assert_eq!(
+            told(End::HeartbeatTimeout),
+            Some((4008, "HeartbeatTimeout".to_owned()))
+        );
+        assert_eq!(
+            told(End::SlowConsumer),
+            Some((4009, "SlowConsumer".to_owned()))
+        );
+        for end in [End::Clean, End::Abrupt, End::Revoked] {
+            assert_eq!(told(end), None);
+        }
     }
 
     /// Issue #26: a WS connection whose hello's signed token is revoked
