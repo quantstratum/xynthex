@@ -129,9 +129,10 @@ export interface GuestLimit {
   readonly until: number;
 }
 
-/** What the login says then (T15). */
-export function guestLimitText(seconds: number, google: boolean): string {
-  return `Too many new temporary accounts from your network. Try again in ${String(seconds)}\u00a0s${
+/** What the login says then (T15); `null`: the service did not say how long. */
+export function guestLimitText(seconds: number | null, google: boolean): string {
+  const wait = seconds === null ? 'a minute' : `${String(seconds)}\u00a0s`;
+  return `Too many new temporary accounts from your network. Try again in ${wait}${
     google ? ', or continue with Google' : ''
   }.`;
 }

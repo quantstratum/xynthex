@@ -263,6 +263,23 @@ describe('errors of the auth service in plain words (QA N66)', () => {
     );
   });
 
+  it('too many new temporary accounts with no wait given: said, and the button stays (T15)', async () => {
+    answers['/auth/me'] = () => json({ error: 'no session' }, 401);
+    answers['/auth/guest'] = () => json({ error: 'too many' }, 429);
+    render(<Root />);
+    const start = await screen.findByRole('button', {
+      name: 'Continue with Temporary Account (24h)',
+    });
+    await vi.waitFor(() => {
+      expect(start.hasAttribute('disabled')).toBe(false);
+    });
+    fireEvent.click(start);
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Too many new temporary accounts from your network. Try again in a minute.',
+    );
+    expect(start.getAttribute('aria-disabled')).toBe('false');
+  });
+
   it("the service's own reason stays, and only a lost answer is unsure", async () => {
     answers['/auth/deposit'] = () => json({ error: 'the market is sealing' }, 409);
     const refused = await failed(depositFunds(1n, 0n));

@@ -28,7 +28,13 @@ import { About } from './ui/Landing';
 import { clearRoute } from './ui/selection';
 import { NewVersionNotice } from './ui/newVersion';
 import { browserReloadEnv, importOrReload, StaleBuildBoundary } from './ui/staleBuild';
-import { connectingProps, TokenGate, type GuestLimit, type LoginChoice } from './ui/TokenGate';
+import {
+  connectingProps,
+  guestLimitText,
+  TokenGate,
+  type GuestLimit,
+  type LoginChoice,
+} from './ui/TokenGate';
 import { tokenAction } from './ui/tokenStore';
 import './ui/tokens.css';
 
@@ -327,8 +333,13 @@ export function Root() {
       })
       .catch((e: unknown) => {
         setResumable(made);
-        if (!made && e instanceof AuthRequestError && e.retryAfter !== null) {
-          setGuestLimit({ seconds: e.retryAfter, until: Date.now() + e.retryAfter * 1000 });
+        const wait = !made && e instanceof AuthRequestError ? e.retryAfter : undefined;
+        if (wait === null) {
+          setAuthError(guestLimitText(null, authConfig?.googleEnabled === true));
+          return;
+        }
+        if (wait !== undefined) {
+          setGuestLimit({ seconds: wait, until: Date.now() + wait * 1000 });
           return;
         }
         setAuthError(e instanceof Error ? e.message : 'Failed to create guest account');

@@ -73,8 +73,8 @@ export class AuthRequestError extends Error {
   constructor(
     message: string,
     readonly unsure = false,
-    /** On a 429, the seconds until the next try, when the service says them. */
-    readonly retryAfter: number | null = null,
+    /** On a 429, the seconds until the next try, or `null` when the service does not say them. */
+    readonly retryAfter?: number | null,
   ) {
     super(message);
     this.name = 'AuthRequestError';
