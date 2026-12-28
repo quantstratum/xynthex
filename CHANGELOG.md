@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.82] - 2026-12-28
+
 ### Added
 
 - RL: the execution environment `xynthex/Execution1-v1`. One agent works a large perpetual or futures order inside a
