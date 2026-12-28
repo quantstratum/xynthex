@@ -180,7 +180,7 @@ describe('iceberg (ADR 0031)', () => {
     expect(icebergQtyProblem(instrument, shows, '3')).toBeNull();
     expect(icebergQtyProblem(instrument, shows, '0.02')).toBeNull();
     expect(icebergQtyProblem(instrument, shows, '3.01')).toBe(
-      'This order shows 0.03 at a time, so its quantity can be at most 3.',
+      'This order shows 0.03 at a time, so its quantity can be at most 3.00.',
     );
   });
 });
