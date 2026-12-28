@@ -133,13 +133,18 @@ function tradeEvents() {
     const other = screen.getAllByRole('tab').find((t) => label.test(t.textContent));
     if (other === undefined) throw new Error(`no ${name} tab`);
     fireEvent.click(other);
-    expect(screen.getByRole('tabpanel', { name }).tabIndex).toBe(0);
+    const box = screen.getByRole('tabpanel', { name });
+    expect(box.tabIndex).toBe(0);
+    // A list opens at its top, not where the last one was left (QA N149).
+    expect(box.scrollTop).toBe(0);
+    box.scrollTop = 200;
   }
   const tab = screen.getAllByRole('tab').find((t) => /^Account events/.test(t.textContent));
   if (tab === undefined) throw new Error('no Account events tab');
   fireEvent.click(tab);
   const panel = screen.getByRole('tabpanel', { name: 'account: events' });
   expect(panel.tabIndex).toBe(0);
+  expect(panel.scrollTop).toBe(0);
   return within(panel).getByRole('region', { name: 'account events' });
 }
 

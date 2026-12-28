@@ -12,6 +12,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Fills in the account panel can be scrolled with the keyboard too in a browser that does not make a scrolling area a
   Tab stop (QA N148).
+- A tab of the account panel, of Portfolio's orders and of the account dialog opens at its top. It kept the scroll of the
+  tab before it, so the newest rows could be out of view (QA N149).
 
 ## [1.2.78] - 2026-12-28
 

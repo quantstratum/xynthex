@@ -4813,6 +4813,9 @@ export function AccountTabs({
         <AccountSummary orders={orders} market={market} />
       ) : (
         <div
+          // A box per tab: a list opens at its newest row, not where the last
+          // one was scrolled to (QA N149).
+          key={tab}
           className={styles.accountBody}
           id={panelId}
           role="tabpanel"
