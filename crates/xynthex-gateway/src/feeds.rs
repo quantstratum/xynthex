@@ -97,8 +97,10 @@ pub enum MdMessage {
         /// Its status now.
         status: InstrumentStatus,
     },
-    /// Every level of one book whose quantity differs from the previous
-    /// release, with the resulting quantity (0 removes the level).
+    /// Every level of one book touched since the previous release, with the
+    /// resulting quantity (0 removes the level). Changes that cancel out
+    /// leave an entry equal to what the client has, or a 0 for a level it
+    /// never had.
     BookDelta {
         /// Per (feed, instrument).
         inst_seq: u64,

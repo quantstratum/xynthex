@@ -2337,9 +2337,13 @@ at the previous release and the view at `seq`:
 
 - new definitions and status changes, first;
 - for each instrument whose book changed: one book delta listing every
-  level whose quantity differs, with the **resulting** quantity (0
-  removes the level). Several changes to one level between two releases
-  give one entry, so reapplying a delta is harmless;
+  level touched since the previous release, with the **resulting**
+  quantity (0 removes the level). Several changes to one level between
+  two releases give one entry, so reapplying a delta is harmless. They
+  may cancel out: an entry can repeat the quantity the client already
+  has, or be 0 for a level it never had (added and removed between the
+  two releases). A client applies both as they come: neither is a sign of
+  a lost message, which only a gap in `instSeq` is;
 - every trade of the released inputs, in output order (never merged);
 - the last mark and funding record of each instrument whose value
   changed, and the last index value, forwards, fixings and settlements
@@ -2488,7 +2492,7 @@ sent on subscribe (`BookSnapshot`, `RefSnapshot`, and the
 | 8 | **`InstrumentDefinition`** | `defSeq`, `eventT`, `instrument`, `symbol`, `kind`, `underlying`, `quote`, `settlement`, `contractSize`, `tick`, `lot`, `minQty`, `maxQty`, `feeSchedule`, `expiry` (0: none), `listingTime` (0: initial listing), `strike` (0 with scale 0: none), `putCall` (`None`, `Call`, `Put`), `status` | on subscribe to `Definitions` or `All` or an instrument; on a release that lists one |
 | 9 | **`InstrumentStatus`** | `defSeq`, `eventT`, `instrument`, `status` | on a release with a status change |
 | 10 | **`BookSnapshot`** | `instrument`, `instSeq`, `part`, `lastPart`, group `levels { side, price, qty }` best first per side | on subscribe; on resync |
-| 11 | **`BookDelta`** | `instrument`, `instSeq`, `part`, `lastPart` (SBE only), group `levels { side, price, qty }`, `qty` the resulting level quantity, 0 removes | on a release that changed the book |
+| 11 | **`BookDelta`** | `instrument`, `instSeq`, `part`, `lastPart` (SBE only), group `levels { side, price, qty }`, `qty` the resulting level quantity, 0 removes (also a level the client never had: 13.2) | on a release that changed the book |
 | 12 | **`Trade`** | `instrument`, `instSeq`, `eventT`, `tradeId`, `price`, `qty`, `takerSide` | one per trade of a released input |
 | 13 | **`Mark`** | `instrument`, `instSeq`, `eventT`, `value`, `openInterest` (XM8-14, optional) | on a release with a new mark, or with a new open interest (then the last mark again) |
 | 14 | **`FundingRate`** | `instrument`, `instSeq`, `eventT`, `rate`, `premium`, `interest`, `mark` | on a release with a funding record (perpetual) |

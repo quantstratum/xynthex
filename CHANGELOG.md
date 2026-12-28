@@ -26,6 +26,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Docs: a `bookDelta` can carry a level with no net change, or a 0 for a level you never had (QA P25).
 - Docs: `GET /api/v1/account` and `GET /api/v1/positions` can lag a fill by about a second, and how to know that they
   include it (QA P24).
 
