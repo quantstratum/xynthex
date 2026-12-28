@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.87] - 2026-12-28
+
 ### Fixed
 
 - Web: the accessible name of a contract's mark in Chain says its status, as the screen does: "mark 62.21 Expired" (QA
