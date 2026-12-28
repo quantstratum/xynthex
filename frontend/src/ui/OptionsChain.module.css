@@ -479,6 +479,7 @@
 }
 .settledWord {
   color: var(--text-secondary);
+  font-family: var(--font-ui);
 }
 .termTable tr[data-selected='true'] td {
   background: var(--accent-subtle);

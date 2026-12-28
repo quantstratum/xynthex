@@ -119,12 +119,13 @@ describe('QA N158: a settled expiry in Chain', () => {
       c.ms.emit({ type: 'releaseEnd', ...c.rel() });
     });
     expect(c.market.store.forward(BigInt(EXPIRY))).toBeNull();
+    expect(screen.getByRole('cell', { name: 'Not applicable after settlement' })).toBeTruthy();
     expect(terms()).toEqual([
-      ['S settled at 977.20', '—'],
+      ['Settle 977.20', '—'],
       ['981.00', '+1.00'],
     ]);
     expect(
-      screen.getByRole('note', { name: 'settled at 977.20, between strikes 970 and 980' }),
+      screen.getByRole('note', { name: 'settlement price 977.20, between strikes 970 and 980' }),
     ).toBeTruthy();
     expect(screen.queryByRole('note', { name: /^forward / })).toBeNull();
     expect(screen.getByText('In the money (vs settlement)')).toBeTruthy();
@@ -140,7 +141,9 @@ describe('QA N158: a settled expiry in Chain', () => {
     );
     setup([{ expiry: LATER, value: '981.00' }], get);
     expect(
-      await screen.findByRole('note', { name: 'settled at 977.20, between strikes 970 and 980' }),
+      await screen.findByRole('note', {
+        name: 'settlement price 977.20, between strikes 970 and 980',
+      }),
     ).toBeTruthy();
     const reads = get.mock.calls.filter(([url]) => url === '/api/v1/reference');
     expect(reads).toEqual([['/api/v1/reference', { headers: { Authorization: 'Bearer t' } }]]);
@@ -154,9 +157,9 @@ describe('QA N158: a settled expiry in Chain', () => {
   it('the label and the decoder', () => {
     const p = publishedFromWire;
     expect(forwardLabel(p('977.2'), p('970'), { index: p('980'), next: p('980') }, true)).toEqual({
-      text: 'S 977.20',
-      aria: 'settled at 977.20, between strikes 970 and 980',
-      title: 'Settled at 977.20: the line between strikes 970 and 980',
+      text: 'Settle 977.20',
+      aria: 'settlement price 977.20, between strikes 970 and 980',
+      title: 'Settlement price 977.20: the line between strikes 970 and 980',
     });
     expect(decodeSettlements({ settlements: [] })).toEqual([]);
     expect(decodeSettlements({})).toBeNull();

@@ -1308,14 +1308,13 @@ export const TermStructure = memo(function TermStructure({
                     <td className={ui.text}>{formatExpiryShort(p.e)}</td>
                     <td>
                       {p.settled && (
-                        <span className={styles.settledWord} title="Settled at this price">
-                          <span aria-hidden="true">S </span>
-                          <span className={styles.srOnly}>settled at </span>
-                        </span>
+                        <>
+                          <span className={styles.settledWord}>Settle</span>{' '}
+                        </>
                       )}
                       {p.f === null ? '—' : showPublished(p.f, 2)}
                     </td>
-                    <td>
+                    <td aria-label={p.settled ? 'Not applicable after settlement' : undefined}>
                       {p.f === null || index === null || p.settled
                         ? '—'
                         : (() => {
@@ -2127,9 +2126,9 @@ export function forwardLabel(
       : `between strikes ${k} and ${showPublished(line.next, decimalsOf(line.next))}`;
   if (settled)
     return {
-      text: `S ${f}`,
-      aria: `settled at ${f}, ${where}`,
-      title: `Settled at ${f}: the line ${where}`,
+      text: `Settle ${f}`,
+      aria: `settlement price ${f}, ${where}`,
+      title: `Settlement price ${f}: the line ${where}`,
     };
   return {
     text: `F ${f}`,
@@ -2173,7 +2172,13 @@ const ForwardTag = memo(function ForwardTag({
       data-testid="forward-line"
     >
       <span className={styles.forwardText} aria-hidden="true">
-        {l.text}
+        {settled ? (
+          <>
+            <span className={styles.settledWord}>Settle</span> {showPublished(forward, 2)}
+          </>
+        ) : (
+          l.text
+        )}
       </span>
       {/* The node the ATM strike cell is described by, index included (QA 75).
           Hidden from the reading order, where the label's name says the same. */}
