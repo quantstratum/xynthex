@@ -2118,7 +2118,11 @@ mode (`feedback.half_life`). A run whose impact level is bounded
 version 19 (`RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`): version 18's bytes
 followed by the bound (`Decimal`, `feedback.level_cap` outside
 `(0, 2]`). A run without one keeps version 17 or the
-one before, byte for byte. The live presets' liquidation and insurance
+one before, byte for byte. A run whose taker population has value agents
+(ADR 0029, the live presets) writes version 20
+(`RFULL_CONFIG_SCHEMA_MARKET_VALUE`): version 19's bytes followed by the
+list of agents, refused when empty or beside an unbounded impact
+(`takers.value`). The live presets' liquidation and insurance
 fund (ADR 0014 section 4.2) move no version: they are the risk record of
 the initial config block, present from version 2.
 

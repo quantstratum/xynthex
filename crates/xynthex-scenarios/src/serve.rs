@@ -2534,21 +2534,23 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // feat/takers: the live taker population (`TakerProfile::live`).
         // feat/liquidation-impact: liquidation and the insurance fund on
         // (ADR 0014), and taker flow moves the index (ADR 0017, a transient
-        // linear impact).
+        // linear impact). ADR 0029: value agents trade on that impact.
         "seconds" => RFullConfig::seconds(seed, length()?)
             .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
             .with_roll()
             .with_takers(crate::takers::TakerProfile::live())
             .with_live_liquidation()
-            .with_live_impact(),
+            .with_live_impact()
+            .with_value_agents(),
         "short" => RFullConfig::short(seed, length()?)
             .with_market(MarketProfile::LAYERED)
             .with_funding_on_grid()
             .with_roll()
             .with_takers(crate::takers::TakerProfile::live())
             .with_live_liquidation()
-            .with_live_impact(),
+            .with_live_impact()
+            .with_value_agents(),
         "rm3_days" => RFullConfig::rm3_days(seed, length()?),
         // XM9-M4: `length` in days is optional; without it the run has no
         // end in practice.
@@ -3912,7 +3914,7 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_VALUE,
             "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms and the transient impact"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant

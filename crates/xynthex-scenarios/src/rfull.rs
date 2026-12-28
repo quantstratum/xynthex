@@ -1624,6 +1624,17 @@ impl RFullConfig {
         }
     }
 
+    /// This run with the live value agents
+    /// ([`crate::takers::live_value_agents`], ADR 0029) in its taker
+    /// profile; without a profile it is unchanged.
+    #[must_use]
+    pub fn with_value_agents(mut self) -> Self {
+        if let Some(t) = &mut self.takers {
+            t.value = crate::takers::live_value_agents();
+        }
+        self
+    }
+
     /// A shortened R-FULL over `seconds` of simulated time, no warm-up.
     #[must_use]
     pub fn seconds(seed: u64, seconds: u64) -> Self {
@@ -1913,6 +1924,12 @@ impl RFullConfig {
                 || xynthex_kernels::fundamental::impact_level_cap(cap).is_none())
         {
             return Err("feedback.level_cap");
+        }
+        // Value agents are recorded after the bound (version 20).
+        if self.impact_level_cap.is_none()
+            && self.takers.as_ref().is_some_and(|t| !t.value.is_empty())
+        {
+            return Err("takers.value");
         }
         // Each counted kind's `lot * contract_size` in the run's listing has
         // at most 9 decimals (ADR 0017 section 2 (c)).
@@ -3764,7 +3781,23 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
             match &o.0 {
                 VenueOutput::Core(c) => orders.push(c.clone()),
                 VenueOutput::Mark(m) => marks.push(*m),
-                VenueOutput::Index(i) => self.index = i.value,
+                VenueOutput::Index(i) => {
+                    self.index = i.value;
+                    // The value agents read the index without the order
+                    // flow's impact (ADR 0029).
+                    if let Some(h) = self.takers.as_mut().filter(|h| h.wants_value()) {
+                        let level = self
+                            .fundamental
+                            .term()
+                            .as_ref()
+                            .map_or(0.0, LinearImpactTerm::level);
+                        if let Some(v) =
+                            xynthex_kernels::fundamental::without_impact(i.value, level)
+                        {
+                            h.value(t, v);
+                        }
+                    }
+                }
                 VenueOutput::Listed(s, _, _) => listed.push(s.clone()),
                 VenueOutput::Liquidation(LiquidationRecord::Due(_)) => self.liquidation_due = true,
                 VenueOutput::Expiry(e) => {

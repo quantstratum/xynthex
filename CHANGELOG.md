@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.81] - 2026-12-28
+
+### Added
+
+- Value agents: eight market participants that estimate what XYZ is worth without the order flow's impact and trade when
+  the price is away from it, so part of a large order's move is traded back (ADR 0029).
+
+### Changed
+
+- Docs: a `bookDelta` can carry a level with no net change, or a 0 for a level you never had (QA P25).
+
 ## [1.2.80] - 2026-12-28
 
 ### Added

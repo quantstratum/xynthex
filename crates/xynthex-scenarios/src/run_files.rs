@@ -1738,9 +1738,10 @@ impl TakersRecord {
                 })
                 .collect::<Result<_, RunFileError>>()?,
             // Version 16 adds the activity after the profile, version 17
-            // the arbitrage desks' terms.
+            // the arbitrage desks' terms, version 20 the value agents.
             activity: None,
             arbitrage: None,
+            value: Vec::new(),
         })
     }
 }
@@ -1937,6 +1938,84 @@ struct FundamentalConfigImpactCap {
 record!(FundamentalConfigImpactCap {
     impact: FundamentalConfigImpact,
     level_cap: Decimal,
+});
+
+/// A value agent of a taker profile (ADR 0029),
+/// [`crate::takers::ValueSpec`] field by field.
+struct TakerValueRecord {
+    instrument: InstrumentId,
+    tick: Decimal,
+    mean_gap: SimDuration,
+    noise_bps: u32,
+    weight: u32,
+    threshold_bps: u32,
+    exit_bps: u32,
+    min_lots: u64,
+    max_lots: u64,
+    max_position: u64,
+    delay: SimDuration,
+}
+record!(TakerValueRecord {
+    instrument: InstrumentId,
+    tick: Decimal,
+    mean_gap: SimDuration,
+    noise_bps: u32,
+    weight: u32,
+    threshold_bps: u32,
+    exit_bps: u32,
+    min_lots: u64,
+    max_lots: u64,
+    max_position: u64,
+    delay: SimDuration,
+});
+
+impl TakerValueRecord {
+    fn of(v: &crate::takers::ValueSpec) -> Self {
+        let c = &v.config;
+        Self {
+            instrument: c.instrument,
+            tick: c.tick.normalize(),
+            mean_gap: c.mean_gap,
+            noise_bps: c.noise_bps,
+            weight: c.weight,
+            threshold_bps: c.threshold_bps,
+            exit_bps: c.exit_bps,
+            min_lots: c.min_lots.0,
+            max_lots: c.max_lots.0,
+            max_position: c.max_position,
+            delay: v.delay,
+        }
+    }
+
+    const fn spec(&self) -> crate::takers::ValueSpec {
+        crate::takers::ValueSpec {
+            config: xynthex_agents::value_taker::ValueConfig {
+                instrument: self.instrument,
+                tick: self.tick,
+                mean_gap: self.mean_gap,
+                noise_bps: self.noise_bps,
+                weight: self.weight,
+                threshold_bps: self.threshold_bps,
+                exit_bps: self.exit_bps,
+                min_lots: Lots(self.min_lots),
+                max_lots: Lots(self.max_lots),
+                max_position: self.max_position,
+            },
+            delay: self.delay,
+        }
+    }
+}
+
+/// The fundamental block of a run with value agents, version
+/// [`RFULL_CONFIG_SCHEMA_MARKET_VALUE`]: the block of version 19, then the
+/// agents.
+struct FundamentalConfigValue {
+    cap: FundamentalConfigImpactCap,
+    value: Vec<TakerValueRecord>,
+}
+record!(FundamentalConfigValue {
+    cap: FundamentalConfigImpactCap,
+    value: Vec<TakerValueRecord>,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4141,6 +4220,14 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_IMPACT: u16 = 18;
 /// so every run recorded before replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP: u16 = 19;
 
+/// The R-FULL fundamental block version of a run whose taker profile has
+/// value agents (ADR 0029, [`crate::takers::TakerProfile::value`]): the
+/// block of [`RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`] field by field, then
+/// the agents. Written by the `serve` presets `seconds` and `short`; a run
+/// without them keeps version 19 (or the one before) byte for byte, so
+/// every run recorded before replays and re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_VALUE: u16 = 20;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -4152,6 +4239,9 @@ const fn fundamental_only(version: u16) -> bool {
 /// [`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a roster of makers or a
 /// taker profile, else as [`market_version`] without one.
 fn market_version_of(cfg: &RFullConfig) -> u16 {
+    if cfg.takers.as_ref().is_some_and(|t| !t.value.is_empty()) {
+        return RFULL_CONFIG_SCHEMA_MARKET_VALUE;
+    }
     if cfg.impact_level_cap.is_some() {
         return RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP;
     }
@@ -4169,7 +4259,7 @@ fn market_version_of(cfg: &RFullConfig) -> u16 {
 }
 
 /// True for the fundamental block versions of a run with a market profile
-/// outside a continuous run: 12 and 14 to 19.
+/// outside a continuous run: 12 and 14 to 20.
 const fn is_market_version(v: u16) -> bool {
     v == RFULL_CONFIG_SCHEMA_MARKET
         || v == RFULL_CONFIG_SCHEMA_MARKET_GRID
@@ -4178,6 +4268,7 @@ const fn is_market_version(v: u16) -> bool {
         || v == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
         || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
         || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
+        || v == RFULL_CONFIG_SCHEMA_MARKET_VALUE
 }
 
 /// The fundamental block version of a run with a market profile: `grid`
@@ -5274,14 +5365,31 @@ fn rfull_blocks_base(
                                 half_life,
                             };
                             match cfg.impact_level_cap {
-                                Some(cap) => block(
-                                    SCHEMA_RFULL_FUNDAMENTAL,
-                                    RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
-                                    &FundamentalConfigImpactCap {
+                                Some(cap) => {
+                                    let cap = FundamentalConfigImpactCap {
                                         impact,
                                         level_cap: cap.normalize(),
-                                    },
-                                )?,
+                                    };
+                                    let value: Vec<_> = cfg
+                                        .takers
+                                        .iter()
+                                        .flat_map(|t| &t.value)
+                                        .map(TakerValueRecord::of)
+                                        .collect();
+                                    if value.is_empty() {
+                                        block(
+                                            SCHEMA_RFULL_FUNDAMENTAL,
+                                            RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
+                                            &cap,
+                                        )?
+                                    } else {
+                                        block(
+                                            SCHEMA_RFULL_FUNDAMENTAL,
+                                            RFULL_CONFIG_SCHEMA_MARKET_VALUE,
+                                            &FundamentalConfigValue { cap, value },
+                                        )?
+                                    }
+                                }
                                 None => block(
                                     SCHEMA_RFULL_FUNDAMENTAL,
                                     RFULL_CONFIG_SCHEMA_MARKET_IMPACT,
@@ -5800,6 +5908,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 | RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
                 | RFULL_CONFIG_SCHEMA_MARKET_IMPACT
                 | RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
+                | RFULL_CONFIG_SCHEMA_MARKET_VALUE
         ),
         takers,
     };
@@ -5914,22 +6023,30 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
         } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
+            || b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE
         {
             // Version 17: version 16 with the arbitrage desks' terms;
             // version 18: version 17 with the impact's half life; version
-            // 19: version 18 with the bound of its level.
-            let a: FundamentalConfigArbitrage =
-                if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP {
-                    let i: FundamentalConfigImpactCap = decode_block(b, "fundamental")?;
-                    impact = Some((i.impact.half_life, Some(i.level_cap)));
-                    i.impact.arbitrage
-                } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT {
-                    let i: FundamentalConfigImpact = decode_block(b, "fundamental")?;
-                    impact = Some((i.half_life, None));
-                    i.arbitrage
-                } else {
-                    decode_block(b, "fundamental")?
-                };
+            // 19: version 18 with the bound of its level; version 20:
+            // version 19 with the value agents.
+            let mut value = Vec::new();
+            let a: FundamentalConfigArbitrage = if b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE {
+                let v: FundamentalConfigValue = decode_block(b, "fundamental")?;
+                value = v.value.iter().map(TakerValueRecord::spec).collect();
+                let i = v.cap;
+                impact = Some((i.impact.half_life, Some(i.level_cap)));
+                i.impact.arbitrage
+            } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP {
+                let i: FundamentalConfigImpactCap = decode_block(b, "fundamental")?;
+                impact = Some((i.impact.half_life, Some(i.level_cap)));
+                i.impact.arbitrage
+            } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT {
+                let i: FundamentalConfigImpact = decode_block(b, "fundamental")?;
+                impact = Some((i.half_life, None));
+                i.arbitrage
+            } else {
+                decode_block(b, "fundamental")?
+            };
             let activity = a.activity.activity.spec()?;
             let (f, makers, takers) = population(a.activity.population)?;
             let Some(mut takers) = takers else {
@@ -5941,6 +6058,7 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
             takers.arbitrage = Some(crate::takers::ArbitrageSpec {
                 taker_bps: a.arbitrage.taker_bps,
             });
+            takers.value = value;
             (f, makers, Some(takers))
         } else {
             (
@@ -7206,6 +7324,62 @@ mod tests {
             ..cfg
         };
         assert_eq!(bad.validate(), Err("feedback.level_cap"));
+    }
+
+    /// ADR 0029: the live preset with its value agents writes version 20:
+    /// the version 19 block of the same run without them, then the agents.
+    /// It reads back to its configuration; agents without the impact's
+    /// bound, an empty list at version 20 and one out of its domain are
+    /// refused.
+    #[test]
+    fn the_value_agents_are_recorded_at_version_20() {
+        use crate::rfull::MarketProfile;
+        use crate::takers::TakerProfile;
+        let without = RFullConfig::seconds(7, 1)
+            .with_market(MarketProfile::LAYERED)
+            .with_funding_on_grid()
+            .with_roll()
+            .with_takers(TakerProfile::live())
+            .with_live_liquidation()
+            .with_live_impact();
+        let cfg = without.clone().with_value_agents();
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        let m19 = rfull_manifest(&without, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_VALUE);
+        assert_eq!(
+            m19.fundamental.version,
+            RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
+        );
+        assert!(m.fundamental.bytes.starts_with(&m19.fundamental.bytes));
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        assert_eq!(rfull_config_of(&m19).unwrap(), without);
+        assert!(crate::rfull::agent_ids(&cfg).contains(&crate::takers::VALUE_FIRST));
+        let rewrite = |alter: &dyn Fn(&mut FundamentalConfigValue)| {
+            let mut f: FundamentalConfigValue =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            alter(&mut f);
+            let mut m2 = m.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_MARKET_VALUE,
+                &f,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        assert!(rewrite(&|_| {}).is_ok());
+        assert!(rewrite(&|f| f.value.clear()).is_err());
+        assert!(matches!(
+            rewrite(&|f| f.value[0].weight = 0),
+            Err(RunFileError::InvalidConfig {
+                field: "takers.value"
+            })
+        ));
+        let bad = RFullConfig {
+            impact_level_cap: None,
+            ..cfg
+        };
+        assert_eq!(bad.validate(), Err("takers.value"));
     }
 
     /// QA item 58: a profile that funds on the epoch grid writes the same
