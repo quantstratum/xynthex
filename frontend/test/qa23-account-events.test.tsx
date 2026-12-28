@@ -125,6 +125,16 @@ const rows = (region: HTMLElement) =>
 
 /** The Trade screen's bottom panel on its Account events tab. */
 function tradeEvents() {
+  // The lists with no control inside are a Tab stop each (QA N148).
+  for (const [label, name] of [
+    [/^Fills/, 'account: fills'],
+    [/^Order history/, 'account: history'],
+  ] as const) {
+    const other = screen.getAllByRole('tab').find((t) => label.test(t.textContent));
+    if (other === undefined) throw new Error(`no ${name} tab`);
+    fireEvent.click(other);
+    expect(screen.getByRole('tabpanel', { name }).tabIndex).toBe(0);
+  }
   const tab = screen.getAllByRole('tab').find((t) => /^Account events/.test(t.textContent));
   if (tab === undefined) throw new Error('no Account events tab');
   fireEvent.click(tab);

@@ -4818,8 +4818,8 @@ export function AccountTabs({
           role="tabpanel"
           aria-label={`account: ${tab}`}
           // These lists scroll with no control inside: a Tab stop (Safari
-          // does not make one, QA N148). Fills has its own.
-          {...(tab === 'history' || tab === 'events' ? { tabIndex: 0 } : {})}
+          // does not make one, QA N148).
+          {...(tab === 'fills' || tab === 'history' || tab === 'events' ? { tabIndex: 0 } : {})}
         >
           {tab === 'positions' && (
             <Positions

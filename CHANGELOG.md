@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Fills in the account panel can be scrolled with the keyboard too in a browser that does not make a scrolling area a
+  Tab stop (QA N148).
+
 ## [1.2.78] - 2026-12-28
 
 ### Fixed
