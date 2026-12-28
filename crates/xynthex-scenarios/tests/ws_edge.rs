@@ -684,6 +684,115 @@ fn connection_rules() {
     let _ = hub.join();
 }
 
+/// 13.8.1: a binary frame is refused and the connection stays; a frame the
+/// server cannot take ends it with a close frame that says why, before the
+/// hello and after it (QA P22, P23).
+#[test]
+fn an_unreadable_frame_is_answered() {
+    use tokio::io::AsyncWriteExt;
+
+    // A client frame with a zero mask: the first byte, then the payload.
+    fn raw(first: u8, payload: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(payload.len()).expect("a short payload");
+        assert!(len < 126);
+        let mut f = vec![first, 0x80 | len, 0, 0, 0, 0];
+        f.extend_from_slice(payload);
+        f
+    }
+    // Only the header of a text one byte over the limit: the server refuses
+    // it by the length it declares.
+    let mut over = vec![0x81, 0xff];
+    over.extend_from_slice(&(64 * 1024 + 1_u64).to_be_bytes());
+    over.extend_from_slice(&[0; 4]);
+    let cases = [
+        (over, 1009, "message over the limit of 65536 bytes"),
+        (raw(0x81, &[0xff, 0xfe]), 1007, "text is not UTF-8"),
+        (raw(0xc1, b"{}"), 1002, "invalid WebSocket frame"),
+        (raw(0x83, b"{}"), 1002, "invalid WebSocket frame"),
+        (raw(0x80, b"{}"), 1002, "invalid WebSocket frame"),
+    ];
+
+    let (server, hub, sender) = idle_server(64, BOUND);
+    let addr = server.addr();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        let closed = async |ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >| loop {
+            match tokio::time::timeout(BOUND, ws.next()).await {
+                Ok(Some(Ok(Message::Close(f)))) => {
+                    return f.map(|f| (u16::from(f.code), f.reason.to_string()));
+                }
+                Ok(Some(Ok(_))) => {}
+                other => panic!("no close frame: {other:?}"),
+            }
+        };
+
+        let mut ws = client(addr, "operator-token").await;
+        assert!(
+            next_text(&mut ws)
+                .await
+                .is_some_and(|t| t.contains("welcome"))
+        );
+        for _ in 0..2 {
+            ws.send(Message::binary(
+                br#"{"type":"subscribe","id":1,"scope":"all"}"#.to_vec(),
+            ))
+            .await
+            .expect("send");
+            loop {
+                let t = next_text(&mut ws).await.expect("still open");
+                if t.contains(r#""type":"error""#) {
+                    assert_eq!(t, r#"{"type":"error","reason":"Unsupported"}"#);
+                    break;
+                }
+            }
+        }
+
+        for (bytes, code, reason) in &cases {
+            for hello in [true, false] {
+                let mut ws = if hello {
+                    let mut ws = client(addr, "operator-token").await;
+                    assert!(
+                        next_text(&mut ws)
+                            .await
+                            .is_some_and(|t| t.contains("welcome"))
+                    );
+                    ws
+                } else {
+                    tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+                        .await
+                        .expect("connect")
+                        .0
+                };
+                ws.get_mut().write_all(bytes).await.expect("write");
+                assert_eq!(
+                    closed(&mut ws).await,
+                    Some((*code, (*reason).to_owned())),
+                    "{bytes:?}, after the hello: {hello}"
+                );
+            }
+        }
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .expect("connect");
+        ws.send(Message::binary(b"{}".to_vec()))
+            .await
+            .expect("send");
+        assert_eq!(
+            closed(&mut ws).await,
+            Some((1003, "the hello is a text frame".to_owned()))
+        );
+    });
+    server.stop();
+    drop(sender);
+    let _ = hub.join();
+}
+
 /// A closed connection frees its subscriber slot: more connections than
 /// `MAX_SUBSCRIBERS` open, subscribe and close one after the other, and
 /// each is subscribed (the feed never fills with dead queues). The edge

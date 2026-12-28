@@ -27,7 +27,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -973,6 +973,37 @@ where
     )
 }
 
+/// The close frame that tells a client why its frame ended the connection
+/// (RFC 6455, 7.4.1): 1009 over `ws_max_message`, 1007 for a text that is not
+/// UTF-8, 1002 for a frame against the protocol. `None` when the socket
+/// itself failed: nobody is left to tell.
+fn read_close(e: axum::Error, max: usize) -> Option<CloseFrame> {
+    use tungstenite::error::{Error, ProtocolError};
+    let (code, reason) = match *e.into_inner().downcast::<Error>().ok()? {
+        Error::Capacity(_) => (
+            close_code::SIZE,
+            format!("message over the limit of {max} bytes"),
+        ),
+        Error::Utf8(_) => (close_code::INVALID, "text is not UTF-8".to_owned()),
+        Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => return None,
+        Error::Protocol(_) => (close_code::PROTOCOL, "invalid WebSocket frame".to_owned()),
+        _ => return None,
+    };
+    Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    })
+}
+
+/// Sends a close frame within the write deadline; the connection ends
+/// whether or not it could be written.
+async fn send_close<S>(tx: &mut S, frame: CloseFrame, deadline: Duration)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let _ = tokio::time::timeout(deadline, tx.send(Message::Close(Some(frame)))).await;
+}
+
 /// How a connection's loop ended, for the order session's close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -1114,9 +1145,23 @@ async fn connection_io<S, R>(
     );
     // The hello, within the deadline counted from accept.
     let first = tokio::time::timeout_at(accepted + cfg.auth_timeout, rx.next()).await;
-    let Ok(Some(Ok(Message::Text(text)))) = first else {
-        let _ = tx.close().await;
-        return;
+    let text = match first {
+        Ok(Some(Ok(Message::Text(text)))) => text,
+        other => {
+            let frame = match other {
+                Ok(Some(Ok(Message::Binary(_)))) => Some(CloseFrame {
+                    code: close_code::UNSUPPORTED,
+                    reason: "the hello is a text frame".into(),
+                }),
+                Ok(Some(Err(e))) => read_close(e, cfg.ws_max_message),
+                _ => None,
+            };
+            if let Some(frame) = frame {
+                send_close(&mut tx, frame, cfg.write_timeout).await;
+            }
+            let _ = tx.close().await;
+            return;
+        }
     };
     let wake = Arc::new(Notify::new());
     let notify = {
@@ -1375,8 +1420,17 @@ where
                         }
                     }
                     Some(Ok(Message::Close(_))) => return End::Clean,
-                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
-                    _ => return End::Abrupt,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    // The protocol is JSON in text frames: a binary one is
+                    // refused unread, as a text the server cannot read.
+                    Some(Ok(Message::Binary(_))) => actions = session.on_client(""),
+                    Some(Err(e)) => {
+                        if let Some(frame) = read_close(e, cfg.ws_max_message) {
+                            send_close(tx, frame, cfg.write_timeout).await;
+                        }
+                        return End::Abrupt;
+                    }
+                    None => return End::Abrupt,
                 }
             },
             // While a snapshot is written (or messages are still held from
@@ -1387,11 +1441,11 @@ where
             // reason, then the session's close (`Operator`).
             () = revoked.notified(), if watch.is_some() => {
                 if let Some(reason) = watch.and_then(RevocationWatch::ended) {
-                    let frame = axum::extract::ws::CloseFrame {
+                    let frame = CloseFrame {
                         code: xynthex_gateway::auth::REVOKED_CLOSE_CODE,
                         reason: reason.into(),
                     };
-                    let _ = tokio::time::timeout(cfg.write_timeout, tx.send(Message::Close(Some(frame)))).await;
+                    send_close(tx, frame, cfg.write_timeout).await;
                     return End::Revoked;
                 }
             }

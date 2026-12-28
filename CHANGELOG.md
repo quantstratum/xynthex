@@ -14,6 +14,11 @@ the project uses [Semantic Versioning](https://semver.org/).
   Tab stop (QA N148).
 - A tab of the account panel, of Portfolio's orders and of the account dialog opens at its top. It kept the scroll of the
   tab before it, so the newest rows could be out of view (QA N149).
+- WebSocket: a binary frame is answered with `error` `Unsupported`. It was dropped in silence, so a client that sends
+  its JSON as bytes took its order as sent (QA P22).
+- WebSocket: the close frame says why the server ends a connection over a frame it cannot take: 1009 over 64 KiB, 1007
+  for a text that is not UTF-8, 1002 for an invalid frame and 1003 for a binary hello. It was empty, as in a network
+  drop (QA P23).
 
 ## [1.2.78] - 2026-12-28
 
