@@ -197,6 +197,22 @@ export interface Mark extends Released {
    * only): absent for every other kind and from older servers.
    */
   readonly predictedFunding?: PredictedFunding;
+  /** An option's Greeks at this mark: only for a subscription with `greeks`. */
+  readonly greeks?: MarkGreeks;
+}
+
+/**
+ * An option's Greeks per unit of the underlying at its mark (ADR 0024):
+ * `vega` per volatility point and `theta` per day. `iv` is a fraction,
+ * absent when no volatility prices the mark.
+ */
+export interface MarkGreeks {
+  readonly forward: PublishedDecimal;
+  readonly iv?: PublishedDecimal;
+  readonly delta: PublishedDecimal;
+  readonly gamma: PublishedDecimal;
+  readonly vega: PublishedDecimal;
+  readonly theta: PublishedDecimal;
 }
 
 /**
@@ -366,4 +382,6 @@ export type ClientMessage =
       readonly id: number;
       readonly scope: Scope;
       readonly instruments?: readonly InstrumentId[];
+      /** `subscribe` to `instruments` or `all`: option marks carry their Greeks. */
+      readonly greeks?: true;
     };

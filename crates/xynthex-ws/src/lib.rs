@@ -15,6 +15,7 @@ pub mod config;
 pub mod economics;
 pub mod fills_history;
 pub mod funding;
+pub mod greeks;
 pub mod limits;
 pub mod openapi;
 pub mod order_conn;

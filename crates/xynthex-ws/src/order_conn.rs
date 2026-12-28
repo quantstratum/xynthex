@@ -71,6 +71,8 @@ pub enum OrderAction {
         id: u32,
         /// The proof.
         proof: AccountProof,
+        /// The view carries the positions' Greeks.
+        greeks: bool,
     },
 }
 
@@ -99,6 +101,8 @@ pub struct OrderConn {
     view: Option<AccountView>,
     records: Option<Outbound<Arc<Record>>>,
     views: Option<Outbound<Arc<HeldCollateral>>>,
+    /// The account subscribe asked for Greeks.
+    greeks: bool,
     /// The `acctSeq` of the last position mode the connection was told: a
     /// mode reaches it by its session's reports and by its account view,
     /// and it hears it once (ADR 0028).
@@ -161,6 +165,7 @@ impl OrderConn {
             view: None,
             records: None,
             views: None,
+            greeks: false,
             mode_told: 0,
             limiter: RateLimiter::default(),
             client: None,
@@ -256,7 +261,7 @@ impl OrderConn {
                     takeover,
                 }
             }
-            OrderClient::Subscribe { id, scope } => {
+            OrderClient::Subscribe { id, scope, greeks } => {
                 if scope != "account" {
                     return OrderAction::Send(vec![error(
                         Some(id),
@@ -275,7 +280,7 @@ impl OrderConn {
                         S1::Unsupported.name().to_owned(),
                     )]);
                 }
-                OrderAction::Snapshot { id, proof }
+                OrderAction::Snapshot { id, proof, greeks }
             }
             OrderClient::CloseSession {} => {
                 if self.session.is_some() && self.closing.is_none() && !self.close_taken {
@@ -424,6 +429,13 @@ impl OrderConn {
         }
     }
 
+    /// Whether the account view about to start carries the positions'
+    /// Greeks (`greeks` of its [`OrderAction::Snapshot`]); call it before
+    /// [`Self::snapshot`].
+    pub const fn set_greeks(&mut self, greeks: bool) {
+        self.greeks = greeks;
+    }
+
     /// The account view queues are registered: the hub's answer.
     pub fn snapshot(
         &mut self,
@@ -445,7 +457,7 @@ impl OrderConn {
             }
             None => return Err(vec![error(Some(id), unanswered)]),
         };
-        let view = AccountView::of_snapshot(&snap);
+        let view = AccountView::of_snapshot_with(&snap, self.greeks);
         let frame = view.snapshot(id);
         self.view = Some(view);
         self.records = Some(records);

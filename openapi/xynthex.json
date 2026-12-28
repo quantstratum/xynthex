@@ -470,8 +470,19 @@
           "Reference data"
         ],
         "summary": "The last mark of every instrument",
-        "description": "The last mark and open interest of every instrument that has a mark, in id order.",
+        "description": "The last mark and open interest of every instrument that has a mark, in id order. With `includeGreeks=true` each option's row carries its Greeks per unit at that mark, as the WebSocket `mark` of a subscription with `greeks`; they are priced only then. Unknown query parameters are ignored.",
         "operationId": "listMarks",
+        "parameters": [
+          {
+            "name": "includeGreeks",
+            "in": "query",
+            "description": "`true`: each option's row carries its Greeks. `false` by default.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The marks.",
@@ -479,6 +490,21 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MarksAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`includeGreeks` is not `true` or `false`, or is given twice: `Unsupported`, with `param` and `detail`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "true or false",
+                  "param": "includeGreeks",
+                  "reason": "Unsupported"
                 }
               }
             }
@@ -4438,6 +4464,109 @@
           }
         }
       },
+      "AdlCloseReport": {
+        "type": "object",
+        "description": "A position of the account closed by auto-deleveraging: not a fill of an order.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "instrument",
+          "side",
+          "lots",
+          "position",
+          "cash",
+          "atMark"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "adlClose"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "The side of the close."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg closed: only for an account in hedge mode."
+          },
+          "lots": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots closed."
+          },
+          "position": {
+            "$ref": "#/components/schemas/I64",
+            "description": "The net position after it, lots."
+          },
+          "cash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "The cash it moved, cash quanta."
+          },
+          "atMark": {
+            "type": "boolean",
+            "description": "Closed at the mark; `false` at the bankruptcy price."
+          }
+        }
+      },
+      "ArbitragePackages": {
+        "type": "object",
+        "description": "The packages of the market's own arbitrageurs in this run: the orders\neach one sends together, on two books or more, when their prices do\nnot agree.",
+        "required": [
+          "started",
+          "executed"
+        ],
+        "properties": {
+          "started": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Packages started since the run began."
+          },
+          "executed": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Of them, those with a fill on every leg."
+          }
+        }
+      },
       "Bar": {
         "type": "object",
         "description": "A candle.",
@@ -4580,6 +4709,137 @@
         "enum": [
           "bookSnapshot"
         ]
+      },
+      "CancelReason": {
+        "type": "string",
+        "description": "Why an order was cancelled.",
+        "enum": [
+          "requested",
+          "iocRemainder",
+          "engineAbort",
+          "residualRefused",
+          "selfTradePrevention",
+          "massCancel",
+          "liquidation",
+          "autoDeleverage",
+          "replaceRejected",
+          "sessionClose",
+          "reduceOnly",
+          "expired",
+          "priceBand"
+        ]
+      },
+      "CancelRejectedReport": {
+        "type": "object",
+        "description": "A cancel was refused.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "orderId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "cumQty",
+          "cumCash",
+          "leaves",
+          "status",
+          "reqRef",
+          "reqSession",
+          "reason"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "cancelRejected"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id; `\"0\"` when it never got one."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your client id of the order."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades: only on a derivative of an account in hedge mode."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "cumCash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cash of those fills, cash quanta."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "description": "The order's status after this report."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: a stable name (`InsufficientCollateral`, `UnknownOrder`)."
+          }
+        }
       },
       "CandlesAnswer": {
         "type": "object",
@@ -4805,6 +5065,51 @@
           }
         }
       },
+      "EdgeRejectReport": {
+        "type": "object",
+        "description": "The edge refused the request before the venue: not in the account's store, so with no `acctSeq`.",
+        "required": [
+          "type",
+          "refTemplate",
+          "reqRef",
+          "clOrdId",
+          "orderId",
+          "reason",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "edgeReject"
+            ]
+          },
+          "refTemplate": {
+            "type": "string",
+            "description": "The kind of request: `newOrder`, `cancelOrder`, `replaceOrder`, `massCancel`, `placeTrigger`, `cancelTrigger`."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request in its session."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The request's `clOrdId`, `\"0\"` for none."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The request's order id, `\"0\"` for none."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: a stable name (`InsufficientCollateral`, `UnknownOrder`)."
+          },
+          "text": {
+            "type": "string",
+            "description": "More about it, for people; may be empty."
+          }
+        }
+      },
       "EquityAnswer": {
         "type": "object",
         "description": "`GET /api/v1/equity`.",
@@ -4918,6 +5223,143 @@
           }
         }
       },
+      "FillReport": {
+        "type": "object",
+        "description": "A fill of an order of the account.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "orderId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "cumQty",
+          "cumCash",
+          "leaves",
+          "status",
+          "tradeId",
+          "liquidity",
+          "price",
+          "qty"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "fill"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id; `\"0\"` when it never got one."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your client id of the order."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades: only on a derivative of an account in hedge mode."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "cumCash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cash of those fills, cash quanta."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "description": "The order's status after this report."
+          },
+          "tradeId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The trade's id, the same on both sides."
+          },
+          "liquidity": {
+            "$ref": "#/components/schemas/Liquidity",
+            "description": "`maker` or `taker`."
+          },
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The trade's price, ticks."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots traded."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/I128",
+            "description": "The fee, cash quanta; negative for a rebate. Absent when not known."
+          }
+        }
+      },
+      "FillRow": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/FillReport"
+          },
+          {
+            "$ref": "#/components/schemas/AdlCloseReport"
+          }
+        ],
+        "description": "A `fill`, or with `adl=true` also an `adlClose`: `type` says which.",
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "adlClose": "#/components/schemas/AdlCloseReport",
+            "fill": "#/components/schemas/FillReport"
+          }
+        }
+      },
       "FillsAnswer": {
         "type": "object",
         "description": "`GET /api/v1/fills`.",
@@ -4930,7 +5372,7 @@
           "fills": {
             "type": "array",
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/FillRow"
             },
             "description": "The account's fills, every session's, oldest first, as the WebSocket\n`fill` reports (`acctSeq` orders them); with `adl=true` its\n`adlClose` reports too."
           },
@@ -5615,6 +6057,73 @@
           "ended"
         ]
       },
+      "LiquidationStatusReport": {
+        "type": "object",
+        "description": "The account's liquidation started, went on or ended.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "state",
+          "outcome"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "liquidationStatus"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "state": {
+            "$ref": "#/components/schemas/LiquidationState",
+            "description": "`started` while the venue works on the account, or `ended`."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/LiquidationOutcome",
+            "description": "How it ended, or how its last pass left it."
+          }
+        }
+      },
+      "Liquidity": {
+        "type": "string",
+        "description": "`maker`: the order rested in the book; `taker`: it crossed it.",
+        "enum": [
+          "maker",
+          "taker"
+        ]
+      },
       "Margin": {
         "type": "object",
         "description": "`margin.rule` and the rates.",
@@ -5691,6 +6200,47 @@
           "status": {
             "$ref": "#/components/schemas/InstrumentStatus",
             "description": "Trading status."
+          },
+          "greeks": {
+            "$ref": "#/components/schemas/MarkGreeks",
+            "description": "An option's Greeks at the mark, only with `includeGreeks=true`."
+          }
+        }
+      },
+      "MarkGreeks": {
+        "type": "object",
+        "description": "An option's Greeks per unit of the underlying at its mark: the undiscounted Black-76 at the forward published with the mark, the option's strike, the time from the mark to its expiry (years of 365 days) and the volatility that prices the mark, rounded half to even to 12 places. With no such volatility they are the intrinsic limit and `iv` is absent. The `unit` of a position's Greeks (`PositionGreeks`).",
+        "required": [
+          "forward",
+          "delta",
+          "gamma",
+          "vega",
+          "theta"
+        ],
+        "properties": {
+          "forward": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The forward used: the `OptionForward` of the expiry at the mark."
+          },
+          "iv": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "The implied volatility, a fraction (0.8 is 80 percent); absent for\nthe intrinsic limit."
+          },
+          "delta": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "`dV/dF`, units of the underlying."
+          },
+          "gamma": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "`d2V/dF2`, units of the underlying per USDC of the forward."
+          },
+          "vega": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "USDC per volatility point (0.01)."
+          },
+          "theta": {
+            "$ref": "#/components/schemas/Decimal",
+            "description": "USDC per day (1/365 year)."
           }
         }
       },
@@ -5761,9 +6311,204 @@
           "reports": {
             "type": "array",
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/OrderReport"
             },
             "description": "The reports, in order: each cancelled order's `orderDone` (reason\n`massCancel`) and trigger's `triggerCancelled`, then the\n`massCancelReport` or `massCancelRejected`; or the edge's\n`edgeReject`. `reqRef` and `reqSession` are on the last report, not\non each `orderDone`."
+          }
+        }
+      },
+      "MassCancelRejectedReport": {
+        "type": "object",
+        "description": "A mass cancel was refused: nothing was cancelled.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "reqRef",
+          "reqSession",
+          "instrument",
+          "side",
+          "triggers",
+          "reason"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "massCancelRejected"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "instrument": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The instrument asked for; `null` for all.",
+            "minimum": 0
+          },
+          "side": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OrderSide"
+              }
+            ],
+            "description": "The side asked for; `null` for both."
+          },
+          "triggers": {
+            "type": "boolean",
+            "description": "Whether it also cancels triggers."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: a stable name (`InsufficientCollateral`, `UnknownOrder`)."
+          }
+        }
+      },
+      "MassCancelReport": {
+        "type": "object",
+        "description": "A mass cancel was applied: each order and trigger it cancelled has its own report before it.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "reqRef",
+          "reqSession",
+          "instrument",
+          "side",
+          "triggers",
+          "orders",
+          "triggersCancelled"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "massCancelReport"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "instrument": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The instrument asked for; `null` for all.",
+            "minimum": 0
+          },
+          "side": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OrderSide"
+              }
+            ],
+            "description": "The side asked for; `null` for both."
+          },
+          "triggers": {
+            "type": "boolean",
+            "description": "Whether it also cancels triggers."
+          },
+          "orders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Orders cancelled.",
+            "minimum": 0
+          },
+          "triggersCancelled": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Triggers cancelled.",
+            "minimum": 0
           }
         }
       },
@@ -5917,6 +6662,118 @@
           "market"
         ]
       },
+      "OrderAcceptedReport": {
+        "type": "object",
+        "description": "The venue took a new order.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "orderId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "cumQty",
+          "cumCash",
+          "leaves",
+          "status",
+          "reqRef",
+          "reqSession",
+          "limit"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "orderAccepted"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id; `\"0\"` when it never got one."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your client id of the order."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades: only on a derivative of an account in hedge mode."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "cumCash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cash of those fills, cash quanta."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "description": "The order's status after this report."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "limit": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Its limit price, ticks (a market order's is its collar)."
+          }
+        }
+      },
       "OrderAnswer": {
         "type": "object",
         "description": "The answer to an order or trigger request: the outcome, the order's\nstate after the request's input, and every report of that input routed\nto the REST session, as the WebSocket order entry sends them.",
@@ -5970,9 +6827,131 @@
           "reports": {
             "type": "array",
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/OrderReport"
             },
             "description": "The reports, in order: `orderAccepted`, `fill`, `orderDone`,\n`orderReplaced`, `triggerAccepted`, `triggerCancelled`, the\nrejections, or the edge's `edgeReject`. `reqRef` is the request's\nnumber in the REST session. An `orderDone` carries `reqRef` and\n`reqSession` only when a request ended the order (a cancel): that\nrequest's number, and the session that sent it."
+          }
+        }
+      },
+      "OrderDoneReport": {
+        "type": "object",
+        "description": "The end of an order.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "orderId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "cumQty",
+          "cumCash",
+          "leaves",
+          "status",
+          "terminal",
+          "cancelReason"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "orderDone"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id; `\"0\"` when it never got one."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your client id of the order."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades: only on a derivative of an account in hedge mode."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "cumCash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cash of those fills, cash quanta."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "description": "The order's status after this report."
+          },
+          "terminal": {
+            "$ref": "#/components/schemas/OrderTerminal",
+            "description": "`filled` or `cancelled`."
+          },
+          "cancelReason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CancelReason"
+              }
+            ],
+            "description": "Why it was cancelled; `null` when filled."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the cancel that ended it: only when a request asked for it."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent it, with `reqRef`.",
+            "minimum": 0
           }
         }
       },
@@ -5985,12 +6964,363 @@
           "pending"
         ]
       },
+      "OrderRejectedReport": {
+        "type": "object",
+        "description": "The venue refused a new order.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "orderId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "cumQty",
+          "cumCash",
+          "leaves",
+          "status",
+          "reqRef",
+          "reqSession",
+          "reason",
+          "subCode",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "orderRejected"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id; `\"0\"` when it never got one."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your client id of the order."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades: only on a derivative of an account in hedge mode."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "cumCash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cash of those fills, cash quanta."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "description": "The order's status after this report."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: a stable name (`InsufficientCollateral`, `UnknownOrder`)."
+          },
+          "subCode": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The venue's detail of the reason, 0 for none.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "More about it, for people; may be empty."
+          }
+        }
+      },
+      "OrderReplacedReport": {
+        "type": "object",
+        "description": "An order's price or quantity was replaced.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "orderId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "cumQty",
+          "cumCash",
+          "leaves",
+          "status",
+          "reqRef",
+          "reqSession",
+          "price",
+          "qty"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "orderReplaced"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id; `\"0\"` when it never got one."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your client id of the order."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades: only on a derivative of an account in hedge mode."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "cumCash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cash of those fills, cash quanta."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "description": "The order's status after this report."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "Its new limit price, ticks."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its new total quantity, lots."
+          }
+        }
+      },
+      "OrderReport": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/OrderAcceptedReport"
+          },
+          {
+            "$ref": "#/components/schemas/OrderRejectedReport"
+          },
+          {
+            "$ref": "#/components/schemas/FillReport"
+          },
+          {
+            "$ref": "#/components/schemas/OrderDoneReport"
+          },
+          {
+            "$ref": "#/components/schemas/OrderReplacedReport"
+          },
+          {
+            "$ref": "#/components/schemas/ReplaceRejectedReport"
+          },
+          {
+            "$ref": "#/components/schemas/CancelRejectedReport"
+          },
+          {
+            "$ref": "#/components/schemas/MassCancelReport"
+          },
+          {
+            "$ref": "#/components/schemas/MassCancelRejectedReport"
+          },
+          {
+            "$ref": "#/components/schemas/EdgeRejectReport"
+          },
+          {
+            "$ref": "#/components/schemas/TriggerAcceptedReport"
+          },
+          {
+            "$ref": "#/components/schemas/TriggerRejectedReport"
+          },
+          {
+            "$ref": "#/components/schemas/TriggerFiredReport"
+          },
+          {
+            "$ref": "#/components/schemas/TriggerCancelledReport"
+          },
+          {
+            "$ref": "#/components/schemas/TriggerDeferredReport"
+          },
+          {
+            "$ref": "#/components/schemas/SessionClosedReport"
+          },
+          {
+            "$ref": "#/components/schemas/AdlCloseReport"
+          },
+          {
+            "$ref": "#/components/schemas/LiquidationStatusReport"
+          },
+          {
+            "$ref": "#/components/schemas/PositionModeChangedReport"
+          },
+          {
+            "$ref": "#/components/schemas/PositionModeRejectedReport"
+          }
+        ],
+        "description": "One report, as the WebSocket order entry sends it: `type` says which. Prices are in ticks, quantities in lots and cash in cash quanta. A type or a field you do not know may come from a newer server: ignore it.",
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "adlClose": "#/components/schemas/AdlCloseReport",
+            "cancelRejected": "#/components/schemas/CancelRejectedReport",
+            "edgeReject": "#/components/schemas/EdgeRejectReport",
+            "fill": "#/components/schemas/FillReport",
+            "liquidationStatus": "#/components/schemas/LiquidationStatusReport",
+            "massCancelRejected": "#/components/schemas/MassCancelRejectedReport",
+            "massCancelReport": "#/components/schemas/MassCancelReport",
+            "orderAccepted": "#/components/schemas/OrderAcceptedReport",
+            "orderDone": "#/components/schemas/OrderDoneReport",
+            "orderRejected": "#/components/schemas/OrderRejectedReport",
+            "orderReplaced": "#/components/schemas/OrderReplacedReport",
+            "positionModeChanged": "#/components/schemas/PositionModeChangedReport",
+            "positionModeRejected": "#/components/schemas/PositionModeRejectedReport",
+            "replaceRejected": "#/components/schemas/ReplaceRejectedReport",
+            "sessionClosed": "#/components/schemas/SessionClosedReport",
+            "triggerAccepted": "#/components/schemas/TriggerAcceptedReport",
+            "triggerCancelled": "#/components/schemas/TriggerCancelledReport",
+            "triggerDeferred": "#/components/schemas/TriggerDeferredReport",
+            "triggerFired": "#/components/schemas/TriggerFiredReport",
+            "triggerRejected": "#/components/schemas/TriggerRejectedReport"
+          }
+        }
+      },
       "OrderSide": {
         "type": "string",
         "description": "The order's side.",
         "enum": [
           "buy",
           "sell"
+        ]
+      },
+      "OrderStatus": {
+        "type": "string",
+        "description": "An order's status after a report.",
+        "enum": [
+          "new",
+          "partiallyFilled",
+          "filled",
+          "cancelled",
+          "rejected",
+          "replaced"
+        ]
+      },
+      "OrderTerminal": {
+        "type": "string",
+        "description": "How an order ended.",
+        "enum": [
+          "filled",
+          "cancelled"
         ]
       },
       "OrderView": {
@@ -6015,7 +7345,7 @@
           "reports": {
             "type": "array",
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/OrderReport"
             },
             "description": "Its reports the account's store still keeps, oldest first (at most\n1,000): the last one has its final state."
           }
@@ -6358,6 +7688,138 @@
         },
         "additionalProperties": false
       },
+      "PositionModeChangedReport": {
+        "type": "object",
+        "description": "The account's position mode was set.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "reqRef",
+          "reqSession",
+          "mode"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "positionModeChanged"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/PositionMode",
+            "description": "The mode from now on."
+          }
+        }
+      },
+      "PositionModeRejectedReport": {
+        "type": "object",
+        "description": "The account's position mode was not changed.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "reqRef",
+          "reqSession",
+          "reason"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "positionModeRejected"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: a stable name (`InsufficientCollateral`, `UnknownOrder`)."
+          }
+        }
+      },
       "PositionSide": {
         "type": "string",
         "description": "A leg of a derivative in hedge mode: `long` or `short`.",
@@ -6435,7 +7897,7 @@
           },
           "greeks": {
             "$ref": "#/components/schemas/PositionGreeks",
-            "description": "An option's Greeks, only with `includeGreeks=true` (REST); absent\nfor any other kind (a spot, future or perpetual position's delta is\nits size, `lots * lot * contractSize`, counted in the answer's\ntotals) and for an option with no mark."
+            "description": "An option's Greeks, only with `includeGreeks=true` (REST) or\n`greeks` in the account subscribe (WebSocket); absent\nfor any other kind (a spot, future or perpetual position's delta is\nits size, `lots * lot * contractSize`, counted in the answer's\ntotals) and for an option with no mark."
           }
         }
       },
@@ -6691,9 +8153,128 @@
         },
         "additionalProperties": false
       },
+      "ReplaceRejectedReport": {
+        "type": "object",
+        "description": "A replace was refused.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "orderId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "cumQty",
+          "cumCash",
+          "leaves",
+          "status",
+          "reqRef",
+          "reqSession",
+          "reason",
+          "subCode"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "replaceRejected"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "orderId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's order id; `\"0\"` when it never got one."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Your client id of the order."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg the order trades: only on a derivative of an account in hedge mode."
+          },
+          "cumQty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Lots filled so far."
+          },
+          "cumCash": {
+            "$ref": "#/components/schemas/I128",
+            "description": "Cash of those fills, cash quanta."
+          },
+          "leaves": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Open lots."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "description": "The order's status after this report."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: a stable name (`InsufficientCollateral`, `UnknownOrder`)."
+          },
+          "subCode": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The venue's detail of the reason, 0 for none.",
+            "minimum": 0
+          }
+        }
+      },
       "RunAnswer": {
         "type": "object",
-        "description": "`GET /api/v1/run`: the fields of `/api/v1/status` but `history`, the\nrun's constants and its live speed.",
+        "description": "`GET /api/v1/run`: the fields of `/api/v1/status` but `arbitrage` and `history`, the\nrun's constants and its live speed.",
         "required": [
           "runId",
           "phase",
@@ -6908,6 +8489,79 @@
           }
         }
       },
+      "SessionCloseReason": {
+        "type": "string",
+        "description": "Why a session was closed.",
+        "enum": [
+          "logout",
+          "disconnect",
+          "heartbeatTimeout",
+          "slowConsumer",
+          "operator",
+          "takenOver"
+        ]
+      },
+      "SessionClosedReport": {
+        "type": "object",
+        "description": "The session was closed.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "closeReason",
+          "cancelled"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "sessionClosed"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "closeReason": {
+            "$ref": "#/components/schemas/SessionCloseReason",
+            "description": "Why."
+          },
+          "cancelled": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Orders its cancel on disconnect cancelled.",
+            "minimum": 0
+          }
+        }
+      },
       "SettledRow": {
         "type": "object",
         "description": "A position closed by its instrument's expiry (one row per open leg for an account in hedge mode, with `positionSide`), or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`).",
@@ -7044,6 +8698,10 @@
             "type": "string",
             "description": "While waiting: the `runId` being verified."
           },
+          "arbitrage": {
+            "$ref": "#/components/schemas/ArbitragePackages",
+            "description": "The packages of the market's own arbitrageurs in this run."
+          },
           "history": {
             "$ref": "#/components/schemas/HistoryStatus",
             "description": "The persistent history store, when the server has one."
@@ -7135,6 +8793,339 @@
           }
         }
       },
+      "TriggerAcceptedReport": {
+        "type": "object",
+        "description": "The venue took a trigger order: its row.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "reqRef",
+          "reqSession",
+          "triggerId",
+          "clOrdId",
+          "instrument",
+          "side",
+          "qty",
+          "source",
+          "op",
+          "level",
+          "ordType",
+          "price",
+          "tif",
+          "reduceOnly",
+          "oco"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "triggerAccepted"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "triggerId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's trigger id."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The client id of the trigger, also of the order it fires."
+          },
+          "instrument": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The instrument id.",
+            "minimum": 0
+          },
+          "side": {
+            "$ref": "#/components/schemas/OrderSide",
+            "description": "`buy` or `sell`."
+          },
+          "positionSide": {
+            "$ref": "#/components/schemas/PositionSide",
+            "description": "The leg its child trades, `long` or `short`: only a trigger of an\naccount in hedge mode has one (ADR 0028)."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Quantity, lots."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TriggerSource",
+            "description": "The price watched: `last`, `mark` or `index`."
+          },
+          "op": {
+            "$ref": "#/components/schemas/TriggerOp",
+            "description": "`atOrAbove` or `atOrBelow`."
+          },
+          "level": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The trigger level, ticks."
+          },
+          "ordType": {
+            "$ref": "#/components/schemas/ChildOrdType",
+            "description": "The child order's type: `market` or `limit`."
+          },
+          "price": {
+            "$ref": "#/components/schemas/U128",
+            "description": "The child's limit price, ticks; `\"0\"` for a market child."
+          },
+          "tif": {
+            "$ref": "#/components/schemas/ChildTif",
+            "description": "The child's time in force; empty for a market child."
+          },
+          "reduceOnly": {
+            "type": "boolean",
+            "description": "The child may only reduce the position."
+          },
+          "oco": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The one cancels other group in the owner session; `\"0\"` for none."
+          }
+        }
+      },
+      "TriggerCancelReason": {
+        "type": "string",
+        "description": "Why a trigger was cancelled.",
+        "enum": [
+          "requested",
+          "liquidation",
+          "reduceOnly",
+          "oco",
+          "expired",
+          "sessionClosed"
+        ]
+      },
+      "TriggerCancelledReport": {
+        "type": "object",
+        "description": "A trigger was cancelled.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "reqRef",
+          "reqSession",
+          "triggerId",
+          "reason"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "triggerCancelled"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "triggerId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's trigger id."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/TriggerCancelReason",
+            "description": "Why."
+          }
+        }
+      },
+      "TriggerDeferredReport": {
+        "type": "object",
+        "description": "A trigger met its level and could not fire yet: it stays open.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "triggerId"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "triggerDeferred"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "triggerId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's trigger id."
+          }
+        }
+      },
+      "TriggerFiredReport": {
+        "type": "object",
+        "description": "A trigger fired: its order follows with the same `clOrdId`.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "triggerId",
+          "clOrdId",
+          "qty"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "triggerFired"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "triggerId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The venue's trigger id."
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The trigger's client id."
+          },
+          "qty": {
+            "$ref": "#/components/schemas/U64",
+            "description": "Its order's quantity, lots."
+          }
+        }
+      },
       "TriggerOp": {
         "type": "string",
         "description": "Fires when the source price reaches `level` from this side.",
@@ -7142,6 +9133,77 @@
           "atOrAbove",
           "atOrBelow"
         ]
+      },
+      "TriggerRejectedReport": {
+        "type": "object",
+        "description": "A trigger, or the cancel of one, was refused.",
+        "required": [
+          "type",
+          "acctSeq",
+          "seq",
+          "index",
+          "t",
+          "session",
+          "replayed",
+          "reqRef",
+          "reqSession",
+          "clOrdId",
+          "reason"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "triggerRejected"
+            ]
+          },
+          "acctSeq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The report's position in the account's store: it orders and dedups the account's reports."
+          },
+          "seq": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input that produced it."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among that input's outputs.",
+            "minimum": 0
+          },
+          "t": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The input's simulated time, ns."
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session it belongs to; 0 for the venue's own order (a liquidation).",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "Sent by a recovery (WebSocket `reportReplayRequest`); `false` over REST."
+          },
+          "reqRef": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The number of the request it answers in its session."
+          },
+          "reqSession": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The session that sent that request.",
+            "minimum": 0
+          },
+          "clOrdId": {
+            "$ref": "#/components/schemas/U64",
+            "description": "The trigger's client id."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in Pascal case (`UnknownTrigger`); the WebSocket's is in camel case."
+          }
+        }
       },
       "TriggerRow": {
         "type": "object",

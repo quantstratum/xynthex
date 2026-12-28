@@ -3106,6 +3106,13 @@ both on one connection for other clients, and states the risk.
   and `fundingRate` the view holds, each at the snapshot's `instSeq`, so
   a perpetual shows its funding rate before the next funding event); the `instruments` list is deduplicated, and one longer than the
   feed's instrument count is refused `Unsupported:instruments`;
+- with `"greeks":true` (scopes `instruments` and `all`; ADR 0024 section
+  7) every `mark` of an option, live or after a book snapshot, carries
+  `"greeks":{"forward":"..","iv":"..","delta":"..","gamma":"..","vega":"..","theta":".."}`
+  per unit of the underlying, computed at that mark on the connection's
+  task as REST's `unit` (13.8.4); `iv` is absent when no volatility
+  prices the mark. The last `subscribe` of an instrument decides. With
+  `definitions` or `reference` it is `error` `Unsupported:greeks`;
 - `unsubscribe` likewise;
 - `heartbeat`, `runStatus` and `runEnded` as 13.4.
 
@@ -3249,10 +3256,10 @@ refuses them, and a repeated one, with 400 (QA P20, P21):
 | `/api/v1/book/{id}` | full depth snapshot with `instSeq` |
 | `/api/v1/trades/{id}?limit=n` | the last trades kept (13.2), newest first, `n <= trades_kept` |
 | `/api/v1/reference` | index, live forwards, open fixings, last settlements |
-| `/api/v1/marks` | the last mark of every instrument, with `instSeq`, and `openInterest` for a future, perpetual or option (XM8-14) |
+| `/api/v1/marks?includeGreeks=` | the last mark of every instrument, with `instSeq`, and `openInterest` for a future, perpetual or option (XM8-14). `includeGreeks=true` adds to an option's the `greeks` of the WS `mark` (13.8.2; ADR 0024 section 7); a value that is not `true` or `false`, or two of them, is 400 `Unsupported` with `param` |
 | `/api/v1/funding/{id}` | the last funding record of the perpetual (`funding`, null before the first), and its predicted funding at the view's release (`predicted`: `rate`, `premium`, `interest`, `nextFundingT`, as the WS `mark`'s `predictedFunding`, 13.8.2; null for another instrument) |
 | `/api/v1/run` | `runId`, `sealed`, `k`, `lagNs`, `lateCount`, the run's `phase`, `t`, `startT`, `endT`, `startWall` and `endWall` (as the WS `runStatus`, 13.8.2), the last `feedSeq` and `releaseT`, and `cashDecimals` and `xyzQuantum`, so a REST-only client learns the scale of amounts, and `economics` as the WS `welcome` (XM8-14) (the tier and clock mode are not answered); with `previous`, `verifyMismatch`, `verifyUnverifiable`, `waitingFor` and `waitingOn` as `/api/v1/status` (XM8-21) |
-| `/api/v1/status` | **public, no token** (XM8-BE1): `phase`, `runId`, `sealed`, `k`, `t`, `startT`, `endT`, `startWall`, `endWall` and `previous` as the WS `runStatus` (13.8.2), with `verifyMismatch` and `verifyUnverifiable` (the run directories whose verification failed, and those that could not be verified; also on the WS `runStatus`), and `waitingFor: "verification"` and `waitingOn` (the run id it waits for) while the backlog cap holds the run (XM8-21). With the history store, `history`: `state` (`ok`, `warning` after `restart_warn` runs in a row went back in time, `failed`), `written`, `dropped`, `skipped`, `restartStreak` and `failed` (XM9-M1b). It reads only memory: `serve` reads the run directories every 2 s. It reads no feed and names no account, for a login screen |
+| `/api/v1/status` | **public, no token** (XM8-BE1): `phase`, `runId`, `sealed`, `k`, `t`, `startT`, `endT`, `startWall`, `endWall` and `previous` as the WS `runStatus` (13.8.2), with `verifyMismatch` and `verifyUnverifiable` (the run directories whose verification failed, and those that could not be verified; also on the WS `runStatus`), and `waitingFor: "verification"` and `waitingOn` (the run id it waits for) while the backlog cap holds the run (XM8-21). With the history store, `history`: `state` (`ok`, `warning` after `restart_warn` runs in a row went back in time, `failed`), `written`, `dropped`, `skipped`, `restartStreak` and `failed` (XM9-M1b). Under `serve`, `arbitrage`: `started` and `executed`, the packages of the run's own arbitrageurs since it began and those of them with a fill on every leg, digit strings; the run writes them after each report to an arbitrageur and never reads them, so no record or hash depends on them. It reads only memory: `serve` reads the run directories every 2 s. It reads no feed and names no account, for a login screen |
 | `/api/v1/account` | the token's account (issue #38, ADR 0024): `{seq, t, positionMode, positionCount, collateral, liquidation, settled}` at the `seq` of its store: the WS `accountSnapshot` (13.8.4) converted by the same function (`AccountView::of_snapshot`, from `HubRequest::AccountView`), with its collateral view's totals (`seq`, `t`, `cash`, `xyz`, `equity`, `collateral`, `im`, `mm`, `closed`; null before the first) and a count of its positions (not to be read while `collateral` is null: the carried positions may not be counted yet); no positions, orders, triggers or equity curve (their own paths) |
 | `/api/v1/positions?instrument=&underlying=&kind=&positionId=&ids=&limit=&cursor=&includeGreeks=` | the token's account's open positions at its last released collateral view (issue #38, ADR 0024; `HubRequest::Positions`), with that view's `seq` and `t`: rows `{positionId, instrument, lots, basis, entryPrice, mark, upnl, realised, fees, funding, im, mm, greeks}` (13.8.4) in instrument order; `lots` in lots, `basis`, `upnl`, `realised`, `fees`, `funding`, `im` and `mm` in cash quanta, `entryPrice` and `mark` decimal USDC per unit (not ticks). `im` and `mm` are on every row under the M2 rules (`"0"` for spot and a long option) and on none under the scenario rule. Filters combine: `instrument`, `underlying` (asset code or an instrument id on it), `kind` (`spot`, `future`, `perpetual`, `option`, any case), ids (`positionId` repeated and `ids` comma separated, at most 200; ids with no open position in `missing`). `limit` 1 to 1,000 (100), `next` an opaque cursor for `cursor`. `includeGreeks=true` (exactly `true` or `false`) prices each option's Greeks and adds `greeks`, the portfolio's totals per underlying over every selected position: the options' Greeks plus each spot, future and perpetual position's delta, `lots * lot * contractSize` (ADR 0024 section 3); otherwise none is priced. 400 `Unsupported` with `param` and `detail` for a parameter that is not valid; 403 for an account with no collateral views |
 | `/api/v1/positions/{positionId}?includeGreeks=` | one row as above, `{seq, t, position}`; 400 `Unsupported` with `param` `positionId` for an id that is not a position id's shape, 404 `UnknownPosition` for a well formed id with no open position (a flat one). A `positionId` is opaque and stable for the run: the instrument id, or `"9:long"` and `"9:short"` for the legs of an account in hedge mode (ADR 0028) |
@@ -3430,8 +3437,8 @@ Building the client showed what the list above left open:
   true`, then `replayComplete {through, latest}`; a client with
   `through < latest` asks again from `through + 1`, and after a gap it
   continues from `oldest`.
-- The account view (`subscribe {id, scope: "account"}`, no session
-  needed) sends `accountSnapshot {id, seq, t, orders, positions,
+- The account view (`subscribe {id, scope: "account"}`, optionally with
+  `greeks: true`, no session needed) sends `accountSnapshot {id, seq, t, orders, positions,
   collateral, liquidation, equityHistory}` (`liquidation` is `{state, outcome, seq, t}`
   as of the snapshot, or `null` when the account has none, so a client
   that connects during a liquidation shows it without a session;
@@ -3477,8 +3484,10 @@ Building the client showed what the list above left open:
   and a client before it ignores it (no server frame denies unknown
   fields). REST `GET /api/v1/positions` serves the same rows with each
   position's `im` and `mm` (under the M2 rules on every row, `"0"` for a
-  position with no margin). The WS view sends no Greeks (ADR 0024
-  section 4); REST prices them on request (`includeGreeks=true`): for an
+  position with no margin). The WS view sends Greeks to a
+  connection that subscribed with `"greeks":true` (ADR 0024 section 4), on
+  its option rows and, per underlying, on the collateral message; REST
+  prices them on request (`includeGreeks=true`), both the same way: for an
   option, `greeks: {forward, iv, unit, position}`, each set `{delta,
   gamma, vega, theta}`, the undiscounted Black-76 (`b76`) at the forward
   published with the option's last mark, its strike and the time from

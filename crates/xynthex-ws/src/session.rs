@@ -15,6 +15,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use xynthex_core::reference::MarkEvent;
 use xynthex_gateway::feeds::{MdMessage, ViewState};
 use xynthex_types::{AccountId, InstrumentId, SimTime};
 
@@ -91,6 +92,10 @@ pub struct Session {
     definitions: bool,
     reference: bool,
     instruments: BTreeSet<InstrumentId>,
+    /// The subscription to `all` asked for Greeks.
+    greeks_all: bool,
+    /// The instruments whose subscription asked for Greeks.
+    greeks: BTreeSet<InstrumentId>,
     release: Vec<Arc<MdMessage>>,
     deferred: VecDeque<Client>,
     sent_since_tick: bool,
@@ -126,6 +131,8 @@ impl Session {
             definitions: false,
             reference: false,
             instruments: BTreeSet::new(),
+            greeks_all: false,
+            greeks: BTreeSet::new(),
             release: Vec::new(),
             deferred: VecDeque::new(),
             sent_since_tick: false,
@@ -154,9 +161,35 @@ impl Session {
     }
 
     fn send(&mut self, out: &mut Vec<Action>, s: Server) {
+        self.send_mark(out, s, None);
+    }
+
+    /// Sends `s`; `live` is the mark event a live `mark` frame renders.
+    fn send_mark(&mut self, out: &mut Vec<Action>, s: Server, live: Option<&MarkEvent>) {
         self.sent_since_tick = true;
-        let s = self.with_prediction(s);
+        let s = self.with_greeks(self.with_prediction(s), live);
         out.push(Action::Send(s));
+    }
+
+    /// An option's `mark` with its Greeks, when its subscription asked for
+    /// them (ADR 0024 section 7): priced here, on the connection's task, at
+    /// the frame's own mark event (`live`, or the view's last for a
+    /// snapshot). Any other frame is unchanged.
+    fn with_greeks(&self, mut s: Server, live: Option<&MarkEvent>) -> Server {
+        if let Server::Mark {
+            instrument, greeks, ..
+        } = &mut s
+            && let id = InstrumentId(*instrument)
+            && (self.greeks_all || self.greeks.contains(&id))
+            && let Some(view) = self
+                .mirror
+                .as_ref()
+                .and_then(|m| m.state().instruments.get(&id))
+            && let Some(mark) = live.or(view.mark.as_ref())
+        {
+            *greeks = crate::greeks::mark(&view.spec, mark);
+        }
+        s
     }
 
     /// A perpetual's `mark` with its predicted funding (13.8.2; QA item
@@ -314,7 +347,11 @@ impl Session {
                 }
             } else if self.wants(m) {
                 any = true;
-                self.send(&mut out, frame(m, feed_seq, release_t));
+                let live = match &**m {
+                    MdMessage::Mark { mark, .. } => Some(mark),
+                    _ => None,
+                };
+                self.send_mark(&mut out, frame(m, feed_seq, release_t), live);
             }
         }
         self.serve(&mut out);
@@ -457,8 +494,24 @@ impl Session {
             Client::Hello { .. } => {}
             Client::Subscribe {
                 id,
+                scope: Scope::Definitions | Scope::Reference,
+                greeks: true,
+                ..
+            } => self.send(
+                out,
+                Server::Error {
+                    reason: "Unsupported:greeks".to_owned(),
+                    id: Some(id),
+                    instrument: None,
+                    req_id: None,
+                    cl_ord_id: None,
+                },
+            ),
+            Client::Subscribe {
+                id,
                 scope,
                 instruments,
+                greeks,
             } => match scope {
                 Scope::Instruments => {
                     // Bounded by the view: at most `known + 1`
@@ -502,6 +555,12 @@ impl Session {
                     self.send(out, Server::Subscribed { id });
                     for i in wanted {
                         self.instruments.insert(i);
+                        // The last subscribe of an instrument decides.
+                        if greeks {
+                            self.greeks.insert(i);
+                        } else {
+                            self.greeks.remove(&i);
+                        }
                         self.job.push_back(Step::Definition(i));
                         self.job.push_back(Step::Book(i));
                     }
@@ -511,6 +570,7 @@ impl Session {
                         mirror.state().instruments.keys().copied().collect();
                     if scope == Scope::All {
                         self.all = true;
+                        self.greeks_all = greeks;
                     } else {
                         self.definitions = true;
                     }
@@ -553,9 +613,13 @@ impl Session {
                     Scope::Instruments => {
                         for i in instruments {
                             self.instruments.remove(&InstrumentId(i));
+                            self.greeks.remove(&InstrumentId(i));
                         }
                     }
-                    Scope::All => self.all = false,
+                    Scope::All => {
+                        self.all = false;
+                        self.greeks_all = false;
+                    }
                     Scope::Definitions => self.definitions = false,
                     Scope::Reference => self.reference = false,
                 }
@@ -590,7 +654,7 @@ mod tests {
     use xynthex_core::funding::FundingRecord;
     use xynthex_core::ledger::{Cause, LedgerInput, Refs};
     use xynthex_core::orders::Side;
-    use xynthex_core::reference::{MarkBranch, MarkEvent};
+    use xynthex_core::reference::MarkBranch;
     use xynthex_core::router::InstrumentStatus;
     use xynthex_gateway::feeds::InstrumentView;
     use xynthex_types::{
@@ -715,6 +779,147 @@ mod tests {
             "no funding terms, no prediction: {}",
             frames[1]
         );
+    }
+
+    /// ADR 0024 section 7: an option's `mark` carries its Greeks for the
+    /// subscription that asked, in the snapshot and live, each at its own
+    /// mark; without `greeks` the frame is as before.
+    #[test]
+    fn an_option_mark_carries_its_greeks_when_asked() {
+        use xynthex_core::reference::{ForwardRule, MarkForward};
+        use xynthex_types::{DatedTerms, OptionRight, SimDuration};
+        const CALL: InstrumentId = InstrumentId(2);
+        const DAY: u64 = 86_400_000_000_000;
+        let event = |t: u64, value: i64, forward: i64| MarkEvent {
+            instrument: CALL,
+            t: SimTime(t),
+            value: Decimal::from(value),
+            branch: MarkBranch::Model,
+            forward: Some(MarkForward {
+                value: Decimal::from(forward),
+                rule: ForwardRule::SameExpiry,
+            }),
+        };
+        let mut st = state();
+        let mut option = st.instruments[&PERP].clone();
+        let mut spec = option.spec.spec().clone();
+        spec.id = CALL;
+        spec.kind = InstrumentKind::Option {
+            strike: 100,
+            right: OptionRight::Call,
+        };
+        spec.dated = Some(DatedTerms {
+            expiry: SimTime(90 * DAY),
+            listing_time: SimTime(0),
+            settlement_window: SimDuration(DAY),
+            date_key: None,
+        });
+        spec.symbol = spec.canonical_symbol().expect("symbol");
+        option.spec = spec.validate(CashQuantum::MICRO).expect("spec");
+        option.mark = Some(event(5, 15, 100));
+        option.funding = None;
+        let spec = option.spec.clone();
+        st.instruments.insert(CALL, option);
+        let greeks = |e: &MarkEvent| {
+            let g = crate::greeks::mark(&spec, e).expect("an option's Greeks");
+            assert!(g.iv.is_some(), "{g:?}");
+            serde_json::to_value(g).expect("json")
+        };
+
+        let tokens = Tokens::new([("op".to_owned(), Role::Operator { feed: 1 })]).expect("tokens");
+        let mut session = Session::new(
+            SessionConfig {
+                heartbeat_ms: 1_000,
+                snapshot_part_levels: 16,
+                trades_kept: 10,
+                run: RunInfo {
+                    run_id: "r".to_owned(),
+                    cash_decimals: 6,
+                    xyz_quantum: Published::new("0.001").expect("decimal"),
+                    clock: None,
+                    economics: None,
+                    funding: None,
+                },
+            },
+            Arc::new(tokens),
+        );
+        let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"op"}"#);
+        let _ = session.on_snapshot(st);
+        let sent = |actions: Vec<Action>, kind: &str| -> Vec<serde_json::Value> {
+            actions
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Send(f) => serde_json::from_str(&f.to_json()).ok(),
+                    _ => None,
+                })
+                .filter(|v: &serde_json::Value| v["type"] == kind)
+                .collect()
+        };
+        let ask = |session: &mut Session, frame: &str| {
+            let mut actions = session.on_client(frame);
+            actions.extend(session.pump_all());
+            sent(actions, "mark")
+        };
+        let mut feed_seq = 3;
+        let mut live = |session: &mut Session, events: &[MarkEvent]| {
+            feed_seq += 1;
+            let mut actions = Vec::new();
+            for e in events {
+                actions.extend(session.on_hub(Arc::new(MdMessage::Mark {
+                    inst_seq: 7 + feed_seq,
+                    event_t: e.t,
+                    mark: *e,
+                    open_interest: Some(4),
+                })));
+            }
+            actions.extend(session.on_hub(Arc::new(MdMessage::ReleaseEnd {
+                feed_seq,
+                release_t: SimTime(1_000 * feed_seq),
+            })));
+            sent(actions, "mark")
+        };
+
+        let plain = ask(
+            &mut session,
+            r#"{"type":"subscribe","id":1,"scope":"instruments","instruments":[1,2]}"#,
+        );
+        assert_eq!(plain.len(), 2);
+        assert!(plain.iter().all(|m| m.get("greeks").is_none()), "{plain:?}");
+        let asked = ask(
+            &mut session,
+            r#"{"type":"subscribe","id":2,"scope":"instruments","instruments":[1,2],"greeks":true}"#,
+        );
+        assert!(asked[0].get("greeks").is_none(), "a perpetual: {asked:?}");
+        assert_eq!(asked[1]["greeks"], greeks(&event(5, 15, 100)));
+        // Two marks in one release: each frame has its own.
+        let (a, b) = (event(60, 16, 101), event(70, 12, 97));
+        let frames = live(&mut session, &[a, b]);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["greeks"], greeks(&a));
+        assert_eq!(frames[1]["greeks"], greeks(&b));
+        assert_ne!(frames[0]["greeks"], frames[1]["greeks"]);
+        // The last subscribe of an instrument decides; `all` adds to it.
+        let again = ask(
+            &mut session,
+            r#"{"type":"subscribe","id":3,"scope":"instruments","instruments":[2]}"#,
+        );
+        assert!(again[0].get("greeks").is_none(), "{again:?}");
+        let all = ask(
+            &mut session,
+            r#"{"type":"subscribe","id":4,"scope":"all","greeks":true}"#,
+        );
+        assert_eq!(all[1]["greeks"], greeks(&b));
+        let _ = ask(
+            &mut session,
+            r#"{"type":"unsubscribe","id":5,"scope":"all"}"#,
+        );
+        assert!(live(&mut session, &[a])[0].get("greeks").is_none());
+        // A scope with no marks refuses the flag.
+        let refused =
+            session.on_client(r#"{"type":"subscribe","id":6,"scope":"reference","greeks":true}"#);
+        let refused = sent(refused, "error");
+        assert_eq!(refused[0]["reason"], "Unsupported:greeks");
+        assert_eq!(refused[0]["id"], 6);
     }
 
     /// QA item 10: a run shorter than the funding interval never publishes

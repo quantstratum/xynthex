@@ -218,7 +218,7 @@ pins one case: an at the money call 0.25 years out marked at its
 Black-76 price at 0.8 recovers `iv` 0.8 and `b76`'s Greeks
 (`golden_decimal_greeks` pins `b76` itself).
 
-### 4. The WS account view: economics yes, Greeks no
+### 4. The WS account view: economics always, Greeks when asked
 
 The WS view keeps its messages. Each `collateral` message, live and in
 the snapshot, gains `positions`, the rows of section 2 (no `im` and
@@ -226,12 +226,22 @@ the snapshot, gains `positions`, the rows of section 2 (no `im` and
 They ride on the collateral messages because `upnl` moves with the
 marks, which a `position` update (sent on a record) does not follow.
 
-Greeks are not sent on WS. A collateral message goes out for every view
-the account's feed releases; Greeks would add an implied volatility
-solve per option per view on the hub thread and up to ten decimal
-strings per option row to every message, for every subscriber, whether
-or not it reads them. A client that wants them polls `GET
-/api/v1/positions?includeGreeks=true`, comparing `seq`.
+Greeks come only to a connection that asks: `subscribe {scope:
+"account", greeks: true}`. Then each option row of
+`collateral.positions` carries `greeks` as a REST row does, and the
+collateral message, live and in the snapshot, `greeks`, the totals per
+underlying of section 3 over every position. They are priced on the
+connection's own task from the released view (`greeks::account`, the
+function the REST route uses), never on the hub thread: the hub's work
+and its queues are the same with them and without, and a connection that
+asks pays for itself alone. Pricing an option (the implied volatility and
+the four Greeks) took about 3 microseconds in a release build on an
+Apple M4 host (28 December 2026), so an account with 500 options costs
+its connection about 1.5 ms a view.
+
+First built with no Greeks on WS: priced in every view on the hub thread,
+for every subscriber whether it read them or not, they were too heavy.
+Asked for, and off the hub, neither holds.
 
 ### 5. `positionId`: stable and instrument based
 
@@ -256,13 +266,21 @@ A liquidation order's fill already shows as a fill with `session` 0;
 the route's description says so. The account view does not list them:
 it is a state, and the closes are events with their own paging.
 
-### 7. Not done: per instrument Greeks in market data
+### 7. Per instrument Greeks in market data, when asked
 
-Greeks of every listed option in `GET /api/v1/marks` or a new route
-would price every option of the feed at every mark on the hub thread,
-for any number of feeds, whether held or not, and would add fields to
-the released feed view (I19). Here only the options an account holds
-are priced, and only when asked. Left for a later issue.
+`greeks: true` on a market data `subscribe` (scopes `instruments` and
+`all`) adds to each option's `mark` frame, live and after a book
+snapshot, `greeks: {forward, iv, delta, gamma, vega, theta}` per unit of
+the underlying, the `unit` of section 3 with the forward and volatility
+it comes from; `iv` is absent when no volatility prices the mark. The
+last `subscribe` of an instrument decides, and `unsubscribe` forgets it.
+The scopes `definitions` and `reference` send no marks, so with `greeks`
+they are `error` `Unsupported:greeks`. `GET /api/v1/marks` takes
+`includeGreeks=true` for the same object on every option's mark.
+
+Each is computed from the mark event the frame shows, on the task that
+writes the frame or answers the request. The released feed view (I19),
+the hub and every frame of a client that does not ask stay as they were.
 
 ### 8. FIX and SBE (second branch)
 
@@ -331,14 +349,20 @@ which 1.2.0 documented as options only); `kind` accepts any case; and
 `GET /api/v1/positions/{positionId}` with an id that is not one is 400
 instead of 404. No field is renamed or removed and no format changes.
 
+`greeks` on `subscribe` is optional, and no frame changes without it. A
+client frame has `deny_unknown_fields`, so a server before 1.2.80 answers
+a `subscribe` that carries it with `error` `Unsupported`: a client that
+must work with both sends it again without the field.
+
 ## Alternatives
 
 - **One `GET /api/v1/account` with every position.** Rejected: a
   polling client would read thousands of rows to see a margin change,
   and could not filter or page.
-- **Greeks in every collateral view.** Built first, then rejected:
-  priced at every view for every held option whether read or not, and
-  heavy on WS (section 4).
+- **Greeks in every collateral view, for every subscriber.** Built
+  first, then rejected: priced on the hub thread at every view for every
+  held option whether read or not (section 4). They are now sent to a
+  connection that asks and priced on its task.
 - **Economics on the `position` rows.** A `position` update is sent on
   a record (a fill, an ADL, an expiry), not on a mark, so its `upnl`
   would be stale between fills, and the snapshot's positions and its

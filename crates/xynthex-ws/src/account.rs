@@ -52,6 +52,9 @@ pub struct AccountView {
     settled: std::collections::VecDeque<SettledRow>,
     seq: u64,
     t: u64,
+    /// The subscription asked for Greeks: each view is priced as it is
+    /// taken (ADR 0024 section 4).
+    greeks: bool,
 }
 
 const fn status(s: OrderStatus) -> &'static str {
@@ -108,6 +111,13 @@ impl AccountView {
     /// share (ADR 0024).
     #[must_use]
     pub fn of_snapshot(snap: &AccountSnapshot) -> Self {
+        Self::of_snapshot_with(snap, false)
+    }
+
+    /// [`Self::of_snapshot`], with the positions' Greeks in its collateral
+    /// view, and in the later ones, when `greeks`.
+    #[must_use]
+    pub fn of_snapshot_with(snap: &AccountSnapshot, greeks: bool) -> Self {
         let orders = snap
             .orders
             .iter()
@@ -146,7 +156,7 @@ impl AccountView {
             .triggers
             .iter()
             .map(|t| render::trigger_row(t.id, t.owner_session, &t.trigger));
-        Self::seeded(
+        let mut view = Self::seeded(
             snap.seq,
             snap.t.0,
             orders,
@@ -156,7 +166,7 @@ impl AccountView {
                 .filter(|(i, _)| !snap.legs.contains_key(i))
                 .map(|(i, l)| (i.0, *l)),
             liquidation,
-            snap.collateral.as_deref(),
+            None,
         )
         .with_legs(snap.hedged, snap.legs.iter().map(|(i, l)| (i.0, *l)))
         .with_triggers(triggers)
@@ -170,7 +180,12 @@ impl AccountView {
             price: Published::from(s.price),
             cash: Signed(s.cash),
             at_run_start: s.at_run_start.clone(),
-        }))
+        }));
+        view.greeks = greeks;
+        if let Some(h) = snap.collateral.as_deref() {
+            let _ = view.collateral(h);
+        }
+        view
     }
 
     /// The view with the account's position mode and, in hedge mode, its
@@ -540,6 +555,14 @@ impl AccountView {
                 mm: Signed(*mm),
             })
             .collect();
+        let mut positions: Vec<PositionView> = h.positions.iter().map(position_view).collect();
+        let greeks = self.greeks.then(|| {
+            let (rows, totals) = crate::greeks::account(&h.positions, &h.specs);
+            for (row, g) in positions.iter_mut().zip(rows) {
+                row.greeks = g;
+            }
+            totals
+        });
         let v = &h.view;
         let c = Collateral {
             seq: Digits(h.seq),
@@ -551,12 +574,13 @@ impl AccountView {
             im: Signed(v.im),
             mm: Signed(v.mm),
             margins,
-            positions: h.positions.iter().map(position_view).collect(),
+            positions,
             closed: Some(ClosedTotals {
                 realised: Signed(h.closed.realised),
                 fees: Signed(h.closed.fees),
                 funding: Signed(h.closed.funding),
             }),
+            greeks,
         };
         self.collateral = Some(c.clone());
         Some(OrderServer::Collateral {
@@ -571,12 +595,13 @@ impl AccountView {
             margins: c.margins,
             positions: c.positions,
             closed: c.closed,
+            greeks: c.greeks,
         })
     }
 }
 
 /// One position's economics on the wire (ADR 0024), with no margin and no
-/// Greeks (the REST rows add them).
+/// Greeks (the REST rows, and a view subscribed with `greeks`, add them).
 #[must_use]
 pub fn position_view(p: &PositionEconomics) -> PositionView {
     PositionView {
@@ -724,6 +749,7 @@ mod tests {
             t: SimTime(seq),
             margins: Vec::new(),
             positions: Vec::new(),
+            specs: std::sync::Arc::default(),
             closed: xynthex_gateway::feeds::ClosedTotals {
                 realised: cash,
                 ..Default::default()

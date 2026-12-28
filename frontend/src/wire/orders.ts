@@ -207,7 +207,12 @@ export type OrderRequest =
       readonly side?: OrderSide;
       readonly triggers?: true;
     }
-  | { readonly type: 'subscribe'; readonly id: number; readonly scope: 'account' };
+  | {
+      readonly type: 'subscribe';
+      readonly id: number;
+      readonly scope: 'account';
+      readonly greeks?: true;
+    };
 
 // ----- server to client -----
 
@@ -460,6 +465,29 @@ export interface CollateralView {
    * of `positions`, the run's totals (QA N55). Absent from an older server.
    */
   readonly closed?: ClosedTotals;
+  /** The portfolio's Greeks per underlying: only for a view subscribed with `greeks`. */
+  readonly greeks?: readonly UnderlyingGreeks[];
+}
+
+/** One set of Greeks (ADR 0024): `vega` per volatility point, `theta` per day. */
+export interface Greeks {
+  readonly delta: PublishedDecimal;
+  readonly gamma: PublishedDecimal;
+  readonly vega: PublishedDecimal;
+  readonly theta: PublishedDecimal;
+}
+
+/** An option position's Greeks; `iv` is absent when no volatility prices the mark. */
+export interface PositionGreeks {
+  readonly forward: PublishedDecimal;
+  readonly iv?: PublishedDecimal;
+  readonly unit: Greeks;
+  readonly position: Greeks;
+}
+
+/** The options' Greeks and every linear position's delta on one underlying. */
+export interface UnderlyingGreeks extends Greeks {
+  readonly underlying: string;
 }
 
 /** The counters of the positions closed in the run, in cash quanta. */
@@ -495,6 +523,8 @@ export interface PositionEconomics {
   readonly fees: Quanta;
   /** Cumulative funding received; negative if paid. */
   readonly funding: Quanta;
+  /** An option's Greeks: only for a view subscribed with `greeks`. */
+  readonly greeks?: PositionGreeks;
 }
 
 /** One position's margin in a collateral view (XM8-16). */
@@ -795,8 +825,30 @@ function collateral(o: Obj): CollateralView {
       ? { positions: arr(o, 'positions').map((v) => positionEconomics(obj(v, 'position'))) }
       : {}),
     ...('closed' in o ? { closed: closedTotals(obj(o['closed'], 'closed')) } : {}),
+    ...('greeks' in o
+      ? {
+          greeks: arr(o, 'greeks').map((v) => {
+            const g = obj(v, 'greeks');
+            return { underlying: str(g, 'underlying'), ...greekSet(g) };
+          }),
+        }
+      : {}),
   };
 }
+
+const greekSet = (g: Obj): Greeks => ({
+  delta: published(g, 'delta'),
+  gamma: published(g, 'gamma'),
+  vega: published(g, 'vega'),
+  theta: published(g, 'theta'),
+});
+
+const positionGreeks = (g: Obj): PositionGreeks => ({
+  forward: published(g, 'forward'),
+  ...('iv' in g ? { iv: published(g, 'iv') } : {}),
+  unit: greekSet(obj(g['unit'], 'unit')),
+  position: greekSet(obj(g['position'], 'position')),
+});
 
 const closedTotals = (o: Obj): ClosedTotals => ({
   realised: quanta(o, 'realised'),
@@ -817,6 +869,7 @@ function positionEconomics(o: Obj): PositionEconomics {
     realised: quanta(o, 'realised'),
     fees: quanta(o, 'fees'),
     funding: quanta(o, 'funding'),
+    ...('greeks' in o ? { greeks: positionGreeks(obj(o['greeks'], 'greeks')) } : {}),
   };
 }
 

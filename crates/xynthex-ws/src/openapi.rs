@@ -24,6 +24,8 @@ use utoipa::{Modify, OpenApi, PartialSchema, ToSchema};
 use crate::wire::{Digits, Digits128, Published, names};
 use crate::wire_orders::Signed;
 
+pub(crate) mod reports;
+
 /// The public origin the document names as its server.
 pub const PUBLIC_ORIGIN: &str = "https://xynthex.quantstratum.com";
 
@@ -536,6 +538,48 @@ names!(
     ["new", "partiallyFilled"]
 );
 names!(
+    /// A report's `status`.
+    OrderStatus,
+    "OrderStatus",
+    "An order's status after a report.",
+    crate::wire_orders::names::STATUSES
+);
+names!(
+    /// `terminal` of an `orderDone`.
+    Terminal,
+    "OrderTerminal",
+    "How an order ended.",
+    crate::wire_orders::names::TERMINALS
+);
+names!(
+    /// `liquidity` of a fill.
+    Liquidity,
+    "Liquidity",
+    "`maker`: the order rested in the book; `taker`: it crossed it.",
+    crate::wire_orders::names::LIQUIDITY
+);
+names!(
+    /// `cancelReason` of an `orderDone`.
+    CancelReason,
+    "CancelReason",
+    "Why an order was cancelled.",
+    crate::wire_orders::names::CANCEL_REASONS
+);
+names!(
+    /// `reason` of a `triggerCancelled`.
+    TriggerCancelReason,
+    "TriggerCancelReason",
+    "Why a trigger was cancelled.",
+    crate::wire_orders::names::TRIGGER_CANCEL_REASONS
+);
+names!(
+    /// `closeReason` of a `sessionClosed`.
+    CloseReason,
+    "SessionCloseReason",
+    "Why a session was closed.",
+    crate::wire_orders::names::CLOSE_REASONS
+);
+names!(
     /// The `type` of an instrument definition.
     DefinitionType,
     "InstrumentDefinitionType",
@@ -629,6 +673,18 @@ pub(crate) mod shapes {
         failed: Option<String>,
     }
 
+    /// The packages of the market's own arbitrageurs in this run: the orders
+    /// each one sends together, on two books or more, when their prices do
+    /// not agree.
+    #[derive(ToSchema)]
+    #[schema(rename_all = "camelCase")]
+    pub(crate) struct ArbitragePackages {
+        /// Packages started since the run began.
+        started: Digits,
+        /// Of them, those with a fill on every leg.
+        executed: Digits,
+    }
+
     /// `GET /api/v1/status`: the run's phase, id and times. Fields whose value
     /// is unknown are left out.
     #[derive(ToSchema)]
@@ -674,12 +730,15 @@ pub(crate) mod shapes {
         /// While waiting: the `runId` being verified.
         #[schema(nullable = false)]
         waiting_on: Option<String>,
+        /// The packages of the market's own arbitrageurs in this run.
+        #[schema(nullable = false)]
+        arbitrage: Option<ArbitragePackages>,
         /// The persistent history store, when the server has one.
         #[schema(nullable = false)]
         history: Option<HistoryStatus>,
     }
 
-    /// `GET /api/v1/run`: the fields of `/api/v1/status` but `history`, the
+    /// `GET /api/v1/run`: the fields of `/api/v1/status` but `arbitrage` and `history`, the
     /// run's constants and its live speed.
     #[derive(ToSchema)]
     #[schema(rename_all = "camelCase")]
@@ -987,6 +1046,17 @@ pub(crate) mod shapes {
         open_interest: Option<Digits>,
         /// Trading status.
         status: Status,
+        /// An option's Greeks at the mark, only with `includeGreeks=true`.
+        #[schema(nullable = false)]
+        greeks: Option<crate::wire::MarkGreeks>,
+    }
+
+    /// Query of `GET /api/v1/marks`.
+    #[derive(IntoParams)]
+    #[into_params(parameter_in = Query, rename_all = "camelCase")]
+    pub(crate) struct MarksQuery {
+        /// `true`: each option's row carries its Greeks. `false` by default.
+        include_greeks: Option<bool>,
     }
 
     /// `GET /api/v1/marks`.
@@ -1523,6 +1593,54 @@ mod tests {
         let totals = json!({ "runId": "r", "realised": "1", "fees": "-1", "funding": "0" });
         let schema = &doc["components"]["schemas"]["PreviousRun"];
         assert_eq!(check(&doc, schema, &totals), Ok(()));
+    }
+
+    /// Every golden frame of the order entry's reports is what the document
+    /// says a report is, and every type has one.
+    #[test]
+    fn the_golden_reports_are_the_documents() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../frontend/test/vectors");
+        let mut golden: Vec<Value> = Vec::new();
+        for name in ["ws-orders.json", "ws-triggers.json"] {
+            // Not in the published package.
+            let Ok(text) = std::fs::read_to_string(format!("{dir}/{name}")) else {
+                return;
+            };
+            let vectors: Value = serde_json::from_str(&text).expect("JSON");
+            golden.extend(vectors["valid"].as_array().expect("valid").iter().cloned());
+        }
+        let doc = serde_json::to_value(document()).expect("json");
+        let schemas = &doc["components"]["schemas"];
+        let mut missing: std::collections::BTreeMap<&str, &str> =
+            schemas["OrderReport"]["discriminator"]["mapping"]
+                .as_object()
+                .expect("a mapping")
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str().expect("a reference")))
+                .collect();
+        assert!(missing.len() >= 19, "{missing:?}");
+        let types = missing.clone();
+        for x in &golden {
+            let frame = &x["frame"];
+            let kind = frame["type"].as_str().expect("a type");
+            let Some(reference) = types.get(kind) else {
+                continue;
+            };
+            // A name this build does not know, as a client must accept.
+            if x["expect"].to_string().contains("\"unknown\"") {
+                continue;
+            }
+            let schema = resolve(&doc, reference).expect("a schema");
+            assert_eq!(check(&doc, schema, frame), Ok(()), "{}", x["name"]);
+            assert_eq!(check(&doc, &schemas["OrderReport"], frame), Ok(()));
+            assert_eq!(
+                check(&doc, &schemas["FillRow"], frame).is_ok(),
+                ["fill", "adlClose"].contains(&kind),
+                "{kind}"
+            );
+            missing.remove(kind);
+        }
+        assert!(missing.is_empty(), "no golden frame: {missing:?}");
     }
 
     #[test]

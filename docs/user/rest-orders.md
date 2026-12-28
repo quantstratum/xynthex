@@ -467,8 +467,22 @@ Errors); a query parameter the route does not know is ignored, so a
 typo in its name is not an error: check the spelling if a filter seems
 to do nothing.
 
-The WebSocket account view sends the same rows, without `im`, `mm` and
-Greeks, in each `collateral` message as `positions`.
+The WebSocket account view sends the same rows, without `im` and `mm`,
+in each `collateral` message as `positions`. Subscribe with
+`{"type":"subscribe","id":1,"scope":"account","greeks":true}` and its
+option rows carry `greeks` too, and the message the totals per
+underlying.
+
+**Greeks of the market.** The options you do not hold have theirs on the
+marks, per unit of the underlying: `GET /api/v1/marks?includeGreeks=true`,
+or `"greeks":true` on a WebSocket `subscribe` with scope `instruments` or
+`all`, which adds `greeks` (`forward`, `iv`, `delta`, `gamma`, `vega`,
+`theta`) to each option's `mark`. A server older than 1.2.80 answers a
+`subscribe` with `greeks` by `error` `Unsupported`.
+
+```sh
+curl -s -H "$auth" "$BASE/api/v1/marks?includeGreeks=true" | jq '[.marks[] | select(.greeks)][0]'
+```
 
 **Units.** Numbers are strings, never JSON numbers. Fills keep the order
 entry units; the positions and the account use cash quanta and decimal

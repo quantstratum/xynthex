@@ -900,6 +900,12 @@ fn view_json(v: &RunView) -> serde_json::Map<String, Value> {
 async fn rest_status(State(s): State<Arc<Shared>>) -> Response {
     let mut m = view_json(&s.view_now());
     m.insert("runId".into(), json!(s.run.run_id));
+    if let Some((started, executed)) = s.run.clock.as_ref().and_then(|c| c.state.packages()) {
+        m.insert(
+            "arbitrage".into(),
+            json!({ "started": Digits(started), "executed": Digits(executed) }),
+        );
+    }
     if let Some(h) = &s.cfg.history {
         m.insert("history".into(), history_status(h.sender.status()));
     }
@@ -1411,7 +1417,8 @@ where
                                     OrderAction::Open { id, cod, takeover } => {
                                         *opening = Some(open_session(shared, orders, (id, cod, takeover), notify.clone()));
                                     }
-                                    OrderAction::Snapshot { id, proof } => {
+                                    OrderAction::Snapshot { id, proof, greeks } => {
+                                        orders.set_greeks(greeks);
                                         *snapping = Some(account_snapshot(shared, id, proof, notify.clone()));
                                     }
                                 }
@@ -2737,30 +2744,42 @@ async fn rest_reference(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Res
     tag = "Reference data",
     operation_id = "listMarks",
     summary = "The last mark of every instrument",
-    description = "The last mark and open interest of every instrument that has a mark, in id order.",
+    description = "The last mark and open interest of every instrument that has a mark, in id order. With `includeGreeks=true` each option's row carries its Greeks per unit at that mark, as the WebSocket `mark` of a subscription with `greeks`; they are priced only then. Unknown query parameters are ignored.",
+    params(shapes::MarksQuery),
     responses(
         (status = 200, description = "The marks.", body = shapes::MarksAnswer),
+        (status = 400, description = "`includeGreeks` is not `true` or `false`, or is given twice: `Unsupported`, with `param` and `detail`.", body = shapes::ErrorBody, example = json!({"reason": "Unsupported", "param": "includeGreeks", "detail": "true or false"})),
         (status = 401, description = "Missing, malformed, expired or revoked token: `NotAuthorized`.", body = shapes::ErrorBody, example = json!({"reason": "NotAuthorized"})),
         (status = 403, description = "The key lacks the `trade` scope (an `account` only key): `MissingScope`.", body = shapes::ErrorBody, example = json!({"reason": "MissingScope"})),
         (status = 503, description = "Your feed's view is not available: `IngressFull:hub` (the server could not read it in time, or it is being rebuilt; retry with backoff), `RunEnded:sealing` or `RunEnded` (the run is over; poll `/api/v1/status` for the next one), `Unsupported:feed` (the token's feed is not served over REST).", body = shapes::ErrorBody, example = json!({"reason": "IngressFull:hub"})),
     ),
     security(("bearer" = [])),
 )]
-async fn rest_marks(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+async fn rest_marks(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Query(q): Query<Vec<(String, String)>>,
+) -> Response {
     with_view(&s, &headers, |m| {
+        let greeks = rest_positions::include_greeks(&q)
+            .map_err(|bad| -> Rejection { Box::new(bad.response()) })?;
         let marks: Vec<Value> = m
             .state()
             .instruments
             .iter()
             .filter_map(|(id, i)| {
                 i.mark.map(|mk| {
-                    json!({
+                    let mut row = json!({
                         "instrument": id.0,
                         "instSeq": Digits(i.inst_seq),
                         "value": Published::from(mk.value),
                         "openInterest": i.open_interest.map(Digits),
                         "status": status_name(i.status),
-                    })
+                    });
+                    if greeks && let Some(g) = crate::greeks::mark(&i.spec, &mk) {
+                        row["greeks"] = json!(g);
+                    }
+                    row
                 })
             })
             .collect();

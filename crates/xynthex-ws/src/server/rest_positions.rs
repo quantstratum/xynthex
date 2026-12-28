@@ -25,19 +25,15 @@ use axum::response::{IntoResponse, Response};
 use utoipa::IntoParams;
 use xynthex_core::ledger::PositionSide;
 use xynthex_gateway::hub::{HubRequest, PositionsState};
-use xynthex_gateway::positions::{
-    GreekSet, OptionGreeks, PositionEconomics, greeks_of, linear_greeks, totals,
-};
+use xynthex_gateway::positions::{OptionGreeks, PositionEconomics, greeks_of};
 use xynthex_gateway::s1::S1;
 use xynthex_types::{AssetCode, InstrumentId, InstrumentKind, ValidatedSpec};
 
 use super::{BadParam, Rejection, Shared, ask, error, role};
 use crate::config::Role;
 use crate::openapi::shapes::ErrorBody;
-use crate::wire::{Digits, Published};
-use crate::wire_orders::{
-    Greeks, PositionAnswer, PositionGreeks, PositionView, PositionsAnswer, Signed, UnderlyingGreeks,
-};
+use crate::wire::Digits;
+use crate::wire_orders::{PositionAnswer, PositionView, PositionsAnswer, Signed};
 
 /// Positions per page by default.
 pub(crate) const DEFAULT_LIMIT: usize = 100;
@@ -186,6 +182,19 @@ const SINGLE: [&str; 6] = [
 /// `includeGreeks` that is not `true` or `false`.
 const INCLUDE_GREEKS: BadParam = BadParam::new("includeGreeks", "true or false");
 
+/// The `includeGreeks` of a query that takes no other parameter (`GET
+/// /api/v1/marks`): `false` when it is not there.
+pub(super) fn include_greeks(pairs: &[(String, String)]) -> Result<bool, BadParam> {
+    let mut greeks = None;
+    for (_, v) in pairs.iter().filter(|(k, _)| k == "includeGreeks") {
+        if greeks.is_some() {
+            return Err(BadParam::new("includeGreeks", "given more than once"));
+        }
+        greeks = Some(flag(v).ok_or(INCLUDE_GREEKS)?);
+    }
+    Ok(greeks.unwrap_or(false))
+}
+
 fn flag(v: &str) -> Option<bool> {
     match v {
         "true" => Some(true),
@@ -305,24 +314,6 @@ impl Selection {
     }
 }
 
-fn greek_set(g: &GreekSet) -> Greeks {
-    Greeks {
-        delta: g.delta.into(),
-        gamma: g.gamma.into(),
-        vega: g.vega.into(),
-        theta: g.theta.into(),
-    }
-}
-
-fn position_greeks(g: &OptionGreeks) -> PositionGreeks {
-    PositionGreeks {
-        forward: g.forward.into(),
-        iv: g.iv.map(Published::from),
-        unit: greek_set(&g.unit),
-        position: greek_set(&g.position),
-    }
-}
-
 /// One row: the view's economics with its margin and, when priced, its
 /// Greeks.
 ///
@@ -365,7 +356,7 @@ fn row(
         v.im = Some(Signed(im));
         v.mm = Some(Signed(mm));
     }
-    v.greeks = greeks.map(position_greeks);
+    v.greeks = greeks.map(crate::greeks::position);
     v
 }
 
@@ -433,25 +424,11 @@ pub(crate) fn select(state: &PositionsState, sel: &Selection) -> PositionsAnswer
     // The portfolio's totals: every selected option's Greeks and every
     // selected linear position's delta, all pages.
     let totals = sel.greeks.then(|| {
-        totals(selected.iter().filter_map(|(e, spec)| {
-            let g = match greeks.get(&key(e)) {
-                Some(g) => g.position,
-                None => linear_greeks(e, spec)?,
-            };
-            Some((e.underlying, g))
-        }))
-        .into_iter()
-        .map(|u| {
-            let g = greek_set(&u.total);
-            UnderlyingGreeks {
-                underlying: u.underlying.to_string(),
-                delta: g.delta,
-                gamma: g.gamma,
-                vega: g.vega,
-                theta: g.theta,
-            }
-        })
-        .collect()
+        crate::greeks::portfolio(
+            selected
+                .iter()
+                .map(|(e, spec)| (*e, *spec, greeks.get(&key(e)))),
+        )
     });
     PositionsAnswer {
         seq: Digits(seq),
@@ -502,16 +479,7 @@ fn one_query(id: &str, pairs: &[(String, String)]) -> Result<bool, BadParam> {
             "a position id, the positionId of a row",
         ));
     }
-    let mut greeks = None;
-    for (k, v) in pairs {
-        if k == "includeGreeks" {
-            if greeks.is_some() {
-                return Err(BadParam::new("includeGreeks", "given more than once"));
-            }
-            greeks = Some(flag(v).ok_or(INCLUDE_GREEKS)?);
-        }
-    }
-    Ok(greeks.unwrap_or(false))
+    include_greeks(pairs)
 }
 
 /// Asks the hub for the account's positions state.
@@ -630,6 +598,7 @@ pub(super) async fn rest_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::Published;
     use xynthex_core::ledger::Position;
     use xynthex_core::ledger::collateral::{AccountState, CollateralView};
     use xynthex_gateway::feeds::HeldCollateral;
@@ -770,6 +739,7 @@ mod tests {
                 },
                 margins: vec![(InstrumentId(1), 300, 150), (InstrumentId(4), 50, 25)],
                 positions,
+                specs: Arc::default(),
                 closed: xynthex_gateway::feeds::ClosedTotals::default(),
             })),
             specs: Arc::new(specs),

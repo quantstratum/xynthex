@@ -60,7 +60,7 @@ use xynthex_tape::diag::{DIAG, DiagFile, GATEWAY};
 use xynthex_tape::manifest::Manifest;
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, InstrumentId, SimDuration, SimTime};
 
-use crate::rfull::{MarketProfile, RFullConfig, run_with_ingress_and_hub};
+use crate::rfull::{MarketProfile, RFullConfig, run_live};
 use crate::rm2::Out;
 use crate::run_files::{RunFileError, fingerprint_input, rfull_manifest, write_rfull_run_paced};
 
@@ -1767,6 +1767,8 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     // The run's phase and wall times for the WS and REST edge (XM8-BE1):
     // display only, never a record.
     let run_state = Arc::new(xynthex_ws::RunState::new());
+    let packages = Arc::new(xynthex_ws::status::Packages::default());
+    run_state.set_packages(Arc::clone(&packages));
     // The revocations of earlier runs (issue #26), next to the kept
     // accounts: this run's verifier refuses them from its start.
     let revocations = cfg.continuity.accounts.as_deref().map(|accounts| {
@@ -1973,7 +1975,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         let ended = Arc::clone(&sealed);
         let state = Arc::clone(&run_state);
         move || {
-            let live = run_with_ingress_and_hub(&run_cfg, &mut mode, &mut ingress, &mut sink);
+            let live = run_live(&run_cfg, &mut mode, &mut ingress, &mut sink, Some(packages));
             ended.store(true, std::sync::atomic::Ordering::SeqCst);
             state.set_sealing(xynthex_ws::status::unix_now());
             live

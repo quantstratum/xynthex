@@ -1,0 +1,181 @@
+<!doctype html>
+<!--
+  The source of public/og.png, the image a shared link shows (index.html). Its text is the landing's
+  pitch (src/ui/Landing.tsx) and must change with it. To write the image again, from this folder:
+
+  chrome --headless=new --allow-file-access-from-files --hide-scrollbars \
+    --window-size=1200,630 --screenshot=../public/og.png og.html
+-->
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Xynthex share image</title>
+    <link rel="stylesheet" href="../src/ui/tokens.css" />
+    <style>
+      body {
+        margin: 0;
+        width: 1200px;
+        height: 630px;
+        overflow: hidden;
+        position: relative;
+        background: var(--bg-canvas);
+        color: var(--text-primary);
+        font-family: var(--font-ui);
+      }
+      #market {
+        position: absolute;
+        inset: 0;
+        mask-image: linear-gradient(90deg, #0000 58%, #000c 100%);
+      }
+      main {
+        position: absolute;
+        left: 80px;
+        top: 92px;
+        width: 780px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        font-size: 56px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+      }
+      p {
+        margin: 28px 0 36px;
+        font-size: 29px;
+        line-height: 38px;
+        font-weight: 500;
+        color: var(--text-secondary);
+      }
+      dl {
+        display: flex;
+        gap: 48px;
+        margin: 0;
+      }
+      dl div {
+        display: flex;
+        flex-direction: column-reverse;
+        gap: 6px;
+      }
+      dt {
+        font-size: 18px;
+        color: var(--text-muted);
+      }
+      dd {
+        margin: 0;
+        font: 500 27px var(--font-num);
+        white-space: nowrap;
+      }
+      footer {
+        position: absolute;
+        left: 80px;
+        right: 80px;
+        bottom: 54px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 20px;
+        color: var(--text-secondary);
+      }
+      footer strong {
+        color: var(--text-primary);
+      }
+      footer .url {
+        margin-left: auto;
+        font-family: var(--font-num);
+        color: var(--accent-text);
+      }
+    </style>
+  </head>
+  <body>
+    <svg id="market" width="1200" height="630" aria-hidden="true"></svg>
+    <main>
+      <div class="brand">
+        <svg width="72" height="72" viewBox="0 0 22 22" fill="none">
+          <path
+            d="M11 1.5L19.2 6.25V15.75L11 20.5L2.8 15.75V6.25L11 1.5Z"
+            stroke-width="1.6"
+            stroke-linejoin="round"
+            stroke="var(--accent-default)"
+          />
+          <path
+            d="M7 7.5L15 14.5M15 7.5L7 14.5"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke="var(--text-primary)"
+          />
+        </svg>
+        XYNTHEX
+      </div>
+      <p>
+        A simulated, deterministic exchange with deep, tight books: one perpetual, dated futures and
+        eight option chains on XYZ, settled in simulated USDC.
+      </p>
+      <dl>
+        <div>
+          <dt>order books</dt>
+          <dd>647</dd>
+        </div>
+        <div>
+          <dt>each run</dt>
+          <dd>20 min</dd>
+        </div>
+        <div>
+          <dt>access</dt>
+          <dd>REST · WS · FIX · SBE</dd>
+        </div>
+      </dl>
+    </main>
+    <footer>
+      <img src="../src/ui/quantstratum.png" alt="" width="32" height="32" />
+      <span>by <strong>QuantStratum</strong></span>
+      <span class="url">xynthex.quantstratum.com</span>
+    </footer>
+    <script>
+      // The candles behind the text: decoration, the same on every render.
+      let seed = 7;
+      const next = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+      const svg = document.getElementById('market');
+      const add = (tag, attributes) => {
+        const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+        svg.append(node);
+      };
+      let y = 440;
+      for (let x = 15; x < 1200; x += 15) {
+        const close = y - (next() - 0.24) * 17;
+        const up = close <= y;
+        const color = up ? 'var(--buy-default)' : 'var(--sell-default)';
+        const top = Math.min(y, close);
+        const bottom = Math.max(y, close, top + 2);
+        add('line', {
+          x1: x,
+          x2: x,
+          y1: top - next() * 14,
+          y2: bottom + next() * 14,
+          stroke: color,
+          opacity: 0.7,
+        });
+        add('rect', {
+          x: x - 5,
+          y: top,
+          width: 10,
+          height: bottom - top,
+          fill: color,
+          opacity: 0.7,
+        });
+        const volume = 12 + next() * 58;
+        add('rect', {
+          x: x - 5,
+          y: 630 - volume,
+          width: 10,
+          height: volume,
+          fill: color,
+          opacity: 0.35,
+        });
+        y = close;
+      }
+    </script>
+  </body>
+</html>
