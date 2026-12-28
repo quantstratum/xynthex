@@ -10,7 +10,7 @@ import { OrdersClient } from '../src/client/orders';
 import type { Instrument } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { rejectText } from '../src/ui/rejects';
-import { shownProblem, TicketPanel } from '../src/ui/Trading';
+import { icebergQtyProblem, shownProblem, TicketPanel } from '../src/ui/Trading';
 import type { OrderRequest } from '../src/wire/orders';
 import { definition, FakeNet, FakeTimers, SEND } from './fake';
 
@@ -162,6 +162,26 @@ describe('iceberg (ADR 0031)', () => {
     expect(shownProblem(instrument, '0.01', '1.01')).toMatch(/at least 0\.02/);
     const large = { ...instrument, minQty: 5n } as unknown as Instrument;
     expect(shownProblem(large, '0.04', '1')).toMatch(/at least 0\.05/);
+  });
+
+  it.each([
+    ['0', 'Show at least 0.01 at a time'],
+    ['-1', 'Show at least 0.01 at a time'],
+    ['abc', 'Show at a time is not a number'],
+    ['0.015', 'Show at a time must be a multiple of the lot 0.01'],
+    ['2', 'Show at a time is more than the quantity'],
+    ['9'.repeat(40), 'Show at a time is more than the quantity'],
+  ])('%s to show is refused in plain words', (shown, words) => {
+    expect(shownProblem(instrument, shown, '1')).toBe(words);
+  });
+
+  it('a change of quantity is held at a hundred times what the order shows', () => {
+    const shows = 3n as never;
+    expect(icebergQtyProblem(instrument, shows, '3')).toBeNull();
+    expect(icebergQtyProblem(instrument, shows, '0.02')).toBeNull();
+    expect(icebergQtyProblem(instrument, shows, '3.01')).toBe(
+      'This order shows 0.03 at a time, so its quantity can be at most 3.',
+    );
   });
 });
 
