@@ -25,6 +25,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Accounts: with more than 1,024 accounts the newest lost their balance and positions at each run change. A run now
   declares up to 4,096, the ones that traded or hold a position first, and one left out opens with its balance when it
   comes back (QA N155).
+- `POST /auth/guest`: at most 30 new guest accounts at once from one address, then one a minute; over it, 429 with
+  `Retry-After` (QA N155).
 - REST: a query parameter given more than once on `/instruments`, `/trades/{id}`, `/candles/{key}`, `/index`, `/fills`
   and `/runs` is a 400 that names it, as on `/positions` and `/marks`; the last value used to be taken (QA N154).
 - Web: on a phone a screen opens at its top instead of at the place of the one before (QA N151); the Options chain no

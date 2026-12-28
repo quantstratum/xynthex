@@ -3,11 +3,12 @@
 //! self-service deposits, and admin bot configuration.
 
 use std::collections::BTreeSet;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
@@ -21,6 +22,7 @@ use xynthex_gateway::auth::{
     AccountRole, KeyScope, SignedTokenClaims, SignedTokenSigner, SignedTokenVerifier, TokenError,
     TokenKind, default_scopes, now_unix_secs,
 };
+use xynthex_gateway::edge_limits::{Bucket, ClassLimits, IpNet, RateLimiter, RateLimits};
 use xynthex_gateway::rate_limit::{AccountRateLimiter, RateLimitPolicy};
 use xynthex_types::AccountId;
 
@@ -104,6 +106,40 @@ pub struct AuthServerConfig {
     pub endpoints: PublicEndpoints,
     /// Pluggable rate-limiter policy (`Disabled` by default).
     pub rate_limit: RateLimitPolicy,
+    /// New guest accounts per client address ([`guest_limit`]); the default
+    /// limits nothing.
+    pub guest_limit: RateLimiter,
+}
+
+/// How often a client address gets one more guest account back.
+const GUEST_EVERY: Duration = Duration::from_secs(60);
+
+/// The limit of new guest accounts per client address: `burst` at once,
+/// then one a minute; 0 is no limit. The address is the last
+/// `X-Forwarded-For` hop that is not one of `trusted_proxies`; an unknown
+/// one is not limited (QA N155).
+#[must_use]
+pub fn guest_limit(burst: u32, trusted_proxies: Vec<IpNet>) -> RateLimiter {
+    RateLimiter::new(RateLimits {
+        rest: ClassLimits {
+            per_key: None,
+            per_ip: Bucket::every(GUEST_EVERY, burst),
+        },
+        trusted_proxies,
+        ..RateLimits::default()
+    })
+}
+
+/// The client address of a request, as the gateway reads it.
+fn client_ip(limiter: &RateLimiter, headers: &HeaderMap, ext: &Extensions) -> Option<IpAddr> {
+    let peer = ext.get::<ConnectInfo<SocketAddr>>()?.0.ip();
+    let hops: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    let joined = (!hops.is_empty()).then(|| hops.join(","));
+    limiter.client_ip(peer, joined.as_deref())
 }
 
 impl std::fmt::Debug for AuthServerConfig {
@@ -566,12 +602,28 @@ async fn google_callback(
     responses(
         (status = 201, description = "The guest account, signed in.", body = shapes::UserView, headers(("Set-Cookie" = String, description = "The session cookie `xynthex_session` (HttpOnly, SameSite=Lax, Secure over HTTPS)."))),
         (status = 403, description = "Guest accounts are disabled.", body = shapes::AuthError, example = json!({"error": "guest accounts disabled"})),
+        (status = 429, description = "Too many new guest accounts from the client's address: 30 at once, then one a minute.", body = shapes::AuthError, example = json!({"error": "too many new guest accounts from this address: try again in 60 seconds"})),
         (status = 500, description = "The account or the session could not be stored.", body = shapes::AuthError, example = json!({"error": "guest creation failed"})),
     ),
 )]
-async fn create_guest(State(state): State<AppState>) -> Response {
+async fn create_guest(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
     if !state.cfg.guest_enabled {
         return json_err(StatusCode::FORBIDDEN, "guest accounts disabled");
+    }
+    let ip = client_ip(&state.cfg.guest_limit, &headers, &ext);
+    if let Err(l) = state.cfg.guest_limit.rest(None, ip) {
+        let secs = l.retry_after_secs();
+        let mut r = json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            &format!("too many new guest accounts from this address: try again in {secs} seconds"),
+        );
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        return r;
     }
     let now = now_unix_secs();
     let Ok(user) = state.db.create_guest(now) else {
@@ -1511,15 +1563,63 @@ mod tests {
                 sbe_md_endpoint: "example.test:9880".to_owned(),
             },
             rate_limit: RateLimitPolicy::Disabled,
+            guest_limit: guest_limit(3, xynthex_gateway::edge_limits::private_blocks()),
         };
         let state =
             AppState::new(db, SignedTokenSigner::from_bytes(&[7_u8; 32]), cfg).expect("state");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router(state)).await;
+            let _ = axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
         (format!("http://{addr}"), signer)
+    }
+
+    /// QA N155: one address created 1,629 guests in twenty minutes.
+    #[tokio::test]
+    async fn new_guests_are_limited_per_client_address() {
+        let (base, _) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let ask = |forwarded: Option<&'static str>| {
+            let mut r = client.post(format!("{base}/auth/guest"));
+            if let Some(f) = forwarded {
+                r = r.header("X-Forwarded-For", f);
+            }
+            async move { r.send().await.expect("answer") }
+        };
+        // The proxy appends the address it saw: a claimed one does not count.
+        for claimed in [
+            "203.0.113.7, 10.0.0.2",
+            "1.1.1.1, 203.0.113.7",
+            "203.0.113.7",
+        ] {
+            assert_eq!(ask(Some(claimed)).await.status(), StatusCode::CREATED);
+        }
+        let over = ask(Some("2.2.2.2, 203.0.113.7")).await;
+        assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
+        let wait: u64 = over.headers()[header::RETRY_AFTER]
+            .to_str()
+            .expect("str")
+            .parse()
+            .expect("seconds");
+        assert!((1..=60).contains(&wait), "{wait}");
+        let body: serde_json::Value = over.json().await.expect("json");
+        assert!(
+            body["error"]
+                .as_str()
+                .expect("error")
+                .contains("from this address"),
+            "{body}"
+        );
+        // Another address, and one that cannot be known, are not refused.
+        assert_eq!(ask(Some("203.0.113.8")).await.status(), StatusCode::CREATED);
+        for _ in 0..4 {
+            assert_eq!(ask(None).await.status(), StatusCode::CREATED);
+        }
     }
 
     #[tokio::test]
