@@ -83,8 +83,11 @@
 .note {
   margin: 0;
   padding: 6px 12px;
-  color: var(--text-muted);
   font-size: 11px;
+}
+/* At no specificity: a tone beside it (`ui.sell`, for a fault) wins. */
+:where(.note) {
+  color: var(--text-muted);
 }
 .footnote {
   display: flex;

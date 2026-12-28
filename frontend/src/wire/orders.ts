@@ -253,6 +253,21 @@ export interface Response {
 
 export type Reasoned = Reason | Unknown;
 
+/** The book's own reasons with a sentence of their own, by `subCode` (gateway.md 12.1). */
+const BOOK_REASONS: ReadonlyMap<number, string> = new Map([
+  [4, 'RiskPriceBand'],
+  [6, 'SelfTradePrevention'],
+  [13, 'InsufficientLiquidity'],
+]);
+
+/**
+ * The name of a `BookRefused`'s `subCode`: a `replaceRejected` carries no
+ * `text`, unlike an `orderRejected` (QA N160). Empty when it has none here.
+ */
+export function bookReason(reason: Reasoned, subCode: number): string {
+  return reason === 'BookRefused' ? (BOOK_REASONS.get(subCode) ?? '') : '';
+}
+
 export type OrderMessage =
   | {
       readonly type: 'sessionInfo';

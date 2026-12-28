@@ -14,6 +14,7 @@
 import type { Lots, PositionLots, Quanta, Ticks } from '../units';
 import { fillsByLeg, ledgerStats } from './pnl';
 import type { Economics, InstrumentId, Unknown } from '../wire/messages';
+import { bookReason } from '../wire/orders';
 import type {
   Cod,
   CollateralView,
@@ -1396,7 +1397,7 @@ export class AccountStore {
         this.reject({
           kind: 'replace',
           reason: m.reason,
-          text: '',
+          text: bookReason(m.reason, m.subCode),
           clOrdId: m.clOrdId,
           orderId: m.orderId,
           instrument: m.instrument,
