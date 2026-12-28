@@ -31,10 +31,11 @@ class XynthexParallelEnv(ParallelEnv):
         env: str = "lockstep",
         scenario: str | None = None,
         feedback: tuple[str, str] | None = None,
+        execution: tuple[str, int] | None = None,
     ):
         self._pool = Pool(
             agents, max_steps, 1, seed, run_dir, role=role, training_ref=training_ref, next_step=False,
-            env=env, scenario=scenario, feedback=feedback,
+            env=env, scenario=scenario, feedback=feedback, execution=execution,
         )
         self.env_id = self._pool.env_id
         self.possible_agents = [f"agent_{i}" for i in range(agents)]

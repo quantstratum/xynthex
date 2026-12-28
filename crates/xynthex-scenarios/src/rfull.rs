@@ -1635,6 +1635,25 @@ impl RFullConfig {
         self
     }
 
+    /// The live market over `seconds` of simulated time: the `serve`
+    /// presets `seconds` and `short`, and the market of the execution
+    /// environment (ADR 0030). Its makers are [`MarketProfile::LAYERED`], its
+    /// takers [`crate::takers::TakerProfile::live`] with the value agents
+    /// (ADR 0029), its funding follows the epoch grid, it holds its expiries
+    /// (ADR 0025), liquidation and the insurance fund are on (ADR 0014), and
+    /// taker flow moves the index with a transient impact (ADR 0017).
+    #[must_use]
+    pub fn live_market(seed: u64, seconds: u64) -> Self {
+        Self::seconds(seed, seconds)
+            .with_market(MarketProfile::LAYERED)
+            .with_funding_on_grid()
+            .with_roll()
+            .with_takers(crate::takers::TakerProfile::live())
+            .with_live_liquidation()
+            .with_live_impact()
+            .with_value_agents()
+    }
+
     /// A shortened R-FULL over `seconds` of simulated time, no warm-up.
     #[must_use]
     pub fn seconds(seed: u64, seconds: u64) -> Self {
@@ -2049,7 +2068,6 @@ impl RFullConfig {
                     .contains(&usize::try_from(self.noise_traders).unwrap_or(usize::MAX))
                 || self.noise_focus.is_some()
                 || self.library.is_some()
-                || self.controlled.is_some()
             {
                 return Err("takers");
             }

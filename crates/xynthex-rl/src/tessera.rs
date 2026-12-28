@@ -11,7 +11,8 @@
 //!
 //! - **Ids.** [`LOCKSTEP1_ID`] and [`LOCKSTEP2_ID`] for the M4-01 profile
 //!   ([`LockstepHost`]), [`OPTIONS1_ID`] and [`OPTIONS2_ID`] for the
-//!   options profile ([`OptionsHost`]), for one and two controlled agents
+//!   options profile ([`OptionsHost`]), [`EXECUTION1_ID`] for an execution
+//!   task ([`ExecutionHost`], ADR 0030, one agent), for one and two controlled agents
 //!   (section 16.1 as amended by XM6-10c), each registered with
 //!   `register_host!`.
 //! - **Refusals (D1).** `VALIDATES` is on: [`HostEnvironment::validate`]
@@ -29,6 +30,7 @@
 
 use crate::core_env::{Core, Mapping};
 use crate::environment::{EnvConfig, EnvError, ProfileMapping, decide_action, episode_seed};
+use crate::execution_env::{ExecutionEnvConfig, ExecutionKind, ExecutionMapping, FEATURES};
 use crate::options_env::{OptionsEnvConfig, OptionsMapping, options_hold_heads};
 use crate::profile::{Profile, ProfileError};
 use market_maker_rs::rl::{ACTION_HEAD_COUNT, InstrumentAction, RlAction};
@@ -58,6 +60,8 @@ pub const OPTIONS1_ID: &str = "xynthex/Options1-v1";
 /// The id of the two-agent options environment (section 16.1 as amended
 /// by XM6-10c; DES-MARL 2.1).
 pub const OPTIONS2_ID: &str = "xynthex/Options2-v1";
+/// The id of the execution environment (ADR 0030): one controlled agent.
+pub const EXECUTION1_ID: &str = "xynthex/Execution1-v1";
 /// The outputs version of every id.
 pub const HOST_VERSION: u32 = 1;
 
@@ -149,6 +153,24 @@ pub struct StepInfo {
     /// The options mapping's own fields (`OptionsInfo`), for the options
     /// environments only.
     pub options: Option<OptionsStepInfo>,
+    /// The parent order's progress, for the execution environment only.
+    pub execution: Option<ExecutionStepInfo>,
+}
+
+/// The parent order's progress as an action was taken (ADR 0030).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutionStepInfo {
+    /// The lots executed, by the fills delivered so far.
+    pub executed: u64,
+    /// The lots working after the action.
+    pub working: u64,
+    /// The lots not executed.
+    pub remaining: u64,
+    /// A child not sent: nothing left to work, too many working orders or
+    /// no price to join.
+    pub skipped: bool,
+    /// The commands submitted.
+    pub commands: u64,
 }
 
 /// The fields of the options mapping's info beyond [`StepInfo`]'s
@@ -350,6 +372,68 @@ impl HostMapping for OptionsMapping {
     }
 }
 
+impl HostMapping for ExecutionMapping {
+    /// One controlled agent only: the second id is the first, and a host of
+    /// two agents is refused by its agent count.
+    const IDS: [&'static str; 2] = [EXECUTION1_ID, EXECUTION1_ID];
+    type EnvConfig = ExecutionEnvConfig;
+
+    fn agent_count(_cfg: &ExecutionEnvConfig) -> usize {
+        1
+    }
+
+    fn run_dir(cfg: &ExecutionEnvConfig) -> Option<&PathBuf> {
+        cfg.run_dir.as_ref()
+    }
+
+    fn with_run_dir(cfg: &ExecutionEnvConfig, dir: Option<PathBuf>) -> ExecutionEnvConfig {
+        ExecutionEnvConfig {
+            run_dir: dir,
+            ..cfg.clone()
+        }
+    }
+
+    fn role(cfg: &ExecutionEnvConfig) -> EvalRole {
+        cfg.role
+    }
+
+    fn policy_hash(cfg: &ExecutionEnvConfig) -> [u8; 32] {
+        cfg.policy_hash
+    }
+
+    fn build(cfg: ExecutionEnvConfig) -> Result<Core<Self>, EnvError> {
+        Core::<Self>::new(cfg)
+    }
+
+    fn observation_space(_cfg: &ExecutionEnvConfig) -> Result<Space, SpaceError> {
+        let shape = u32::try_from(FEATURES).map_err(|_| space_error(&ProfileError::Size))?;
+        Ok(Space::Box {
+            shape: vec![shape],
+            dtype: DType::F32,
+            bounds: BoxBounds::Float {
+                low: vec![-1.0; FEATURES],
+                high: vec![1.0; FEATURES],
+            },
+        })
+    }
+
+    fn action_space(cfg: &ExecutionEnvConfig) -> Result<Space, SpaceError> {
+        let nvec = [
+            ExecutionKind::ALL.len(),
+            cfg.task.sizes.len(),
+            cfg.task.offsets.len(),
+        ]
+        .iter()
+        .map(|n| u32::try_from(*n).map_err(|_| space_error(&ProfileError::Size)))
+        .collect::<Result<Vec<u32>, _>>()?;
+        Ok(Space::MultiDiscrete { nvec })
+    }
+
+    fn hold(_cfg: &ExecutionEnvConfig) -> Result<Vec<usize>, String> {
+        Ok(vec![0, 0, 0])
+    }
+}
+
 /// The configuration of a pool: the environment's, with `run_dir` as the
 /// run root, the seed rule, and the handle the pool shares with its
 /// instances. Built by [`Pool::new`]; a handle cannot be decoded from a
@@ -385,6 +469,8 @@ impl<M: HostMapping> TesseraConfig for HostConfig<M> {}
 pub type LockstepConfig = HostConfig<ProfileMapping>;
 /// The configuration of a pool over the options profile.
 pub type OptionsConfig = HostConfig<OptionsMapping>;
+/// The configuration of a pool over an execution task.
+pub type ExecutionConfig = HostConfig<ExecutionMapping>;
 
 /// The number of controlled agents of `cfg`.
 #[must_use]
@@ -464,6 +550,8 @@ pub struct Host<M: HostMapping, const A: usize> {
 pub type LockstepHost<const A: usize> = Host<ProfileMapping, A>;
 /// One instance over the options profile.
 pub type OptionsHost<const A: usize> = Host<OptionsMapping, A>;
+/// One instance over an execution task.
+pub type ExecutionHost = Host<ExecutionMapping, 1>;
 
 impl<M: HostMapping, const A: usize> Host<M, A> {
     /// The agents queued as refused for the open decision, emptied.
@@ -725,6 +813,7 @@ tessera_rl_core::register_host!(LockstepHost<1>, id = LOCKSTEP1_ID);
 tessera_rl_core::register_host!(LockstepHost<2>, id = LOCKSTEP2_ID);
 tessera_rl_core::register_host!(OptionsHost<1>, id = OPTIONS1_ID);
 tessera_rl_core::register_host!(OptionsHost<2>, id = OPTIONS2_ID);
+tessera_rl_core::register_host!(ExecutionHost, id = EXECUTION1_ID);
 
 /// Why a [`Pool`] call failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -771,6 +860,8 @@ pub struct Pool<M: HostMapping, const A: usize> {
 pub type LockstepPool<const A: usize> = Pool<ProfileMapping, A>;
 /// A pool over the options profile.
 pub type OptionsPool<const A: usize> = Pool<OptionsMapping, A>;
+/// A pool over an execution task.
+pub type ExecutionPool = Pool<ExecutionMapping, 1>;
 
 impl<M: HostMapping, const A: usize> Pool<M, A> {
     /// A pool of `options.num_envs` instances of `env`, its `run_dir` the
