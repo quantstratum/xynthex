@@ -13,6 +13,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 - FIX: a `TestRequest` with no `TestReqID (112)`, and an application message with `PossDupFlag (43)` `Y` whose
   `OrigSendingTime (122)` is missing or after its `SendingTime`, get a session `Reject`; they used to be taken (QA
   P27).
+- REST: `orders` given more than once on `GET /api/v1/book/{id}` is a 400 `Unsupported` that names it. The last value
+  was taken (QA P28).
+
+### Changed
+
+- WebSocket: the close frame after `runEnded` has the code 1001 and the reason `the run is over`. It was empty.
 
 ## [1.2.83] - 2026-12-28
 

@@ -37,6 +37,8 @@ pub enum Action {
     },
     /// Close the connection.
     Close,
+    /// Close the connection because the run is over.
+    CloseRunOver,
 }
 
 /// The run constants the welcome carries (13.4, 13.8.1).
@@ -413,7 +415,7 @@ impl Session {
             let feed_seq = self.mirror.as_ref().map_or(Digits(0), |m| m.release().0);
             self.send(&mut out, Server::RunEnded { feed_seq });
         }
-        out.push(Action::Close);
+        out.push(Action::CloseRunOver);
         self.phase = Phase::Closed;
         out
     }
