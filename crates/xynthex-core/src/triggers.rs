@@ -137,6 +137,7 @@ impl PlaceTrigger {
     const fn flags(&self) -> OrderFlags {
         OrderFlags {
             post_only: false,
+            display: None,
             reduce_only: self.reduce_only,
             leg: self.leg,
         }

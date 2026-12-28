@@ -76,6 +76,11 @@ pub enum RejectReason {
     /// The order names a leg on a one way account or on spot, or names none
     /// on a derivative of a hedged account (ADR 0028).
     PositionSide,
+    /// The display quantity of an iceberg order (ADR 0031): 0, under the
+    /// instrument's minimum, over the order's quantity, under a hundredth
+    /// of it ([`crate::orders::MAX_TRANCHES`]), or on an order that does
+    /// not rest (a market order, an IOC or a FOK).
+    DisplayQuantity,
 }
 
 /// Why an option leaf refused an order before the engine saw it.
@@ -122,6 +127,10 @@ pub enum ReplaceReject {
     /// The new price is beyond the instrument's price band around its mark
     /// (ADR 0027); the order stays as it was.
     PriceBand,
+    /// The new quantity of an iceberg order is over
+    /// [`crate::orders::MAX_TRANCHES`] of its display quantity (ADR 0031);
+    /// the order stays as it was.
+    DisplayQuantity,
 }
 
 /// A typed admission refusal (XM2-11 fills it in).

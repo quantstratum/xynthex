@@ -383,6 +383,9 @@ export function TicketPanel({
   const [postOnly, setPostOnly] = useState(false);
   // Reduce only (issue #21), on a limit or market order.
   const [reduceOnly, setReduceOnly] = useState(false);
+  // Iceberg (ADR 0031), on a GTC limit order: what shows at a time; empty, the whole order.
+  const [shown, setShown] = useState('');
+  const hides = ordType === 'limit' && tif === 'gtc' && shown.trim() !== '';
   const [price, setPriceText] = useState('');
   // A far-price confirm asked about one price: an edit drops it.
   const [farAsk, setFarAsk] = useState<FarPrice | null>(null);
@@ -628,12 +631,15 @@ export function TicketPanel({
   const waited = useWaited(orders, pendingReq);
 
   const fieldIds = useId();
+  const shownId = `${fieldIds}-shown`;
+  const shownProblemId = `${fieldIds}-shown-problem`;
   const submit = (e: SyntheticEvent | null, farOk = false) => {
     e?.preventDefault();
     if (instrument === undefined || closed !== null) return;
     const problem =
       ticketProblem(instrument, ordType, price, qty, spotBalance(instrument), dustOf(instrument)) ??
-      closeProblem(instrument);
+      closeProblem(instrument) ??
+      (hides ? shownProblem(instrument, shown, qty) : null);
     if (problem !== null) {
       setMessage(problem);
       return;
@@ -667,6 +673,7 @@ export function TicketPanel({
         // A leg's close only reduces it by itself; an opening order may not say it.
         reduceOnly: leg === undefined && reduceOnly,
         positionSide: leg,
+        displayQty: hides ? parseQuantity(shown, instrument.lot) : undefined,
       });
       if (reqId !== null) {
         holdFocus('send');
@@ -833,9 +840,34 @@ export function TicketPanel({
       Reduce only
     </label>
   );
+  const shownBad = hides ? shownProblem(i, shown, qty) : null;
+  const shownRow = ordType === 'limit' && tif === 'gtc' && (
+    <div className={ui.row}>
+      <label
+        className={`${ui.caption} ${ui.secondary}`}
+        htmlFor={shownId}
+        title="Iceberg order: the book shows this much at a time and hides the rest"
+      >
+        Show at a time
+      </label>
+      <input
+        id={shownId}
+        className={styles.shownInput}
+        inputMode="decimal"
+        placeholder="All"
+        aria-invalid={shownBad !== null}
+        aria-describedby={shownBad === null ? undefined : shownProblemId}
+        value={shown}
+        onChange={(e) => {
+          setShown(e.target.value);
+        }}
+      />
+    </div>
+  );
   const flagsText =
     (ordType === 'limit' && postOnly ? ' · Post only' : '') +
-    (leg === undefined && reduceOnly ? ' · Reduce only' : '');
+    (leg === undefined && reduceOnly ? ' · Reduce only' : '') +
+    (hides ? ` · Shows ${shown.trim()}` : '');
   // Available and the IM share, on one line under the submit (and under
   // the Stop tab's). A spot sell spends the base asset, not USDC.
   const availRow = (
@@ -1278,6 +1310,12 @@ export function TicketPanel({
                   summary={`${tif.toUpperCase()}${flagsText} · COD ${codOn ? 'on' : 'off'}`}
                 >
                   {tifRow}
+                  {shownRow}
+                  {shownBad !== null && (
+                    <p id={shownProblemId} className={`${ui.caption} ${ui.sell}`}>
+                      {shownBad}
+                    </p>
+                  )}
                   {postOnlyBox}
                   {leg === undefined && reduceOnlyBox}
                   {!trim && codBox}
@@ -2002,6 +2040,34 @@ export function ticketProblems(
   };
 }
 
+/** The most times an iceberg order shows its part (ADR 0031): the venue refuses more. */
+const MAX_TRANCHES = 100n;
+
+/** Why the venue would refuse an iceberg order of `qty` that shows `shown`, or `null`. */
+export function shownProblem(i: Instrument, shown: string, qty: string): string | null {
+  let part: bigint;
+  try {
+    part = parseQuantity(shown, i.lot);
+  } catch (err) {
+    if (err instanceof UnitsError) return `Show at a time: ${err.message}`;
+    throw err;
+  }
+  if (part < i.minQty || part === 0n)
+    return `Show at least ${showQuantity(i.minQty, i.lot)} at a time`;
+  let whole: bigint;
+  try {
+    whole = parseQuantity(qty, i.lot);
+  } catch (err) {
+    // The quantity's own field says it.
+    if (err instanceof UnitsError) return null;
+    throw err;
+  }
+  if (part > whole) return 'Show at a time is more than the quantity';
+  if (whole > part * MAX_TRANCHES)
+    return `Show at least ${showQuantity(((whole + MAX_TRANCHES - 1n) / MAX_TRANCHES) as Lots, i.lot)} at a time: a hundredth of the quantity`;
+  return null;
+}
+
 /** The liquidation prefills a ticket applied, per orders client. */
 const liquidationPrefilled = new WeakMap<OrdersClient, Set<string>>();
 
@@ -2663,11 +2729,15 @@ function OpenOrderRow({
   const leavesCell = (
     <td>
       {edit === null ? (
-        i ? (
-          showQuantity(o.leaves, i.lot)
-        ) : (
-          o.leaves.toString()
-        )
+        <>
+          {i ? showQuantity(o.leaves, i.lot) : o.leaves.toString()}
+          {o.displayQty !== undefined && (
+            <span className={`${ui.caption} ${ui.secondary}`}>
+              {' '}
+              shows {i ? showQuantity(o.displayQty, i.lot) : o.displayQty.toString()}
+            </span>
+          )}
+        </>
       ) : (
         <input
           className={styles.cellInput}

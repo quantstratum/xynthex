@@ -10,7 +10,7 @@ import { OrdersClient } from '../src/client/orders';
 import type { Instrument } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { rejectText } from '../src/ui/rejects';
-import { TicketPanel } from '../src/ui/Trading';
+import { shownProblem, TicketPanel } from '../src/ui/Trading';
 import type { OrderRequest } from '../src/wire/orders';
 import { definition, FakeNet, FakeTimers, SEND } from './fake';
 
@@ -117,6 +117,50 @@ describe('reduce only (issue #21)', () => {
 
   it('the reject reason has its plain words', () => {
     expect(rejectText('ReduceOnlyWouldIncrease').text).toMatch(/reduce only/i);
+  });
+});
+
+describe('iceberg (ADR 0031)', () => {
+  it('the client sends displayQty only when set, as the vector', () => {
+    const { orders, os } = trading();
+    orders.newOrder({
+      instrument: 42,
+      side: 'buy',
+      ordType: 'limit',
+      price: 3001n as never,
+      qty: 10n as never,
+      tif: 'gtc',
+      displayQty: 2n as never,
+    });
+    const m = last(os);
+    expect(m).toEqual({ ...want('new_order_iceberg'), reqId: m['reqId'], clOrdId: m['clOrdId'] });
+  });
+
+  it('the ticket shows a part at a time on a GTC limit order, and says why it cannot', () => {
+    const { orders, os } = trading();
+    render(<TicketPanel orders={orders} instrument={instrument} />);
+    moreOptions();
+    fireEvent.change(screen.getByLabelText('quantity'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('limit price'), { target: { value: '100' } });
+    const shown = screen.getByLabelText('Show at a time');
+    fireEvent.change(shown, { target: { value: '6' } });
+    expect(shown.getAttribute('aria-invalid')).toBe('true');
+    const before = os.sent.length;
+    fireEvent.click(screen.getByRole('button', { name: SEND }));
+    expect(os.sent.length).toBe(before);
+    fireEvent.change(shown, { target: { value: '0.5' } });
+    expect(shown.getAttribute('aria-invalid')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: SEND }));
+    expect(last(os)).toMatchObject({ type: 'newOrder', qty: '500', displayQty: '50' });
+    // Only an order that rests can hide a part.
+    fireEvent.change(screen.getByLabelText('time in force'), { target: { value: 'ioc' } });
+    expect(screen.queryByLabelText('Show at a time')).toBeNull();
+  });
+
+  it('a part under a hundredth of the quantity is named with the least that goes', () => {
+    expect(shownProblem(instrument, '0.01', '1')).toBeNull();
+    expect(shownProblem(instrument, '0.01', '1.01')).toMatch(/at least 0\.02/);
+    expect(shownProblem(instrument, '0', '1')).toMatch(/at least 0\.01/);
   });
 });
 

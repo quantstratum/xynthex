@@ -162,6 +162,7 @@ pub fn command(
             post_only,
             reduce_only,
             position_side,
+            display_qty,
         } => {
             let refuse = |reason| EdgeRefusal {
                 ref_template: "newOrder",
@@ -176,6 +177,9 @@ pub fn command(
             let s = side(s).ok_or_else(|| refuse("Unsupported"))?;
             if qty.0 == 0 {
                 return Err(refuse("InvalidQuantity"));
+            }
+            if display_qty.is_some_and(|d| d.0 == 0) {
+                return Err(refuse("InvalidDisplayQty"));
             }
             let kind = match ord_type.as_str() {
                 "limit" => OrderKind::Limit {
@@ -198,6 +202,7 @@ pub fn command(
                         post_only: *post_only,
                         reduce_only: *reduce_only,
                         leg,
+                        display: display_qty.map(|d| Lots(d.0)),
                     },
                     owner,
                     account,
@@ -506,6 +511,7 @@ mod tests {
             post_only: false,
             reduce_only: false,
             position_side: None,
+            display_qty: None,
         }
     }
 

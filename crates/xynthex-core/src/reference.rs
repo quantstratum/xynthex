@@ -1774,8 +1774,8 @@ impl ReferenceEngine {
 fn valid_mid(router: &Router, id: InstrumentId, p: &BookVolParams) -> Option<Decimal> {
     let slot = router.slot(id)?;
     let (bid, ask) = (slot.book.best_bid()?, slot.book.best_ask()?);
-    let bid_qty = slot.book.level(crate::orders::Side::Buy, bid).ok()?;
-    let ask_qty = slot.book.level(crate::orders::Side::Sell, ask).ok()?;
+    let bid_qty = slot.book.level(crate::orders::Side::Buy, bid);
+    let ask_qty = slot.book.level(crate::orders::Side::Sell, ask);
     if bid_qty < p.min_qty || ask_qty < p.min_qty || ask.0 <= bid.0 {
         return None;
     }

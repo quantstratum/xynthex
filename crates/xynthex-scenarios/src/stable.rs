@@ -95,6 +95,7 @@ fn reject(r: &RejectReason, out: Out<'_>) -> R {
         RejectReason::ReduceOnlyWouldIncrease => tag(out, 14),
         RejectReason::PriceBand => tag(out, 15),
         RejectReason::PositionSide => tag(out, 16),
+        RejectReason::DisplayQuantity => tag(out, 17),
     }
 }
 
@@ -118,6 +119,7 @@ fn replace_reject(r: &ReplaceReject, out: Out<'_>) -> R {
         ReplaceReject::PostOnlyWouldCross => tag(out, 9),
         ReplaceReject::ReduceOnlyWouldIncrease => tag(out, 10),
         ReplaceReject::PriceBand => tag(out, 11),
+        ReplaceReject::DisplayQuantity => tag(out, 12),
     }
 }
 

@@ -4557,6 +4557,49 @@ fn a_flagged_order_is_kept_by_a_schema_2_checkpoint() {
     assert!(fresh.restore(&forged).is_err());
 }
 
+/// ADR 0031: a checkpoint keeps how much of an iceberg order shows, so the
+/// restored venue answers the next order as the one that wrote it.
+#[test]
+fn an_iceberg_is_kept_by_a_checkpoint_as_it_shows() {
+    use xynthex_core::orders::OrderFlags;
+    let mut r = flags_run();
+    let flags = OrderFlags {
+        display: Some(Lots(2)),
+        ..OrderFlags::NONE
+    };
+    let out = r.step(
+        sec(1),
+        with_flags(order(TAKER, 2, PERP, Side::Buy, 9_600, 7, Tif::Gtc), flags),
+    );
+    let id = accepted(&out);
+    r.step(sec(2), order(MM, 902, PERP, Side::Sell, 9_600, 1, Tif::Ioc));
+    assert_eq!(
+        r.v.exchange().exchange().table().get(id).map(|e| e.leaves),
+        Some(Lots(6)),
+        "1 of the 2 that showed is left, 5 are hidden"
+    );
+    let (file, _) = r.v.checkpoint(header()).unwrap().to_file().unwrap();
+    let (read, _) = Checkpoint::from_file(&file).unwrap();
+    let (fresh, mut setter) = venue_with(&[MM, TAKER], 0);
+    setter.set(sec(2)).unwrap();
+    let mut restored = fresh.restore(&read).unwrap();
+    let entry = restored.exchange().exchange().table().get(id).copied();
+    assert_eq!(entry.map(|e| (e.leaves, e.flags)), Some((Lots(6), flags)));
+    let (again, _) = restored
+        .checkpoint(meta_of(&read))
+        .unwrap()
+        .to_file()
+        .unwrap();
+    assert!(again == file, "the restored venue writes the same file");
+    let next = order(MM, 903, PERP, Side::Sell, 9_600, 4, Tif::Ioc);
+    setter.set(sec(3)).unwrap();
+    let seq = xynthex_types::Seq(r.seq + 1);
+    let theirs = restored.apply(seq, sec(3), &next);
+    let ours = r.step(sec(3), next);
+    assert_eq!(trades(&ours).len(), 3, "1, then 2, then 1: {ours:?}");
+    assert_eq!(ours, theirs);
+}
+
 /// Issue #21: a reduce-only order is admitted only when its side reduces
 /// the position and its quantity, with the account's other reduce-only
 /// orders on that side, fits in the position; a replace may not grow past

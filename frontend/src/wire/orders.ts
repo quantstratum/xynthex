@@ -121,6 +121,7 @@ export const S1_REASONS = [
   'ReduceOnlyWouldIncrease',
   'UnknownPosition',
   'PositionSide',
+  'InvalidDisplayQty',
 ] as const;
 export type Reason = (typeof S1_REASONS)[number];
 
@@ -152,6 +153,8 @@ export type OrderRequest =
       readonly reduceOnly?: true;
       /** ADR 0028: the leg, on a derivative of a hedged account only. */
       readonly positionSide?: PositionSide;
+      /** ADR 0031: an iceberg order's lots shown at a time; absent when it shows whole. */
+      readonly displayQty?: string;
     }
   | {
       readonly type: 'cancelOrder';
@@ -407,6 +410,8 @@ export interface OpenOrder {
   readonly cumQty: Lots;
   readonly status: OrderStatus | Unknown;
   readonly positionSide?: PositionSide;
+  /** The lots an iceberg order shows at a time (ADR 0031). */
+  readonly displayQty?: Lots;
 }
 
 /**
@@ -800,6 +805,7 @@ function openOrder(o: Obj): OpenOrder {
     cumQty: lots(o, 'cumQty'),
     status: known(o, 'status', STATUSES),
     ...legOf(o),
+    ...('displayQty' in o ? { displayQty: lots(o, 'displayQty') } : {}),
   };
 }
 

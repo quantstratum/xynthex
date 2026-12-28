@@ -188,13 +188,24 @@ impl Ck for OrderEntry {
 /// (an order with no flag is not listed).
 impl Ck for OrderFlags {
     fn put(&self, out: &mut Vec<u8>) -> R<()> {
-        self.bits().put(out)
+        self.bits().put(out)?;
+        match self.display {
+            None => Ok(()),
+            Some(display) => display.put(out),
+        }
     }
     fn get(d: &mut Decoder<'_>) -> R<Self> {
-        match Self::from_bits(u8::get(d)?) {
-            Some(f) if !f.is_none() => Ok(f),
-            _ => Err(invalid("order flags")),
+        let bits = u8::get(d)?;
+        let mut flags =
+            Self::from_bits(bits & !Self::DISPLAY_BIT).ok_or_else(|| invalid("order flags"))?;
+        if bits & Self::DISPLAY_BIT != 0 {
+            flags.display = Some(<xynthex_types::Lots as Ck>::get(d)?).filter(|l| l.0 > 0);
         }
+        // A display of 0 leaves the flag it announced unset: refused too.
+        if flags.is_none() || flags.bits() != bits {
+            return Err(invalid("order flags"));
+        }
+        Ok(flags)
     }
 }
 ck_struct!(Position {

@@ -964,6 +964,39 @@
       }
     },
     {
+      "name": "open_order_iceberg",
+      "frame": {
+        "type": "openOrder",
+        "seq": "121",
+        "t": "1806048000000000000",
+        "orderId": "5001",
+        "clOrdId": "12",
+        "session": 2,
+        "instrument": 42,
+        "side": "buy",
+        "displayQty": "2",
+        "price": "3001",
+        "leaves": "6",
+        "cumQty": "4",
+        "status": "partiallyFilled"
+      },
+      "expect": {
+        "type": "openOrder",
+        "seq": "121",
+        "t": "1806048000000000000",
+        "orderId": "5001",
+        "clOrdId": "12",
+        "session": 2,
+        "instrument": 42,
+        "side": "buy",
+        "displayQty": "2",
+        "price": "3001",
+        "leaves": "6",
+        "cumQty": "4",
+        "status": "partiallyFilled"
+      }
+    },
+    {
       "name": "account_snapshot",
       "frame": {
         "type": "accountSnapshot",
@@ -1843,6 +1876,21 @@
         "price": "3001",
         "tif": "gtc",
         "postOnly": true
+      }
+    },
+    {
+      "name": "new_order_iceberg",
+      "message": {
+        "type": "newOrder",
+        "reqId": "13",
+        "clOrdId": "13",
+        "instrument": 42,
+        "side": "buy",
+        "qty": "10",
+        "ordType": "limit",
+        "price": "3001",
+        "tif": "gtc",
+        "displayQty": "2"
       }
     },
     {

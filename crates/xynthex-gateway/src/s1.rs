@@ -75,6 +75,7 @@ s1! {
     33 ReduceOnlyWouldIncrease,
     34 UnknownPosition,
     35 PositionSide,
+    36 InvalidDisplayQty,
 }
 
 impl S1 {
@@ -164,6 +165,7 @@ impl From<&RejectReason> for Reason {
             // FIX and SBE keep `Unsupported` for an order that names no leg
             // (`Record::reject_reason`).
             RejectReason::PositionSide => S1::PositionSide.into(),
+            RejectReason::DisplayQuantity => S1::InvalidDisplayQty.into(),
         }
     }
 }
@@ -184,6 +186,7 @@ impl From<&ReplaceReject> for Reason {
             ReplaceReject::PostOnlyWouldCross => S1::PostOnlyWouldCross.into(),
             ReplaceReject::ReduceOnlyWouldIncrease => S1::ReduceOnlyWouldIncrease.into(),
             ReplaceReject::PriceBand => S1::PriceBand.into(),
+            ReplaceReject::DisplayQuantity => S1::InvalidDisplayQty.into(),
         }
     }
 }

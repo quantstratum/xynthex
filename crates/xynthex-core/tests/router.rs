@@ -135,7 +135,6 @@ impl<A: Admission> Venue<A> {
             .unwrap()
             .book
             .level(side, Ticks(price))
-            .unwrap()
             .0
     }
 

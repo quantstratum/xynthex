@@ -644,6 +644,7 @@ impl FixApp {
                                 post_only: false,
                                 reduce_only: p.reduce_only,
                                 leg: p.leg,
+                                display: None,
                             },
                         ),
                         _ => {}

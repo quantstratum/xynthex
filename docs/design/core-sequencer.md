@@ -561,7 +561,7 @@ section 6).
 
 | Command | Meaning |
 |---|---|
-| `New { instrument, side, price_ticks, qty_lots, tif, kind, cl_ord_id }` | `kind`: `Limit`, `PostOnly`, `Iceberg { display }`, `Market { collar_ticks }`; `tif`: `Gtc`, `Ioc`, `Fok`, `Gtd(SimTime)` |
+| `New { instrument, side, price_ticks, qty_lots, tif, kind, cl_ord_id }` | `kind`: `Limit`, `PostOnly`, `Iceberg { display }` (as built, ADR 0031: a flag of a `Limit` that rests), `Market { collar_ticks }`; `tif`: `Gtc`, `Ioc`, `Fok`, `Gtd(SimTime)` |
 | `Cancel { order }` | |
 | `Replace { order, price_ticks, qty_lots }` | `qty_lots` is the new open quantity; execution in section 8.3.2 |
 | `MassCancel { scope }` | own orders only, by instrument, expiry or all. As built (issue #22): `MassCancel { owner, account, instrument, side, triggers }`, each filter optional; with `triggers` the sender's open triggers on the same filters go too; answered by one `MassCancelled { orders, triggers }` after the cancels (`CancelReason::MassCancel`), or `MassCancelRejected` (`NotOwner`, `SessionNotOpen`). No expiry filter yet |
@@ -1223,8 +1223,8 @@ collects, per book and side:
 | STP | the price of every maker found STP cancelled (section 8.3.3), and the taker's price if it rests |
 | iceberg refill | the level of the refilled order |
 
-After the call, the router reads `total_quantity_at_price` for each touched
-level and emits the new aggregate per level, 0 meaning the level is gone.
+After the call, the router reads `visible_quantity_at_price` for each touched
+level (what an iceberg order hides is in no level, ADR 0031) and emits the new aggregate per level, 0 meaning the level is gone.
 Deltas come out in ascending price per side, bids first. The set is
 computed from what the core knows:
 - the command;

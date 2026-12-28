@@ -148,6 +148,7 @@ fn fix_d_exec_inst_6_is_post_only() {
             post_only: true,
             reduce_only: true,
             leg: None,
+            display: None,
         }
     );
     let n = new_of(run("D", &d(&[(18, "6"), (40, "1"), (44, "")]), &none).unwrap());
@@ -157,6 +158,49 @@ fn fix_d_exec_inst_6_is_post_only() {
     );
     let n = new_of(run("D", &d(&[]), &none).unwrap());
     assert_eq!(n.flags, OrderFlags::NONE);
+}
+
+/// ADR 0031: `MaxFloor (111)` is what an iceberg order shows at a time; a
+/// `G` may restate it, not change it; a trigger takes none.
+#[test]
+fn fix_d_iceberg() {
+    let none = OwnOrders::default();
+    let n = new_of(run("D", &d(&[(111, "2")]), &none).unwrap());
+    let flags = OrderFlags {
+        display: Some(Lots(2)),
+        ..OrderFlags::NONE
+    };
+    assert_eq!(n.flags, flags);
+    for bad in ["0", "-1", "1.5", "x"] {
+        assert_eq!(
+            run("D", &d(&[(111, bad)]), &none).map(|_| ()),
+            Err(EdgeS1::InvalidDisplayQty),
+            "{bad}"
+        );
+    }
+    let t = d(&[(40, "3"), (99, "90"), (44, ""), (111, "2")]);
+    assert_eq!(
+        run_any("D", &t, &none).map(|_| ()),
+        Err(EdgeS1::Unsupported)
+    );
+    let mut orders = OwnOrders::default();
+    orders.reserve(ClOrdId(42));
+    orders.ask(ClOrdId(42), flags);
+    orders.accepted(
+        ClOrdId(42),
+        OwnOrder {
+            order: OrderId(900),
+            instrument: InstrumentId(2),
+            side: Side::Buy,
+            leg: None,
+        },
+    );
+    let g = |floor: &[(u32, &str)]| {
+        let fields = [&[(11, "43"), (41, "42")], floor].concat();
+        run("G", &d(&fields), &orders).map(|_| ())
+    };
+    assert_eq!((g(&[]), g(&[(111, "2")])), (Ok(()), Ok(())));
+    assert_eq!(g(&[(111, "3")]), Err(EdgeS1::Unsupported));
 }
 
 /// Issue #22: a `q` with `MassCancelRequestType (530)` `1` cancels the
@@ -215,11 +259,10 @@ fn fix_q_is_one_mass_cancel() {
 fn fix_d_unsupported_kinds() {
     let none = OwnOrders::default();
     for extra in [
-        vec![(111, "5")], // iceberg
-        vec![(59, "6")],  // GTD
-        vec![(59, "0")],  // Day
-        vec![(40, "K")],  // market with leftover as limit
-        vec![(54, "5")],  // sell short
+        vec![(59, "6")], // GTD
+        vec![(59, "0")], // Day
+        vec![(40, "K")], // market with leftover as limit
+        vec![(54, "5")], // sell short
     ] {
         assert_eq!(
             run("D", &d(&extra), &none),
@@ -423,7 +466,6 @@ fn fix_d_and_g_refuse_the_fields_they_do_not_apply() {
     let g = [(11, "43"), (41, "42")];
     for (field, taken) in [
         ((110, "5"), false),
-        ((111, "5"), false),
         ((126, "20270101-00:00:00"), false),
         ((152, "100"), false),
         ((168, "20270101-00:00:00"), false),

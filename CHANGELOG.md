@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Iceberg orders on every protocol and in the web ticket (ADR 0031): a `gtc` limit order shows `displayQty` lots at a
+  time and hides the rest; each refill is of the same quantity and goes to the back of the queue. WebSocket and REST
+  `displayQty`, SBE `displayQty` (schema version 6), FIX `MaxFloor (111)`. The hidden part is in no level, mark or
+  depth.
+
 ## [1.2.82] - 2026-12-28
 
 ### Added

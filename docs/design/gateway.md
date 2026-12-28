@@ -1306,6 +1306,7 @@ FIX `Text` after a colon, and in a sub-code or text field on SBE and WS.
 | 33 | `ReduceOnlyWouldIncrease` | core `RejectReason::ReduceOnlyWouldIncrease` (a new reduce-only order whose side does not reduce the position, or whose quantity with the account's other reduce-only orders on that side exceeds it) and `ReplaceReject::ReduceOnlyWouldIncrease` (a replace growing one past it); issue #21. Distinct from 31, which is the account's state |
 | 34 | `UnknownPosition` | edge: REST `GET /api/v1/positions/{positionId}` names no open position of the account (issue #38, ADR 0024) |
 | 35 | `PositionSide` | core `RejectReason::PositionSide`: an order with no `positionSide` on a derivative of an account in hedge mode, or with one in one way mode or on the spot book (ADR 0028). FIX and SBE give it to an order that named a leg; one that named none keeps 25 `Unsupported` there, as before they could name one |
+| 36 | `InvalidDisplayQty` | core `RejectReason::DisplayQuantity` and `ReplaceReject::DisplayQuantity`, and the edge for a 0: the display quantity of an iceberg order is not one it can have (ADR 0031) |
 
 **`ReduceOnly` (XM6-06, X-M6 plan D13; applied by XM6-20).** Before
 XM6-20 the gate gave `InsufficientCollateral` for a risk-increasing
@@ -1713,10 +1714,10 @@ account id, else `SessionAccountMismatch` at the edge.
 | `ExecInst (18)` `6` (participate, do not initiate) | `OrderFlags::post_only` (issue #20): the order rests or is rejected `PostOnlyWouldCross`, `OrdRejReason (103)` `99` |
 | `ExecInst (18)` `E` (do not increase) | `OrderFlags::reduce_only` (issue #21): rejected `ReduceOnlyWouldIncrease` (`103` `99`) unless it only reduces the position; a resting one is cancelled with `Text` `ReduceOnly` when the position no longer covers it. `6` and `E` may be sent together (space separated); `G` (all or none) is `Unsupported` and other `ExecInst` values are ignored |
 | `PositionEffect (77)` `O` (open), `C` (close) | the leg of a hedged account's derivative, with `Side` (ADR 0028): `1` `O` and `2` `C` the long one, `2` `O` and `1` `C` the short one. `R`, `F` and any other value are `Unsupported` at the edge. Without it there is no leg. The core refuses one missing on a derivative in hedge mode (`103` `11`, `Text` `Unsupported`) and one present in one way mode or on spot (`103` `99`, `Text` `PositionSide`). A `C` larger than the leg is `ReduceOnlyWouldIncrease` with no `ExecInst` |
+| `MaxFloor (111)` | `OrderFlags::display` (ADR 0031): the lots an iceberg order shows at a time. 0 or not a whole number of lots is `InvalidDisplayQty` at the edge, as is one the core refuses (`103` `99`). On a `G` it may restate the order's; another value is `Unsupported`. On a trigger `Unsupported`. The order's `8` carry it |
 | owner, account | `Owner::Session(id)`, the session's account (section 4.1) |
 
-`Unsupported` at the edge, untaped, until the core has them:
-`MaxFloor (111)` (iceberg), a client collar, `TimeInForce` `6` GTD,
+`Unsupported` at the edge, untaped, until the core has them: a client collar, `TimeInForce` `6` GTD,
 `0` Day (CORE 3.2), any other `OrdType`.
 
 A `D` (an order or a trigger) or a `G` with a field that would change
@@ -2116,7 +2117,8 @@ expected ingress item (or none) and the expected outbound message:
 | `fix_logon_open_wait_expired` | `Logout` with `SessionLimit`; the later `SessionOpened` yields one registry `SessionClose { Disconnect }` |
 | `fix_logon_duplicate_while_live` | a second Logon on a live CompID pair: refused by the engine, **nothing pushed**, the live session unaffected (H2) |
 | `fix_d_limit`, `fix_d_market`, `fix_d_ioc`, `fix_d_fok` | one `New` each |
-| `fix_d_iceberg`, `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
+| `fix_d_gtd`, `fix_d_day` | `Unsupported`, untaped |
+| `fix_d_iceberg` (ADR 0031) | `MaxFloor (111)` is the display quantity of a `New`; a `G` may restate it, not change it; a trigger takes none |
 | `fix_d_exec_inst_6_is_post_only` (issue #20) | `ExecInst 6` is a post-only `New` |
 | `fix_d_position_effect_names_the_leg`, `fix_g_cannot_change_the_leg`, `fix_d_of_a_hedged_account_names_its_leg` (ADR 0028) | `77` with `Side` is the leg of an order and of a trigger; a `G` keeps it; the core's refusals by the position mode |
 | `fix_d_oco_group_on_a_trigger`, `fix_trigger_oco_group` (issue #23) | `OcoGroup (20021)` on a trigger `D` is its group; when the stop loss fires the take profit of its group is cancelled and reported with `Text Oco`, both carrying the group |
@@ -2621,7 +2623,8 @@ item 1, and so needs none of IronSBE.md issues 1 to 3:
   Version 5 (ADR 0028) adds the leg of a hedged account: two bits of
   `execInst`, `positionSide` at the end of `PlaceTrigger` and of the
   reports 111 to 117, 122 and 125, and `TriggerRejected.reason` 8; and
-  `OrderDone.reqRef` and `reqSession`. The edge takes the leg's bits from
+  `OrderDone.reqRef` and `reqSession`. Version 6 (ADR 0031) adds
+  `displayQty` at the end of `NewOrder` and of `OrderAccepted`. The edge takes the leg's bits from
   a header of version 5 or later only, so an older client's frame means
   what it did. The server writes the current version in every header, and
   an older client reads its own fields where they were, striding by the
@@ -2842,7 +2845,7 @@ except a `ReportReplayRequest` (none) and an edge reject (none).
 
 | Id | Template | Fields | Ingress item |
 |---|---|---|---|
-| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only, bit 1 reduce only; since version 5 bit 2 (value 4) the long leg and bit 3 (value 8) the short one, ADR 0028; both legs, any other bit, or a leg's bit under an older header `Unsupported`). A frame of version 3 or older (block length 39) has no flag | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
+| 101 | **`NewOrder`** | `clOrdId`, `instrument`, `side` (0 `Buy`, 1 `Sell`), `qty`, `ordType` (0 `Limit`, 1 `Market`), `price` (`Ticks128`; must be 0 for market), `tif` (0 `Gtc`, 1 `Ioc`, 2 `Fok`; ignored for market); since version 4, `execInst` (`uint8`, block length 40: bit 0 post only, bit 1 reduce only; since version 5 bit 2 (value 4) the long leg and bit 3 (value 8) the short one, ADR 0028; both legs, any other bit, or a leg's bit under an older header `Unsupported`). A frame of version 3 or older (block length 39) has no flag. Since version 6 `displayQty` (`uint64`, block length 48): the lots an iceberg order shows at a time, 0 for an order that shows whole (ADR 0031) | `Command(New(NewOrder { owner: Session(s), account, flags, .. }))` |
 | 102 | **`CancelOrder`** | `by` (0 `OrderId`, 1 `ClOrdId`), `orderId`, `clOrdId` | `Command(Cancel(CancelOrder { owner: Session(s), order }))`, the order resolved by S5 |
 | 103 | **`ReplaceOrder`** | `by`, `orderId`, `clOrdId`, `price`, `qty` | `Command(Replace(ReplaceOrder { .. }))`, own orders only |
 | 104 | **`ReportReplayRequest`** | `from` (`acctSeq`) | none: served by the hub's account store (S7) |
@@ -2909,7 +2912,7 @@ carries no order fields (they are 0).
 | Id | Template | From core output | Fields besides the common ones |
 |---|---|---|---|
 | 110 | **`SessionInfo`** | `SessionOpened` | `session`, `account`, `cod`, `cashDecimals`, `xyzQuantum` |
-| 111 | **`OrderAccepted`** | `Accepted` | `orderId`, `clOrdId`, `session` (the owner; 0 for liquidation), `instrument`, `limit` |
+| 111 | **`OrderAccepted`** | `Accepted` | `orderId`, `clOrdId`, `session` (the owner; 0 for liquidation), `instrument`, `limit`; since version 6 `displayQty`, 0 for an order that shows whole |
 | 112 | **`OrderRejected`** | `Rejected` | `clOrdId`, `session`, `instrument`, `side` (from the store record's request reference, S7), `reason`, `subCode`, `text` |
 | 113 | **`Fill`** | `Fill` | `execIndex`, `tradeId`, `orderId`, `session`, `instrument`, `side`, `liquidity` (0 `Maker`, 1 `Taker`), `price`, `qty`, `leaves`, `fee` (quanta, signed; since version 2) |
 | 114 | **`OrderDone`** | `Done` | `orderId`, `session`, `terminal` (0 `Filled`, 1 `Cancelled`), `cancelReason`; since version 5, `reqRef`, `reqSession` |
@@ -3428,12 +3431,14 @@ Building the client showed what the list above left open:
   the user's click, carried over; a loss of the new socket before its
   welcome drops it, as for Connect.
 - Requests: `newOrder {reqId, clOrdId, instrument, side, qty, ordType,
-  price, tif, postOnly?, reduceOnly?}` (`price` in ticks, `"0"` for a
+  price, tif, postOnly?, reduceOnly?, displayQty?}` (`price` in ticks, `"0"` for a
   market order; `tif` always sent and ignored for a market order, as SBE's
   and FIX's are: the order type decides, and clients send the ticket's
   time in force with a market order (REST, whose `tif` may be left out,
   refuses one on a market order instead: QA N24); `postOnly` (issue #20) and `reduceOnly` (issue #21)
-  booleans, false when absent and left out when false),
+  booleans, false when absent and left out when false; `displayQty` the lots
+  an iceberg order shows at a time, absent for one that shows whole, and
+  then in `orderAccepted` and in the open orders' rows: ADR 0031),
   `cancelOrder {reqId, by, orderId, clOrdId}` (`"0"` for the field `by`
   does not name), `replaceOrder {reqId, by, orderId, clOrdId, price,
   qty}`, `reportReplayRequest {reqId, from}`, `closeSession {}`. `reqId`

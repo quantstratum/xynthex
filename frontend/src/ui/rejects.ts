@@ -48,6 +48,8 @@ export const REASON_TEXT: Readonly<Record<Reason, string>> = {
   UnknownPosition: 'The account holds no such position',
   PositionSide:
     'The order does not match the account’s position mode: in hedge mode it names long or short, in one way mode neither',
+  InvalidDisplayQty:
+    'An iceberg order shows at most its quantity and at least a hundredth of it, and only a GTC limit order can hide a part',
 };
 
 /** The plain text of a known reject reason, for a title; `undefined` for an unknown one. */

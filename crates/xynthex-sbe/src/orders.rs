@@ -231,12 +231,14 @@ pub fn request(
             // `execInst` since version 4 (issue #20): a frame of an older
             // version has no flag. The leg's bits (2 long, 3 short) since
             // version 5 (ADR 0028): to a version 4 client they stay unknown.
-            let flags = match d.exec_inst() {
+            let mut flags = match d.exec_inst() {
                 None => OrderFlags::NONE,
                 Some(bits) => OrderFlags::from_bits(bits)
                     .filter(|f| f.leg.is_none() || version >= 5)
                     .ok_or_else(|| refuse(cl, 0, S1::Unsupported))?,
             };
+            // `displayQty` since version 6 (ADR 0031): 0 shows whole.
+            flags.display = d.display_qty().filter(|q| *q > 0).map(Lots);
             let instrument = InstrumentId(d.instrument());
             Ok(Request::Command(
                 OrderCommand::New(NewOrder {
@@ -765,6 +767,25 @@ mod tests {
         assert_eq!(flags_of(&old), Ok(OrderFlags::NONE));
     }
 
+    /// ADR 0031: `NewOrder.displayQty` since version 6: 0 shows whole, and
+    /// so does the frame of a version 5 client, of block length 40.
+    #[test]
+    fn an_order_names_what_it_shows_since_version_6() {
+        let display = |b: &[u8]| match trigger_request(b) {
+            Ok(Request::Command(OrderCommand::New(n), _)) => n.flags.display,
+            other => panic!("{other:?}"),
+        };
+        let mut b = new_order(5, 0, 0, 3001, 0);
+        assert_eq!(display(&b), None);
+        b[MessageHeader::ENCODED_LENGTH + 40] = 7;
+        assert_eq!(display(&b), Some(Lots(7)));
+        let mut old = b.clone();
+        old.truncate(MessageHeader::ENCODED_LENGTH + 40);
+        old[0..2].copy_from_slice(&40_u16.to_le_bytes());
+        old[6..8].copy_from_slice(&5_u16.to_le_bytes());
+        assert_eq!(display(&old), None);
+    }
+
     /// ADR 0028: since version 5 bit 2 of `execInst` names the long leg and
     /// bit 3 the short one, never both; the request's reference carries the
     /// leg. From a version 4 frame both are unknown bits, as they were.
@@ -772,7 +793,7 @@ mod tests {
     fn exec_inst_names_the_leg_since_version_5() {
         let ask = |bits: u8, version: u16| {
             let mut b = new_order(5, 1, 0, 3001, 0);
-            assert_eq!(b[6..8], 5_u16.to_le_bytes(), "this schema's version");
+            assert_eq!(b[6..8], 6_u16.to_le_bytes(), "this schema's version");
             b[MessageHeader::ENCODED_LENGTH + 39] = bits;
             b[6..8].copy_from_slice(&version.to_le_bytes());
             match trigger_request(&b) {

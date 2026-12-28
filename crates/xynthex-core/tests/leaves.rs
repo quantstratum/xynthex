@@ -220,7 +220,6 @@ impl Venue {
             .unwrap()
             .book
             .level(side, Ticks(price))
-            .unwrap()
             .0
     }
 
@@ -689,6 +688,18 @@ fn stp_mode() -> impl Strategy<Value = STPMode> {
     ]
 }
 
+/// `command`, showing a part of itself when it can and its client id is
+/// even (ADR 0031).
+fn half_icebergs(mut command: OrderCommand) -> OrderCommand {
+    if let OrderCommand::New(order) = &mut command
+        && let OrderKind::Limit { tif: Tif::Gtc, .. } = order.kind
+        && order.cl_ord_id.0.is_multiple_of(2)
+    {
+        order.flags.display = Some(Lots(1 + order.qty.0 / 3));
+    }
+    command
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
     #[test]
@@ -710,7 +721,7 @@ proptest! {
                 Cmd::Limit { owner, buy, price, qty, tif } => {
                     let side = if buy { Side::Buy } else { Side::Sell };
                     let tif = [Tif::Gtc, Tif::Ioc, Tif::Fok][usize::from(tif)];
-                    limit(owner, cl, side, price, qty, tif)
+                    half_icebergs(limit(owner, cl, side, price, qty, tif))
                 }
                 Cmd::Market { owner, buy, qty } => OrderCommand::New(NewOrder {
                     flags: xynthex_core::orders::OrderFlags::NONE,
@@ -826,7 +837,7 @@ proptest! {
             let command = match c {
                 Cmd::Limit { owner, buy, price, qty, tif } => {
                     let side = if buy { Side::Buy } else { Side::Sell };
-                    limit(owner, cl, side, price, qty, [Tif::Gtc, Tif::Ioc, Tif::Fok][usize::from(tif)])
+                    half_icebergs(limit(owner, cl, side, price, qty, [Tif::Gtc, Tif::Ioc, Tif::Fok][usize::from(tif)]))
                 }
                 Cmd::Market { owner, buy, qty } => OrderCommand::New(NewOrder {
                     flags: xynthex_core::orders::OrderFlags::NONE,
@@ -904,5 +915,178 @@ fn stp_off_is_refused_before_any_matching() {
         assert_eq!(v.exchange().router().len(), 0);
         v.list(backend_spec(backend), Ticks(5), STPMode::CancelTaker)
             .unwrap();
+    }
+}
+
+/// An order of agent `owner` that shows `display` lots at a time.
+fn iceberg(owner: u32, cl: u64, price: u128, qty: u64, display: u64, tif: Tif) -> OrderCommand {
+    let OrderCommand::New(mut order) = limit(owner, cl, Side::Sell, price, qty, tif) else {
+        unreachable!("a new order")
+    };
+    order.flags.display = Some(Lots(display));
+    OrderCommand::New(order)
+}
+
+/// The fills of `out` on the maker's side: order, lots, lots left.
+fn makers(out: &[CoreOutput]) -> Vec<(u64, u64, u64)> {
+    out.iter()
+        .filter_map(|o| match o {
+            CoreOutput::Fill(f) if f.liquidity == xynthex_core::outputs::Liquidity::Maker => {
+                Some((f.order.0, f.qty.0, f.leaves.0))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn shown(out: &[CoreOutput]) -> Vec<(u128, u64)> {
+    out.iter()
+        .filter_map(|o| match o {
+            CoreOutput::Level(l) => Some((l.price.0, l.qty.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// ADR 0031: an iceberg order shows its display quantity at a time, each
+/// refill is of that quantity whatever the last fill left of it, and it goes
+/// to the back of its level.
+#[test]
+fn an_iceberg_shows_its_display_and_refills_at_the_back() {
+    for backend in BACKENDS {
+        let mut v = venue(backend, STPMode::None);
+        let out = v.send(1, iceberg(1, 1, 100, 30, 10, Tif::Gtc));
+        assert_eq!(shown(&out), [(100, 10)], "{backend:?}: 20 are hidden");
+        let out = v.send(2, gtc(2, 1, Side::Sell, 100, 10));
+        assert_eq!(shown(&out), [(100, 20)]);
+
+        // Part of what shows: no refill yet.
+        let out = v.send(3, limit(3, 1, Side::Buy, 100, 4, Tif::Ioc));
+        assert_eq!(makers(&out), [(1, 4, 26)]);
+        assert_eq!(shown(&out), [(100, 16)]);
+
+        // The rest of the tranche, then the order behind it; the refill is
+        // of 10, not of the 6 that were left.
+        let out = v.send(4, limit(3, 2, Side::Buy, 100, 6, Tif::Ioc));
+        assert_eq!(makers(&out), [(1, 6, 20)]);
+        assert_eq!(shown(&out), [(100, 20)], "{backend:?}: a full refill");
+        let out = v.send(5, limit(3, 3, Side::Buy, 100, 5, Tif::Ioc));
+        assert_eq!(makers(&out), [(2, 5, 5)], "{backend:?}: behind order 2");
+
+        // One order takes the hidden tranches too.
+        let out = v.send(6, limit(3, 4, Side::Buy, 100, 25, Tif::Ioc));
+        assert_eq!(makers(&out), [(2, 5, 0), (1, 10, 10), (1, 10, 0)]);
+        assert_eq!(shown(&out), [(100, 0)]);
+        assert!(v.ex.table().is_empty(), "{backend:?}");
+    }
+}
+
+/// ADR 0031: what an iceberg order may show.
+#[test]
+fn an_iceberg_that_may_not_be_is_refused() {
+    for backend in BACKENDS {
+        let mut v = venue(backend, STPMode::None);
+        for (cl, qty, display, tif, taken) in [
+            (1, 10, 0, Tif::Gtc, false),
+            (2, 10, 11, Tif::Gtc, false),
+            (3, 1_001, 10, Tif::Gtc, false),
+            (4, 10, 5, Tif::Ioc, false),
+            (5, 10, 5, Tif::Fok, false),
+            (6, 1_000, 10, Tif::Gtc, true),
+            (7, 10, 10, Tif::Gtc, true),
+        ] {
+            let out = v.send(cl, iceberg(1, cl, 100, qty, display, tif));
+            let refused = matches!(
+                out[..],
+                [CoreOutput::Rejected {
+                    reason: RejectReason::DisplayQuantity,
+                    ..
+                }]
+            );
+            assert_eq!(
+                !refused, taken,
+                "{backend:?} {qty} showing {display} {tif:?}"
+            );
+        }
+        let OrderCommand::New(mut market) = iceberg(1, 8, 100, 10, 5, Tif::Gtc) else {
+            unreachable!("a new order")
+        };
+        market.kind = OrderKind::Market;
+        v.send(8, gtc(2, 1, Side::Buy, 90, 10));
+        let out = v.send(8, OrderCommand::New(market));
+        assert!(matches!(
+            out[..],
+            [CoreOutput::Rejected {
+                reason: RejectReason::DisplayQuantity,
+                ..
+            }]
+        ));
+    }
+}
+
+/// ADR 0031: a replace of an iceberg order keeps what it shows and loses
+/// its place, a smaller quantity too; one that changes nothing keeps it.
+#[test]
+fn a_replaced_iceberg_keeps_its_display() {
+    for backend in BACKENDS {
+        let mut v = venue(backend, STPMode::None);
+        v.send(1, iceberg(1, 1, 100, 30, 10, Tif::Gtc));
+        v.send(2, gtc(2, 1, Side::Sell, 100, 10));
+        v.send(3, replace(1, 1, 100, 30));
+        let out = v.send(4, limit(3, 1, Side::Buy, 100, 1, Tif::Ioc));
+        assert_eq!(makers(&out), [(1, 1, 29)], "{backend:?}: still first");
+        let out = v.send(5, replace(1, 1, 100, 25));
+        assert_eq!(shown(&out), [(100, 20)], "{backend:?}: shows 10 again");
+        let out = v.send(6, limit(3, 2, Side::Buy, 100, 11, Tif::Ioc));
+        assert_eq!(makers(&out), [(2, 10, 0), (1, 1, 24)]);
+        let out = v.send(7, replace(1, 1, 101, 1_001));
+        assert!(matches!(
+            out[..],
+            [CoreOutput::ReplaceRejected {
+                reason: ReplaceReject::DisplayQuantity,
+                ..
+            }]
+        ));
+        let out = v.send(8, replace(1, 1, 101, 1_000));
+        assert_eq!(shown(&out), [(100, 0), (101, 10)]);
+    }
+}
+
+/// ADR 0031: an iceberg order that trades on entry rests with the rest of
+/// its quantity, and shows no more than its display quantity of it.
+#[test]
+fn an_iceberg_that_trades_on_entry_rests_with_the_rest() {
+    for backend in BACKENDS {
+        for (against, rests) in [(4_u64, 26_u64), (10, 20), (15, 15), (25, 5)] {
+            let mut v = venue(backend, STPMode::None);
+            v.send(1, gtc(2, 1, Side::Buy, 100, against));
+            let out = v.send(2, iceberg(1, 1, 100, 30, 10, Tif::Gtc));
+            let left = v.ex.table().get(OrderId(2)).map(|e| e.leaves.0);
+            assert_eq!(left, Some(rests), "{backend:?} against {against}");
+            let level = shown(&out);
+            let Some((100, qty)) = level.last().copied() else {
+                panic!("{backend:?}: {level:?}")
+            };
+            assert!(
+                (1..=10).contains(&qty),
+                "{backend:?} against {against}: {qty}"
+            );
+        }
+    }
+}
+
+/// ADR 0031: the average price of a market order, which the marks use, is
+/// that of the levels as they show.
+#[test]
+fn the_impact_price_does_not_count_what_is_hidden() {
+    for backend in BACKENDS {
+        let mut v = venue(backend, STPMode::None);
+        v.send(1, iceberg(1, 1, 100, 30, 10, Tif::Gtc));
+        v.send(2, gtc(2, 1, Side::Sell, 110, 10));
+        let book = &v.ex.router().slot(BOOK).unwrap().book;
+        let at = |qty| book.impact_ticks(Side::Buy, Lots(qty)).unwrap();
+        assert_eq!(at(10), Some(Decimal::from(100)), "{backend:?}");
+        assert_eq!(at(20), Some(Decimal::from(105)), "{backend:?}");
+        assert_eq!(at(21), None, "{backend:?}: 20 show");
     }
 }

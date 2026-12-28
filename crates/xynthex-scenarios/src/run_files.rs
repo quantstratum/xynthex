@@ -3157,7 +3157,8 @@ impl Encode for Body<'_> {
             VenueInput::Order(CoreInput::Order(cmd)) => match cmd {
                 // An order with no flag keeps tag 10 and its bytes; one
                 // with flags (post only, reduce only: issues #20, #21) is
-                // tag 22, the same fields, then the flags' bits.
+                // tag 22, the same fields, then the flags' bits and, for an
+                // iceberg order (ADR 0031), its display quantity.
                 OrderCommand::New(o) if o.flags.is_none() => {
                     tag(out, 10)?;
                     encode_new(o, out)
@@ -3165,7 +3166,11 @@ impl Encode for Body<'_> {
                 OrderCommand::New(o) => {
                     tag(out, 22)?;
                     encode_new(o, out)?;
-                    tag(out, o.flags.bits())
+                    tag(out, o.flags.bits())?;
+                    match o.flags.display {
+                        None => Ok(()),
+                        Some(display) => display.encode(out),
+                    }
                 }
                 OrderCommand::Cancel(c) => {
                     tag(out, 11)?;
@@ -3222,11 +3227,21 @@ impl Decode for Decoded {
                 let mut o = decode_new(d)?;
                 // Tag 22 carries at least one known flag: a flagless order
                 // is tag 10, so every order has one encoding.
-                o.flags = OrderFlags::from_bits(u8::decode(d)?)
-                    .filter(|f| !f.is_none())
-                    .ok_or(XencError::Invalid {
-                        what: "order flags",
-                    })?;
+                let invalid = XencError::Invalid {
+                    what: "order flags",
+                };
+                let bits = u8::decode(d)?;
+                let shows = bits & OrderFlags::DISPLAY_BIT != 0;
+                let Some(mut flags) = OrderFlags::from_bits(bits & !OrderFlags::DISPLAY_BIT) else {
+                    return Err(invalid);
+                };
+                if shows {
+                    flags.display = Some(Lots::decode(d)?);
+                }
+                if flags.is_none() {
+                    return Err(invalid);
+                }
+                o.flags = flags;
                 order(OrderCommand::New(o))
             }
             11 => order(OrderCommand::Cancel(CancelOrder {

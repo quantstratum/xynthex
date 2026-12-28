@@ -48,6 +48,7 @@ fn replaced() -> Record {
             instrument: InstrumentId(2),
             side: Side::Buy,
             leg: None,
+            display: None,
             cl_ord_id: ClOrdId(11),
             cum_qty: 0,
             cum_cash: 0,
@@ -184,6 +185,18 @@ fn a_report_tells_the_leg() {
             let at = r.fields.iter().position(|(t, _)| *t == 54).unwrap();
             assert_eq!(r.fields[at + 1].0, 77);
         }
+        validate(&r);
+    }
+}
+
+/// ADR 0031: the `8` of an iceberg order carries `MaxFloor (111)`.
+#[test]
+fn a_report_tells_what_an_iceberg_shows() {
+    for (display, want) in [(None, None), (Some(Lots(2)), Some("2"))] {
+        let mut rec = replaced();
+        rec.as_of.as_mut().unwrap().display = display;
+        let r = render(&rec, &view(), Some(OWNER), CASH_DECIMALS).unwrap();
+        assert_eq!(field(&r, 111), want);
         validate(&r);
     }
 }
