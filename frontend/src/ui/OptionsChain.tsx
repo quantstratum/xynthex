@@ -1307,7 +1307,12 @@ export const TermStructure = memo(function TermStructure({
                   <tr key={p.e.toString()} data-selected={p.e === chosen}>
                     <td className={ui.text}>{formatExpiryShort(p.e)}</td>
                     <td>
-                      {p.settled && <span className={styles.settledWord}>Settled </span>}
+                      {p.settled && (
+                        <span className={styles.settledWord} title="Settled at this price">
+                          <span aria-hidden="true">S </span>
+                          <span className={styles.srOnly}>settled at </span>
+                        </span>
+                      )}
                       {p.f === null ? '—' : showPublished(p.f, 2)}
                     </td>
                     <td>

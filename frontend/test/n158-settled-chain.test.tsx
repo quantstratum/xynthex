@@ -120,7 +120,7 @@ describe('QA N158: a settled expiry in Chain', () => {
     });
     expect(c.market.store.forward(BigInt(EXPIRY))).toBeNull();
     expect(terms()).toEqual([
-      ['Settled 977.20', '—'],
+      ['S settled at 977.20', '—'],
       ['981.00', '+1.00'],
     ]);
     expect(
