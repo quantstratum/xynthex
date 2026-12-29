@@ -1397,6 +1397,17 @@ resolves a reference before it pushes:
   `ClOrdId` to `OrderId`, built from its `Accepted` outputs. A `ClOrdId`
   the map does not hold is `UnknownOrderRef` at the edge, untaped.
 
+Two consequences for a client that names an order by `ClOrdId`:
+
+- **Before `Accepted`.** On every edge, a cancel or replace sent after the
+  order but before its `Accepted` has reached the edge finds no entry: it is
+  `UnknownOrderRef` and the order stays live. Wait for the `Accepted`, or
+  name the order by the `OrderId` it carries.
+- **After the order ended.** FIX and SBE drop the name at the terminal
+  report, so a later cancel is `UnknownOrderRef`. WS and REST keep it, so the
+  cancel reaches the core and is its taped `UnknownOrder`. Both mean that
+  there is no such live order.
+
 CORE 5.2 still says `order` may be a `ClOrdId`; the core's command types
 take an `OrderId`, and this rule keeps the core as it is.
 
@@ -1785,7 +1796,8 @@ of its live orders once: by the `ClOrdID` of the `D` the core accepted
 and, after each `Replaced` the session requested, by that `G`'s
 `ClOrdID` only; the old name stops resolving. So a later `F` or `G`
 names the order in `OrigClOrdID (41)` by its latest `ClOrdID`; an older
-one is an edge `UnknownOrderRef`. `OrderID (37)` always resolves. A name
+one is an edge `UnknownOrderRef`, as is a name whose `D` the core has not
+accepted yet (S5): that order stays live. `OrderID (37)` always resolves. A name
 is never reused while its order lives: a `G` whose `ClOrdID (11)` is a
 live name is an untaped edge `DuplicateClOrdId` (`9`, `434=2`, `102=6`),
 and so is a `D` whose `ClOrdID` is a live name from a replace (`8`,

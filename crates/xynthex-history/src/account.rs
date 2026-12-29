@@ -384,13 +384,15 @@ fn to_run(v: RawRun) -> Result<RunRow, HistoryError> {
 }
 
 /// The newest `limit` runs before `before` (by arrival), newest first,
-/// and whether older ones exist.
+/// and whether older ones exist. A `before` past any stored number is the
+/// newest page.
 pub(crate) fn runs(
     conn: &Connection,
     before: Option<u64>,
     limit: usize,
 ) -> Result<(Vec<RunRow>, bool), HistoryError> {
-    let before = int(before.unwrap_or(i64::MAX.unsigned_abs()))?;
+    let newest = i64::MAX.unsigned_abs();
+    let before = int(before.unwrap_or(newest).min(newest))?;
     let mut q = conn.prepare_cached(
         "SELECT n, run_id, status, start_wall, end_wall, start_t, end_t FROM runs
          WHERE n < ?1 ORDER BY n DESC LIMIT ?2",
