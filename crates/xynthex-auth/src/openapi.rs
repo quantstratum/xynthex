@@ -43,7 +43,7 @@ with the key that made it.\n\n\
 (not the `reason` names of the trading APIs). A request body that is not the \
 documented JSON (an unknown field, a missing one, a wrong type, not JSON) is refused \
 before any check with 400 `{\"error\": \"invalid body: ...\"}` naming the problem, \
-and with 415 in the same shape without `Content-Type: application/json`; a query \
+and with 415 in the same shape without `Content-Type: application/json` and 413 over 2 MB; a query \
 parameter that is not valid with 400 `{\"error\": \"invalid query: ...\"}`. A field \
 whose name in the answer is camelCase is also accepted under that name.";
 

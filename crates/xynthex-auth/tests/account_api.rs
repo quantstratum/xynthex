@@ -471,6 +471,12 @@ async fn an_account_key_manages_its_account_and_a_trade_key_gets_403_everywhere(
     assert_eq!(raw.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let refused: Value = raw.json().await.expect("a JSON error");
     assert!(refused["error"].as_str().is_some(), "{refused}");
+    // Over the limit of a body: 413, the public proxy's answer too (QA N163).
+    let long = Some(json!({ "label": "x".repeat(2 * 1024 * 1024) }));
+    let (status, refused) = call(&base, Method::POST, "/auth/api-keys", &key, long).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(refused["error"], "invalid body: at most 2 MB");
+    conforms(&doc, "/auth/api-keys", "post", status, &refused);
     let (status, updated) = call(
         &base,
         Method::PATCH,

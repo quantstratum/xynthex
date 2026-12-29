@@ -830,6 +830,7 @@ struct UpdateAccountBody {
         (status = 400, description = "The body is not JSON of this shape: an unknown field, a wrong type or not JSON, named in `error`.", body = shapes::AuthError, example = json!({"error": "invalid body: unknown field `cancelOnDisconect`, expected `role` or `cancel_on_disconnect` at line 1 column 20"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
+        (status = 413, description = "A body over 2 MB.", body = shapes::AuthError, example = json!({"error": "invalid body: at most 2 MB"})),
         (status = 415, description = "No `Content-Type: application/json`.", body = shapes::AuthError, example = json!({"error": "invalid body: Expected request with `Content-Type: application/json`"})),
         (status = 429, description = "Too many requests for the account (every call with an API key counts).", body = shapes::AuthError, example = json!({"error": "rate limited"})),
         (status = 500, description = "The account store failed.", body = shapes::AuthError, example = json!({"error": "update failed"})),
@@ -937,6 +938,7 @@ struct CreateApiKeyBody {
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope, or asks for a scope it lacks.", body = shapes::AuthError, example = json!({"error": "a key cannot mint a scope it lacks"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
+        (status = 413, description = "A body over 2 MB.", body = shapes::AuthError, example = json!({"error": "invalid body: at most 2 MB"})),
         (status = 415, description = "No `Content-Type: application/json`.", body = shapes::AuthError, example = json!({"error": "invalid body: Expected request with `Content-Type: application/json`"})),
         (status = 500, description = "The key could not be signed or stored.", body = shapes::AuthError, example = json!({"error": "failed to store api key"})),
     ),
@@ -1173,6 +1175,7 @@ struct DepositBody {
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
         (status = 429, description = "Too many requests for the account.", body = shapes::AuthError, example = json!({"error": "rate limited"})),
+        (status = 413, description = "A body over 2 MB.", body = shapes::AuthError, example = json!({"error": "invalid body: at most 2 MB"})),
         (status = 415, description = "No `Content-Type: application/json`.", body = shapes::AuthError, example = json!({"error": "invalid body: Expected request with `Content-Type: application/json`"})),
         (status = 502, description = "The venue could not be reached or refused the deposit.", body = shapes::AuthError, example = json!({"error": "serve unreachable"})),
     ),
@@ -1495,6 +1498,10 @@ fn body_refusal(r: &axum::extract::rejection::JsonRejection) -> Response {
     use axum::extract::rejection::JsonRejection;
     let status = match r {
         JsonRejection::MissingJsonContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        // Over axum's default limit; the public proxy answers the same.
+        JsonRejection::BytesRejection(b) if b.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return json_err(b.status(), "invalid body: at most 2 MB");
+        }
         _ => StatusCode::BAD_REQUEST,
     };
     let text = r.body_text();

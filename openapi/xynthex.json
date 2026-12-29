@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.96"
+    "version": "1.2.97"
   },
   "servers": [
     {
@@ -1545,6 +1545,21 @@
               }
             }
           },
+          "413": {
+            "description": "A body over 2 MB: `Unsupported`, with `param` `body`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "at most 2 MB",
+                  "param": "body",
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Rejected by the venue: `triggerRejected`; its `reason` is PascalCase (`UnknownInstrument`, `Invalid`, `DuplicateClOrdId`, `QuantityOutOfRange`, ...) in the answer and in the report in `reports`, as every REST reject reason is; the WebSocket's `triggerRejected` keeps its camelCase name.",
             "content": {
@@ -1974,6 +1989,21 @@
                 },
                 "example": {
                   "reason": "OpenPosition"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A body over 2 MB: `Unsupported`, with `param` `body`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "at most 2 MB",
+                  "param": "body",
+                  "reason": "Unsupported"
                 }
               }
             }
@@ -2558,6 +2588,21 @@
               }
             }
           },
+          "413": {
+            "description": "A body over 2 MB: `Unsupported`, with `param` `body`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "at most 2 MB",
+                  "param": "body",
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Rejected by the venue: `orderRejected` with its reason (`InsufficientCollateral`, `UnknownInstrument`, `NoOppositePrice`, `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `PositionSide` for a `positionSide` missing in hedge mode or given outside it, `PriceBand` for an order beyond the price band, `InvalidDisplayQty` for an iceberg order whose `displayQty` is not allowed, `BookRefused` with `text` `InsufficientLiquidity` for an `ioc` or `fok` that trades nothing, or with `text` `SelfTradePrevention` for an order that would first trade with a resting order of your own account, which keeps resting, ...).",
             "content": {
@@ -3039,6 +3084,21 @@
               }
             }
           },
+          "413": {
+            "description": "A body over 2 MB: `Unsupported`, with `param` `body`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "at most 2 MB",
+                  "param": "body",
+                  "reason": "Unsupported"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Rejected by the venue: `replaceRejected` with its reason (`UnknownOrder`, `NotOwner`, `PostOnlyWouldCross` for a post only order moved to a crossing price, `ReduceOnlyWouldIncrease` for a reduce only order grown past the position, `PriceBand` for a new price beyond the price band, ...); the order stays as it was. With `BookRefused` the order is gone instead: the new price met an order of your own account first (self-trade prevention), `status` is `cancelled` and an `orderDone` with `cancelReason` `replaceRejected` follows.",
             "content": {
@@ -3508,6 +3568,21 @@
                 },
                 "example": {
                   "reason": "SessionLimit"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A body over 2 MB: `Unsupported`, with `param` `body`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "detail": "at most 2 MB",
+                  "param": "body",
+                  "reason": "Unsupported"
                 }
               }
             }

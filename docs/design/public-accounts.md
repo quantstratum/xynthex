@@ -156,7 +156,7 @@ change is in the audit log with `via` (`session` or `api_key:<id>`).
 Request bodies are strict (QA 91, 92): an unknown field is refused with
 400 `{"error": "invalid body: unknown field ..."}` naming it, as are a
 wrong type and a body that is not JSON (415, same shape, without
-`Content-Type: application/json`), and a query that is not valid is 400
+`Content-Type: application/json`, and 413 over 2 MB), and a query that is not valid is 400
 `{"error": "invalid query: ..."}` (QA P40); every `/auth` error is
 `{"error": ...}`, never plain text. A field whose answer name is
 camelCase is also accepted under that name (`cancelOnDisconnect`,
