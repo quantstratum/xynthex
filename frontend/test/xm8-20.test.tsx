@@ -459,10 +459,10 @@ describe('liquidation and ADL in words', () => {
     expect(open).toMatch(/^Your account is in liquidation: .* tries again at the next mark\. /);
     expect(open).not.toMatch(/ended/);
     expect(liquidationNotice({ ...at, state: 'ended', outcome: 'recovered' })).toBe(
-      'A liquidation of your account ended: the account is healthy again. Its closing fills are in Account events.',
+      'A liquidation of your account ended: the account is healthy again. Its fills are in Account events.',
     );
     expect(liquidationNotice({ ...at, state: 'ended', outcome: 'closedCovered' })).toBe(
-      'A liquidation of your account ended: the positions were closed and the insurance fund covered the loss. Its closing fills are in Account events.',
+      'A liquidation of your account ended: the positions were closed and the insurance fund covered the loss. Its fills are in Account events.',
     );
   });
 

@@ -69,7 +69,8 @@ In hedge mode:
 - Margin is on the net of the two legs, and shows on the leg on the side of the
   net. Both legs have the liquidation price of the net position; a long and a
   short of the same size have none. Closing one leg can need margin, because it
-  leaves the other uncovered.
+  leaves the other uncovered: with a long and a short of the same size and no
+  cash, as a liquidation can leave them, deposit before closing either.
 - The chart's position line is the net ("NET LONG 2").
 - Orders over REST, WebSocket, FIX and SBE name their leg: see
   [Hedge mode](rest-orders.md#hedge-mode). One on a derivative that names none
@@ -128,8 +129,9 @@ an account that is short of margin is liquidated in the new run as in
 any other.
 
 The live market liquidates: when an account's collateral falls below its
-maintenance margin, the venue cancels its resting orders and closes its
-positions at the market (fills with session 0) until its collateral is
+maintenance margin, the venue cancels its resting orders, sells the XYZ it
+holds and then closes its positions, all at the market (fills with
+session 0), until its collateral is
 10 % over the maintenance margin; when the books offer nothing to close
 against, it keeps your orders that only reduce risk and tries again at
 the next mark; a loss beyond the account's cash is covered by the run's

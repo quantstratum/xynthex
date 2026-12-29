@@ -906,6 +906,108 @@ fn a_liquidation_of_a_hedged_account_is_told_by_its_larger_leg() {
     let _ = std::fs::remove_dir_all(&runs);
 }
 
+/// QA P35: a liquidation sells the account's XYZ first and tells the
+/// account so, order, fills and end, as the venue's; the fills, the
+/// positions and their count over REST include it.
+#[test]
+fn the_spot_sale_of_a_liquidation_is_told() {
+    const XYZ: i64 = 100_000;
+    let runs = runs_dir("spot-sale");
+    let mut cfg = config(&runs, "n", false);
+    cfg.scenario = cfg.scenario.with_live_liquidation();
+    cfg.scenario.external[0].base = BaseQ(XYZ.into());
+    let (perp, spot) = (id_of(&cfg, PERP), id_of(&cfg, SPOT));
+    operated(&cfg, move |addr, operator| async move {
+        let mut cl = 0;
+        trade(
+            addr,
+            &mut cl,
+            json!({"instrument": perp, "side": "buy", "qty": "8"}),
+        )
+        .await;
+        let (mut ws, _) = Ws::connect(addr).await;
+        ws.send(json!({"type": "openSession", "id": 1, "cod": "off"}))
+            .await;
+        ws.next("sessionInfo").await;
+        let view = ws
+            .until(|v| {
+                v["type"] == "collateral" && v["positions"].as_array().is_some_and(|p| p.len() == 1)
+            })
+            .await;
+        let quanta = |v: &Value| v.as_str().expect("quanta").parse::<i128>().expect("quanta");
+        let (free, mm) = (quanta(&view["collateral"]), quanta(&view["mm"]));
+        assert!(mm > 0 && free > mm, "{view}");
+        operator
+            .send(Control::AccountAdjust(xynthex_core::venue::AccountAdjust {
+                account: ACCOUNT,
+                cash: mm / 2 - free,
+                base: 0,
+            }))
+            .expect("the run is up");
+        let before = ws.seen.len();
+        let ended = tokio::time::timeout(
+            BOUND,
+            ws.until(|v| v["type"] == "liquidationStatus" && v["state"] == "ended"),
+        )
+        .await
+        .expect("an end in time");
+        assert_eq!(ended["outcome"], "recovered", "{ended}");
+        let told = |ty: &str| -> Vec<&Value> {
+            ws.seen[before..]
+                .iter()
+                .filter(|v| v["type"] == ty)
+                .collect()
+        };
+        // The sale goes first and is reported whole; the plan's orders on
+        // the perpetual, when it is not enough, follow it.
+        for ty in ["orderAccepted", "fill", "orderDone"] {
+            let all = told(ty);
+            let first = all.first().unwrap_or_else(|| panic!("no {ty}"));
+            assert_eq!(first["instrument"], spot, "{first}");
+            for v in all {
+                assert_eq!(
+                    (&v["side"], &v["session"]),
+                    (&json!("sell"), &json!(0)),
+                    "{v}"
+                );
+            }
+        }
+        let sold = |id: u32| -> i128 {
+            told("fill")
+                .iter()
+                .filter(|f| f["instrument"] == id)
+                .map(|f| quanta(&f["qty"]))
+                .sum()
+        };
+        let (xyz, closed) = (sold(spot), sold(perp));
+        assert!((1..=i128::from(XYZ)).contains(&xyz), "{xyz}");
+        assert!((0..8).contains(&closed), "{closed}");
+        let (spot, perp) = (spot.to_string(), perp.to_string());
+        let (short, left) = ((-xyz).to_string(), (8 - closed).to_string());
+        rows(addr, |r| {
+            held(r)
+                == [
+                    (spot.as_str(), short.as_str()),
+                    (perp.as_str(), left.as_str()),
+                ]
+        })
+        .await;
+        let get = |route: &'static str| rest(addr, "GET", route, route, Value::Null);
+        let (_, account) = get("/api/v1/account").await;
+        assert_eq!(account["positionCount"], 2, "{account}");
+        let (_, fills) = get("/api/v1/fills").await;
+        let venue: i128 = fills["fills"]
+            .as_array()
+            .expect("fills")
+            .iter()
+            .filter(|f| f["session"] == 0)
+            .map(|f| quanta(&f["qty"]))
+            .sum();
+        assert_eq!(venue, xyz + closed, "{fills}");
+    });
+    let _ = std::fs::remove_dir_all(&runs);
+}
+
 /// A FIX session and its next `ClOrdID`.
 struct Fix {
     client: xynthex_fix_client::Client,

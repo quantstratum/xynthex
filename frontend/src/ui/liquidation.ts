@@ -50,9 +50,9 @@ export function liquidationNotice(liq: LiquidationView | null): string | null {
   const o = outcomeText(liq.outcome);
   if (liq.state === 'started') {
     const last = o === '' ? '' : ` Its last try could not finish: ${o}.`;
-    return `Your account is in liquidation: it is below maintenance margin, so the venue is closing its positions at the market until it is healthy again.${last} Its closing fills are in Account events.`;
+    return `Your account is in liquidation: it is below maintenance margin, so the venue sells its XYZ and then closes its positions, at the market, until it is healthy again.${last} Its fills are in Account events.`;
   }
-  return `A liquidation of your account ended${o === '' ? '' : `: ${o}`}. Its closing fills are in Account events.`;
+  return `A liquidation of your account ended${o === '' ? '' : `: ${o}`}. Its fills are in Account events.`;
 }
 
 /**

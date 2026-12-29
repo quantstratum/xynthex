@@ -2357,13 +2357,13 @@ mod probes_q {
             cl_ord_id: ClOrdId(2),
             instrument: x,
             limit: Ticks(1),
-            side: xynthex_core::orders::Side::Buy,
-            qty: xynthex_types::Lots(1),
+            side: Side::Sell,
+            qty: Lots(5),
             display: None,
         });
         reports.on_committed(&dir, 5, SimTime(5), [&plan, &rejected, &accepted]);
-        // M1: the reject is stored and uses up the first plan order; the
-        // accept takes the second (5 lots, not the rejected 10).
+        // M1: the reject is stored; the accept has its own order's 5 lots,
+        // not the rejected 10.
         let stored = dir.0[&acct].replay(1, 100).records;
         assert_eq!(stored.len(), 2);
         assert!(matches!(
@@ -2374,6 +2374,96 @@ mod probes_q {
             })
         ));
         assert_eq!(stored[1].as_of.unwrap().leaves, Lots(5));
+    }
+
+    /// QA P35: the spot sale of a liquidation goes before the plan and is
+    /// in no record of it; the account hears it whole, and the plan's order
+    /// after it with its own side and quantity.
+    #[test]
+    fn p35_the_spot_sale_of_a_liquidation_is_reported() {
+        use xynthex_core::ledger::collateral::{AccountState, CollateralView};
+        use xynthex_core::liquidation::Outcome;
+        use xynthex_core::outputs::Terminal;
+        let acct = AccountId(7);
+        let dir = Dir([(acct, Arc::new(AccountStore::new(16)))]
+            .into_iter()
+            .collect());
+        let mut reports = Reports::new();
+        let (spot, perp) = (InstrumentId(0), InstrumentId(3));
+        let accepted = |order, instrument, side, qty| {
+            VenueOutput::Core(CoreOutput::Accepted {
+                order: OrderId(order),
+                owner: Owner::Liquidation,
+                cl_ord_id: ClOrdId(order),
+                instrument,
+                limit: Ticks(1),
+                side,
+                qty: Lots(qty),
+                display: None,
+            })
+        };
+        let done = |order| {
+            VenueOutput::Core(CoreOutput::Done {
+                order: OrderId(order),
+                terminal: Terminal::Filled,
+            })
+        };
+        let started = VenueOutput::Liquidation(LiquidationRecord::Started(CollateralView {
+            account: acct,
+            cash_usdc: 0,
+            xyz: 3_000,
+            equity: 0,
+            collateral: 0,
+            im: 2,
+            mm: 1,
+            state: AccountState::ReduceOnly,
+            debt: 0,
+        }));
+        let plan = VenueOutput::Liquidation(LiquidationRecord::Plan {
+            account: acct,
+            rule: String::new(),
+            orders: vec![PlanOrder {
+                instrument: perp,
+                side: Side::Buy,
+                qty: Lots(6),
+                limit: Ticks(1),
+            }],
+        });
+        let ended = VenueOutput::Liquidation(LiquidationRecord::Ended {
+            account: acct,
+            outcome: Outcome::Recovered,
+        });
+        reports.on_committed(
+            &dir,
+            5,
+            SimTime(5),
+            [
+                &started,
+                &accepted(9, spot, Side::Sell, 150),
+                &done(9),
+                &plan,
+                &accepted(10, perp, Side::Buy, 6),
+                &done(10),
+                &ended,
+            ],
+        );
+        let stored = dir.0[&acct].replay(1, 100).records;
+        assert_eq!(stored.len(), 6, "all but the plan: {stored:?}");
+        let orders: Vec<_> = stored
+            .iter()
+            .filter(|r| matches!(r.output, VenueOutput::Core(CoreOutput::Accepted { .. })))
+            .map(|r| {
+                let o = r.as_of.expect("its order's fields");
+                (o.owner_session, o.instrument, o.side, o.leaves)
+            })
+            .collect();
+        assert_eq!(
+            orders,
+            [
+                (0, spot, Side::Sell, Lots(150)),
+                (0, perp, Side::Buy, Lots(6)),
+            ]
+        );
     }
 
     /// I23 through a session: a store of 50,000

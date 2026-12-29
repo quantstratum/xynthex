@@ -1442,17 +1442,18 @@ drain before `wait_closed` gives it, and the edge adds no wait of its own
 (12.3); its report may be written after the Logout reply and is then
 recovered from the store. Every edge takes a drop or a `SlowConsumer` close
 at once. A close taken and never taped (behind the stop) leaves the
-session in the closing set until the run ends, when it is cleared. **Liquidation plan orders**
-execute in plan order, and each ends in an `Accepted` or a `Rejected`
-(!106, M1): the hub uses up one plan entry for each, and a `Rejected` plan
-order is stored and routed to the account. A session order accepted with
+session in the closing set until the run ends, when it is cleared. **Liquidation orders**,
+the spot sale before the plan (in no record of it, QA P35) and the plan's,
+each end in an `Accepted` or a `Rejected` (!106, M1): the hub takes the side
+and the quantity from the `Accepted` itself, and a `Rejected` one is stored
+and routed to the account. A session order accepted with
 no `New` request to read its side and quantity from gets no order fields,
 and is counted (L4).
 
 The account of a liquidation order's outputs: `Accepted`, `Rejected` and
 `Done` carry no account, so the hub reads it from the 2.9 input's
 outputs, which open with `LiquidationRecord::Started` (its view names
-the account), then `Plan { account }`, and close with
+the account), then `Plan { account }` when there is a plan, and close with
 `Ended { account }` (`venue.rs`), and from `Fill.account`. Liquidation `Started`
 and `Ended { outcome }` are exposed to the account in X-M4: each dialect
 has a message for them (FIX: `U3`, section 12.8). Owner session 0 means
