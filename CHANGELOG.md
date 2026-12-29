@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.97] - 2026-12-29
+
 ### Fixed
 
 - On the public host a body over 1 MB answered the web server's HTML 413: the limit is now the 2 MB of the services, and
