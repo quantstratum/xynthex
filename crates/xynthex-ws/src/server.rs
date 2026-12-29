@@ -3433,12 +3433,9 @@ mod tests {
                 b.len().to_string()
             })
         };
-        // Not literals in the calls: the document's test reads those as the
-        // server's routes.
-        let (api, other) = ("/api/v1/x/{id}", "/other/{id}");
         let app = Router::new()
-            .route(api, echo())
-            .route(other, echo())
+            .route("/api/v1/x/{id}", echo())
+            .route("/other/{id}", echo())
             .layer(axum::middleware::from_fn(json_refusals));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");

@@ -47,13 +47,14 @@ fn the_committed_document_is_the_generated_one() {
     );
 }
 
-/// The `.route("...")` paths of the server's router, read from its source.
+/// The `.route("...")` paths of the server's router, read from its source
+/// before its unit tests.
 fn routed() -> BTreeSet<String> {
     let src =
         std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/server.rs"))
             .expect("server.rs");
     let mut out = BTreeSet::new();
-    let mut rest = src.as_str();
+    let mut rest = src.split("\n#[cfg(test)]\n").next().expect("source");
     while let Some(at) = rest.find(".route(") {
         rest = &rest[at + ".route(".len()..];
         let open = rest.find('"').expect("a path literal");
