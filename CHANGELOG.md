@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.91] - 2026-12-29
+
 ### Documentation
 
 - `GET /api/v1/positions` and the REST guide said that both legs of a hedged position have a liquidation price. No row
