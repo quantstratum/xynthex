@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.96] - 2026-12-29
+
 ### Fixed
 
 - `DELETE /auth/api-keys/{id}` with an `allow_self` that is not `true` or `false` answered a plain text 400: it is now the
