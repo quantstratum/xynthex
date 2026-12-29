@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Documentation
+
+- `GET /api/v1/positions` and the REST guide said that both legs of a hedged position have a liquidation price. No row
+  carries one: the web shows its own estimate (QA P33).
+- FIX: a `PositionEffect (77)` outside the dictionary is answered with a session `Reject (35=3)`, not with `Unsupported`,
+  which is for `R` and `F` (QA P34).
+
 ## [1.2.90] - 2026-12-28
 
 ### Fixed
