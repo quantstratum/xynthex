@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.95] - 2026-12-29
+
 ### Fixed
 
 - `GET /api/v1/runs` with a `before` of 2^63 or more answered 503 `Unsupported:history`: it now answers the newest page,
