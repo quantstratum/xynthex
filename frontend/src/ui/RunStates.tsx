@@ -182,8 +182,12 @@ export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
   const hedged = orders.account
     .ledgerInstruments()
     .some((id) => orders.account.runFills(id).some((f) => f.positionSide !== undefined));
+  // Likewise which fills a liquidation made (QA N162): a column only when there is one.
+  const liquidated = orders.account
+    .ledgerInstruments()
+    .some((id) => orders.account.runFills(id).some((f) => f.liquidation === true));
   const lines = [
-    `acct_seq,sim_time,instrument,side,price,qty,recovered,liquidity,trade_id,order_id,cash,fee${hedged ? ',position_side' : ''}`,
+    `acct_seq,sim_time,instrument,side,price,qty,recovered,liquidity,trade_id,order_id,cash,fee${hedged ? ',position_side' : ''}${liquidated ? ',liquidation' : ''}`,
   ];
   // Each fill's cash, exact, as the Fills table: after its fee as the
   // ledger books it when the fill carries its fee, else before fees (an
@@ -252,6 +256,7 @@ export function fillsCsv(orders: OrdersClient, market: MarketStore): string {
         cashText(),
         f.fee === undefined || d === null ? '' : formatExact(quantaExact(f.fee, d)),
         ...(hedged ? [f.positionSide ?? ''] : []),
+        ...(liquidated ? [f.liquidation === true ? 'yes' : 'no'] : []),
       ]
         .map(csvField)
         .join(','),

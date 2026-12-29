@@ -40,6 +40,9 @@ export function liquidationText(liq: LiquidationView | null): string {
   return o === '' ? state : `${state}: ${o}`;
 }
 
+/** The title of an order or a fill the venue made in a liquidation (QA N162). */
+export const LIQUIDATION_ORDER_TITLE = 'Sent by the venue to liquidate this account';
+
 /**
  * The notice above the positions when the account has a liquidation this
  * run, or `null` (feat/liquidation-impact): the live market liquidates, so

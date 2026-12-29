@@ -431,8 +431,8 @@ impl NewOrderBody {
 
     /// A limit order needs a price: none, or 0, is refused here as
     /// `InvalidPrice` naming `price`, as a limit child's is, before the
-    /// venue would answer `ZeroPrice`. The WS, FIX and SBE edges keep the
-    /// venue's answer.
+    /// venue would answer `ZeroPrice`. FIX answers `InvalidPrice` too; the
+    /// WS and SBE edges keep the venue's answer.
     fn limit_with_price(&self) -> Result<(), Bad> {
         if self.ord_type == "limit" && self.price.is_none_or(|p| p.0 == 0) {
             return Err(Bad::new("price", LIMIT_PRICE));
