@@ -589,8 +589,8 @@ In hedge mode every order and trigger on a derivative names its leg in
 - Margin is on the net of the two legs, so a long and a short of the same
   size need none. `im` and `mm` are on the leg on the side of the net and
   `"0"` on the other. Closing one leg can need margin, because it leaves
-  the other uncovered. Both legs have the liquidation price of the net
-  position.
+  the other uncovered. No row carries a liquidation price: the one the web
+  shows is its own estimate, for the net position.
 - When an instrument expires, `settled` of `GET /api/v1/account` has a row
   per open leg with its `positionSide`, and `cash` is that leg's own
   result: a future's against the leg's entry price.
@@ -606,7 +606,9 @@ In hedge mode every order and trigger on a derivative names its leg in
   long, its buy the short. WebSocket and REST show the leg left in the
   positions; a FIX or SBE client works it out from the side.
 - A FIX order with `77` on a one way account or on spot is refused with
-  `PositionSide`, and `77` other than `O` or `C` with `Unsupported`.
+  `PositionSide`, and `77=R` or `77=F` with `Unsupported`. Any other value is
+  not in the dictionary: the session answers `Reject (35=3)` with `371=77`
+  and `373=5` (`373=6` when it is empty), and there is no order.
 - A FIX or SBE order on a derivative that names no leg is refused as
   `Unsupported` in hedge mode. Their spot orders and cancels do not change.
 
