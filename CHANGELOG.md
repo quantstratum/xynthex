@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.93] - 2026-12-29
+
 ### Fixed
 
 - SBE: an `EdgeReject` for `RateLimited`, `IngressFull` or an ended run names the request's `clOrdId` and `orderId`, as
