@@ -33,7 +33,7 @@ use ordstate_core::state::order::project_ord_status;
 use ordstate_core::types::enums::{AckState, ClosureState, OrdStatus};
 use ordstate_core::types::fixed::RawQty;
 use xynthex_core::ledger::PositionSide;
-use xynthex_core::liquidation::{LiquidationRecord, PlanOrder};
+use xynthex_core::liquidation::LiquidationRecord;
 use xynthex_core::orders::{NewOrder, OrderCommand, Owner, Side};
 use xynthex_core::outputs::{CancelReason, CoreOutput, RejectReason, Terminal};
 use xynthex_core::triggers::{
@@ -637,15 +637,14 @@ pub struct Reports {
     routed_legs: Option<LegLots>,
     /// Requests of dispatched inputs, until their `Committed`.
     requests: BTreeMap<u64, Request>,
-    /// The account of the 2.9 input being read, and its plan.
-    liquidating: Option<(AccountId, VecDeque<PlanOrder>)>,
+    /// The account of the 2.9 pass being read: its liquidation orders'
+    /// `Accepted` and `Rejected` name none.
+    liquidating: Option<AccountId>,
     /// Records routed to no live session (for `diag/`), per account.
     undelivered: BTreeMap<AccountId, u64>,
     /// Session orders accepted with no `New` request to take their side
     /// and quantity from: their records carry no order fields.
     unknown_orders: u64,
-    /// Liquidation accepts whose instrument is not the next plan order's.
-    plan_mismatches: u64,
     /// The run is sealed: account view connections are refused.
     sealed: bool,
     /// Per account, the input and time of its last record.
@@ -765,13 +764,6 @@ impl Reports {
         self.unknown_orders
     }
 
-    /// Liquidation accepts whose instrument was not the next plan order's
-    /// (0 unless the hub lost a plan order).
-    #[must_use]
-    pub const fn plan_mismatches(&self) -> u64 {
-        self.plan_mismatches
-    }
-
     /// At the seal: every account view connection is closed, and later ones
     /// are refused.
     pub fn seal(&mut self) {
@@ -810,6 +802,8 @@ impl Reports {
                 cl_ord_id,
                 instrument,
                 limit,
+                side,
+                qty,
                 ..
             }) => {
                 let mut response = true;
@@ -832,17 +826,10 @@ impl Reports {
                         }
                     }
                     Owner::Liquidation => {
-                        // The plan's orders execute in plan order; each one
-                        // ends in an `Accepted` or a `Rejected`.
-                        let (account, plan) = self.liquidating.as_mut()?;
-                        let p = plan.pop_front()?;
-                        // A plan order on another instrument than the one
-                        // accepted means the hub lost the plan's order: counted,
-                        // never a panic of the hub thread.
-                        if p.instrument != *instrument {
-                            self.plan_mismatches += 1;
-                        }
-                        (*account, p.side, p.qty, None, None, true)
+                        // The spot sale, sent before the plan and in no
+                        // record of it, or an order of the plan: each has
+                        // its own side and quantity (QA P35).
+                        (self.liquidating?, *side, *qty, None, None, true)
                     }
                     Owner::Agent(_) => return None,
                 };
@@ -886,11 +873,9 @@ impl Reports {
                 owner: Owner::Liquidation,
                 ..
             }) => {
-                // A plan order the core refused: its plan entry is used up,
-                // and the account hears it.
-                let (account, plan) = self.liquidating.as_mut()?;
-                plan.pop_front()?;
-                let account = *account;
+                // A liquidation order the core refused: the account hears
+                // it.
+                let account = self.liquidating?;
                 dir.store(account)?;
                 Some(Routed {
                     account,
@@ -1167,7 +1152,7 @@ impl Reports {
                 })
             }
             VenueOutput::Liquidation(LiquidationRecord::Started(view)) => {
-                self.liquidating = Some((view.account, VecDeque::new()));
+                self.liquidating = Some(view.account);
                 dir.store(view.account)?;
                 Some(Routed {
                     account: view.account,
@@ -1178,10 +1163,8 @@ impl Reports {
                     position_side: None,
                 })
             }
-            VenueOutput::Liquidation(LiquidationRecord::Plan {
-                account, orders, ..
-            }) => {
-                self.liquidating = Some((*account, orders.iter().copied().collect()));
+            VenueOutput::Liquidation(LiquidationRecord::Plan { account, .. }) => {
+                self.liquidating = Some(*account);
                 None
             }
             VenueOutput::Liquidation(LiquidationRecord::Ended { account, .. }) => {

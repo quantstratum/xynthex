@@ -8,6 +8,20 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.92] - 2026-12-29
+
+### Fixed
+
+- A liquidation sells the XYZ an account holds before it closes its positions, and that sale was not reported on any
+  protocol: its accept, fills and end now reach the account with session 0, as the other liquidation orders do, and
+  `GET /api/v1/fills`, the positions and `positionCount` include it (QA P35).
+- The web's liquidation notice says that XYZ is sold.
+
+### Documentation
+
+- Hedge mode: an account left with a long and a short of the same size and no cash must deposit before it can close
+  either (QA P36).
+
 ## [1.2.91] - 2026-12-29
 
 ### Documentation

@@ -291,8 +291,8 @@ at `through + 1`):
 curl -s -H "$auth" "$BASE/api/v1/fills?limit=10" | jq '{through, latest, fills}'
 ```
 
-A fill with `session` 0 is a liquidation order's: the venue closed part
-of your position. Positions closed by auto-deleveraging are not fills
+A fill with `session` 0 is a liquidation order's: the venue sold XYZ you
+held or closed part of your position. Positions closed by auto-deleveraging are not fills
 of an order; add `adl=true` to list them in their place, as the
 WebSocket `adlClose` reports (`type` tells the two apart):
 
@@ -589,7 +589,9 @@ In hedge mode every order and trigger on a derivative names its leg in
 - Margin is on the net of the two legs, so a long and a short of the same
   size need none. `im` and `mm` are on the leg on the side of the net and
   `"0"` on the other. Closing one leg can need margin, because it leaves
-  the other uncovered. No row carries a liquidation price: the one the web
+  the other uncovered: an account left with a long and a short of the
+  same size and no cash, as after a liquidation, is refused with
+  `InsufficientCollateral` on both until it deposits. No row carries a liquidation price: the one the web
   shows is its own estimate, for the net position.
 - When an instrument expires, `settled` of `GET /api/v1/account` has a row
   per open leg with its `positionSide`, and `cash` is that leg's own

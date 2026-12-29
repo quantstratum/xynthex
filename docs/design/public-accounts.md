@@ -249,7 +249,7 @@ pub struct AccountOpen {
 - **Gateway & Auth flow for "Add Funds":**
   1. User requests a deposit (`cash > 0` and/or `base > 0`) at `POST /auth/deposit`.
   2. `xynthex-auth` validates positive deltas, optional faucet limits, and cumulative ceiling within `MAX_EXTERNAL_ENDOWMENT` (`1_000_000_000_000_000`), and calls operator-authenticated `POST /api/v1/admin/account/adjust` on `serve`.
-  3. `serve` validates and pushes `VenueInput::AccountAdjust` into the bounded ingress queue (respecting `IngressLimits`), returning confirmation or `IngressFull` / `AccountAdjustRejected`.
+  3. `serve` validates and pushes `VenueInput::AccountAdjust` into the bounded ingress queue (respecting `IngressLimits`), returning 202 once it is queued, or `IngressFull`. The 202 does not say that it was applied: a withdrawal past a balance ends in `AccountAdjustRejected` on the tape, with nothing posted and nothing told to the caller.
   4. For Google users, `xynthex-auth` can also save preferred initial `cash` / `base` for future worlds/runs.
 
 ### 5.3 Operator account admission endpoint
