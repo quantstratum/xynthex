@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.92] - 2026-12-29
+
 ### Fixed
 
 - A liquidation sells the XYZ an account holds before it closes its positions, and that sale was not reported on any
