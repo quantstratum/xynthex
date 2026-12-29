@@ -626,17 +626,18 @@ fn sbe_order_entry_over_the_limit_is_rate_limited() {
         // Two out of range sides take the two tokens (EdgeReject 25).
         conn.send(new_order(1, 9, 0, 1)).await.expect("send");
         conn.send(new_order(2, 9, 0, 1)).await.expect("send");
-        // A valid order over the limit: EdgeReject 6, its template.
+        // A valid order over the limit: EdgeReject 6, its template and,
+        // as in the others, its clOrdId (QA P37).
         conn.send(new_order(3, 0, 0, 1)).await.expect("send");
         let rejects = until_n(&client, &gate, 118, 3).await;
-        let reasons: Vec<(u16, u16)> = rejects
+        let reasons: Vec<(u16, u16, u64)> = rejects
             .iter()
             .map(|r| {
                 let d = codec::EdgeRejectDecoder::decode(r).expect("decode");
-                (d.reason(), d.ref_template())
+                (d.reason(), d.ref_template(), d.cl_ord_id())
             })
             .collect();
-        assert_eq!(reasons, [(25, 101), (25, 101), (6, 101)]);
+        assert_eq!(reasons, [(25, 101, 1), (25, 101, 2), (6, 101, 3)]);
         // A recovery is not order entry: ReplayComplete.
         let mut b = vec![0u8; 64];
         let mut e = codec::ReportReplayRequestEncoder::wrap(&mut b, 0).expect("wrap");
