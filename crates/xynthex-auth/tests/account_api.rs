@@ -534,6 +534,28 @@ async fn an_account_key_manages_its_account_and_a_trade_key_gets_403_everywhere(
     conforms(&doc, "/auth/api-keys/{id}", "delete", status, &answer);
     let (status, _) = call(&base, Method::GET, "/auth/me", &child_key, None).await;
     assert_eq!(status, StatusCode::OK, "still valid after the refusal");
+    // A query that is not valid is this service's JSON error (QA P40), and
+    // revokes nothing.
+    for query in [
+        "allow_self=2",
+        "allow_self=",
+        "allow_self=TRUE",
+        "allow_self=true&allow_self=true",
+    ] {
+        let url = format!("/auth/api-keys/{child_id}?{query}");
+        let (status, answer) = call(&base, Method::DELETE, &url, &child_key, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        conforms(&doc, "/auth/api-keys/{id}", "delete", status, &answer);
+        let error = answer["error"].as_str().expect("error");
+        assert!(error.starts_with("invalid query: "), "{query}: {error}");
+        assert!(error.contains("allow_self"), "{query}: {error}");
+    }
+    let url = "/auth/api-keys/%FF";
+    let (status, answer) = call(&base, Method::DELETE, url, &child_key, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(answer["error"], "api key not found");
+    let (status, _) = call(&base, Method::GET, "/auth/me", &child_key, None).await;
+    assert_eq!(status, StatusCode::OK, "still valid after the refusals");
     let url = format!("/auth/api-keys/{child_id}?allow_self=true");
     let (status, _) = call(&base, Method::DELETE, &url, &child_key, None).await;
     assert_eq!(status, StatusCode::OK);

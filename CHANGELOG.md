@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.96] - 2026-12-29
+
+### Fixed
+
+- `DELETE /auth/api-keys/{id}` with an `allow_self` that is not `true` or `false` answered a plain text 400: it is now the
+  JSON error of every `/auth` route, and the document lists it. The Google callback had the same fault (QA P40).
+- REST: a body over 2 MB answered a plain text 413, and a path that is not UTF-8 a plain text 400: both are now
+  `{"reason": "Unsupported"}`, the first with `param` and `detail` (QA P41).
+
+### Documentation
+
+- The REST document said that an instrument id that is not a `u32` is a plain text 400: it is the JSON one (QA P41).
+
 ## [1.2.95] - 2026-12-29
 
 ### Fixed
