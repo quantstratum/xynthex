@@ -70,6 +70,8 @@ export interface FillEvent {
   readonly liquidity?: string;
   /** This side's fee in quanta as the ledger charged it (XM8-14), when the server sends it. */
   readonly fee?: Quanta;
+  /** The order was the venue's (session 0): a liquidation of this account sent it (QA N162). */
+  readonly liquidation?: true;
 }
 
 export interface AdlView {
@@ -136,6 +138,8 @@ export interface HistoryEntry {
   /** The cancel reason or the rejection's S1 name, when there is one. */
   readonly reason: string | null;
   readonly replayed: boolean;
+  /** As `FillEvent.liquidation`: the venue's order, not one of the owner's. */
+  readonly liquidation?: true;
 }
 
 /** A trigger report as the open triggers panel shows it (XM8-15b). */
@@ -239,6 +243,9 @@ export const GONE_KEPT = 10_000;
 export const LEDGER_KEPT = 100_000;
 /** Points kept for the equity curve: the snapshot's history (XM8-16), then each collateral view. */
 export const EQUITY_KEPT = 2_000;
+
+/** The owner session of the venue's own orders, a liquidation's (gateway.md 12). */
+const VENUE_SESSION = 0;
 
 const TERMINAL = new Set(['filled', 'cancelled', 'rejected']);
 
@@ -1343,6 +1350,7 @@ export class AccountStore {
             liquidity:
               typeof m.liquidity === 'string' ? m.liquidity : `unknown ${m.liquidity.unknown}`,
             ...(m.fee === null ? {} : { fee: m.fee }),
+            ...(m.session === VENUE_SESSION ? { liquidation: true } : {}),
             ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),
           };
           this.record(f);
@@ -1667,6 +1675,7 @@ export class AccountStore {
       status,
       reason,
       replayed: m.replayed,
+      ...(m.session === VENUE_SESSION ? { liquidation: true } : {}),
     };
     this.limits.delete(m.orderId);
     this.ordTypes.delete(m.orderId);

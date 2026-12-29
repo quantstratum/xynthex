@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.94] - 2026-12-29
+
+### Fixed
+
+- The web did not tell the fills and orders of a liquidation from the account's own: Account events, Fills, Order history
+  and the exported CSV now say which are the liquidation's (QA N162).
+
 ## [1.2.93] - 2026-12-29
 
 ### Fixed

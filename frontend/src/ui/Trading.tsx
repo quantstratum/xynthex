@@ -149,7 +149,7 @@ import { rejectText, rejectTitle } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
 import { accountTimeline, TimelineList } from './AccountTimeline';
-import { liquidationNotice } from './liquidation';
+import { LIQUIDATION_ORDER_TITLE, liquidationNotice } from './liquidation';
 import { StopTab, type StopKind } from './StopTab';
 import { signTone } from './tone';
 import { orderSide, sideBadge } from './sideBadge';
@@ -4023,7 +4023,14 @@ export function Fills({
                   <td>{orderSide(name(f.side), f.positionSide)}</td>
                   <td>{i ? showPrice(f.price, i.tick) : f.price.toString()}</td>
                   <td>{i ? showQuantity(f.qty, i.lot) : f.qty.toString()}</td>
-                  <td className={ui.muted}>{f.replayed ? 'recovered' : ''}</td>
+                  <td
+                    className={ui.muted}
+                    title={f.liquidation === true ? LIQUIDATION_ORDER_TITLE : undefined}
+                  >
+                    {[f.liquidation === true ? 'liquidation' : '', f.replayed ? 'recovered' : '']
+                      .filter((s) => s !== '')
+                      .join(' · ')}
+                  </td>
                 </tr>
               );
             })}
@@ -4158,6 +4165,14 @@ function WideFills({
                     ) : (
                       <span className={ui.badge}>{f.liquidity}</span>
                     )}
+                    {f.liquidation === true && (
+                      <>
+                        {' '}
+                        <span className={ui.badge} title={LIQUIDATION_ORDER_TITLE}>
+                          liquidation
+                        </span>
+                      </>
+                    )}
                   </td>
                   <td>{f.tradeId?.toString() ?? '—'}</td>
                   <td>{f.orderId.toString()}</td>
@@ -4250,8 +4265,17 @@ export function OrderHistory({
                   </td>
                   <td className={ui.text}>{i?.symbol ?? h.instrument}</td>
                   <td>{orderSide(name(h.side), h.positionSide)}</td>
-                  <td className={ui.text}>
-                    {h.ordType === null ? '—' : h.ordType === 'market' ? 'Market' : 'Limit'}
+                  <td
+                    className={ui.text}
+                    title={h.liquidation === true ? LIQUIDATION_ORDER_TITLE : undefined}
+                  >
+                    {h.liquidation === true
+                      ? 'Liquidation'
+                      : h.ordType === null
+                        ? '—'
+                        : h.ordType === 'market'
+                          ? 'Market'
+                          : 'Limit'}
                   </td>
                   {h.ordType === 'market' ? (
                     // A market order's limit is the server's protection collar, not its price.

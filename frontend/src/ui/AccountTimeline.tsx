@@ -19,7 +19,7 @@ import type { MarketStore } from '../store/market';
 import { formatSimTime, showPrice, showQuantity } from '../units';
 import type { InstrumentId } from '../wire/messages';
 import { legText } from './legs';
-import { adlText, liquidationText } from './liquidation';
+import { adlText, LIQUIDATION_ORDER_TITLE, liquidationText } from './liquidation';
 import { noteText } from './OpenTriggers';
 import { rejectLine } from './rejects';
 import { cancelledText } from './RunStates';
@@ -69,10 +69,11 @@ export function fillText(market: MarketStore, f: FillEvent): string {
   return `${nameOf(f.side).toUpperCase()} ${qty} ${symbol}${leg} @ ${price}${liq}`;
 }
 
-/** A fill line's title: its order, and its trade when the report names it. */
+/** A fill line's title: its order, its trade when the report names it, and the venue when it sent the order. */
 export function fillTitle(f: FillEvent): string {
   const trade = f.tradeId === undefined ? '' : `, trade ${f.tradeId.toString()}`;
-  return `Order ${f.orderId.toString()}${trade}`;
+  const by = f.liquidation === true ? `. ${LIQUIDATION_ORDER_TITLE}` : '';
+  return `Order ${f.orderId.toString()}${trade}${by}`;
 }
 
 /**
@@ -93,7 +94,7 @@ export function accountTimeline(
   for (const f of a.fillList()) {
     out.push({
       t: f.t,
-      kind: 'Fill',
+      kind: f.liquidation === true ? 'Liquidation fill' : 'Fill',
       tone: 'neutral',
       key: `f${f.acctSeq.toString()}`,
       instrument: f.instrument,
