@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Xynthex account API",
-    "description": "The account endpoints of the Xynthex web app: sign in with Google or as a temporary guest, read the signed in account, mint the short lived token of the web app, manage personal API keys and deposit test funds.\n\n**Session.** Signing in sets the `HttpOnly` cookie `xynthex_session`; the endpoints marked with the `session` scheme read it. They are meant for the web app. A trading client uses an API key (`POST /auth/api-keys`) as the bearer token of the REST, WebSocket, FIX and SBE APIs.\n\n**API keys on the account routes.** A key has scopes: `trade` (the trading APIs) and `account` (these account routes). Sent as `Authorization: Bearer <key>`, a key with `account` reads the account, lists, creates and revokes its user's keys, deposits and changes the role and the cancel on disconnect default (the `apiKey` scheme); a key without it gets 403. A key never mints a key with a scope it lacks or a later expiry than its own, and revokes the key it calls with only with `allow_self=true`. A key minted before scopes existed is `trade` only. Every change is in the audit log, with the key that made it.\n\n**Errors.** An error answer is `{\"error\": \"...\"}` with a human readable message (not the `reason` names of the trading APIs). A request body that is not the documented JSON (an unknown field, a missing one, a wrong type, not JSON) is refused before any check with 400 `{\"error\": \"invalid body: ...\"}` naming the problem, and with 415 in the same shape without `Content-Type: application/json`; a query parameter that is not valid with 400 `{\"error\": \"invalid query: ...\"}`. A field whose name in the answer is camelCase is also accepted under that name.",
+    "description": "The account endpoints of the Xynthex web app: sign in with Google or as a temporary guest, read the signed in account, mint the short lived token of the web app, manage personal API keys and deposit test funds.\n\n**Session.** Signing in sets the `HttpOnly` cookie `xynthex_session`; the endpoints marked with the `session` scheme read it. They are meant for the web app. A trading client uses an API key (`POST /auth/api-keys`) as the bearer token of the REST, WebSocket, FIX and SBE APIs.\n\n**API keys on the account routes.** A key has scopes: `trade` (the trading APIs) and `account` (these account routes). Sent as `Authorization: Bearer <key>`, a key with `account` reads the account, lists, creates and revokes its user's keys, deposits and changes the role and the cancel on disconnect default (the `apiKey` scheme); a key without it gets 403. A key never mints a key with a scope it lacks or a later expiry than its own, and revokes the key it calls with only with `allow_self=true`. A key minted before scopes existed is `trade` only. Every change is in the audit log, with the key that made it.\n\n**Errors.** An error answer is `{\"error\": \"...\"}` with a human readable message (not the `reason` names of the trading APIs). A request body that is not the documented JSON (an unknown field, a missing one, a wrong type, not JSON) is refused before any check with 400 `{\"error\": \"invalid body: ...\"}` naming the problem, and with 415 in the same shape without `Content-Type: application/json` and 413 over 2 MB; a query parameter that is not valid with 400 `{\"error\": \"invalid query: ...\"}`. A field whose name in the answer is camelCase is also accepted under that name.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -502,6 +502,19 @@
               }
             }
           },
+          "413": {
+            "description": "A body over 2 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid body: at most 2 MB"
+                }
+              }
+            }
+          },
           "415": {
             "description": "No `Content-Type: application/json`.",
             "content": {
@@ -778,6 +791,19 @@
               }
             }
           },
+          "413": {
+            "description": "A body over 2 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid body: at most 2 MB"
+                }
+              }
+            }
+          },
           "415": {
             "description": "No `Content-Type: application/json`.",
             "content": {
@@ -1037,6 +1063,19 @@
                 },
                 "example": {
                   "error": "api key lacks the account scope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A body over 2 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthError"
+                },
+                "example": {
+                  "error": "invalid body: at most 2 MB"
                 }
               }
             }

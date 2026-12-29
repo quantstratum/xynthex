@@ -76,6 +76,20 @@ describe('the gateway unavailable answer under /api/', () => {
     expect(api).not.toMatch(/proxy_intercept_errors/);
   });
 
+  it('a body over the limit of the services is a 413 in the JSON of each (QA N163)', () => {
+    for (const [route, name, body] of [
+      ['/api/', 'api', '{"reason":"Unsupported","param":"body","detail":"at most 2 MB"}'],
+      ['/auth/', 'auth', '{"error":"invalid body: at most 2 MB"}'],
+    ] as const) {
+      expect(block(route)).toMatch(/client_max_body_size 2m;/);
+      expect(block(route)).toContain(`error_page 413 @${name}_413;`);
+      const named = block(`@${name}_413`);
+      expect(named).toMatch(/default_type application\/json;/);
+      expect(named).toContain(`return 413 '${body}';`);
+      expect(named).toContain('include /etc/nginx/snippets/security-headers.conf;');
+    }
+  });
+
   it('the status poll takes that answer as transient', async () => {
     for (const status of [502, 503, 504]) {
       const r = await readStatus(() =>

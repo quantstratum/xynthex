@@ -63,9 +63,19 @@ server {
         # Account answers are never kept by the browser or a proxy.
         add_header Cache-Control "no-store" always;
         include /etc/nginx/snippets/security-headers.conf;
+        # The services' own limit: past it the answer is theirs, in JSON.
+        client_max_body_size 2m;
+        error_page 413 @api_413;
         error_page 502 @api_502;
         error_page 503 @api_503;
         error_page 504 @api_504;
+    }
+
+    location @api_413 {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+        return 413 '{"reason":"Unsupported","param":"body","detail":"at most 2 MB"}';
     }
 
     location @api_502 {
@@ -97,9 +107,18 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         add_header Cache-Control "no-store" always;
         include /etc/nginx/snippets/security-headers.conf;
+        client_max_body_size 2m;
+        error_page 413 @auth_413;
         error_page 502 @api_502;
         error_page 503 @api_503;
         error_page 504 @api_504;
+    }
+
+    location @auth_413 {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+        return 413 '{"error":"invalid body: at most 2 MB"}';
     }
 
     location /assets/ {

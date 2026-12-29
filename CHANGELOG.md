@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On the public host a body over 1 MB answered the web server's HTML 413: the limit is now the 2 MB of the services, and
+  the answer their JSON. `/auth` answers 413 for such a body, not 400, and
+  the documents list it on every route with a body (QA N163).
+
 ## [1.2.96] - 2026-12-29
 
 ### Fixed
