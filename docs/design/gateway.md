@@ -3863,6 +3863,7 @@ this, so `IOC` and `ioc` are the same body:
 | 403 | `NotExternal`, `NotAuthorized` (an operator token, an account that cannot trade) |
 | 404 | `Unsupported` (REST order entry off), `SessionNotOpen` (`DELETE /api/v1/session` with none), `UnknownOrder` (a read) |
 | 409 | `DuplicateClOrdId` (another body under a used `clOrdId`), `SessionLimit`, `SessionNotOpen`, `RunEnded` |
+| 413 | `Unsupported` with `param` `body`: a body over 2 MB |
 | 422 | the venue's `orderRejected`, `replaceRejected`, `cancelRejected`, `triggerRejected` with its reason |
 | 429 | `RateLimited` |
 | 503 | `IngressFull`, `IngressFull:hub` |

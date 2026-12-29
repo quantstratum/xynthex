@@ -503,7 +503,7 @@ struct GoogleUserInfo {
     params(GoogleCallbackQuery),
     responses(
         (status = 307, description = "Signed in (to `/`, with the session cookie) or cancelled (to `/?auth_error=cancelled`).", headers(("Location" = String, description = "`/` or `/?auth_error=cancelled`."), ("Set-Cookie" = String, description = "The session cookie, when signed in."))),
-        (status = 400, description = "No `code` or `state`, or an invalid or expired `state`.", body = shapes::AuthError, example = json!({"error": "invalid or expired oauth state"})),
+        (status = 400, description = "No `code` or `state`, one given more than once, or an invalid or expired `state`.", body = shapes::AuthError, example = json!({"error": "invalid or expired oauth state"})),
         (status = 403, description = "The Google account's email is not verified.", body = shapes::AuthError, example = json!({"error": "google email not verified"})),
         (status = 404, description = "Google sign in is not configured.", body = shapes::AuthError, example = json!({"error": "google login not configured"})),
         (status = 500, description = "The account or the session could not be stored.", body = shapes::AuthError, example = json!({"error": "user creation failed"})),
@@ -512,7 +512,7 @@ struct GoogleUserInfo {
 )]
 async fn google_callback(
     State(state): State<AppState>,
-    Query(q): Query<GoogleCallbackQuery>,
+    QueryArgs(q): QueryArgs<GoogleCallbackQuery>,
 ) -> Response {
     let Some(google) = &state.cfg.google else {
         return json_err(StatusCode::NOT_FOUND, "google login not configured");
@@ -1090,6 +1090,7 @@ struct RevokeQuery {
     params(("id" = String, Path, description = "The key's id (`key.id`)."), RevokeQuery),
     responses(
         (status = 200, description = "Revoked.", body = shapes::Revoked),
+        (status = 400, description = "`allow_self` is not `true` or `false`, or is given more than once: named in `error`; nothing is revoked.", body = shapes::AuthError, example = json!({"error": "invalid query: allow_self: provided string was not `true` or `false`"})),
         (status = 401, description = "No session cookie and no valid API key: the session expired, or the key is malformed, expired, revoked or not an API key.", body = shapes::AuthError, example = json!({"error": "not signed in"})),
         (status = 403, description = "The API key lacks the `account` scope.", body = shapes::AuthError, example = json!({"error": "api key lacks the account scope"})),
         (status = 404, description = "The user has no such key.", body = shapes::AuthError, example = json!({"error": "api key not found"})),
@@ -1102,12 +1103,16 @@ struct RevokeQuery {
 async fn revoke_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<String>,
-    Query(q): Query<RevokeQuery>,
+    id: Result<Path<String>, axum::extract::rejection::PathRejection>,
+    QueryArgs(q): QueryArgs<RevokeQuery>,
 ) -> Response {
     let caller = match require_caller(&state, &headers, false) {
         Ok(c) => c,
         Err(r) => return *r,
+    };
+    // An id that is not UTF-8 is no key's.
+    let Ok(Path(id)) = id else {
+        return json_err(StatusCode::NOT_FOUND, "api key not found");
     };
     let user = caller.user();
     // Guardrail (issue #25): not the calling key unless asked.
@@ -1501,6 +1506,38 @@ fn body_refusal(r: &axum::extract::rejection::JsonRejection) -> Response {
     .find_map(|p| text.strip_prefix(p))
     .unwrap_or(&text);
     json_err(status, &format!("invalid body: {detail}"))
+}
+
+/// The query of a route, refused as [`JsonBody`] refuses a body (QA P40):
+/// 400 `{"error": "invalid query: ..."}` naming the parameter; never axum's
+/// plain text.
+struct QueryArgs<T>(T);
+
+impl<T, S> axum::extract::FromRequestParts<S> for QueryArgs<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Response> {
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(v)) => Ok(Self(v)),
+            Err(r) => {
+                let text = r.body_text();
+                let detail = text
+                    .strip_prefix("Failed to deserialize query string: ")
+                    .unwrap_or(&text);
+                Err(json_err(
+                    StatusCode::BAD_REQUEST,
+                    &format!("invalid query: {detail}"),
+                ))
+            }
+        }
+    }
 }
 
 fn is_https(state: &AppState) -> bool {

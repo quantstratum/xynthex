@@ -493,6 +493,7 @@ impl WsServer {
                             "/api/v1/admin/revoke",
                             axum::routing::post(rest_admin_revoke),
                         )
+                        .layer(axum::middleware::from_fn(json_refusals))
                         // Every request (the WS upgrade included) through the
                         // REST limits; CORS outside them, so a preflight is
                         // never counted and a 429 carries its headers.
@@ -3343,6 +3344,37 @@ async fn rest_admin_revoke(
     (StatusCode::OK, axum::Json(json!({ "revoked": true }))).into_response()
 }
 
+/// What a request body takes, for people: axum's default limit.
+const BODY_DETAIL: &str = "at most 2 MB";
+
+/// A plain text refusal of axum's extractors on a `/api/v1` route as the
+/// JSON error of every other one (QA P41): a body over the limit (413), a
+/// path that is not UTF-8 or a body that could not be read (400).
+async fn json_refusals(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let api = req.uri().path().starts_with("/api/v1/");
+    let resp = next.run(req).await;
+    let plain = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/plain"));
+    if !api || !plain {
+        return resp;
+    }
+    match resp.status() {
+        code @ StatusCode::PAYLOAD_TOO_LARGE => (
+            code,
+            axum::Json(json!({
+                "reason": S1::Unsupported.name(),
+                "param": "body",
+                "detail": BODY_DETAIL,
+            })),
+        )
+            .into_response(),
+        StatusCode::BAD_REQUEST => error(StatusCode::BAD_REQUEST, S1::Unsupported.name()),
+        _ => resp,
+    }
+}
+
 /// Optional CORS middleware when `WsConfig::cors_origin` is set (ADR 0019).
 async fn cors_middleware(
     State(s): State<Arc<Shared>>,
@@ -3377,6 +3409,64 @@ async fn cors_middleware(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA P41: what axum refuses before a handler is the API's JSON error.
+    #[tokio::test]
+    async fn a_refusal_before_the_handler_is_json() {
+        async fn call(addr: SocketAddr, path: &str, len: usize) -> (u16, String) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut s = TcpStream::connect(addr).await.expect("connect");
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+            );
+            s.write_all(head.as_bytes()).await.expect("write");
+            s.write_all(&vec![b'x'; len]).await.expect("write");
+            let mut buf = Vec::new();
+            s.read_to_end(&mut buf).await.expect("read");
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            let code = text[9..12].parse().expect("status");
+            let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            (code, body.to_owned())
+        }
+        let echo = || {
+            axum::routing::post(|Path(_): Path<String>, b: axum::body::Bytes| async move {
+                b.len().to_string()
+            })
+        };
+        // Not literals in the calls: the document's test reads those as the
+        // server's routes.
+        let (api, other) = ("/api/v1/x/{id}", "/other/{id}");
+        let app = Router::new()
+            .route(api, echo())
+            .route(other, echo())
+            .layer(axum::middleware::from_fn(json_refusals));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(axum::serve(listener, app).into_future());
+        let limit = 2 * 1024 * 1024;
+        // An answer of the handler is left as it is, plain text too.
+        assert_eq!(
+            call(addr, "/api/v1/x/1", limit).await,
+            (200, limit.to_string())
+        );
+        let (code, body) = call(addr, "/api/v1/x/1", limit + 1).await;
+        assert_eq!(code, 413);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("json"),
+            json!({"reason": "Unsupported", "param": "body", "detail": BODY_DETAIL})
+        );
+        let (code, body) = call(addr, "/api/v1/x/%FF", 0).await;
+        assert_eq!(code, 400);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("json"),
+            json!({"reason": "Unsupported"})
+        );
+        // Only the API's routes.
+        let (code, body) = call(addr, "/other/%FF", 0).await;
+        assert_eq!(code, 400);
+        assert!(serde_json::from_str::<Value>(&body).is_err(), "{body}");
+        server.abort();
+    }
 
     /// A candle query's parameter that is not valid is named, with what it
     /// takes: for `tf` the supported timeframes.
