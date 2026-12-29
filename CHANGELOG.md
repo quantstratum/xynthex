@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `GET /api/v1/runs` with a `before` of 2^63 or more answered 503 `Unsupported:history`: it now answers the newest page,
+  as any `before` past the last run does (QA P39).
+
+### Documentation
+
+- The gateway design says, for every protocol, what a cancel or replace by `ClOrdId` gets before the order is accepted
+  and after it has ended.
+
 ## [1.2.94] - 2026-12-29
 
 ### Fixed

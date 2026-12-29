@@ -218,6 +218,14 @@ fn runs_list_newest_first_and_end() {
             .collect::<Vec<_>>(),
         [("r3", "running"), ("r2", "interrupted")]
     );
+    // A `before` past any stored number is the newest page (QA P39).
+    for before in [i64::MAX.unsigned_abs(), 1 << 63, u64::MAX] {
+        assert_eq!(
+            r.runs(Some(before), 2).expect("read"),
+            (runs.clone(), true),
+            "{before}"
+        );
+    }
     let (older, more) = r.runs(Some(runs[1].n), 2).expect("read");
     assert!(!more);
     assert_eq!(older.len(), 1);
