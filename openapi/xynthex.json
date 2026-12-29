@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.92"
+    "version": "1.2.93"
   },
   "servers": [
     {
@@ -8629,7 +8629,7 @@
       },
       "SettledRow": {
         "type": "object",
-        "description": "A position closed by its instrument's expiry (one row per open leg for an account in hedge mode, with `positionSide`), or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`).",
+        "description": "A position closed by its instrument's expiry (one row per open leg for an account in hedge mode, with `positionSide`), or a position carried from the previous run and settled at the run change because its instrument expired between the runs (`atRunStart`): one row for the net position and no `positionSide`, also in hedge mode, and no row when the long and the short are the same size.",
         "required": [
           "seq",
           "t",

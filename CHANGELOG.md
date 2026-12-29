@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.93] - 2026-12-29
+
+### Fixed
+
+- SBE: an `EdgeReject` for `RateLimited`, `IngressFull` or an ended run names the request's `clOrdId` and `orderId`, as
+  the others do. Both were 0 (QA P37).
+
+### Documentation
+
+- Hedge mode: a long and a short whose instrument expired between two runs are settled as their net position, with one
+  `atRunStart` row, or none when they are the same size (QA P38).
+
 ## [1.2.92] - 2026-12-29
 
 ### Fixed

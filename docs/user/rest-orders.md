@@ -595,7 +595,10 @@ In hedge mode every order and trigger on a derivative names its leg in
   shows is its own estimate, for the net position.
 - When an instrument expires, `settled` of `GET /api/v1/account` has a row
   per open leg with its `positionSide`, and `cash` is that leg's own
-  result: a future's against the leg's entry price.
+  result: a future's against the leg's entry price. One that expired
+  between two runs is settled at the run change as the net position: one
+  row with `atRunStart` and no `positionSide`, or none when the long and
+  the short are the same size.
 - FIX names the leg with `PositionEffect (77)` on the `D`, for an order or
   a trigger: `O` opens and `C` closes, so `54=1` with `77=O` adds to the
   long and `54=1` with `77=C` reduces the short. Its execution reports

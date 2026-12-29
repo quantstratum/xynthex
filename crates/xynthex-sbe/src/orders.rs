@@ -409,6 +409,50 @@ pub fn request(
     }
 }
 
+/// The refusal of `payload` for a `reason` that is not its content (a rate
+/// limit, a full ingress, an ended run): it names the request's `clOrdId`
+/// and `orderId` as given, 0 for one it does not carry or a frame that does
+/// not decode (QA P37).
+#[must_use]
+pub fn refusal(payload: &[u8], req_ref: u64, reason: S1) -> EdgeRefusal {
+    let (template, version) = if payload.len() >= MessageHeader::ENCODED_LENGTH {
+        let h = MessageHeader::wrap(payload, 0);
+        (h.template_id, h.version)
+    } else {
+        (0, 0)
+    };
+    let named = match template {
+        codec::NewOrderDecoder::TEMPLATE_ID => codec::NewOrderDecoder::decode(payload)
+            .ok()
+            .map(|d| (d.cl_ord_id(), 0)),
+        codec::CancelOrderDecoder::TEMPLATE_ID => codec::CancelOrderDecoder::decode(payload)
+            .ok()
+            .map(|d| (d.cl_ord_id(), d.order_id())),
+        codec::ReplaceOrderDecoder::TEMPLATE_ID => codec::ReplaceOrderDecoder::decode(payload)
+            .ok()
+            .map(|d| (d.cl_ord_id(), d.order_id())),
+        codec::PlaceTriggerDecoder::TEMPLATE_ID if version >= 3 => {
+            codec::PlaceTriggerDecoder::decode(payload)
+                .ok()
+                .map(|d| (d.cl_ord_id(), 0))
+        }
+        codec::CancelTriggerDecoder::TEMPLATE_ID if version >= 3 => {
+            codec::CancelTriggerDecoder::decode(payload)
+                .ok()
+                .map(|d| (d.cl_ord_id(), 0))
+        }
+        _ => None,
+    };
+    let (cl_ord_id, order_id) = named.unwrap_or((0, 0));
+    EdgeRefusal {
+        ref_template: template,
+        req_ref,
+        cl_ord_id,
+        order_id,
+        reason,
+    }
+}
+
 /// S5: by `OrderId` (0) as is, the core decides; by `ClOrdId` (1) through
 /// the session's own map, `UnknownOrderRef` when it does not hold it.
 fn resolve(
@@ -892,5 +936,58 @@ mod tests {
             (r.reason, r.req_ref, r.cl_ord_id),
             (S1::UnknownOrderRef, 4, 99)
         );
+    }
+
+    /// QA P37: a refusal that is not about the content (a rate limit, a full
+    /// ingress) names the request's ids as given, and 0 for a frame that
+    /// carries none or does not decode.
+    #[test]
+    fn a_refusal_names_the_ids_the_request_gave() {
+        let frame = |fill: &dyn Fn(&mut [u8]) -> usize| {
+            let mut b = vec![0u8; 256];
+            let n = fill(&mut b);
+            b.truncate(n);
+            b
+        };
+        let cancel = frame(&|b| {
+            let mut e = codec::CancelOrderEncoder::wrap(b, 0).expect("wrap");
+            e.set_by(0).set_order_id(7).set_cl_ord_id(99);
+            e.finish()
+        });
+        let replace = frame(&|b| {
+            let mut e = codec::ReplaceOrderEncoder::wrap(b, 0).expect("wrap");
+            e.set_by(1).set_order_id(0).set_cl_ord_id(98);
+            e.finish()
+        });
+        let cancel_trigger = frame(&|b| {
+            let mut e = codec::CancelTriggerEncoder::wrap(b, 0).expect("wrap");
+            e.set_cl_ord_id(97);
+            e.finish()
+        });
+        let mass = frame(&|b| {
+            let mut e = codec::MassCancelEncoder::wrap(b, 0).expect("wrap");
+            e.set_scope(0).set_side(2).set_triggers(0);
+            e.finish()
+        });
+        let order = new_order(5, 0, 0, 3001, 0);
+        let mut cut = order.clone();
+        cut.truncate(MessageHeader::ENCODED_LENGTH);
+        for (b, ids) in [
+            (&order, (5, 0)),
+            (&cancel, (99, 7)),
+            (&replace, (98, 0)),
+            (&place_trigger(|_| {}), (8, 0)),
+            (&cancel_trigger, (97, 0)),
+            (&mass, (0, 0)),
+            (&cut, (0, 0)),
+        ] {
+            let r = refusal(b, 4, S1::IngressFull);
+            assert_eq!((r.cl_ord_id, r.order_id), ids, "{r:?}");
+            assert_eq!(
+                (r.ref_template, r.req_ref, r.reason),
+                (MessageHeader::wrap(b, 0).template_id, 4, S1::IngressFull)
+            );
+        }
+        assert_eq!(refusal(&[], 4, S1::RateLimited).ref_template, 0);
     }
 }

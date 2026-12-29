@@ -420,13 +420,7 @@ impl ConnTask {
             xynthex_driver::scheduler::PushError::Full => S1::IngressFull,
             _ => S1::SessionNotOpen,
         };
-        let r = orders::EdgeRefusal {
-            ref_template: ironsbe_core::header::MessageHeader::wrap(payload, 0).template_id,
-            req_ref,
-            cl_ord_id: 0,
-            order_id: 0,
-            reason,
-        };
+        let r = orders::refusal(payload, req_ref, reason);
         if let Ok(f) = render::edge_reject(&r) {
             let _ = self.send(f).await;
         }
@@ -462,13 +456,7 @@ impl ConnTask {
         limiter
             .order_entry(account, client)
             .err()
-            .map(|_| orders::EdgeRefusal {
-                ref_template: template,
-                req_ref,
-                cl_ord_id: 0,
-                order_id: 0,
-                reason: S1::RateLimited,
-            })
+            .map(|_| orders::refusal(payload, req_ref, S1::RateLimited))
     }
 
     /// The frame of `r`; a report refused for an unknown scale is counted
