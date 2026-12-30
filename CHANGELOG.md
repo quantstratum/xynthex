@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.103] - 2026-12-30
+
 ### Fixed
 
 - FIX and SBE: a connection opened just as a run's ports closed could stay open and silent behind the public venue's TLS
