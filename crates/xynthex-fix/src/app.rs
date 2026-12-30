@@ -53,6 +53,8 @@ pub(crate) mod s1 {
     pub const SESSION_LIMIT: &str = "SessionLimit";
     pub const INGRESS_FULL: &str = "IngressFull";
     pub const RUN_ENDED: &str = "RunEnded";
+    /// Another logon of the account took its session over (5.2 step 2a).
+    pub const SESSION_TAKEN_OVER: &str = "SessionTakenOver";
     pub const UNKNOWN_ACCOUNT: &str = "UnknownAccount";
     pub const NOT_EXTERNAL: &str = "NotExternal";
 }
@@ -673,6 +675,8 @@ impl FixApp {
                     }
                     let s1 = match e {
                         PushError::Closed => EdgeS1::RunEnded,
+                        // Its close is taken: sending again cannot help.
+                        PushError::Producer => EdgeS1::SessionNotOpen,
                         _ => EdgeS1::IngressFull,
                     };
                     let rejected = crate::inbound::Rejected {

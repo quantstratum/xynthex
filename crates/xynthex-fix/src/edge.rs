@@ -593,6 +593,7 @@ async fn session_loop(
         }
         let mut refreshed = false;
         let mut answered = false;
+        let mut taken_over = false;
         while let Some(item) = blocked
             .take()
             .or_else(|| answer.pop_front())
@@ -620,6 +621,9 @@ async fn session_loop(
             let catalog = FixApp::catalog_of(live);
             let report = match item {
                 Held::Live(record) => {
+                    // The last record a taken over session hears (S6 item 3).
+                    taken_over |= live.gateway.taken_over()
+                        && matches!(record.output, VenueOutput::SessionClosed { session, .. } if session.0 == me);
                     note_own_order(live, &record, me);
                     count_defects(app, &record);
                     render(
@@ -645,6 +649,20 @@ async fn session_loop(
             if let Some(report) = report {
                 send(connection, &report).await;
             }
+        }
+        // Another logon took the session over (5.2 step 2a): the client is
+        // told and logged out, or it would go on sending to a closed session
+        // and hold its CompID (QA P44).
+        if taken_over {
+            while let Ok(report) = inbox.try_recv() {
+                send(connection, &report).await;
+            }
+            listing.close();
+            let _ = connection
+                .logout_with_text(crate::app::s1::SESSION_TAKEN_OVER)
+                .await;
+            connection.wait_closed().await;
+            return;
         }
         if ended {
             while let Ok(report) = inbox.try_recv() {

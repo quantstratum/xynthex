@@ -26,6 +26,7 @@ import {
 import type { OrderSide, PositionSide, Tif, TriggerOp, TriggerSource } from '../wire/orders';
 import { closesLeg, legFor, namesLeg } from './legs';
 import { TpSlFields } from './TpSl';
+import { rejectText as orderRejectText } from './rejects';
 import { cancelText, rejectText } from './triggerText';
 import {
   acrossShort,
@@ -178,9 +179,14 @@ export function restingText(orders: OrdersClient, clOrdId: bigint, session: numb
   );
   // Accepted, and no end reported (the view may follow the report): resting.
   if (end === undefined) return 'Trigger resting at the venue';
-  return end.what === 'fired'
-    ? 'The trigger fired: its child order was sent'
-    : `The trigger was ${cancelText(end.reason ?? '')}`;
+  if (end.what !== 'fired') return `The trigger was ${cancelText(end.reason ?? '')}`;
+  // The child keeps the trigger's client id: refused, it is in the history (QA N165).
+  const child = a
+    .orderHistory()
+    .find((h) => h.status === 'rejected' && h.clOrdId === clOrdId && h.session === session);
+  if (child === undefined) return 'The trigger fired: its child order was sent';
+  const { text } = orderRejectText(child.reason ?? '');
+  return `The trigger fired; its order was rejected${text === '' ? '' : `: ${text.charAt(0).toLowerCase()}${text.slice(1)}`}`;
 }
 
 /** The ticket's preview line: the level against the source now, and the child's notional. */
@@ -357,6 +363,7 @@ export function StopTab({
   useAccountKey(orders, 'session');
   useAccountKey(orders, 'positions');
   useAccountKey(orders, 'triggers');
+  useAccountKey(orders, 'events');
   const id = useId();
   const [open, setOpen] = useState(false);
   const [ownKind, setOwnKind] = useState<StopKind>('stopMarket');
@@ -413,6 +420,14 @@ export function StopTab({
         (blank
           ? `Enter a trigger and a ${i.kind === 'Option' ? 'contract count' : 'quantity'}`
           : ticket));
+  // The confirm is about the order it was asked for: one that changes since,
+  // by a control of the ticket too (its side, its leg), closes it (QA N167).
+  const asked = [kind, side, leg, source, level, price, tif, qty, reduceOnly].join('|');
+  const [askedFor, setAskedFor] = useState(asked);
+  if (askedFor !== asked) {
+    setAskedFor(asked);
+    setConfirm(null);
+  }
   const now =
     market === undefined || typeof ticket === 'string'
       ? null

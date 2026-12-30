@@ -46,12 +46,19 @@ function plainDecimal(d: string): string {
   return d.includes('.') ? d.replace(/0+$/, '').replace(/\.$/, '') : d;
 }
 
-/** The query's tokens: split on spaces and dashes, upper case, empty ones dropped. */
+/**
+ * The query's tokens: split on spaces, dashes and slashes, upper case,
+ * empty ones dropped. A strike is read as the chain writes it (QA N168):
+ * `1,300.00` is `1300`, and `1300C` the strike and its side.
+ */
 export function searchTokens(query: string): string[] {
   return query
     .toUpperCase()
-    .split(/[\s\-–—]+/)
-    .filter((t) => t !== '');
+    .replace(/(\d),(?=\d)/g, '$1')
+    .replace(/(^|[\s\-–—/])(\d+(?:\.\d+)?)([CP])(?=$|[\s\-–—/])/g, '$1$2 $3')
+    .split(/[\s\-–—/]+/)
+    .filter((t) => t !== '')
+    .map((t) => (/^\d+\.\d+$/.test(t) ? plainDecimal(t) : t));
 }
 
 /**
@@ -63,6 +70,8 @@ export function searchTokens(query: string): string[] {
  */
 export function instrumentWords(i: Instrument): string[] {
   const words = i.symbol.toUpperCase().split(/[\s-]+/);
+  // The symbol typed without its dashes: `XYZUSDC`.
+  words.push(words.join(''));
   if (i.underlying !== undefined) words.push(i.underlying.toUpperCase());
   if (i.quote !== undefined) words.push(i.quote.toUpperCase());
   const kind = typeof i.kind === 'string' ? i.kind : null;

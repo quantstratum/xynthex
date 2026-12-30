@@ -8,6 +8,27 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.100] - 2026-12-30
+
+### Fixed
+
+- FIX: a session another logon of its account takes over (the web app's "Take over session") is now logged out, with
+  `Text` `SessionTakenOver`. It stayed connected, had every order refused `IngressFull` and kept its CompID busy. A
+  message sent while its session closes is refused `SessionNotOpen` (QA P44).
+- WebSocket: `closeSession` with no session open is answered `NotLoggedOn`; it had no answer (QA P45).
+- WebSocket: the `orderRejected` of a trigger's order names the trigger's instrument, side and leg. It said instrument 0,
+  so Order history showed XYZ-USDC (QA N164).
+- Stop ticket: a trigger that fired and whose order was rejected says so, and why (QA N165). The "Already across"
+  confirmation closes when the side, the source or any other field of the order changes (QA N167).
+- Option ticket: max loss and break-even are for the contracts the order opens, and "—" when it only closes a position
+  (QA N166).
+- Instrument search: finds a strike as the chain writes it (`1,300`, `1300C`) and a pair as `XYZ/USDC` or `XYZUSDC`
+  (QA N168).
+
+### Documentation
+
+- WebSocket: keeping `reqId` unique on a connection is up to the client; the server does not check it (QA P46).
+
 ## [1.2.99] - 2026-12-30
 
 ### Security

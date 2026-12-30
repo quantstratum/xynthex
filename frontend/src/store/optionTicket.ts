@@ -72,6 +72,23 @@ export function optionPreviewOfPremium(
 }
 
 /**
+ * The lots of an order that open a position, past the `held` lots (signed)
+ * its side closes first; none for an order that only closes. Its max loss
+ * and break-even are for these (QA N166).
+ */
+export function openingLots(
+  side: 'buy' | 'sell',
+  lots: bigint,
+  held: bigint,
+  closesOnly: boolean,
+): bigint {
+  if (closesOnly) return 0n;
+  const closable = side === 'buy' ? -held : held;
+  if (closable <= 0n) return lots;
+  return lots > closable ? lots - closable : 0n;
+}
+
+/**
  * A dated contract without its underlying, as its short name ends:
  * `29 Jan 1000-C` for an option, `25 Jun` for a future (QA N129, N130);
  * `null` for the spot book and the perpetual.

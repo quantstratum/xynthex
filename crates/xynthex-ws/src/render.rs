@@ -293,15 +293,24 @@ fn as_of(a: &AsOf, scale: &dyn CashScale) -> AsOfWire {
     }
 }
 
-/// A rejected new order has no order: the fields come from the request.
+/// A rejected new order has no order: the fields come from the request, and
+/// for a refused trigger child, which has none, from its trigger (QA N164).
 fn no_order(r: &Record, cl_ord_id: u64) -> AsOfWire {
     let q = r.request_ref.as_ref();
+    let t = r.trigger.map(|t| t.trigger);
     AsOfWire {
         order_id: Digits(0),
         cl_ord_id: Digits(cl_ord_id),
-        instrument: q.and_then(|q| q.instrument).map_or(0, |i| i.0),
-        side: q.and_then(|q| q.side).map_or("buy", side).to_owned(),
-        position_side: leg_name(q.and_then(|q| q.leg)),
+        instrument: q
+            .and_then(|q| q.instrument)
+            .or(t.map(|t| t.instrument))
+            .map_or(0, |i| i.0),
+        side: q
+            .and_then(|q| q.side)
+            .or(t.map(|t| t.side))
+            .map_or("buy", side)
+            .to_owned(),
+        position_side: leg_name(q.and_then(|q| q.leg).or(t.and_then(|t| t.leg))),
         cum_qty: Digits(0),
         cum_cash: Signed(0),
         leaves: Digits(0),

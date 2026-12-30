@@ -358,6 +358,19 @@ describe('70: the instrument search matches tokens', () => {
     expect(searchTokens(' - ')).toEqual([]);
   });
 
+  it('N168: takes a strike as the chain writes it, and a pair with a slash', () => {
+    expect(searchTokens('1,300')).toEqual(['1300']);
+    expect(searchTokens('1,300.50 p')).toEqual(['1300.5', 'P']);
+    expect(searchTokens('1300C')).toEqual(['1300', 'C']);
+    expect(searchTokens('XYZ/USDC')).toEqual(['XYZ', 'USDC']);
+    const puts = ['XYZ-20270105-1000-P', 'XYZ-20270326-1000-P'];
+    for (const q of ['1,000 P', '1000P', '1,000.00 put']) expect(found(q).sort()).toEqual(puts);
+    expect(found('XYZUSDC')).toEqual(['XYZ-USDC']);
+    // As with a dash: every contract is quoted in USDC, the pair comes first.
+    expect(found('xyz/usdc')).toEqual(found('xyz-usdc'));
+    expect(found('xyz/usdc')[0]).toBe('XYZ-USDC');
+  });
+
   it("an option's words come from its definition: kind, side, strike and expiry", () => {
     const w = instrumentWords(option(10, JAN05, '20270105', '1000', 'Call'));
     for (const x of [

@@ -98,6 +98,8 @@ pub struct OrderConn {
     /// A `closeSession` that came while the open was pending: the session
     /// closes right after it opens.
     close_after_open: Option<std::time::Duration>,
+    /// The connection's one session opened (it may have closed since).
+    opened: bool,
     view: Option<AccountView>,
     records: Option<Outbound<Arc<Record>>>,
     views: Option<Outbound<Arc<HeldCollateral>>>,
@@ -162,6 +164,7 @@ impl OrderConn {
             closing: None,
             close_taken: false,
             close_after_open: None,
+            opened: false,
             view: None,
             records: None,
             views: None,
@@ -283,11 +286,17 @@ impl OrderConn {
                 OrderAction::Snapshot { id, proof, greeks }
             }
             OrderClient::CloseSession {} => {
-                if self.session.is_some() && self.closing.is_none() && !self.close_taken {
-                    self.closing = Some((CloseReason::Logout, now + drain));
-                } else if self.session.is_none() && self.auth.is_none() && self.account.is_some() {
+                if self.session.is_some() {
+                    if self.closing.is_none() && !self.close_taken {
+                        self.closing = Some((CloseReason::Logout, now + drain));
+                    }
+                } else if self.auth.is_none() && self.account.is_some() && !self.opened {
                     // The open is pending: close it once it opens.
                     self.close_after_open = Some(drain);
+                } else {
+                    return OrderAction::Send(vec![Self::not_logged_on(
+                        &OrderClient::CloseSession {},
+                    )]);
                 }
                 OrderAction::Send(Vec::new())
             }
@@ -413,6 +422,7 @@ impl OrderConn {
                     xyz_quantum,
                 };
                 self.session = Some(s);
+                self.opened = true;
                 if let Some(drain) = self.close_after_open.take() {
                     self.closing = Some((CloseReason::Logout, tokio::time::Instant::now() + drain));
                 }

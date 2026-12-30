@@ -173,6 +173,24 @@ describe('66: a ticket confirm is compact and never covers the price or the quan
     expect(os.sent.some((m) => (m as { type: string }).type === 'placeTrigger')).toBe(false);
   });
 
+  it('N167: closes when the order it asked about changes: its side, or what it watches', () => {
+    ticket();
+    const ask = () => {
+      fireEvent.submit(screen.getByRole('form', { name: 'stop orders' }));
+      expect(screen.queryByRole('alertdialog')).toBeTruthy();
+    };
+    crossedStop();
+    ask();
+    fireEvent.change(screen.getByLabelText('trigger source'), { target: { value: 'mark' } });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    ask();
+    fireEvent.click(screen.getByText(/^Sell/));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    // Back on the side it asked about: not asked again by itself.
+    fireEvent.click(screen.getByText(/^Buy/));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('a fixed height that fits the rows it covers (measured at 1440, 1024 and 768 wide)', () => {
     // Over the order ticket: Notional (28 px), 6, GTC, 6 above Send: 58 px
     // from the preview's top to 6 px over Send; the shortcuts (25% to Max)
