@@ -169,6 +169,22 @@ carried; nothing outside the core sees them). The start and the initial
 values are recorded in the run's manifest, so they enter its scenario
 hash and run id, and a replay rebuilds them.
 
+**Mark and premium parameters.** The R-FULL presets, production's
+included, do not use every default of
+[economics.md](design/economics.md) sections 5 and 15.1. To repeat a mark
+or a predicted funding rate, use:
+
+| Parameter | Presets | Default in economics.md |
+|---|---|---|
+| Half life `h` of the basis average (futures and perpetual) | 60 s | 5 min |
+| `impact_qty` of the mark's impact prices | 1 lot | 10 lots |
+| `impact_qty` of the premium sample | 1 lot | 10 lots |
+| `mark.max_spread_bps`, the widest valid book | 300 bps | 100 bps |
+
+The clamps are the defaults: 5% of the index on a future, 3% on the
+perpetual. The mark is computed every second, and the premium is sampled
+every 60 s (every second in the `rm3` presets).
+
 Funding follows the simulated clock, not the run: the `seconds` and
 `short` presets fund the perpetual on the grid of its 8 hour interval,
 at 00:00, 08:00 and 16:00 UTC simulated (ECON 15.3). The perpetual's

@@ -255,6 +255,12 @@ pub struct Session {
     /// Requests waiting for a view, one at a time.
     pending: VecDeque<Request>,
     asked: bool,
+    /// The first request names instruments and the view it got was from
+    /// before the feed's first release of the run: asked again at a release
+    /// (QA P49).
+    awaits_release: bool,
+    /// A release passed on this connection.
+    released: bool,
     /// The hub took the connection's subscription.
     subscribed: bool,
     /// The snapshot being written and its view.
@@ -293,6 +299,8 @@ impl Session {
             release: Vec::new(),
             pending: VecDeque::new(),
             asked: false,
+            awaits_release: false,
+            released: false,
             subscribed: false,
             job: VecDeque::new(),
             view: None,
@@ -482,7 +490,7 @@ impl Session {
     }
 
     fn next_request(&mut self, out: &mut Vec<Action>) {
-        if !self.subscribed || self.asked || !self.job.is_empty() {
+        if !self.subscribed || self.asked || self.awaits_release || !self.job.is_empty() {
             return;
         }
         while let Some(r) = self.pending.front() {
@@ -517,6 +525,20 @@ impl Session {
     pub fn on_view(&mut self, view: Arc<ViewState>) -> Vec<Action> {
         let mut out = Vec::new();
         self.asked = false;
+        // The empty view from before the first release does not say which
+        // instruments exist: the request waits, and those after it behind
+        // it. A release that passed while the view was on its way is asked
+        // for at once.
+        if view.release_t.is_none()
+            && self
+                .pending
+                .front()
+                .is_some_and(|r| r.scope == Scope::Instruments)
+        {
+            self.awaits_release = !self.released;
+            self.next_request(&mut out);
+            return out;
+        }
         let Some(r) = self.pending.pop_front() else {
             return out;
         };
@@ -774,6 +796,10 @@ impl Session {
                     }
                 }
                 self.position = r;
+                self.released = true;
+                if std::mem::take(&mut self.awaits_release) {
+                    self.next_request(&mut out);
+                }
             }
             _ => self.release.push(m),
         }
@@ -937,6 +963,56 @@ mod tests {
             .collect()
     }
 
+    /// The view of a feed that has released, with no instruments.
+    fn released_view() -> ViewState {
+        ViewState {
+            feed_seq: 1,
+            release_t: Some(xynthex_types::SimTime(1)),
+            ..ViewState::default()
+        }
+    }
+
+    /// QA P49: at the start of a run the view is empty until the feed's
+    /// first release. A subscribe that names instruments waits for it, and
+    /// the requests after it behind it, instead of being refused
+    /// `UnknownInstrument`; after it, an unknown one is refused.
+    #[test]
+    fn a_subscribe_before_the_first_release_waits_for_it() {
+        let end = |k: u64| {
+            Arc::new(MdMessage::ReleaseEnd {
+                feed_seq: k,
+                release_t: xynthex_types::SimTime(k),
+            })
+        };
+        let named = |id: u32| {
+            let mut b = vec![0u8; 256];
+            let mut e = codec::SubscribeEncoder::wrap(&mut b, 0).expect("wrap");
+            e.set_request_id(id).set_scope(Scope::Instruments.wire());
+            {
+                let mut g = e.instruments_count(1).expect("group");
+                let mut x = g.next_entry().expect("encode").expect("an entry");
+                x.set_instrument(77);
+            }
+            let n = e.finish().expect("finish");
+            b.truncate(n);
+            b
+        };
+        let ask = vec![Action::View { feed: 1 }];
+        let mut s = session();
+        assert_eq!(s.on_frame(&named(1)), ask);
+        assert!(s.on_view(Arc::new(ViewState::default())).is_empty());
+        assert!(s.on_frame(&request(true, 2, Scope::Reference)).is_empty());
+        assert_eq!(s.on_hub(end(1)), ask, "asked again at the release");
+        let a = s.on_view(Arc::new(released_view()));
+        assert_eq!(answers(&a), vec![(7, 1)], "unknown once released");
+        assert_eq!(a.last(), ask.last(), "then the next request");
+        // The release passed while the empty view was on its way.
+        let mut s = session();
+        let _ = s.on_frame(&named(1));
+        assert!(s.on_hub(end(1)).is_empty());
+        assert_eq!(s.on_view(Arc::new(ViewState::default())), ask);
+    }
+
     /// An unsubscribe sent while its scope's subscribe
     /// waits for its view is applied after it, and acked after it.
     #[test]
@@ -952,7 +1028,7 @@ mod tests {
             assert_eq!(a, vec![Action::View { feed: 1 }]);
             // The unsubscribe waits: nothing yet.
             assert!(answers(&s.on_frame(&request(false, 2, scope))).is_empty());
-            let mut a = s.on_view(Arc::new(ViewState::default()));
+            let mut a = s.on_view(Arc::new(released_view()));
             a.extend(s.pump_all());
             assert_eq!(answers(&a), vec![(6, 1), (6, 2)], "{scope:?}");
             assert_eq!(

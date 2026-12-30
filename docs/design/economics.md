@@ -805,6 +805,9 @@ marks are published, and the last option marks stand for collateral.
   A side without enough depth has no impact price.
 - **Impact mid.** `(IBP + IAP) / 2` when both exist.
 
+The defaults of this section are not what the simulator's presets run
+with: `docs/deploy.md`, "The run", gives theirs.
+
 Smoothing uses an exponential moving average over valid samples, with a
 half-life `h`:
 

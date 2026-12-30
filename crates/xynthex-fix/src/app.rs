@@ -192,7 +192,7 @@ pub enum Listing {
     Released(BTreeMap<InstrumentId, Listed>),
     /// The hub answered: no such feed.
     UnknownFeed,
-    /// No answer within the bound.
+    /// No answer within the bound, or nothing released yet in the run.
     NoAnswer,
 }
 
@@ -210,6 +210,9 @@ impl<O: Send + Sync> ViewSource for xynthex_gateway::hub::RequestSender<O> {
             return Listing::NoAnswer;
         }
         let view = match answer.recv_timeout(std::time::Duration::from_secs(1)) {
+            // Before the feed's first release of the run the view is empty
+            // and says nothing about which instruments exist (QA P49).
+            Ok(Some(view)) if view.release_t.is_none() => return Listing::NoAnswer,
             Ok(Some(view)) => view,
             Ok(None) => return Listing::UnknownFeed,
             Err(_) => return Listing::NoAnswer,
@@ -241,6 +244,7 @@ impl<O: Send + Sync> ViewSource for xynthex_gateway::hub::RequestSender<O> {
             return Definitions::NoAnswer;
         }
         match answer.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok(Some(view)) if view.release_t.is_none() => Definitions::NoAnswer,
             Ok(Some(view)) => Definitions::of(&view),
             Ok(None) => Definitions::UnknownFeed,
             Err(_) => Definitions::NoAnswer,
