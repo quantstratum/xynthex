@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.102] - 2026-12-30
+
 ### Fixed
 
 - Start of a run: in its first seconds, before the feed's first release, an instrument that exists was refused
