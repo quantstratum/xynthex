@@ -1626,6 +1626,16 @@ feed views (I19).
 | cancel on disconnect | the account default, unless the Logon carries `CancelOnDisconnect (20001)` `Y` or `N` |
 | heartbeat | `HeartBtInt (108)` from the client, bounded by the engine |
 
+**A burst (QA P42).** The engine hands application messages to
+`from_app` through a queue of 1,024 and closes the session when it is
+full, with no `Logout` and none of the answers. The edge therefore stops
+reading the socket while 512 messages of the session wait for their
+answer, and reads again at 256 (`pace.rs`). This is not the blocking that
+D5 (b) refuses (8.1): the pause lasts only while `from_app` answers what
+it already has, never for room in the ingress queue, so each message still
+gets its answer, `IngressFull` or `RateLimited` when it is over a limit.
+A client that writes a burst should read while it writes.
+
 **Close, keyed by connection (review H2).** IronFix reports some events
 with the `SessionId` of a live session that the event did not come
 from: a second concurrent Logon on a live CompID pair is refused before

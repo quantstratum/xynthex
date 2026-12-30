@@ -30,6 +30,7 @@ use crate::outbound::{
     Report, end_marker, gap_marker, needs_tick, record_instrument, render, render_edge_reject,
     replayed,
 };
+use crate::pace::{Pace, Paced};
 use ironfix_core::MsgType;
 use ironfix_engine::Connection;
 use xynthex_core::orders::{OrderCommand, Side};
@@ -248,8 +249,11 @@ impl FixEdge {
     {
         let registry = Arc::clone(&self.registry);
         let app = Arc::clone(&self.app);
+        let pace = Arc::new(Pace::default());
+        let stream = Paced::new(stream, Arc::clone(&pace));
         let context = Context {
             peer,
+            pace: Arc::clone(&pace),
             ..Context::default()
         };
         CONNECTION
@@ -263,6 +267,8 @@ impl FixEdge {
                         ConnectionEnd::HandshakeFailed
                     }
                     (Ok(connection), opened) => {
+                        let connection = Arc::new(connection);
+                        pace.attach(&connection);
                         let live = CONNECTION.with(|c| c.borrow_mut().live.take());
                         match live {
                             Some((live, inbox)) => {

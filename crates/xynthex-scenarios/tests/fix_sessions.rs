@@ -1568,6 +1568,76 @@ fn fix_d_limit_market_ioc_fok() {
     );
 }
 
+/// QA P42: orders written in one burst, the first behind the Logon itself,
+/// each get their answer (an `8`: accepted, or `IngressFull` over the
+/// session's 256 in flight), and the session goes on. Past 1,024 the engine
+/// closed it with no Logout and no answer, with some of the orders live. The
+/// view does not answer at first, so the first order holds the ones behind.
+#[test]
+fn fix_a_burst_is_answered_in_full() {
+    const N: u64 = 5_000;
+    let h = Harness::new(1, Duration::from_secs(10), false);
+    let latch = Arc::clone(&h.latch);
+    latch.close();
+    let (answers, full, end) = rt().block_on(async {
+        let (c, task) = connect(&h);
+        let (mut reader, mut writer) = tokio::io::split(c.io);
+        let mut burst = logon(CLIENT_A, 1, &[], SECRET, true);
+        for n in 1..=N {
+            let mut body = d(&n.to_string(), "1", "1", "2", Some("0.05"), None);
+            body.push((60, "20261112-10:00:00".into()));
+            burst.extend(frame("D", CLIENT_A, n + 1, &body));
+        }
+        let writing = tokio::spawn(async move {
+            writer.write_all(&burst).await.unwrap();
+            writer
+        });
+        tokio::task::spawn_blocking(move || {
+            latch.wait_entered(1);
+            // Time for a server that does not hold its reads to read past
+            // the engine's queue; one that does passes whatever the wait.
+            std::thread::sleep(Duration::from_millis(500));
+            latch.open();
+        });
+        let mut answers = std::collections::BTreeSet::new();
+        let mut full = 0;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while answers.len() < usize::try_from(N).unwrap() {
+            let n = tokio::time::timeout(Duration::from_secs(30), reader.read(&mut chunk))
+                .await
+                .expect("the server answered")
+                .unwrap();
+            assert!(n > 0, "closed after {} answers", answers.len());
+            buf.extend_from_slice(&chunk[..n]);
+            while let Some(end) = find_end(&buf) {
+                let frame: Vec<u8> = buf.drain(..end).collect();
+                let text = String::from_utf8(frame).unwrap();
+                let field = |tag: &str| {
+                    text.split('\x01')
+                        .find_map(|f| f.strip_prefix(tag)?.strip_prefix('='))
+                };
+                if field("35") == Some("8") {
+                    let cl: u64 = field("11").unwrap().parse().unwrap();
+                    assert!(answers.insert(cl), "{cl} answered twice");
+                    full += u64::from(field("58") == Some("IngressFull"));
+                }
+            }
+        }
+        let mut writer = writing.await.unwrap();
+        writer
+            .write_all(&frame("5", CLIENT_A, N + 2, &[]))
+            .await
+            .unwrap();
+        while reader.read(&mut chunk).await.unwrap_or(0) > 0 {}
+        (answers, full, task.await.unwrap())
+    });
+    assert_eq!(answers.first().zip(answers.last()), Some((&1, &N)));
+    assert_eq!(end, ConnectionEnd::Closed(CloseReason::Logout));
+    let tape = h.finish(1);
+    assert_eq!(u64::try_from(news(&tape).len()).unwrap() + full, N);
+}
+
 /// Edge rejects (fix_d_iceberg, fix_d_gtd, fix_d_day,
 /// fix_d_bad_clordid, fix_d_bad_price, fix_d_bad_qty,
 /// fix_d_account_mismatch, fix_d_not_in_feed, fix_d_symbol_id_mismatch):
