@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.99] - 2026-12-30
+
 ### Security
 
 - Google sign in: the callback now answers 400 unless the same browser started the sign in. Before, a link made from
