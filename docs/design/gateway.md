@@ -2026,7 +2026,7 @@ refreshed from the hub (`HubRequest::View`, bounded at one wall second) on
 a miss, and only an answer makes an instrument unknown:
 - an inbound `D`, `F` or `G` whose instrument the catalog lacks after a
   refresh is rejected `UnknownInstrument` if the hub answered; if it did
-  not, it is refused `IngressFull` (the venue could not be asked; the
+  not, or the feed has released nothing yet in the run (QA P49), it is refused `IngressFull` (the venue could not be asked; the
   client may send it again), untaped either way;
 - a record whose instrument the catalog lacks is held and retried every
   100 ms; it is never rendered with a guessed tick. Only that one record
@@ -3085,6 +3085,15 @@ The same rules on SBE and WS, after Option-Chain-OrderBook-FrontEnd.md
   stale; the client reconnects with backoff, jitter and a cap, and
   replays its desired subscription set on every open, so reconnect and
   resync share one path;
+- in the first seconds of a run a feed has released nothing yet and its
+  view is empty, which does not say that an instrument does not exist
+  (QA P49). A WS or SBE subscribe that names instruments waits for the
+  first release, and the connection's later requests wait behind it; the
+  answer and the snapshots come then. REST answers 503
+  `IngressFull:hub` for an instrument, and FIX refuses `IngressFull`
+  an order or a security list request, as when the hub does not answer:
+  the client asks again. `UnknownInstrument` is only said after a
+  release;
 - the server never sends a gap on a live TCP or WS connection: the hub
   drops a connection instead of dropping a message (section 8.3). A gap
   therefore means a client bug or a server bug, and the resync makes
@@ -3369,8 +3378,9 @@ and keeps a slot for it beside the interactive sessions.
 
 Errors are HTTP 400, 401 (`NotAuthorized`), 404 (`UnknownInstrument`
 in the view) and 503 (`IngressFull:hub`: the hub's request channel is
-full, it did not answer in time, or the feed's view is being
-resubscribed after its queue was dropped; `RunEnded:sealing` or
+full, it did not answer in time, the feed's view is being
+resubscribed after its queue was dropped, or the feed has released
+nothing yet in the run; `RunEnded:sealing` or
 `RunEnded` instead when there is no view because the run is over), with
 `{"reason":name}` from S1.
 

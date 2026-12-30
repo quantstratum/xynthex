@@ -441,9 +441,25 @@ impl Session {
         }
     }
 
+    /// The next request names instruments and the feed has not released
+    /// yet: the empty view does not say which exist, so it waits for the
+    /// first release, and the requests after it wait behind it (QA P49).
+    fn awaits_first_release(&self) -> bool {
+        matches!(
+            self.deferred.front(),
+            Some(Client::Subscribe {
+                scope: Scope::Instruments,
+                ..
+            })
+        ) && self.mirror.as_ref().is_some_and(|m| !m.released())
+    }
+
     /// Serve the deferred requests if the mirror is at a release boundary.
     fn serve(&mut self, out: &mut Vec<Action>) {
         while self.job.is_empty() && self.mirror.as_ref().is_some_and(Mirror::at_boundary) {
+            if self.awaits_first_release() {
+                return;
+            }
             let Some(req) = self.deferred.pop_front() else {
                 return;
             };
@@ -790,6 +806,72 @@ mod tests {
             instruments: BTreeMap::from([(PERP, view)]),
             ..ViewState::default()
         }
+    }
+
+    /// QA P49: at the start of a run the view is empty until the feed's
+    /// first release. A subscribe that names instruments waits for it, and
+    /// the requests after it behind it, instead of being refused
+    /// `UnknownInstrument`; after it, an unknown one is refused.
+    #[test]
+    fn a_subscribe_before_the_first_release_waits_for_it() {
+        let tokens = Tokens::new([("op".to_owned(), Role::Operator { feed: 1 })]).expect("tokens");
+        let mut session = Session::new(
+            SessionConfig {
+                heartbeat_ms: 1_000,
+                snapshot_part_levels: 16,
+                trades_kept: 10,
+                run: RunInfo {
+                    run_id: "r".to_owned(),
+                    cash_decimals: 6,
+                    xyz_quantum: Published::new("0.001").expect("decimal"),
+                    clock: None,
+                    economics: None,
+                    funding: None,
+                },
+            },
+            Arc::new(tokens),
+        );
+        let _ = session.on_client(r#"{"type":"hello","protocol":1,"token":"op"}"#);
+        let _ = session.on_snapshot(ViewState::default());
+        for ask in [
+            r#"{"type":"subscribe","id":1,"scope":"instruments","instruments":[1]}"#,
+            r#"{"type":"subscribe","id":2,"scope":"instruments","instruments":[77]}"#,
+        ] {
+            assert!(session.on_client(ask).is_empty());
+        }
+        let spec = state().instruments[&PERP].spec.clone();
+        assert!(
+            session
+                .on_hub(Arc::new(MdMessage::Definition {
+                    def_seq: 1,
+                    event_t: SimTime(1),
+                    spec,
+                }))
+                .is_empty()
+        );
+        let mut actions = session.on_hub(Arc::new(MdMessage::ReleaseEnd {
+            feed_seq: 1,
+            release_t: SimTime(2),
+        }));
+        actions.extend(session.pump_all());
+        let answers: Vec<(String, u64)> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Send(f) => {
+                    let v: serde_json::Value = serde_json::from_str(&f.to_json()).ok()?;
+                    let name = v["reason"].as_str().or(v["type"].as_str())?.to_owned();
+                    Some((name, v["id"].as_u64()?))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            vec![
+                ("subscribed".to_owned(), 1),
+                ("UnknownInstrument".to_owned(), 2)
+            ]
+        );
     }
 
     /// QA batch 2, bug C: a subscribe between two funding events showed

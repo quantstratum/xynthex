@@ -2001,6 +2001,13 @@ fn instrument_or_404(m: &Mirror, id: u32) -> Result<InstrumentId, Rejection> {
     let id = InstrumentId(id);
     if m.state().instruments.contains_key(&id) {
         Ok(id)
+    } else if !m.released() {
+        // The first seconds of a run: the feed has released nothing, so the
+        // instrument is not known to be missing (QA P49).
+        Err(Box::new(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &hub_unavailable().text(),
+        )))
     } else {
         Err(Box::new(error(StatusCode::NOT_FOUND, "UnknownInstrument")))
     }
@@ -2494,6 +2501,12 @@ async fn rest_candles(
                     cut: Cut::default(),
                 };
                 return Ok((None, key.clone(), page, extra, view.applied_t(), 0));
+            }
+            if !view.mirror().released() {
+                return Err(Box::new(error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &s.hub_refusal(),
+                )));
             }
             return Err(Box::new(error(StatusCode::NOT_FOUND, "UnknownInstrument")));
         };

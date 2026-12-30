@@ -367,6 +367,13 @@ impl Mirror {
         &self.state
     }
 
+    /// The feed has released: before its first release of the run the view
+    /// is empty, and says nothing about which instruments exist (QA P49).
+    #[must_use]
+    pub const fn released(&self) -> bool {
+        self.state.release_t.is_some()
+    }
+
     /// True between two releases: a snapshot may be served now.
     #[must_use]
     pub const fn at_boundary(&self) -> bool {

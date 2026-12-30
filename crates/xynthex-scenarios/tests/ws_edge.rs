@@ -405,7 +405,11 @@ fn session_rules() {
     );
     let w = all!(s.on_client(r#"{"type":"hello","protocol":1,"token":"account-token"}"#));
     assert!(w[0].contains(r#""account":9"#) && w[0].contains(r#""cashDecimals":6"#));
-    let _ = s.on_snapshot(xynthex_gateway::feeds::ViewState::default());
+    let _ = s.on_snapshot(xynthex_gateway::feeds::ViewState {
+        feed_seq: 1,
+        release_t: Some(xynthex_types::SimTime(1)),
+        ..xynthex_gateway::feeds::ViewState::default()
+    });
     let r = texts(
         s.on_client(r#"{"type":"subscribe","id":4,"scope":"instruments","instruments":[77]}"#),
     );
@@ -435,7 +439,7 @@ fn session_rules() {
     assert!(all!(s.on_tick()).is_empty());
     assert_eq!(
         all!(s.on_tick()),
-        vec![r#"{"type":"heartbeat","feedSeq":"0","releaseT":"0"}"#.to_owned()]
+        vec![r#"{"type":"heartbeat","feedSeq":"1","releaseT":"1"}"#.to_owned()]
     );
 }
 
@@ -868,7 +872,20 @@ fn rest_answers_from_the_released_view() {
     assert_eq!(code, 200);
     assert_eq!(body["feedSeq"], json!("0"));
     assert_eq!(body["instruments"], json!([]));
-    assert_eq!(get("/api/v1/book/5", Some("operator-token")).0, 404);
+    // Nothing released yet: no answer about an instrument, never "unknown"
+    // (QA P49).
+    for path in [
+        "/api/v1/book/5",
+        "/api/v1/instruments/5",
+        "/api/v1/candles/5",
+    ] {
+        let (code, body) = get(path, Some("operator-token"));
+        assert_eq!(
+            (code, &body["reason"]),
+            (503, &json!("IngressFull:hub")),
+            "{path}"
+        );
+    }
     let (code, run) = get("/api/v1/run", Some("operator-token"));
     assert_eq!(code, 200);
     assert_eq!(run["cashDecimals"], json!(6));

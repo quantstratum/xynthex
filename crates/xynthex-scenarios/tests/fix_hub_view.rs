@@ -31,6 +31,14 @@ fn the_hub_view_source_answers_the_released_view() {
     let (mut sink, requests, inbox) = hub::inbox::<Out>(1024, 64);
     let hub_thread = hub::spawn(inbox, hub);
 
+    // Before the first release the view is empty: no answer, never a list
+    // without the instrument (QA P49).
+    assert_eq!(requests.listed(1), Listing::NoAnswer);
+    assert!(matches!(
+        requests.definitions(1),
+        xynthex_fix::Definitions::NoAnswer
+    ));
+
     // An edge thread asks as a connection task would, until the hub ends.
     let done = Arc::new(AtomicBool::new(false));
     let edge = {

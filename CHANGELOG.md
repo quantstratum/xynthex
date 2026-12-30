@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Start of a run: in its first seconds, before the feed's first release, an instrument that exists was refused
+  `UnknownInstrument`. A WebSocket or SBE subscribe that names instruments now waits for that release and is answered
+  then; REST answers 503 `IngressFull:hub` and FIX refuses `IngressFull`, so the client asks again (QA P49).
+
+### Documentation
+
+- `docs/deploy.md` gives the parameters the presets, production's included, use for the marks and the funding premium:
+  a 60 s half life and an impact quantity of 1 lot, not the defaults of `economics.md` (QA P48).
+
 ## [1.2.101] - 2026-12-30
 
 ### Fixed
