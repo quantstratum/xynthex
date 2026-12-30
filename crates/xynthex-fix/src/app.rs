@@ -32,6 +32,7 @@ use crate::dictionary::{
     ACCOUNT_REPORT_REQ_ID, CANCEL_ON_DISCONNECT, CASH_DECIMALS, FROM_ACCOUNT_SEQ, XYZ_QUANTUM,
 };
 use crate::edge::FixConfig;
+use crate::pace::Pace;
 
 /// FIX tags read from the Logon.
 const MSG_SEQ_NUM: u32 = 34;
@@ -93,6 +94,8 @@ pub(crate) struct Live {
     /// The logon's signed token, watched: its revocation wakes the
     /// connection task, which logs the session out (issue #26).
     pub(crate) revocation: Option<xynthex_gateway::auth::RevocationWatch>,
+    /// The pace of the connection's reads: `from_app` counts its answers.
+    pub(crate) pace: Arc<Pace>,
 }
 
 /// The `x` requests a session may have accepted and unanswered at once.
@@ -113,6 +116,8 @@ impl Live {
 pub(crate) struct Context {
     /// The connection's TCP peer, when the accept loop knows it.
     pub(crate) peer: Option<std::net::IpAddr>,
+    /// The pace of the connection's reads.
+    pub(crate) pace: Arc<Pace>,
     pub(crate) opened: Option<GatewaySession>,
     pub(crate) live: Option<(Arc<Live>, tokio::sync::mpsc::UnboundedReceiver<Report>)>,
 }
@@ -876,6 +881,9 @@ impl FixApp {
                     responses: std::sync::atomic::AtomicU64::new(0),
                     client,
                     revocation,
+                    pace: CONNECTION
+                        .try_with(|c| Arc::clone(&c.borrow().pace))
+                        .unwrap_or_default(),
                 });
                 self.live
                     .lock()
@@ -1016,8 +1024,17 @@ impl Application for FixApp {
         message: &RawMessage<'_>,
         session_id: &SessionId,
     ) -> Result<(), RejectReason> {
-        possible_duplicate(message)?;
-        self.on_app(message, session_id).await;
-        Ok(())
+        let live = self.live_of(session_id);
+        let answer = match possible_duplicate(message) {
+            Ok(()) => {
+                self.on_app(message, session_id).await;
+                Ok(())
+            }
+            Err(reason) => Err(reason),
+        };
+        if let Some(live) = live {
+            live.pace.answered();
+        }
+        answer
     }
 }
