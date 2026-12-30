@@ -694,34 +694,68 @@ impl FixpApplication for WatchingApp {
     }
 }
 
-/// Issue #26: revoking an API key terminates its open SBE order entry
-/// session at once with the reason `NotAuthorized:revoked` and closes it
-/// `Operator` on the tape; another key's session of the account stays
-/// until the account is revoked (a deleted guest); the revoked key cannot
-/// establish again.
-#[test]
-#[allow(clippy::too_many_lines)] // one live scenario
-fn sbe_revoked_key_terminates_its_session() {
-    use xynthex_gateway::auth::{
-        AccountRole, REVOKED_REASON, SignedTokenClaims, SignedTokenSigner, TokenKind,
-        default_scopes, now_unix_secs,
-    };
-    let signer = SignedTokenSigner::from_bytes(&[17_u8; 32]);
-    let verifier = signer.verifier();
-    let key = |jti: &str| {
-        signer
-            .sign(&SignedTokenClaims {
-                sub: "u".into(),
-                account_id: EXT.0,
-                role: AccountRole::MarketMaker,
-                kind: TokenKind::ApiKey,
-                exp: now_unix_secs() + 3_600,
-                jti: jti.into(),
-                scopes: default_scopes(),
-            })
-            .expect("sign")
-            .into_bytes()
-    };
+/// A live run with the account's two sessions allowed, for the server's own
+/// Terminates.
+struct Live {
+    registry: Arc<Registry>,
+    gate: GatedWall,
+    addr: std::net::SocketAddr,
+}
+
+impl Live {
+    async fn connect(
+        &self,
+        client: Arc<Watching>,
+        id: u8,
+        c: FixpCredentials,
+    ) -> Result<ironfix_engine::fixp::FixpConnection, ironfix_engine::fixp::FixpEngineError> {
+        let cfg = FixpConfig::builder()
+            .handshake_timeout(BOUND)
+            .build()
+            .expect("config");
+        let f = FixpInitiator::new(
+            WatchingApp(client),
+            cfg,
+            SessionId::from_bytes([id; 16]),
+            FlowType::Idempotent,
+        )
+        .with_credentials(c)
+        .connect(self.addr);
+        stepped(&self.gate, f).await
+    }
+
+    /// Until the client heard a message of template `t`.
+    async fn heard(&self, c: &Watching, t: u16) {
+        for _ in 0..MAX_STEPS {
+            if c.got.lock().expect("lock").iter().any(|f| template(f) == t) {
+                return;
+            }
+            self.gate.step();
+            tokio::time::sleep(POLL).await;
+        }
+        panic!("no template {t}");
+    }
+
+    /// The reason of the server's Terminate.
+    async fn terminated(&self, c: &Watching) -> String {
+        for _ in 0..MAX_STEPS {
+            if let Some(r) = c.terminated.lock().expect("lock").first() {
+                return r.clone();
+            }
+            self.gate.step();
+            tokio::time::sleep(POLL).await;
+        }
+        panic!("not terminated");
+    }
+}
+
+/// Runs `body` against a live run, waits for its sessions to close, stops
+/// it and gives the tape's outputs.
+#[allow(clippy::too_many_lines)] // the whole server
+fn with_live<F: std::future::Future<Output = ()>>(
+    verifier: xynthex_gateway::auth::SignedTokenVerifier,
+    body: impl FnOnce(Arc<Live>) -> F,
+) -> Vec<String> {
     let mut cfg = Rm2Config::short(7);
     cfg.duration = SimDuration::from_millis(NEVER).expect("ms");
     cfg.external = vec![ExternalAccount {
@@ -766,7 +800,7 @@ fn sbe_revoked_key_terminates_its_session() {
         },
         Arc::clone(&registry),
         Arc::new(Credentials::new([(EXT, SECRET.to_vec())]).expect("credentials")),
-        Some(verifier.clone()),
+        Some(verifier),
         Arc::new(|_| None),
     )
     .expect("edge");
@@ -796,87 +830,12 @@ fn sbe_revoked_key_terminates_its_session() {
         .enable_all()
         .build()
         .expect("rt");
-    let client_cfg = FixpConfig::builder()
-        .handshake_timeout(BOUND)
-        .build()
-        .expect("config");
-    let connect = |client: Arc<Watching>, id: u8, c: FixpCredentials| {
-        let cfg = client_cfg.clone();
-        let gate = gate.clone();
-        async move {
-            let f = FixpInitiator::new(
-                WatchingApp(client),
-                cfg,
-                SessionId::from_bytes([id; 16]),
-                FlowType::Idempotent,
-            )
-            .with_credentials(c)
-            .connect(addr);
-            stepped(&gate, f).await
-        }
-    };
-    // Until the client heard `SessionInfo` (110), or a Terminate.
-    let info = |c: &Arc<Watching>| {
-        let c = Arc::clone(c);
-        let gate = gate.clone();
-        async move {
-            for _ in 0..MAX_STEPS {
-                if c.got
-                    .lock()
-                    .expect("lock")
-                    .iter()
-                    .any(|f| template(f) == 110)
-                {
-                    return;
-                }
-                gate.step();
-                tokio::time::sleep(POLL).await;
-            }
-            panic!("no SessionInfo");
-        }
-    };
-    let terminated = |c: &Arc<Watching>| {
-        let c = Arc::clone(c);
-        let gate = gate.clone();
-        async move {
-            for _ in 0..MAX_STEPS {
-                if let Some(r) = c.terminated.lock().expect("lock").first() {
-                    return r.clone();
-                }
-                gate.step();
-                tokio::time::sleep(POLL).await;
-            }
-            panic!("not terminated");
-        }
-    };
-    rt.block_on(async {
-        let a = Arc::new(Watching::default());
-        let conn_a = connect(Arc::clone(&a), 1, creds(EXT.0, 2, &key("key-a")))
-            .await
-            .expect("A established");
-        info(&a).await;
-        let b = Arc::new(Watching::default());
-        let conn_b = connect(Arc::clone(&b), 2, creds(EXT.0, 2, &key("key-b")))
-            .await
-            .expect("B established");
-        info(&b).await;
-        assert_eq!(registry.sessions_of(EXT), 2);
-
-        verifier.revoke_jti("key-a");
-        assert_eq!(terminated(&a).await, REVOKED_REASON);
-        stepped(&gate, conn_a.wait_closed()).await;
-        assert!(!conn_b.is_closed(), "another key's session stays");
-        // The revoked key cannot establish again.
-        assert!(
-            connect(Arc::default(), 3, creds(EXT.0, 2, &key("key-a")))
-                .await
-                .is_err()
-        );
-
-        verifier.revoke_account(EXT);
-        assert_eq!(terminated(&b).await, REVOKED_REASON);
-        stepped(&gate, conn_b.wait_closed()).await;
+    let live = Arc::new(Live {
+        registry: Arc::clone(&registry),
+        gate: gate.clone(),
+        addr,
     });
+    rt.block_on(body(live));
     let closed = (0..MAX_STEPS).any(|_| {
         if registry.sessions_of(EXT) == 0 {
             return true;
@@ -891,11 +850,130 @@ fn sbe_revoked_key_terminates_its_session() {
     let run = driver.join().expect("driver");
     let _ = hub.join().expect("hub");
     edge.stop();
-    let operator_closes = run
-        .tape
-        .outputs
+    run.tape.outputs.iter().map(ToString::to_string).collect()
+}
+
+/// Issue #26: revoking an API key terminates its open SBE order entry
+/// session at once with the reason `NotAuthorized:revoked` and closes it
+/// `Operator` on the tape; another key's session of the account stays
+/// until the account is revoked (a deleted guest); the revoked key cannot
+/// establish again.
+#[test]
+fn sbe_revoked_key_terminates_its_session() {
+    use xynthex_gateway::auth::{
+        AccountRole, REVOKED_REASON, SignedTokenClaims, SignedTokenSigner, TokenKind,
+        default_scopes, now_unix_secs,
+    };
+    let signer = SignedTokenSigner::from_bytes(&[17_u8; 32]);
+    let verifier = signer.verifier();
+    let key = |jti: &str| {
+        signer
+            .sign(&SignedTokenClaims {
+                sub: "u".into(),
+                account_id: EXT.0,
+                role: AccountRole::MarketMaker,
+                kind: TokenKind::ApiKey,
+                exp: now_unix_secs() + 3_600,
+                jti: jti.into(),
+                scopes: default_scopes(),
+            })
+            .expect("sign")
+            .into_bytes()
+    };
+    let revoker = verifier.clone();
+    let outputs = with_live(verifier, |live| async move {
+        let a = Arc::new(Watching::default());
+        let conn_a = live
+            .connect(Arc::clone(&a), 1, creds(EXT.0, 2, &key("key-a")))
+            .await
+            .expect("A established");
+        live.heard(&a, 110).await;
+        let b = Arc::new(Watching::default());
+        let conn_b = live
+            .connect(Arc::clone(&b), 2, creds(EXT.0, 2, &key("key-b")))
+            .await
+            .expect("B established");
+        live.heard(&b, 110).await;
+        assert_eq!(live.registry.sessions_of(EXT), 2);
+
+        revoker.revoke_jti("key-a");
+        assert_eq!(live.terminated(&a).await, REVOKED_REASON);
+        stepped(&live.gate, conn_a.wait_closed()).await;
+        assert!(!conn_b.is_closed(), "another key's session stays");
+        // The revoked key cannot establish again.
+        assert!(
+            live.connect(Arc::default(), 3, creds(EXT.0, 2, &key("key-a")))
+                .await
+                .is_err()
+        );
+
+        revoker.revoke_account(EXT);
+        assert_eq!(live.terminated(&b).await, REVOKED_REASON);
+        stepped(&live.gate, conn_b.wait_closed()).await;
+    });
+    let operator_closes = outputs
         .iter()
         .filter(|l| l.contains("SessionClosed") && l.contains("Operator"))
         .count();
     assert_eq!(operator_closes, 2, "both closed Operator");
+}
+
+/// QA P47: a session another logon of its account takes over (WS
+/// `openSession` with `takeover`) hears its `SessionClosed` and is
+/// terminated with the reason. It stayed connected, and nothing told the
+/// close from its own logout.
+#[test]
+fn sbe_a_taken_over_session_is_terminated() {
+    let verifier = xynthex_gateway::auth::SignedTokenSigner::from_bytes(&[17_u8; 32]).verifier();
+    let outputs = with_live(verifier, |live| async move {
+        let a = Arc::new(Watching::default());
+        let conn_a = live
+            .connect(Arc::clone(&a), 1, creds(EXT.0, 2, SECRET))
+            .await
+            .expect("A established");
+        live.heard(&a, 110).await;
+        let b = Arc::new(Watching::default());
+        let conn_b = live
+            .connect(Arc::clone(&b), 2, creds(EXT.0, 2, SECRET))
+            .await
+            .expect("B established");
+        live.heard(&b, 110).await;
+
+        let proof = Credentials::new([(EXT, SECRET.to_vec())])
+            .expect("credentials")
+            .authenticate(EXT, SECRET)
+            .expect("proof");
+        let pending = live
+            .registry
+            .logon_takeover(proof, None, || {})
+            .expect("a takeover");
+        assert_eq!(live.terminated(&a).await, "SessionTakenOver");
+        stepped(&live.gate, conn_a.wait_closed()).await;
+        assert!(
+            a.got
+                .lock()
+                .expect("lock")
+                .iter()
+                .any(|f| template(f) == 121),
+            "its SessionClosed came first"
+        );
+        assert!(!conn_b.is_closed(), "the other session stays");
+        let opened = stepped(
+            &live.gate,
+            tokio::task::spawn_blocking(move || pending.wait()),
+        )
+        .await
+        .expect("join");
+        assert!(matches!(
+            opened,
+            xynthex_gateway::registry::LogonOutcome::Opened(_)
+        ));
+        drop(opened);
+        conn_b.terminate("done").await.expect("terminate");
+    });
+    let logouts = outputs
+        .iter()
+        .filter(|l| l.contains("SessionClosed") && l.contains("Logout"))
+        .count();
+    assert_eq!(logouts, 2, "the taken over session and B's own");
 }

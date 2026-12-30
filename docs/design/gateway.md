@@ -471,11 +471,16 @@ session (section 8.4, D6).
    `open_wait` ended) pushes no open. The edge of a taken over session
    learns it from its `GatewaySession::taken_over`; the WS edge sends
    that session `sessionClosed` with `closeReason` `takenOver` (section
-   13.8.4), and the FIX edge writes what is queued and logs the client
-   out with `Text` `SessionTakenOver` (QA P44), while the report in the
+   13.8.4), the FIX edge writes what is queued and logs the client out with
+   `Text` `SessionTakenOver` (QA P44), and the SBE edge sends
+   `SessionClosed` (121) with `closeReason` 0 `Logout`, then Terminate
+   with the reason `SessionTakenOver` (QA P47), while the report in the
    store and a later recovery say `logout`, the core's reason. The
    cancels of its orders go to the account's live sessions (S6 item 3);
-   the client reads them with `U1` when it logs on again. Without the flag nothing changes.
+   the client reads them with a recovery (FIX `U1`, SBE
+   `ReportReplayRequest`) when it logs on again. A message sent while
+   the session is being closed may get no answer: the same recovery says
+   whether it was taken. Without the flag nothing changes.
 3. The edge pushes `SessionOpen { account, cancel_on_disconnect }` with
    `from = PendingSession { account }` and a registry `trace`.
 4. The driver admits it as a class 0 input at `t_adm`, with no latency
@@ -3004,6 +3009,7 @@ was admitted and never dispatched (section 4.3) gets an `EdgeReject`
 | transport lost without Terminate | `on_closed` with no earlier end event | `Disconnect` |
 | outbound queue full | the edge stops sending, calls `terminate("slow consumer")` | `SlowConsumer` |
 | operator closes the session | `terminate("operator")` | `Operator` |
+| another logon of the account takes the session over (5.2 step 2a) | `SessionClosed` (121), then `terminate("SessionTakenOver")` | `Logout`, pushed by the registry |
 | run sealed | `RunEnded`, then `terminate("run ended")` | none: nothing is dispatched after a stop (section 5.5) |
 
 The close is keyed by connection: the edge pushes the one `SessionClose`
