@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Documentation
+
+- The OpenAPI document declares, for every route, the 502 and 504 the public venue answers while the server is not up,
+  as for a few seconds at every run change: `{"error":"gateway unavailable"}`, with `error` and not `reason`.
+  `docs/user/web-accounts.md` says what to do with it (QA N169).
+
 ## [1.2.102] - 2026-12-30
 
 ### Fixed

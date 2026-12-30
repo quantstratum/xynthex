@@ -60,6 +60,12 @@ written) and `detail` (what it takes; for people, do not match on it). An order 
 client id in a path that is not a `u64` is such a 400, and so is an instrument id that is \
 not a `u32` (candles also take a symbol, so there it is 404 `UnknownInstrument`). A body \
 over 2 MB is 413 `Unsupported` with `param` `body`; an unknown path is an empty 404.\n\n\
+**The server not answering.** On the public venue a proxy stands in front of the server. \
+While the server is not up (for a few seconds at every run change, and during a deploy) \
+the proxy answers any route itself, with 502, or 504 when the server did not answer in \
+time, and the body `{\"error\": \"gateway unavailable\"}`: `error`, not `reason`. Repeat a \
+read after a second or two. For an order it does not say whether the venue took it: look \
+it up by its `clOrdId` before you send it again.\n\n\
 **Rate limits.** Every request counts against its token's account and its client \
 address (a public deployment allows 20 a second, 100 at once, per account; 50 and 250 \
 per address). Over a limit the answer is a 429 `RateLimited` with `Retry-After` in \
@@ -105,7 +111,7 @@ seconds: wait that long before the next request.";
         crate::server::rest_openapi,
     ),
     // The parameters' named schemas are not collected from `IntoParams`.
-    components(schemas(shapes::ErrorBody, InstrumentsFilter, Timeframe)),
+    components(schemas(shapes::ErrorBody, shapes::GatewayUnavailable, InstrumentsFilter, Timeframe)),
     tags(
         (name = "Run", description = "The run's phase, clock, speed and constants."),
         (name = "Instruments", description = "Instrument definitions of your feed."),
@@ -143,6 +149,7 @@ impl Modify for Header {
                 .build(),
         ]);
         rate_limited(doc);
+        gateway_unavailable(doc);
         let components = doc.components.get_or_insert_with(Default::default);
         components.add_security_scheme(
             BEARER,
@@ -218,6 +225,49 @@ fn rate_limited(doc: &mut utoipa::openapi::OpenApi) {
             op.responses
                 .responses
                 .insert("429".to_owned(), answer.clone().into());
+        }
+    }
+}
+
+/// Adds the 502 and 504 answers of the public venue's proxy to every
+/// operation (QA N169): it gives them while the server is not up, at every
+/// run change among others. Their body is the proxy's
+/// (`Docker/nginx.conf.template`), not an `ErrorBody`.
+fn gateway_unavailable(doc: &mut utoipa::openapi::OpenApi) {
+    use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder};
+    let answer = |description: &str| {
+        ResponseBuilder::new()
+            .description(description)
+            .content(
+                "application/json",
+                ContentBuilder::new()
+                    .schema(Some(Ref::from_schema_name("GatewayUnavailable")))
+                    .example(Some(serde_json::json!({"error": "gateway unavailable"})))
+                    .build(),
+            )
+            .build()
+    };
+    let down = answer(
+        "From the public venue's proxy: the server is not up, as for a few seconds at every \
+         run change. Try again after a second or two.",
+    );
+    let late = answer("From the public venue's proxy: the server did not answer in time.");
+    for item in doc.paths.paths.values_mut() {
+        for op in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.patch,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for (status, answer) in [("502", &down), ("504", &late)] {
+                op.responses
+                    .responses
+                    .insert(status.to_owned(), answer.clone().into());
+            }
         }
     }
 }
@@ -627,6 +677,15 @@ pub(crate) mod shapes {
         Digits, Digits128, FixingPoint, ForwardPoint, IndexPoint, Level, PreviousRun, Published,
     };
     use crate::wire_orders::{EquityPoint, TriggerRow};
+
+    /// The 502 or 504 of the public venue's proxy while the server does not
+    /// answer. It has no `reason`.
+    #[derive(ToSchema)]
+    pub(crate) struct GatewayUnavailable {
+        /// `gateway unavailable`.
+        #[schema(example = "gateway unavailable")]
+        error: String,
+    }
 
     /// An error answer.
     #[derive(ToSchema)]

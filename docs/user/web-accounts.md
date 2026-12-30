@@ -251,9 +251,12 @@ of these:
   connection's `welcome` has the new `runId`.
 - REST: reads answer 503 `RunEnded:sealing` while the run is closed and
   `RunEnded` after it; order requests answer 409 `RunEnded`.
-- `GET /api/v1/status`: `phase` turns `sealing`, then `ended`; the
-  server may not answer for a few seconds while the next run starts;
-  then a new `runId` comes with `phase` `starting`, then `live`.
+- `GET /api/v1/status`: `phase` turns `sealing`, then `ended`; then a
+  new `runId` comes with `phase` `starting`, then `live`.
+- Between the two runs the server is down for a few seconds, and every
+  `/api/v1` route, `status` included, answers 502 (or 504) with
+  `{"error":"gateway unavailable"}`: `error`, not `reason`. Try again
+  after a second or two.
 
 Then: wait for `phase` `live` (poll `/api/v1/status` every few seconds),
 reconnect, read `/api/v1/instruments` and your account view again (your
