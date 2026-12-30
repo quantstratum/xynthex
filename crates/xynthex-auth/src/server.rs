@@ -46,6 +46,10 @@ pub const MAX_API_KEY_TTL_SECS: u64 = 365 * 24 * 60 * 60;
 
 /// OAuth state expiration (10 minutes).
 const OAUTH_STATE_TTL_SECS: u64 = 10 * 60;
+/// Prefix of the cookie that ties a Google sign in to the browser that
+/// started it. The rest of the name is the start of the state, so two
+/// sign ins open at once in one browser do not take each other's cookie.
+const OAUTH_COOKIE: &str = "xynthex_oauth_";
 
 /// Google OAuth 2.0 client configuration.
 #[derive(Clone)]
@@ -433,7 +437,7 @@ async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
     summary = "Start the Google sign in",
     description = "Redirects the browser to Google (OpenID Connect, authorization code with PKCE). Open it in the browser, not from a script.",
     responses(
-        (status = 307, description = "Redirect to Google's consent screen.", headers(("Location" = String, description = "The Google authorization URL."))),
+        (status = 307, description = "Redirect to Google's consent screen.", headers(("Location" = String, description = "The Google authorization URL."), ("Set-Cookie" = String, description = "Ties the sign in to this browser for 10 minutes (HttpOnly, SameSite=Lax, Secure over HTTPS)."))),
         (status = 404, description = "Google sign in is not configured.", body = shapes::AuthError, example = json!({"error": "google login not configured"})),
         (status = 500, description = "The sign in state could not be stored.", body = shapes::AuthError, example = json!({"error": "failed to store oauth state"})),
     ),
@@ -463,7 +467,37 @@ async fn google_login(State(state): State<AppState>) -> Response {
         url_encode(&oauth_state),
         url_encode(&challenge),
     );
-    Redirect::temporary(&url).into_response()
+    let mut resp = Redirect::temporary(&url).into_response();
+    let cookie = oauth_cookie(&oauth_state, OAUTH_STATE_TTL_SECS, is_https(&state));
+    if let Some(Ok(val)) = cookie.as_deref().map(HeaderValue::from_str) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+/// The code verifier of the sign in `oauth_state` names, taken once, and
+/// only for the browser that started it. Without that check a link with
+/// someone else's code and state signs its reader in to that other account
+/// (QA P43; RFC 6749 10.12, RFC 9700 4.7). Another browser's request leaves
+/// the state in place for its owner.
+fn take_code_verifier(
+    db: &AuthDb,
+    headers: &HeaderMap,
+    oauth_state: &str,
+    now: u64,
+) -> Option<String> {
+    let name = oauth_cookie_name(oauth_state)?;
+    let own = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .any(|(n, v)| n == name && v == oauth_state);
+    if !own {
+        return None;
+    }
+    db.consume_oauth_state(oauth_state, now).ok().flatten()
 }
 
 /// What Google sends back.
@@ -503,7 +537,7 @@ struct GoogleUserInfo {
     params(GoogleCallbackQuery),
     responses(
         (status = 307, description = "Signed in (to `/`, with the session cookie) or cancelled (to `/?auth_error=cancelled`).", headers(("Location" = String, description = "`/` or `/?auth_error=cancelled`."), ("Set-Cookie" = String, description = "The session cookie, when signed in."))),
-        (status = 400, description = "No `code` or `state`, one given more than once, or an invalid or expired `state`.", body = shapes::AuthError, example = json!({"error": "invalid or expired oauth state"})),
+        (status = 400, description = "No `code` or `state`, one given more than once, or a `state` that is invalid, expired or from a sign in another browser started.", body = shapes::AuthError, example = json!({"error": "invalid or expired oauth state"})),
         (status = 403, description = "The Google account's email is not verified.", body = shapes::AuthError, example = json!({"error": "google email not verified"})),
         (status = 404, description = "Google sign in is not configured.", body = shapes::AuthError, example = json!({"error": "google login not configured"})),
         (status = 500, description = "The account or the session could not be stored.", body = shapes::AuthError, example = json!({"error": "user creation failed"})),
@@ -512,6 +546,7 @@ struct GoogleUserInfo {
 )]
 async fn google_callback(
     State(state): State<AppState>,
+    headers: HeaderMap,
     QueryArgs(q): QueryArgs<GoogleCallbackQuery>,
 ) -> Response {
     let Some(google) = &state.cfg.google else {
@@ -524,7 +559,7 @@ async fn google_callback(
         return json_err(StatusCode::BAD_REQUEST, "missing code or state");
     };
     let now = now_unix_secs();
-    let Ok(Some(code_verifier)) = state.db.consume_oauth_state(&oauth_state, now) else {
+    let Some(code_verifier) = take_code_verifier(&state.db, &headers, &oauth_state, now) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid or expired oauth state");
     };
 
@@ -589,6 +624,11 @@ async fn google_callback(
     let mut resp = Redirect::temporary("/").into_response();
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    // The sign in is over: its cookie goes.
+    let used = oauth_cookie(&oauth_state, 0, is_https(&state));
+    if let Some(Ok(val)) = used.as_deref().map(HeaderValue::from_str) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
     }
     resp
 }
@@ -1551,6 +1591,21 @@ fn is_https(state: &AppState) -> bool {
     state.cfg.public_url.starts_with("https://")
 }
 
+/// The name of the cookie of a sign in; `None` for a state too short to be
+/// one of ours.
+fn oauth_cookie_name(oauth_state: &str) -> Option<String> {
+    Some(format!("{OAUTH_COOKIE}{}", oauth_state.get(..16)?))
+}
+
+/// The cookie that ties a sign in to its browser; a `max_age` of 0 clears it.
+fn oauth_cookie(oauth_state: &str, max_age: u64, secure: bool) -> Option<String> {
+    let name = oauth_cookie_name(oauth_state)?;
+    let sec = if secure { "; Secure" } else { "" };
+    Some(format!(
+        "{name}={oauth_state}; Path=/auth/google; HttpOnly; SameSite=Lax; Max-Age={max_age}{sec}"
+    ))
+}
+
 fn build_session_cookie(token: &str, max_age: u64, secure: bool) -> String {
     let sec = if secure { "; Secure" } else { "" };
     format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{sec}")
@@ -1593,13 +1648,20 @@ mod tests {
     use tokio::net::TcpListener;
 
     async fn spawn_test_server() -> (String, SignedTokenSigner) {
+        let (base, signer, _) = spawn_with(None).await;
+        (base, signer)
+    }
+
+    async fn spawn_with(
+        google: Option<GoogleOAuthConfig>,
+    ) -> (String, SignedTokenSigner, AppState) {
         let db = AuthDb::open_in_memory().expect("db");
         let signer = SignedTokenSigner::from_bytes(&[7_u8; 32]);
         let cfg = AuthServerConfig {
             public_url: "http://127.0.0.1".to_owned(),
             serve_url: None,
             operator_token: Some("op-secret".to_owned()),
-            google: None,
+            google,
             guest_enabled: true,
             admin_emails: BTreeSet::new(),
             endpoints: PublicEndpoints {
@@ -1615,14 +1677,80 @@ mod tests {
             AppState::new(db, SignedTokenSigner::from_bytes(&[7_u8; 32]), cfg).expect("state");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
+        let served = state.clone();
         tokio::spawn(async move {
             let _ = axum::serve(
                 listener,
-                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+                router(served).into_make_service_with_connect_info::<SocketAddr>(),
             )
             .await;
         });
-        (format!("http://{addr}"), signer)
+        (format!("http://{addr}"), signer, state)
+    }
+
+    /// QA P43: the callback took any stored state, so a link with someone
+    /// else's code and state signed its reader in to that other account.
+    #[tokio::test]
+    async fn a_google_sign_in_ends_in_the_browser_that_started_it() {
+        let (base, _, state) = spawn_with(Some(GoogleOAuthConfig {
+            client_id: "client".to_owned(),
+            client_secret: "not-a-secret".to_owned(),
+            redirect_uri: "http://127.0.0.1/auth/google/callback".to_owned(),
+        }))
+        .await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client");
+        let mut started = Vec::new();
+        for _ in 0..2 {
+            let resp = client
+                .get(format!("{base}/auth/google/login"))
+                .send()
+                .await
+                .expect("login");
+            assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+            let to = resp.headers()[header::LOCATION].to_str().expect("str");
+            let (_, rest) = to.split_once("&state=").expect("state");
+            let oauth_state = rest.split('&').next().expect("state").to_owned();
+            let set = resp.headers()[header::SET_COOKIE].to_str().expect("str");
+            assert!(
+                set.ends_with("; Path=/auth/google; HttpOnly; SameSite=Lax; Max-Age=600"),
+                "{set}"
+            );
+            started.push((oauth_state, set.split(';').next().expect("pair").to_owned()));
+        }
+        let (theirs, own) = (&started[0], &started[1]);
+        // No cookie, the cookie of another sign in, and its value under the
+        // name of this one: refused before Google is asked.
+        let renamed = format!("{}={}", oauth_cookie_name(&theirs.0).expect("name"), own.0);
+        for cookie in [None, Some(&own.1), Some(&renamed)] {
+            let mut r = client.get(format!(
+                "{base}/auth/google/callback?code=c&state={}",
+                theirs.0
+            ));
+            if let Some(c) = cookie {
+                r = r.header(header::COOKIE, c);
+            }
+            let resp = r.send().await.expect("callback");
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let body: serde_json::Value = resp.json().await.expect("json");
+            assert_eq!(body["error"], "invalid or expired oauth state");
+        }
+        // The browser that started it, with both sign ins open: taken once,
+        // the refusals above having left it in place.
+        let mut headers = HeaderMap::new();
+        let both = format!("{}; {}", own.1, theirs.1);
+        headers.insert(header::COOKIE, both.parse().expect("cookie"));
+        let now = now_unix_secs();
+        for (oauth_state, _) in &started {
+            assert!(take_code_verifier(&state.db, &headers, oauth_state, now).is_some());
+            assert!(take_code_verifier(&state.db, &headers, oauth_state, now).is_none());
+        }
+        // Not a state of ours: no panic on a short or non ASCII one.
+        for odd in ["", "short", "ñññññññññññññññññ"] {
+            assert!(take_code_verifier(&state.db, &headers, odd, now).is_none());
+        }
     }
 
     /// QA N155: one address created 1,629 guests in twenty minutes.

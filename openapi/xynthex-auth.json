@@ -77,6 +77,12 @@
                   "type": "string"
                 },
                 "description": "The Google authorization URL."
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Ties the sign in to this browser for 10 minutes (HttpOnly, SameSite=Lax, Secure over HTTPS)."
               }
             }
           },
@@ -165,7 +171,7 @@
             }
           },
           "400": {
-            "description": "No `code` or `state`, one given more than once, or an invalid or expired `state`.",
+            "description": "No `code` or `state`, one given more than once, or a `state` that is invalid, expired or from a sign in another browser started.",
             "content": {
               "application/json": {
                 "schema": {
