@@ -42,6 +42,7 @@ use ironsbe_core::decoder::SbeDecoder;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc, oneshot};
 use xynthex_core::sessions::CloseReason;
+use xynthex_core::venue::VenueOutput;
 use xynthex_gateway::auth::{RevocationWatch, SignedTokenVerifier, TokenGrant, now_unix_secs};
 use xynthex_gateway::edge_limits::RateLimiter;
 use xynthex_gateway::outbound::OutboundState;
@@ -54,6 +55,10 @@ use xynthex_types::{AccountId, Decimal, InstrumentId};
 use crate::codec;
 use crate::orders::{self, OrderBookOfSession, Request};
 use crate::render;
+
+/// The reason of the Terminate of a session another logon of its account
+/// took over (gateway.md 5.2 step 2a), as the FIX `Text`.
+const SESSION_TAKEN_OVER: &str = "SessionTakenOver";
 
 /// The edge's settings (gateway configuration, 7.2 and 13).
 #[derive(Debug, Clone)]
@@ -578,6 +583,13 @@ impl ConnTask {
                     if !self.drain(&mut book, &mut outstanding).await {
                         transport_gone = true;
                     }
+                    // Another logon of the account took the session over
+                    // (5.2 step 2a): its `SessionClosed` says `Logout`, so
+                    // the Terminate says why (QA P47).
+                    if outstanding.closed && s.taken_over() {
+                        let _ = self.conn.terminate(SESSION_TAKEN_OVER).await;
+                        return;
+                    }
                 }
                 _ = tick.tick() => {
                     if self.registry.is_ended() {
@@ -629,6 +641,7 @@ impl ConnTask {
             if r.requesting_session == Some(s.id()) {
                 outstanding.answered(r.seq);
             }
+            outstanding.closed |= matches!(&r.output, VenueOutput::SessionClosed { session, .. } if *session == s.id());
             // After a failed send the records are still read (the close
             // waits on their answers), just not sent.
             if ok
@@ -650,6 +663,8 @@ impl ConnTask {
 struct Unanswered {
     count: u64,
     last: Option<u64>,
+    /// The session's own `SessionClosed` came: nothing more is answered.
+    closed: bool,
 }
 
 impl Unanswered {

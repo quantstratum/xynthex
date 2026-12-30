@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.101] - 2026-12-30
+
+### Fixed
+
+- SBE order entry: a session another logon of its account takes over is now terminated with the reason
+  `SessionTakenOver`, after its `SessionClosed`. It stayed connected, and nothing told the close from its own logout
+  (QA P47).
+
+### Documentation
+
+- A message sent while a session is being taken over may get no answer; a recovery says whether it was taken.
+
 ## [1.2.100] - 2026-12-30
 
 ### Fixed
