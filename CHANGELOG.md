@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Documentation
+
+- The OpenAPI document and `docs/user/web-accounts.md` say that on the direct port 8444 the 502 between runs has a plain
+  text body, not the JSON of port 443 (QA P51).
+
 ## [1.2.103] - 2026-12-30
 
 ### Fixed

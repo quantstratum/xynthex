@@ -255,8 +255,9 @@ of these:
   new `runId` comes with `phase` `starting`, then `live`.
 - Between the two runs the server is down for a few seconds, and every
   `/api/v1` route, `status` included, answers 502 (or 504) with
-  `{"error":"gateway unavailable"}`: `error`, not `reason`. Try again
-  after a second or two.
+  `{"error":"gateway unavailable"}`: `error`, not `reason`. On the direct
+  port 8444 the body is plain text (`Bad Gateway`), so go by the status.
+  Try again after a second or two.
 - FIX and SBE: a connection opened as the server goes down may be
   accepted and then closed with no answer to the logon. Connect again.
   Put a time limit on the logon too (5 to 10 seconds).
