@@ -471,8 +471,11 @@ session (section 8.4, D6).
    `open_wait` ended) pushes no open. The edge of a taken over session
    learns it from its `GatewaySession::taken_over`; the WS edge sends
    that session `sessionClosed` with `closeReason` `takenOver` (section
-   13.8.4), while the report in the store and a later recovery say
-   `logout`, the core's reason. Without the flag nothing changes.
+   13.8.4), and the FIX edge writes what is queued and logs the client
+   out with `Text` `SessionTakenOver` (QA P44), while the report in the
+   store and a later recovery say `logout`, the core's reason. The
+   cancels of its orders go to the account's live sessions (S6 item 3);
+   the client reads them with `U1` when it logs on again. Without the flag nothing changes.
 3. The edge pushes `SessionOpen { account, cancel_on_disconnect }` with
    `from = PendingSession { account }` and a registry `trace`.
 4. The driver admits it as a class 0 input at `t_adm`, with no latency
@@ -3408,8 +3411,10 @@ session per WS connection:
 - `newOrder`, `cancelOrder`, `replaceOrder`, `reportReplayRequest {from}`:
   the fields of 13.6.3, each one ingress item except the replay. Each
   carries a client `reqId`, a `u64` decimal string of the client's
-  choice, unique on the connection (the edge refuses anything else as
-  `Unsupported`), which comes back as the `reqRef` of the response
+  choice (the edge refuses anything else as `Unsupported`), which the
+  client keeps unique on the connection: the edge does not check that,
+  and two requests with one `reqId` get answers it cannot tell apart. It
+  comes back as the `reqRef` of the response
   reports and of an `edgeReject`;
 - the server sends the reports of 13.6.4 as JSON (`orderAccepted`,
   `fill`, `adlClose`, `liquidationStatus`, ...), with `acctSeq`, `seq`,
@@ -3436,7 +3441,8 @@ session per WS connection:
   `openSession` while one is pending is `SessionLimit` and a second
   account `subscribe` while one is pending `Unsupported`, as after their
   answers. A `closeSession` sent while the open is
-  pending closes the session right after it opens. After 64 hub wakes in
+  pending closes the session right after it opens; one with no session
+  open or pending is `NotLoggedOn`. After 64 hub wakes in
   a row the connection gives its tick and its snapshot or recovery step a
   turn, so a busy feed cannot starve the heartbeat.
   A recovery (`reportReplayRequest`) reads the account's store
@@ -3486,8 +3492,8 @@ Building the client showed what the list above left open:
   `cancelOrder {reqId, by, orderId, clOrdId}` (`"0"` for the field `by`
   does not name), `replaceOrder {reqId, by, orderId, clOrdId, price,
   qty}`, `reportReplayRequest {reqId, from}`, `closeSession {}`. `reqId`
-  is a decimal digit string the client chooses, unique on the
-  connection; it comes back as the `reqRef` of the response reports and
+  is a decimal digit string the client chooses and keeps unique on the
+  connection (the edge does not check it); it comes back as the `reqRef` of the response reports and
   of an `edgeReject`, whose `refTemplate` is the request's `type`.
 - Enumerated values are lower camel case names: `side` `buy`, `sell`;
   `ordType` `limit`, `market`; `tif` `gtc`, `ioc`, `fok`; `by`

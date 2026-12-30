@@ -2785,6 +2785,59 @@ fn fix_u1_replay_as_of() {
     drop(h.finish(3));
 }
 
+/// QA P44: a session another logon of its account takes over (WS
+/// `openSession` with `takeover`) is logged out with the reason. It stayed
+/// connected, had every order refused `IngressFull` and kept its CompID.
+#[test]
+fn fix_a_taken_over_session_is_logged_out() {
+    let h = Harness::new(1, Duration::from_secs(10), false);
+    let registry = Arc::clone(&h.registry);
+    rt().block_on(async {
+        let mut a = Trader::logon(&h, CLIENT_A).await;
+        a.send("D", &refs(&future("50", "1", "2", None))).await;
+        assert_eq!(a.next().await[&150], "0");
+        let proof = Credentials::new([(EXT, SECRET.as_bytes().to_vec())])
+            .unwrap()
+            .authenticate(EXT, SECRET.as_bytes())
+            .unwrap();
+        let pending = registry.logon_takeover(proof, None, || {}).unwrap();
+        let out = loop {
+            let m = a.c.recv().await.expect("a Logout");
+            if !matches!(m[&35].as_str(), "0" | "1") {
+                break m;
+            }
+        };
+        assert_eq!(
+            (out[&35].as_str(), out[&58].as_str()),
+            ("5", "SessionTakenOver")
+        );
+        a.bye().await;
+        let opened = tokio::task::spawn_blocking(move || pending.wait())
+            .await
+            .unwrap();
+        let xynthex_gateway::registry::LogonOutcome::Opened(other) = opened else {
+            panic!("the takeover opens")
+        };
+        // Once the other session ends the CompID logs on again.
+        drop(other);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while registry.sessions_of(EXT) > 0 {
+            assert!(std::time::Instant::now() < deadline, "the slot is freed");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let again = Trader::logon(&h, CLIENT_A).await;
+        again.bye().await;
+    });
+    assert_eq!(
+        closes(&h.finish(3)),
+        vec![
+            CloseReason::Logout,
+            CloseReason::Disconnect,
+            CloseReason::Logout
+        ]
+    );
+}
+
 /// fix_u1_unknown_instrument (12.8): the account's store holds the refusal
 /// of an order another protocol sent on an instrument that does not exist.
 /// The recovery writes it without `Symbol (55)` and goes on to its end, and

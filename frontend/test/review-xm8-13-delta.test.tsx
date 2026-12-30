@@ -337,6 +337,39 @@ describe('the Stop status matches session and client id', () => {
     expect(restingText(orders, 1n, 3)).toMatch(/cancelled/);
     expect(restingText(orders, 2n, 3)).toBe('Trigger no longer open');
   });
+
+  it('N165: a fired trigger whose order is refused says so, and why', () => {
+    const { orders, s } = session();
+    const refused = (acctSeq: number, owner: number) => ({
+      type: 'orderRejected',
+      ...base(acctSeq, owner),
+      orderId: '0',
+      clOrdId: '1',
+      instrument: 42,
+      side: 'sell',
+      cumQty: '0',
+      cumCash: '0',
+      leaves: '0',
+      status: 'rejected',
+      reason: 'BookRefused',
+      subCode: 0,
+      text: 'InsufficientLiquidity',
+    });
+    act(() => {
+      s.emit(snapshot(10, []));
+      s.emit({ type: 'triggerAccepted', ...base(1, 3), ...row, triggerId: '10', clOrdId: '1' });
+      s.emit({ type: 'triggerFired', ...base(2, 3), triggerId: '10', clOrdId: '1', qty: '10' });
+      s.emit(refused(3, 9));
+    });
+    // Another session's order 1 is not its child.
+    expect(restingText(orders, 1n, 3)).toBe('The trigger fired: its child order was sent');
+    act(() => {
+      s.emit(refused(4, 3));
+    });
+    expect(restingText(orders, 1n, 3)).toMatch(
+      /^The trigger fired; its order was rejected: not enough resting liquidity/,
+    );
+  });
 });
 
 describe('the seal poll', () => {

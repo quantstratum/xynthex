@@ -308,3 +308,59 @@ fn real_trigger_events_render_to_the_vectors() {
         );
     }
 }
+
+/// QA N164: a trigger child the venue refuses has no request of its own;
+/// its `orderRejected` names the instrument, side and leg of its trigger.
+/// It said instrument 0, a buy, whatever they were.
+#[test]
+fn a_refused_child_names_its_triggers_instrument() {
+    use xynthex_core::orders::{Owner, Side};
+    use xynthex_core::triggers::{PlaceTrigger, TriggerChild, TriggerId, TriggerOp, TriggerSource};
+    use xynthex_core::venue::VenueOutput;
+    use xynthex_gateway::reports::Record;
+    use xynthex_types::{AccountId, ClOrdId, InstrumentId, Lots, SessionId, SimTime, Ticks};
+    let record = Record {
+        acct_seq: 21,
+        seq: 340,
+        index: 2,
+        t: SimTime(1_806_048_000_000_000_000),
+        output: VenueOutput::Core(xynthex_core::outputs::CoreOutput::Rejected {
+            owner: Owner::Session(SessionId(3)),
+            cl_ord_id: ClOrdId(77),
+            reason: xynthex_core::outputs::RejectReason::NotActive,
+        }),
+        owner_session: 3,
+        requesting_session: None,
+        request_ref: None,
+        as_of: None,
+        position_side: None,
+        legs: None,
+        trigger: Some(xynthex_gateway::reports::OpenTrigger {
+            id: TriggerId(4),
+            owner_session: 3,
+            trigger: PlaceTrigger {
+                owner: Owner::Session(SessionId(3)),
+                account: AccountId(1),
+                cl_ord_id: ClOrdId(77),
+                instrument: InstrumentId(42),
+                side: Side::Sell,
+                qty: Lots(2),
+                source: TriggerSource::Last,
+                op: TriggerOp::AtOrBelow,
+                level: Ticks(100),
+                child: TriggerChild::Market,
+                reduce_only: false,
+                oco: None,
+                leg: Some(xynthex_core::ledger::PositionSide::Long),
+            },
+        }),
+        expired: false,
+    };
+    let frame = xynthex_ws::render::record(&record, false, &|_| None).expect("rendered");
+    let v = serde_json::to_value(&frame).expect("json");
+    assert_eq!(v["type"], "orderRejected");
+    assert_eq!(
+        (&v["instrument"], &v["side"], &v["positionSide"]),
+        (&42.into(), &"sell".into(), &"long".into())
+    );
+}

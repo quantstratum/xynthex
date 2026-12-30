@@ -114,6 +114,8 @@ export interface HistoryEntry {
   readonly t: bigint;
   readonly orderId: bigint;
   readonly clOrdId: bigint;
+  /** The session that client id belongs to: client ids restart in every session. */
+  readonly session?: number;
   readonly instrument: InstrumentId;
   readonly side: OrderSide | Unknown;
   readonly positionSide?: PositionSide;
@@ -1662,6 +1664,7 @@ export class AccountStore {
       t: m.t,
       orderId: m.orderId,
       clOrdId: m.clOrdId,
+      session: m.session,
       instrument: m.instrument,
       side: m.side,
       ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),

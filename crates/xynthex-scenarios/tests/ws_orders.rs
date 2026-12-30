@@ -642,6 +642,14 @@ fn scenario(heartbeat_ms: u32) {
         // The connection stays for market data after closeSession.
         assert!(until(&mut ws, &gate, "heartbeat").await["feedSeq"].is_string());
 
+        // A closeSession with no session open is answered (QA P45).
+        send(&mut ws, &gate, r#"{"type":"closeSession"}"#).await;
+        let refused = until(&mut ws, &gate, "edgeReject").await;
+        assert_eq!(
+            (&refused["refTemplate"], &refused["reason"]),
+            (&"closeSession".into(), &"NotLoggedOn".into())
+        );
+
         // A closeSession sent while the open is pending
         // closes the session right after it opens, not ignored.
         let (mut late, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))

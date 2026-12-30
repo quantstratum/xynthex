@@ -231,6 +231,53 @@ describe('86: a market option ticket the book fills in part', () => {
   });
 });
 
+describe('N166: max loss and break-even are for what the order opens', () => {
+  const BOOK: Level[] = [
+    { side: 'bid', price: '700', qty: '1' },
+    { side: 'bid', price: '600', qty: '9' },
+  ];
+  /** The ticket on Sell, with 2 calls held. */
+  const long2 = () => {
+    const t = ticket('Option', BOOK);
+    act(() => {
+      t.os.emit({ type: 'position', seq: '3', t: E, instrument: OPT, lots: '2' });
+    });
+    fireEvent.click(screen.getByText('Sell'));
+  };
+  const closes = () => {
+    expect(text('Max loss')).toBe('—');
+    expect(title('Max loss')).toBe('The order only closes the position');
+    expect(text('Break-even at expiry')).toBe('—');
+  };
+
+  it('none for an order that only closes, limit or market', () => {
+    long2();
+    limit('7.00', '2');
+    closes();
+    expect(text('Premium')).toBe('1.40 USDC');
+    fireEvent.click(screen.getByText('Market'));
+    closes();
+  });
+
+  it('for the rest of an order that closes and opens', () => {
+    long2();
+    limit('7.00', '3');
+    expect(text('Max loss (short)')).toBe('Unbounded');
+    expect(title('Max loss (short)')).toMatch(/, for the 1 of 3 that open$/);
+    expect(text('Break-even at expiry')).toBe('107.00');
+    // At market the best bids close first: the third contract sells at 6.00.
+    fireEvent.click(screen.getByText('Market'));
+    expect(text('Break-even at expiry')).toBe('106.00');
+  });
+
+  it('a buy with calls held opens them all', () => {
+    long2();
+    fireEvent.click(screen.getByText('Buy'));
+    limit('7.50', '1');
+    expect(text('Max loss (long)')).toBe('0.75 USDC');
+  });
+});
+
 describe('87: a market max size names the limit that binds', () => {
   const mm = (t: ReturnType<typeof ticket>, side: 'buy' | 'sell' = 'buy') => {
     const env = previewEnv(t.orders.account, t.market.store);

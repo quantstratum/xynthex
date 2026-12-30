@@ -96,6 +96,7 @@ import {
   optionPreview,
   optionPreviewOfPremium,
   contractBrief,
+  openingLots,
   type OptionPreview,
 } from '../store/optionTicket';
 import { exactGeometry } from './chart/geometry';
@@ -1253,6 +1254,8 @@ export function TicketPanel({
                       price={price}
                       qty={qty}
                       market={market}
+                      held={leg === undefined ? held : 0n}
+                      closesOnly={legClose !== undefined || (leg === undefined && reduceOnly)}
                     />
                   ) : ordType === 'market' && market !== undefined ? (
                     <MarketNotional market={market} instrument={i} buy={buy} qty={qty} />
@@ -2308,6 +2311,8 @@ function OptionRows({
   price,
   qty,
   market,
+  held,
+  closesOnly,
 }: {
   i: Instrument;
   side: OrderSide;
@@ -2315,13 +2320,32 @@ function OptionRows({
   price: string;
   qty: string;
   market?: MarketStore | undefined;
+  /** The signed lots this order would close first. */
+  held: bigint;
+  closesOnly: boolean;
 }) {
   if (ordType === 'market' && market !== undefined)
-    return <OptionMarketRows market={market} i={i} side={side} qty={qty} />;
+    return (
+      <OptionMarketRows
+        market={market}
+        i={i}
+        side={side}
+        qty={qty}
+        held={held}
+        closesOnly={closesOnly}
+      />
+    );
   let p: OptionPreview | null = null;
+  let opens: OptionPreview | null = null;
+  let part: string | null = null;
   if (ordType === 'limit') {
     try {
-      p = optionPreview(i, side, parsePrice(price, i.tick), parseQuantity(qty, i.lot));
+      const at = parsePrice(price, i.tick);
+      const lots = parseQuantity(qty, i.lot);
+      const n = openingLots(side, lots, held, closesOnly);
+      p = optionPreview(i, side, at, lots);
+      opens = n === 0n ? null : optionPreview(i, side, at, n);
+      part = openingNote(n, lots, i);
     } catch (e) {
       if (!(e instanceof UnitsError)) throw e;
     }
@@ -2334,7 +2358,13 @@ function OptionRows({
           {optionMoney(p?.premium)}
         </span>
       </div>
-      <OptionOutcome i={i} side={side} p={p} />
+      <OptionOutcome
+        i={i}
+        side={side}
+        p={opens}
+        closes={p !== null && opens === null}
+        note={part}
+      />
     </>
   );
 }
@@ -2353,50 +2383,81 @@ function OptionMarketRows({
   i,
   side,
   qty,
+  held,
+  closesOnly,
 }: {
   market: MarketStore;
   i: Instrument;
   side: OrderSide;
   qty: string;
+  held: bigint;
+  closesOnly: boolean;
 }) {
-  const walk = useBookWalk(market, i, side === 'buy', qty);
-  const p = walk === null ? null : optionPreviewOfPremium(i, side, walk.cash, walk.filled);
-  const fills = walk === null ? null : bookFills(walk, i);
+  const levels = useBookSide(market, i, side === 'buy');
+  const lots = ticketLots(qty, i);
+  const walk = lots === null ? null : walkBook(levels, lots, i);
+  const n = walk === null ? 0n : openingLots(side, walk.filled, held, closesOnly);
+  // The best levels close first: what opens is the rest of the premium.
+  const closing = walk === null || n === walk.filled ? null : walkBook(levels, walk.filled - n, i);
+  const p =
+    walk === null || n === 0n
+      ? null
+      : optionPreviewOfPremium(
+          i,
+          side,
+          closing === null ? walk.cash : exactSub(walk.cash, closing.cash),
+          n,
+        );
+  const note =
+    walk === null
+      ? null
+      : [openingNote(n, walk.filled, i), bookFills(walk, i)].filter((x) => x !== null).join(', ');
   return (
     <>
       <EstimateRow label="Premium (est.)" walk={walk} i={i} buy={side === 'buy'} />
-      <OptionOutcome i={i} side={side} p={p} fills={fills} />
+      <OptionOutcome i={i} side={side} p={p} closes={walk !== null && n === 0n} note={note} />
     </>
   );
 }
 
+/** `for the 1 of 3 that open`, for an order that closes a position and opens another. */
+function openingNote(opens: bigint, lots: bigint, i: Instrument): string | null {
+  if (opens === 0n || opens === lots) return null;
+  return `for the ${showQuantity(opens as Lots, i.lot)} of ${showQuantity(lots as Lots, i.lot)} that open`;
+}
+
 /**
- * An option order's max loss and break-even at expiry, from its preview;
- * `fills` (a market order the book cannot fill whole: `for the 1 of 5 the
- * book fills`) ends their titles.
+ * An option order's max loss and break-even at expiry, from the preview of
+ * what it opens; none for one that only `closes` (QA N166). `note` (`for the
+ * 1 of 3 that open`, `for the 1 of 5 the book fills`) ends their titles.
  */
 function OptionOutcome({
   i,
   side,
   p,
-  fills = null,
+  closes,
+  note: part,
 }: {
   i: Instrument;
   side: OrderSide;
   p: OptionPreview | null;
-  fills?: string | null;
+  closes: boolean;
+  note: string | null;
 }) {
   const dp = priceDecimals(i.tick);
-  const note = fills === null ? '' : `, ${fills}`;
+  const note = part === null || part === '' ? '' : `, ${part}`;
+  const none = closes ? 'The order only closes the position' : undefined;
   return (
     <>
       <div className={ui.row}>
-        <span className={ui.secondary}>Max loss ({side === 'buy' ? 'long' : 'short'})</span>
+        <span className={ui.secondary}>
+          {closes ? 'Max loss' : `Max loss (${side === 'buy' ? 'long' : 'short'})`}
+        </span>
         <span
           className={ui.num}
           title={
             p === null
-              ? undefined
+              ? none
               : p.maxLoss === null
                 ? `A short call's loss has no bound${note}`
                 : `${formatExact(p.maxLoss)} USDC${note}`
@@ -2409,7 +2470,7 @@ function OptionOutcome({
         <span className={ui.secondary}>Break-even at expiry</span>
         <span
           className={ui.num}
-          title={p === null ? undefined : `${showExact(p.breakEven, dp)} USDC${note}`}
+          title={p === null ? none : `${showExact(p.breakEven, dp)} USDC${note}`}
         >
           {p === null ? '—' : showExact(p.breakEven, dp)}
         </span>
