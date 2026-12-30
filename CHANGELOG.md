@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.101] - 2026-12-30
+
 ### Fixed
 
 - SBE order entry: a session another logon of its account takes over is now terminated with the reason
