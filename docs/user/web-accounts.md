@@ -257,9 +257,9 @@ of these:
   `/api/v1` route, `status` included, answers 502 (or 504) with
   `{"error":"gateway unavailable"}`: `error`, not `reason`. Try again
   after a second or two.
-- FIX and SBE: a connection opened in the second in which the server goes
-  down may be accepted and then get no answer and no close. Put a time
-  limit on the logon (5 to 10 seconds), then close and connect again.
+- FIX and SBE: a connection opened as the server goes down may be
+  accepted and then closed with no answer to the logon. Connect again.
+  Put a time limit on the logon too (5 to 10 seconds).
 
 Then: wait for `phase` `live` (poll `/api/v1/status` every few seconds),
 reconnect, read `/api/v1/instruments` and your account view again (your

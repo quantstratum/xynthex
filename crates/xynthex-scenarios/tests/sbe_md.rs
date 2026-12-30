@@ -680,6 +680,33 @@ fn connection_rules() {
     let _ = hub.join();
 }
 
+/// QA P50: a server that stops resets a connection that has sent nothing
+/// yet. Closed with a FIN, a TLS proxy whose client is still in its
+/// handshake leaves that client connected and silent.
+#[test]
+fn a_stop_resets_a_connection_not_used_yet() {
+    use std::io::Read;
+    let server = SbeServer::start(
+        SbeConfig {
+            tokens: tokens(),
+            ..SbeConfig::default()
+        },
+        run_info(),
+        Arc::new(Recording {
+            hub: None,
+            mode: Mode::Gone,
+            unsubscribed: Arc::new(Mutex::new(Vec::new())),
+        }),
+    )
+    .expect("start");
+    let mut c = std::net::TcpStream::connect(server.addr()).expect("connect");
+    // Time for the accept; reset either way, from the backlog too.
+    std::thread::sleep(Duration::from_millis(200));
+    server.stop();
+    let e = c.read(&mut [0; 8]).expect_err("a reset, not an end");
+    assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset);
+}
+
 /// XM8-BE1 (review D5, D7): a gone hub is 26 `RunEnded` once the driver's
 /// run has ended, and 19 `IngressFull` before (a hub gone mid run), or
 /// with no run end flag at all.

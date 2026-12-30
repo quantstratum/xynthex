@@ -43,6 +43,7 @@ use xynthex_gateway::s1::S1;
 
 use crate::encode::MAX_FRAME;
 use crate::session::{Action, PUMP_FRAMES, RunInfo, Session, SessionConfig, Tokens, reason};
+use crate::unused::{first_byte, reset_on_close};
 
 /// What the hub gives the edge: requests through its inbox.
 pub trait HubPort: Send + Sync + 'static {
@@ -210,6 +211,7 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>, stop: oneshot::
                     tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
                 };
+                reset_on_close(&stream);
                 if live.fetch_add(1, Ordering::SeqCst) >= shared.cfg.max_connections {
                     // Over the cap: closed before any read.
                     live.fetch_sub(1, Ordering::SeqCst);
@@ -219,11 +221,14 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>, stop: oneshot::
                 let slot = Slot(Arc::clone(&live));
                 let at = tokio::time::Instant::now();
                 let _ = stream.set_nodelay(true);
-                let framed = Framed::new(stream, SbeFrameCodec::new(shared.cfg.max_frame));
-                let conn = TcpConnection::from_framed(framed, peer);
                 let shared = Arc::clone(&shared);
                 conns.spawn(async move {
                     let _slot = slot;
+                    if !first_byte(&stream, at + shared.cfg.auth_timeout).await {
+                        return;
+                    }
+                    let framed = Framed::new(stream, SbeFrameCodec::new(shared.cfg.max_frame));
+                    let conn = TcpConnection::from_framed(framed, peer);
                     let _ = connection(&shared, conn, at).await;
                 });
             }
