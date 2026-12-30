@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.100] - 2026-12-30
+
 ### Fixed
 
 - FIX: a session another logon of its account takes over (the web app's "Take over session") is now logged out, with
