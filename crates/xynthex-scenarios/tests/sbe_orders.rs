@@ -918,6 +918,24 @@ fn sbe_revoked_key_terminates_its_session() {
     assert_eq!(operator_closes, 2, "both closed Operator");
 }
 
+/// QA P50: a stop resets a connection that has sent nothing yet (as
+/// `a_stop_resets_a_connection_not_used_yet` of `sbe_md.rs`).
+#[test]
+fn sbe_a_stop_resets_a_connection_not_used_yet() {
+    use std::io::Read;
+    let verifier = xynthex_gateway::auth::SignedTokenSigner::from_bytes(&[17_u8; 32]).verifier();
+    let held = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&held);
+    with_live(verifier, |live| async move {
+        let c = std::net::TcpStream::connect(live.addr).expect("connect");
+        *slot.lock().expect("lock") = Some(c);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+    let mut c = held.lock().expect("lock").take().expect("connected");
+    let e = c.read(&mut [0; 8]).expect_err("a reset, not an end");
+    assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset);
+}
+
 /// QA P47: a session another logon of its account takes over (WS
 /// `openSession` with `takeover`) hears its `SessionClosed` and is
 /// terminated with the reason. It stayed connected, and nothing told the

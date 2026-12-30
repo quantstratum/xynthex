@@ -55,6 +55,7 @@ use xynthex_types::{AccountId, Decimal, InstrumentId};
 use crate::codec;
 use crate::orders::{self, OrderBookOfSession, Request};
 use crate::render;
+use crate::unused::{first_byte, reset_on_close};
 
 /// The reason of the Terminate of a session another logon of its account
 /// took over (gateway.md 5.2 step 2a), as the FIX `Text`.
@@ -754,6 +755,7 @@ impl FixpEdge {
             .build()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         let max = cfg.max_connections;
+        let wait = cfg.auth_timeout;
         let peers: Peers = Arc::default();
         let limits = (cfg.rate_limiter.clone(), Arc::clone(&peers));
         let unscaled = Arc::new(AtomicU64::new(0));
@@ -779,7 +781,12 @@ impl FixpEdge {
                 let errors = Arc::clone(&accept_errors);
                 move || {
                     rt.block_on(accept_loop(
-                        listener, acceptor, max, stop_rx, errors, limits,
+                        listener,
+                        acceptor,
+                        (max, wait),
+                        stop_rx,
+                        errors,
+                        limits,
                     ))
                 }
             })?;
@@ -844,7 +851,7 @@ impl Drop for FixpEdge {
 async fn accept_loop(
     listener: TcpListener,
     acceptor: FixpAcceptor<App>,
-    max: usize,
+    (max, wait): (usize, Duration),
     stop: oneshot::Receiver<()>,
     errors: Arc<AtomicU64>,
     (limiter, peers): (RateLimiter, Peers),
@@ -861,6 +868,7 @@ async fn accept_loop(
                     tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
                 };
+                reset_on_close(&stream);
                 if live.fetch_add(1, Ordering::SeqCst) >= max {
                     // Over the cap: closed before any read.
                     live.fetch_sub(1, Ordering::SeqCst);
@@ -868,6 +876,7 @@ async fn accept_loop(
                     continue;
                 }
                 let slot = Slot(Arc::clone(&live));
+                let at = tokio::time::Instant::now();
                 let _ = stream.set_nodelay(true);
                 let acceptor = acceptor.clone();
                 // The client address for the order entry limits: the peer,
@@ -876,6 +885,9 @@ async fn accept_loop(
                 let peers = Arc::clone(&peers);
                 conns.spawn(async move {
                     let _slot = slot;
+                    if !first_byte(&stream, at + wait).await {
+                        return;
+                    }
                     // The engine's own handshake timeout bounds this.
                     if let Ok(c) = acceptor.accept_stream(stream).await {
                         let id = c.session_id();

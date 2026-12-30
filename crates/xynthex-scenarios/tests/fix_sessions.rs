@@ -1123,6 +1123,37 @@ fn no_password_or_token_reaches_the_records() {
     }
 }
 
+/// QA P50: a stop resets a connection that has sent nothing yet, and one
+/// that logs on over TCP is served as before.
+#[test]
+fn a_stop_resets_a_connection_not_used_yet() {
+    use std::io::{Read, Write};
+    let h = Harness::new(1, Duration::from_secs(10), false);
+    let serving = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("rt");
+    let listener = serving
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    serving.spawn(Arc::clone(&h.edge).run(listener));
+    let mut used = std::net::TcpStream::connect(addr).expect("connect");
+    used.write_all(&logon(CLIENT_A, 1, &[], SECRET, true))
+        .expect("send");
+    let mut start = [0; 9];
+    used.read_exact(&mut start).expect("an answer");
+    assert_eq!(&start, b"8=FIX.4.4");
+    let mut unused = std::net::TcpStream::connect(addr).expect("connect");
+    std::thread::sleep(Duration::from_millis(200));
+    drop(serving);
+    let e = unused.read(&mut [0; 8]).expect_err("a reset, not an end");
+    assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset);
+    drop(used);
+    drop(h.finish(0));
+}
+
 /// Review M3: a transient accept error (out of descriptors, an aborted
 /// connection) is counted and the loop goes on; only a gone listener ends
 /// it.

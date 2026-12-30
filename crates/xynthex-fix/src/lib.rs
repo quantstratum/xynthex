@@ -39,6 +39,7 @@ pub mod inbound;
 pub mod numbers;
 pub mod outbound;
 mod pace;
+mod unused;
 
 pub use app::{Definitions, FixApp, Listing, ViewSource, close_reason_of};
 pub use dictionary::{

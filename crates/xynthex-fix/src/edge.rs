@@ -31,6 +31,7 @@ use crate::outbound::{
     replayed,
 };
 use crate::pace::{Pace, Paced};
+use crate::unused::{first_byte, reset_on_close};
 use ironfix_core::MsgType;
 use ironfix_engine::Connection;
 use xynthex_core::orders::{OrderCommand, Side};
@@ -328,7 +329,11 @@ impl FixEdge {
                 continue;
             };
             let edge = Arc::clone(&self);
+            let deadline = tokio::time::Instant::now() + self.registry.logon_timeout();
             tokio::spawn(async move {
+                let Some(stream) = L::used(stream, deadline).await else {
+                    return;
+                };
                 let _end = edge
                     .serve_connection_from(stream, peer.map(|p| p.ip()))
                     .await;
@@ -396,16 +401,32 @@ pub trait Listen: Send {
     {
         async move { self.accept().await.map(|s| (s, None)) }
     }
+
+    /// The stream once its client has used it: `None`, and the connection
+    /// closed, if it sent nothing by `deadline`. By default the stream is
+    /// served at once, and the engine waits for the Logon.
+    fn used(
+        stream: Self::Stream,
+        _deadline: tokio::time::Instant,
+    ) -> impl std::future::Future<Output = Option<Self::Stream>> + Send {
+        async move { Some(stream) }
+    }
 }
 
 impl Listen for TcpListener {
     type Stream = tokio::net::TcpStream;
     async fn accept(&mut self) -> std::io::Result<Self::Stream> {
-        TcpListener::accept(self).await.map(|(s, _)| s)
+        self.accept_with_peer().await.map(|(s, _)| s)
     }
 
     async fn accept_with_peer(&mut self) -> std::io::Result<(Self::Stream, Option<SocketAddr>)> {
-        TcpListener::accept(self).await.map(|(s, p)| (s, Some(p)))
+        let (stream, peer) = TcpListener::accept(self).await?;
+        reset_on_close(&stream);
+        Ok((stream, Some(peer)))
+    }
+
+    async fn used(stream: Self::Stream, deadline: tokio::time::Instant) -> Option<Self::Stream> {
+        first_byte(&stream, deadline).await.then_some(stream)
     }
 }
 
