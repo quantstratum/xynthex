@@ -13,6 +13,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 - The OpenAPI document declares, for every route, the 502 and 504 the public venue answers while the server is not up,
   as for a few seconds at every run change: `{"error":"gateway unavailable"}`, with `error` and not `reason`.
   `docs/user/web-accounts.md` says what to do with it (QA N169).
+- `docs/user/web-accounts.md` and `gateway.md` 13.7 tell FIX and SBE clients to put a time limit on the logon: a
+  connection opened as a run's ports close can stay open and silent (QA P50).
 
 ## [1.2.102] - 2026-12-30
 

@@ -3094,6 +3094,12 @@ The same rules on SBE and WS, after Option-Chain-OrderBook-FrontEnd.md
   an order or a security list request, as when the hub does not answer:
   the client asks again. `UnknownInstrument` is only said after a
   release;
+- at a run's end the process goes and the next one binds the ports again.
+  Behind the public venue's TLS proxy, a FIX or SBE connection opened in
+  the last tenths of a second before the ports close can stay open with
+  no answer and no close (QA P50; seen twice in three run changes, cause
+  not established). A client puts a time limit on its logon and connects
+  again;
 - the server never sends a gap on a live TCP or WS connection: the hub
   drops a connection instead of dropping a message (section 8.3). A gap
   therefore means a client bug or a server bug, and the resync makes
