@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.98] - 2026-12-30
+
 ### Fixed
 
 - FIX: more than 1,024 messages written in one burst closed the session with no Logout and no answer, with some of the
