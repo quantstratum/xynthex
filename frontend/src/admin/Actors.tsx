@@ -148,7 +148,7 @@ function Body({
   const close = useCallback(() => {
     setOpen(null);
   }, []);
-  const editing = chosen?.entry ?? null;
+  const editing = open?.kind === 'line' ? open.entry : null;
 
   /** Keeps `actors`; throws what went wrong. */
   const save = useCallback(
@@ -165,9 +165,10 @@ function Body({
           // Refused for another reason: no run is live.
           if (of === null || of.revision === roster.revision) throw e;
           setKept({ runId, of });
-          if (editing !== null && !of.actors.some((x) => x.id === editing.id))
+          const gone = roster.actors.find((e) => e.id === editing);
+          if (gone !== undefined && !of.actors.some((x) => x.id === editing))
             setNotice({
-              text: `Not saved. Another administrator removed ${editing.name}.`,
+              text: `Not saved. Another administrator removed ${gone.name}.`,
               error: true,
             });
           throw new AdminError(

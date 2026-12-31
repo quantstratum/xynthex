@@ -656,7 +656,7 @@ async fn read_session(State(state): State<AppState>, headers: HeaderMap) -> Resp
 /// `POST /auth/admin/session/active`: somebody uses the open page. What it
 /// reads by itself is no activity, so it says so when there is some.
 async fn stay_active(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    match any_session(&state, &headers, true) {
+    match require_admin(&state, &headers) {
         Ok(_) => Json(json!({ "active": true })).into_response(),
         Err(r) => *r,
     }
