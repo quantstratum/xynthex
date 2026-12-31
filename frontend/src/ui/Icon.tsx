@@ -16,9 +16,11 @@ import fib from './icons/fib.svg';
 import horizontalLine from './icons/horizontal-line.svg';
 import info from './icons/info.svg';
 import layout from './icons/layout.svg';
+import list from './icons/list.svg';
 import lock from './icons/lock.svg';
 import magnet from './icons/magnet.svg';
 import measure from './icons/measure.svg';
+import menu from './icons/menu.svg';
 import minus from './icons/minus.svg';
 import plus from './icons/plus.svg';
 import rectangle from './icons/rectangle.svg';
@@ -48,9 +50,11 @@ const ICONS = {
   'horizontal-line': horizontalLine,
   info,
   layout,
+  list,
   lock,
   magnet,
   measure,
+  menu,
   minus,
   plus,
   rectangle,

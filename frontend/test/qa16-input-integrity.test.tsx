@@ -23,13 +23,7 @@ import {
   publishedFromWire,
   UnitsError,
 } from '../src/units';
-import {
-  AccountModal,
-  BOT_COUNT_TEXT,
-  botCount,
-  MAX_MAKERS,
-  MAX_TAKERS,
-} from '../src/ui/AccountModal';
+import { AccountModal } from '../src/ui/AccountModal';
 import * as depositModule from '../src/ui/deposit';
 import {
   checkDeposit,
@@ -114,7 +108,6 @@ function fakeAuth() {
         Promise.resolve(new Response(JSON.stringify(body), { status }));
       if (url === '/auth/api-keys') return json({ keys: [] });
       if (url === '/auth/deposit') return json({ accepted: true });
-      if (url.startsWith('/auth/admin')) return json({ makers: 5, takers: 50 });
       return json({ error: 'unexpected' }, 404);
     }),
   );
@@ -231,62 +224,6 @@ describe('73: Add funds keeps what is entered, and refuses what is not a whole n
     expect(src).not.toMatch(/onKeyDown=\{\(e\) => \{\s*\/\/ A typed character/);
     expect(src).not.toMatch(/onPaste/);
     expect(src).not.toMatch(/type="number"/);
-  });
-});
-
-describe('73: the admin bot counts', () => {
-  const admin: AuthUser = { ...guest, kind: 'google', isAdmin: true, role: 'admin' };
-
-  it('a count is a whole number from 1 to the service limit, read as typed', () => {
-    expect(MAX_MAKERS).toBe(50);
-    expect(MAX_TAKERS).toBe(2000);
-    // xynthex-auth clamps to these: a count above is refused here, not clamped there.
-    const db = readFileSync(join(process.cwd(), '../crates/xynthex-auth/src/db.rs'), 'utf8');
-    expect(db).toContain('let makers = makers.clamp(1, 50);');
-    expect(db).toContain('let takers = takers.clamp(1, 2_000);');
-    for (const text of ['1.5', '-5.5e3', '1,000', '1e1', '0', '', '51'])
-      expect(botCount(text, MAX_MAKERS)).toBeNull();
-    expect(botCount('50', MAX_MAKERS)).toBe(50);
-    expect(botCount('2000', MAX_TAKERS)).toBe(2000);
-    expect(botCount('2001', MAX_TAKERS)).toBeNull();
-  });
-
-  it('the fields keep the text, mark it, and Save sends nothing', async () => {
-    const calls = fakeAuth();
-    const user = userEvent.setup();
-    render(
-      <AccountModal
-        user={admin}
-        authConfig={null}
-        xyzQuantum={Q}
-        onUserChange={() => undefined}
-        onClose={() => undefined}
-      />,
-    );
-    await user.click(screen.getByRole('tab', { name: 'Admin Bots' }));
-    const makers = screen.getByLabelText<HTMLInputElement>(/Market Makers/);
-    const takers = screen.getByLabelText<HTMLInputElement>(/Takers/);
-    expect(makers.type).toBe('text');
-    expect(takers.type).toBe('text');
-    for (const [text, how] of [
-      ['1.5', 'type'],
-      ['-5.5e3', 'type'],
-      ['1,000', 'paste'],
-      ['60', 'type'],
-    ] as const) {
-      await user.clear(makers);
-      if (how === 'type') await user.type(makers, text);
-      else await user.paste(text);
-      expect(makers.value).toBe(text);
-      expect(makers.getAttribute('aria-invalid')).toBe('true');
-      await user.click(screen.getByRole('button', { name: 'Save for next run' }));
-      expect(screen.getByRole('alert').textContent).toContain(BOT_COUNT_TEXT);
-    }
-    expect(calls.filter((c) => c.url.startsWith('/auth/admin') && c.body !== null)).toEqual([]);
-    await user.clear(makers);
-    await user.type(makers, '7');
-    expect(makers.getAttribute('aria-invalid')).toBe('false');
-    expect(takers.getAttribute('aria-invalid')).toBe('false');
   });
 });
 

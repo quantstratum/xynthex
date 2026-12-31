@@ -1,0 +1,406 @@
+/* The admin panel (ADR 0033; Figma page "Admin"). */
+
+.flat {
+  margin: 0;
+}
+
+/* The inverse strip: the sign that this is not the trading app. */
+.strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 12px;
+  background: var(--text-primary);
+  color: var(--bg-panel);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.stripText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.who {
+  overflow: hidden;
+  max-width: 60vw;
+  text-overflow: ellipsis;
+}
+.signOut {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.signOut:hover {
+  text-decoration-thickness: 2px;
+}
+.signOut:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 0;
+}
+
+/* Sign in, and the other cards before the panel. */
+.gate {
+  display: flex;
+  justify-content: center;
+  margin: 0;
+  padding: 64px 16px;
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+  width: min(320px, 100%);
+  height: fit-content;
+  padding: 24px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fieldHint {
+  color: var(--text-muted);
+}
+.textBox {
+  padding-right: 0;
+}
+.textBox .textInput {
+  align-self: stretch;
+  padding: 0 10px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+.warn {
+  color: var(--status-sealing);
+}
+
+/* The panel: a menu at the left, the section at the right. */
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 4px;
+}
+.bar,
+.navHead {
+  display: none;
+}
+.nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  width: 208px;
+  padding: 8px;
+  background: var(--bg-panel);
+}
+.navBrand {
+  padding: 8px 8px 12px;
+}
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  text-decoration: none;
+}
+.navItem:hover {
+  background: var(--bg-hover);
+}
+.navItem[aria-current='page'] {
+  background: var(--accent-subtle);
+  color: var(--text-primary);
+}
+.navItem:focus-visible,
+.iconButton:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 4px 4px 0;
+}
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.panel > [role='status']:not(:empty) {
+  padding: 0 12px;
+}
+.note {
+  margin: 0;
+  padding: 0 12px;
+}
+.link {
+  text-decoration: none;
+}
+.table td {
+  height: 36px;
+}
+.name {
+  overflow: hidden;
+  max-width: 260px;
+  text-overflow: ellipsis;
+}
+.table .rowActions {
+  padding-right: 12px;
+  font-family: var(--font-ui);
+}
+.rowActions > * + * {
+  margin-left: 8px;
+}
+
+.filters,
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.filters {
+  padding: 0 12px;
+}
+.chips {
+  gap: 4px;
+}
+.select {
+  width: auto;
+}
+
+.badgeOk {
+  background: var(--status-live-subtle);
+  color: var(--status-live);
+}
+.badgeWarn {
+  background: var(--status-sealing-subtle);
+  color: var(--status-sealing);
+}
+.badgeError {
+  background: var(--status-error-subtle);
+  color: var(--status-error);
+}
+.noticeOk {
+  background: var(--status-live-subtle);
+}
+
+/* Loading, empty and failed. */
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.skeleton {
+  width: min(480px, 100%);
+  height: 10px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-hover);
+}
+
+/* Dialogs. */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(5 6 8 / 72%);
+}
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 20px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  outline: none;
+  background: var(--bg-elevated);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 45%);
+}
+.dialog h2 {
+  overflow-wrap: anywhere;
+}
+.actions {
+  justify-content: flex-end;
+}
+.secret {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font-size: 13px;
+}
+.secret code {
+  overflow-wrap: anywhere;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.iconButton:hover {
+  background: var(--bg-hover);
+}
+
+/* Up to a tablet: the menu opens over the page. */
+@media (width < 1024px) {
+  .bar {
+    display: flex;
+    align-items: center;
+    height: 48px;
+    padding: 0 8px 0 12px;
+    background: var(--bg-panel);
+  }
+  .nav {
+    position: fixed;
+    inset: 28px 0 0;
+    z-index: 50;
+    width: auto;
+    background: var(--bg-elevated);
+  }
+  .nav[data-open='false'] {
+    display: none;
+  }
+  .navHead {
+    display: flex;
+    align-items: center;
+    padding: 0 0 8px 8px;
+  }
+  .navBrand {
+    display: none;
+  }
+  .navItem {
+    height: 44px;
+    font-size: 13px;
+  }
+  .main {
+    padding: 4px;
+  }
+}
+
+/* Where the columns do not fit: one block per row, each value with its name. */
+@media (width < 960px) {
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .table,
+  .table tbody {
+    display: block;
+  }
+  .table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .table tr > td {
+    height: auto;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .table td[data-label]::before {
+    color: var(--text-muted);
+    content: attr(data-label) ' ';
+  }
+  .table tr > .rowActions {
+    display: flex;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding-top: 4px;
+  }
+  .rowActions > * + * {
+    margin-left: 0;
+  }
+}
+@media (width < 760px) {
+  .wide {
+    display: none;
+  }
+  .head {
+    padding: 8px 12px;
+  }
+  /* iOS zooms into a field of less than 16 px. */
+  .textBox .textInput {
+    font-size: 16px;
+  }
+}

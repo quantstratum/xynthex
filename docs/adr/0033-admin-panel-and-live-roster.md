@@ -35,8 +35,8 @@ Three facts of the current code shape the design:
   on the second. It is read only while there is no administrator, and that
   password must be changed at the first sign in. Until then the session can do
   nothing else.
-- Without the variable, or with an unreadable file, the panel is off and its
-  endpoints answer 404. The service still starts.
+- Without the variable, or with an unreadable file and no administrator yet,
+  the panel is off and its endpoints answer 404. The service still starts.
 - Passwords are stored as Argon2id hashes. At most two are computed at once:
   the service has 256 MB. Failed sign ins are limited per address and per
   username, and the answer never tells which of the two fields was wrong.

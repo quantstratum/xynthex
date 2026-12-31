@@ -1,0 +1,319 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon, type IconName } from '../ui/Icon';
+import { loopTab } from '../ui/popover';
+import ui from '../ui/ui.module.css';
+import { AdminError, messageOf, readSession, signOut, type AdminSession } from './api';
+import { Administrators } from './Administrators';
+import { AuditLog } from './AuditLog';
+import { Brand, Card, PasswordForm, SignIn } from './SignIn';
+import styles from './Admin.module.css';
+
+const PRODUCTION = 'xynthex.quantstratum.com';
+/** How often an open panel asks whether its session still stands. */
+export const CHECK_MS = 60_000;
+
+type Section = 'administrators' | 'audit';
+const SECTIONS: readonly {
+  readonly id: Section;
+  readonly label: string;
+  readonly icon: IconName;
+}[] = [
+  { id: 'administrators', label: 'Administrators', icon: 'lock' },
+  { id: 'audit', label: 'Audit log', icon: 'list' },
+];
+
+const sectionOf = (hash: string): Section =>
+  SECTIONS.find((s) => `#${s.id}` === hash)?.id ?? 'administrators';
+
+type View =
+  | { readonly at: 'loading' | 'off' }
+  | { readonly at: 'down'; readonly why: string }
+  | { readonly at: 'out'; readonly ended: string | null; readonly username: string }
+  | { readonly at: 'in'; readonly session: AdminSession; readonly password: string | null };
+
+/** Why a session ended, from what this page knows of it. */
+export function endedText(session: AdminSession, lastRequest: number, now: number): string {
+  if (now >= session.expiresAt) return 'A session lasts 12 h at most. Sign in to continue.';
+  if (now - lastRequest >= session.idleSecs)
+    return 'You were signed out after 30 min without activity.';
+  return 'Your session was closed: signed out in another tab, or by an administrator.';
+}
+
+const nowSecs = () => Math.floor(Date.now() / 1000);
+
+export function Admin() {
+  const [view, setView] = useState<View>({ at: 'loading' });
+
+  const open = useCallback(
+    () =>
+      readSession().then(
+        (session) => {
+          setView({ at: 'in', session, password: null });
+        },
+        (e: unknown) => {
+          const status = e instanceof AdminError ? e.status : 0;
+          setView(
+            status === 401
+              ? { at: 'out', ended: null, username: '' }
+              : status === 404
+                ? { at: 'off' }
+                : { at: 'down', why: messageOf(e) },
+          );
+        },
+      ),
+    [],
+  );
+  useEffect(() => {
+    void open();
+  }, [open]);
+
+  const onLeave = useCallback((ended: string | null, username: string) => {
+    setView({ at: 'out', ended, username });
+  }, []);
+  const onChanged = useCallback((session: AdminSession) => {
+    setView({ at: 'in', session, password: null });
+  }, []);
+
+  if (view.at === 'in') {
+    const { session, password } = view;
+    return session.mustChangePassword ? (
+      <>
+        <Strip username={session.username} />
+        <Card title="Set a new password">
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            This is the first sign in with a temporary password. Choose your own to continue;
+            nothing else works until then.
+          </p>
+          <PasswordForm
+            current={password}
+            currentLabel="Temporary password"
+            submit="Save and continue"
+            onDone={onChanged}
+            onError={(e) => {
+              if (!(e instanceof AdminError) || e.status !== 401) return false;
+              onLeave('Your session ended. Sign in again.', session.username);
+              return true;
+            }}
+          />
+        </Card>
+      </>
+    ) : (
+      <Panel session={session} onLeave={onLeave} />
+    );
+  }
+  return (
+    <>
+      <Strip username={null} />
+      {view.at === 'loading' && (
+        <p className={`${styles.gate} ${ui.muted}`} role="status">
+          Loading…
+        </p>
+      )}
+      {view.at === 'off' && (
+        <Card title="The admin panel is off">
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            This deployment has no administrator. The deployment guide says how to create the first
+            one.
+          </p>
+        </Card>
+      )}
+      {view.at === 'down' && (
+        <Card title="The panel did not load">
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`} role="alert">
+            {view.why}
+          </p>
+          <button type="button" className={ui.button} onClick={() => void open()}>
+            Try again
+          </button>
+        </Card>
+      )}
+      {view.at === 'out' && (
+        <SignIn
+          ended={view.ended}
+          lastUsername={view.username}
+          onSignedIn={(session, password) => {
+            setView({
+              at: 'in',
+              session,
+              password: session.mustChangePassword ? password : null,
+            });
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** The strip on top that no trading screen has. */
+function Strip({ username, onSignOut }: { username: string | null; onSignOut?: () => void }) {
+  const where = location.hostname === PRODUCTION ? 'production' : location.host;
+  return (
+    <div className={styles.strip}>
+      <strong className={ui.overline}>Admin</strong>
+      <span className={styles.stripText}>
+        <span className={styles.wide}>Xynthex operator console · </span>
+        {`${where} · ${__XYNTHEX_VERSION__}`}
+      </span>
+      <span className={ui.spacer} />
+      {username === null ? (
+        <span>Not signed in</span>
+      ) : (
+        <span className={styles.who}>
+          <span className={styles.wide}>Signed in as </span>
+          {username}
+        </span>
+      )}
+      {onSignOut !== undefined && (
+        <button type="button" className={styles.signOut} onClick={onSignOut}>
+          Sign out
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Panel({
+  session,
+  onLeave,
+}: {
+  session: AdminSession;
+  onLeave: (ended: string | null, username: string) => void;
+}) {
+  const [section, setSection] = useState<Section>(() => sectionOf(location.hash));
+  // Choosing a section again reads it again.
+  const [visit, setVisit] = useState(0);
+  const [menu, setMenu] = useState(false);
+  const [notOut, setNotOut] = useState(false);
+  const lastRequest = useRef(nowSecs());
+  const menuPanel = useRef<HTMLElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+
+  const onError = useCallback(
+    (e: unknown): boolean => {
+      if (!(e instanceof AdminError) || e.status !== 401) return false;
+      onLeave(endedText(session, lastRequest.current, nowSecs()), session.username);
+      return true;
+    },
+    [onLeave, session],
+  );
+
+  useEffect(() => {
+    // Every action here sends a request, which the service counts as activity.
+    const active = () => {
+      lastRequest.current = nowSecs();
+    };
+    // Asking is no activity: an unattended panel still signs out.
+    const check = () => {
+      if (!document.hidden) readSession().catch(onError);
+    };
+    const onHash = () => {
+      setSection(sectionOf(location.hash));
+      setVisit((n) => n + 1);
+    };
+    const timer = setInterval(check, CHECK_MS);
+    window.addEventListener('click', active);
+    window.addEventListener('hashchange', onHash);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('click', active);
+      window.removeEventListener('hashchange', onHash);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [onError]);
+
+  useEffect(() => {
+    if (menu) menuPanel.current?.querySelector('a')?.focus();
+  }, [menu]);
+  const closeMenu = () => {
+    setMenu(false);
+    menuButton.current?.focus();
+  };
+
+  const leave = async () => {
+    try {
+      await signOut();
+      onLeave(null, '');
+    } catch (e) {
+      if (!onError(e)) setNotOut(true);
+    }
+  };
+
+  return (
+    <div className={styles.app}>
+      <Strip username={session.username} onSignOut={() => void leave()} />
+      <div className={styles.bar}>
+        <Brand />
+        <span className={ui.spacer} />
+        <button
+          ref={menuButton}
+          type="button"
+          className={styles.iconButton}
+          aria-label="Menu"
+          aria-expanded={menu}
+          onClick={() => {
+            setMenu(true);
+          }}
+        >
+          <Icon name="menu" />
+        </button>
+      </div>
+      <div className={styles.body}>
+        <nav
+          ref={menuPanel}
+          aria-label="Sections"
+          className={styles.nav}
+          data-open={menu}
+          onKeyDown={(e) => {
+            if (!menu) return;
+            if (e.key === 'Escape') closeMenu();
+            loopTab(e, menuPanel.current);
+          }}
+        >
+          <div className={styles.navHead}>
+            <span className={ui.title}>Menu</span>
+            <span className={ui.spacer} />
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label="Close menu"
+              onClick={closeMenu}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+          <div className={styles.navBrand}>
+            <Brand />
+          </div>
+          {SECTIONS.map((s) => (
+            <a
+              key={s.id}
+              href={`#${s.id}`}
+              className={styles.navItem}
+              aria-current={section === s.id ? 'page' : undefined}
+              onClick={() => {
+                if (section === s.id) setVisit((n) => n + 1);
+                setMenu(false);
+              }}
+            >
+              <Icon name={s.icon} />
+              {s.label}
+            </a>
+          ))}
+        </nav>
+        <main className={styles.main}>
+          {notOut && (
+            <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
+              You are still signed in: the service did not confirm the sign out. Try again.
+            </p>
+          )}
+          {section === 'administrators' ? (
+            <Administrators key={visit} me={session.id} onError={onError} />
+          ) : (
+            <AuditLog key={visit} onError={onError} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

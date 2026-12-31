@@ -39,6 +39,7 @@ an external compose override outside the repository:
 | `XYNTHEX_SBE_MD_PORT` | published host port for SBE market data (`9880` by default) |
 | `XYNTHEX_OPERATOR_TOKEN_SECRET` | secret name for the operator token (default `xynthex_operator_token_v1`) |
 | `XYNTHEX_ACCOUNT_TOKENS_SECRET` | secret name for the account tokens (default `xynthex_account_tokens_v1`) |
+| `XYNTHEX_ADMIN_BOOTSTRAP_SECRET` | secret name for the first administrator (default `xynthex_admin_bootstrap_v1`) |
 | `XYNTHEX_GATEWAY` | upstream target nginx sends `/api` and `/ws` to (default `serve:8080`) |
 
 Every variable of the next table can be set in the environment too; the
@@ -415,7 +416,7 @@ account only.
 
 ## Secrets
 
-Two external Swarm secrets, created by hand on the Swarm manager before the first
+Three external Swarm secrets, created by hand on the Swarm manager before the first
 deploy; they are never in the repository.
 
 - `xynthex_operator_token_v1`: one line, the operator token. It gives
@@ -432,6 +433,8 @@ deploy; they are never in the repository.
   account has two interactive order sessions at a time (`max_sessions`
   2: FIX `ACC<account>` and `ACC<account>-2`, SBE or WS), and its REST
   order session beside them on a slot of its own (ADR 0022).
+- `xynthex_admin_bootstrap_v1`: two lines, the username and the password
+  of the first administrator of the panel at `/admin` (see below).
 
 Tokens are at least 24 characters of `A-Z a-z 0-9 . _ ~ + / = -`, all
 different (no account token equal to another or to the operator token),
@@ -462,6 +465,35 @@ with `XYNTHEX_ACCOUNT_TOKENS_SECRET`):
    and redeploy the stack: the current run is stopped (it is closed) and the
    next run starts with the new token;
 3. once the service runs, `docker secret rm xynthex_operator_token_v1`.
+
+### The first administrator
+
+The admin panel (`/admin`, ADR 0033) has accounts of its own, apart from the
+trading ones. The first comes from the secret: a username of 3 to 32 letters,
+digits or `-` on the first line, and a password of 12 to 128 characters on the
+second. On a manager node, with nothing left in the shell's history:
+
+```sh
+read -r -p 'Username: ' ADMIN_USER
+read -r -s -p 'Password: ' ADMIN_PASS; echo
+printf '%s\n%s\n' "$ADMIN_USER" "$ADMIN_PASS" | docker secret create xynthex_admin_bootstrap_v1 -
+unset ADMIN_USER ADMIN_PASS
+```
+
+- The service reads the secret only while there is no administrator, and the
+  panel asks for a new password at the first sign in. The others are added in
+  the panel.
+- With a secret that does not read or does not follow these rules the panel
+  stays off (its routes answer 404), and the log of `auth` says why. The rest
+  of the service runs.
+- When nobody can sign in, create a new secret
+  (`xynthex_admin_bootstrap_v2`), set `XYNTHEX_ADMIN_BOOTSTRAP_SECRET` to it,
+  redeploy, and run this on the node of the `auth` container:
+  `docker exec <container> xynthex-auth admin-recover`. The secret's username is
+  enabled with the secret's password, or created, and must change it at the
+  next sign in.
+- The audit log is in the service's database, with no way to change or remove
+  an entry from the panel.
 
 ## Operating
 

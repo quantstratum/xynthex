@@ -115,6 +115,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': gateway,
+      '/auth': process.env['XYNTHEX_AUTH'] ?? 'http://127.0.0.1:8081',
       '/ws': { target: gateway, ws: true },
     },
   },
@@ -123,6 +124,8 @@ export default defineConfig({
     // source file in `sourcesContent`. The web image drops any `.map` too.
     sourcemap: false,
     rolldownOptions: {
+      // The trading app and the admin panel (ADR 0033), a page each.
+      input: ['index.html', 'admin.html'],
       output: {
         postBanner: `/*! Third-party licences: /${NOTICES} */`,
         comments: { legal: true },

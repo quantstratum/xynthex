@@ -11,13 +11,10 @@ import {
   AuthRequestError,
   createApiKey,
   depositFunds,
-  fetchAdminConfig,
   listApiKeys,
   revokeApiKey,
-  saveAdminConfig,
   updateAccountPrefs,
   type AccountRole,
-  type AdminBotConfig,
   type ApiKeyInfo,
   type AuthPublicConfig,
   type AuthUser,
@@ -45,7 +42,7 @@ import { useAccount } from './Trading';
 import styles from './AccountModal.module.css';
 import ui from './ui.module.css';
 
-type Tab = 'profile' | 'keys' | 'admin';
+type Tab = 'profile' | 'keys';
 type Profile = 'retail' | 'market_maker';
 
 /** A notice at the top of the body: an error is said as one (sell colours, announced at once). */
@@ -63,38 +60,7 @@ const failure = (e: unknown, fallback: string): Notice => ({
 const TAB_LABEL: Record<Tab, string> = {
   profile: 'Profile & Funds',
   keys: 'API Keys',
-  admin: 'Admin Bots',
 };
-
-function parseWholeInt(raw: string): number | null {
-  const s = raw.trim();
-  if (s.length === 0) return null;
-  let n = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const d = s.charCodeAt(i) - 48;
-    if (d < 0 || d > 9) return null;
-    n = n * 10 + d;
-    if (!Number.isSafeInteger(n)) return null;
-  }
-  return n;
-}
-
-/** The most bots of each kind xynthex-auth keeps (db.rs set_admin_config clamps to these). */
-export const MAX_MAKERS = 50;
-export const MAX_TAKERS = 2000;
-/** Said when Save meets a bot count that is not a whole number in range. */
-export const BOT_COUNT_TEXT = `Market makers: a whole number from 1 to ${String(MAX_MAKERS)}; takers: from 1 to ${String(MAX_TAKERS)}.`;
-
-/**
- * A bot count field's number: a whole number from 1 to `max`, or `null`.
- * The text is kept as typed (QA 73): a sign, a point, a separator or an
- * exponent is refused, never dropped, and a count above `max` is refused
- * rather than sent for the service to clamp.
- */
-export function botCount(text: string, max: number): number | null {
-  const n = parseWholeInt(text);
-  return n === null || n < 1 || n > max ? null : n;
-}
 
 /** A profile as the owner reads it. */
 export function roleText(role: AccountRole): string {
@@ -206,7 +172,7 @@ export interface AccountModalProps {
   readonly onClose: () => void;
 }
 
-/** Account settings, API key management, self-service deposits, and admin bot controls. */
+/** Account settings, API key management and self-service deposits. */
 export function AccountModal({
   user,
   authConfig,
@@ -282,11 +248,6 @@ export function AccountModal({
   }, [busy]);
   const copyKey = () => createdBox.current?.querySelector('button');
 
-  // Admin bot config state.
-  const [botCfg, setBotCfg] = useState<AdminBotConfig | null>(null);
-  const [makersInput, setMakersInput] = useState('5');
-  const [takersInput, setTakersInput] = useState('50');
-
   // A notice speaks of the tab it came from: another tab starts without it
   // (a revoke's note under Profile & Funds read as if it were about funds).
   const selectTab = (next: Tab) => {
@@ -308,7 +269,6 @@ export function AccountModal({
   // The keys load with the modal (the tab shows their count) and again on
   // the tab, which another tab or device may have changed.
   useEffect(() => {
-    if (tab === 'admin') return;
     void listApiKeys()
       .then((list) => {
         setKeys(list);
@@ -317,19 +277,6 @@ export function AccountModal({
         setNotice(failure(e, 'Failed to load API keys'));
       });
   }, [tab]);
-
-  useEffect(() => {
-    if (tab !== 'admin' || !user.isAdmin) return;
-    void fetchAdminConfig()
-      .then((cfg) => {
-        setBotCfg(cfg);
-        setMakersInput(String(cfg.makers));
-        setTakersInput(String(cfg.takers));
-      })
-      .catch((e: unknown) => {
-        setNotice(failure(e, 'Failed to load admin config'));
-      });
-  }, [tab, user.isAdmin]);
 
   const handleRoleChange = async (role: Profile) => {
     // The selected profile is pressed, not disabled: choosing it again is a no-op.
@@ -428,32 +375,6 @@ export function AccountModal({
       setNotice(info(`${key.label} revoked across REST, WS, FIX, and SBE.`));
     } catch (err) {
       setNotice(failure(err, 'Failed to revoke key'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveBots = async (applyNow: boolean) => {
-    const makers = botCount(makersInput, MAX_MAKERS);
-    const takers = botCount(takersInput, MAX_TAKERS);
-    if (makers === null || takers === null) {
-      setNotice(failure(null, BOT_COUNT_TEXT));
-      return;
-    }
-    setBusy(true);
-    setNotice(null);
-    try {
-      const saved = await saveAdminConfig(makers, takers, applyNow);
-      setBotCfg(saved);
-      setNotice(
-        info(
-          applyNow
-            ? 'Bot counts saved and run restart requested.'
-            : 'Bot counts saved for the next run.',
-        ),
-      );
-    } catch (err) {
-      setNotice(failure(err, 'Failed to save bot config'));
     } finally {
       setBusy(false);
     }
@@ -649,7 +570,6 @@ export function AccountModal({
         >
           {tabButton('profile')}
           {tabButton('keys')}
-          {user.isAdmin && tabButton('admin')}
         </div>
 
         <div
@@ -983,70 +903,6 @@ export function AccountModal({
                 note="One API key for every protocol"
               />
             </>
-          )}
-
-          {tab === 'admin' && user.isAdmin && (
-            <div className={styles.section}>
-              <div className={`${ui.caption} ${ui.muted}`}>
-                Configure the minimum population of internal maker and taker bots keeping the market
-                active.
-                {botCfg !== null &&
-                  ` Current: ${String(botCfg.makers)} makers / ${String(botCfg.takers)} takers.`}
-              </div>
-              <div className={styles.row}>
-                <label className={styles.field}>
-                  <span className={ui.caption}>Market Makers (1 to 50)</span>
-                  {/* Text, not a browser number field: that one drops
-                      what it cannot read (a "," typed) or reads "1e1" as 10;
-                      here the text stays and a bad count is marked (QA 73). */}
-                  <input
-                    className={styles.input}
-                    inputMode="numeric"
-                    autoComplete="off"
-                    aria-invalid={botCount(makersInput, MAX_MAKERS) === null}
-                    value={makersInput}
-                    onChange={(e) => {
-                      setMakersInput(e.target.value);
-                    }}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span className={ui.caption}>Takers / Noise Traders (1 to 2000)</span>
-                  <input
-                    className={styles.input}
-                    inputMode="numeric"
-                    autoComplete="off"
-                    aria-invalid={botCount(takersInput, MAX_TAKERS) === null}
-                    value={takersInput}
-                    onChange={(e) => {
-                      setTakersInput(e.target.value);
-                    }}
-                  />
-                </label>
-              </div>
-              <div className={ui.dialogActions}>
-                <button
-                  type="button"
-                  className={ui.button}
-                  disabled={busy}
-                  onClick={() => {
-                    void handleSaveBots(false);
-                  }}
-                >
-                  Save for next run
-                </button>
-                <button
-                  type="button"
-                  className={ui.button}
-                  disabled={busy}
-                  onClick={() => {
-                    void handleSaveBots(true);
-                  }}
-                >
-                  Save &amp; apply now
-                </button>
-              </div>
-            </div>
           )}
         </div>
       </div>
