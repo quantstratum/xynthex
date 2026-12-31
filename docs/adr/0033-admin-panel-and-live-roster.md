@@ -64,8 +64,8 @@ build is the factory roster.
   rules that accept a population are already there. A write is atomic and
   carries the revision it was based on, so two administrators cannot overwrite
   each other's change unseen (409).
-- It outlives runs and deploys. An administrator can go back to the factory
-  roster. The file keeps the version of its format.
+- It outlives runs and deploys, and so does the speed an administrator sets. An
+  administrator can go back to the factory roster. The file keeps the version of its format.
 - A run starts with the stored roster. If the file does not read or does not
   validate, the run starts with the factory roster and the panel says so: a
   roster never stops the venue from starting.
