@@ -320,19 +320,6 @@ fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
     std::fs::remove_dir_all(runs).unwrap();
 }
 
-#[test]
-fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
-    let runs = dir("bounds");
-    let store = RosterStore::open(&live(), &runs).unwrap();
-    let mut all = store.show()["actors"].clone();
-    for id in ["arb-parity-1", "arb-relation-1"] {
-        at(&mut all, id)["actor"]["scanNs"] = json!(1_000_000);
-        at(&mut all, id)["actor"]["tau"] = json!("1000000");
-    }
-    store.keep(0, Some(all)).unwrap();
-    std::fs::remove_dir_all(runs).unwrap();
-}
-
 /// QA P56: a package that is not in whole lots of both legs of a relation
 /// never trades it. It is refused when it is saved, with the relation and
 /// the step, and a roster stored before the rule runs as it is.
