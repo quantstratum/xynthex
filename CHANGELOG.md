@@ -8,19 +8,6 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Changed
-
-- Admin panel: an alert opens the actor or the account it is about; adding an actor shows it; between two runs Accounts
-  keeps the last figures and says so.
-
-### Fixed
-
-- Admin panel: a decimal comma in an actor's parameter was dropped, so "0,7" was saved as 7. It is refused now.
-- Admin panel: a new market maker starts with a half spread nobody has, and what the service refuses of two parameters
-  together is said at its field; "How many" no longer counts after the type changes; a typed name stays when the book
-  changes; a long entry of the audit log wraps; "Changing to" ends when the speed is another; positions that stop
-  loading say so; every badge keeps its contrast on any surface.
-
 ## [1.2.108] - 2026-12-31
 
 ### Added
@@ -32,6 +19,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Admin panel, Actors: "Add actor" starts on the book on screen, and the form says that options have one market maker,
   which every run has.
 - `POST /auth/admin/run/stop` names the run to stop; another one under way is left alone (409).
+- Admin panel: an alert opens the actor or the account it is about; adding an actor shows it; between two runs Accounts
+  keeps the last figures and says so.
 
 ### Fixed
 
@@ -42,6 +31,11 @@ the project uses [Semantic Versioning](https://semver.org/).
   covers the page; the focus goes to the wrong field, to the notice after a change and to the first new account; the
   time left is not read out every two seconds; the menu closes when the window widens.
 - Admin panel: the speed buttons fit in 375 px, and the badges of a chosen row keep their contrast.
+- Admin panel: a decimal comma in an actor's parameter was dropped, so "0,7" was saved as 7. It is refused now.
+- Admin panel: a new market maker starts with a half spread nobody has, and what the service refuses of two parameters
+  together is said at its field; "How many" no longer counts after the type changes; a typed name stays when the book
+  changes; a long entry of the audit log wraps; "Changing to" ends when the speed is another; positions that stop
+  loading say so; every badge keeps its contrast on any surface.
 
 ## [1.2.107] - 2026-12-31
 
