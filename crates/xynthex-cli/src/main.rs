@@ -367,11 +367,18 @@ fn serve(config: &Path) -> ExitCode {
         if let Some(said) = xynthex_scenarios::roster::restore_roster(&mut cfg.scenario, &runs) {
             eprintln!("serve: {said}");
         }
-        if let Some(k) = xynthex_scenarios::roster::stored_speed(&runs)
-            && let Ok(speed) = xynthex_driver::scheduler::Speed::new(k)
-        {
-            cfg.speed = speed;
-            eprintln!("serve: speed {k}, kept from an earlier run");
+        match xynthex_scenarios::roster::stored_speed(&runs) {
+            Ok(Some(k)) => {
+                if let Ok(speed) = xynthex_driver::scheduler::Speed::new(k) {
+                    cfg.speed = speed;
+                    eprintln!("serve: speed {k}, kept from an earlier run");
+                }
+            }
+            Ok(None) => {}
+            Err(why) => eprintln!(
+                "serve: WARNING: the speed it was started with: {}: {why}",
+                xynthex_scenarios::roster::SPEED_FILE
+            ),
         }
     }
     // The accounts opened during earlier runs (ADR 0019): declared from

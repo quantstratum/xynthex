@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The stored roster refuses an arbitrageur that looks more often than every
+  millisecond, and a relation arbitrageur whose edge is negative or over
+  1,000,000 USDC: with a look at every delivery, four of them slowed the run
+  below real time (P52, P53).
+- `PUT /auth/admin/roster` and `PUT /api/v1/admin/roster` answer 400 to a
+  body without `actors`; before, it went back to the factory actors. An
+  explicit `null` still does (P54).
+- `serve` says why it does not use a damaged `speed.json`, and the roster
+  names the market maker that already has a half spread, the one every run
+  has included.
+
 ## [1.2.108] - 2026-12-31
 
 ### Added

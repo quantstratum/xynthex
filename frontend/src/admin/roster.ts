@@ -96,7 +96,7 @@ const packages = [
   field('tau', 'Least edge', 'USDC', '0', '1000000', 0, true),
   field('package', 'Package', 'XYZ', '0.1', '100', 0, true),
   field('deadlineNs', 'Deadline', 'ms', '1', '86400000', 6),
-  field('scanNs', 'Looks every', 'ms', '0', '86400000', 6),
+  field('scanNs', 'Looks every', 'ms', '1', '86400000', 6),
   field('maxPackages', 'Packages a run, at most', '', '1', '1000'),
 ];
 const signal = [
@@ -319,7 +319,9 @@ export function conflictsOf(
     const spread = textAt(c, 'halfSpread');
     if (byValue(textAt(c, 'requoteMove'), spread) <= 0)
       out.set('requoteMove', 'Under the half spread');
-    if (hasSpread(spreadsOf(roster, c, but), spread))
+    if (byValue(spread, BASE_SPREAD) === 0)
+      out.set('halfSpread', 'The market maker every run has uses it');
+    else if (hasSpread(spreadsOf(roster, c, but), spread))
       out.set('halfSpread', 'Another one of this book has it');
   }
   return out;

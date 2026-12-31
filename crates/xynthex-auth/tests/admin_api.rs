@@ -655,6 +655,12 @@ async fn a_change_of_the_actors_is_recorded_with_what_changed() {
         assert_eq!(r.status(), status);
         assert_eq!(body(r).await, said);
     }
+    // Without its actors a body does not go back to those of the build.
+    let cut = Some(json!({ "revision": "3" }));
+    let r = site.send(Method::PUT, "/roster", &me, cut).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let said = body(r).await["error"].as_str().map(str::to_owned);
+    assert!(said.is_some_and(|e| e.contains("actors")));
     let log = body(site.send(Method::GET, "/audit", &me, None).await).await;
     let last = &log["entries"][0];
     assert_eq!(
