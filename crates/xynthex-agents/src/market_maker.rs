@@ -167,6 +167,9 @@ struct Shared {
     exposures: BTreeMap<InstrumentId, Exposure>,
     /// A side not to quote while the desk trades against it.
     held: Option<(InstrumentId, Side)>,
+    /// How much further from the mark than its half spread each side is
+    /// quoted, as a fraction of the mark: the bid and the ask.
+    away: (Decimal, Decimal),
 }
 
 /// The steps between no delta and the limit the skew of a desk moves by. A
@@ -304,6 +307,14 @@ impl MarketMaker {
     pub(crate) const fn hold(&mut self, held: Option<(InstrumentId, Side)>) {
         if let Some(s) = &mut self.shared {
             s.held = held;
+        }
+    }
+
+    /// Quotes the bids and the asks of every instrument this fraction of the
+    /// mark further from it, from the next requote of each.
+    pub(crate) const fn stay_away(&mut self, bid: Decimal, ask: Decimal) {
+        if let Some(s) = &mut self.shared {
+            s.away = (bid, ask);
         }
     }
 
@@ -571,11 +582,19 @@ impl MarketMaker {
             })
         });
         let held = self.shared.as_ref().and_then(|s| s.held);
+        let away = self.shared.as_ref().map(|s| s.away).unwrap_or_default();
         let (mut bids, mut asks) = if self.withdrawn {
             let n = book.bid.len();
             (vec![None; n], vec![None; n])
         } else {
-            Self::ladder_targets(&p, ladder, size_step, book.position, mark, desk)
+            let at = |mark| Self::ladder_targets(&p, ladder, size_step, book.position, mark, desk);
+            if away == (Decimal::ZERO, Decimal::ZERO) {
+                at(mark)
+            } else {
+                let (bids, _) = at(mark * (Decimal::ONE - away.0));
+                let (_, asks) = at(mark * (Decimal::ONE + away.1));
+                (bids, asks)
+            }
         };
         match held {
             Some((i, Side::Buy)) if i == instrument => bids.fill(None),

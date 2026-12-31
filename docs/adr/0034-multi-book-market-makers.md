@@ -52,7 +52,7 @@ and gap are not read then.
 Measured: two desks whose quotes lean further than their half spread traded all
 640 series with each other and back, at every mark. The absolute delta reached 150
 XYZ with a limit of 50, the run had about 3,000 fills a second, and one desk
-lost 800,000 USDC in ten simulated minutes. Three rules end it:
+lost 800,000 USDC in ten simulated minutes. Three rules end that:
 
 - the shared delta moves an option by half of its half spread at most, so the
   delta alone cannot cross two desks;
@@ -64,6 +64,37 @@ lost 800,000 USDC in ten simulated minutes. Three rules end it:
 
 The same case with the first rule has no rejected order and no loop. The makers of one
 book (ADR 0033) have no such rule and keep their settings.
+
+These rules bound the skew, not the hedge (QA P64). When an outside account
+bought 160 XYZ of the nearest future, the makers that do not hedge leaned away
+and the best quote was of another desk: each hedge gave its position to a desk,
+which hedged and gave it back, once a second for as long as it was watched. So
+there is a fourth rule: for 60 s after a hedge, every linear book of the desk
+quotes the side that would give the position back further from the mark, by as
+much as the hedge traded past it. Two desks then pay more at each turn, until a
+maker that does not hedge is cheaper and the position leaves them.
+
+The factory roster, that purchase (8 orders of 20 XYZ in 4 s), half spreads of
+3.5 bps and up, band 2 XYZ, gap 1 s, 90 s from the purchase. "Before" is the
+tester's measurement of a run each, "after" is one run each with another seed:
+
+| desks | hedges a desk, before | after | longest over the band, before | after |
+|---|---:|---:|---:|---:|
+| 2 of futures, hedged there | 44 | 3 | 50 s | 0 s |
+| 4 | 24 to 35 | 3 | 40 s | 0 s |
+| 8 before, 7 and the options desk after | 29 to 50 | 2 or 3 | 51 s | 0 s |
+| 2 of spot and of futures, each hedged in the other | 16 and 18 | 3 and 6 | 16 s | 4 s |
+| 4 of them | 17 to 21 | 2 to 7 | 16 s | 4 s |
+
+The crossed futures desk lost about 485 USDC in its hedges in spot before, and
+7.6 after, with 12.6 earned by its quotes: the loss was the circle, not the book
+or the gap. Both sides of the hedged books stay quoted all the time.
+
+Tried first and left: not to quote that side at all for 2, 5 or 10 s. The circle
+ends, but the desks were on one side four fifths of the time, and each time the
+side came back the makers still away from the mark took all of it and the desks
+hedged again. With the price it came back after 10 s and 30 s too; at 60 s once,
+with 3 or 4 orders. The time is a constant, not a setting.
 
 ### 5. In a run
 

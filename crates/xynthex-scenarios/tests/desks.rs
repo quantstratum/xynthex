@@ -7,16 +7,22 @@
 use std::collections::BTreeMap;
 use xynthex_agents::desk_mm::HedgeBook;
 use xynthex_core::ledger::LedgerAccount;
-use xynthex_core::orders::Owner;
+use xynthex_core::orders::{NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, Side};
 use xynthex_core::outputs::{CancelReason, CoreOutput, RejectReason, Terminal};
+use xynthex_core::sessions::ExternalAccount;
 use xynthex_core::venue::VenueOutput;
-use xynthex_driver::scheduler::{Afap, HubGone, HubSink, RunResults, Trace};
+use xynthex_driver::scheduler::{
+    Afap, HubGone, HubSink, Ingress, IngressLimits, Paced, RunResults, ScriptedWall, Slowed, Speed,
+    Trace,
+};
 use xynthex_scenarios::desks::{
     DESK_FIRST, DeskBooks, DeskHedge, DeskLayout, DeskLinear, DeskOptions, MAX_DESKS, MAX_LEVELS,
     desk_endowment,
 };
+use xynthex_scenarios::live::{DeclaredHandles, IngressSession};
 use xynthex_scenarios::rfull::{
-    AGENT_BASE, AGENT_CASH, HostOptions, RFullConfig, RFullRun, run_with_hub, run_with_mode,
+    AGENT_BASE, AGENT_CASH, HostOptions, RFullConfig, RFullRun, run_with_hub,
+    run_with_ingress_and_hub, run_with_mode,
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
@@ -24,7 +30,10 @@ use xynthex_scenarios::run_files::{
     write_rfull_run,
 };
 use xynthex_types::instrument::InstrumentKind;
-use xynthex_types::{AccountId, Decimal, Lots, OrderId, SimDuration, SimTime};
+use xynthex_types::{
+    AccountId, BaseQ, CashQ, ClOrdId, Decimal, FeedId, InstrumentId, Lots, OrderId, SessionId,
+    SimDuration, SimTime,
+};
 
 #[path = "support/mod.rs"]
 mod support;
@@ -220,6 +229,114 @@ fn eight_desks_quote_every_book() {
     assert_eq!(seen.self_trades, 0);
     assert!(seen.fills.len() > 7, "{:?}", seen.fills);
     assert!(run.desks.iter().any(|x| x.hedges > 0), "{:?}", run.desks);
+}
+
+/// One outside account that buys 20 XYZ of the nearest future eight times,
+/// half a second apart.
+struct Pusher {
+    handles: DeclaredHandles,
+    start: SimTime,
+    near: Option<(SimTime, InstrumentId)>,
+    sent: u64,
+}
+
+const PUSHER: AccountId = AccountId(100);
+
+impl HubSink<Out> for Pusher {
+    fn dispatched(&mut self, _: Trace, _: u64) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn sealed(&mut self, _: &RunResults) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn committed(&mut self, _: u64, t: SimTime, outputs: &[Out]) -> Result<(), HubGone> {
+        for Out(o) in outputs {
+            if let VenueOutput::Listed(s, ..) = o
+                && s.spec().kind == InstrumentKind::Future
+            {
+                let this = (s.spec().dated.unwrap().expiry, s.spec().id);
+                self.near = Some(self.near.map_or(this, |n| n.min(this)));
+            }
+        }
+        if self.sent > 8 || t.0 < self.start.0 + 5 * SEC + self.sent * SEC / 2 {
+            return Ok(());
+        }
+        if self.sent == 0 {
+            let open = IngressSession::Open {
+                cancel_on_disconnect: true,
+            };
+            let pending = self.handles.pending(PUSHER).unwrap();
+            pending.open(open).map_err(|(e, _)| e).unwrap();
+        } else {
+            let buy = NewOrder {
+                flags: OrderFlags::NONE,
+                owner: Owner::Session(SessionId(1)),
+                account: PUSHER,
+                cl_ord_id: ClOrdId(self.sent),
+                instrument: self.near.unwrap().1,
+                side: Side::Buy,
+                qty: Lots(2_000),
+                kind: OrderKind::Market,
+            };
+            let session = self.handles.session(SessionId(1), PUSHER).unwrap();
+            let sent = session.command(IngressSession::Command(OrderCommand::New(buy)));
+            sent.unwrap();
+        }
+        self.sent += 1;
+        Ok(())
+    }
+}
+
+/// Two desks that quote the futures and hedge there: what an outside account
+/// takes from both leaves them, and is not passed from one to the other
+/// (QA P64). With quotes that did not ask for what the hedge paid, each sent
+/// over 20 in the same run.
+#[test]
+fn two_desks_do_not_pass_a_position_to_each_other() {
+    let desks = [350, 361].map(|half_spread| {
+        let mut x = desk();
+        x.books = DeskBooks {
+            future: true,
+            ..DeskBooks::default()
+        };
+        x.options = None;
+        let l = x.linear.as_mut().unwrap();
+        (l.levels, l.limit) = (5, d("100"));
+        l.half_spread = Decimal::new(half_spread, 6);
+        x.hedge.limit = d("100");
+        x
+    });
+    let mut cfg = live(60, &desks);
+    cfg.external = vec![ExternalAccount {
+        account: PUSHER,
+        cash: CashQ(1_000_000_000_000_000),
+        base: BaseQ(0),
+        inbound_latency_ns: 1_000,
+        max_sessions: 1,
+        cancel_on_disconnect: true,
+        feed: FeedId(1),
+    }];
+    let mut ingress: Ingress<IngressSession> = Ingress::new(IngressLimits::default(), cfg.start);
+    let (wall, script) = ScriptedWall::new(0);
+    let speed = Speed::new(Decimal::ONE).unwrap();
+    let mut mode = Slowed {
+        inner: Paced::new(wall, speed, cfg.start).with_signal(ingress.signal()),
+        script,
+        cost: 10,
+    };
+    let mut pusher = Pusher {
+        handles: DeclaredHandles::new(ingress.handles(), &cfg.external),
+        start: cfg.start,
+        near: None,
+        sent: 0,
+    };
+    let run = run_with_ingress_and_hub(&cfg, &mut mode, &mut ingress, &mut pusher);
+    assert_eq!(run.cycles.fatal, None);
+    assert_eq!(pusher.sent, 9);
+    for x in &run.desks {
+        assert!((1..=8).contains(&x.hedges), "{:?}", run.desks);
+        assert!(x.net.abs() <= d("2"), "{:?}", run.desks);
+    }
 }
 
 /// The base makers and the desks see the same marks: the desk reads the

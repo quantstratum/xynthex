@@ -34,6 +34,11 @@
 //!   quote of its own account. If the desk quotes the hedge book, it first
 //!   takes away the side the hedge would reach, waits until none of it
 //!   rests, sends the order, and quotes the side again at its answer.
+//! - **What a hedge paid.** For a minute after a hedge its linear books
+//!   quote the side that would give the position back further from the mark,
+//!   by as much as the hedge traded past it. A desk that hedges against this
+//!   one then pays more at each turn, until a maker that does not hedge is
+//!   cheaper and the position leaves them.
 //! - **Futures.** The hedge goes to the nearest future whose settlement
 //!   window is not open. At an expiry the position is gone from the net
 //!   delta and a hedge there is over.
@@ -44,7 +49,7 @@ use crate::options_mm::{OmmEvent, OptionsMarketMaker};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use xynthex_core::orders::{OrderKind, Side, Tif};
-use xynthex_core::outputs::CoreOutput;
+use xynthex_core::outputs::{CoreOutput, Fill};
 use xynthex_driver::agent::{
     Agent, AgentApi, AgentArrival, AgentCommand, AgentDescriptor, ArrivalSink,
 };
@@ -56,6 +61,11 @@ use xynthex_types::{
 
 /// How far from the mark a hedge may trade, as a fraction of it: 0.5 %.
 const REACH: Decimal = Decimal::from_parts(5, 0, 0, false, 3);
+
+/// How long its quotes ask for what a hedge paid. Long against the gap of
+/// eight desks that hedge once a second in turn, and against the time the
+/// makers that do not hedge need to come back to the mark.
+const RECOUP: SimDuration = SimDuration(60_000_000_000);
 
 const fn opposite(side: Side) -> Side {
     match side {
@@ -91,8 +101,11 @@ pub struct HedgeConfig {
 pub enum DeskEvent {
     /// An instrument listed (`VenueOutput::Listed`).
     Listed(ValidatedSpec),
-    /// An instrument settled at its expiry, or about to.
+    /// An instrument settled at its expiry: its position is gone.
     Expired(InstrumentId),
+    /// An instrument about to settle: it is quoted no more, and its position
+    /// counts until it settles.
+    Retired(InstrumentId),
     /// The delta of one unit of each option marked at this instant, before
     /// the marks.
     Deltas(Arc<[(InstrumentId, Decimal)]>),
@@ -168,6 +181,12 @@ pub struct DeskMarketMaker {
     state: State,
     /// When its last hedge was sent.
     last: Option<SimTime>,
+    /// The side of the hedge at work and the furthest past the mark it
+    /// traded, as a fraction of it.
+    paid: Option<(Side, Decimal)>,
+    /// What its last sale and its last purchase paid, and until when its
+    /// bids and its asks ask for it.
+    owed: [Option<(Decimal, SimTime)>; 2],
     hedges: u64,
     rejected: u64,
     withdrawn: bool,
@@ -194,6 +213,8 @@ impl DeskMarketMaker {
             refills: BTreeSet::new(),
             state: State::Idle,
             last: None,
+            paid: None,
+            owed: [None; 2],
             hedges: 0,
             rejected: 0,
             withdrawn: false,
@@ -342,6 +363,7 @@ impl DeskMarketMaker {
         if over {
             // The venue cancels what rests and refuses what comes.
             self.state = State::Idle;
+            self.paid = None;
             self.each(|m| m.hold(None));
         }
     }
@@ -437,6 +459,9 @@ impl DeskMarketMaker {
                     Side::Sell => was.saturating_sub(q),
                 };
                 self.set_position(fill.instrument, now);
+                if matches!(self.state, State::Working(_, _, Some(o)) if o == fill.order) {
+                    self.on_paid(fill);
+                }
                 // A fill of the hedge too: the maker of its book counts it
                 // against the limit of the book.
                 self.part(fill.instrument)
@@ -470,7 +495,49 @@ impl DeskMarketMaker {
         };
         self.state = State::Idle;
         self.each(|m| m.hold(None));
-        self.requote(api, of);
+        if let Some((side, paid)) = self.paid.take() {
+            let until = SimTime(api.now().0.saturating_add(RECOUP.0));
+            let n = usize::from(side == Side::Buy);
+            self.owed[n] = Some((paid, until));
+            self.stay_away();
+            for m in &mut self.linear {
+                m.on_event(api, &LmmEvent::Refill);
+            }
+        } else {
+            self.requote(api, of);
+        }
+    }
+
+    /// A fill of the hedge at work: how far from the mark it traded.
+    fn on_paid(&mut self, fill: &Fill) {
+        let Some((mark, tick)) = self
+            .known
+            .get(&fill.instrument)
+            .and_then(|k| Some((k.mark?, k.tick)))
+        else {
+            return;
+        };
+        let Ok(ticks) = i128::try_from(fill.price.0) else {
+            return;
+        };
+        let price = Decimal::from_i128_with_scale(ticks, 0) * tick;
+        let away = match fill.side {
+            Side::Buy => price - mark,
+            Side::Sell => mark - price,
+        };
+        let paid = away.checked_div(mark).unwrap_or_default().round_dp(6);
+        if paid > self.paid.map_or(Decimal::ZERO, |(_, p)| p) {
+            self.paid = Some((fill.side, paid));
+        }
+    }
+
+    /// What it asks for on each side now.
+    fn stay_away(&mut self) {
+        let of = |o: Option<(Decimal, SimTime)>| o.map_or(Decimal::ZERO, |(paid, _)| paid);
+        let (bid, ask) = (of(self.owed[0]), of(self.owed[1]));
+        for m in &mut self.linear {
+            m.quoting().stay_away(bid, ask);
+        }
     }
 
     /// Requotes the linear book of `instrument` around its last mark.
@@ -619,6 +686,7 @@ impl DeskMarketMaker {
             self.state = State::Working(instrument, id, None);
             self.last = Some(api.now());
             self.hedges = self.hedges.saturating_add(1);
+            self.paid = None;
         } else {
             self.over(api);
         }
@@ -643,6 +711,14 @@ impl Agent<DeskEvent> for DeskMarketMaker {
         api: &mut AgentApi<'_, S>,
         event: &DeskEvent,
     ) {
+        let now = api.now();
+        let mut over = false;
+        for o in &mut self.owed {
+            over |= o.take_if(|(_, until)| now >= *until).is_some();
+        }
+        if over {
+            self.stay_away();
+        }
         match event {
             DeskEvent::Listed(spec) => {
                 self.on_listed(spec);
@@ -653,7 +729,7 @@ impl Agent<DeskEvent> for DeskMarketMaker {
                     o.on_event(api, &OmmEvent::Listed(spec.clone()));
                 }
             }
-            DeskEvent::Expired(id) => {
+            DeskEvent::Expired(id) | DeskEvent::Retired(id) => {
                 // The orders of the book are gone with it, and no report of
                 // them is of use to its maker.
                 if let Some(p) = self.part(*id)
@@ -661,7 +737,9 @@ impl Agent<DeskEvent> for DeskMarketMaker {
                 {
                     self.refills.remove(&n);
                 }
-                self.on_expired(*id);
+                if matches!(event, DeskEvent::Expired(_)) {
+                    self.on_expired(*id);
+                }
                 for m in &mut self.linear {
                     m.on_event(api, &LmmEvent::Expired(*id));
                 }

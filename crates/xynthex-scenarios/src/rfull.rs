@@ -4245,7 +4245,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         for (m, slot) in &mut self.options {
                             m.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Expired(id));
                         }
-                        self.desks.expired(cx, id);
+                        self.desks.retired(cx, id);
                     }
                 }
             }

@@ -103,6 +103,8 @@ struct Run {
     /// Every hedge the venue got: instrument, side, lots and price.
     hedges: Vec<(u32, Side, u64, u128)>,
     fills: bool,
+    /// The price the venue fills at, in ticks: the mark.
+    price: u128,
 }
 
 fn linear(book: LinearBook, limit: u64) -> LinearMarketMaker {
@@ -161,6 +163,7 @@ fn run(
         rests: BTreeMap::new(),
         hedges: Vec::new(),
         fills: true,
+        price: 10_000,
     };
     let call = InstrumentKind::Option {
         strike: 100,
@@ -288,7 +291,7 @@ impl Run {
             instrument: InstrumentId(instrument),
             side,
             liquidity: Liquidity::Maker,
-            price: Ticks(1),
+            price: Ticks(self.price),
             qty: Lots(qty),
             leaves: Lots(0),
             fee: 0,
@@ -640,6 +643,72 @@ fn it_never_trades_with_itself() {
     let perp = &r.desk.linear()[1];
     assert_eq!(perp.position(InstrumentId(PERP)), -4);
     assert_eq!(r.desk.net(), Decimal::ZERO);
+}
+
+/// What a hedge paid past the mark is asked for by the other side of every
+/// linear book for a minute, so a desk that hedges against this one cannot
+/// give the position back for less (ADR 0034 section 4). Both sides stay.
+#[test]
+fn its_quotes_ask_for_what_a_hedge_paid() {
+    let mut r = run(
+        vec![
+            linear(LinearBook::Spot, 100_000),
+            linear(LinearBook::Perpetual, 100),
+        ],
+        None,
+        "10",
+        hedge(HedgeBook::Perpetual, Decimal::ONE),
+    );
+    r.step();
+    // It buys 4 at 20 bps over the mark: both books ask 10 more.
+    r.adl(SPOT, -4_000);
+    r.price = 10_020;
+    r.step();
+    assert_eq!(r.hedges, [(PERP, Side::Buy, 4, 10_050)]);
+    for id in [SPOT, PERP] {
+        assert_eq!(r.quotes(id, Side::Sell), [10_031, 10_041], "{id}");
+        assert_eq!(r.quotes(id, Side::Buy), [9_990, 9_980], "{id}");
+    }
+    // It sells one at a better price than the mark: nothing to ask for, and
+    // the asks keep what they had.
+    r.adl(SPOT, -2_000);
+    r.sink.now += 5 * SEC;
+    r.step();
+    assert_eq!(r.hedges.len(), 2);
+    assert_eq!(r.quotes(PERP, Side::Buy), [9_990, 9_980]);
+    assert_eq!(r.quotes(PERP, Side::Sell), [10_031, 10_041]);
+    // The first hedge was sent at 3 s: over at 63 s.
+    r.sink.now = 61 * SEC;
+    r.step();
+    assert_eq!(r.quotes(PERP, Side::Sell), [10_031, 10_041]);
+    r.step();
+    assert_eq!(r.quotes(PERP, Side::Sell), [10_010, 10_020]);
+    assert_eq!(r.quotes(SPOT, Side::Sell), [10_010, 10_020]);
+}
+
+/// A series about to settle leaves the quotes, and its delta stays until it
+/// settles: nothing is hedged a second early.
+#[test]
+fn a_retired_series_keeps_its_delta() {
+    let mut r = run(
+        vec![],
+        Some(options()),
+        "10",
+        hedge(HedgeBook::Perpetual, Decimal::ONE),
+    );
+    r.step();
+    r.adl(CALL, 80);
+    r.step();
+    assert_eq!(r.hedges, [(PERP, Side::Sell, 4, 9_950)]);
+    r.send(&DeskEvent::Retired(InstrumentId(CALL)));
+    r.rests.retain(|_, q| q.instrument != CALL);
+    r.sink.now += 5 * SEC;
+    r.step();
+    assert!(r.quotes(CALL, Side::Buy).is_empty());
+    assert_eq!((r.desk.net(), r.hedges.len()), (Decimal::ZERO, 1));
+    r.send(&DeskEvent::Expired(InstrumentId(CALL)));
+    r.step();
+    assert_eq!(r.hedges[1..], [(PERP, Side::Buy, 4, 10_050)]);
 }
 
 /// A hedge asked for before the first quotes are answered waits for them:

@@ -572,6 +572,12 @@ impl DeskHost {
         self.all(cx, &DeskEvent::Expired(id));
     }
 
+    /// About to settle: no desk quotes it any more, and each keeps its delta
+    /// until it does.
+    pub(crate) fn retired<S: ArrivalSink<AgentArrival>>(&mut self, cx: &mut S, id: InstrumentId) {
+        self.all(cx, &DeskEvent::Retired(id));
+    }
+
     /// The deltas of the options marked at this step, once for every desk.
     pub(crate) fn deltas<S: ArrivalSink<AgentArrival>>(&mut self, cx: &mut S, marks: &[MarkEvent]) {
         if self.series.is_empty() {
