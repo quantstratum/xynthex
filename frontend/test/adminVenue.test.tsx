@@ -320,6 +320,46 @@ describe('the accounts', () => {
     await screen.findByRole('link', { name: /^1 in default/ });
   });
 
+  it('a link to another section takes the focus there, and Back returns it', async () => {
+    const accounts = [account(17, { state: 'default' }), account(100_001, { state: 'reduceOnly' })];
+    service('#overview', { ...state, venue: { ...venue, accounts } });
+    const u = userEvent.setup();
+    render(<Admin />);
+    const focused = () => document.activeElement?.textContent;
+    const follow = async (name: string | RegExp, to: string) => {
+      const link = await screen.findByRole('link', { name });
+      link.focus();
+      await u.keyboard('{Enter}');
+      await waitFor(() => {
+        expect(focused()).toBe(to);
+      });
+    };
+    const back = async (name: string | RegExp) => {
+      act(() => {
+        history.back();
+      });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(screen.getByRole('link', { name }));
+      });
+    };
+    await follow(/^1 in default/, 'At risk2');
+    await back(/^1 in default/);
+    await follow('Open actors', 'Actors');
+    await back('Open actors');
+    await follow('Open actor', 'mm-perp-1');
+    await back('Open actor');
+    await follow('Open account', '100001');
+    // Its detail closed, the focus is on its row.
+    await u.keyboard('{Escape}');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '100001' }));
+    await back('Open account');
+    // Chosen in the menu, a section leaves the focus there.
+    await u.click(screen.getByRole('link', { name: 'Accounts' }));
+    await screen.findByRole('tab', { name: 'At risk2' });
+    await act(() => new Promise((done) => setTimeout(done, 10)));
+    expect(focused()).toBe('Accounts');
+  });
+
   it('keep their tab in the address, which another address of the section changes', async () => {
     service('#accounts/at-risk');
     const u = userEvent.setup();

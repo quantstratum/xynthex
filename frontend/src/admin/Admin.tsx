@@ -57,6 +57,22 @@ export function endedText(session: AdminSession, lastActive: number, now: number
 
 const NO_DRAFTS: Drafts = new Map();
 
+/**
+ * The focus went away with the section left, with the link followed in it for
+ * one: it goes to the link that led to `from`, so on the way back; else to the
+ * tab the address is about, or to the title. A detail that opened has it already.
+ */
+function arrive(main: HTMLElement, from: string) {
+  const at = document.activeElement;
+  if (at !== null && at !== document.body) return;
+  const hash = from.includes('#') ? from.slice(from.indexOf('#')) : null;
+  const back = Array.from(main.querySelectorAll('a')).find((a) => a.getAttribute('href') === hash);
+  const tab = location.hash.includes('/')
+    ? main.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    : null;
+  (back ?? tab ?? main.querySelector<HTMLElement>('h1'))?.focus();
+}
+
 const nowSecs = () => Math.floor(Date.now() / 1000);
 
 export function Admin() {
@@ -271,6 +287,8 @@ function Panel({
   const main = useRef<HTMLElement>(null);
   // The section was chosen in the open menu, which closes under the focus.
   const fromMenu = useRef(false);
+  /** The next address comes from the menu, not from a link of a section or the browser's Back. */
+  const byMenu = useRef(false);
   useTitle(SECTIONS.find((s) => s.id === section)?.label ?? 'Panel');
 
   const onError = useCallback(
@@ -317,9 +335,15 @@ function Panel({
         if (s.username !== username) onOther(s);
       }, onError);
     };
-    const onHash = () => {
+    const onHash = (e: HashChangeEvent) => {
+      const menu = byMenu.current;
+      byMenu.current = false;
       setSection(sectionOf(location.hash));
       setVisit((n) => n + 1);
+      // Once every listener has answered and the section is on screen.
+      setTimeout(() => {
+        if (main.current !== null) arrive(main.current, menu ? '' : e.oldURL);
+      });
     };
     const timer = setInterval(check, CHECK_MS);
     window.addEventListener('click', active);
@@ -427,6 +451,7 @@ function Panel({
               aria-current={section === s.id ? 'page' : undefined}
               onClick={() => {
                 fromMenu.current = menu;
+                byMenu.current = location.hash !== `#${s.id}`;
                 if (section === s.id) setVisit((n) => n + 1);
                 setMenu(false);
               }}

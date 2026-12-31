@@ -29,7 +29,13 @@ export function Drawer({
     close.current = onClose;
   });
   useEffect(() => {
-    const from = document.activeElement;
+    // Opened by a link of another section, which is gone: closed, it leaves
+    // the focus on its row.
+    const at = document.activeElement;
+    const from =
+      at === null || at === document.body
+        ? document.querySelector('main tr[data-chosen] [aria-expanded="true"]')
+        : at;
     heading.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) close.current();
