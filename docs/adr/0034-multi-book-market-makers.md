@@ -113,6 +113,7 @@ Runs of 1,200 simulated seconds at the highest speed, on a shared Linux host of
 | factory | 3,606 | 549 s | 2.2x | 393 MB | 355 MB | 168 s | 545 MB |
 | factory and 8 desks of 5 levels | 6,214 | 541 s | 2.2x | 883 MB | 807 MB | 268 s | 1,122 MB |
 | retail at 780 a second, at the limit | 7,263 | 496 s | 2.4x | 715 MB | 677 MB | 302 s | 1,296 MB |
+| factory and 8 desks of 14 levels, at the limit | 7,222 | 917 s | 1.3x | 1,056 MB | 1,018 MB | 718 s | 1,461 MB |
 | retail at 1,000 a second | 8,363 | 725 s | 1.7x | 810 MB | 769 MB | 176 s | 1,504 MB |
 | retail at 2,000 a second | 13,363 | 460 s | 2.6x | 1,248 MB | 1,211 MB | 208 s | 2,496 MB |
 

@@ -22,6 +22,40 @@ the project uses [Semantic Versioning](https://semver.org/).
   carries. The panel says it before it saves. A stored roster over it leaves the run with the actors of the build and a
   notice (P55).
 
+## [1.2.113] - 2026-12-31
+
+### Added
+
+- Admin panel: a tab "At risk" in Accounts, with the accounts in default and
+  then the reduce only ones, the actors' too. The two figures of the overview
+  lead to it, and the tab is in the address (N230).
+
+### Fixed
+
+- Admin panel, on a desktop: the menu, with the run and "Stop run…", stays on
+  screen while a long page scrolls, and so does the strip on top. What has the
+  focus is never under them, a table's head or the bar of the selection (N229).
+- Admin panel: a link to another section takes the focus to what it opens, and
+  the browser's Back returns it to the link (N231).
+- Admin panel: "Select every actor shown" is in sight on a phone too; it took
+  the focus while hidden.
+
+## [1.2.112] - 2026-12-31
+
+### Fixed
+
+- Admin panel: the browser asks before a page with unsaved changes of the
+  actors is closed or reloaded (QA N226). They also outlive a session that
+  ends, in the page's memory only and for the administrator who typed them;
+  if the actors changed meanwhile, saving says so first (QA N227). A new actor
+  that is not added yet is kept too.
+- Audit log: the detail of an entry closes when the filter or the period
+  changes (QA N228).
+- The accounts an operator sees: a deposit or a withdrawal no longer changes
+  what the account won or lost in the run. It leaves the change at the index
+  of its moment, and what the index does later to the XYZ deposited is no
+  result of trading (QA P62, P63).
+
 ## [1.2.111] - 2026-12-31
 
 ### Fixed

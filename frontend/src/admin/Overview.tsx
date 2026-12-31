@@ -159,6 +159,20 @@ function Items({ of }: { of: readonly (Item & { readonly bad?: boolean })[] }) {
   );
 }
 
+/** How many accounts are in a state, and the way to them; none has no way. */
+const Risky = ({ n, what }: { n: number; what: string }) =>
+  n === 0 ? (
+    '0'
+  ) : (
+    <a
+      className={styles.figureLink}
+      href="#accounts/at-risk"
+      aria-label={`${grouped(n)} ${what}: open the accounts at risk`}
+    >
+      {grouped(n)}
+    </a>
+  );
+
 function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venue }) {
   const { before, now } = reading;
   const accounts = venue.accounts ?? [];
@@ -225,8 +239,14 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
           <h2 className={`${ui.heading} ${styles.cardTitle}`}>Risk</h2>
           <Facts
             rows={[
-              ['In default', known ? grouped(state('default')) : '—'],
-              ['Reduce only', known ? grouped(state('reduceOnly')) : '—'],
+              [
+                'In default',
+                known ? <Risky key="default" n={state('default')} what="in default" /> : '—',
+              ],
+              [
+                'Reduce only',
+                known ? <Risky key="reduceOnly" n={state('reduceOnly')} what="reduce only" /> : '—',
+              ],
               [
                 'Liquidations, run',
                 venue.liquidations === undefined ? '—' : count(venue.liquidations),

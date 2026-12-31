@@ -133,3 +133,49 @@ it('opens the whole change from its row, and leaves an old entry as it was', asy
   expect(screen.queryByText(/retail-46/)).toBeNull();
   expect(document.activeElement).toBe(button);
 });
+
+/** QA N228. */
+it('closes the change with a new filter, and leaves the focus on it', async () => {
+  const one: AuditEntry = {
+    id: 2,
+    at: 1_798_693_920,
+    by: 'ops',
+    area: 'actors',
+    action: 'Change actors',
+    target: 'value-7',
+    before: 'revision 1',
+    after: 'revision 2',
+    result: 'ok',
+    changes: of(value7),
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) => {
+      const entries = url.includes('area=sign_in') ? [] : [one];
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(url.includes('/audit') ? { entries, total: 1 } : { administrators: [] }),
+        ),
+      );
+    }),
+  );
+  const user = userEvent.setup();
+  render(<AuditLog onError={() => false} />);
+  const row = { name: 'Change actors · value-7' };
+  const detail = () => screen.queryByRole('heading', { name: 'Change actors' });
+  await user.click(await screen.findByRole('button', row));
+  expect(detail()).not.toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Sign in' }));
+  await screen.findByText('No entries match');
+  const all = screen.getByRole('button', { name: 'All' });
+  await user.click(all);
+  await screen.findByRole('button', row);
+  expect(detail()).toBeNull();
+  expect(document.activeElement).toBe(all);
+  await user.click(screen.getByRole('button', row));
+  const period = screen.getByLabelText('Period');
+  await user.selectOptions(period, 'All time');
+  await screen.findByRole('button', row);
+  expect(detail()).toBeNull();
+  expect(document.activeElement).toBe(period);
+});

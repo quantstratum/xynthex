@@ -160,6 +160,8 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
 
   const change = (f: Partial<AuditFilter>) => {
     setFailed(null);
+    // The entry may not be in the next list: its detail does not come back.
+    setOpen(null);
     setFilter((was) => ({ ...was, since: since(period), ...f }));
   };
   const loadOlder = async (last: AuditEntry, had: number) => {

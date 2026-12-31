@@ -46,16 +46,39 @@ const CASH_SCALE: u32 = 6;
 
 // ----- the accounts, live -----
 
+/// A view and the index it was valued at.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    view: CollateralView,
+    index: Decimal,
+}
+
+/// The deposits of an account less its withdrawals.
+#[derive(Debug, Default, Clone, Copy)]
+struct Deposits {
+    cash: i128,
+    base: i128,
+    /// Both in USDC, the XYZ of each at the index of its moment.
+    value: Decimal,
+}
+
+impl Deposits {
+    fn add(&mut self, other: Self) {
+        self.cash = self.cash.saturating_add(other.cash);
+        self.base = self.base.saturating_add(other.base);
+        self.value = self.value.saturating_add(other.value);
+    }
+}
+
 #[derive(Debug, Default)]
 struct Line {
-    view: Option<CollateralView>,
-    /// The equity its change is counted from.
-    from: Option<i128>,
-    /// The XYZ (base quanta) and the index at the first view.
-    held: (i128, Decimal),
-    /// A deposit or a withdrawal was applied: the next view moves `from`
-    /// by it, so the change does not count it.
-    adjusted: bool,
+    /// The first view of the run, which its result is counted from, and the
+    /// last one.
+    seen: Option<(Seen, Seen)>,
+    /// Since the first view: what it holds already is no deposit of the run.
+    deposits: Deposits,
+    /// Those the last view does not have yet.
+    pending: Deposits,
     open_orders: u64,
     orders: u64,
     rejected: u64,
@@ -96,16 +119,42 @@ impl Line {
     }
 
     fn see(&mut self, view: CollateralView, index: Decimal) {
-        if self.view.is_none() {
-            self.held = (view.xyz, index);
+        let last = Seen { view, index };
+        let first = self.seen.map_or(last, |(first, _)| first);
+        self.seen = Some((first, last));
+        self.deposits.add(std::mem::take(&mut self.pending));
+    }
+
+    /// A deposit, or a withdrawal, of `cash` and `base` quanta worth
+    /// `value`. The next view is the first that has it.
+    fn adjust(&mut self, cash: i128, base: i128, value: Decimal) {
+        if self.seen.is_some() {
+            self.pending.add(Deposits { cash, base, value });
         }
-        let before = self.view.map_or(view.equity, |v| v.equity);
-        let from = *self.from.get_or_insert(view.equity);
-        if std::mem::take(&mut self.adjusted) {
-            // The change stays as it was at the last view.
-            self.from = Some(from.saturating_add(view.equity.saturating_sub(before)));
-        }
-        self.view = Some(view);
+    }
+
+    /// The equity won or lost since the first view, and the part of it that
+    /// is not the index on XYZ: that of the first view and that deposited
+    /// since, each from its own moment. `lot` is the XYZ of a base quantum.
+    ///
+    /// The second one values the XYZ as the venue does, to the quantum, so
+    /// it is exactly 0 for who never traded nor had a derivative.
+    fn result(&self, lot: Decimal) -> (Decimal, Decimal) {
+        let Some((first, last)) = self.seen else {
+            return (Decimal::ZERO, Decimal::ZERO);
+        };
+        let d = &self.deposits;
+        let won = cash(last.view.equity.saturating_sub(first.view.equity));
+        let worth = |quanta: i128, index: Decimal| {
+            xyz(quanta, lot).saturating_mul(index).round_dp(CASH_SCALE)
+        };
+        let held = first.view.xyz;
+        let moved =
+            worth(held.saturating_add(d.base), last.index).saturating_sub(worth(held, first.index));
+        (
+            won.saturating_sub(d.value),
+            won.saturating_sub(cash(d.cash)).saturating_sub(moved),
+        )
     }
 }
 
@@ -293,7 +342,9 @@ impl Board {
                     }
                 }
                 VenueOutput::AccountAdjusted(a) => {
-                    self.lines.entry(a.account).or_default().adjusted = true;
+                    let base = xyz(a.base, self.base).saturating_mul(self.index);
+                    let line = self.lines.entry(a.account).or_default();
+                    line.adjust(a.cash, a.base, cash(a.cash).saturating_add(base));
                 }
                 VenueOutput::SessionOpened { session, account } => {
                     self.sessions.insert(*session, *account);
@@ -333,11 +384,8 @@ impl Board {
             .lines
             .iter()
             .filter_map(|(account, line)| {
-                let view = line.view?;
-                let from = line.from.unwrap_or(view.equity);
-                let change = cash(view.equity.saturating_sub(from));
-                let (held, index) = line.held;
-                let moved = xyz(held, self.base).saturating_mul(self.index.saturating_sub(index));
+                let view = line.seen?.1.view;
+                let (change, trading) = line.result(self.base);
                 // Spot moves the XYZ balance: it is no position.
                 let derivative = |id: &InstrumentId| {
                     let book = self.books.get(id);
@@ -377,7 +425,7 @@ impl Board {
                     base: xyz(view.xyz, self.base).normalize().into(),
                     equity: usdc(cash(view.equity)),
                     change: usdc(change),
-                    trading: usdc(change.saturating_sub(moved)),
+                    trading: usdc(trading),
                     state: match view.state {
                         AccountState::Healthy => "healthy",
                         AccountState::ReduceOnly => "reduceOnly",

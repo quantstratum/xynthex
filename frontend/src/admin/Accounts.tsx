@@ -14,6 +14,7 @@ import {
   xyz,
   type Account,
   type AccountDetail,
+  type AccountState,
   type Live,
   type Position,
   type Reading,
@@ -27,7 +28,8 @@ const PANEL = 'accounts-panel';
 /** The rows shown at once, and how many each "Show more" adds. */
 const PAGE = 50;
 
-type Tab = 'all' | 'google' | 'temporary' | 'connected';
+/** Each is in the address too: "#accounts/at-risk". */
+type Tab = 'all' | 'google' | 'temporary' | 'connected' | 'at-risk';
 /** Each with what it says while it has no account. */
 const TABS: readonly {
   readonly id: Tab;
@@ -59,12 +61,27 @@ const TABS: readonly {
     none: 'No accounts connected',
     when: 'An account is here while its owner has the exchange open.',
   },
+  {
+    id: 'at-risk',
+    label: 'At risk',
+    none: 'No accounts at risk',
+    when: "An account is here while it is in default or reduce only, an actor's too.",
+  },
 ];
+
+/** What the address asks for: a tab, or an account by its number. */
+function askedOf(hash: string): { readonly tab: Tab; readonly number: string } {
+  const target = targetOf(hash) ?? '';
+  const tab = TABS.find((t) => t.id === target)?.id;
+  return tab === undefined ? { tab: 'all', number: target } : { tab, number: '' };
+}
 
 interface Row {
   readonly id: number;
   /** `null`: an account of the deployment's configuration. */
   readonly user: User | null;
+  /** The actor whose account it is; `null`: somebody's. */
+  readonly actor: string | null;
   /** `undefined`: not in this run. */
   readonly account: Account | undefined;
 }
@@ -76,22 +93,48 @@ export function rowsOf(state: VenueState): readonly Row[] {
   const rows: Row[] = state.users.map((user) => ({
     id: user.account,
     user,
+    actor: null,
     account: accounts.get(user.account),
   }));
   for (const u of state.users) known.add(u.account);
   for (const account of accounts.values())
-    if (!known.has(account.id)) rows.push({ id: account.id, user: null, account });
+    if (!known.has(account.id)) rows.push({ id: account.id, user: null, actor: null, account });
   const on = (r: Row) => ((r.account?.sessions ?? 0) > 0 ? 1 : 0);
   return rows.sort(
     (a, b) => on(b) - on(a) || (b.user?.lastSeenAt ?? 0) - (a.user?.lastSeenAt ?? 0) || a.id - b.id,
   );
 }
 
-const inTab = (r: Row, tab: Tab) =>
-  tab === 'all' || (tab === 'connected' ? (r.account?.sessions ?? 0) > 0 : r.user?.kind === tab);
+/** Every account of the state, the actors' last. */
+function everyOf(state: VenueState): readonly Row[] {
+  const names = new Map((state.venue?.actors ?? []).map((a) => [a.id, a.name]));
+  const rows = [...rowsOf(state)];
+  const known = new Set(rows.map((r) => r.id));
+  for (const account of accountsOf(state.venue).values())
+    if (!known.has(account.id))
+      rows.push({ id: account.id, user: null, actor: names.get(account.id) ?? null, account });
+  return rows;
+}
 
-const typeText = (u: User | null) =>
-  u === null ? 'Configured' : u.kind === 'google' ? 'Google' : 'Temporary';
+/**
+ * The accounts in default and then the reduce only ones, as they are now: one
+ * liquidated and healthy again is not here. The actors' are, since the
+ * overview counts them.
+ */
+export function atRiskOf(state: VenueState): readonly Row[] {
+  const every = everyOf(state);
+  const at = (s: AccountState) => every.filter((r) => r.account?.state === s);
+  return [...at('default'), ...at('reduceOnly')];
+}
+
+const typeText = ({ user, actor }: Row) =>
+  actor !== null
+    ? 'Actor'
+    : user === null
+      ? 'Configured'
+      : user.kind === 'google'
+        ? 'Google'
+        : 'Temporary';
 
 /** Seconds since, in its largest unit. */
 export function ago(secs: number): string {
@@ -142,14 +185,30 @@ function Body({
   onError: (e: unknown) => boolean;
 }) {
   const all = rowsOf(state);
-  const [tab, setTab] = useState<Tab>('all');
-  // Opened from an alert, on the account it is about: "#accounts/100001".
-  const [first] = useState(() => targetOf(location.hash));
-  const [search, setSearch] = useState(first ?? '');
+  const risky = atRiskOf(state);
+  // Opened from an alert, on the account it is about: "#accounts/100001"; or
+  // from the overview, on a tab.
+  const [first] = useState(() => askedOf(location.hash));
+  const [tab, setTab] = useState(first.tab);
+  const [search, setSearch] = useState(first.number);
   const [limit, setLimit] = useState(PAGE);
-  const [chosen, setChosen] = useState<number | null>(
-    () => all.find((r) => String(r.id) === first)?.id ?? null,
-  );
+  /** Its number, as the address has it. */
+  const [chosen, setChosen] = useState<string | null>(first.number === '' ? null : first.number);
+  // Another address of this section: a link, or the browser's Back.
+  useEffect(() => {
+    const onHash = () => {
+      if (location.hash.split('/')[0] !== '#accounts') return;
+      const asked = askedOf(location.hash);
+      setTab(asked.tab);
+      setSearch(asked.number);
+      setLimit(PAGE);
+      setChosen(asked.number === '' ? null : asked.number);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+    };
+  }, []);
   const rows = useRef<HTMLTableSectionElement>(null);
   /** The first row "Show more" brings, which the focus goes to. */
   const firstNew = useRef<number | null>(null);
@@ -159,15 +218,32 @@ function Body({
     if (at !== null) rows.current?.rows[at]?.querySelector('button')?.focus();
   }, [limit]);
   const wanted = search.trim();
-  const found = all.filter((r) => inTab(r, tab) && String(r.id).includes(wanted));
-  const open = all.find((r) => r.id === chosen);
+  const inTab = (of: Tab): readonly Row[] =>
+    of === 'at-risk'
+      ? risky
+      : of === 'all'
+        ? all
+        : all.filter((r) =>
+            of === 'connected' ? (r.account?.sessions ?? 0) > 0 : r.user?.kind === of,
+          );
+  const here = inTab(tab);
+  const found = here.filter((r) => String(r.id).includes(wanted));
+  const isOpen = (r: Row) => String(r.id) === chosen;
+  const open = everyOf(state).find(isOpen);
   // An empty tab is no search without a result.
-  const empty = TABS.find((t) => t.id === (all.length === 0 ? 'all' : tab));
-  const nothing = !all.some((r) => inTab(r, tab));
+  const empty = TABS.find((t) => t.id === (all.length === 0 && tab !== 'at-risk' ? 'all' : tab));
+  const nothing = here.length === 0;
+  // Before the first second of a run nobody knows: that is not "none".
+  const unknown = state.venue?.accounts === undefined;
   return (
     <div className={styles.split}>
       <section className={styles.panel} aria-label="Accounts">
-        <div className={ui.tabs} role="tablist" aria-label="Accounts" onKeyDown={onTabKeys}>
+        <div
+          className={`${ui.tabs} ${styles.tabs}`}
+          role="tablist"
+          aria-label="Accounts"
+          onKeyDown={onTabKeys}
+        >
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -177,10 +253,18 @@ function Body({
               onClick={() => {
                 setTab(t.id);
                 setLimit(PAGE);
+                // In the address, to come back to; a tab is no step of the history.
+                history.replaceState(
+                  history.state,
+                  '',
+                  t.id === 'all' ? '#accounts' : `#accounts/${t.id}`,
+                );
               }}
             >
               {t.label}
-              <span className={ui.tabCount}>{all.filter((r) => inTab(r, t.id)).length}</span>
+              <span className={ui.tabCount}>
+                {t.id === 'at-risk' && unknown ? '—' : inTab(t.id).length}
+              </span>
             </button>
           ))}
         </div>
@@ -203,9 +287,19 @@ function Body({
           </div>
           {found.length === 0 ? (
             <div className={styles.state}>
-              <div className={ui.heading}>{nothing ? empty?.none : 'No accounts match'}</div>
+              <div className={ui.heading}>
+                {!nothing
+                  ? 'No accounts match'
+                  : tab === 'at-risk' && unknown
+                    ? 'Not known yet'
+                    : empty?.none}
+              </div>
               <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
-                {nothing ? empty?.when : 'Look for another number or choose another tab.'}
+                {!nothing
+                  ? 'Look for another number or choose another tab.'
+                  : tab === 'at-risk' && unknown
+                    ? 'The margin of the accounts comes with the first second of a run.'
+                    : empty?.when}
               </p>
             </div>
           ) : (
@@ -224,21 +318,23 @@ function Body({
               </thead>
               <tbody ref={rows}>
                 {found.slice(0, limit).map((r) => (
-                  <tr key={r.id} data-chosen={r.id === chosen || undefined}>
+                  <tr key={r.id} data-chosen={isOpen(r) || undefined}>
                     <td className={ui.text}>
                       <button
                         type="button"
                         className={`${styles.rowLink} ${ui.num}`}
-                        aria-expanded={r.id === chosen}
+                        aria-expanded={isOpen(r)}
                         onClick={() => {
-                          setChosen(r.id === chosen ? null : r.id);
+                          setChosen(isOpen(r) ? null : String(r.id));
                         }}
                       >
                         {r.id}
                       </button>{' '}
-                      <span className={`${ui.caption} ${ui.muted}`}>{r.user?.email ?? ''}</span>
+                      <span className={`${ui.caption} ${ui.muted}`}>
+                        {r.actor ?? r.user?.email ?? ''}
+                      </span>
                     </td>
-                    <td className={ui.text}>{typeText(r.user)}</td>
+                    <td className={ui.text}>{typeText(r)}</td>
                     <td className={ui.text}>
                       {r.account === undefined ? (
                         <span className={ui.badge}>{over ? 'No run' : 'Not in this run'}</span>
@@ -341,7 +437,7 @@ function AccountDrawer({
   onError: (e: unknown) => boolean;
   onClose: () => void;
 }) {
-  const { id, user, account } = row;
+  const { id, user, actor, account } = row;
   const here = account !== undefined;
   const [detail, setDetail] = useState<AccountDetail | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -363,9 +459,11 @@ function AccountDrawer({
     };
   }, [id, here, over, at, onError]);
   const about = [
-    typeText(user),
+    typeText(row),
     ...(user === null
-      ? []
+      ? actor === null
+        ? []
+        : [actor]
       : [user.email ?? 'no email', `since ${utc(user.createdAt).slice(0, 10)}`]),
   ];
   return (
