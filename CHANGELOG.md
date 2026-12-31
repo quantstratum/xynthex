@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The audit log keeps every change of the actors, however many, and says each
+  with the name and the units of its field, the actor once. A row says the
+  first few and opens the whole list; the CSV has a row for each change, with
+  six new columns at the end. Entries of before stay as they were written (QA
+  N224, N225).
+
 ## [1.2.110] - 2026-12-31
 
 ### Changed

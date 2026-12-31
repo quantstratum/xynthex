@@ -234,6 +234,9 @@ export function shownOf(c: Config, f: Field): string {
   const v = valueAt(c, f.key);
   return typeof v === 'string' || typeof v === 'number' ? shiftPoint(String(v), -f.shift) : '';
 }
+/** The same of a value kept as text; `null` if it is not a plain number. */
+export const plainOf = (kept: string, f: Field): string | null =>
+  /^\d+(\.\d+)?$/.test(kept) ? shiftPoint(kept, -f.shift) : null;
 
 const grouped = (text: string) => {
   const [whole = '', part] = text.split('.');

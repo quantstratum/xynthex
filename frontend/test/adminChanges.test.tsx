@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+// What a change of the actors changed, in the audit log (QA N224 and N225).
+import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ActorChange, AuditEntry, RosterChange } from '../src/admin/api';
+import { AuditLog } from '../src/admin/AuditLog';
+import { changedOf, parametersFile, summary } from '../src/admin/changes';
+
+const value7: ActorChange = {
+  actor: 'value-7',
+  type: 'value',
+  change: 'changed',
+  fields: [
+    { key: 'delayNs', old: '250000000', new: '500000' },
+    { key: 'exitBps', old: '5', new: '4' },
+    { key: 'maxLots', old: '1000', new: '25000' },
+    { key: 'meanGapNs', old: '6000000000', new: '1500000000' },
+    { key: 'weight', old: '105', new: '200' },
+  ],
+};
+const retail = (n: number): ActorChange => ({
+  actor: `retail-${String(n)}`,
+  type: 'retail',
+  change: 'changed',
+  enabled: false,
+});
+const of = (...actors: ActorChange[]): RosterChange => ({ actors, cut: 0 });
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+/** The names the service gives in the CSV are those of the form: after a
+    change of a field, `npx vitest run adminChanges -u` writes them again. */
+it('gives the service the names and units of the form', async () => {
+  await expect(parametersFile()).toMatchFileSnapshot(
+    '../../crates/xynthex-auth/src/parameters.json',
+  );
+});
+
+it('says a change with the names, the units and the order of the form', () => {
+  expect(changedOf(value7)).toEqual([
+    ['Looks every', '6,000 → 1,500 ms'],
+    ['Value seen late by', '250 → 0.5 ms'],
+    ['Weight of what it sees', '10.5 → 20 %'],
+    ['Closes at', '5 → 4 bps'],
+    ['Largest order', '1,000 → 25,000 lots'],
+  ]);
+  const relation: ActorChange = {
+    actor: 'new',
+    was: 'old',
+    type: 'relation',
+    change: 'changed',
+    fields: [
+      { key: 'relations', old: 'calendar', new: 'calendar+perpBasis' },
+      { key: 'tau', old: null, new: '0.75' },
+      { key: 'marketData.floorNs', old: '5000', new: null },
+      { key: 'odd', old: 'x', new: '1000' },
+    ],
+  };
+  expect(changedOf(relation)).toEqual([
+    ['Name', 'old → new'],
+    ['Relations', 'Calendar → Calendar, Perp basis'],
+    ['Least edge per package', '— → 0.75 USDC'],
+    ['Market data latency', '5 us → —'],
+    // One the form does not have, as it is kept.
+    ['odd', 'x → 1000'],
+  ]);
+});
+
+it('says a long change in a few lines, each actor once', () => {
+  const many = Array.from({ length: 46 }, (_, n) => retail(n + 1));
+  expect(summary(of(value7, ...many))).toEqual([
+    'Deactivated retail-1, retail-2, retail-3 and 43 more',
+    'value-7: Looks every 6,000 → 1,500 ms; Value seen late by 250 → 0.5 ms; ' +
+      'Weight of what it sees 10.5 → 20 % and 2 more',
+  ]);
+  // The entry already names an only one.
+  expect(summary(of(retail(1)))).toEqual(['Deactivated']);
+  expect(summary(of({ ...value7, fields: value7.fields?.slice(1, 2) ?? [] }))).toEqual([
+    'Closes at 5 → 4 bps',
+  ]);
+  const four = [1, 2, 3, 4].map((n) => ({ ...value7, actor: `v-${String(n)}` }));
+  expect(summary({ actors: four, cut: 1200 }).slice(3)).toEqual([
+    '1 more',
+    '1,200 more changes were not kept: too many at once',
+  ]);
+});
+
+it('opens the whole change from its row, and leaves an old entry as it was', async () => {
+  const entry = (id: number, more: Partial<AuditEntry>): AuditEntry => ({
+    id,
+    at: 1_798_693_920,
+    by: 'ops',
+    area: 'actors',
+    action: 'Change actors',
+    target: '',
+    before: 'revision 1',
+    after: 'revision 2',
+    result: 'ok',
+    ...more,
+  });
+  const many = Array.from({ length: 46 }, (_, n) => retail(n + 1));
+  const entries = [
+    entry(2, { target: '47 actors', changes: of(value7, ...many) }),
+    entry(1, { target: 'configured value-7 delayNs 5 → 6 and 2 more', changes: null }),
+  ];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify(url.includes('/audit') ? { entries, total: 2 } : { administrators: [] }),
+        ),
+      ),
+    ),
+  );
+  const user = userEvent.setup();
+  render(<AuditLog onError={() => false} />);
+  const button = await screen.findByRole('button', { name: 'Change actors · 47 actors' });
+  screen.getByText('Change actors · configured value-7 delayNs 5 → 6 and 2 more');
+  expect(screen.queryByText(/retail-46/)).toBeNull();
+  await user.click(button);
+  const drawer = screen.getByRole('heading', { name: 'Change actors' }).closest('[role]');
+  if (!(drawer instanceof HTMLElement)) throw new Error('no drawer');
+  within(drawer).getByText(/retail-46$/);
+  within(drawer).getByRole('heading', { name: 'Deactivated · 46' });
+  within(drawer).getByRole('heading', { name: 'value-7 · Value' });
+  within(drawer).getByText('1,000 → 25,000 lots');
+  await user.keyboard('{Escape}');
+  expect(screen.queryByText(/retail-46/)).toBeNull();
+  expect(document.activeElement).toBe(button);
+});

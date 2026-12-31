@@ -29,6 +29,30 @@ export interface NewPassword {
 
 export type AuditArea = 'actors' | 'administrators' | 'run' | 'sign_in';
 
+/** What changes of one actor (crates/xynthex-auth/src/admin_changes.rs). */
+export interface ActorChange {
+  readonly actor: string;
+  /** Its type, which names its parameters. */
+  readonly type: string;
+  readonly change: 'added' | 'removed' | 'changed';
+  /** Its name before, if it had another. */
+  readonly was?: string;
+  /** Whether it is on now, if that changed. */
+  readonly enabled?: boolean;
+  /** The values as the service keeps them. */
+  readonly fields?: readonly {
+    readonly key: string;
+    readonly old: string | null;
+    readonly new: string | null;
+  }[];
+}
+
+/** What a change of the actors changes, and how much of it was not kept. */
+export interface RosterChange {
+  readonly actors: readonly ActorChange[];
+  readonly cut: number;
+}
+
 export interface AuditEntry {
   readonly id: number;
   /** UNIX seconds. */
@@ -42,6 +66,8 @@ export interface AuditEntry {
   readonly result: string;
   /** Why it was refused; none or empty when nothing says so. */
   readonly reason?: string;
+  /** Of a change of the actors; none in the oldest, whose target says it. */
+  readonly changes?: RosterChange | null;
 }
 
 export interface AuditPage {

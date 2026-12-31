@@ -762,7 +762,17 @@ async fn a_change_of_the_actors_is_recorded_with_what_changed() {
     let last = &log["entries"][0];
     assert_eq!(
         (&last["area"], &last["target"], &last["result"]),
-        (&json!("actors"), &json!("deactivated first"), &json!("ok"))
+        (&json!("actors"), &json!("first"), &json!("ok"))
+    );
+    let change = json!({ "actor": "first", "type": "", "change": "changed", "enabled": false });
+    assert_eq!(last["changes"], json!({ "actors": [change], "cut": 0 }));
+    // The CSV has it whole too.
+    let r = site.send(Method::GET, "/audit.csv", &me, None).await;
+    let text = r.text().await.expect("csv");
+    let row = text.lines().nth(1).expect("row");
+    assert!(
+        row.ends_with(r#""ok","","first","deactivated","","","","""#),
+        "{row}"
     );
     assert_eq!(
         (&last["before"], &last["after"]),

@@ -26,6 +26,7 @@ use xynthex_gateway::auth::now_unix_secs;
 use xynthex_gateway::edge_limits::{IpNet, RateLimiter};
 use xynthex_types::SimTime;
 
+use crate::admin_changes::RosterChange;
 use crate::admin_db::{
     ADMIN_IDLE_SECS, ADMIN_SESSION_TTL_SECS, AdminRecord, AdminRefusal, AdminSession, AuditEntry,
     AuditFilter, NewAudit, StoredPassword,
@@ -972,21 +973,32 @@ fn iso_utc(at: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
+/// An entry a row; one that changes actors has a row for each change, with
+/// the same `id`: a cell holds no list of hundreds.
 fn csv(entries: &[AuditEntry]) -> String {
-    let mut out =
-        String::from("id,unix_time,utc_time,by,area,action,target,before,after,result,reason\r\n");
+    let mut out = String::from(
+        "id,unix_time,utc_time,by,area,action,target,before,after,result,reason,\
+         actor,change,parameter,unit,old,new\r\n",
+    );
     for e in entries {
-        out.push_str(&format!("{},{},{}", e.id, e.at, iso_utc(e.at)));
-        for text in [
-            &e.by, &e.area, &e.action, &e.target, &e.before, &e.after, &e.result, &e.reason,
-        ] {
-            // A spreadsheet runs a cell that starts like a formula.
-            let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r']);
-            out.push_str(if formula { ",\"'" } else { ",\"" });
-            out.push_str(&text.replace('"', "\"\""));
-            out.push('"');
+        let mut changes = e.changes.as_ref().map_or_else(Vec::new, RosterChange::rows);
+        if changes.is_empty() {
+            changes.push(Default::default());
         }
-        out.push_str("\r\n");
+        for change in &changes {
+            out.push_str(&format!("{},{},{}", e.id, e.at, iso_utc(e.at)));
+            let entry = [
+                &e.by, &e.area, &e.action, &e.target, &e.before, &e.after, &e.result, &e.reason,
+            ];
+            for text in entry.into_iter().chain(change) {
+                // A spreadsheet runs a cell that starts like a formula.
+                let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r']);
+                out.push_str(if formula { ",\"'" } else { ",\"" });
+                out.push_str(&text.replace('"', "\"\""));
+                out.push('"');
+            }
+            out.push_str("\r\n");
+        }
     }
     out
 }
@@ -1121,12 +1133,13 @@ mod tests {
             after: String::new(),
             result: "ok".to_owned(),
             reason: String::new(),
+            changes: None,
         };
         let text = csv(&[e]);
         let row = text.lines().nth(1).expect("row");
         assert_eq!(
             row,
-            r#"1,1798693509,2026-12-31T05:05:09Z,"ops","administrators","Add","'=1+1","a ""b""","","ok","""#
+            r#"1,1798693509,2026-12-31T05:05:09Z,"ops","administrators","Add","'=1+1","a ""b""","","ok","","","","","","","""#
         );
     }
 }
