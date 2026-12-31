@@ -14,6 +14,8 @@ the project uses [Semantic Versioning](https://semver.org/).
   longer gets lost after an action on an administrator, older audit entries or a section chosen in the menu (QA N171).
 - Admin panel: older audit entries that fail to load leave the ones on screen, with the notice beside the button (QA
   N172), and the browser tab names the section (QA N173).
+- `/auth/admin/*` answers 401 without a session before it reads the body: a malformed one got a 400 that named the
+  field types.
 
 ## [1.2.104] - 2026-12-31
 
