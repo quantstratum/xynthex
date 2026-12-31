@@ -91,7 +91,7 @@ export function Actors({
 
 type Open =
   | { readonly kind: 'line'; readonly key: string; readonly entry: string | null }
-  | { readonly kind: 'new'; readonly of: Entry }
+  | { readonly kind: 'new'; readonly of: Entry; readonly from: string | null }
   | { readonly kind: 'remove'; readonly ids: readonly string[] }
   | { readonly kind: 'factory' };
 
@@ -277,8 +277,9 @@ function Body({
       return now;
     });
   };
-  const like = (e: Entry): Open => ({
+  const like = (e: Entry, from: string | null): Open => ({
     kind: 'new',
+    from,
     of: { ...e, name: roster === null ? '' : (freeNames(roster, e.actor, 1)[0] ?? '') },
   });
   const choose = (f: Family) => {
@@ -315,7 +316,7 @@ function Body({
               const some = roster.factory.filter((e) => e.actor.type === type?.id);
               // Of the book on screen, when one of them is.
               const of = some.find((e) => has(bookOf(e.actor))) ?? some[0];
-              if (of !== undefined) setOpen(like(of));
+              if (of !== undefined) setOpen(like(of, null));
             }}
           >
             Add actor
@@ -342,9 +343,7 @@ function Body({
                 }}
               >
                 {f.label}
-                <span className={ui.tabCount}>
-                  {lines.filter((a) => a.family === f.id && a.actor !== null).length}
-                </span>
+                <span className={ui.tabCount}>{lines.filter((a) => a.family === f.id).length}</span>
               </button>
             ))}
           </div>
@@ -366,60 +365,6 @@ function Body({
                   </button>
                 ))}
               </div>
-              {entries.length > 0 && (
-                <div role="group" aria-label="Selected actors" className={styles.chosen}>
-                  <span className={`${ui.label} ${ui.secondary}`}>
-                    {`${String(entries.length)} selected`}
-                  </span>
-                  {entries.some((e) => !e.enabled) && (
-                    <button
-                      type="button"
-                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                      aria-disabled={busy}
-                      data-shut={busy || undefined}
-                      onClick={() => {
-                        turn(true);
-                      }}
-                    >
-                      Activate
-                    </button>
-                  )}
-                  {entries.some((e) => e.enabled) && (
-                    <button
-                      type="button"
-                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                      aria-disabled={busy}
-                      data-shut={busy || undefined}
-                      onClick={() => {
-                        turn(false);
-                      }}
-                    >
-                      Deactivate
-                    </button>
-                  )}
-                  {entries.length === 1 && (
-                    <button
-                      type="button"
-                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                      onClick={() => {
-                        const [one] = entries;
-                        if (one !== undefined) setOpen(like(one));
-                      }}
-                    >
-                      Duplicate…
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
-                    onClick={() => {
-                      setOpen({ kind: 'remove', ids: entries.map((e) => e.id) });
-                    }}
-                  >
-                    Remove…
-                  </button>
-                </div>
-              )}
             </div>
             <div role="status" className={styles.said}>
               {notice !== null && (
@@ -480,6 +425,17 @@ function Body({
                       unsaved={a.entry !== null && drafts.has(a.entry.id)}
                       open={a === chosen}
                       picked={a.entry !== null && picked.has(a.entry.id)}
+                      onKeep={
+                        a.actor?.entry === undefined || a.entry !== null || stale || roster === null
+                          ? null
+                          : () => {
+                              const was = roster.running.actors.find(
+                                (e) => e.id === a.actor?.entry,
+                              );
+                              if (was !== undefined)
+                                void change([...roster.actors, was], `${was.name} stays.`);
+                            }
+                      }
                       onPick={(on) => {
                         if (a.entry !== null) pick([a.entry.id], on);
                       }}
@@ -492,6 +448,61 @@ function Body({
                   ))}
                 </tbody>
               </table>
+            )}
+            {/* Under the table and stuck to the window: in view from any row. */}
+            {entries.length > 0 && (
+              <div role="group" aria-label="Selected actors" className={styles.chosen}>
+                <span className={`${ui.label} ${ui.secondary}`}>
+                  {`${String(entries.length)} selected`}
+                </span>
+                {entries.some((e) => !e.enabled) && (
+                  <button
+                    type="button"
+                    className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                    aria-disabled={busy}
+                    data-shut={busy || undefined}
+                    onClick={() => {
+                      turn(true);
+                    }}
+                  >
+                    Activate
+                  </button>
+                )}
+                {entries.some((e) => e.enabled) && (
+                  <button
+                    type="button"
+                    className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                    aria-disabled={busy}
+                    data-shut={busy || undefined}
+                    onClick={() => {
+                      turn(false);
+                    }}
+                  >
+                    Deactivate
+                  </button>
+                )}
+                {entries.length === 1 && (
+                  <button
+                    type="button"
+                    className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                    onClick={() => {
+                      const [one] = entries;
+                      if (one !== undefined) setOpen(like(one, one.name));
+                    }}
+                  >
+                    Duplicate…
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
+                  onClick={() => {
+                    setOpen({ kind: 'remove', ids: entries.map((e) => e.id) });
+                  }}
+                >
+                  Remove…
+                </button>
+              </div>
             )}
             <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
               Net position adds futures, perpetual and options; XYZ held as spot is not in it.
@@ -521,7 +532,11 @@ function Body({
           <Drawer
             key={open.of.name}
             title="New actor"
-            caption="It starts as a copy: change what you need."
+            caption={
+              open.from === null
+                ? 'It starts with the factory settings of its type: change what you need.'
+                : `It starts as a copy of ${open.from}: change what you need.`
+            }
             onClose={close}
           >
             <ActorForm
@@ -633,7 +648,7 @@ function Status({
   return (
     <span className={styles.status}>
       {of.actor === null ? (
-        <span className={ui.badge}>Off</span>
+        <span className={ui.badge}>{of.entry?.enabled === true ? 'Pending' : 'Off'}</span>
       ) : account?.state === 'healthy' ? (
         <span className={`${ui.badge} ${styles.badgeOk}`}>Active</span>
       ) : (
@@ -651,6 +666,7 @@ function Row({
   unsaved,
   open,
   picked,
+  onKeep,
   onPick,
   onOpen,
 }: {
@@ -659,6 +675,8 @@ function Row({
   unsaved: boolean;
   open: boolean;
   picked: boolean;
+  /** Takes back that it was removed. */
+  onKeep: (() => void) | null;
   onPick: (on: boolean) => void;
   onOpen: () => void;
 }) {
@@ -688,6 +706,16 @@ function Row({
       </td>
       <td className={ui.text}>
         <Status of={of} account={account} unsaved={unsaved} />
+        {onKeep !== null && (
+          <button
+            type="button"
+            aria-label={`Keep ${of.name}`}
+            className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
+            onClick={onKeep}
+          >
+            Keep it
+          </button>
+        )}
       </td>
       <td data-label="Live orders">{account === undefined ? '—' : count(account.openOrders)}</td>
       <td data-label="Net position">{account === undefined ? '—' : <Net of={account.net} />}</td>
@@ -775,7 +803,7 @@ function LineDrawer({
           <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
             {of.change !== null
               ? 'Removed: it stays until this run ends.'
-              : roster === null
+              : roster === null || actor?.entry !== undefined
                 ? 'The parameters of this run, as it started.'
                 : 'Every run has it: it keeps its book open, and cannot be changed or removed.'}
           </p>

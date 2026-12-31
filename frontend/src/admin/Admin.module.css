@@ -395,13 +395,18 @@
 .table tr[data-chosen] {
   background: var(--accent-subtle);
 }
-/* The actions of the selection, at the end of the filters' line. */
+/* The actions of the selection: at the window's foot while the table goes on. */
 .chosen {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
+  padding: 10px 12px 14px;
+  border-top: 1px solid var(--border-default);
+  background: var(--bg-elevated);
 }
 .said {
   display: flex;

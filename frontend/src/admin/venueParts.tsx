@@ -85,15 +85,13 @@ export const BetweenRuns = ({ figures }: { figures: boolean }) => (
   </p>
 );
 
-const tone = (sign: number) =>
-  sign > 0 ? (ui.buy ?? '') : sign < 0 ? (ui.sell ?? '') : (ui.secondary ?? '');
-
-export const Pnl = ({ of }: { of: string }) => (
-  <span className={tone(signOf(of))}>{signedMoney(of)}</span>
-);
-export const Net = ({ of }: { of: string }) => (
-  <span className={tone(signOf(of))}>{signedXyz(of)}</span>
-);
+/** A figure with the colour of its sign; one shown as zero has none. */
+function Signed({ sign, text }: { sign: number; text: string }) {
+  const tone = !/[1-9]/.test(text) ? ui.secondary : sign > 0 ? ui.buy : ui.sell;
+  return <span className={tone}>{text}</span>;
+}
+export const Pnl = ({ of }: { of: string }) => <Signed sign={signOf(of)} text={signedMoney(of)} />;
+export const Net = ({ of }: { of: string }) => <Signed sign={signOf(of)} text={signedXyz(of)} />;
 
 export function StateBadge({ of }: { of: Account | undefined }) {
   if (of === undefined) return <span className={ui.badge}>No data</span>;

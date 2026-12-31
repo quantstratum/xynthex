@@ -12,6 +12,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A run in which an account brings a position from the run before keeps its roster: before, no change of the actors
+  could be saved in it, and with a stored roster the panel could not read it (N205).
+- Admin panel: a removed actor can be kept before the run ends; the actions of the selection stay in view; a new actor
+  says "Pending"; the same names of types in the table and in the form; a taken half spread says who has it and which
+  one is free; Accounts shows the trading PnL of Actors beside the equity change; a figure shown as zero has no colour.
+- The market makers that every run has are named as the others: `mm-fut-1.f2` for the one of the second future.
 - Admin panel: a market maker that is off can keep a half spread that an active one has; "Changing to" does not come
   back when the speed returns to the one before; scrolling counts as using the page.
 - Admin panel: what is typed of an actor and not saved is kept while another actor or another section is open, and its

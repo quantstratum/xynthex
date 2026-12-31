@@ -2,12 +2,14 @@
 #![allow(clippy::unwrap_used, reason = "a test")]
 
 use serde_json::{Value, json};
+use xynthex_core::sessions::ExternalAccount;
+use xynthex_core::venue::{CarryIn, CarryLegsIn, CarrySettled};
 use xynthex_scenarios::board;
 use xynthex_scenarios::rfull::RFullConfig;
 use xynthex_scenarios::roster::{
     ROSTER_FILE, RosterStore, apply, factory, keep_speed, restore_roster, stored_speed,
 };
-use xynthex_types::Decimal;
+use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId};
 use xynthex_ws::RosterRefused;
 
 fn live() -> RFullConfig {
@@ -231,4 +233,63 @@ fn the_speed_is_kept_within_its_bounds() {
         assert!(said.contains(why), "{text}: {said}");
     }
     std::fs::remove_dir_all(runs).unwrap();
+}
+
+/// QA N205: an account that brings a position from the run before, in hedge
+/// mode or settled at the change of run, is no reason to refuse a roster.
+#[test]
+fn a_run_with_carried_positions_keeps_its_roster() {
+    let runs = dir("carried");
+    let id = AccountId(100);
+    let with_carry = || {
+        let mut cfg = live();
+        cfg.external = vec![ExternalAccount {
+            account: id,
+            cash: CashQ(10_000_000_000_000),
+            base: BaseQ(0),
+            inbound_latency_ns: 1_000,
+            max_sessions: 1,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }];
+        cfg.carried = vec![CarryIn {
+            account: id,
+            symbol: "XYZ-PERP".to_owned(),
+            q: 2,
+            basis: 2_000_000_000,
+        }];
+        cfg.carry_settled = vec![CarrySettled {
+            account: id,
+            symbol: "XYZ-31DEC26".to_owned(),
+            q: 1,
+            price: Decimal::ONE_THOUSAND,
+            cash: 0,
+        }];
+        cfg.hedged = vec![id];
+        cfg.carried_legs = vec![CarryLegsIn {
+            account: id,
+            symbol: "XYZ-PERP".to_owned(),
+            long: (3, 3_000_000_000),
+            short: (-1, -1_000_000_000),
+        }];
+        cfg
+    };
+    // From the factory roster.
+    let store = RosterStore::open(&with_carry(), &runs).unwrap();
+    let mut actors = store.show()["actors"].clone();
+    at(&mut actors, "retail-1")["enabled"] = json!(false);
+    store.keep(0, Some(actors.clone())).unwrap();
+    // And in a run that started with a stored one.
+    let mut next = with_carry();
+    assert_eq!(
+        restore_roster(&mut next, &runs).unwrap(),
+        "roster of revision 1"
+    );
+    assert_eq!(next.carried, with_carry().carried);
+    let store = RosterStore::open(&next, &runs).unwrap();
+    let shown = store.show();
+    assert_eq!(shown["running"]["source"], "stored");
+    assert!(shown["problem"].is_null());
+    at(&mut actors, "retail-2")["enabled"] = json!(false);
+    store.keep(1, Some(actors)).unwrap();
 }

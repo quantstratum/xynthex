@@ -201,6 +201,11 @@ describe('the fields', () => {
     expect(Object.keys(of({ ...retail, minLots: 3, spot: 0 }))).toEqual(['maxLots', 'spot']);
     expect(Object.keys(of({ type: 'parity', package: '0.15' }))).toEqual(['package']);
     expect(of({ type: 'parity', package: '1.20' })).toEqual({});
+    // Who has the half spread, and one that is free.
+    expect(of(maker('spot')).halfSpread).toBe('Taken on this book by mm-spot-2: 5.1 is free');
+    expect(of(maker('perpetual', '0.0001')).halfSpread).toBe(
+      "Taken on this book by the exchange's own market maker: 1.1 is free",
+    );
     // An actor is not against itself.
     expect(conflictsOf(roster(), maker('spot'), 'mm-spot-2').size).toBe(0);
     // One that is off is in no book, until it is activated.
@@ -299,8 +304,21 @@ describe('the page', () => {
     expect(it.sent[0]?.actors?.slice(3)).toEqual(
       ['retail-2', 'retail-3', 'retail-4'].map((n) => entry(n, retail)),
     );
-    expect(row('retail-4').getByText('Off')).toBeDefined();
+    expect(row('retail-4').getByText('Pending')).toBeDefined();
     expect(row('retail-4').getByText('Starts next run')).toBeDefined();
+    // The tab and the filter count the same ones.
+    expect(screen.getByRole('tab', { name: /Retail/ }).textContent).toBe('Retail4');
+    expect(screen.getByRole('button', { name: 'All 4' })).toBeDefined();
+  });
+
+  it('takes back that an actor was removed', async () => {
+    const it = page(roster(factory.slice(1)));
+    await screen.findByRole('button', { name: 'Add actor' });
+    expect(row('mm-spot-2').getByText('Removed next run')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Keep mm-spot-2' }));
+    await screen.findByText('mm-spot-2 stays.');
+    expect(it.sent[0]?.actors?.map((e) => e.id)).toEqual(['mm-fut-2', 'retail-1', 'mm-spot-2']);
+    expect(screen.queryByRole('button', { name: 'Keep mm-spot-2' })).toBeNull();
   });
 
   it('asks before it removes, and says why it was not saved', async () => {

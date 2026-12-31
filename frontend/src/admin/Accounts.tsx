@@ -336,13 +336,18 @@ function AccountDrawer({
               ['Balance', `${money(account.cash)} USDC`],
               ['XYZ held', `${xyz(account.base)} XYZ`],
               ['Equity', `${money(account.equity)} USDC`],
-              ['PnL, run', <Pnl key="pnl" of={account.change} />],
+              ['Trading PnL, run', <Pnl key="trading" of={account.trading} />],
+              ['Equity change, run', <Pnl key="pnl" of={account.change} />],
               ['Volume, run', `${xyz(account.volume)} XYZ`],
               ['Orders, run', count(account.orders)],
               ['Rejected, run', count(account.rejected)],
               ['Open sessions', grouped(account.sessions)],
             ]}
           />
+          <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+            Trading PnL leaves out what the price did to the XYZ the account started the run with;
+            the equity change has it.
+          </p>
           <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Positions, XYZ</h3>
           {detail !== null && failed !== null && (
             <p role="alert" className={`${ui.caption} ${styles.warn} ${styles.flat}`}>

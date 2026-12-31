@@ -1160,7 +1160,14 @@ impl RosterStore {
         let mut base = cfg.clone();
         base.market = live.market;
         base = base.with_takers(live.takers?);
+        // The population is checked, not the accounts from outside: what they
+        // bring from the run before goes with them, or a carried position
+        // would refuse every roster (QA N205).
         base.external.clear();
+        base.carried.clear();
+        base.carry_settled.clear();
+        base.hedged.clear();
+        base.carried_legs.clear();
         let (kept, mut problem) = match stored(&path) {
             Ok(s) => (s, None),
             Err(why) => (Stored::default(), Some(why)),
@@ -1168,7 +1175,15 @@ impl RosterStore {
         let same = |c: &RFullConfig| c.market == cfg.market && c.takers == cfg.takers;
         let running = match kept.actors.as_deref().map(|a| apply(a, &base)) {
             Some(Ok(c)) if same(&c) => kept.clone(),
-            _ if !is_live(cfg) => return None,
+            of if !is_live(cfg) => {
+                if let Some(Err(e)) = of {
+                    eprintln!(
+                        "serve: WARNING: this run's roster cannot be changed: {}",
+                        reason(&e)
+                    );
+                }
+                return None;
+            }
             Some(Err(e)) => {
                 problem = Some(reason(&e));
                 Stored::default()

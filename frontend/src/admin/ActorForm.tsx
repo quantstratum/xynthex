@@ -282,6 +282,11 @@ export const ActorForm = memo(function ActorForm({
           )}
         </fieldset>
       )}
+      {fields.some((f) => f.unit === 'lots') && (
+        <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+          A lot is 0.001 XYZ on spot, 0.01 XYZ on a future and 1 XYZ on the perpetual.
+        </p>
+      )}
       <div className={styles.fields}>
         {read.map((r) => (
           <NumberField
