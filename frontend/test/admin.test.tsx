@@ -285,7 +285,18 @@ describe('the audit log', () => {
           ? { body: { entries: [entry(3, { target: 'older' })], total: 1202 } }
           : {
               body: {
-                entries: [entry(9), entry(7, { before: '', result: 'limited' })],
+                entries: [
+                  entry(10, {
+                    area: 'run',
+                    action: 'Stop run',
+                    target: 'r-1',
+                    result: 'refused',
+                    reason: 'the next run has not started',
+                  }),
+                  entry(9),
+                  entry(8, { action: 'Change speed', target: 'r-1', result: 'requested' }),
+                  entry(7, { before: '', result: 'limited' }),
+                ],
                 total: 1202,
               },
             },
@@ -295,6 +306,11 @@ describe('the audit log', () => {
     await screen.findByText(/1,202 entries/);
     expect(screen.getAllByText('Disable · night')).toHaveLength(2);
     screen.getByText('Limited');
+    const result = (action: string) =>
+      screen.getByText(action).closest('tr')?.querySelector('[data-label="Result"]')?.textContent;
+    expect(result('Stop run · r-1')).toBe('refusedThe next run has not started.');
+    // One nobody recorded an answer to.
+    expect(result('Change speed · r-1')).toBe('Requested, no answer');
     await user.click(screen.getByRole('button', { name: 'Show older entries' }));
     await screen.findByText('Disable · older');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));

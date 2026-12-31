@@ -6,9 +6,11 @@ import {
   signedXyz,
   signOf,
   STATES,
+  waitingText,
   type Account,
   type Live,
   type Reading,
+  type Run,
 } from './venue';
 import styles from './Admin.module.css';
 
@@ -60,6 +62,16 @@ export function WithVenue({
         <LoadError what="the venue" why={failed} onRetry={retry} />
       )}
     </section>
+  );
+}
+
+/** While the next run waits for the verification of an earlier one: which one. */
+export function Waiting({ run }: { run: Run | null }) {
+  const why = run === null ? null : waitingText(run);
+  return why === null ? null : (
+    <p role="status" className={`${ui.notice} ${styles.flat}`}>
+      {why}
+    </p>
   );
 }
 

@@ -21,7 +21,7 @@ import {
   type Run,
   type Venue,
 } from './venue';
-import { Facts, NoRun, VenueHead, WithVenue } from './venueParts';
+import { Facts, NoRun, VenueHead, Waiting, WithVenue } from './venueParts';
 import styles from './Admin.module.css';
 
 const BOOKS: Readonly<Record<BookKind, string>> = {
@@ -38,7 +38,10 @@ export function Overview({ live }: { live: Live }) {
       <WithVenue live={live}>
         {(r) =>
           r.now.run === null || r.now.venue === null ? (
-            <NoRun />
+            <>
+              <Waiting run={r.now.run} />
+              <NoRun />
+            </>
           ) : (
             <Body reading={r} run={r.now.run} venue={r.now.venue} />
           )
@@ -102,6 +105,7 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
   const known = venue.accounts !== undefined;
   return (
     <>
+      <Waiting run={run} />
       {alerts.length > 0 && (
         <section className={`${styles.panel} ${styles.attention}`} aria-label="Needs attention">
           <h2 className={`${ui.heading} ${styles.cardTitle}`}>
@@ -150,7 +154,7 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
           <h2 className={`${ui.heading} ${styles.cardTitle}`}>Run</h2>
           <Facts
             rows={[
-              ['Phase', phaseText(run.phase)],
+              ['Phase', phaseText(run)],
               ['Time left', timeLeft(run, reading.at) ?? '—'],
               ['Speed', run.k === undefined ? '—' : formatSpeed(publishedFromWire(run.k))],
               [

@@ -7,6 +7,7 @@ import {
   listAdministrators,
   messageOf,
   readAudit,
+  sentence,
   utc,
   type AuditArea,
   type AuditEntry,
@@ -39,8 +40,9 @@ const since = (id: string): number | null => {
 
 function Result({ of }: { of: string }) {
   if (of === 'ok') return <span className={`${ui.badge} ${styles.badgeOk}`}>OK</span>;
-  // Sent; the entry after it has the result.
-  if (of === 'requested') return <span className={ui.badge}>Requested</span>;
+  // Its answer would be here in its place: nobody recorded one.
+  if (of === 'requested')
+    return <span className={`${ui.badge} ${styles.badgeWarn}`}>Requested, no answer</span>;
   if (of === 'limited') return <span className={`${ui.badge} ${styles.badgeWarn}`}>Limited</span>;
   return <span className={`${ui.badge} ${styles.badgeError}`}>{of}</span>;
 }
@@ -226,7 +228,7 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                 </tr>
               </thead>
               <tbody ref={rows}>
-                {shown.entries.map((e) => (
+                {shown.entries.map(({ reason = '', ...e }) => (
                   <tr key={e.id}>
                     <td className={`${ui.text} ${ui.num}`}>{utc(e.at, 'second')}</td>
                     <td className={ui.text} data-label="By">
@@ -247,8 +249,18 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                     >
                       {e.after === '' ? '—' : e.after}
                     </td>
-                    <td className={ui.text} data-label="Result">
-                      <Result of={e.result} />
+                    <td
+                      className={`${ui.text} ${reason === '' ? '' : styles.wrap}`}
+                      data-label="Result"
+                    >
+                      <span className={styles.status}>
+                        <Result of={e.result} />
+                        {reason !== '' && (
+                          <span className={`${ui.caption} ${ui.secondary}`}>
+                            {sentence(reason)}
+                          </span>
+                        )}
+                      </span>
                     </td>
                   </tr>
                 ))}

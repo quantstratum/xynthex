@@ -66,8 +66,21 @@ export interface Account {
   readonly rejected: string;
   readonly volume: string;
   readonly sessions: number;
+  /** In hedge mode each leg of a derivative is a position of its own. */
+  readonly hedge: boolean;
   readonly positions: number;
   readonly net: string;
+}
+
+/** An open position, or one leg of it for an account in hedge mode. */
+export interface Position {
+  readonly symbol: string;
+  /** Of a leg; `null` for a net position. */
+  readonly side: 'long' | 'short' | null;
+  readonly quantity: string;
+  readonly entryPrice: string | null;
+  /** `null` while the instrument has no mark. */
+  readonly upnl: string | null;
 }
 
 export interface Run {
@@ -82,6 +95,9 @@ export interface Run {
     readonly reason?: string;
   };
   readonly verifyMismatch?: number;
+  /** What it waits for before it starts, `verification`, and of which run. */
+  readonly waitingFor?: string;
+  readonly waitingOn?: string;
   readonly arbitrage?: { readonly started: string; readonly executed: string };
 }
 
@@ -115,7 +131,7 @@ export interface VenueState {
 
 export interface AccountDetail {
   readonly account: Account;
-  readonly positions: readonly { readonly symbol: string; readonly quantity: string }[];
+  readonly positions: readonly Position[];
 }
 
 export const readVenue = () => call<VenueState>('GET', '/state');
@@ -231,7 +247,20 @@ const PHASES: Readonly<Record<string, string>> = {
   sealing: 'Sealing',
   ended: 'Ended',
 };
-export const phaseText = (phase: string) => PHASES[phase] ?? phase;
+const waits = (run: Run) => run.waitingFor === 'verification';
+export const phaseText = (run: Run) =>
+  waits(run) ? 'Waiting for verification' : (PHASES[run.phase] ?? run.phase);
+
+/** Why the run has not started, as the exchange says it; `null` when it does not wait. */
+export function waitingText(run: Run): string | null {
+  if (!waits(run)) return null;
+  const which = run.waitingOn === undefined ? 'a past run' : `run ${shortId(run.waitingOn)}`;
+  return `The next run starts once ${which} is verified. Until then there is no run to change or stop.`;
+}
+
+/** `Long` or `Short`: the leg, or the sign of a net position. */
+export const sideText = (p: Position) =>
+  (p.side ?? (signOf(p.quantity) < 0 ? 'short' : 'long')) === 'long' ? 'Long' : 'Short';
 
 const VERIFICATIONS: Readonly<Record<string, string>> = {
   verified: 'Verified',

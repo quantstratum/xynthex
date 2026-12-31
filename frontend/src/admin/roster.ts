@@ -210,6 +210,11 @@ export const TYPES: readonly {
   { id: 'limit', label: 'Limit orders', family: 'taker', prefix: 'limit' },
   { id: 'value', label: 'Value', family: 'taker', prefix: 'value' },
 ];
+/** The futures listed at once: a market maker of "Every future" is one actor on each. */
+const FUTURES = 5;
+export const actorsOf = (e: Entry) =>
+  e.actor.type === 'maker' && e.actor.book === 'future' ? FUTURES : 1;
+
 const typeOf = (c: Config) => TYPES.find((t) => t.id === c.type);
 
 const record = (v: unknown) =>
@@ -313,6 +318,15 @@ export function conflictsOf(
     out.set('spot', 'Spot or the perpetual needs a weight');
   if ('package' in c && !/^\d+(\.\d0*)?$/.test(textAt(c, 'package')))
     out.set('package', 'In steps of 0.1');
+  // Both legs trade whole lots, and one of the perpetual is 1 XYZ: with less
+  // it never trades (roster.rs `idle`). The other relations go by 0.01.
+  else if (
+    c.type === 'relation' &&
+    Array.isArray(c.relations) &&
+    c.relations.includes('perpBasis') &&
+    !/^\d+(\.0*)?$/.test(textAt(c, 'package'))
+  )
+    out.set('package', 'Perp basis trades in steps of 1 XYZ');
   if (c.type === 'maker') {
     const n = numberAt(c, 'levels');
     const side = n * numberAt(c, 'size') + (numberAt(c, 'sizeStep') * n * (n - 1)) / 2;

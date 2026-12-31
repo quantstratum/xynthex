@@ -201,6 +201,14 @@ describe('the fields', () => {
     expect(Object.keys(of({ ...retail, minLots: 3, spot: 0 }))).toEqual(['maxLots', 'spot']);
     expect(Object.keys(of({ type: 'parity', package: '0.15' }))).toEqual(['package']);
     expect(of({ type: 'parity', package: '1.20' })).toEqual({});
+    // A package in whole lots of both legs: one of the perpetual is 1 XYZ.
+    const relation = (relations: readonly string[], size: string) =>
+      of({ type: 'relation', relations, package: size }).package;
+    const whole = 'Perp basis trades in steps of 1 XYZ';
+    for (const size of ['0.1', '0.9', '1.5'])
+      expect(relation(['calendar', 'perpBasis'], size)).toBe(whole);
+    for (const size of ['1', '2.0', '5']) expect(relation(['perpBasis'], size)).toBeUndefined();
+    expect(relation(['calendar', 'cashAndCarry'], '0.1')).toBeUndefined();
     // Who has the half spread, and one that is free.
     expect(of(maker('spot')).halfSpread).toBe('Taken on this book by mm-spot-2: 5.1 is free');
     expect(of(maker('perpetual', '0.0001')).halfSpread).toBe(
@@ -332,6 +340,66 @@ describe('the page', () => {
     await userEvent.click(dialog.getByRole('button', { name: 'Remove' }));
     await screen.findByText('Not saved. Two makers of one book.');
     expect(it.sent[0]?.actors?.map((e) => e.id)).toEqual(['mm-fut-2', 'retail-1']);
+  });
+
+  const removing = async (names: readonly string[]) => {
+    await screen.findByRole('button', { name: 'Add actor' });
+    for (const n of names) await userEvent.click(row(n).getByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    return screen.getByRole('dialog').querySelector('p')?.textContent;
+  };
+  const pending = [
+    ...factory,
+    entry('mm-spot-3', maker('spot', '0.0009')),
+    entry('mm-spot-4', maker('spot', '0.0008'), false),
+  ];
+
+  it('says of an actor that has not started that no run will have it', async () => {
+    page(roster(pending));
+    expect(await removing(['mm-spot-3'])).toBe('It has not started: no run will have it.');
+  });
+
+  it('says it of several, and of some among others', async () => {
+    page(roster(pending));
+    expect(await removing(['mm-spot-3', 'mm-spot-4'])).toBe(
+      'They have not started: no run will have them.',
+    );
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(await removing(['mm-spot-2'])).toBe(
+      'This run keeps 1 of them until it ends; no later run has it. The other 2 have not started: no run will have them. To stop them for a while, deactivate instead.',
+    );
+  });
+
+  it('says when a change of an actor that is off takes effect', async () => {
+    page(roster(pending));
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-4' }));
+    screen.getByText('It is off: changes are saved, and it starts when you activate it.');
+    expect(screen.queryByText(/The next run starts with it/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-3' }));
+    screen.getByText(/The next run starts with it/);
+  });
+
+  it('tells of a retail trader the lot of an option, and that its rate is an average', async () => {
+    page();
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(screen.queryByText(/on an option/)).toBeNull();
+    expect(screen.queryByText(/is an average/)).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'retail-1' }));
+    screen.getByText(/0\.1 XYZ on an option/);
+    screen.getByText(/The time between orders is an average/);
+  });
+
+  it('counts the actors of the factory settings as the tabs do', async () => {
+    page(roster(factory.slice(1)));
+    await userEvent.click(await screen.findByRole('button', { name: 'Factory settings…' }));
+    const dialog = within(screen.getByRole('dialog'));
+    // The one every run has and five of the futures, then the one of spot too.
+    expect(dialog.getByText('Market makers').parentElement?.textContent).toBe('Market makers6 → 7');
   });
 
   it('reads the actors again when another administrator was faster', async () => {

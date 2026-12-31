@@ -11,7 +11,10 @@ import {
   EVERY_MS,
   paramText,
   perSecond,
+  phaseText,
+  waitingText,
   type Account,
+  type Position,
   type Run,
   type Venue,
   type VenueState,
@@ -37,6 +40,7 @@ const account = (id: number, more: Partial<Account> = {}): Account => ({
   rejected: '3',
   volume: '8402.1',
   sessions: 0,
+  hedge: false,
   positions: 1,
   net: '-3.1',
   ...more,
@@ -104,7 +108,20 @@ const state: VenueState = {
 /** A fake service; what it was sent, and its state, which a test may change. */
 function service(at: string, first: VenueState = state) {
   location.hash = at;
-  const it = { state: first, sent: [] as string[], refuse: null as string | null, active: 0 };
+  const net: Position = {
+    symbol: 'XYZ-PERP',
+    side: null,
+    quantity: '-3.1',
+    entryPrice: '1001.5',
+    upnl: '-12.5',
+  };
+  const it = {
+    positions: [net] as readonly Position[],
+    state: first,
+    sent: [] as string[],
+    refuse: null as string | null,
+    active: 0,
+  };
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init?: RequestInit) => {
@@ -124,7 +141,7 @@ function service(at: string, first: VenueState = state) {
       if (path === '/accounts/100001')
         return answer({
           account: account(100_001),
-          positions: [{ symbol: 'XYZ-PERP', quantity: '-3.1' }],
+          positions: it.positions,
         });
       return answer({ error: 'none' }, 404);
     }),
@@ -218,13 +235,82 @@ describe('the accounts', () => {
     expect(screen.queryByText('100000')).toBeNull();
     await u.click(screen.getByRole('button', { name: '100001' }));
     const drawer = within(screen.getByRole('complementary'));
-    const position = await drawer.findByText('XYZ-PERP');
-    expect(position.parentElement?.textContent).toBe('XYZ-PERP-3.10');
+    const position = await drawer.findByText('XYZ-PERP · Short');
+    expect(position.parentElement?.textContent).toBe(
+      'XYZ-PERP · Short-3.10Entry 1,001.50 · uPnL -12.50',
+    );
     drawer.getByText('1,234,567.89 USDC');
+    const fact = (name: string) => drawer.getByText(name).parentElement?.textContent;
+    expect(fact('Live orders')).toBe('Live orders1,200');
+    expect(fact('Position mode')).toBe('Position modeOne way');
+  });
+
+  it('show each leg of one in hedge mode, a pair that offsets too', async () => {
+    const hedged = account(100_001, { sessions: 2, hedge: true, positions: 2, net: '0' });
+    const s = service('#accounts', { ...state, venue: { ...venue, accounts: [hedged] } });
+    const leg = { symbol: 'XYZ-PERP', entryPrice: '1000', upnl: null };
+    s.positions = [
+      { ...leg, side: 'long', quantity: '5' },
+      { ...leg, side: 'short', quantity: '-5' },
+    ];
+    const u = userEvent.setup();
+    render(<Admin />);
+    const cell = (await screen.findByRole('button', { name: '100001' }))
+      .closest('tr')
+      ?.querySelector('[data-label="Positions"]');
+    expect(cell?.textContent).toBe('Hedge 2');
+    await u.click(screen.getByRole('button', { name: '100001' }));
+    const drawer = within(screen.getByRole('complementary'));
+    const long = await drawer.findByText('XYZ-PERP · Long');
+    expect(long.parentElement?.textContent).toBe('XYZ-PERP · Long+5.00Entry 1,000.00 · uPnL —');
+    expect(drawer.getByText('XYZ-PERP · Short').parentElement?.textContent).toContain('-5.00');
+  });
+
+  it('an empty tab says what it has none of, and a search that nothing matches', async () => {
+    const temporary = state.users.filter((x) => x.kind === 'temporary');
+    service('#accounts', { ...state, users: temporary });
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('tab', { name: 'Google0' }));
+    screen.getByText('No Google accounts yet');
+    expect(screen.queryByText('No accounts match')).toBeNull();
+    await u.click(screen.getByRole('tab', { name: 'Temporary1' }));
+    await u.type(screen.getByLabelText('Account number'), '77');
+    screen.getByText('No accounts match');
   });
 
   it('say how long ago', () => {
     expect([5, 120, 7200, 200_000].map(ago)).toEqual(['now', '2 min', '2 h', '2 d']);
+  });
+});
+
+describe('a run that waits for the verification of an earlier one', () => {
+  const held: Run = {
+    ...run,
+    phase: 'starting',
+    waitingFor: 'verification',
+    waitingOn: '7f3a0142-0000',
+  };
+  const why =
+    'The next run starts once run 7f3a0142 is verified. Until then there is no run to change or stop.';
+
+  it('says so, and for which run', async () => {
+    expect(phaseText(held)).toBe('Waiting for verification');
+    expect(phaseText({ ...run, phase: 'starting' })).toBe('Starting');
+    expect(waitingText(run)).toBeNull();
+    service('#run', { ...state, run: held });
+    render(<Admin />);
+    await screen.findByText(why);
+    expect(screen.getByText('Phase').parentElement?.textContent).toBe(
+      'PhaseWaiting for verification',
+    );
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '2.00×' }).disabled).toBe(true);
+  });
+
+  it('also before the exchange shows its state', async () => {
+    service('', { run: held, venue: null, users: [] });
+    render(<Admin />);
+    await screen.findByText(why);
   });
 });
 
