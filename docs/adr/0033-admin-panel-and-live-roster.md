@@ -1,6 +1,6 @@
 # ADR 0033: the admin panel and a roster that changes live
 
-Status: proposed (31 December 2026). Replaces section 8 of ADR 0019.
+Status: accepted (31 December 2026); its first part, administrators and the audit log, is built. Replaces section 8 of ADR 0019.
 
 ## Context
 
