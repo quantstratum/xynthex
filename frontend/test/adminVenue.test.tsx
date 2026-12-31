@@ -133,9 +133,10 @@ afterEach(() => {
 });
 
 const row = (name: string) => {
-  const tr = screen.getByText(name).closest('tr');
-  if (tr === null) throw new Error(`no row ${name}`);
-  return within(tr);
+  const tr = screen.getAllByText(name).map((e) => e.closest('tr'));
+  const found = tr.find((e) => e !== null);
+  if (found == null) throw new Error(`no row ${name}`);
+  return within(found);
 };
 
 describe('the overview', () => {

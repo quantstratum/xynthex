@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   exact,
   exactAdd,
+  exactInt,
   exactSign,
   exactSub,
   groupThousands,
@@ -183,7 +184,7 @@ export const xyz = (text: string) => showExact(value(text), 2);
 export const signedXyz = (text: string) => showSigned(value(text), 2);
 export const signOf = (text: string) => exactSign(value(text));
 
-const ZERO: Exact = { mantissa: 0n, scale: 0 };
+const ZERO: Exact = exactInt(0n);
 /** The sum of published values, to show with `showExact`. */
 export const sum = (texts: readonly string[]): Exact =>
   texts.reduce((a, t) => exactAdd(a, value(t)), ZERO);

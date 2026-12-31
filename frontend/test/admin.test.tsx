@@ -382,7 +382,9 @@ describe('the keyboard', () => {
     await waitFor(() => {
       expect(button.isConnected).toBe(false);
     });
-    expect(focused()?.getAttribute('aria-label')).toBe('Reset password of night');
+    await waitFor(() => {
+      expect(focused()?.getAttribute('aria-label')).toBe('Reset password of night');
+    });
   });
 
   it('goes to the first older entry; if they fail, those on screen stay', async () => {

@@ -16,6 +16,8 @@ use std::path::PathBuf;
 /// WebSocket upgrade (documented with the WebSocket API) and the
 /// operator's run control and account administration.
 const NOT_DOCUMENTED: [&str; 6] = [
+    "/api/v1/admin/state",
+    "/api/v1/admin/accounts/{id}",
     "/ws",
     "/api/v1/run/speed",
     "/api/v1/run/stop",

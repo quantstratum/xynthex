@@ -134,7 +134,7 @@ pub const MAX_BOOK_MAKERS: usize = 8;
 /// First options maker's account and agent id.
 pub const OMM_FIRST: u32 = 21;
 /// The arbitrageur.
-const ARB: u32 = 31;
+pub const ARB: u32 = 31;
 /// The relation arbitrageur (XM3-17-2), when [`RFullConfig::relation_arb`]
 /// is set.
 pub const RELARB: u32 = 32;
