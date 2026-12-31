@@ -8,6 +8,20 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Market makers of several books: one actor quotes any of spot, the futures, the perpetual and the options from one
+  inventory, leans every book by its net delta and hedges it in the book chosen. In the admin panel, "Options" and
+  "Several books" in the list of books of a new market maker. The actors of the build have none (ADR 0034).
+
+### Changed
+
+- A run with a market maker of several books writes version 21 of the manifest. Every other run writes what it wrote.
+- The half spread of a market maker on the options is of one maker only too.
+- All the active actors together may send about 7,300 orders a second at most, by an estimate that the roster answer
+  carries. The panel says it before it saves. A stored roster over it leaves the run with the actors of the build and a
+  notice (P55).
+
 ## [1.2.111] - 2026-12-31
 
 ### Fixed

@@ -113,7 +113,7 @@ pub enum DeskEvent {
     Marked,
     /// One of its execution reports, or an ADL close of its account.
     Report(CoreOutput),
-    /// The host's answer to [`DeskMarketMaker::take_refill`].
+    /// The host's answer to [`DeskMarketMaker::refill_due`].
     Refill,
     /// A withdraw window opens (`true`) or closes: no quote and no hedge.
     Withdraw(bool),

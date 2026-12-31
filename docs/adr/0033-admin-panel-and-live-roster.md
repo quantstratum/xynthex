@@ -82,6 +82,8 @@ build is the factory roster.
   entry and five agents; a maker of one future only needs a new version of the
   manifest. Drafts and named profiles are not built. The speed has its own
   file, `<runs_dir>/speed.json`, so a change of it makes no roster stale.
+- Makers of several books, which hedge, and the limit on the orders of all the
+  actors together are in ADR 0034.
 
 ### 4. Now or at the next run
 
