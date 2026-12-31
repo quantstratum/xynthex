@@ -217,10 +217,12 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
-.name {
-  overflow: hidden;
+/* A name may have 40 letters: it goes on in the next line. */
+.table .name {
+  min-width: 120px;
   max-width: 260px;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .table .rowActions {
   padding-right: 12px;
@@ -346,6 +348,8 @@
 .drawer {
   position: sticky;
   top: 4px;
+  /* Over the table's head, which is sticky too. */
+  z-index: 2;
   display: flex;
   flex: 0 0 340px;
   flex-direction: column;
@@ -555,7 +559,7 @@
 }
 
 /* The detail does not fit beside the table: it opens over the page. */
-@media (width < 1280px) {
+@media (width < 1440px) {
   .drawer {
     position: fixed;
     inset: 28px 0 0 auto;
@@ -612,8 +616,9 @@
   }
 }
 
-/* Where the columns do not fit: one block per row, each value with its name. */
-@media (width < 960px) {
+/* Where the columns do not fit: one block per row, each value with its name.
+   From 1024 px the menu takes its part of the window. */
+@media (width < 960px) or (1024px <= width < 1200px) {
   .table thead {
     position: absolute;
     width: 1px;

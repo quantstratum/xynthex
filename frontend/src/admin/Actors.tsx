@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
-import { ActorForm } from './ActorForm';
+import { ActorForm, type Draft, type Drafts } from './ActorForm';
 import { AdminError, grouped, messageOf } from './api';
 import { Drawer } from './Drawer';
 import { Dialog } from './parts';
@@ -53,7 +53,18 @@ const BOOKS: readonly { readonly label: string; readonly has: (book: string) => 
   { label: 'Options', has: (b) => /option/i.test(b) },
 ];
 
-export function Actors({ live, onError }: { live: Live; onError: (e: unknown) => boolean }) {
+export function Actors({
+  live,
+  drafts,
+  onDrafts,
+  onError,
+}: {
+  live: Live;
+  /** What is typed and not saved: it outlives this page. */
+  drafts: Drafts;
+  onDrafts: (next: (was: Drafts) => Drafts) => void;
+  onError: (e: unknown) => boolean;
+}) {
   const now = live.reading?.now.venue ?? null;
   // Between two runs the last one stays on screen, with what is being typed.
   const [last, setLast] = useState(now);
@@ -71,6 +82,8 @@ export function Actors({ live, onError }: { live: Live; onError: (e: unknown) =>
       over={now === null}
       run={live.reading.now.run}
       at={live.reading.at}
+      drafts={drafts}
+      onDrafts={onDrafts}
       onError={onError}
     />
   );
@@ -91,6 +104,8 @@ function Body({
   over,
   run,
   at,
+  drafts,
+  onDrafts,
   onError,
 }: {
   live: Live;
@@ -99,6 +114,8 @@ function Body({
   over: boolean;
   run: Run | null;
   at: number;
+  drafts: Drafts;
+  onDrafts: (next: (was: Drafts) => Drafts) => void;
   onError: (e: unknown) => boolean;
 }) {
   // Opened from an alert, on the actor it is about: "#actors/1001".
@@ -168,6 +185,18 @@ function Body({
     setOpen(null);
   }, []);
   const editing = open?.kind === 'line' ? open.entry : null;
+  const onDraft = useCallback(
+    (id: string, draft: Draft | null) => {
+      onDrafts((was) => {
+        if (draft === null && !was.has(id)) return was;
+        const now = new Map(was);
+        if (draft === null) now.delete(id);
+        else now.set(id, draft);
+        return now;
+      });
+    },
+    [onDrafts],
+  );
 
   /** Keeps `actors`; throws what went wrong. */
   const save = useCallback(
@@ -177,6 +206,9 @@ function Body({
       try {
         const of = await saveRoster(roster.revision, actors);
         setKept({ runId, of });
+        // A new actor may get the id of one removed: not what was typed of it.
+        const ids = new Set(of.actors.map((e) => e.id));
+        onDrafts((was) => new Map(Array.from(was).filter(([id]) => ids.has(id))));
       } catch (e) {
         // Another administrator was faster: what they saved, to start from it.
         if (e instanceof AdminError && e.status === 409) {
@@ -201,7 +233,7 @@ function Body({
       setOpen(null);
       setNotice({ text: said, error: false });
     },
-    [roster, runId, editing],
+    [roster, runId, editing, onDrafts],
   );
   /** Adds actors, and shows them. */
   const add = useCallback(
@@ -445,6 +477,7 @@ function Body({
                       key={a.key}
                       of={a}
                       account={a.actor === null ? undefined : accounts.get(a.actor.id)}
+                      unsaved={a.entry !== null && drafts.has(a.entry.id)}
                       open={a === chosen}
                       picked={a.entry !== null && picked.has(a.entry.id)}
                       onPick={(on) => {
@@ -476,7 +509,9 @@ function Body({
             key={open.key}
             of={chosen}
             account={chosen.actor === null ? undefined : accounts.get(chosen.actor.id)}
+            draft={drafts.get(chosen.entry?.id ?? '') ?? null}
             roster={roster}
+            onDraft={onDraft}
             onSave={save}
             onClose={close}
             onError={onError}
@@ -586,7 +621,15 @@ function Confirm({
   );
 }
 
-function Status({ of, account }: { of: Line; account: Account | undefined }) {
+function Status({
+  of,
+  account,
+  unsaved,
+}: {
+  of: Line;
+  account: Account | undefined;
+  unsaved: boolean;
+}) {
   return (
     <span className={styles.status}>
       {of.actor === null ? (
@@ -597,6 +640,7 @@ function Status({ of, account }: { of: Line; account: Account | undefined }) {
         <StateBadge of={account} />
       )}
       {of.change !== null && <span className={`${ui.caption} ${ui.secondary}`}>{of.change}</span>}
+      {unsaved && <span className={`${ui.caption} ${ui.secondary}`}>Unsaved changes</span>}
     </span>
   );
 }
@@ -604,6 +648,7 @@ function Status({ of, account }: { of: Line; account: Account | undefined }) {
 function Row({
   of,
   account,
+  unsaved,
   open,
   picked,
   onPick,
@@ -611,6 +656,7 @@ function Row({
 }: {
   of: Line;
   account: Account | undefined;
+  unsaved: boolean;
   open: boolean;
   picked: boolean;
   onPick: (on: boolean) => void;
@@ -631,7 +677,7 @@ function Row({
           />
         )}
       </td>
-      <td className={ui.text}>
+      <td className={`${ui.text} ${styles.name}`}>
         <button type="button" className={styles.rowLink} aria-expanded={open} onClick={onOpen}>
           {of.name}
         </button>
@@ -641,7 +687,7 @@ function Row({
         {of.book}
       </td>
       <td className={ui.text}>
-        <Status of={of} account={account} />
+        <Status of={of} account={account} unsaved={unsaved} />
       </td>
       <td data-label="Live orders">{account === undefined ? '—' : count(account.openOrders)}</td>
       <td data-label="Net position">{account === undefined ? '—' : <Net of={account.net} />}</td>
@@ -654,14 +700,18 @@ function Row({
 function LineDrawer({
   of,
   account,
+  draft,
   roster,
+  onDraft,
   onSave,
   onClose,
   onError,
 }: {
   of: Line;
   account: Account | undefined;
+  draft: Draft | null;
   roster: Roster | null;
+  onDraft: (id: string, draft: Draft | null) => void;
   onSave: (actors: readonly Entry[], said: string) => Promise<void>;
   onClose: () => void;
   onError: (e: unknown) => boolean;
@@ -705,7 +755,9 @@ function LineDrawer({
             key={entry.id}
             of={entry}
             isNew={false}
+            draft={draft}
             roster={roster}
+            onDraft={onDraft}
             onSave={onSave}
             onCancel={onClose}
             onError={onError}

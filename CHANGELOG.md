@@ -12,6 +12,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Admin panel: a market maker that is off can keep a half spread that an active one has; "Changing to" does not come
   back when the speed returns to the one before; scrolling counts as using the page.
+- Admin panel: what is typed of an actor and not saved is kept while another actor or another section is open, and its
+  row says so. The detail opens over the page under 1440 px instead of under the table's head. The tables fit a window
+  of 1024 px, and a long name goes on in the next line.
 - The red outline button keeps its text readable (4.5:1) under the pointer and while pressed, whatever is behind it.
 
 ## [1.2.108] - 2026-12-31
