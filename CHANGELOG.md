@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Admin panel: a tab "At risk" in Accounts, with the accounts in default and
+  then the reduce only ones, the actors' too. The two figures of the overview
+  lead to it, and the tab is in the address (N230).
+
+### Fixed
+
+- Admin panel, on a desktop: the menu, with the run and "Stop run…", stays on
+  screen while a long page scrolls, and so does the strip on top. What has the
+  focus is never under them, a table's head or the bar of the selection (N229).
+
 ## [1.2.112] - 2026-12-31
 
 ### Fixed

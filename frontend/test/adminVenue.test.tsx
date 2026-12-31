@@ -4,7 +4,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ago, rowsOf } from '../src/admin/Accounts';
+import { ago, atRiskOf, rowsOf } from '../src/admin/Accounts';
 import { Admin } from '../src/admin/Admin';
 import { alertsOf, liquidationsOf } from '../src/admin/Overview';
 import {
@@ -278,6 +278,88 @@ describe('the accounts', () => {
     await u.click(screen.getByRole('tab', { name: 'Temporary1' }));
     await u.type(screen.getByLabelText('Account number'), '77');
     screen.getByText('No accounts match');
+  });
+
+  it('at risk are those in default and then the reduce only, not one that recovered', () => {
+    const liquidated = { count: 1, at: 1_800_000_000, outcome: 'recovered' as const };
+    const accounts = [
+      account(11, { state: 'reduceOnly' }),
+      account(17, { state: 'default' }),
+      account(9, { state: 'default' }),
+      account(100_000, { state: 'reduceOnly', liquidated }),
+      account(100_001, { sessions: 2, liquidated }),
+    ];
+    const rows = atRiskOf({ ...state, venue: { ...venue, accounts } });
+    expect(rows.map((r) => [r.id, r.actor])).toEqual([
+      [9, null],
+      [17, 'mm-perp-1'],
+      [100_000, null],
+      [11, 'mm-spot-1'],
+    ]);
+  });
+
+  it('at risk open from a figure of the overview, and the browser goes back', async () => {
+    service('#overview');
+    const u = userEvent.setup();
+    render(<Admin />);
+    const link = await screen.findByRole('link', { name: /^1 in default/ });
+    // Nobody is reduce only: there is nothing to go to.
+    expect(screen.getByText('Reduce only').parentElement?.textContent).toBe('Reduce only0');
+    expect(screen.queryByRole('link', { name: /reduce only/ })).toBeNull();
+    await u.click(link);
+    const tab = await screen.findByRole('tab', { name: 'At risk1' });
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    row('17').getByText('Actor');
+    row('17').getByText('mm-perp-1');
+    expect(screen.getByLabelText<HTMLInputElement>('Account number').value).toBe('');
+    await u.click(screen.getByRole('button', { name: '17' }));
+    within(screen.getByRole('complementary')).getByText('Actor · mm-perp-1');
+    act(() => {
+      history.back();
+    });
+    await screen.findByRole('link', { name: /^1 in default/ });
+  });
+
+  it('keep their tab in the address, which another address of the section changes', async () => {
+    service('#accounts/at-risk');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await screen.findByText('mm-perp-1');
+    const steps = history.length;
+    await u.click(screen.getByRole('tab', { name: 'Google1' }));
+    expect(location.hash).toBe('#accounts/google');
+    expect(history.length).toBe(steps);
+    const go = (hash: string) => {
+      act(() => {
+        location.hash = hash;
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+    };
+    const selected = () => screen.getByRole('tab', { selected: true }).textContent;
+    go('#accounts/at-risk');
+    expect(selected()).toBe('At risk1');
+    go('#accounts/100001');
+    expect(selected()).toBe('All2');
+    within(screen.getByRole('complementary')).getByText(/^Temporary/);
+    go('#accounts');
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>('Account number').value).toBe('');
+  });
+
+  it('at risk says so when there is none, and when nobody knows yet', async () => {
+    const s = service('#accounts/at-risk', {
+      ...state,
+      users: [],
+      venue: { ...venue, accounts: [account(11)] },
+    });
+    render(<Admin />);
+    await screen.findByText('No accounts at risk');
+    screen.getByRole('tab', { name: 'At risk0' });
+    cleanup();
+    s.state = { ...state, venue: { runId: venue.runId, actors: venue.actors } };
+    render(<Admin />);
+    await screen.findByText('Not known yet');
+    screen.getByRole('tab', { name: 'At risk—' });
   });
 
   it('say how long ago', () => {
