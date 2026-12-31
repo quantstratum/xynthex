@@ -1,6 +1,16 @@
 // What a change of the actors changes, in the words and units of their form.
 import { grouped, type ActorChange, type RosterChange } from './api';
-import { CHOICES, FIELDS, plainOf, RELATIONS, TYPES, withUnit, type Field } from './roster';
+import {
+  BOOKS_OF_DESK,
+  CHOICES,
+  FIELDS,
+  HEDGES,
+  plainOf,
+  RELATIONS,
+  TYPES,
+  withUnit,
+  type Field,
+} from './roster';
 
 /** A parameter with a few values, named. */
 interface Named {
@@ -18,11 +28,24 @@ const named = (
   options: Object.fromEntries(options.map((o) => [String(o.value), o.label])),
 });
 
+/** The form of a market maker of several books has the same field for its
+    linear books and for its options: here each says which. */
+const PARTS: readonly (readonly [string, string])[] = [
+  ['linear.', 'Linear books'],
+  ['options.', 'Options'],
+];
+const inPart = (f: Field): Field => {
+  const part = PARTS.find(([key]) => f.key.startsWith(key))?.[1];
+  if (part === undefined) return f;
+  return { ...f, label: `${part}, ${f.label.charAt(0).toLowerCase()}${f.label.slice(1)}` };
+};
+
 /** Every parameter of a type, in the order of its form. */
 const PARAMETERS: ReadonlyMap<string, readonly (Field | Named)[]> = new Map(
   TYPES.map(({ id }) => {
     const choice = CHOICES[id];
-    const relations = RELATIONS.map((r) => ({ value: r.id, label: r.label }));
+    const byId = (all: readonly { readonly id: string; readonly label: string }[]) =>
+      all.map((r) => ({ value: r.id, label: r.label }));
     return [
       id,
       [
@@ -32,8 +55,14 @@ const PARAMETERS: ReadonlyMap<string, readonly (Field | Named)[]> = new Map(
           TYPES.map((t) => ({ value: t.id, label: t.label })),
         ),
         ...(choice === undefined ? [] : [named(choice.key, choice.label, choice.options)]),
-        ...(id === 'relation' ? [named('relations', 'Relations', relations)] : []),
-        ...FIELDS[id],
+        ...(id === 'relation' ? [named('relations', 'Relations', byId(RELATIONS))] : []),
+        ...(id === 'desk'
+          ? [
+              named('books', 'Books it quotes', byId(BOOKS_OF_DESK)),
+              named('hedge.book', 'Hedges in', HEDGES),
+            ]
+          : []),
+        ...FIELDS[id].map(inPart),
       ],
     ];
   }),
