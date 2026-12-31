@@ -10,6 +10,7 @@ import {
   bookOf,
   freeNames,
   linesOf,
+  newDesk,
   readRoster,
   saveRoster,
   TYPES,
@@ -314,6 +315,13 @@ function Body({
             type="button"
             className={`${ui.button} ${ui.small}`}
             onClick={() => {
+              // The factory has no maker of the options to start from.
+              if (family === 'marketMaker' && book === 'Options') {
+                setOpen(
+                  like({ id: '', name: '', enabled: true, actor: newDesk(['option']) }, null),
+                );
+                return;
+              }
               const type = TYPES.find((t) => t.family === family);
               const some = roster.factory.filter((e) => e.actor.type === type?.id);
               // Of the book on screen, when one of them is.
@@ -536,7 +544,7 @@ function Body({
             title="New actor"
             caption={
               open.from === null
-                ? 'It starts with the factory settings of its type: change what you need.'
+                ? 'It starts with the default settings of its type: change what you need.'
                 : `It starts as a copy of ${open.from}: change what you need.`
             }
             onClose={close}

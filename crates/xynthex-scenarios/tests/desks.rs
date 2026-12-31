@@ -279,7 +279,7 @@ fn each_bound_of_a_desk_holds() {
         x.options.as_mut().unwrap()
     }
     desk().check().unwrap();
-    let good: [Set; 16] = [
+    let good: [Set; 17] = [
         &|x| l(x).levels = 1,
         &|x| {
             l(x).levels = MAX_LEVELS;
@@ -299,6 +299,12 @@ fn each_bound_of_a_desk_holds() {
         &|x| x.hedge.band = x.hedge.limit,
         &|x| x.hedge.band = d("0.01"),
         &|x| x.hedge.gap = SimDuration(3_600 * SEC),
+        // Not read without a hedge.
+        &|x| {
+            x.hedge.book = None;
+            x.hedge.band = d("60");
+            x.hedge.gap = SimDuration(0);
+        },
     ];
     for (n, set) in good.iter().enumerate() {
         let mut x = desk();

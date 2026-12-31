@@ -259,6 +259,10 @@ impl DeskLayout {
                 "the delta limit: above 0, at most {MAX_XYZ} XYZ, in steps of 0.001"
             ));
         }
+        // What a hedge is set to is not read without one.
+        if h.book.is_none() {
+            return Ok(());
+        }
         if h.band <= Decimal::ZERO || h.band > h.limit || h.band.normalize().scale() > 3 {
             return no("the hedge band: above 0, at most the delta limit, in steps of 0.001 XYZ");
         }

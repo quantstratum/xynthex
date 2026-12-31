@@ -11,9 +11,13 @@ import {
   FIELDS,
   freeNames,
   linesOf,
+  newDesk,
   parse,
   shownOf,
+  valueAt,
+  withBooks,
   withFreeSpread,
+  withValue,
   type Config,
   type Entry,
   type Roster,
@@ -219,6 +223,66 @@ describe('the fields', () => {
     // One that is off is in no book, until it is activated.
     const off = roster([...factory, entry('mm-spot-3', maker('spot', '0.0009'), false)]);
     expect(conflictsOf(off, maker('spot'), 'mm-spot-3').size).toBe(0);
+  });
+
+  it('of a market maker of several books keep each parameter exactly', () => {
+    const c = newDesk(['spot', 'perpetual', 'future', 'option']);
+    for (const f of FIELDS.desk)
+      expect(parse(f, shownOf(c, f)), f.key).toEqual({ value: valueAt(c, f.key) });
+  });
+
+  it('say what the service refuses of a market maker of several books', () => {
+    const desk = newDesk(['spot', 'future', 'option']);
+    const all = newDesk(['spot', 'perpetual', 'future', 'option']);
+    const of = (c: Config, key?: string, v?: unknown) =>
+      Object.fromEntries(conflictsOf(roster(), key === undefined ? c : withValue(c, key, v), null));
+    for (const c of [desk, all, newDesk(['spot']), newDesk(['option'])]) expect(of(c)).toEqual({});
+    expect(of(desk, 'linear.size', '0.25')).toEqual({});
+    expect(of(all, 'linear.size', '0.25')).toEqual({
+      'linear.size': 'In steps of 1 XYZ on its books',
+    });
+    expect(of(desk, 'linear.limit', '4.99')).toEqual({
+      'linear.limit': 'At least one whole side: 5 XYZ',
+    });
+    expect(Object.keys(of(desk, 'linear.requoteMove', '0.00035'))).toEqual(['linear.requoteMove']);
+    expect(Object.keys(of(desk, 'linear.refillNs', 1_500_000))).toEqual(['linear.refillNs']);
+    expect(Object.keys(of(desk, 'options.limit', 9))).toEqual(['options.limit']);
+    expect(Object.keys(of(desk, 'options.skew', '0.4851'))).toEqual(['options.skew']);
+    expect(Object.keys(of(desk, 'hedge.limit', '100.0001'))).toEqual(['hedge.limit']);
+    expect(of(desk, 'hedge.band', '101')).toEqual({ 'hedge.band': 'At most the delta limit' });
+    const perp = withValue(desk, 'hedge.book', 'perpetual');
+    expect(of(perp, 'hedge.band', '0.9')).toEqual({
+      'hedge.band': 'At least one lot of the book it hedges in: 1 XYZ',
+    });
+    // Without a hedge its band is not read.
+    expect(of(withValue(desk, 'hedge.book', 'none'), 'hedge.band', '101')).toEqual({});
+    // Half spreads: against the makers of one book, of several, and the
+    // exchange's own.
+    expect(of(desk, 'linear.halfSpread', '0.0005')).toEqual({
+      'linear.halfSpread': 'Taken on one of its books by mm-spot-2: 5.1 is free',
+    });
+    expect(of(newDesk(['perpetual']), 'linear.halfSpread', '0.0005')).toEqual({});
+    expect(of(desk, 'options.halfSpread', '0.02')).toEqual({
+      'options.halfSpread': "Taken on this book by the exchange's own market maker: 201 is free",
+    });
+    const two = roster([...factory, entry('mm-desk-1', desk)]);
+    const maker35 = maker('spot', '0.00035');
+    expect(conflictsOf(two, maker35, null).get('halfSpread')).toMatch(/by mm-desk-1/);
+    expect(conflictsOf(two, desk, 'mm-desk-1').size).toBe(0);
+    const next = withFreeSpread(two, desk);
+    expect(valueAt(next, 'linear.halfSpread')).toBe('0.00036');
+    expect(valueAt(next, 'options.halfSpread')).toBe('0.0151');
+    expect(freeNames(two, desk, 1)).toEqual(['mm-desk-2']);
+    expect(freeNames(roster(), desk, 1)).toEqual(['mm-desk-1']);
+  });
+
+  it('have the quoting of the chosen books only', () => {
+    const c = withBooks(newDesk(['spot', 'option']), ['option']);
+    expect([c.books, c.linear]).toEqual([['option'], null]);
+    expect(withBooks(c, ['perpetual', 'spot'])).toMatchObject({
+      books: ['spot', 'perpetual'],
+      options: null,
+    });
   });
 
   it('give a new market maker a half spread of its own', () => {
@@ -499,6 +563,81 @@ describe('the page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
     await screen.findByText('mm-perp-2 added.');
     expect(it.sent[0]?.actors?.[3]?.actor.book).toBe('perpetual');
+  });
+
+  const bookList = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Book' });
+  const ticked = () =>
+    ['XYZ spot', 'Every future', 'XYZ-PERP', 'Options'].filter(
+      (n) => screen.getByRole<HTMLInputElement>('checkbox', { name: n }).checked,
+    );
+
+  it('makes a market maker of options from its list of books, and goes back', async () => {
+    const it = page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add actor' }));
+    expect(
+      within(bookList())
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['XYZ spot', 'XYZ-PERP', 'Every future', 'Options', 'Several books']);
+    await userEvent.clear(screen.getByLabelText('Name'));
+    await userEvent.type(screen.getByLabelText('Name'), 'smile');
+    await userEvent.selectOptions(bookList(), 'option');
+    expect(ticked()).toEqual(['Options']);
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Type' }).value).toBe('desk');
+    expect(bookList().value).toBe('option');
+    expect(screen.queryByLabelText('Levels a side')).toBeNull();
+    // Back to one book, and again: the name stays.
+    await userEvent.selectOptions(bookList(), 'perpetual');
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Type' }).value).toBe('maker');
+    expect(bookList().value).toBe('perpetual');
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('smile');
+    await userEvent.selectOptions(bookList(), 'option');
+    await userEvent.selectOptions(screen.getByLabelText('Hedges in'), 'none');
+    expect(screen.queryByLabelText('Hedges past a delta of')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    await screen.findByText('smile added.');
+    const sent = it.sent[0]?.actors?.at(-1);
+    expect(sent?.name).toBe('smile');
+    expect(sent?.actor).toMatchObject({
+      type: 'desk',
+      books: ['option'],
+      linear: null,
+      hedge: { book: 'none' },
+    });
+    expect(row('smile').getByText('Options')).toBeDefined();
+  });
+
+  it('makes one of several books, and asks for at least one', async () => {
+    const it = page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add actor' }));
+    await userEvent.selectOptions(bookList(), 'several');
+    expect(ticked()).toEqual(['XYZ spot', 'Every future', 'Options']);
+    for (const n of ticked()) await userEvent.click(screen.getByRole('checkbox', { name: n }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    expect(it.sent).toEqual([]);
+    screen.getByText('Choose at least one');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'XYZ-PERP' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Options' }));
+    const size = screen.getByLabelText('Size of a level');
+    await userEvent.clear(size);
+    await userEvent.type(size, '2');
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    await screen.findByText('mm-desk-1 added.');
+    const sent = it.sent[0]?.actors?.at(-1)?.actor;
+    expect(sent?.books).toEqual(['perpetual', 'option']);
+    expect(sent?.linear).toMatchObject({ size: '2', levels: 5 });
+    expect(sent?.options).toMatchObject({ halfSpread: '0.015' });
+    expect(row('mm-desk-1').getByText('Perp, Options')).toBeDefined();
+    expect(row('mm-desk-1').getByText('Market maker, several books')).toBeDefined();
+  });
+
+  it('starts from the options when their filter is on', async () => {
+    page();
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: /^Options/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add actor' }));
+    expect(ticked()).toEqual(['Options']);
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('mm-desk-1');
   });
 
   it('forgets how many when the type has one at a time, and keeps a typed name', async () => {
