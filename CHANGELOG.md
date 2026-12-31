@@ -8,8 +8,47 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.110] - 2026-12-31
+
+### Changed
+
+- The audit log says what changed, with the old and the new value of each parameter of an actor, and why a change was
+  refused. A change is one line with its result, or "Requested, no answer". The CSV has the time in UTC too. The sign in
+  of a disabled administrator names them; an unknown username is still not kept (N206, N215).
+- Accounts lists each leg of an account in hedge mode, a pair that offsets too, with its entry price and uPnL; the
+  detail has the live orders (N217, N220).
+- Admin panel: the detail of an actor has every setting it acts on; Retail and Limit orders say that their rate is an
+  average (P58, P59).
+- The least edge of an arbitrageur says that it is per package, in the form and in the detail: it is not per XYZ.
+
 ### Fixed
 
+- A liquidation that lasts less than a reading stays for the run: in the Overview, on the account's row and in its
+  detail, with when it began and how it ended. "Liquidations, run" counts each once, not each pass (P61).
+- The roster refuses a relation arbitrageur whose package one of its relations can never trade ("Perp basis" needs whole
+  XYZ). A roster stored before stays in use, with a warning in the log of `serve` (P56).
+- The panel says that the next run waits for a verification, and for which run; the speed and the stop then answer 409
+  with that reason instead of 502 (P57).
+- Without a run every section says the same, and since when the exchange has not answered (N223).
+- Admin panel texts: an empty tab of Accounts, the removal of an actor that has not started, the lot of an option, the
+  form of an actor that is off, and the counts of Factory settings, now those of the tabs (N216, N218, N219, N221, N222).
+
+## [1.2.109] - 2026-12-31
+
+### Fixed
+
+- A run in which an account brings a position from the run before keeps its roster: before, no change of the actors
+  could be saved in it, and with a stored roster the panel could not read it (N205).
+- Admin panel: a removed actor can be kept before the run ends; the actions of the selection stay in view; a new actor
+  says "Pending"; the same names of types in the table and in the form; a taken half spread says who has it and which
+  one is free; Accounts shows the trading PnL of Actors beside the equity change; a figure shown as zero has no colour.
+- The market makers that every run has are named as the others: `mm-fut-1.f2` for the one of the second future.
+- Admin panel: a market maker that is off can keep a half spread that an active one has; "Changing to" does not come
+  back when the speed returns to the one before; scrolling counts as using the page.
+- Admin panel: what is typed of an actor and not saved is kept while another actor or another section is open, and its
+  row says so. The detail opens over the page under 1440 px instead of under the table's head. The tables fit a window
+  of 1024 px, and a long name goes on in the next line.
+- The red outline button keeps its text readable (4.5:1) under the pointer and while pressed, whatever is behind it.
 - The stored roster refuses an arbitrageur that looks more often than every
   millisecond, and a relation arbitrageur whose edge is negative or over
   1,000,000 USDC: with a look at every delivery, four of them slowed the run

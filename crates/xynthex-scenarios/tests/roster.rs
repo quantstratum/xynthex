@@ -2,12 +2,16 @@
 #![allow(clippy::unwrap_used, reason = "a test")]
 
 use serde_json::{Value, json};
+use xynthex_core::sessions::ExternalAccount;
+use xynthex_core::venue::{CarryIn, CarryLegsIn, CarrySettled};
+use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
+use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_scenarios::board;
-use xynthex_scenarios::rfull::RFullConfig;
+use xynthex_scenarios::rfull::{RFullConfig, initial_listing};
 use xynthex_scenarios::roster::{
     ROSTER_FILE, RosterStore, apply, factory, keep_speed, restore_roster, stored_speed,
 };
-use xynthex_types::Decimal;
+use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::RosterRefused;
 
 fn live() -> RFullConfig {
@@ -317,6 +321,120 @@ fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
 }
 
 #[test]
+fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
+    let runs = dir("bounds");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let mut all = store.show()["actors"].clone();
+    for id in ["arb-parity-1", "arb-relation-1"] {
+        at(&mut all, id)["actor"]["scanNs"] = json!(1_000_000);
+        at(&mut all, id)["actor"]["tau"] = json!("1000000");
+    }
+    store.keep(0, Some(all)).unwrap();
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+/// QA P56: a package that is not in whole lots of both legs of a relation
+/// never trades it. It is refused when it is saved, with the relation and
+/// the step, and a roster stored before the rule runs as it is.
+#[test]
+fn a_package_that_never_trades_is_refused_when_saved_and_still_runs() {
+    let runs = dir("idle");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let all = store.show()["actors"].clone();
+    let with = |relations: Value, package: &str, on: bool| {
+        let mut actors = all.clone();
+        let a = at(&mut actors, "arb-relation-1");
+        a["actor"]["relations"] = relations;
+        a["actor"]["package"] = json!(package);
+        a["enabled"] = json!(on);
+        actors
+    };
+    let (carry, basis, calendar) = ("cashAndCarry", "perpBasis", "calendar");
+    for (relations, package, named) in [
+        (json!([basis]), "0.1", "Perp basis"),
+        (json!([basis]), "1.5", "Perp basis"),
+        (json!([calendar, basis]), "0.5", "Perp basis"),
+        (json!([carry]), "0.005", "Cash and carry"),
+        (json!([calendar]), "0.015", "Calendar"),
+    ] {
+        let step = if named == "Perp basis" { "1" } else { "0.01" };
+        match store.keep(0, Some(with(relations, package, true))) {
+            Err(RosterRefused::Invalid { actor, reason }) => {
+                assert_eq!(actor.as_deref(), Some("arb-relation-1"));
+                assert!(reason.contains(named), "{reason}");
+                assert!(
+                    reason.ends_with(&format!("steps of {step} XYZ")),
+                    "{reason}"
+                );
+            }
+            other => panic!("{package}: {other:?}"),
+        }
+    }
+    assert!(!runs.join(ROSTER_FILE).exists(), "a refusal writes nothing");
+
+    // Stored before the rule: the run has the whole roster, and says it.
+    let old = with(json!([basis]), "0.1", true);
+    let text = json!({ "version": 1, "revision": 7, "actors": old }).to_string();
+    std::fs::write(runs.join(ROSTER_FILE), text).unwrap();
+    let mut next = live();
+    let said = restore_roster(&mut next, &runs).unwrap();
+    assert!(
+        said.starts_with("roster of revision 7; WARNING: arb-relation-1: "),
+        "{said}"
+    );
+    assert_eq!(
+        next.takers.as_ref().unwrap().relation[0].package,
+        Decimal::new(1, 1)
+    );
+    let store = RosterStore::open(&next, &runs).unwrap();
+    let shown = store.show();
+    assert_eq!(shown["running"]["source"], "stored");
+    assert!(shown["problem"].is_null());
+    // Another actor can be changed beside it; it cannot, but for the better.
+    let mut other = old.clone();
+    at(&mut other, "retail-1")["enabled"] = json!(false);
+    store.keep(7, Some(other.clone())).unwrap();
+    at(&mut other, "arb-relation-1")["actor"]["package"] = json!("0.2");
+    assert!(matches!(
+        store.keep(8, Some(other)),
+        Err(RosterRefused::Invalid { .. })
+    ));
+    let off = with(json!([basis]), "0.1", false);
+    store.keep(8, Some(off.clone())).unwrap();
+    // Off it harms nobody, until it is activated.
+    let mut on = off;
+    at(&mut on, "arb-relation-1")["enabled"] = json!(true);
+    assert!(store.keep(9, Some(on)).is_err());
+    for (n, (relations, package)) in (9..).zip([
+        (json!([basis]), "1"),
+        (json!([calendar]), "0.1"),
+        (json!([carry]), "0.01"),
+        (json!([carry, basis, calendar]), "5"),
+    ]) {
+        store.keep(n, Some(with(relations, package, true))).unwrap();
+    }
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+/// The steps above are the lots of the listing.
+#[test]
+fn the_steps_of_a_package_are_the_lots_listed() {
+    use xynthex_types::InstrumentKind;
+    let listed = initial_listing(&live());
+    let lots = |kind: InstrumentKind| -> Vec<Decimal> {
+        let of = listed
+            .iter()
+            .map(|(s, _)| s.spec())
+            .filter(|s| s.kind == kind);
+        of.map(|s| s.lot * s.contract_size).collect()
+    };
+    assert_eq!(lots(InstrumentKind::Spot), [Decimal::new(1, 3)]);
+    assert_eq!(lots(InstrumentKind::Perpetual), [Decimal::ONE]);
+    let futures = lots(InstrumentKind::Future);
+    assert!(!futures.is_empty() && futures.iter().all(|l| *l == Decimal::new(1, 2)));
+}
+
+#[test]
 fn a_damaged_file_starts_the_factory_roster_and_says_so() {
     let runs = dir("damaged");
     let path = runs.join(ROSTER_FILE);
@@ -362,4 +480,69 @@ fn the_speed_is_kept_within_its_bounds() {
         assert!(said.contains(why), "{text}: {said}");
     }
     std::fs::remove_dir_all(runs).unwrap();
+}
+
+/// QA N205: an account that brings a position from the run before, in hedge
+/// mode or settled at the change of run, is no reason to refuse a roster.
+#[test]
+fn a_run_with_carried_positions_keeps_its_roster() {
+    let runs = dir("carried");
+    let id = AccountId(100);
+    let with_carry = || {
+        let mut cfg = live();
+        cfg.external = vec![ExternalAccount {
+            account: id,
+            cash: CashQ(10_000_000_000_000),
+            base: BaseQ(0),
+            inbound_latency_ns: 1_000,
+            max_sessions: 1,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }];
+        cfg.external_feeds = vec![ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Listed,
+            latency: LatencyModel::Fixed(SimDuration(1_000_000)),
+            conflation: Conflation::EveryDelta,
+        }];
+        cfg.carried = vec![CarryIn {
+            account: id,
+            symbol: "XYZ-PERP".to_owned(),
+            q: 2,
+            basis: 2_000_000_000,
+        }];
+        cfg.carry_settled = vec![CarrySettled {
+            account: id,
+            symbol: "XYZ-31DEC26".to_owned(),
+            q: 1,
+            price: Decimal::ONE_THOUSAND,
+            cash: 0,
+        }];
+        cfg.hedged = vec![id];
+        cfg.carried_legs = vec![CarryLegsIn {
+            account: id,
+            symbol: "XYZ-PERP".to_owned(),
+            long: (3, 3_000_000_000),
+            short: (-1, -1_000_000_000),
+        }];
+        cfg
+    };
+    // From the factory roster.
+    let store = RosterStore::open(&with_carry(), &runs).unwrap();
+    let mut actors = store.show()["actors"].clone();
+    at(&mut actors, "retail-1")["enabled"] = json!(false);
+    store.keep(0, Some(actors.clone())).unwrap();
+    // And in a run that started with a stored one.
+    let mut next = with_carry();
+    assert_eq!(
+        restore_roster(&mut next, &runs).unwrap(),
+        "roster of revision 1"
+    );
+    assert_eq!(next.carried, with_carry().carried);
+    let store = RosterStore::open(&next, &runs).unwrap();
+    let shown = store.show();
+    assert_eq!(shown["running"]["source"], "stored");
+    assert!(shown["problem"].is_null());
+    at(&mut actors, "retail-2")["enabled"] = json!(false);
+    store.keep(1, Some(actors)).unwrap();
 }

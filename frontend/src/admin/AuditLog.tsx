@@ -7,6 +7,7 @@ import {
   listAdministrators,
   messageOf,
   readAudit,
+  sentence,
   utc,
   type AuditArea,
   type AuditEntry,
@@ -37,10 +38,14 @@ const since = (id: string): number | null => {
   return secs === null ? null : Math.floor(Date.now() / 1000) - secs;
 };
 
+/** The look of a value: none, or one too long for a line. */
+const cell = (text: string) => (text === '' ? styles.none : text.length > 30 ? styles.wrap : '');
+
 function Result({ of }: { of: string }) {
   if (of === 'ok') return <span className={`${ui.badge} ${styles.badgeOk}`}>OK</span>;
-  // Sent; the entry after it has the result.
-  if (of === 'requested') return <span className={ui.badge}>Requested</span>;
+  // Its answer would be here in its place: nobody recorded one.
+  if (of === 'requested')
+    return <span className={`${ui.badge} ${styles.badgeWarn}`}>Requested, no answer</span>;
   if (of === 'limited') return <span className={`${ui.badge} ${styles.badgeWarn}`}>Limited</span>;
   return <span className={`${ui.badge} ${styles.badgeError}`}>{of}</span>;
 }
@@ -226,7 +231,7 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                 </tr>
               </thead>
               <tbody ref={rows}>
-                {shown.entries.map((e) => (
+                {shown.entries.map(({ reason = '', ...e }) => (
                   <tr key={e.id}>
                     <td className={`${ui.text} ${ui.num}`}>{utc(e.at, 'second')}</td>
                     <td className={ui.text} data-label="By">
@@ -236,19 +241,26 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                       {e.target === '' ? e.action : `${e.action} · ${e.target}`}
                     </td>
                     <td
-                      className={`${ui.text} ${ui.secondary} ${e.before === '' ? styles.none : ''}`}
+                      className={`${ui.text} ${ui.secondary} ${cell(e.before)}`}
                       data-label="Before"
                     >
                       {e.before === '' ? '—' : e.before}
                     </td>
-                    <td
-                      className={`${ui.text} ${e.after === '' ? styles.none : ''}`}
-                      data-label="After"
-                    >
+                    <td className={`${ui.text} ${cell(e.after)}`} data-label="After">
                       {e.after === '' ? '—' : e.after}
                     </td>
-                    <td className={ui.text} data-label="Result">
-                      <Result of={e.result} />
+                    <td
+                      className={`${ui.text} ${reason === '' ? '' : styles.wrap}`}
+                      data-label="Result"
+                    >
+                      <span className={styles.status}>
+                        <Result of={e.result} />
+                        {reason !== '' && (
+                          <span className={`${ui.caption} ${ui.secondary}`}>
+                            {sentence(reason)}
+                          </span>
+                        )}
+                      </span>
                     </td>
                   </tr>
                 ))}

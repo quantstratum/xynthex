@@ -6,6 +6,7 @@ import {
   accountsOf,
   count,
   FAMILIES,
+  liquidationOf,
   money,
   perSecond,
   phaseText,
@@ -21,7 +22,7 @@ import {
   type Run,
   type Venue,
 } from './venue';
-import { Facts, NoRun, VenueHead, WithVenue } from './venueParts';
+import { Facts, NoRun, VenueHead, Waiting, WithVenue } from './venueParts';
 import styles from './Admin.module.css';
 
 const BOOKS: Readonly<Record<BookKind, string>> = {
@@ -38,7 +39,7 @@ export function Overview({ live }: { live: Live }) {
       <WithVenue live={live}>
         {(r) =>
           r.now.run === null || r.now.venue === null ? (
-            <NoRun />
+            <NoRun of={r} />
           ) : (
             <Body reading={r} run={r.now.run} venue={r.now.venue} />
           )
@@ -48,30 +49,55 @@ export function Overview({ live }: { live: Live }) {
   );
 }
 
-interface Alert {
-  readonly bad: boolean;
+interface Item {
   readonly title: string;
   readonly why: string;
   readonly href: string;
   readonly go: string;
 }
+interface Alert extends Item {
+  readonly bad: boolean;
+}
+
+/** The name of an account, and where its detail is. */
+function subject(venue: Venue, id: number) {
+  const name = venue.actors.find((a) => a.id === id)?.name;
+  return {
+    name: name ?? `Account ${String(id)}`,
+    href: `#${name === undefined ? 'accounts' : 'actors'}/${String(id)}`,
+    go: name === undefined ? 'Open account' : 'Open actor',
+  };
+}
+
+/** Who was liquidated in the run, last first. It stays: one may take a second. */
+export function liquidationsOf(venue: Venue): readonly Item[] {
+  return (venue.accounts ?? [])
+    .flatMap(({ id, liquidated }) => (liquidated === null ? [] : { id, liquidated }))
+    .sort((a, b) => b.liquidated.at - a.liquidated.at)
+    .map(({ id, liquidated }) => {
+      const { name, href, go } = subject(venue, id);
+      const { title, why } = liquidationOf(name, liquidated);
+      const times =
+        liquidated.count === 1 ? '' : ` It is the last of ${grouped(liquidated.count)}.`;
+      return { title, why: `${why}${times}`, href, go };
+    });
+}
 
 /** What an administrator should look at, worst first. */
 export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
-  const actors = new Map(venue.actors.map((a) => [a.id, a.name]));
   const out: Alert[] = [];
   for (const a of venue.accounts ?? []) {
     if (a.state === 'healthy') continue;
-    const name = actors.get(a.id);
+    const { name, href, go } = subject(venue, a.id);
     const bad = a.state === 'default';
     out.push({
       bad,
-      title: `${name ?? `Account ${String(a.id)}`} is ${bad ? 'in default' : 'reduce only'}`,
+      title: `${name} is ${bad ? 'in default' : 'reduce only'}`,
       why: bad
         ? `Its cash or its equity is negative. Equity ${money(a.equity)} USDC.`
         : `Its collateral is under the maintenance margin. Equity ${money(a.equity)} USDC.`,
-      href: `#${name === undefined ? 'accounts' : 'actors'}/${String(a.id)}`,
-      go: name === undefined ? 'Open account' : 'Open actor',
+      href,
+      go,
     });
   }
   const failed = run.verifyMismatch ?? 0;
@@ -86,22 +112,67 @@ export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
   return out.sort((a, b) => (a.bad === b.bad ? 0 : a.bad ? -1 : 1));
 }
 
-/** The alerts shown at first. */
+/** The items shown at first. */
 const SHOWN = 5;
+
+/** What to look at, each with where; the kind is of an alert alone. */
+function Items({ of }: { of: readonly (Item & { readonly bad?: boolean })[] }) {
+  const [every, setEvery] = useState(false);
+  return (
+    <>
+      <ul className={styles.alerts}>
+        {of.slice(0, every ? undefined : SHOWN).map((a) => (
+          <li key={a.title}>
+            {a.bad !== undefined && (
+              <span className={`${ui.badge} ${a.bad ? styles.badgeError : styles.badgeWarn}`}>
+                {a.bad ? 'Error' : 'Warning'}
+              </span>
+            )}
+            <span className={styles.alertText}>
+              <span>{a.title}</span>
+              <span className={`${ui.caption} ${ui.muted}`}>{a.why}</span>
+            </span>
+            <a
+              className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.link}`}
+              href={a.href}
+            >
+              {a.go}
+            </a>
+          </li>
+        ))}
+      </ul>
+      {of.length > SHOWN && (
+        <div className={styles.note}>
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
+            aria-expanded={every}
+            onClick={() => {
+              setEvery(!every);
+            }}
+          >
+            {every ? 'Show fewer' : `Show ${String(of.length - SHOWN)} more`}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
 
 function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venue }) {
   const { before, now } = reading;
-  const [every, setEvery] = useState(false);
   const accounts = venue.accounts ?? [];
   const byId = accountsOf(venue);
   const actorIds = new Set(venue.actors.map((a) => a.id));
   const outside = accounts.filter((a) => !actorIds.has(a.id));
   const alerts = alertsOf(run, venue);
+  const liquidated = liquidationsOf(venue);
   const books = venue.books ?? [];
   const state = (s: string) => accounts.filter((a) => a.state === s).length;
   const known = venue.accounts !== undefined;
   return (
     <>
+      <Waiting run={run} />
       {alerts.length > 0 && (
         <section className={`${styles.panel} ${styles.attention}`} aria-label="Needs attention">
           <h2 className={`${ui.heading} ${styles.cardTitle}`}>
@@ -110,39 +181,13 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
               {`${String(alerts.length)} ${alerts.length === 1 ? 'item' : 'items'}`}
             </span>
           </h2>
-          <ul className={styles.alerts}>
-            {alerts.slice(0, every ? undefined : SHOWN).map((a) => (
-              <li key={a.title}>
-                <span className={`${ui.badge} ${a.bad ? styles.badgeError : styles.badgeWarn}`}>
-                  {a.bad ? 'Error' : 'Warning'}
-                </span>
-                <span className={styles.alertText}>
-                  <span>{a.title}</span>
-                  <span className={`${ui.caption} ${ui.muted}`}>{a.why}</span>
-                </span>
-                <a
-                  className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.link}`}
-                  href={a.href}
-                >
-                  {a.go}
-                </a>
-              </li>
-            ))}
-          </ul>
-          {alerts.length > SHOWN && (
-            <div className={styles.note}>
-              <button
-                type="button"
-                className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
-                aria-expanded={every}
-                onClick={() => {
-                  setEvery(!every);
-                }}
-              >
-                {every ? 'Show fewer' : `Show ${String(alerts.length - SHOWN)} more`}
-              </button>
-            </div>
-          )}
+          <Items of={alerts} />
+        </section>
+      )}
+      {liquidated.length > 0 && (
+        <section className={styles.panel} aria-label="Liquidated in this run">
+          <h2 className={`${ui.heading} ${styles.cardTitle}`}>Liquidated in this run</h2>
+          <Items of={liquidated} />
         </section>
       )}
       <div className={styles.cards}>
@@ -150,7 +195,7 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
           <h2 className={`${ui.heading} ${styles.cardTitle}`}>Run</h2>
           <Facts
             rows={[
-              ['Phase', phaseText(run.phase)],
+              ['Phase', phaseText(run)],
               ['Time left', timeLeft(run, reading.at) ?? '—'],
               ['Speed', run.k === undefined ? '—' : formatSpeed(publishedFromWire(run.k))],
               [

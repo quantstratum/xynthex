@@ -252,10 +252,16 @@ impl AuthDb {
         // A database created before the key suffix was recorded has no
         // `suffix` column (`CREATE TABLE IF NOT EXISTS` keeps the old
         // table): it is added, empty for the keys already minted.
-        Self::add_api_key_column(&conn, "suffix", "TEXT NOT NULL DEFAULT ''")?;
+        Self::add_column(&conn, "api_keys", "suffix", "TEXT NOT NULL DEFAULT ''")?;
         // Nor, before scopes (issue #25), a `scopes` column: the keys
         // already minted are `trade` only, as their tokens say.
-        Self::add_api_key_column(&conn, "scopes", "TEXT NOT NULL DEFAULT 'trade'")?;
+        Self::add_column(&conn, "api_keys", "scopes", "TEXT NOT NULL DEFAULT 'trade'")?;
+        // Nor the audit log which answer belongs to which request, nor why
+        // one was refused. Its entries stay as they are.
+        for (column, ddl) in crate::admin_db::AUDIT_COLUMNS {
+            Self::add_column(&conn, "admin_audit", column, ddl)?;
+        }
+        conn.execute_batch(crate::admin_db::AUDIT_INDEX)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -266,16 +272,16 @@ impl AuthDb {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds `column` to `api_keys` unless it is there.
-    fn add_api_key_column(conn: &Connection, column: &str, ddl: &str) -> Result<(), DbError> {
+    /// Adds `column` to `table` unless it is there.
+    fn add_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> Result<(), DbError> {
         let has: bool = conn.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('api_keys') WHERE name = ?1",
-            params![column],
+            "SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, column],
             |row| row.get(0),
         )?;
         if !has {
             conn.execute(
-                &format!("ALTER TABLE api_keys ADD COLUMN {column} {ddl}"),
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {ddl}"),
                 [],
             )?;
         }

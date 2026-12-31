@@ -9,25 +9,32 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use xynthex_core::exchange::CoreInput;
 use xynthex_core::orders::{
     NewOrder, OrderCommand, OrderFlags, OrderKind, Owner, PositionSide, Side, Tif,
 };
+use xynthex_core::outputs::CoreOutput;
 use xynthex_core::triggers::{
     PlaceTrigger, TriggerChild, TriggerCommand, TriggerOp, TriggerSource,
 };
 use xynthex_core::venue::{PositionModeChange, VenueInput, VenueOutput};
 use xynthex_driver::scheduler::{Afap, OrderKey};
+use xynthex_gateway::feeds::HeldViews;
 use xynthex_scenarios::account_carry::{AccountCarry, restore};
+use xynthex_scenarios::board::Board;
 use xynthex_scenarios::rfull::{
     PERP, RFullConfig, RFullRun, replay, replay_outputs, replay_split, run_with_mode,
 };
+use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
     CARRY_VERSION_HEDGE, fingerprint_input, input_bytes, input_from_bytes, replay_any,
     rfull_config_of, write_rfull_run,
 };
 use xynthex_scenarios::serve::parse_config;
-use xynthex_types::{AccountId, AgentId, ClOrdId, Lots, SimTime, Ticks};
+use xynthex_types::{AccountId, AgentId, ClOrdId, Decimal, Lots, SimTime, Ticks};
+use xynthex_ws::render::position_side;
+use xynthex_ws::wire::Published;
 
 const HEDGER: AccountId = AccountId(100);
 const SEC: u64 = 1_000_000_000;
@@ -158,6 +165,51 @@ fn legs(live: &RFullRun) -> (i64, i64) {
     (l.long.q, l.short.q)
 }
 
+/// What the operator's board shows of the hedger after `outputs`, up to
+/// their last collateral view: each leg with the entry price and the
+/// unrealised `PnL` the hedger's own view has (ADR 0033, QA N220).
+fn on_the_board(cfg: &RFullConfig, outputs: &[VenueOutput]) -> (usize, Vec<(String, i64)>) {
+    let views = |o: &VenueOutput| matches!(o, VenueOutput::Collateral(v) if v.account == HEDGER);
+    let end = outputs.iter().rposition(views).unwrap();
+    let outputs = &outputs[..=end];
+    let mut board = Board::new(Arc::default()).with_hedged(cfg.hedged.iter().copied());
+    let as_out: Vec<Out> = outputs.iter().cloned().map(Out).collect();
+    board.observe(cfg.start, &as_out);
+    let now = board.now(cfg.start);
+    let a = now.accounts.iter().find(|a| a.id == HEDGER.0).unwrap();
+    assert!(a.hedge);
+    assert_eq!(a.positions, a.lines.len());
+
+    let mut own = HeldViews::new([(HEDGER, 1)], 1);
+    own.set_hedged(cfg.hedged.iter().copied());
+    own.on_committed(1, cfg.start, outputs);
+    let own = own.release(|_| Some(None));
+    let rows = &own.last().unwrap().positions;
+    assert_eq!(a.lines.len(), rows.len());
+    let number = |p: &Published| p.as_str().parse::<Decimal>().unwrap();
+    for (line, row) in a.lines.iter().zip(rows) {
+        assert_eq!(line.side, row.leg.map(position_side));
+        assert_eq!(line.entry_price.as_ref().map(number), row.entry_price);
+        let upnl = row.upnl.map(|q| Decimal::from_i128_with_scale(q, 6));
+        assert!(upnl.is_some());
+        assert_eq!(line.upnl.as_ref().map(number), upnl);
+    }
+    let legs = a.lines.iter().map(|l| {
+        let whole = number(&l.quantity).normalize().to_string();
+        (l.side.unwrap().to_owned(), whole.parse().unwrap())
+    });
+    let legs: Vec<(String, i64)> = legs.collect();
+    let net: i64 = legs.iter().map(|l| l.1).sum();
+    assert_eq!(number(&a.net), Decimal::from(net));
+    (a.positions, legs)
+}
+
+/// The outputs before the hedger's last fill.
+fn before_the_last_fill(outputs: &[VenueOutput]) -> &[VenueOutput] {
+    let fill = |o: &VenueOutput| matches!(o, VenueOutput::Core(CoreOutput::Fill(f)) if f.account == HEDGER);
+    &outputs[..outputs.iter().rposition(fill).unwrap()]
+}
+
 #[test]
 fn a_hedged_run_replays_restores_and_carries_its_legs() {
     use PositionSide::{Long, Short};
@@ -205,6 +257,16 @@ fn a_hedged_run_replays_restores_and_carries_its_legs() {
             .any(|o| matches!(o, VenueOutput::PositionModeChanged(_)))
     );
     assert_eq!(legs(&live), (4, -5));
+    let leg = |side: &str, lots: i64| (side.to_owned(), lots);
+    assert_eq!(
+        on_the_board(&first, &outputs),
+        (2, vec![leg("long", 4), leg("short", -5)])
+    );
+    // A pair that offsets has no net position, and is there all the same.
+    assert_eq!(
+        on_the_board(&first, before_the_last_fill(&outputs)),
+        (2, vec![leg("long", 5), leg("short", -5)])
+    );
     let ledger = live.venue.exchange().ledger();
     let held = *ledger.all_legs().get(&(HEDGER, PERP)).unwrap();
 
@@ -256,6 +318,12 @@ fn a_hedged_run_replays_restores_and_carries_its_legs() {
     );
     assert!(outputs.iter().any(|o| matches!(o, VenueOutput::Funding(_))));
     assert_eq!(legs(&live), (4, 0));
+    // The legs carried from the run before, then the short one closed.
+    assert_eq!(
+        on_the_board(&second, before_the_last_fill(&outputs)),
+        (2, vec![leg("long", 4), leg("short", -5)])
+    );
+    assert_eq!(on_the_board(&second, &outputs), (1, vec![leg("long", 4)]));
     let ledger = live.venue.exchange().ledger();
     let (l, net) = (ledger.legs(HEDGER, PERP), ledger.position(HEDGER, PERP));
     // Each leg has its own funding, of opposite signs, and they add up.

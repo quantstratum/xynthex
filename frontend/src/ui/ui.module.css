@@ -278,16 +278,24 @@
    No fill of its own: the error color is not readable (4.5:1) on the
    secondary button's. */
 .dangerOutline {
+  /* The tint is laid on the panel's color, never on what is behind the
+     button: there the text can fall under 4.5:1. */
+  --tint: linear-gradient(var(--status-error-subtle), var(--status-error-subtle));
   --face: none;
-  --face-pressed: none;
+  --face-pressed: var(--tint);
   --fill: transparent;
-  --fill-hover: var(--status-error-subtle);
-  --fill-pressed: var(--status-error-subtle);
+  --fill-hover: var(--bg-panel);
+  --fill-pressed: var(--bg-panel);
   --edge: var(--status-error);
   --edge-hover: var(--status-error);
   --sheen: var(--key-sheen-outline);
   --side: var(--key-side-outline);
   color: var(--status-error);
+}
+@media (hover: hover) {
+  .dangerOutline:where(:hover:not(:disabled, [data-shut])) {
+    --face: var(--tint);
+  }
 }
 .block {
   width: 100%;

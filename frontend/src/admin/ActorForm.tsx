@@ -65,6 +65,15 @@ function Select({
   );
 }
 
+/** What was typed of an actor and is not saved, to open it again with it. */
+export interface Draft {
+  readonly named: string | null;
+  readonly edits: ReadonlyMap<string, unknown>;
+  readonly typed: ReadonlyMap<string, string>;
+}
+/** By the entry's id. */
+export type Drafts = ReadonlyMap<string, Draft>;
+
 /**
  * The parameters of an actor: one of the roster, or a new one like `of`. What
  * is typed is kept apart from `of`, so it outlives a roster read again. The
@@ -73,23 +82,29 @@ function Select({
 export const ActorForm = memo(function ActorForm({
   of,
   isNew,
+  draft = null,
   roster,
+  onDraft,
   onSave,
   onCancel,
   onError,
 }: {
   of: Entry;
   isNew: boolean;
+  /** What it starts with; later ones are its own. */
+  draft?: Draft | null;
   roster: Roster;
+  /** What is not saved of it now, `null` when nothing is. */
+  onDraft?: (id: string, draft: Draft | null) => void;
   /** Keeps these actors for the next runs. */
   onSave: (actors: readonly Entry[], said: string) => Promise<void>;
   onCancel: () => void;
   onError: (e: unknown) => boolean;
 }) {
-  const [named, setNamed] = useState<string | null>(null);
+  const [named, setNamed] = useState<string | null>(draft?.named ?? null);
   const [start, setStart] = useState<Config>(of.actor);
-  const [edits, setEdits] = useState<ReadonlyMap<string, unknown>>(new Map());
-  const [typed, setTyped] = useState<ReadonlyMap<string, string>>(new Map());
+  const [edits, setEdits] = useState<ReadonlyMap<string, unknown>>(draft?.edits ?? new Map());
+  const [typed, setTyped] = useState<ReadonlyMap<string, string>>(draft?.typed ?? new Map());
   const [copies, setCopies] = useState('1');
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -114,6 +129,7 @@ export const ActorForm = memo(function ActorForm({
   const choice = CHOICES[config.type];
   const relations = Array.isArray(config.relations) ? (config.relations as unknown[]) : [];
   const many = copies !== '1';
+  const off = !isNew && !of.enabled;
 
   const read = fields.map((f) => {
     const text = typed.get(f.key) ?? shownOf(config, f);
@@ -132,6 +148,10 @@ export const ActorForm = memo(function ActorForm({
   const relationProblem =
     config.type === 'relation' && relations.length === 0 ? 'Choose at least one' : null;
   const edited = isNew || name !== of.name || edits.size > 0 || read.some((r) => r.parsed !== null);
+
+  useEffect(() => {
+    onDraft?.(of.id, edited ? { named, edits, typed } : null);
+  }, [onDraft, of.id, edited, named, edits, typed]);
 
   const reset = (actor: Config) => {
     setStart(actor);
@@ -182,6 +202,7 @@ export const ActorForm = memo(function ActorForm({
           ? `${names.length === 1 ? (names[0] ?? '') : `${String(names.length)} actors`} added.`
           : `${name} saved.`,
       );
+      onDraft?.(of.id, null);
     } catch (e) {
       setBusy(false);
       if (!onError(e)) setFailed(messageOf(e));
@@ -262,6 +283,13 @@ export const ActorForm = memo(function ActorForm({
           )}
         </fieldset>
       )}
+      {fields.some((f) => f.unit === 'lots') && (
+        <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+          {config.type === 'retail'
+            ? 'A lot is 0.001 XYZ on spot, 0.01 XYZ on a future, 0.1 XYZ on an option and 1 XYZ on the perpetual.'
+            : 'A lot is 0.001 XYZ on spot, 0.01 XYZ on a future and 1 XYZ on the perpetual.'}
+        </p>
+      )}
       <div className={styles.fields}>
         {read.map((r) => (
           <NumberField
@@ -277,17 +305,31 @@ export const ActorForm = memo(function ActorForm({
           />
         ))}
       </div>
+      {(config.type === 'retail' || config.type === 'limit') && (
+        <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+          The time between orders is an average: they come faster or slower with the market&apos;s
+          activity.
+        </p>
+      )}
       {failed !== null && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
           {`Not saved. ${failed}`}
         </p>
       )}
       <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
-        The next run starts with it, and so do later ones, until you change it again. This run stays
-        as it is.
+        {off
+          ? 'It is off: changes are saved, and it starts when you activate it.'
+          : 'The next run starts with it, and so do later ones, until you change it again. This run stays as it is.'}
       </p>
       <div className={`${ui.dialogActions} ${styles.actions}`}>
-        <button type="button" className={`${ui.button} ${ui.secondaryButton}`} onClick={onCancel}>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.secondaryButton}`}
+          onClick={() => {
+            onDraft?.(of.id, null);
+            onCancel();
+          }}
+        >
           Cancel
         </button>
         <button
@@ -296,7 +338,7 @@ export const ActorForm = memo(function ActorForm({
           aria-disabled={busy || !edited}
           data-shut={busy || !edited || undefined}
         >
-          {busy ? 'Saving…' : isNew ? 'Add for next run' : 'Save for next run'}
+          {busy ? 'Saving…' : isNew ? 'Add for next run' : off ? 'Save' : 'Save for next run'}
         </button>
       </div>
     </form>

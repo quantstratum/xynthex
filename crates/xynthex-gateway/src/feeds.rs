@@ -874,8 +874,9 @@ impl Prices for Committed {
 }
 
 impl Committed {
-    /// Follows one output, in commit order.
-    fn on_output(&mut self, out: &VenueOutput, tracked: &BTreeMap<AccountId, u32>) {
+    /// Follows one output, in commit order, of the accounts `tracked` lets
+    /// through.
+    fn on_output(&mut self, out: &VenueOutput, tracked: impl Fn(&AccountId) -> bool) {
         match out {
             VenueOutput::Listed(spec, ..) => {
                 Arc::make_mut(&mut self.specs).insert(spec.spec().id, spec.clone());
@@ -896,7 +897,7 @@ impl Committed {
                     None => self.forwards.remove(&m.instrument),
                 };
             }
-            VenueOutput::Core(CoreOutput::Fill(f)) if tracked.contains_key(&f.account) => {
+            VenueOutput::Core(CoreOutput::Fill(f)) if tracked(&f.account) => {
                 let spec = self.specs.get(&f.instrument);
                 let pos = self
                     .positions
@@ -940,7 +941,7 @@ impl Committed {
                     }
                 }
             }
-            VenueOutput::Core(CoreOutput::AdlClose(a)) if tracked.contains_key(&a.account) => {
+            VenueOutput::Core(CoreOutput::AdlClose(a)) if tracked(&a.account) => {
                 let pos = self
                     .positions
                     .entry(a.account)
@@ -962,7 +963,7 @@ impl Committed {
             }
             // The legs of a hedged account carried with its net positions
             // (ADR 0028).
-            VenueOutput::CarriedLegs(c) if tracked.contains_key(&c.account) => {
+            VenueOutput::CarriedLegs(c) if tracked(&c.account) => {
                 let leg = |(q, basis)| Position {
                     q,
                     basis,
@@ -986,7 +987,7 @@ impl Committed {
             VenueOutput::PositionModeChanged(c) => self.set_mode(c.account, c.hedge),
             // A position carried from the previous run (ADR 0026): the
             // ledger's own, with counters that start at zero.
-            VenueOutput::Carried(c) if tracked.contains_key(&c.account) => {
+            VenueOutput::Carried(c) if tracked(&c.account) => {
                 self.positions.entry(c.account).or_default().insert(
                     c.instrument,
                     Position {
@@ -1002,7 +1003,7 @@ impl Committed {
                         let Some(instrument) = flow.instrument else {
                             continue;
                         };
-                        if !tracked.contains_key(&flow.account) {
+                        if !tracked(&flow.account) {
                             continue;
                         }
                         let Some(c_q) =
@@ -1177,6 +1178,43 @@ fn derivative(spec: &ValidatedSpec) -> bool {
     spec.spec().kind != InstrumentKind::Spot
 }
 
+/// The positions of every account as the committed outputs leave them, for
+/// who watches the whole venue (ADR 0033): the rows of an account are those
+/// its own collateral view has, by the same rules.
+#[derive(Debug, Default)]
+pub struct PositionBook(Committed);
+
+impl PositionBook {
+    /// `accounts` start the run in hedge mode (ADR 0028).
+    pub fn set_hedged(&mut self, accounts: impl IntoIterator<Item = AccountId>) {
+        self.0.hedged.extend(accounts);
+    }
+
+    /// Whether `account` is in hedge mode now.
+    #[must_use]
+    pub fn is_hedged(&self, account: AccountId) -> bool {
+        self.0.hedged.contains(&account)
+    }
+
+    /// Follows one output, in commit order.
+    pub fn on_output(&mut self, out: &VenueOutput) {
+        self.0.on_output(out, |_| true);
+    }
+
+    /// `account`'s open net positions, in lots, by instrument.
+    pub fn nets(&self, account: AccountId) -> impl Iterator<Item = (InstrumentId, i64)> + '_ {
+        let held = self.0.positions.get(&account).into_iter().flatten();
+        held.filter(|(_, p)| p.q != 0).map(|(id, p)| (*id, p.q))
+    }
+
+    /// `account`'s open positions, by instrument; one row per open leg for
+    /// a derivative of a hedged account, the long one first.
+    #[must_use]
+    pub fn economics(&self, account: AccountId) -> Vec<crate::positions::PositionEconomics> {
+        self.0.economics(account)
+    }
+}
+
 /// Every other point, keeping the first and the last: half the points
 /// over the same span, the run's start kept (XM8-16).
 fn thinned(points: &VecDeque<EquityPoint>) -> VecDeque<EquityPoint> {
@@ -1349,7 +1387,8 @@ impl HeldViews {
     ) {
         for out in outputs {
             // In commit order: the view's margins see what the core saw.
-            self.committed.on_output(out, &self.feed_of);
+            self.committed
+                .on_output(out, |a| self.feed_of.contains_key(a));
             if let VenueOutput::Collateral(view) = out
                 && self.feed_of.contains_key(&view.account)
             {

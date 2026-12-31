@@ -5219,7 +5219,8 @@ pub fn run_live<
         |d, h, c, t, s| {
             if let Some(w) = watch {
                 h.packages = Some(w.packages);
-                h.board = Some(crate::board::Board::new(w.venue));
+                let board = crate::board::Board::new(w.venue);
+                h.board = Some(board.with_hedged(cfg.hedged.iter().copied()));
             }
             d.run_with_ingress_and_hub(h, c, t, s, mode, ingress, hub)
                 .ok()

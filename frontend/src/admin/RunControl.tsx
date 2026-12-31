@@ -13,7 +13,7 @@ import {
   type Live,
   type Run,
 } from './venue';
-import { Facts, NoRun, VenueHead, WithVenue } from './venueParts';
+import { Facts, NoRun, VenueHead, Waiting, WithVenue } from './venueParts';
 import styles from './Admin.module.css';
 
 /** What the service takes (admin_venue.rs SPEEDS). */
@@ -37,7 +37,7 @@ export function RunControl({
       <WithVenue live={live}>
         {(r) =>
           r.now.run === null ? (
-            <NoRun />
+            <NoRun of={r} />
           ) : (
             <Body run={r.now.run} at={r.at} onError={onError} onStop={onStop} />
           )
@@ -69,7 +69,9 @@ function Body({
   const [failed, setFailed] = useState<string | null>(null);
   const on = run.phase === 'live';
   const now = run.k === undefined ? null : shown(run.k);
-  const waiting = asked?.runId === run.runId && now === asked.from ? asked.k : null;
+  // Answered, also when the speed comes back to that one later.
+  if (asked !== null && (asked.runId !== run.runId || asked.from !== now)) setAsked(null);
+  const waiting = asked?.k ?? null;
   const choose = async (k: string) => {
     if (busy || !on || shown(k) === now) return;
     setBusy(true);
@@ -85,6 +87,7 @@ function Body({
   };
   return (
     <>
+      <Waiting run={run} />
       <div className={styles.pair}>
         <section className={styles.panel}>
           <h2 className={`${ui.heading} ${styles.cardTitle}`}>Speed</h2>
@@ -145,7 +148,7 @@ function Body({
         <Facts
           rows={[
             ['Run id', run.runId],
-            ['Phase', phaseText(run.phase)],
+            ['Phase', phaseText(run)],
             ['Time left', timeLeft(run, at) ?? '—'],
             ['Speed', now ?? '—'],
             ...(run.previous === undefined

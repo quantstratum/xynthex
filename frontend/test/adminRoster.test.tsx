@@ -2,7 +2,9 @@
 // The actors of the next runs (ADR 0033 section 3), changed in the panel.
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Drafts } from '../src/admin/ActorForm';
 import { Actors } from '../src/admin/Actors';
 import {
   conflictsOf,
@@ -89,6 +91,14 @@ const live: Live = {
   retry: () => undefined,
 };
 
+/** The page as the panel shows it, which keeps what is not saved. */
+function Kept({ live, away = false }: { live: Live; away?: boolean }) {
+  const [drafts, setDrafts] = useState<Drafts>(new Map());
+  return away ? null : (
+    <Actors live={live} drafts={drafts} onDrafts={setDrafts} onError={() => false} />
+  );
+}
+
 function page(first: Roster = roster()) {
   const it = { sent: [] as { revision: string; actors: Entry[] | null }[], at: first, refuse: 0 };
   vi.stubGlobal(
@@ -112,13 +122,18 @@ function page(first: Roster = roster()) {
       return Promise.resolve(new Response(JSON.stringify(it.at)));
     }),
   );
-  const shown = render(<Actors live={live} onError={() => false} />);
+  const shown = render(<Kept live={live} />);
   return Object.assign(it, {
     /** The next reading of the page. */
     then: (venue: Venue | null) => {
       const run = venue === null ? null : { runId: venue.runId, phase: 'live' };
       const reading = { now: { run, venue, users: [] }, before: null, at: 2000 };
-      shown.rerender(<Actors live={{ ...live, reading }} onError={() => false} />);
+      shown.rerender(<Kept live={{ ...live, reading }} />);
+    },
+    /** To another section, and back. */
+    away: () => {
+      shown.rerender(<Kept live={live} away />);
+      shown.rerender(<Kept live={live} />);
     },
   });
 }
@@ -186,8 +201,24 @@ describe('the fields', () => {
     expect(Object.keys(of({ ...retail, minLots: 3, spot: 0 }))).toEqual(['maxLots', 'spot']);
     expect(Object.keys(of({ type: 'parity', package: '0.15' }))).toEqual(['package']);
     expect(of({ type: 'parity', package: '1.20' })).toEqual({});
+    // A package in whole lots of both legs: one of the perpetual is 1 XYZ.
+    const relation = (relations: readonly string[], size: string) =>
+      of({ type: 'relation', relations, package: size }).package;
+    const whole = 'Perp basis trades in steps of 1 XYZ';
+    for (const size of ['0.1', '0.9', '1.5'])
+      expect(relation(['calendar', 'perpBasis'], size)).toBe(whole);
+    for (const size of ['1', '2.0', '5']) expect(relation(['perpBasis'], size)).toBeUndefined();
+    expect(relation(['calendar', 'cashAndCarry'], '0.1')).toBeUndefined();
+    // Who has the half spread, and one that is free.
+    expect(of(maker('spot')).halfSpread).toBe('Taken on this book by mm-spot-2: 5.1 is free');
+    expect(of(maker('perpetual', '0.0001')).halfSpread).toBe(
+      "Taken on this book by the exchange's own market maker: 1.1 is free",
+    );
     // An actor is not against itself.
     expect(conflictsOf(roster(), maker('spot'), 'mm-spot-2').size).toBe(0);
+    // One that is off is in no book, until it is activated.
+    const off = roster([...factory, entry('mm-spot-3', maker('spot', '0.0009'), false)]);
+    expect(conflictsOf(off, maker('spot'), 'mm-spot-3').size).toBe(0);
   });
 
   it('give a new market maker a half spread of its own', () => {
@@ -281,8 +312,21 @@ describe('the page', () => {
     expect(it.sent[0]?.actors?.slice(3)).toEqual(
       ['retail-2', 'retail-3', 'retail-4'].map((n) => entry(n, retail)),
     );
-    expect(row('retail-4').getByText('Off')).toBeDefined();
+    expect(row('retail-4').getByText('Pending')).toBeDefined();
     expect(row('retail-4').getByText('Starts next run')).toBeDefined();
+    // The tab and the filter count the same ones.
+    expect(screen.getByRole('tab', { name: /Retail/ }).textContent).toBe('Retail4');
+    expect(screen.getByRole('button', { name: 'All 4' })).toBeDefined();
+  });
+
+  it('takes back that an actor was removed', async () => {
+    const it = page(roster(factory.slice(1)));
+    await screen.findByRole('button', { name: 'Add actor' });
+    expect(row('mm-spot-2').getByText('Removed next run')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Keep mm-spot-2' }));
+    await screen.findByText('mm-spot-2 stays.');
+    expect(it.sent[0]?.actors?.map((e) => e.id)).toEqual(['mm-fut-2', 'retail-1', 'mm-spot-2']);
+    expect(screen.queryByRole('button', { name: 'Keep mm-spot-2' })).toBeNull();
   });
 
   it('asks before it removes, and says why it was not saved', async () => {
@@ -296,6 +340,74 @@ describe('the page', () => {
     await userEvent.click(dialog.getByRole('button', { name: 'Remove' }));
     await screen.findByText('Not saved. Two makers of one book.');
     expect(it.sent[0]?.actors?.map((e) => e.id)).toEqual(['mm-fut-2', 'retail-1']);
+  });
+
+  const removing = async (names: readonly string[]) => {
+    await screen.findByRole('button', { name: 'Add actor' });
+    for (const n of names) await userEvent.click(row(n).getByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }));
+    return screen.getByRole('dialog').querySelector('p')?.textContent;
+  };
+  const pending = [
+    ...factory,
+    entry('mm-spot-3', maker('spot', '0.0009')),
+    entry('mm-spot-4', maker('spot', '0.0008'), false),
+  ];
+
+  it('says of an actor that has not started that no run will have it', async () => {
+    page(roster(pending));
+    expect(await removing(['mm-spot-3'])).toBe('It has not started: no run will have it.');
+  });
+
+  it('says it of several, and of some among others', async () => {
+    page(roster(pending));
+    expect(await removing(['mm-spot-3', 'mm-spot-4'])).toBe(
+      'They have not started: no run will have them.',
+    );
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(await removing(['mm-spot-2'])).toBe(
+      'This run keeps 1 of them until it ends; no later run has it. The other 2 have not started: no run will have them. To stop them for a while, deactivate instead.',
+    );
+  });
+
+  it('says when a change of an actor that is off takes effect', async () => {
+    page(roster(pending));
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-4' }));
+    screen.getByText('It is off: changes are saved, and it starts when you activate it.');
+    expect(screen.queryByText(/The next run starts with it/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-3' }));
+    screen.getByText(/The next run starts with it/);
+  });
+
+  it('tells of a retail trader the lot of an option, and that its rate is an average', async () => {
+    page();
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(screen.queryByText(/on an option/)).toBeNull();
+    expect(screen.queryByText(/is an average/)).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'retail-1' }));
+    screen.getByText(/0\.1 XYZ on an option/);
+    screen.getByText(/The time between orders is an average/);
+  });
+
+  it('asks for the edge of a package, not of one XYZ', () => {
+    for (const type of ['parity', 'relation'] as const)
+      expect(FIELDS[type].find((f) => f.key === 'tau')).toMatchObject({
+        label: 'Least edge per package',
+        unit: 'USDC',
+      });
+  });
+
+  it('counts the actors of the factory settings as the tabs do', async () => {
+    page(roster(factory.slice(1)));
+    await userEvent.click(await screen.findByRole('button', { name: 'Factory settings…' }));
+    const dialog = within(screen.getByRole('dialog'));
+    // The one every run has and five of the futures, then the one of spot too.
+    expect(dialog.getByText('Market makers').parentElement?.textContent).toBe('Market makers6 → 7');
   });
 
   it('reads the actors again when another administrator was faster', async () => {
@@ -337,13 +449,42 @@ describe('the page', () => {
     const it = page();
     const levels = await typeLevels('77');
     it.then(null);
-    screen.getByText(/Between two runs/);
+    screen.getByText(/between two runs/);
     it.then({ runId: 'r-2', actors });
     await waitFor(() => {
-      expect(screen.queryByText(/Between two runs/)).toBeNull();
+      expect(screen.queryByText(/between two runs/)).toBeNull();
     });
     expect(levels.isConnected).toBe(true);
     expect(levels.value).toBe('77');
+  });
+
+  it('keeps what is not saved of an actor while another, or another section, is open', async () => {
+    const it = page();
+    await typeLevels('48');
+    expect(row('mm-spot-2').getByText('Unsaved changes')).toBeDefined();
+    const levels = () => screen.getByLabelText<HTMLInputElement>(/^Levels a side/).value;
+    await userEvent.click(screen.getByRole('button', { name: 'mm-fut-2.f1' }));
+    expect(levels()).toBe('10');
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(levels()).toBe('48');
+    it.away();
+    await screen.findByRole('button', { name: 'Add actor' });
+    expect(row('mm-spot-2').getByText('Unsaved changes')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(levels()).toBe('48');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText('mm-spot-2 saved.');
+    expect(it.sent[0]?.actors?.[0]?.actor.levels).toBe(48);
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+  });
+
+  it('forgets what is not saved when it is cancelled', async () => {
+    page();
+    await typeLevels('48');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(screen.getByLabelText<HTMLInputElement>('Levels a side').value).toBe('10');
   });
 
   it('adds a market maker on the book on screen, or on another', async () => {

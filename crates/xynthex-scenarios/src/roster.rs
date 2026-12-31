@@ -31,7 +31,7 @@ use crate::desks::{
 };
 use crate::rfull::{
     LinearMakers, MAX_BOOK_MAKERS, MakerLayout, MakerSet, NOISE_FIRST, PERP, RFullConfig,
-    extra_makers,
+    extra_makers, xyz_per_lot,
 };
 use crate::takers::{
     ArbLatency, KindWeights, LIMIT_FIRST, NoiseSpec, PARITY_FIRST, ParitySpec, RELATION_FIRST,
@@ -913,6 +913,42 @@ fn check(kind: &Kind) -> Result<(), String> {
     })
 }
 
+/// Why an arbitrageur of relations would never trade one of those it is
+/// given: a package is the same XYZ on both legs, in whole lots of each, so
+/// a smaller step never gets a plan ([`Relation`]'s rule in the arbitrage
+/// kernel). A calendar is between futures, or with the perpetual when the
+/// package also fits it.
+///
+/// Not a rule of [`check`]: a roster stored before it runs as it is, with
+/// a warning, and only a save refuses it.
+fn idle(kind: &Kind) -> Option<String> {
+    let Kind::Relation {
+        relations, package, ..
+    } = kind
+    else {
+        return None;
+    };
+    let future = LinearBook::Future { rank: 0 };
+    relations.iter().find_map(|r| {
+        let (name, legs) = match r {
+            LinearRelation::CashAndCarry => ("Cash and carry", [LinearBook::Spot, future]),
+            LinearRelation::PerpBasis => ("Perp basis", [LinearBook::Spot, LinearBook::Perpetual]),
+            LinearRelation::Calendar => ("Calendar", [future, future]),
+        };
+        // The lots of the listing divide one another: the largest is the step.
+        let step = legs.map(xyz_per_lot).into_iter().max()?;
+        (!(*package % step).is_zero()).then(|| {
+            format!("the package: {name} never trades it, it needs whole steps of {step} XYZ")
+        })
+    })
+}
+
+/// The enabled actors that would sit idle, each with why.
+fn idle_ones(actors: &[Entry]) -> impl Iterator<Item = (&Entry, String)> {
+    let on = actors.iter().filter(|e| e.enabled);
+    on.filter_map(|e| Some((e, idle(&e.actor)?)))
+}
+
 fn named(s: &str) -> bool {
     (1..=40).contains(&s.len())
         && s.bytes()
@@ -1336,7 +1372,11 @@ pub fn restore_roster(cfg: &mut RFullConfig, runs: &Path) -> Option<String> {
     match apply(&actors.0, cfg) {
         Ok(new) => {
             *cfg = new;
-            Some(format!("roster of revision {}", actors.1))
+            let mut said = format!("roster of revision {}", actors.1);
+            for (e, why) in idle_ones(&actors.0) {
+                said.push_str(&format!("; WARNING: {}: {why}", e.name));
+            }
+            Some(said)
         }
         Err(e) => Some(format!(
             "WARNING: the factory roster: {ROSTER_FILE}: {}",
@@ -1410,8 +1450,15 @@ impl RosterStore {
         let mut base = cfg.clone();
         base.market = live.market;
         base = base.with_takers(live.takers?);
+        // The population is checked, not the accounts from outside: what they
+        // bring from the run before goes with them, or a carried position
+        // would refuse every roster (QA N205).
         base.external.clear();
         base.desks.clear();
+        base.carried.clear();
+        base.carry_settled.clear();
+        base.hedged.clear();
+        base.carried_legs.clear();
         let (kept, mut problem) = match stored(&path) {
             Ok(s) => (s, None),
             Err(why) => (Stored::default(), Some(why)),
@@ -1421,7 +1468,15 @@ impl RosterStore {
         };
         let running = match kept.actors.as_deref().map(|a| apply(a, &base)) {
             Some(Ok(c)) if same(&c) => kept.clone(),
-            _ if !is_live(cfg) => return None,
+            of if !is_live(cfg) => {
+                if let Some(Err(e)) = of {
+                    eprintln!(
+                        "serve: WARNING: this run's roster cannot be changed: {}",
+                        reason(&e)
+                    );
+                }
+                return None;
+            }
             Some(Err(e)) => {
                 problem = Some(reason(&e));
                 Stored::default()
@@ -1508,6 +1563,17 @@ impl RosterStore {
         if kept.revision != revision {
             return Err(RosterRefused::Stale);
         }
+        // One that was kept before the rule does not hold the others back:
+        // it is refused when it is changed.
+        let before = kept.actors.as_deref().unwrap_or_default();
+        let mut new = idle_ones(actors.as_deref().unwrap_or_default());
+        if let Some((e, reason)) = new.find(|(e, _)| !before.contains(e)) {
+            return Err(RosterRefused::Invalid {
+                actor: Some(e.id.clone()),
+                reason,
+            });
+        }
+        drop(new);
         let next = Stored {
             revision: revision.saturating_add(1),
             actors,

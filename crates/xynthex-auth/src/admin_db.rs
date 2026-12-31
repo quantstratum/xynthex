@@ -122,8 +122,11 @@ pub struct AuditEntry {
     pub before: String,
     /// The state after; may be empty.
     pub after: String,
-    /// `ok`, `refused` or `limited`.
+    /// `ok`, `refused` or `limited`; `requested` for a change nobody
+    /// recorded an answer to.
     pub result: String,
+    /// Why it was refused; empty when nothing says so.
+    pub reason: String,
 }
 
 /// An entry to write.
@@ -144,6 +147,30 @@ pub struct NewAudit<'a> {
     /// See [`AuditEntry::result`].
     pub result: &'a str,
 }
+
+/// The columns the audit log got after its first version, added when they
+/// are missing: the entry of the request an answer belongs to, and why a
+/// change was refused.
+pub(crate) const AUDIT_COLUMNS: [(&str, &str); 2] = [
+    ("request", "INTEGER"),
+    ("reason", "TEXT NOT NULL DEFAULT ''"),
+];
+
+/// After [`AUDIT_COLUMNS`]: finds the answer to a request.
+pub(crate) const AUDIT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS idx_admin_audit_request ON admin_audit(request)
+         WHERE request IS NOT NULL;";
+
+/// Whether an entry is a request whose answer is in the log too: the answer
+/// says the same and how it ended, so only that one is shown. An answer of
+/// before the `request` column is the next entry that says the same.
+const ANSWERED: &str = "(e.result = 'requested' AND (
+         EXISTS (SELECT 1 FROM admin_audit a WHERE a.request = e.id)
+         OR (SELECT a.request IS NULL AND a.result <> 'requested' FROM admin_audit a
+             WHERE a.id > e.id AND a.by = e.by AND a.area = e.area AND a.action = e.action
+                 AND a.target = e.target AND a.before = e.before
+             ORDER BY a.id LIMIT 1)
+         IS 1))";
 
 /// Which entries of the audit log to read.
 #[derive(Debug, Clone, Default)]
@@ -206,10 +233,23 @@ fn admin_by_id(conn: &Connection, id: &str, now: u64) -> Result<Option<AdminReco
         .optional()?)
 }
 
-fn write_audit(conn: &Connection, e: &NewAudit<'_>, now: u64) -> Result<(), DbError> {
+fn write_audit(conn: &Connection, e: &NewAudit<'_>, now: u64) -> Result<i64, DbError> {
+    write_answer(conn, e, None, "", now)
+}
+
+/// As [`write_audit`], the answer to the entry `request` and why it was
+/// refused.
+fn write_answer(
+    conn: &Connection,
+    e: &NewAudit<'_>,
+    request: Option<i64>,
+    reason: &str,
+    now: u64,
+) -> Result<i64, DbError> {
     conn.execute(
-        "INSERT INTO admin_audit (at, by, area, action, target, before, after, result)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO admin_audit
+             (at, by, area, action, target, before, after, result, request, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             to_i64(now)?,
             e.by,
@@ -218,10 +258,12 @@ fn write_audit(conn: &Connection, e: &NewAudit<'_>, now: u64) -> Result<(), DbEr
             e.target,
             e.before,
             e.after,
-            e.result
+            e.result,
+            request,
+            reason
         ],
     )?;
-    Ok(())
+    Ok(conn.last_insert_rowid())
 }
 
 fn open_session(tx: &Transaction<'_>, admin_id: &str, now: u64) -> Result<String, DbError> {
@@ -414,6 +456,23 @@ impl AuthDb {
         )?;
         tx.commit()?;
         Ok(created)
+    }
+
+    /// The username of the administrator `username` names, as it was
+    /// created, and whether it is disabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on database failure.
+    pub fn admin_known(&self, username: &str) -> Result<Option<(String, bool)>, DbError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT username, disabled FROM admins WHERE username = ?1",
+                params![username],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// The id and the password of the enabled administrator `username`.
@@ -742,17 +801,34 @@ impl AuthDb {
         )?)
     }
 
-    /// Writes one entry of the audit log.
+    /// Writes one entry of the audit log and returns its id.
     ///
     /// # Errors
     ///
     /// Returns [`DbError`] on database failure.
-    pub fn admin_audit(&self, entry: &NewAudit<'_>, now: u64) -> Result<(), DbError> {
+    pub fn admin_audit(&self, entry: &NewAudit<'_>, now: u64) -> Result<i64, DbError> {
         write_audit(&self.conn(), entry, now)
     }
 
+    /// Writes how something ended: the answer to the entry `request`, if it
+    /// had one, and why it was refused (empty when it was not).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on database failure.
+    pub fn admin_audit_answer(
+        &self,
+        entry: &NewAudit<'_>,
+        request: Option<i64>,
+        reason: &str,
+        now: u64,
+    ) -> Result<(), DbError> {
+        write_answer(&self.conn(), entry, request, reason, now).map(|_| ())
+    }
+
     /// The newest `limit` entries `filter` lets through, newest first, and
-    /// how many it lets through in all (whatever `filter.before`).
+    /// how many it lets through in all (whatever `filter.before`). A request
+    /// whose answer is there is left out, of the count too.
     ///
     /// # Errors
     ///
@@ -762,18 +838,20 @@ impl AuthDb {
         filter: &AuditFilter,
         limit: u32,
     ) -> Result<(Vec<AuditEntry>, u64), DbError> {
-        const WHERE: &str = "(?1 IS NULL OR area = ?1)
-             AND (?2 IS NULL OR by = ?2 COLLATE NOCASE) AND at >= ?3";
+        const WHERE: &str = "(?1 IS NULL OR e.area = ?1)
+             AND (?2 IS NULL OR e.by = ?2 COLLATE NOCASE) AND e.at >= ?3";
         let since = to_i64(filter.since.unwrap_or(0))?;
         let conn = self.conn();
         let total: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM admin_audit WHERE {WHERE}"),
+            &format!("SELECT COUNT(*) FROM admin_audit e WHERE {WHERE} AND NOT {ANSWERED}"),
             params![filter.area, filter.by, since],
             |r| r.get(0),
         )?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, at, by, area, action, target, before, after, result
-             FROM admin_audit WHERE {WHERE} AND id < ?4 ORDER BY id DESC LIMIT ?5"
+            "SELECT e.id, e.at, e.by, e.area, e.action, e.target, e.before, e.after, e.result,
+                 e.reason
+             FROM admin_audit e WHERE {WHERE} AND NOT {ANSWERED} AND e.id < ?4
+             ORDER BY e.id DESC LIMIT ?5"
         ))?;
         let rows = stmt.query_map(
             params![
@@ -794,6 +872,7 @@ impl AuthDb {
                     before: r.get(6)?,
                     after: r.get(7)?,
                     result: r.get(8)?,
+                    reason: r.get(9)?,
                 })
             },
         )?;
@@ -908,6 +987,114 @@ mod tests {
             let e = db.conn().execute(sql, []).expect_err("refused");
             assert!(e.to_string().contains("only grows"), "{e}");
         }
+    }
+
+    /// Of a request and its answer the log shows the answer, one line in the
+    /// count too; a request without one stays, also in a log written before
+    /// the two were linked.
+    #[test]
+    fn a_change_is_one_line_with_how_it_ended() {
+        let (db, _) = with_admin("ops");
+        let entry = |target: &'static str, result: &'static str| NewAudit {
+            by: "ops",
+            area: "run",
+            action: "Stop run",
+            target,
+            before: "",
+            after: "stopped",
+            result,
+        };
+        let write = |target, result| {
+            db.admin_audit(&entry(target, result), 2_000)
+                .expect("write")
+        };
+        // As before the column: next to each other, with nothing that links them.
+        write("old", "requested");
+        write("old", "ok");
+        write("cut", "requested");
+        write("cut", "requested");
+        write("cut", "no live run");
+        // As now.
+        let first = write("new", "requested");
+        let second = write("new", "requested");
+        db.admin_audit_answer(&entry("new", "refused"), Some(first), "busy", 2_001)
+            .expect("answer");
+        write("dead", "requested");
+        let filter = AuditFilter {
+            area: Some("run".to_owned()),
+            ..AuditFilter::default()
+        };
+        let (log, total) = db.admin_audit_page(&filter, 50).expect("log");
+        let said: Vec<_> = log
+            .iter()
+            .map(|e| (e.target.as_str(), e.result.as_str(), e.reason.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("dead", "requested", ""),
+                ("new", "refused", "busy"),
+                ("new", "requested", ""),
+                ("cut", "no live run", ""),
+                ("cut", "requested", ""),
+                ("old", "ok", ""),
+            ]
+        );
+        assert_eq!(log[2].id, second);
+        assert_eq!(total, 6);
+        // The pages go through the same ones.
+        let (mut before, mut seen) = (None, Vec::new());
+        loop {
+            let page = AuditFilter {
+                before,
+                ..filter.clone()
+            };
+            let (rows, all) = db.admin_audit_page(&page, 2).expect("page");
+            assert_eq!(all, 6);
+            let Some(last) = rows.last() else { break };
+            before = Some(last.id);
+            seen.extend(rows);
+        }
+        assert_eq!(seen, log);
+        // Nothing was taken out of the table.
+        let kept: u32 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM admin_audit WHERE area = 'run'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(kept, 9);
+    }
+
+    /// A database of before the columns opens, keeps its log and writes on.
+    #[test]
+    fn an_audit_log_of_before_gets_its_columns() {
+        let dir = std::env::temp_dir().join(format!("xyn-audit-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("auth.db");
+        {
+            let old = Connection::open(&path).expect("open");
+            old.execute_batch(SCHEMA).expect("schema");
+            for result in ["requested", "ok"] {
+                old.execute(
+                    "INSERT INTO admin_audit (at, by, area, action, target, before, after, result)
+                     VALUES (1, 'ops', 'run', 'Stop run', 'r-1', '', 'stopped', ?1)",
+                    params![result],
+                )
+                .expect("entry");
+            }
+        }
+        for _ in 0..2 {
+            let db = AuthDb::open(&path).expect("open again");
+            let (log, total) = db
+                .admin_audit_page(&AuditFilter::default(), 50)
+                .expect("log");
+            assert_eq!((log.len(), total), (1, 1));
+            assert_eq!((log[0].result.as_str(), log[0].reason.as_str()), ("ok", ""));
+        }
+        std::fs::remove_dir_all(&dir).expect("clean");
     }
 
     #[test]

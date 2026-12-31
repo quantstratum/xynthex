@@ -24,6 +24,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use xynthex_gateway::auth::now_unix_secs;
 use xynthex_gateway::edge_limits::{IpNet, RateLimiter};
+use xynthex_types::SimTime;
 
 use crate::admin_db::{
     ADMIN_IDLE_SECS, ADMIN_SESSION_TTL_SECS, AdminRecord, AdminRefusal, AdminSession, AuditEntry,
@@ -562,7 +563,7 @@ struct SignInBody {
 
 /// Records a sign in that did not work. A username nobody has is not
 /// recorded: it may be a password typed in the wrong field.
-fn audit_failure(state: &AppState, by: &str, after: &str, result: &str, now: u64) {
+fn audit_failure(state: &AppState, by: &str, after: &str, result: &str, reason: &str, now: u64) {
     let entry = NewAudit {
         by,
         area: "sign_in",
@@ -572,7 +573,7 @@ fn audit_failure(state: &AppState, by: &str, after: &str, result: &str, now: u64
         after,
         result,
     };
-    if let Err(e) = state.db.admin_audit(&entry, now) {
+    if let Err(e) = state.db.admin_audit_answer(&entry, None, reason, now) {
         eprintln!("xynthex-auth: admin: {e}");
     }
 }
@@ -603,7 +604,7 @@ async fn sign_in(
     if let Err(wait) = admitted {
         if wait.starts {
             let after = format!("wait of {} s", wait.secs);
-            audit_failure(&state, "unknown", &after, "limited", now);
+            audit_failure(&state, "unknown", &after, "limited", "", now);
         }
         return too_many(wait);
     }
@@ -632,8 +633,17 @@ async fn sign_in(
         _ => None,
     };
     let Some((token, admin)) = opened else {
-        let by = if found.is_some() { username } else { "unknown" };
-        audit_failure(&state, by, "", "refused", now);
+        // For the log only, and looked up for every failure alike: the answer
+        // and its time say nothing of who exists.
+        let known = state.db.admin_known(username).unwrap_or_else(|e| {
+            eprintln!("xynthex-auth: admin: {e}");
+            None
+        });
+        let (by, disabled) = known
+            .as_ref()
+            .map_or(("unknown", false), |(name, off)| (name.as_str(), *off));
+        let reason = if disabled { "disabled" } else { "" };
+        audit_failure(&state, by, "", "refused", reason, now);
         return json_err(StatusCode::UNAUTHORIZED, "username or password is wrong");
     };
     panel.limits().signed_in(&address, username, now);
@@ -954,12 +964,21 @@ async fn audit_csv(
     }
 }
 
+/// UNIX seconds as `2026-12-31T18:05:09Z`.
+fn iso_utc(at: u64) -> String {
+    let (y, m, d) = SimTime(at.saturating_mul(1_000_000_000)).utc_date();
+    let s = at % 86_400;
+    let (hour, min, sec) = (s / 3_600, s / 60 % 60, s % 60);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
 fn csv(entries: &[AuditEntry]) -> String {
-    let mut out = String::from("id,unix_time,by,area,action,target,before,after,result\r\n");
+    let mut out =
+        String::from("id,unix_time,utc_time,by,area,action,target,before,after,result,reason\r\n");
     for e in entries {
-        out.push_str(&format!("{},{}", e.id, e.at));
+        out.push_str(&format!("{},{},{}", e.id, e.at, iso_utc(e.at)));
         for text in [
-            &e.by, &e.area, &e.action, &e.target, &e.before, &e.after, &e.result,
+            &e.by, &e.area, &e.action, &e.target, &e.before, &e.after, &e.result, &e.reason,
         ] {
             // A spreadsheet runs a cell that starts like a formula.
             let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r']);
@@ -1093,7 +1112,7 @@ mod tests {
     fn a_cell_is_quoted_and_never_a_formula() {
         let e = AuditEntry {
             id: 1,
-            at: 2,
+            at: 1_798_693_509,
             by: "ops".to_owned(),
             area: "administrators".to_owned(),
             action: "Add".to_owned(),
@@ -1101,12 +1120,13 @@ mod tests {
             before: "a \"b\"".to_owned(),
             after: String::new(),
             result: "ok".to_owned(),
+            reason: String::new(),
         };
         let text = csv(&[e]);
         let row = text.lines().nth(1).expect("row");
         assert_eq!(
             row,
-            r#"1,2,"ops","administrators","Add","'=1+1","a ""b""","","ok""#
+            r#"1,1798693509,2026-12-31T05:05:09Z,"ops","administrators","Add","'=1+1","a ""b""","","ok","""#
         );
     }
 }

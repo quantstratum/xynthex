@@ -6,13 +6,17 @@ import { Drawer } from './Drawer';
 import {
   accountsOf,
   count,
+  liquidationFacts,
   money,
   readAccount,
+  sideText,
   targetOf,
   xyz,
   type Account,
   type AccountDetail,
   type Live,
+  type Position,
+  type Reading,
   type User,
   type VenueState,
 } from './venue';
@@ -24,11 +28,37 @@ const PANEL = 'accounts-panel';
 const PAGE = 50;
 
 type Tab = 'all' | 'google' | 'temporary' | 'connected';
-const TABS: readonly { readonly id: Tab; readonly label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'google', label: 'Google' },
-  { id: 'temporary', label: 'Temporary' },
-  { id: 'connected', label: 'Connected' },
+/** Each with what it says while it has no account. */
+const TABS: readonly {
+  readonly id: Tab;
+  readonly label: string;
+  readonly none: string;
+  readonly when: string;
+}[] = [
+  {
+    id: 'all',
+    label: 'All',
+    none: 'No accounts yet',
+    when: 'An account appears here when somebody signs in to the exchange.',
+  },
+  {
+    id: 'google',
+    label: 'Google',
+    none: 'No Google accounts yet',
+    when: 'An account appears here when somebody signs in with Google.',
+  },
+  {
+    id: 'temporary',
+    label: 'Temporary',
+    none: 'No temporary accounts yet',
+    when: 'An account appears here when somebody starts with a temporary one.',
+  },
+  {
+    id: 'connected',
+    label: 'Connected',
+    none: 'No accounts connected',
+    when: 'An account is here while its owner has the exchange open.',
+  },
 ];
 
 interface Row {
@@ -75,29 +105,20 @@ export function Accounts({ live, onError }: { live: Live; onError: (e: unknown) 
   return (
     <>
       <VenueHead title="Accounts" live={live} />
-      <WithVenue live={live}>
-        {(r) => <Between state={r.now} at={r.at} onError={onError} />}
-      </WithVenue>
+      <WithVenue live={live}>{(r) => <Between reading={r} onError={onError} />}</WithVenue>
     </>
   );
 }
 
 /** Between two runs the last one's figures stay, and it says so. */
-function Between({
-  state,
-  at,
-  onError,
-}: {
-  state: VenueState;
-  at: number;
-  onError: (e: unknown) => boolean;
-}) {
+function Between({ reading, onError }: { reading: Reading; onError: (e: unknown) => boolean }) {
+  const { now: state, at } = reading;
   const [last, setLast] = useState(state.venue);
   if (state.venue !== null && state.venue !== last) setLast(state.venue);
   const over = state.venue === null;
   return (
     <>
-      {over && <BetweenRuns figures={last !== null} />}
+      {over && <BetweenRuns of={reading} figures={last !== null} />}
       <Body
         state={over ? { ...state, venue: last } : state}
         over={over}
@@ -140,6 +161,9 @@ function Body({
   const wanted = search.trim();
   const found = all.filter((r) => inTab(r, tab) && String(r.id).includes(wanted));
   const open = all.find((r) => r.id === chosen);
+  // An empty tab is no search without a result.
+  const empty = TABS.find((t) => t.id === (all.length === 0 ? 'all' : tab));
+  const nothing = !all.some((r) => inTab(r, tab));
   return (
     <div className={styles.split}>
       <section className={styles.panel} aria-label="Accounts">
@@ -179,13 +203,9 @@ function Body({
           </div>
           {found.length === 0 ? (
             <div className={styles.state}>
-              <div className={ui.heading}>
-                {all.length === 0 ? 'No accounts yet' : 'No accounts match'}
-              </div>
+              <div className={ui.heading}>{nothing ? empty?.none : 'No accounts match'}</div>
               <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
-                {all.length === 0
-                  ? 'An account appears here when somebody signs in to the exchange.'
-                  : 'Look for another number or choose another tab.'}
+                {nothing ? empty?.when : 'Look for another number or choose another tab.'}
               </p>
             </div>
           ) : (
@@ -223,13 +243,27 @@ function Body({
                       {r.account === undefined ? (
                         <span className={ui.badge}>{over ? 'No run' : 'Not in this run'}</span>
                       ) : (
-                        <StateBadge of={r.account} />
+                        <span className={styles.status}>
+                          <StateBadge of={r.account} />
+                          {r.account.liquidated !== null && (
+                            <span className={`${ui.caption} ${ui.secondary}`}>
+                              {r.account.liquidated.outcome === null
+                                ? 'In liquidation'
+                                : 'Liquidated in this run'}
+                            </span>
+                          )}
+                        </span>
                       )}
                     </td>
                     <td data-label="Equity">
                       {r.account === undefined ? '—' : money(r.account.equity)}
                     </td>
-                    <td data-label="Positions">{r.account?.positions ?? '—'}</td>
+                    <td data-label="Positions">
+                      {r.account?.hedge === true && (
+                        <span className={`${ui.caption} ${ui.secondary}`}>Hedge </span>
+                      )}
+                      {r.account?.positions ?? '—'}
+                    </td>
                     <td data-label="Live orders">
                       {r.account === undefined ? '—' : count(r.account.openOrders)}
                     </td>
@@ -278,6 +312,19 @@ function Body({
     </div>
   );
 }
+
+/** A position's size, and under it what it was opened at and what it makes. */
+const Held = ({ of }: { of: Position }) => (
+  <>
+    <Net of={of.quantity} />
+    <div className={`${ui.caption} ${ui.muted}`}>
+      {`Entry ${of.entryPrice === null ? '—' : money(of.entryPrice)}`}
+    </div>
+    <div className={`${ui.caption} ${ui.muted}`}>
+      uPnL {of.upnl === null ? '—' : <Pnl of={of.upnl} />}
+    </div>
+  </>
+);
 
 function AccountDrawer({
   row,
@@ -336,13 +383,21 @@ function AccountDrawer({
               ['Balance', `${money(account.cash)} USDC`],
               ['XYZ held', `${xyz(account.base)} XYZ`],
               ['Equity', `${money(account.equity)} USDC`],
-              ['PnL, run', <Pnl key="pnl" of={account.change} />],
+              ['Trading PnL, run', <Pnl key="trading" of={account.trading} />],
+              ['Equity change, run', <Pnl key="pnl" of={account.change} />],
               ['Volume, run', `${xyz(account.volume)} XYZ`],
+              ['Live orders', count(account.openOrders)],
               ['Orders, run', count(account.orders)],
               ['Rejected, run', count(account.rejected)],
+              ...liquidationFacts(account.liquidated),
               ['Open sessions', grouped(account.sessions)],
+              ['Position mode', account.hedge ? 'Hedge' : 'One way'],
             ]}
           />
+          <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+            Trading PnL leaves out what the price did to the XYZ the account started the run with;
+            the equity change has it.
+          </p>
           <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Positions, XYZ</h3>
           {detail !== null && failed !== null && (
             <p role="alert" className={`${ui.caption} ${styles.warn} ${styles.flat}`}>
@@ -360,9 +415,10 @@ function AccountDrawer({
             <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>No open positions.</p>
           ) : (
             <Facts
-              rows={detail.positions.map(
-                (p) => [p.symbol, <Net key={p.symbol} of={p.quantity} />] as const,
-              )}
+              rows={detail.positions.map((p) => {
+                const name = `${p.symbol} · ${sideText(p)}`;
+                return [name, <Held key={name} of={p} />] as const;
+              })}
             />
           )}
         </>
