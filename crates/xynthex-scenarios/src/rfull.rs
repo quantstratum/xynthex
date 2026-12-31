@@ -5158,9 +5158,7 @@ pub fn run_live<
         |d, h, c, t, s| {
             if let Some(w) = watch {
                 h.packages = Some(w.packages);
-                // The parity arbitrageur's account is there without it.
-                let unused = (!cfg.arbitrageur).then_some(AccountId(ARB));
-                h.board = Some(crate::board::Board::new(w.venue).without(unused));
+                h.board = Some(crate::board::Board::new(w.venue));
             }
             d.run_with_ingress_and_hub(h, c, t, s, mode, ingress, hub)
                 .ok()

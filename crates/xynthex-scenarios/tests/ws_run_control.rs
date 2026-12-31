@@ -379,6 +379,7 @@ fn only_the_operator_reads_the_state_of_the_venue() {
             base: p("0"),
             equity: p("1.000000"),
             change: p("0.000000"),
+            trading: p("0.000000"),
             state: "healthy",
             open_orders: Digits(2),
             orders: Digits(3),

@@ -3,7 +3,16 @@ import { formatSpeed, publishedFromWire } from '../units';
 import ui from '../ui/ui.module.css';
 import { messageOf } from './api';
 import { Dialog } from './parts';
-import { phaseText, setSpeed, shortId, stopRun, timeLeft, type Live, type Run } from './venue';
+import {
+  phaseText,
+  setSpeed,
+  shortId,
+  stopRun,
+  timeLeft,
+  verificationText,
+  type Live,
+  type Run,
+} from './venue';
 import { Facts, NoRun, VenueHead, WithVenue } from './venueParts';
 import styles from './Admin.module.css';
 
@@ -140,8 +149,8 @@ function Body({
                   [
                     'Its verification',
                     run.previous.reason === undefined
-                      ? run.previous.verification
-                      : `${run.previous.verification} · ${run.previous.reason}`,
+                      ? verificationText(run.previous.verification)
+                      : `${verificationText(run.previous.verification)} · ${run.previous.reason}`,
                   ],
                 ] as const)),
           ]}

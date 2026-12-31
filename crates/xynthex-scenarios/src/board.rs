@@ -46,6 +46,8 @@ struct Line {
     view: Option<CollateralView>,
     /// The equity its change is counted from.
     from: Option<i128>,
+    /// The XYZ (base quanta) and the index at the first view.
+    held: (i128, Decimal),
     /// A deposit or a withdrawal was applied: the next view moves `from`
     /// by it, so the change does not count it.
     adjusted: bool,
@@ -58,7 +60,10 @@ struct Line {
 }
 
 impl Line {
-    fn see(&mut self, view: CollateralView) {
+    fn see(&mut self, view: CollateralView, index: Decimal) {
+        if self.view.is_none() {
+            self.held = (view.xyz, index);
+        }
         let before = self.view.map_or(view.equity, |v| v.equity);
         let from = *self.from.get_or_insert(view.equity);
         if std::mem::take(&mut self.adjusted) {
@@ -99,8 +104,6 @@ pub struct Board {
     index: Decimal,
     liquidations: u64,
     next: SimTime,
-    /// Accounts left out.
-    unused: Vec<AccountId>,
 }
 
 const KINDS: [&str; 4] = ["spot", "perpetual", "future", "option"];
@@ -114,15 +117,20 @@ const fn kind_at(kind: InstrumentKind) -> usize {
     }
 }
 
-/// `quanta` of `10^-scale` as published; the bound if it does not fit.
-fn money(quanta: i128) -> Published {
-    Decimal::try_from_i128_with_scale(quanta, CASH_SCALE)
-        .unwrap_or(if quanta < 0 {
-            Decimal::MIN
-        } else {
-            Decimal::MAX
-        })
-        .into()
+/// USDC as published.
+fn usdc(value: Decimal) -> Published {
+    let mut value = value.round_dp(CASH_SCALE);
+    value.rescale(CASH_SCALE);
+    value.into()
+}
+
+/// `quanta` of USDC; the bound if it does not fit.
+fn cash(quanta: i128) -> Decimal {
+    Decimal::try_from_i128_with_scale(quanta, CASH_SCALE).unwrap_or(if quanta < 0 {
+        Decimal::MIN
+    } else {
+        Decimal::MAX
+    })
 }
 
 fn xyz(lots: i128, lot: Decimal) -> Decimal {
@@ -147,16 +155,7 @@ impl Board {
             index: Decimal::ZERO,
             liquidations: 0,
             next: SimTime(0),
-            unused: Vec::new(),
         }
-    }
-
-    /// The same board without `accounts`: funded, but of no actor and of
-    /// nobody outside.
-    #[must_use]
-    pub fn without(mut self, accounts: impl IntoIterator<Item = AccountId>) -> Self {
-        self.unused.extend(accounts);
-        self
     }
 
     fn account_of(&self, owner: Owner) -> Option<AccountId> {
@@ -252,7 +251,10 @@ impl Board {
             match &o.0 {
                 VenueOutput::Core(c) => self.core(c),
                 VenueOutput::Collateral(view) => {
-                    self.lines.entry(view.account).or_default().see(*view);
+                    self.lines
+                        .entry(view.account)
+                        .or_default()
+                        .see(*view, self.index);
                     views = true;
                 }
                 VenueOutput::Index(i) => self.index = i.value,
@@ -316,9 +318,12 @@ impl Board {
         let accounts = self
             .lines
             .iter()
-            .filter(|(account, _)| !self.unused.contains(account))
             .filter_map(|(account, line)| {
                 let view = line.view?;
+                let from = line.from.unwrap_or(view.equity);
+                let change = cash(view.equity.saturating_sub(from));
+                let (held, index) = line.held;
+                let moved = xyz(held, self.base).saturating_mul(self.index.saturating_sub(index));
                 let mut net = Decimal::ZERO;
                 let mut lines = Vec::new();
                 for (id, lots) in &line.positions {
@@ -339,10 +344,11 @@ impl Board {
                 }
                 Some(AccountLine {
                     id: account.0,
-                    cash: money(view.cash_usdc),
+                    cash: usdc(cash(view.cash_usdc)),
                     base: xyz(view.xyz, self.base).normalize().into(),
-                    equity: money(view.equity),
-                    change: money(view.equity.saturating_sub(line.from.unwrap_or(view.equity))),
+                    equity: usdc(cash(view.equity)),
+                    change: usdc(change),
+                    trading: usdc(change.saturating_sub(moved)),
                     state: match view.state {
                         AccountState::Healthy => "healthy",
                         AccountState::ReduceOnly => "reduceOnly",

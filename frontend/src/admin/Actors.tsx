@@ -6,6 +6,7 @@ import { Drawer } from './Drawer';
 import {
   accountsOf,
   count,
+  paramText,
   FAMILIES,
   xyz,
   type Account,
@@ -104,7 +105,7 @@ function Body({ venue }: { venue: Venue }) {
                   <th className={ui.text}>Margin</th>
                   <th>Live orders</th>
                   <th>Net position, XYZ</th>
-                  <th>PnL, run</th>
+                  <th>Trading PnL, run</th>
                   <th>Volume, XYZ</th>
                 </tr>
               </thead>
@@ -138,7 +139,7 @@ function Body({ venue }: { venue: Venue }) {
                       <td data-label="Net position">
                         {of === undefined ? '—' : <Net of={of.net} />}
                       </td>
-                      <td data-label="PnL">{of === undefined ? '—' : <Pnl of={of.change} />}</td>
+                      <td data-label="PnL">{of === undefined ? '—' : <Pnl of={of.trading} />}</td>
                       <td data-label="Volume">{of === undefined ? '—' : xyz(of.volume)}</td>
                     </tr>
                   );
@@ -147,8 +148,8 @@ function Body({ venue }: { venue: Venue }) {
             </table>
           )}
           <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
-            Net position adds futures, perpetual and options; XYZ held as spot is not in it. PnL is
-            the equity since the run opened, in USDC.
+            Net position adds futures, perpetual and options; XYZ held as spot is not in it. Trading
+            PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
           </p>
         </div>
       </section>
@@ -190,7 +191,7 @@ function ActorDrawer({
                 ['Orders, run', count(account.orders)],
                 ['Rejected, run', count(account.rejected)],
                 ['Open positions', grouped(account.positions)],
-                ['PnL, run', <Pnl key="pnl" of={account.change} />],
+                ['Trading PnL, run', <Pnl key="pnl" of={account.trading} />],
               ]
         }
       />
@@ -200,11 +201,7 @@ function ActorDrawer({
           It uses the exchange's built in settings.
         </p>
       ) : (
-        <Facts
-          rows={of.params.map(
-            (p) => [p.name, p.unit === '' ? p.value : `${p.value} ${p.unit}`] as const,
-          )}
-        />
+        <Facts rows={of.params.map((p) => [p.name, paramText(p)] as const)} />
       )}
       <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
         Read only: the parameters of this run, as it started.

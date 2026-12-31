@@ -258,6 +258,7 @@
 .facts {
   display: flex;
   flex-direction: column;
+  max-width: 560px;
   margin: 0;
   padding: 0 12px;
   font-size: 12px;
@@ -377,7 +378,7 @@
   outline: 1.5px solid var(--focus-ring);
   outline-offset: 1px;
 }
-.table tr[data-chosen] > td {
+.table tr[data-chosen] {
   background: var(--accent-subtle);
 }
 .search {

@@ -10,12 +10,12 @@ use xynthex_driver::scheduler::{
 };
 use xynthex_scenarios::board::{Board, actors};
 use xynthex_scenarios::rfull::{
-    ARB, HostOptions, MarketProfile, RFullConfig, Watch, run_live, run_with_hub, run_with_mode,
+    HostOptions, MarketProfile, RFullConfig, Watch, run_live, run_with_hub, run_with_mode,
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::takers::TakerProfile;
 use xynthex_types::instrument::InstrumentKind;
-use xynthex_types::{AccountId, Decimal, SimTime};
+use xynthex_types::{Decimal, SimTime};
 use xynthex_ws::venue_state::{Family, VenueState};
 use xynthex_ws::wire::Digits;
 
@@ -103,6 +103,23 @@ fn the_board_holds_the_positions_and_orders_of_the_venue() {
     assert_eq!(traded, volume * Decimal::TWO);
     assert!(now.books[1].open_interest.is_some() && now.books[0].open_interest.is_none());
     assert_ne!(now.books[1].trades, Digits(0));
+
+    // Who did not trade won nothing, though the price of its XYZ moved; to
+    // a cent, for the rounding of each view.
+    let of =
+        |text: &xynthex_ws::wire::Published| text.as_str().parse::<Decimal>().expect("decimal");
+    let idle = |a: &&xynthex_ws::venue_state::AccountLine| of(&a.volume).is_zero();
+    let cent = Decimal::new(1, 2);
+    assert!(now.accounts.iter().any(|a| idle(&a)));
+    for a in now.accounts.iter().filter(idle) {
+        assert!(of(&a.trading).abs() <= cent, "{}: {:?}", a.id, a.trading);
+        assert!(
+            of(&a.change).abs() > Decimal::TEN,
+            "{}: {:?}",
+            a.id,
+            a.change
+        );
+    }
 }
 
 #[test]
@@ -120,9 +137,7 @@ fn the_actors_are_the_accounts_of_the_run() {
     ] {
         assert!(all.iter().any(|a| a.family == f), "{f:?}");
     }
-    // The parity arbitrageur is off in the live presets; its account is not.
-    let board = Board::new(Arc::default()).without([AccountId(ARB)]);
-    let mut hub = Watching(board, SimTime(0));
+    let mut hub = Watching(Board::new(Arc::default()), SimTime(0));
     let _ = run_with_hub(&cfg, &mut Afap, true, HostOptions::CHECKED, &mut hub);
     let accounts: BTreeSet<u32> = hub.0.now(hub.1).accounts.iter().map(|a| a.id).collect();
     assert_eq!(ids, accounts);

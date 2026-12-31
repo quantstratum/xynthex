@@ -12,6 +12,7 @@ import {
   sum,
   timeLeft,
   total,
+  verificationText,
   xyz,
   type BookKind,
   type Live,
@@ -141,7 +142,10 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
               ['Phase', phaseText(run.phase)],
               ['Time left', timeLeft(run, reading.at) ?? '—'],
               ['Speed', run.k === undefined ? '—' : formatSpeed(publishedFromWire(run.k))],
-              ['Previous run', run.previous === undefined ? '—' : run.previous.verification],
+              [
+                'Previous run',
+                run.previous === undefined ? '—' : verificationText(run.previous.verification),
+              ],
               ['Run id', shortId(run.runId)],
             ]}
           />

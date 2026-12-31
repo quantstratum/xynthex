@@ -9,6 +9,7 @@ import { Admin } from '../src/admin/Admin';
 import { alertsOf } from '../src/admin/Overview';
 import {
   EVERY_MS,
+  paramText,
   perSecond,
   type Account,
   type Run,
@@ -28,7 +29,8 @@ const account = (id: number, more: Partial<Account> = {}): Account => ({
   cash: '1000.000000',
   base: '0',
   equity: '1234567.891000',
-  change: '-18.204000',
+  change: '-77018.204000',
+  trading: '-18.204000',
   state: 'healthy',
   openOrders: '1200',
   orders: '5000',
@@ -274,6 +276,15 @@ describe('small rules', () => {
     expect(perSecond(later, venue, orders)).toBe('1,001');
     expect(perSecond(later, null, orders)).toBe('—');
     expect(perSecond(venue, venue, orders)).toBe('—');
+  });
+  it('a parameter has its thousands apart, and no plural for one', () => {
+    const p = (value: string, unit: string) => paramText({ name: 'x', value, unit });
+    expect([p('1', 'ticks'), p('1000000', 'lots'), p('0.5', 'bps'), p('1', 'a side')]).toEqual([
+      '1 tick',
+      '1,000,000 lots',
+      '0.5 bps',
+      '1 a side',
+    ]);
   });
   it('a run that does not replay is an error', () => {
     const calm = { ...venue, accounts: [account(11)] };

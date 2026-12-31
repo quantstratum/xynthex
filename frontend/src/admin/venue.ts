@@ -54,7 +54,10 @@ export interface Account {
   readonly cash: string;
   readonly base: string;
   readonly equity: string;
+  /** The equity since the run opened, without deposits. */
   readonly change: string;
+  /** `change` without the price of the XYZ held when the run opened. */
+  readonly trading: string;
   readonly state: AccountState;
   readonly openOrders: string;
   readonly orders: string;
@@ -224,6 +227,21 @@ const PHASES: Readonly<Record<string, string>> = {
   ended: 'Ended',
 };
 export const phaseText = (phase: string) => PHASES[phase] ?? phase;
+
+const VERIFICATIONS: Readonly<Record<string, string>> = {
+  verified: 'Verified',
+  verifying: 'Verifying',
+  mismatch: 'Mismatch',
+  unverifiable: 'Cannot be verified',
+};
+export const verificationText = (v: string) => VERIFICATIONS[v] ?? v;
+
+/** A parameter as shown: thousands apart, and no plural for one. */
+export function paramText({ value: v, unit }: Param): string {
+  const text = /^\d+$/.test(v) ? groupThousands(v) : v;
+  if (unit === '') return text;
+  return `${text} ${v === '1' ? unit.replace(/^(tick|lot|sample)s\b/, '$1') : unit}`;
+}
 
 export const STATES: Readonly<Record<AccountState, string>> = {
   healthy: 'Healthy',

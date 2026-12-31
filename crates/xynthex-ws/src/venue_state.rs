@@ -78,6 +78,10 @@ pub struct AccountLine {
     /// The equity since the account's first view of the run, without its
     /// deposits.
     pub change: Published,
+    /// `change` without what the index did to the XYZ the account held at
+    /// that first view: what it won or lost by trading. Each actor starts
+    /// with so much XYZ that its price hides everything else.
+    pub trading: Published,
     /// `healthy`, `reduceOnly` or `default`.
     pub state: &'static str,
     /// Its orders in the books now.
