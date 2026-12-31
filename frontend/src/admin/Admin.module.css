@@ -217,6 +217,19 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+/* What a change of the actors changes, a line each. */
+.lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.names {
+  overflow-wrap: anywhere;
+}
+/* Beside its detail a table has less room. */
+.split:has(.drawer) .table .wrap {
+  min-width: 140px;
+}
 /* A name may have 40 letters: it goes on in the next line. */
 .table .name {
   min-width: 120px;

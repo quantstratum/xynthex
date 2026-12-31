@@ -1,0 +1,556 @@
+{
+  "maker": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "book": {
+      "label": "Book",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "spot": "XYZ spot",
+        "perpetual": "XYZ-PERP",
+        "future": "Every future"
+      }
+    },
+    "levels": {
+      "label": "Levels a side",
+      "unit": "",
+      "shift": 0
+    },
+    "step": {
+      "label": "Step",
+      "unit": "ticks",
+      "shift": 0
+    },
+    "size": {
+      "label": "Size",
+      "unit": "lots",
+      "shift": 0
+    },
+    "sizeStep": {
+      "label": "Size step",
+      "unit": "lots",
+      "shift": 0
+    },
+    "halfSpread": {
+      "label": "Half spread",
+      "unit": "bps",
+      "shift": -4
+    },
+    "skew": {
+      "label": "Skew",
+      "unit": "bps",
+      "shift": -4
+    },
+    "limit": {
+      "label": "Inventory limit",
+      "unit": "lots",
+      "shift": 0
+    },
+    "requoteMove": {
+      "label": "Requote move",
+      "unit": "bps",
+      "shift": -4
+    },
+    "refillNs": {
+      "label": "Refill",
+      "unit": "ms",
+      "shift": 6
+    }
+  },
+  "parity": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "rank": {
+      "label": "Options of",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "0": "Future 1",
+        "1": "Future 2",
+        "2": "Future 3",
+        "3": "Future 4",
+        "4": "Future 5"
+      }
+    },
+    "tau": {
+      "label": "Least edge per package",
+      "unit": "USDC",
+      "shift": 0
+    },
+    "package": {
+      "label": "Package",
+      "unit": "XYZ",
+      "shift": 0
+    },
+    "deadlineNs": {
+      "label": "Deadline",
+      "unit": "ms",
+      "shift": 6
+    },
+    "scanNs": {
+      "label": "Looks every",
+      "unit": "ms",
+      "shift": 6
+    },
+    "maxPackages": {
+      "label": "Packages a run, at most",
+      "unit": "",
+      "shift": 0
+    },
+    "marketData.floorNs": {
+      "label": "Market data latency",
+      "unit": "us",
+      "shift": 3
+    },
+    "marketData.meanNs": {
+      "label": "Market data latency, random part",
+      "unit": "us",
+      "shift": 3
+    },
+    "ordersNs": {
+      "label": "Order latency",
+      "unit": "us",
+      "shift": 3
+    },
+    "reports.floorNs": {
+      "label": "Report latency",
+      "unit": "us",
+      "shift": 3
+    },
+    "reports.meanNs": {
+      "label": "Report latency, random part",
+      "unit": "us",
+      "shift": 3
+    }
+  },
+  "relation": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "relations": {
+      "label": "Relations",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "cashAndCarry": "Cash and carry",
+        "perpBasis": "Perp basis",
+        "calendar": "Calendar"
+      }
+    },
+    "tau": {
+      "label": "Least edge per package",
+      "unit": "USDC",
+      "shift": 0
+    },
+    "package": {
+      "label": "Package",
+      "unit": "XYZ",
+      "shift": 0
+    },
+    "deadlineNs": {
+      "label": "Deadline",
+      "unit": "ms",
+      "shift": 6
+    },
+    "scanNs": {
+      "label": "Looks every",
+      "unit": "ms",
+      "shift": 6
+    },
+    "maxPackages": {
+      "label": "Packages a run, at most",
+      "unit": "",
+      "shift": 0
+    },
+    "slippage": {
+      "label": "Slippage",
+      "unit": "ticks",
+      "shift": 0
+    },
+    "basisIntervals": {
+      "label": "Funding intervals held",
+      "unit": "",
+      "shift": 0
+    },
+    "marketData.floorNs": {
+      "label": "Market data latency",
+      "unit": "us",
+      "shift": 3
+    },
+    "marketData.meanNs": {
+      "label": "Market data latency, random part",
+      "unit": "us",
+      "shift": 3
+    },
+    "ordersNs": {
+      "label": "Order latency",
+      "unit": "us",
+      "shift": 3
+    },
+    "reports.floorNs": {
+      "label": "Report latency",
+      "unit": "us",
+      "shift": 3
+    },
+    "reports.meanNs": {
+      "label": "Report latency, random part",
+      "unit": "us",
+      "shift": 3
+    }
+  },
+  "retail": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "meanGapNs": {
+      "label": "One order every",
+      "unit": "ms",
+      "shift": 6
+    },
+    "buyPerMille": {
+      "label": "Buys",
+      "unit": "%",
+      "shift": 1
+    },
+    "minLots": {
+      "label": "Smallest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxLots": {
+      "label": "Largest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "spot": {
+      "label": "Weight of spot",
+      "unit": "",
+      "shift": 0
+    },
+    "perpetual": {
+      "label": "Weight of the perpetual",
+      "unit": "",
+      "shift": 0
+    },
+    "future": {
+      "label": "Weight of each future",
+      "unit": "",
+      "shift": 0
+    },
+    "option": {
+      "label": "Weight of each option",
+      "unit": "",
+      "shift": 0
+    }
+  },
+  "momentum": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "book": {
+      "label": "Book",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "spot": "XYZ spot",
+        "perpetual": "XYZ-PERP"
+      }
+    },
+    "lookback": {
+      "label": "Lookback",
+      "unit": "samples",
+      "shift": 0
+    },
+    "thresholdBps": {
+      "label": "Threshold",
+      "unit": "bps",
+      "shift": 0
+    },
+    "cooldownNs": {
+      "label": "Cooldown",
+      "unit": "s",
+      "shift": 9
+    },
+    "minLots": {
+      "label": "Smallest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxLots": {
+      "label": "Largest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxPosition": {
+      "label": "Largest position",
+      "unit": "lots",
+      "shift": 0
+    }
+  },
+  "meanReversion": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "book": {
+      "label": "Book",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "spot": "XYZ spot",
+        "perpetual": "XYZ-PERP"
+      }
+    },
+    "lookback": {
+      "label": "Lookback",
+      "unit": "samples",
+      "shift": 0
+    },
+    "thresholdBps": {
+      "label": "Threshold",
+      "unit": "bps",
+      "shift": 0
+    },
+    "cooldownNs": {
+      "label": "Cooldown",
+      "unit": "s",
+      "shift": 9
+    },
+    "minLots": {
+      "label": "Smallest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxLots": {
+      "label": "Largest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxPosition": {
+      "label": "Largest position",
+      "unit": "lots",
+      "shift": 0
+    }
+  },
+  "limit": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "book": {
+      "label": "Book",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "spot": "XYZ spot",
+        "perpetual": "XYZ-PERP"
+      }
+    },
+    "meanGapNs": {
+      "label": "One order every",
+      "unit": "ms",
+      "shift": 6
+    },
+    "buyPerMille": {
+      "label": "Buys",
+      "unit": "%",
+      "shift": 1
+    },
+    "minLots": {
+      "label": "Smallest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxLots": {
+      "label": "Largest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "gtcPerMille": {
+      "label": "Orders that rest",
+      "unit": "%",
+      "shift": 1
+    },
+    "timeoutNs": {
+      "label": "Rests for",
+      "unit": "s",
+      "shift": 9
+    },
+    "improveTicks": {
+      "label": "Improves the price by, at most",
+      "unit": "ticks",
+      "shift": 0
+    },
+    "maxOutstanding": {
+      "label": "Orders at once, at most",
+      "unit": "",
+      "shift": 0
+    },
+    "maxPosition": {
+      "label": "Largest position",
+      "unit": "lots",
+      "shift": 0
+    },
+    "bandBps": {
+      "label": "Farthest from the mark",
+      "unit": "bps",
+      "shift": 0
+    }
+  },
+  "value": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "book": {
+      "label": "Book",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "spot": "XYZ spot",
+        "perpetual": "XYZ-PERP"
+      }
+    },
+    "meanGapNs": {
+      "label": "Looks every",
+      "unit": "ms",
+      "shift": 6
+    },
+    "delayNs": {
+      "label": "Value seen late by",
+      "unit": "ms",
+      "shift": 6
+    },
+    "noiseBps": {
+      "label": "Error of what it sees",
+      "unit": "bps",
+      "shift": 0
+    },
+    "weight": {
+      "label": "Weight of what it sees",
+      "unit": "%",
+      "shift": 1
+    },
+    "thresholdBps": {
+      "label": "Threshold",
+      "unit": "bps",
+      "shift": 0
+    },
+    "exitBps": {
+      "label": "Closes at",
+      "unit": "bps",
+      "shift": 0
+    },
+    "minLots": {
+      "label": "Smallest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxLots": {
+      "label": "Largest order",
+      "unit": "lots",
+      "shift": 0
+    },
+    "maxPosition": {
+      "label": "Largest position",
+      "unit": "lots",
+      "shift": 0
+    }
+  }
+}

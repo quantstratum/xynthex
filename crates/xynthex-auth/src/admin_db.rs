@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::admin_changes::RosterChange;
 use crate::db::{AuthDb, DbError, random_hex_token, to_i64};
 
 /// How long an administrator's session lasts at most (12 hours).
@@ -127,6 +128,9 @@ pub struct AuditEntry {
     pub result: String,
     /// Why it was refused; empty when nothing says so.
     pub reason: String,
+    /// What a change of the actors changes; none of another change, nor of
+    /// one written before this was kept, whose `target` says it.
+    pub changes: Option<RosterChange>,
 }
 
 /// An entry to write.
@@ -149,11 +153,13 @@ pub struct NewAudit<'a> {
 }
 
 /// The columns the audit log got after its first version, added when they
-/// are missing: the entry of the request an answer belongs to, and why a
-/// change was refused.
-pub(crate) const AUDIT_COLUMNS: [(&str, &str); 2] = [
+/// are missing: the entry of the request an answer belongs to, why a change
+/// was refused, and what one of the actors changes (JSON, kept with the
+/// request only).
+pub(crate) const AUDIT_COLUMNS: [(&str, &str); 3] = [
     ("request", "INTEGER"),
     ("reason", "TEXT NOT NULL DEFAULT ''"),
+    ("changes", "TEXT"),
 ];
 
 /// After [`AUDIT_COLUMNS`]: finds the answer to a request.
@@ -234,22 +240,23 @@ fn admin_by_id(conn: &Connection, id: &str, now: u64) -> Result<Option<AdminReco
 }
 
 fn write_audit(conn: &Connection, e: &NewAudit<'_>, now: u64) -> Result<i64, DbError> {
-    write_answer(conn, e, None, "", now)
+    write_answer(conn, e, None, "", None, now)
 }
 
 /// As [`write_audit`], the answer to the entry `request` and why it was
-/// refused.
+/// refused; or a request with what it changes.
 fn write_answer(
     conn: &Connection,
     e: &NewAudit<'_>,
     request: Option<i64>,
     reason: &str,
+    changes: Option<&str>,
     now: u64,
 ) -> Result<i64, DbError> {
     conn.execute(
         "INSERT INTO admin_audit
-             (at, by, area, action, target, before, after, result, request, reason)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (at, by, area, action, target, before, after, result, request, reason, changes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             to_i64(now)?,
             e.by,
@@ -260,7 +267,8 @@ fn write_answer(
             e.after,
             e.result,
             request,
-            reason
+            reason,
+            changes
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -810,6 +818,23 @@ impl AuthDb {
         write_audit(&self.conn(), entry, now)
     }
 
+    /// Writes the request of a change of the actors, with what it changes,
+    /// and returns its id. Its answer does not repeat it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on database failure.
+    pub fn admin_audit_actors(
+        &self,
+        entry: &NewAudit<'_>,
+        change: &RosterChange,
+        now: u64,
+    ) -> Result<i64, DbError> {
+        // Names and texts only: it always writes.
+        let text = serde_json::to_string(change).ok();
+        write_answer(&self.conn(), entry, None, "", text.as_deref(), now)
+    }
+
     /// Writes how something ended: the answer to the entry `request`, if it
     /// had one, and why it was refused (empty when it was not).
     ///
@@ -823,7 +848,7 @@ impl AuthDb {
         reason: &str,
         now: u64,
     ) -> Result<(), DbError> {
-        write_answer(&self.conn(), entry, request, reason, now).map(|_| ())
+        write_answer(&self.conn(), entry, request, reason, None, now).map(|_| ())
     }
 
     /// The newest `limit` entries `filter` lets through, newest first, and
@@ -849,7 +874,9 @@ impl AuthDb {
         )?;
         let mut stmt = conn.prepare(&format!(
             "SELECT e.id, e.at, e.by, e.area, e.action, e.target, e.before, e.after, e.result,
-                 e.reason
+                 e.reason,
+                 CASE WHEN e.request IS NULL THEN e.changes
+                     ELSE (SELECT r.changes FROM admin_audit r WHERE r.id = e.request) END
              FROM admin_audit e WHERE {WHERE} AND NOT {ANSWERED} AND e.id < ?4
              ORDER BY e.id DESC LIMIT ?5"
         ))?;
@@ -873,6 +900,9 @@ impl AuthDb {
                     after: r.get(7)?,
                     result: r.get(8)?,
                     reason: r.get(9)?,
+                    changes: r
+                        .get::<_, Option<String>>(10)?
+                        .and_then(|text| serde_json::from_str(&text).ok()),
                 })
             },
         )?;
@@ -1068,6 +1098,48 @@ mod tests {
         assert_eq!(kept, 9);
     }
 
+    /// What a change of the actors changes is kept once, with its request;
+    /// both it and its answer have it.
+    #[test]
+    fn a_change_of_the_actors_keeps_what_it_changes() {
+        let (db, _) = with_admin("ops");
+        let actor = |size: u32| {
+            [
+                serde_json::json!({ "id": "a", "name": "first", "enabled": true,
+                "actor": { "type": "maker", "size": size } }),
+            ]
+        };
+        let change = RosterChange::between(&actor(1), &actor(2));
+        let entry = |result| NewAudit {
+            by: "ops",
+            area: "actors",
+            action: "Change actors",
+            target: "first",
+            before: "revision 1",
+            after: "revision 2",
+            result,
+        };
+        let request = db
+            .admin_audit_actors(&entry("requested"), &change, 2_000)
+            .expect("request");
+        for (answered, result) in [(false, "requested"), (true, "ok")] {
+            if answered {
+                db.admin_audit_answer(&entry("ok"), Some(request), "", 2_001)
+                    .expect("answer");
+            }
+            let (log, _) = db
+                .admin_audit_page(&AuditFilter::default(), 1)
+                .expect("log");
+            assert_eq!(log[0].result, result);
+            assert_eq!(log[0].changes.as_ref(), Some(&change));
+        }
+        let kept: u32 = db
+            .conn()
+            .query_row("SELECT COUNT(changes) FROM admin_audit", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(kept, 1);
+    }
+
     /// A database of before the columns opens, keeps its log and writes on.
     #[test]
     fn an_audit_log_of_before_gets_its_columns() {
@@ -1093,6 +1165,7 @@ mod tests {
                 .expect("log");
             assert_eq!((log.len(), total), (1, 1));
             assert_eq!((log[0].result.as_str(), log[0].reason.as_str()), ("ok", ""));
+            assert_eq!((log[0].target.as_str(), &log[0].changes), ("r-1", &None));
         }
         std::fs::remove_dir_all(&dir).expect("clean");
     }
