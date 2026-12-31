@@ -2153,6 +2153,27 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         let mut doc: serde_json::Value = serde_json::from_str(&body).unwrap();
         let list = doc["actors"].as_array_mut().unwrap();
         list.retain(|a| a["id"] != "mm-perp-7");
+        // A maker of several books (ADR 0034).
+        list.push(serde_json::json!({
+            "id": "mm-desk-1", "name": "mm-desk-1", "enabled": true, "actor": {
+                "type": "desk",
+                "books": ["spot", "perpetual", "future", "option"],
+                "linear": {
+                    "levels": 3, "step": 5, "size": "1", "limit": "50",
+                    "halfSpread": "0.00035", "skew": "0.0005",
+                    "requoteMove": "0.0001", "refillNs": 100_000_000
+                },
+                "options": {
+                    "size": 10, "halfSpread": "0.015", "skew": "0.02",
+                    "limit": 100, "requoteMove": "0.001",
+                    "requoteNs": 1_000_000_000
+                },
+                "hedge": {
+                    "book": "future", "band": "1", "limit": "50",
+                    "gapNs": 1_000_000_000
+                }
+            }
+        }));
         for a in list.iter_mut() {
             if a["id"] == "retail-1" {
                 a["enabled"] = false.into();
@@ -2185,9 +2206,14 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         serde_json::from_str(&body).unwrap()
     });
     let actors = state["actors"].as_array().unwrap();
-    assert_eq!(actors.len(), 103, "one maker and one trader fewer");
+    assert_eq!(actors.len(), 104, "one maker and one trader fewer, a desk");
     let has = |id: &str| actors.iter().any(|a| a["entry"] == id);
     assert!(has("retail-2") && !has("retail-1") && !has("mm-perp-7"));
+    assert!(has("mm-desk-1"));
+    assert_eq!(
+        served.manifest.fundamental.version,
+        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS
+    );
     let results = served.manifest.results.as_ref().unwrap();
     let replayed = replay_rfull_dir(&second.run_dir, &fingerprint_input()).unwrap();
     assert_eq!(replayed.output_hash, results.output_hash);

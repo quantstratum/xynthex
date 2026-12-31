@@ -172,6 +172,137 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
     std::fs::remove_dir_all(runs).unwrap();
 }
 
+fn desk(id: &str) -> Value {
+    json!({ "id": id, "name": id, "enabled": true, "actor": {
+        "type": "desk",
+        "books": ["spot", "future", "option"],
+        "linear": {
+            "levels": 3, "step": 5, "size": "0.5", "limit": "20",
+            "halfSpread": "0.00035", "skew": "0.0005",
+            "requoteMove": "0.0001", "refillNs": 100_000_000
+        },
+        "options": {
+            "size": 10, "halfSpread": "0.015", "skew": "0.02", "limit": 100,
+            "requoteMove": "0.001", "requoteNs": 5_000_000_000_u64
+        },
+        "hedge": { "book": "future", "band": "1", "limit": "30", "gapNs": 1_000_000_000 }
+    }})
+}
+
+/// ADR 0034: a maker of several books is kept, runs, and is named and
+/// listed by its entry.
+#[test]
+fn a_maker_of_several_books_is_kept_and_listed() {
+    let runs = dir("desk");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    assert_eq!(store.show()["limits"]["activeDesks"], 8);
+    let mut all = store.show()["actors"].clone();
+    let mut one = desk("mm-desk-1");
+    one["name"] = json!("cross");
+    all.as_array_mut().unwrap().push(one.clone());
+    let mut off = desk("mm-desk-2");
+    off["enabled"] = json!(false);
+    all.as_array_mut().unwrap().push(off);
+    let kept = store.keep(0, Some(all)).unwrap();
+    let last = kept["actors"].as_array().unwrap().iter().rev().nth(1);
+    assert_eq!(last.unwrap(), &one, "as it was sent");
+
+    let mut next = live();
+    restore_roster(&mut next, &runs).unwrap();
+    next.validate_serve().unwrap();
+    assert_eq!(next.desks.len(), 1, "the one that is on");
+    assert_eq!(next.clone().with_desks(Vec::new()), live());
+    let store = RosterStore::open(&next, &runs).unwrap();
+    assert_eq!(store.show()["running"]["source"], "stored");
+    let mut seen = board::actors(&next);
+    store.name(&mut seen, &next);
+    let line = seen
+        .iter()
+        .find(|a| a.entry.as_deref() == Some("mm-desk-1"))
+        .unwrap();
+    assert_eq!(
+        (line.name.as_str(), line.kind, line.book.as_str()),
+        ("cross", "Desk", "Spot, Futures, Options")
+    );
+    assert_eq!(line.id, 11_001);
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+#[test]
+fn a_maker_of_several_books_that_cannot_run_is_refused() {
+    let runs = dir("desk-refused");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let all = store.show()["actors"].clone();
+    let refused = |more: Vec<Value>| {
+        let mut actors = all.clone();
+        actors.as_array_mut().unwrap().extend(more);
+        match store.keep(0, Some(actors)) {
+            Err(RosterRefused::Invalid { actor, reason }) => (actor.unwrap_or_default(), reason),
+            other => panic!("{other:?}"),
+        }
+    };
+    let with = |at: &str, value: Value| {
+        let mut one = desk("d");
+        *one.pointer_mut(&format!("/actor{at}")).unwrap() = value;
+        one
+    };
+    for (at, value, why) in [
+        ("/books", json!([]), "at least one"),
+        ("/linear", Value::Null, "missing"),
+        ("/options", Value::Null, "missing"),
+        ("/books", json!(["option"]), "none is chosen"),
+        ("/linear/levels", json!(21), "levels"),
+        ("/linear/size", json!("0.005"), "whole lots"),
+        ("/options/requoteNs", json!(1), "requote"),
+        ("/hedge/band", json!("31"), "band"),
+        ("/hedge/gapNs", json!(0), "between hedges"),
+        // The rule of every maker of a book.
+        ("/linear/halfSpread", json!("0.0001"), "every run has"),
+        ("/options/halfSpread", json!("0.02"), "every run has"),
+    ] {
+        let said = refused(vec![with(at, value)]);
+        assert_eq!(said.0, "d", "{at}");
+        assert!(said.1.contains(why), "{at}: {said:?}");
+    }
+    let mut twin = desk("e");
+    twin["actor"]["linear"]["halfSpread"] = json!("0.00045");
+    let said = refused(vec![desk("d"), twin]);
+    assert_eq!(said.0, "e");
+    assert!(
+        said.1.contains("d has the same one on the options"),
+        "{said:?}"
+    );
+    // Against a maker of one book, the later one is named.
+    let spot = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "mm-spot-2");
+    let taken = spot.unwrap()["actor"]["halfSpread"].clone();
+    let said = refused(vec![with("/linear/halfSpread", taken)]);
+    assert!(said.1.contains("mm-spot-2 has the same one"), "{said:?}");
+    // How many: nine on, and seventeen at all.
+    let many = |n: usize, on: bool| {
+        (0..n)
+            .map(|k| {
+                let mut x = desk(&format!("d{k}"));
+                x["enabled"] = json!(on);
+                x["actor"]["linear"]["halfSpread"] = json!(format!("0.000{}", 35 + 10 * k));
+                x["actor"]["options"]["halfSpread"] = json!(format!("0.0{}", 150 + 11 * k));
+                x
+            })
+            .collect::<Vec<_>>()
+    };
+    let said = refused(many(9, true));
+    assert!(said.1.contains("more than 8 active"), "{said:?}");
+    let said = refused(many(17, false));
+    assert!(said.1.contains("16"), "{said:?}");
+    let mut most = all.clone();
+    most.as_array_mut().unwrap().extend(many(16, false));
+    store.keep(0, Some(most)).unwrap();
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
 #[test]
 fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
     let runs = dir("bounds");

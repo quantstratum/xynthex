@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use xynthex_agents::desk_mm::HedgeBook;
 use xynthex_agents::limit_taker::LimitConfig;
 use xynthex_agents::linear_mm::LinearBook;
 use xynthex_agents::relation_arb::Relation;
@@ -25,6 +26,9 @@ use xynthex_types::{Decimal, InstrumentId, Lots, SimDuration};
 use xynthex_ws::RosterRefused;
 use xynthex_ws::venue_state::Actor;
 
+use crate::desks::{
+    DESK_FIRST, DeskBooks, DeskHedge, DeskLayout, DeskLinear, DeskOptions, MAX_DESKS,
+};
 use crate::rfull::{
     LinearMakers, MAX_BOOK_MAKERS, MakerLayout, MakerSet, NOISE_FIRST, PERP, RFullConfig,
     extra_makers,
@@ -53,6 +57,8 @@ pub const MAX_RETAIL: usize = 200;
 pub const MAX_OTHERS: usize = 30;
 /// The most makers of a book beside its base one, off included.
 pub const MAX_MAKERS: usize = 2 * MAX_BOOK_MAKERS;
+/// The most market makers of several books, off included.
+pub const MAX_ROSTER_DESKS: usize = 2 * MAX_DESKS;
 /// The largest weight of a book kind: a trader's list of books repeats each
 /// one by its weight.
 const MAX_WEIGHT: u32 = 100;
@@ -99,6 +105,99 @@ pub enum MakerBook {
     Future,
     /// The perpetual.
     Perpetual,
+}
+
+/// A book of a market maker of several (ADR 0034).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeskBook {
+    /// The spot book.
+    Spot,
+    /// The perpetual.
+    Perpetual,
+    /// Each of the five futures.
+    Future,
+    /// Every option.
+    Option,
+}
+
+/// Where a market maker of several books hedges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HedgeIn {
+    /// The spot book.
+    Spot,
+    /// The perpetual.
+    Perpetual,
+    /// The nearest future.
+    Future,
+    /// Nowhere.
+    None,
+}
+
+/// The quoting of the linear books of a market maker of several, the same
+/// on each ([`DeskLinear`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    missing_docs,
+    reason = "each is the field of the agent's configuration"
+)]
+pub struct DeskLinearParams {
+    pub levels: u32,
+    pub step: u64,
+    /// In XYZ.
+    #[serde(with = "text")]
+    pub size: Decimal,
+    /// In XYZ, of each book.
+    #[serde(with = "text")]
+    pub limit: Decimal,
+    #[serde(with = "text")]
+    pub half_spread: Decimal,
+    #[serde(with = "text")]
+    pub skew: Decimal,
+    #[serde(with = "text")]
+    pub requote_move: Decimal,
+    pub refill_ns: u64,
+}
+
+/// The quoting of the options of a market maker of several books
+/// ([`DeskOptions`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    missing_docs,
+    reason = "each is the field of the agent's configuration"
+)]
+pub struct DeskOptionsParams {
+    pub size: u64,
+    #[serde(with = "text")]
+    pub half_spread: Decimal,
+    #[serde(with = "text")]
+    pub skew: Decimal,
+    /// Lots of a series.
+    pub limit: u64,
+    #[serde(with = "text")]
+    pub requote_move: Decimal,
+    pub requote_ns: u64,
+}
+
+/// The net delta of a market maker of several books ([`DeskHedge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    missing_docs,
+    reason = "each is the field of the agent's configuration"
+)]
+pub struct DeskHedgeParams {
+    pub book: HedgeIn,
+    /// In XYZ.
+    #[serde(with = "text")]
+    pub band: Decimal,
+    /// In XYZ.
+    #[serde(with = "text")]
+    pub limit: Decimal,
+    pub gap_ns: u64,
 }
 
 /// The book of a taker of one instrument.
@@ -225,6 +324,16 @@ pub enum Kind {
         requote_move: Decimal,
         refill_ns: u64,
     },
+    /// A maker of several books, which hedges them together
+    /// ([`DeskLayout`]).
+    Desk {
+        books: BTreeSet<DeskBook>,
+        /// There exactly when a linear book is chosen.
+        linear: Option<DeskLinearParams>,
+        /// There exactly when the options are chosen.
+        options: Option<DeskOptionsParams>,
+        hedge: DeskHedgeParams,
+    },
     /// A trader that sends market orders at random ([`NoiseSpec`]).
     Retail {
         mean_gap_ns: u64,
@@ -326,9 +435,97 @@ const fn signal(signal: Signal, p: &SignalParams) -> SignalConfig {
     }
 }
 
+fn desk_layout(
+    books: &BTreeSet<DeskBook>,
+    linear: Option<DeskLinearParams>,
+    options: Option<DeskOptionsParams>,
+    hedge: DeskHedgeParams,
+) -> DeskLayout {
+    let has = |b| books.contains(&b);
+    DeskLayout {
+        books: DeskBooks {
+            spot: has(DeskBook::Spot),
+            perpetual: has(DeskBook::Perpetual),
+            future: has(DeskBook::Future),
+            option: has(DeskBook::Option),
+        },
+        linear: linear.map(|l| DeskLinear {
+            levels: l.levels,
+            step: l.step,
+            size: l.size,
+            limit: l.limit,
+            half_spread: l.half_spread,
+            skew: l.skew,
+            requote_move: l.requote_move,
+            refill: SimDuration(l.refill_ns),
+        }),
+        options: options.map(|o| DeskOptions {
+            size: Lots(o.size),
+            half_spread: o.half_spread,
+            skew: o.skew,
+            limit: o.limit,
+            requote_move: o.requote_move,
+            requote_interval: SimDuration(o.requote_ns),
+        }),
+        hedge: DeskHedge {
+            book: match hedge.book {
+                HedgeIn::Spot => Some(HedgeBook::Spot),
+                HedgeIn::Perpetual => Some(HedgeBook::Perpetual),
+                HedgeIn::Future => Some(HedgeBook::Future),
+                HedgeIn::None => None,
+            },
+            band: hedge.band,
+            limit: hedge.limit,
+            gap: SimDuration(hedge.gap_ns),
+        },
+    }
+}
+
+fn desk_kind(d: &DeskLayout) -> Kind {
+    let books = [
+        (d.books.spot, DeskBook::Spot),
+        (d.books.perpetual, DeskBook::Perpetual),
+        (d.books.future, DeskBook::Future),
+        (d.books.option, DeskBook::Option),
+    ];
+    Kind::Desk {
+        books: books.iter().filter(|b| b.0).map(|b| b.1).collect(),
+        linear: d.linear.map(|l| DeskLinearParams {
+            levels: l.levels,
+            step: l.step,
+            size: l.size,
+            limit: l.limit,
+            half_spread: l.half_spread,
+            skew: l.skew,
+            requote_move: l.requote_move,
+            refill_ns: l.refill.0,
+        }),
+        options: d.options.map(|o| DeskOptionsParams {
+            size: o.size.0,
+            half_spread: o.half_spread,
+            skew: o.skew,
+            limit: o.limit,
+            requote_move: o.requote_move,
+            requote_ns: o.requote_interval.0,
+        }),
+        hedge: DeskHedgeParams {
+            book: match d.hedge.book {
+                Some(HedgeBook::Spot) => HedgeIn::Spot,
+                Some(HedgeBook::Perpetual) => HedgeIn::Perpetual,
+                Some(HedgeBook::Future) => HedgeIn::Future,
+                None => HedgeIn::None,
+            },
+            band: d.hedge.band,
+            limit: d.hedge.limit,
+            gap_ns: d.hedge.gap.0,
+        },
+    }
+}
+
 /// The population of some actors.
 #[derive(Debug, Default)]
 struct Population {
+    desks: Vec<DeskLayout>,
     makers: BTreeMap<MakerBook, Vec<MakerLayout>>,
     noise: Vec<NoiseSpec>,
     signal: Vec<SignalConfig>,
@@ -363,6 +560,14 @@ impl Population {
                 requote_move: *requote_move,
                 refill: SimDuration(*refill_ns),
             }),
+            Kind::Desk {
+                books,
+                linear,
+                options,
+                hedge,
+            } => self
+                .desks
+                .push(desk_layout(books, *linear, *options, *hedge)),
             Kind::Retail {
                 mean_gap_ns,
                 min_lots,
@@ -503,6 +708,11 @@ impl Population {
         let (Some(mut market), Some(takers)) = (cfg.market, cfg.takers.clone()) else {
             return Err("the scenario has no population to replace".to_owned());
         };
+        if self.desks.len() > MAX_DESKS {
+            return Err(format!(
+                "more than {MAX_DESKS} active market makers of several books"
+            ));
+        }
         let set = |book: MakerBook| {
             MakerSet::try_of(self.makers.get(&book).map_or(&[][..], Vec::as_slice)).ok_or_else(
                 || {
@@ -526,6 +736,7 @@ impl Population {
             value: self.value,
             ..takers
         });
+        let new = new.with_desks(self.desks);
         new.validate_serve()
             .map_err(|field| match field {
                 "takers.noise" => "at least one retail trader stays active".to_owned(),
@@ -582,6 +793,12 @@ fn check(kind: &Kind) -> Result<(), String> {
     };
     match kind {
         Kind::Maker { .. } => {}
+        Kind::Desk {
+            books,
+            linear,
+            options,
+            hedge,
+        } => desk_layout(books, *linear, *options, *hedge).check()?,
         Kind::Retail {
             mean_gap_ns,
             min_lots,
@@ -702,44 +919,72 @@ fn named(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// The books of a maker, for the rule of the half spreads.
-const fn book_name(book: MakerBook) -> &'static str {
-    match book {
-        MakerBook::Spot => "spot",
-        MakerBook::Future => "the futures",
-        MakerBook::Perpetual => "the perpetual",
+/// The books a maker quotes, each with its half spread there.
+fn spreads(kind: &Kind) -> Vec<(DeskBook, Decimal)> {
+    match kind {
+        Kind::Maker {
+            book, half_spread, ..
+        } => {
+            let book = match book {
+                MakerBook::Spot => DeskBook::Spot,
+                MakerBook::Future => DeskBook::Future,
+                MakerBook::Perpetual => DeskBook::Perpetual,
+            };
+            vec![(book, *half_spread)]
+        }
+        Kind::Desk {
+            books,
+            linear,
+            options,
+            ..
+        } => books
+            .iter()
+            .filter_map(|b| {
+                let half_spread = match b {
+                    DeskBook::Option => options.as_ref()?.half_spread,
+                    _ => linear.as_ref()?.half_spread,
+                };
+                Some((*b, half_spread))
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
 /// Two makers of one book never have the same half spread: they would quote
 /// the same prices. Gives the later one and why.
 fn same_spread<'a>(actors: &'a [Entry], base: &RFullConfig) -> Option<(&'a Entry, String)> {
-    let every_run = base.market.as_ref()?.linear_half_spread;
-    let mut taken: Vec<(MakerBook, Decimal, &str)> = Vec::new();
+    let market = base.market.as_ref()?;
+    let mut taken: Vec<(DeskBook, Decimal, &str)> = Vec::new();
     for e in actors.iter().filter(|e| e.enabled) {
-        let Kind::Maker {
-            book, half_spread, ..
-        } = &e.actor
-        else {
-            continue;
-        };
-        let bps = (*half_spread * Decimal::from(10_000)).normalize();
-        let name = book_name(*book);
-        if *half_spread == every_run {
-            return Some((
-                e,
-                format!(
-                    "the half spread: {bps} bps is the one of the market maker every run has on {name}"
-                ),
-            ));
+        for (book, half_spread) in spreads(&e.actor) {
+            let bps = (half_spread * Decimal::from(10_000)).normalize();
+            let (name, every_run) = match book {
+                DeskBook::Spot => ("spot", market.linear_half_spread),
+                DeskBook::Future => ("the futures", market.linear_half_spread),
+                DeskBook::Perpetual => ("the perpetual", market.linear_half_spread),
+                DeskBook::Option => ("the options", market.options_half_spread),
+            };
+            if half_spread == every_run {
+                return Some((
+                    e,
+                    format!(
+                        "the half spread: {bps} bps is the one of the market maker every run \
+                         has on {name}"
+                    ),
+                ));
+            }
+            if let Some((_, _, other)) = taken
+                .iter()
+                .find(|(b, s, _)| *b == book && *s == half_spread)
+            {
+                return Some((
+                    e,
+                    format!("the half spread: {other} has the same one on {name}, {bps} bps"),
+                ));
+            }
+            taken.push((book, half_spread, &e.name));
         }
-        if let Some((_, _, other)) = taken.iter().find(|(b, s, _)| b == book && s == half_spread) {
-            return Some((
-                e,
-                format!("the half spread: {other} has the same one on {name}, {bps} bps"),
-            ));
-        }
-        taken.push((*book, *half_spread, &e.name));
     }
     None
 }
@@ -775,6 +1020,7 @@ pub fn apply(actors: &[Entry], base: &RFullConfig) -> Result<RFullConfig, Roster
         }
         let (of, most) = match &e.actor {
             Kind::Maker { book, .. } => (format!("makers {book:?}"), MAX_MAKERS),
+            Kind::Desk { .. } => ("desk".to_owned(), MAX_ROSTER_DESKS),
             Kind::Retail { .. } => ("retail".to_owned(), MAX_RETAIL),
             Kind::Momentum(_) | Kind::MeanReversion(_) => ("signal".to_owned(), MAX_OTHERS),
             Kind::Limit { .. } => ("limit".to_owned(), MAX_OTHERS),
@@ -839,6 +1085,9 @@ pub fn of(cfg: &RFullConfig) -> Vec<Entry> {
                 add(format!("mm-{short}-{n}"), actor);
             }
         }
+    }
+    for (n, d) in (1..).zip(&cfg.desks) {
+        add(format!("mm-desk-{n}"), desk_kind(d));
     }
     let Some(t) = &cfg.takers else {
         return all;
@@ -953,7 +1202,8 @@ fn agents<'a>(actors: &'a [Entry], cfg: &RFullConfig) -> BTreeMap<u32, (&'a Entr
             .collect::<Vec<_>>()
     };
     let mut all = BTreeMap::new();
-    let blocks: [(u32, Vec<&Entry>); 6] = [
+    let blocks: [(u32, Vec<&Entry>); 7] = [
+        (DESK_FIRST, on(|k| matches!(k, Kind::Desk { .. }))),
         (NOISE_FIRST, on(|k| matches!(k, Kind::Retail { .. }))),
         (
             SIGNAL_FIRST,
@@ -1065,7 +1315,7 @@ fn reason(r: &RosterRefused) -> String {
 /// one a roster replaces.
 fn is_live(cfg: &RFullConfig) -> bool {
     let live = RFullConfig::live_market(0, 60);
-    cfg.market == live.market && cfg.takers == live.takers
+    cfg.market == live.market && cfg.takers == live.takers && cfg.desks.is_empty()
 }
 
 /// Starts the run of `cfg` with the stored roster of `runs`, when its
@@ -1161,11 +1411,14 @@ impl RosterStore {
         base.market = live.market;
         base = base.with_takers(live.takers?);
         base.external.clear();
+        base.desks.clear();
         let (kept, mut problem) = match stored(&path) {
             Ok(s) => (s, None),
             Err(why) => (Stored::default(), Some(why)),
         };
-        let same = |c: &RFullConfig| c.market == cfg.market && c.takers == cfg.takers;
+        let same = |c: &RFullConfig| {
+            c.market == cfg.market && c.takers == cfg.takers && c.desks == cfg.desks
+        };
         let running = match kept.actors.as_deref().map(|a| apply(a, &base)) {
             Some(Ok(c)) if same(&c) => kept.clone(),
             _ if !is_live(cfg) => return None,
@@ -1219,6 +1472,8 @@ impl RosterStore {
             "limits": {
                 "activeMakersPerBook": MAX_BOOK_MAKERS,
                 "makersPerBook": MAX_MAKERS,
+                "activeDesks": MAX_DESKS,
+                "desks": MAX_ROSTER_DESKS,
                 "retail": MAX_RETAIL,
                 "others": MAX_OTHERS,
             },

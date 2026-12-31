@@ -10,6 +10,7 @@ pub mod account_carry;
 pub mod activity;
 pub mod baseline_run;
 pub mod board;
+pub mod desks;
 pub mod library;
 pub mod live;
 pub mod lockstep;

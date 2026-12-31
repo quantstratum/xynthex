@@ -82,7 +82,8 @@
 //! | 4,401 to 4,500 | value agents ([`VALUE_FIRST`]) |
 //! | 4,501 to 10,000 | free |
 //! | 10,001 to 10,056 | extra linear makers of a roster ([`crate::rfull::LMM_EXTRA_FIRST`]; 10,057 to 10,999 kept for more) |
-//! | 11,000 to 99,999 | free |
+//! | 11,001 to 11,008 | market makers of several books ([`crate::desks::DESK_FIRST`]; 11,009 to 11,999 kept for more) |
+//! | 12,000 to 99,999 | free |
 //! | from 100,000 | external (guest) accounts (`xynthex_auth::db::FIRST_PUBLIC_ACCOUNT_ID`) |
 //!
 //! Feed ids: 0 to 256 for the run's feeds, 1,000 to 1,999 for the latency

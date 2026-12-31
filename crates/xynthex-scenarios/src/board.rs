@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use xynthex_agents::desk_mm::HedgeBook;
 use xynthex_agents::linear_mm::LinearBook;
 use xynthex_agents::relation_arb::Relation;
 use xynthex_agents::signal_taker::Signal;
@@ -26,6 +27,7 @@ use xynthex_ws::venue_state::{
 };
 use xynthex_ws::wire::{Digits, Published};
 
+use crate::desks::DeskLayout;
 use crate::rfull::{
     ARB, LMM_FIRST, NOISE_FIRST, OMM_FIRST, RELARB, RFullConfig, agent_params_of, extra_makers,
     linear_book,
@@ -579,6 +581,9 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
             ],
         });
     }
+    for (n, (id, d)) in crate::desks::desk_ids(cfg).zip(&cfg.desks).enumerate() {
+        all.push(desk(id, n, d));
+    }
     if cfg.arbitrageur {
         all.push(Actor {
             entry: None,
@@ -609,6 +614,60 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
         takers(t, cfg.noise_traders, &mut all);
     }
     all
+}
+
+fn desk(id: u32, n: usize, d: &DeskLayout) -> Actor {
+    let mut params = Vec::new();
+    if let Some(l) = &d.linear {
+        params.extend([
+            param("Levels", l.levels, "a side"),
+            param("Step", l.step, "ticks"),
+            param("Size", l.size.normalize(), "XYZ"),
+            bps("Half spread", l.half_spread),
+            bps("Skew", l.skew),
+            param("Inventory limit", l.limit.normalize(), "XYZ a book"),
+            bps("Requote move", l.requote_move),
+            time("Refill", l.refill),
+        ]);
+    }
+    if let Some(o) = &d.options {
+        params.extend([
+            param("Options size", o.size.0, "lots"),
+            bps("Options half spread", o.half_spread),
+            bps("Options skew", o.skew),
+            param("Options inventory limit", o.limit, "lots a series"),
+            bps("Options requote move", o.requote_move),
+            time("Options requote at least every", o.requote_interval),
+        ]);
+    }
+    let hedge = match d.hedge.book {
+        None => "None",
+        Some(HedgeBook::Spot) => "XYZ spot",
+        Some(HedgeBook::Perpetual) => "XYZ-PERP",
+        Some(HedgeBook::Future) => "Nearest future",
+    };
+    params.push(param("Delta limit", d.hedge.limit.normalize(), "XYZ"));
+    params.push(param("Hedges in", hedge, ""));
+    if d.hedge.book.is_some() {
+        params.push(param("Hedges past", d.hedge.band.normalize(), "XYZ"));
+        params.push(time("Least time between hedges", d.hedge.gap));
+    }
+    let b = d.books;
+    Actor {
+        entry: None,
+        id,
+        name: format!("mm-desk-{}", n + 1),
+        family: Family::MarketMaker,
+        kind: "Desk",
+        // As the books of a retail trader.
+        book: weights_name(&KindWeights {
+            spot: u32::from(b.spot),
+            future: u32::from(b.future),
+            perpetual: u32::from(b.perpetual),
+            option: u32::from(b.option),
+        }),
+        params,
+    }
 }
 
 fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {

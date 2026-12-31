@@ -420,6 +420,12 @@ pub struct RFullConfig {
     /// are all there). Recorded in the fundamental block
     /// (schema [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`]).
     pub takers: Option<crate::takers::TakerProfile>,
+    /// The market makers of several books (ADR 0034), at most
+    /// [`crate::desks::MAX_DESKS`]. Only beside a taker profile and a
+    /// bounded impact; empty everywhere else, so every other run is
+    /// unchanged. Recorded in the fundamental block (schema
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS`]).
+    pub desks: Vec<crate::desks::DeskLayout>,
 }
 
 /// The most carried settlement windows a run declares (ADR 0025
@@ -1392,6 +1398,7 @@ impl RFullConfig {
             continuous: None,
             funding_on_grid: false,
             takers: None,
+            desks: Vec::new(),
         }
     }
 
@@ -1594,6 +1601,12 @@ impl RFullConfig {
             takers: Some(profile),
             ..self
         }
+    }
+
+    /// This run with these market makers of several books (ADR 0034).
+    #[must_use]
+    pub fn with_desks(self, desks: Vec<crate::desks::DeskLayout>) -> Self {
+        Self { desks, ..self }
     }
 
     /// This run with liquidation on as the live market runs it
@@ -2072,6 +2085,9 @@ impl RFullConfig {
                 return Err("takers");
             }
         }
+        if !crate::desks::valid(self) {
+            return Err("desks");
+        }
         if self.extra_feeds > MAX_EXTRA_FEEDS {
             return Err("extra_feeds");
         }
@@ -2328,7 +2344,7 @@ impl RFullConfig {
 
 /// The linear books in the order of their base makers' ids: the spot
 /// book, the perpetual, then the futures by rank.
-fn linear_books() -> Vec<xynthex_agents::linear_mm::LinearBook> {
+pub(crate) fn linear_books() -> Vec<xynthex_agents::linear_mm::LinearBook> {
     use xynthex_agents::linear_mm::LinearBook;
     [LinearBook::Spot, LinearBook::Perpetual]
         .into_iter()
@@ -2367,7 +2383,7 @@ fn extra_maker_ids(cfg: &RFullConfig) -> Vec<u32> {
 
 /// XYZ per lot of a linear book of the grid listing: 0.001 on the spot
 /// book, 0.01 on a future, 1 on the perpetual.
-fn xyz_per_lot(book: xynthex_agents::linear_mm::LinearBook) -> Decimal {
+pub(crate) fn xyz_per_lot(book: xynthex_agents::linear_mm::LinearBook) -> Decimal {
     use xynthex_agents::linear_mm::LinearBook;
     match book {
         LinearBook::Spot => Decimal::new(1, 3),
@@ -2420,7 +2436,8 @@ fn limit_notional(
 /// makers, the arbitrageur, the relation arbitrageur, the leveraged
 /// account, the controlled agents, the noise traders, the other takers of
 /// a taker profile ([`crate::takers`]), the extra linear makers of a
-/// roster ([`extra_makers`]).
+/// roster ([`extra_makers`]), the makers of several books
+/// ([`crate::desks`]).
 ///
 /// Ascending is a rule, not a habit: the venue registers the accounts in
 /// this order and reports them in it (the collateral step's views), while
@@ -2447,6 +2464,7 @@ pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
         ids.extend(t.ids());
     }
     ids.extend(extra_maker_ids(cfg));
+    ids.extend(crate::desks::desk_ids(cfg));
     ids
 }
 
@@ -2545,13 +2563,20 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
         .map(|a| match cfg.levered {
             Some(l) if a.0 == LEVERED => (*a, CashQ(l.endowment), BaseQ(0)),
             _ => {
-                // An extra maker is endowed for its inventory limit.
-                let cash = extra
-                    .iter()
-                    .find(|(id, _, _)| *id == a.0)
-                    .map_or(10_000_000_000_000, |(_, book, layout)| {
-                        maker_endowment(cfg, *book, layout.limit)
-                    });
+                // An extra maker is endowed for its inventory limit, a
+                // maker of several books for all of them.
+                let desk = crate::desks::desk_ids(cfg)
+                    .zip(&cfg.desks)
+                    .find(|(id, _)| *id == a.0);
+                let cash = match desk {
+                    Some((_, d)) => crate::desks::desk_endowment(cfg, d),
+                    None => extra
+                        .iter()
+                        .find(|(id, _, _)| *id == a.0)
+                        .map_or(10_000_000_000_000, |(_, book, layout)| {
+                            maker_endowment(cfg, *book, layout.limit)
+                        }),
+                };
                 (*a, CashQ(cash), BaseQ(100_000_000))
             }
         })
@@ -2746,6 +2771,8 @@ pub enum Delivery {
     /// A linear maker's refill timer, by index: its refill delay after the
     /// first of the fills it answers (a market profile with a roster).
     Refill(usize),
+    /// The refill timer of a maker of several books, by index.
+    DeskRefill(usize),
     /// The host wake at an edge of an agent window (XM5-11, DES-SCEN 4):
     /// `true` at `from`, `false` at `to`.
     Window(AgentId, bool),
@@ -2795,6 +2822,7 @@ enum Who {
     Rel,
     Noise(usize),
     Levered,
+    Desk(usize),
 }
 
 /// The driver side of R-FULL.
@@ -2812,6 +2840,8 @@ pub struct RFullHooks {
     /// next mark, and whether its refill timer is armed.
     refills: Vec<(Option<SimDuration>, bool)>,
     options: Vec<(OptionsMarketMaker, AgentSlot)>,
+    /// The market makers of several books (ADR 0034).
+    desks: crate::desks::DeskHost,
     /// The instant of each options maker's armed requote timer.
     requote_timers: Vec<Option<SimTime>>,
     arb: Option<(Arbitrageur, AgentSlot, SimTime)>,
@@ -3025,12 +3055,17 @@ impl RFullHooks {
             linear.push((m, slot));
         }
         let omm = params.options;
+        for (n, id) in crate::desks::desk_ids(cfg).enumerate() {
+            who.insert(AgentId(id), Who::Desk(n));
+        }
+        let passes = crate::desks::quote_options(cfg);
         let options: Vec<_> = (0..cfg.options_mms)
             .map(|n| {
                 let id = OMM_FIRST + n;
                 let m = OptionsMarketMaker::new(omm)
                     .with_ladder(cfg.ladder)
-                    .with_refresh(cfg.requote_refresh);
+                    .with_refresh(cfg.requote_refresh)
+                    .with_passes(passes);
                 who.insert(AgentId(id), Who::Options(n as usize));
                 let slot = AgentSlot::new(AgentId(id), AccountId(id), m.descriptor(), inbound);
                 (m, slot)
@@ -3134,6 +3169,7 @@ impl RFullHooks {
             refills,
             requote_timers: vec![None; options.len()],
             options,
+            desks: crate::desks::DeskHost::new(cfg, inbound),
             arb: None,
             rel,
             rel_expiries: BTreeSet::new(),
@@ -4167,6 +4203,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                             &OmmEvent::Listed(spec.clone()),
                         );
                     }
+                    self.desks.listed(cx, spec);
                 }
             }
             Delivery::Retire { expiry, takers } => {
@@ -4202,6 +4239,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         for (m, slot) in &mut self.options {
                             m.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Expired(id));
                         }
+                        self.desks.expired(cx, id);
                     }
                 }
             }
@@ -4229,13 +4267,16 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     for (m, slot) in &mut self.options {
                         m.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Expired(id));
                     }
+                    self.desks.expired(cx, id);
                 }
             }
             Delivery::Marks(marks, index) => {
                 // With a roster a book has several makers: each moves the
                 // side that leads first, then each the other side, so no
                 // maker's new quote trades with another's stale one.
-                let passes = self.cfg.market.is_some_and(|m| m.has_roster());
+                let passes =
+                    self.cfg.market.is_some_and(|m| m.has_roster()) || !self.cfg.desks.is_empty();
+                self.desks.deltas(cx, &marks);
                 for m in &marks {
                     if passes {
                         use xynthex_agents::market_maker::Pass;
@@ -4250,6 +4291,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                                     },
                                 );
                             }
+                            self.desks.mark(cx, m, pass);
                         }
                     } else {
                         for (lmm, slot) in &mut self.linear {
@@ -4276,6 +4318,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 for (omm, slot) in &mut self.options {
                     omm.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Fundamental(index));
                 }
+                self.desks.index(cx, index);
+                // The other side of the options, once every maker of them
+                // moved the one that leads; nothing without a desk there.
+                for (omm, slot) in &mut self.options {
+                    omm.on_event(&mut AgentApi::new(slot, cx), &OmmEvent::Follow);
+                }
+                self.desks.marked(cx);
                 if let Some(t) = &mut self.takers {
                     t.marks(cx, &marks, index);
                 }
@@ -4407,6 +4456,15 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                 }
                 Some(Who::Levered) => {}
+                Some(Who::Desk(n)) => {
+                    if let Some(delay) = self.desks.report(cx, *n, report)
+                        && let Ok(at) = cx.now().checked_add(delay)
+                        && at <= self.end
+                    {
+                        cx.push_timer(at, Delivery::DeskRefill(*n))?;
+                        self.desks.arm(*n);
+                    }
+                }
                 None => {
                     if let Some(t) = &mut self.takers {
                         t.report(cx, agent, report)?;
@@ -4451,6 +4509,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     m.on_event(&mut AgentApi::new(slot, cx), &LmmEvent::Refill);
                 }
             }
+            Delivery::DeskRefill(n) => self.desks.refill(cx, n),
             Delivery::Window(agent, on) => match self.who.get(&agent).copied() {
                 // A withdraw window: the only behaviour of a maker.
                 Some(Who::Linear(n)) => {
@@ -4927,6 +4986,8 @@ pub struct RFullRun {
     /// What a taker profile's takers did (feat/takers); `None` without
     /// a profile.
     pub takers: Option<crate::takers::TakerCounts>,
+    /// What each market maker of several books did (ADR 0034).
+    pub desks: Vec<crate::desks::DeskCounts>,
     /// What the market's activity did (feat/volume-activity); `None`
     /// without one.
     pub activity: Option<crate::activity::ActivityCounts>,
@@ -5272,6 +5333,7 @@ fn run_inner<'a>(
         ingress,
         continuous: hooks.continuous_counts(),
         takers: hooks.takers.as_ref().map(crate::takers::TakerHost::counts),
+        desks: hooks.desks.counts(),
         activity: hooks
             .activity
             .as_ref()
