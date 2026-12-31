@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.105] - 2026-12-31
+
 ### Fixed
 
 - Admin panel, with the keyboard: Tab stays in the open menu and Escape closes it from anywhere (QA N170); the focus no
