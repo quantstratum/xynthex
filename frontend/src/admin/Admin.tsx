@@ -55,16 +55,47 @@ export function endedText(session: AdminSession, lastActive: number, now: number
   return 'Your session was closed: signed out in another tab, or by an administrator.';
 }
 
+const NO_DRAFTS: Drafts = new Map();
+
 const nowSecs = () => Math.floor(Date.now() / 1000);
 
 export function Admin() {
   const [view, setView] = useState<View>({ at: 'loading' });
+  // What is typed and not saved outlives a session that ends, in this page's
+  // memory only, for the administrator who typed it.
+  const [kept, setKept] = useState<{ readonly by: string; readonly drafts: Drafts }>({
+    by: '',
+    drafts: NO_DRAFTS,
+  });
+  const unsaved = kept.drafts.size > 0;
+  // Only while there is something to lose: a page that listens to this may
+  // not come back whole from the browser's history.
+  useEffect(() => {
+    if (!unsaved) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('beforeunload', ask);
+    return () => {
+      window.removeEventListener('beforeunload', ask);
+    };
+  }, [unsaved]);
+  const enter = useCallback((session: AdminSession, password: string | null = null) => {
+    setKept((was) =>
+      was.by === session.username ? was : { by: session.username, drafts: NO_DRAFTS },
+    );
+    setView({ at: 'in', session, password });
+  }, []);
+  const onDrafts = useCallback((by: string, next: (was: Drafts) => Drafts) => {
+    // An answer may come once another administrator is here.
+    setKept((was) => (was.by === by ? { by, drafts: next(was.drafts) } : was));
+  }, []);
 
   const open = useCallback(
     () =>
       readSession().then(
         (session) => {
-          setView({ at: 'in', session, password: null });
+          enter(session);
         },
         (e: unknown) => {
           const status = e instanceof AdminError ? e.status : 0;
@@ -77,7 +108,7 @@ export function Admin() {
           );
         },
       ),
-    [],
+    [enter],
   );
   useEffect(() => {
     void open();
@@ -85,9 +116,6 @@ export function Admin() {
 
   const onLeave = useCallback((ended: string | null, username: string) => {
     setView({ at: 'out', ended, username });
-  }, []);
-  const onChanged = useCallback((session: AdminSession) => {
-    setView({ at: 'in', session, password: null });
   }, []);
 
   if (view.at === 'in') {
@@ -104,7 +132,7 @@ export function Admin() {
             current={password}
             currentLabel="Temporary password"
             submit="Save and continue"
-            onDone={onChanged}
+            onDone={enter}
             onError={(e) => {
               if (!(e instanceof AdminError) || e.status !== 401) return false;
               onLeave('Your session ended. Sign in again.', session.username);
@@ -114,7 +142,14 @@ export function Admin() {
         </Card>
       </>
     ) : (
-      <Panel session={session} onLeave={onLeave} />
+      <Panel
+        key={session.username}
+        session={session}
+        drafts={kept.drafts}
+        onDrafts={onDrafts}
+        onOther={enter}
+        onLeave={onLeave}
+      />
     );
   }
   return (
@@ -145,14 +180,14 @@ export function Admin() {
       )}
       {view.at === 'out' && (
         <SignIn
-          ended={view.ended}
+          ended={
+            view.ended !== null && unsaved
+              ? `${view.ended} Your changes to the actors were not saved: they are kept for ${kept.by} while this page stays open.`
+              : view.ended
+          }
           lastUsername={view.username}
           onSignedIn={(session, password) => {
-            setView({
-              at: 'in',
-              session,
-              password: session.mustChangePassword ? password : null,
-            });
+            enter(session, session.mustChangePassword ? password : null);
           }}
         />
       )}
@@ -201,9 +236,16 @@ function Strip({
 
 function Panel({
   session,
+  drafts,
+  onDrafts,
+  onOther,
   onLeave,
 }: {
   session: AdminSession;
+  drafts: Drafts;
+  onDrafts: (by: string, next: (was: Drafts) => Drafts) => void;
+  /** Another administrator signed in, in another tab. */
+  onOther: (session: AdminSession) => void;
   onLeave: (ended: string | null, username: string) => void;
 }) {
   const [section, setSection] = useState<Section>(() => sectionOf(location.hash));
@@ -211,7 +253,13 @@ function Panel({
   const [visit, setVisit] = useState(0);
   const [menu, setMenu] = useState(false);
   const [notOut, setNotOut] = useState(false);
-  const [drafts, setDrafts] = useState<Drafts>(new Map());
+  const { username } = session;
+  const setDrafts = useCallback(
+    (next: (was: Drafts) => Drafts) => {
+      onDrafts(username, next);
+    },
+    [onDrafts, username],
+  );
   /** The run the dialog asks about: the next one is another. */
   const [stopping, setStopping] = useState<Run | null>(null);
   const lastActive = useRef(nowSecs() - ACTIVE_SECS);
@@ -264,7 +312,10 @@ function Panel({
     active();
     // Asking is no activity: an unattended panel still signs out.
     const check = () => {
-      if (!document.hidden) readSession().catch(onError);
+      if (document.hidden) return;
+      readSession().then((s) => {
+        if (s.username !== username) onOther(s);
+      }, onError);
     };
     const onHash = () => {
       setSection(sectionOf(location.hash));
@@ -287,7 +338,7 @@ function Panel({
       window.removeEventListener('hashchange', onHash);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [onError]);
+  }, [onError, onOther, username]);
 
   const closeMenu = useCallback(() => {
     setMenu(false);
@@ -314,9 +365,12 @@ function Panel({
   const leave = async () => {
     try {
       await signOut();
+      setDrafts(() => NO_DRAFTS);
       onLeave(null, '');
     } catch (e) {
-      if (!onError(e)) setNotOut(true);
+      // It had ended already: leaving was meant all the same.
+      if (onError(e)) setDrafts(() => NO_DRAFTS);
+      else setNotOut(true);
     }
   };
 

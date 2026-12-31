@@ -70,9 +70,20 @@ export interface Draft {
   readonly named: string | null;
   readonly edits: ReadonlyMap<string, unknown>;
   readonly typed: ReadonlyMap<string, string>;
+  /** Of a new one: what it starts from, and how many. */
+  readonly start: Config;
+  readonly copies: string;
 }
-/** By the entry's id. */
-export type Drafts = ReadonlyMap<string, Draft>;
+/** One the page keeps. */
+export interface KeptDraft extends Draft {
+  /** The roster it was typed over: another is seen before it is saved. */
+  readonly revision: string;
+  readonly name: string;
+  /** Of a new one: how its form opened. */
+  readonly like: { readonly of: Entry; readonly from: string | null } | null;
+}
+/** By the entry's id, and of the new ones by `newKey` (Actors.tsx). */
+export type Drafts = ReadonlyMap<string, KeptDraft>;
 
 /**
  * The parameters of an actor: one of the roster, or a new one like `of`. What
@@ -102,10 +113,10 @@ export const ActorForm = memo(function ActorForm({
   onError: (e: unknown) => boolean;
 }) {
   const [named, setNamed] = useState<string | null>(draft?.named ?? null);
-  const [start, setStart] = useState<Config>(of.actor);
+  const [start, setStart] = useState<Config>(draft?.start ?? of.actor);
   const [edits, setEdits] = useState<ReadonlyMap<string, unknown>>(draft?.edits ?? new Map());
   const [typed, setTyped] = useState<ReadonlyMap<string, string>>(draft?.typed ?? new Map());
-  const [copies, setCopies] = useState('1');
+  const [copies, setCopies] = useState(draft?.copies ?? '1');
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -149,9 +160,14 @@ export const ActorForm = memo(function ActorForm({
     config.type === 'relation' && relations.length === 0 ? 'Choose at least one' : null;
   const edited = isNew || name !== of.name || edits.size > 0 || read.some((r) => r.parsed !== null);
 
+  // A new one just opened has nothing to lose.
+  const touched = isNew
+    ? named !== null || edits.size > 0 || typed.size > 0 || many || start !== of.actor
+    : edited;
+
   useEffect(() => {
-    onDraft?.(of.id, edited ? { named, edits, typed } : null);
-  }, [onDraft, of.id, edited, named, edits, typed]);
+    onDraft?.(of.id, touched ? { named, edits, typed, start, copies } : null);
+  }, [onDraft, of.id, touched, named, edits, typed, start, copies]);
 
   const reset = (actor: Config) => {
     setStart(actor);

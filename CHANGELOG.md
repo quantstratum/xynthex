@@ -8,6 +8,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Admin panel: the browser asks before a page with unsaved changes of the
+  actors is closed or reloaded (QA N226). They also outlive a session that
+  ends, in the page's memory only and for the administrator who typed them;
+  if the actors changed meanwhile, saving says so first (QA N227). A new actor
+  that is not added yet is kept too.
+- Audit log: the detail of an entry closes when the filter or the period
+  changes (QA N228).
+
 ## [1.2.111] - 2026-12-31
 
 ### Fixed

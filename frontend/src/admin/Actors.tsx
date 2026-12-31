@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
-import { ActorForm, type Draft, type Drafts } from './ActorForm';
+import { ActorForm, type Draft, type Drafts, type KeptDraft } from './ActorForm';
 import { AdminError, grouped, messageOf } from './api';
 import { Drawer } from './Drawer';
 import { Dialog } from './parts';
@@ -93,12 +93,36 @@ export function Actors({
 
 type Open =
   | { readonly kind: 'line'; readonly key: string; readonly entry: string | null }
-  | { readonly kind: 'new'; readonly of: Entry; readonly from: string | null }
+  | {
+      readonly kind: 'new';
+      readonly key: string;
+      readonly of: Entry;
+      readonly from: string | null;
+    }
   | { readonly kind: 'remove'; readonly ids: readonly string[] }
   | { readonly kind: 'factory' };
 
 /** The entry of the roster a line is of, also once it is removed. */
 const entryOf = (a: Line) => a.entry?.id ?? a.actor?.entry ?? null;
+
+const changedMeanwhile = () =>
+  new AdminError(
+    'Another administrator changed the actors. They are up to date now: try again.',
+    409,
+  );
+/** The draft of a new actor, or of a copy of `id`: no id has a "+". */
+const newKey = (id: string | null) => `+${id ?? ''}`;
+/** The drafts of actors that `of` does not have, or of copies of them. */
+const goneOf = (drafts: Drafts, of: Roster) => {
+  const ids = new Set(['', ...of.actors.map((e) => e.id)]);
+  return Array.from(drafts).filter(([key]) => !ids.has(key.replace('+', '')));
+};
+const without = (drafts: Drafts, gone: readonly (readonly [string, unknown])[]): Drafts => {
+  const keys = new Set(gone.map(([key]) => key));
+  return new Map(Array.from(drafts).filter(([key]) => !keys.has(key)));
+};
+const namesOf = (gone: ReturnType<typeof goneOf>) =>
+  [...new Set(gone.map(([, d]) => d.like?.from ?? d.name))].join(', ');
 
 function Body({
   live,
@@ -139,6 +163,10 @@ function Body({
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const said = useRef<HTMLParagraphElement>(null);
+  const latest = useRef(drafts);
+  useEffect(() => {
+    latest.current = drafts;
+  }, [drafts]);
   const { runId } = venue;
   // Another run: the roster is read again, and the last one is used meanwhile.
   const stale = kept?.runId !== runId;
@@ -150,12 +178,19 @@ function Body({
           // One saved in the meantime is newer.
           setKept((was) => (was?.runId === runId ? was : { runId, of }));
           setFailed(null);
+          const gone = goneOf(latest.current, of);
+          if (gone.length === 0) return;
+          onDrafts((was) => without(was, gone));
+          setNotice({
+            text: `Not saved. Another administrator removed ${namesOf(gone)}.`,
+            error: true,
+          });
         },
         (e: unknown) => {
           if (!onError(e)) setFailed(messageOf(e));
         },
       ),
-    [onError, runId],
+    [onError, onDrafts, runId],
   );
   // Again with each reading, until it answers.
   useEffect(() => {
@@ -188,13 +223,38 @@ function Body({
   }, []);
   const editing = open?.kind === 'line' ? open.entry : null;
   const onDraft = useCallback(
-    (id: string, draft: Draft | null) => {
+    (id: string, draft: Draft | null, like: KeptDraft['like'] = null) => {
       onDrafts((was) => {
         if (draft === null && !was.has(id)) return was;
         const now = new Map(was);
         if (draft === null) now.delete(id);
-        else now.set(id, draft);
+        else
+          now.set(id, {
+            ...draft,
+            like,
+            name: roster?.actors.find((e) => e.id === id)?.name ?? id,
+            revision: was.get(id)?.revision ?? roster?.revision ?? '',
+          });
         return now;
+      });
+    },
+    [onDrafts, roster],
+  );
+  const adding = open?.kind === 'new' ? open : null;
+  const onNewDraft = useCallback(
+    (_id: string, draft: Draft | null) => {
+      if (adding !== null) onDraft(adding.key, draft, { of: adding.of, from: adding.from });
+    },
+    [onDraft, adding],
+  );
+  /** What was typed of `id` is over the roster `to` from now on. */
+  const rebase = useCallback(
+    (id: string | null, to: string) => {
+      onDrafts((was) => {
+        const draft = id === null ? undefined : was.get(id);
+        return id === null || draft === undefined
+          ? was
+          : new Map(was).set(id, { ...draft, revision: to });
       });
     },
     [onDrafts],
@@ -209,8 +269,16 @@ function Body({
         const of = await saveRoster(roster.revision, actors);
         setKept({ runId, of });
         // A new actor may get the id of one removed: not what was typed of it.
-        const ids = new Set(of.actors.map((e) => e.id));
-        onDrafts((was) => new Map(Array.from(was).filter(([id]) => ids.has(id))));
+        // The others go on over what this one saved.
+        onDrafts(
+          (was) =>
+            new Map(
+              Array.from(without(was, goneOf(was, of)), ([id, d]) => [
+                id,
+                d.revision === roster.revision ? { ...d, revision: of.revision } : d,
+              ]),
+            ),
+        );
       } catch (e) {
         // Another administrator was faster: what they saved, to start from it.
         if (e instanceof AdminError && e.status === 409) {
@@ -218,16 +286,16 @@ function Body({
           // Refused for another reason: no run is live.
           if (of === null || of.revision === roster.revision) throw e;
           setKept({ runId, of });
-          const gone = roster.actors.find((e) => e.id === editing);
-          if (gone !== undefined && !of.actors.some((x) => x.id === editing))
+          rebase(editing, of.revision);
+          const gone = goneOf(latest.current, of);
+          if (gone.length > 0) {
+            onDrafts((was) => without(was, gone));
             setNotice({
-              text: `Not saved. Another administrator removed ${gone.name}.`,
+              text: `Not saved. Another administrator removed ${namesOf(gone)}.`,
               error: true,
             });
-          throw new AdminError(
-            'Another administrator changed the actors. They are up to date now: try again.',
-            409,
-          );
+          }
+          throw changedMeanwhile();
         }
         throw e;
       }
@@ -235,7 +303,19 @@ function Body({
       setOpen(null);
       setNotice({ text: said, error: false });
     },
-    [roster, runId, editing, onDrafts],
+    [roster, runId, editing, onDrafts, rebase],
+  );
+  /** What was typed of an actor: over the roster it was typed over only. */
+  const saveDraft = useCallback(
+    async (actors: readonly Entry[], said: string) => {
+      const over = editing === null ? undefined : latest.current.get(editing)?.revision;
+      if (roster !== null && over !== undefined && over !== roster.revision) {
+        rebase(editing, roster.revision);
+        throw changedMeanwhile();
+      }
+      await save(actors, said);
+    },
+    [roster, editing, rebase, save],
   );
   /** Adds actors, and shows them. */
   const add = useCallback(
@@ -279,11 +359,12 @@ function Body({
       return now;
     });
   };
-  const like = (e: Entry, from: string | null): Open => ({
-    kind: 'new',
-    from,
-    of: { ...e, name: roster === null ? '' : (freeNames(roster, e.actor, 1)[0] ?? '') },
-  });
+  /** The form of a new actor like `e`, or the one not finished. */
+  const like = (e: Entry, from: string | null): Open => {
+    const key = newKey(from === null ? null : e.id);
+    const of = { ...e, name: roster === null ? '' : (freeNames(roster, e.actor, 1)[0] ?? '') };
+    return { kind: 'new', key, ...(drafts.get(key)?.like ?? { of, from }) };
+  };
   const choose = (f: Family) => {
     setFamily(f);
     setBook('All');
@@ -298,6 +379,9 @@ function Body({
     <>
       <VenueHead title="Actors" live={live}>
         <span className={ui.spacer} />
+        {drafts.has(newKey(null)) && (
+          <span className={`${ui.caption} ${ui.secondary}`}>New actor not added yet</span>
+        )}
         {roster?.source === 'stored' && (
           <button
             type="button"
@@ -424,7 +508,15 @@ function Body({
                       key={a.key}
                       of={a}
                       account={a.actor === null ? undefined : accounts.get(a.actor.id)}
-                      unsaved={a.entry !== null && drafts.has(a.entry.id)}
+                      unsaved={
+                        a.entry === null
+                          ? null
+                          : drafts.has(a.entry.id)
+                            ? 'Unsaved changes'
+                            : drafts.has(newKey(a.entry.id))
+                              ? 'Copy not added yet'
+                              : null
+                      }
                       open={a === chosen}
                       picked={a.entry !== null && picked.has(a.entry.id)}
                       onKeep={
@@ -525,14 +617,14 @@ function Body({
             draft={drafts.get(chosen.entry?.id ?? '') ?? null}
             roster={roster}
             onDraft={onDraft}
-            onSave={save}
+            onSave={saveDraft}
             onClose={close}
             onError={onError}
           />
         )}
         {open?.kind === 'new' && roster !== null && (
           <Drawer
-            key={open.of.name}
+            key={`${open.key} ${open.of.name}`}
             title="New actor"
             caption={
               open.from === null
@@ -544,6 +636,8 @@ function Body({
             <ActorForm
               of={open.of}
               isNew
+              draft={drafts.get(open.key) ?? null}
+              onDraft={onNewDraft}
               roster={roster}
               onSave={add}
               onCancel={close}
@@ -665,7 +759,8 @@ function Status({
 }: {
   of: Line;
   account: Account | undefined;
-  unsaved: boolean;
+  /** What is typed and not saved of it, in words. */
+  unsaved: string | null;
 }) {
   return (
     <span className={styles.status}>
@@ -677,7 +772,7 @@ function Status({
         <StateBadge of={account} />
       )}
       {of.change !== null && <span className={`${ui.caption} ${ui.secondary}`}>{of.change}</span>}
-      {unsaved && <span className={`${ui.caption} ${ui.secondary}`}>Unsaved changes</span>}
+      {unsaved !== null && <span className={`${ui.caption} ${ui.secondary}`}>{unsaved}</span>}
     </span>
   );
 }
@@ -694,7 +789,8 @@ function Row({
 }: {
   of: Line;
   account: Account | undefined;
-  unsaved: boolean;
+  /** What is typed and not saved of it, in words. */
+  unsaved: string | null;
   open: boolean;
   picked: boolean;
   /** Takes back that it was removed. */
