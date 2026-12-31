@@ -179,6 +179,9 @@ async fn no_route_answers_without_a_session_and_a_guest_is_none() {
                 .await;
             assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{path}");
         }
+        // The session comes first: what a route reads is not told to anyone.
+        let r = site.send(method, &path, "", Some(json!([1]))).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{path}");
     }
 }
 

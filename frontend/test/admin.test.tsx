@@ -306,6 +306,115 @@ describe('the audit log', () => {
   });
 });
 
+describe('the keyboard', () => {
+  const night = admin('a2', 'night', { sessions: 2 });
+  const spare = admin('a3', 'spare', { disabled: true, sessions: 0 });
+  const routes = {
+    'GET /session': () => ({ body: session }),
+    'GET /administrators': () => ({
+      body: { administrators: [admin('a1', 'ops'), night, spare] },
+    }),
+    'GET /audit': () => ({ body: { entries: [entry(9)], total: 1 } }),
+  };
+  const focused = () => document.activeElement;
+
+  it('stays in the open menu, and Escape closes it from anywhere', async () => {
+    service(routes);
+    const user = userEvent.setup();
+    render(<Admin />);
+    const button = await screen.findByRole('button', { name: 'Menu' });
+    await user.click(button);
+    expect(focused()?.textContent).toBe('Administrators');
+    await user.tab();
+    expect(focused()?.textContent).toBe('Audit log');
+    await user.tab();
+    expect(focused()?.getAttribute('aria-label')).toBe('Close menu');
+    await user.tab({ shift: true });
+    expect(focused()?.textContent).toBe('Audit log');
+    (focused() as HTMLElement).blur();
+    await user.keyboard('{Escape}');
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(focused()).toBe(button);
+  });
+
+  it('a section chosen in the menu takes the focus, and names the tab', async () => {
+    service(routes);
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.click(await screen.findByRole('button', { name: 'Menu' }));
+    expect(document.title).toBe('Administrators · Xynthex Admin');
+    await user.click(screen.getByRole('link', { name: 'Audit log' }));
+    await waitFor(() => {
+      expect(focused()).toBe(screen.getByRole('heading', { name: 'Audit log' }));
+    });
+    expect(document.title).toBe('Audit log · Xynthex Admin');
+  });
+
+  it('stays in the row of an action, while it waits and when its button goes', async () => {
+    let sessions = 2;
+    let answer = () => {};
+    service({
+      ...routes,
+      'GET /administrators': () => ({
+        body: { administrators: [admin('a1', 'ops'), { ...night, sessions }] },
+      }),
+      'POST /administrators/a2/close-sessions': () => {
+        sessions = 0;
+        return { body: {} };
+      },
+    });
+    const real = fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST')
+        await new Promise<void>((done) => {
+          answer = done;
+        });
+      return real(url, init);
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    const button = await screen.findByRole('button', { name: 'Close sessions of night' });
+    button.focus();
+    await user.keyboard('{Enter}');
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(focused()).toBe(button);
+    answer();
+    await waitFor(() => {
+      expect(button.isConnected).toBe(false);
+    });
+    expect(focused()?.getAttribute('aria-label')).toBe('Reset password of night');
+  });
+
+  it('goes to the first older entry; if they fail, those on screen stay', async () => {
+    location.hash = '#audit';
+    let fails = true;
+    const calls = service({
+      ...routes,
+      'GET /audit': () => {
+        if (calls.at(-1)?.query.includes('before=') !== true)
+          return { body: { entries: [entry(9)], total: 2 } };
+        return fails
+          ? { status: 503, body: { error: 'busy' } }
+          : { body: { entries: [entry(3, { target: 'older' })], total: 2 } };
+      },
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    (await screen.findByRole('button', { name: 'Show older entries' })).focus();
+    await user.keyboard('{Enter}');
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Could not load older entries.',
+    );
+    screen.getByText('Disable · night');
+    fails = false;
+    expect(focused()?.textContent).toBe('Show older entries');
+    await user.keyboard('{Enter}');
+    const cell = await screen.findByText('Disable · older');
+    expect(focused()).toBe(cell.closest('tr'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('small rules', () => {
   it('a new password', () => {
     expect(passwordProblem('short', 'short')).toBe('Use at least 12 characters.');

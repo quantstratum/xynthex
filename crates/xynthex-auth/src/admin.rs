@@ -396,7 +396,8 @@ pub(crate) fn router(state: AppState) -> Router<AppState> {
 /// Before every route of the panel: 404 while it is off, and 403 for a
 /// change another site's page asks for. `SameSite=Strict` keeps the cookie
 /// from other sites; this holds also for the ones of the same site
-/// (another subdomain).
+/// (another subdomain). Then 401 without a session, but for the sign in and
+/// out, before anything reads the body.
 async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if state.admin.is_none() {
         return json_err(StatusCode::NOT_FOUND, "the admin panel is off");
@@ -410,7 +411,15 @@ async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Respo
             return json_err(StatusCode::FORBIDDEN, "not from this site");
         }
     }
-    let mut resp = next.run(req).await;
+    let refused = if req.uri().path() == "/auth/admin/session" {
+        None
+    } else {
+        any_session(&state, req.headers(), false).err()
+    };
+    let mut resp = match refused {
+        Some(r) => *r,
+        None => next.run(req).await,
+    };
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp

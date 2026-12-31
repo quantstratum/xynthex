@@ -80,13 +80,13 @@ export function usePopover(
 }
 
 /**
- * A panel's Tab stops in order: its enabled controls, with a radio group
+ * A panel's Tab stops in order: its links and enabled controls, with a radio group
  * counted once (its checked radio, else its first), as the browser tabs.
  */
 export function tabStops(el: HTMLElement): HTMLElement[] {
   const all = [
     ...el.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
     ),
   ].filter(
     // Not a stop: a hidden input, or a control hidden itself or by an ancestor.
