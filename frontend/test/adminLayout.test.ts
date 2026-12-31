@@ -12,6 +12,19 @@ const rule = (of: string, selector: string) => {
   return at === -1 ? '' : of.slice(at, of.indexOf('}', at));
 };
 
+describe('where the rows are blocks', () => {
+  it('what selects every actor is in sight, with its words', () => {
+    const at = css.indexOf('@media (width < 960px) or (1024px <= width < 1200px) {');
+    const blocks = css.slice(at, css.indexOf('\n}\n', at));
+    expect(at).toBeGreaterThan(-1);
+    expect(rule(blocks, '  .table thead:has(.pick:enabled)')).toContain('clip-path: none;');
+    expect(rule(blocks, '  .table thead:has(.pick:enabled) th:first-child')).toMatch(
+      /position: static;[\s\S]*clip-path: none;/,
+    );
+    expect(rule(blocks, '  .pickAll > span')).toContain('display: inline;');
+  });
+});
+
 describe('on a desktop', () => {
   it('the menu stays under the strip, as tall as the window, and scrolls by itself', () => {
     expect(wideAt).toBeGreaterThan(-1);
