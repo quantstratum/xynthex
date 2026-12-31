@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.107] - 2026-12-31
+
 ### Added
 
 - Admin panel (ADR 0033, third part): the actors of the next runs. An administrator adds, configures, duplicates,
