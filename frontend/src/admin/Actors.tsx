@@ -46,6 +46,14 @@ import styles from './Admin.module.css';
 
 const PANEL = 'actors-panel';
 
+/** The bar of the selection opens over the window's foot: what has the focus comes out from under it. */
+const clearOf = (bar: HTMLElement | null) => {
+  const at = document.activeElement;
+  if (bar === null || at === null || at === document.body) return;
+  if (at.getBoundingClientRect().bottom > bar.getBoundingClientRect().top)
+    at.scrollIntoView({ block: 'nearest' });
+};
+
 /** The books a family's actors can be narrowed to, by the words of `book`. */
 const BOOKS: readonly { readonly label: string; readonly has: (book: string) => boolean }[] = [
   { label: 'All', has: () => true },
@@ -545,7 +553,12 @@ function Body({
             )}
             {/* Under the table and stuck to the window: in view from any row. */}
             {entries.length > 0 && (
-              <div role="group" aria-label="Selected actors" className={styles.chosen}>
+              <div
+                ref={clearOf}
+                role="group"
+                aria-label="Selected actors"
+                className={styles.chosen}
+              >
                 <span className={`${ui.label} ${ui.secondary}`}>
                   {`${String(entries.length)} selected`}
                 </span>

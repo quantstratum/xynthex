@@ -528,4 +528,21 @@ describe('the page', () => {
     expect(it.sent).toEqual([{ revision: '3', actors: null }]);
     expect(screen.queryByRole('button', { name: 'Factory settings…' })).toBeNull();
   });
+
+  it('brings what has the focus out from under the bar of the selection', async () => {
+    page();
+    const [box] = await screen.findAllByRole('checkbox', { name: /^Select (?!every)/ });
+    if (box === undefined) throw new Error('no actor to select');
+    const seen = vi.fn();
+    box.scrollIntoView = seen;
+    const at = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return this === box ? new DOMRect(0, 860, 14, 14) : new DOMRect(0, 843, 900, 57);
+    });
+    await userEvent.setup().click(box);
+    at.mockRestore();
+    screen.getByRole('group', { name: 'Selected actors' });
+    expect(seen).toHaveBeenCalledWith({ block: 'nearest' });
+  });
 });

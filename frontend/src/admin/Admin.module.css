@@ -7,6 +7,14 @@
 .top {
   flex: none;
 }
+/* What the focus goes to stops clear of the strip and a table's head, and
+   of the bar of the selection at the foot. */
+html:has(.app) {
+  scroll-padding-top: 28px;
+}
+html:has(.chosen) {
+  scroll-padding-bottom: 60px;
+}
 /* The inverse strip: the sign that this is not the trading app. */
 .strip {
   display: flex;
@@ -298,6 +306,22 @@
   flex: none;
   color: var(--text-secondary);
 }
+/* A figure that leads somewhere: 24 px to press, one digit too. */
+.figureLink {
+  display: inline-block;
+  min-width: 24px;
+  border-radius: var(--radius-xs);
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.figureLink:hover {
+  text-decoration-thickness: 2px;
+}
+.figureLink:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 1px;
+}
 .facts dd {
   min-width: 0;
   margin: 0;
@@ -352,6 +376,10 @@
   flex: 1 1 auto;
   min-width: 0;
   padding-top: 4px;
+}
+/* More tabs than a phone has room for go on in a second row. */
+.tabs {
+  flex-wrap: wrap;
 }
 .tabPanel {
   display: flex;
@@ -576,6 +604,37 @@
   background: var(--bg-hover);
 }
 
+/* The strip and the menu stay while the section scrolls: "Stop run…" is
+   always at hand. A menu taller than the window scrolls by itself. */
+@media (width >= 1024px) {
+  html:has(.app) {
+    scroll-padding-top: 56px;
+  }
+  .top {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+  }
+  .nav {
+    position: sticky;
+    top: 28px;
+    align-self: flex-start;
+    height: calc(100vh - 28px);
+    height: calc(100dvh - 28px);
+    overflow-y: auto;
+  }
+  .nav > * {
+    flex: none;
+  }
+  .app .table th {
+    top: 28px;
+  }
+  .drawer {
+    top: 32px;
+    max-height: calc(100dvh - 36px);
+  }
+}
+
 /* The detail does not fit beside the table: it opens over the page. */
 @media (width < 1440px) {
   .drawer {
@@ -686,6 +745,10 @@
   }
 }
 @media (width < 760px) {
+  /* The bar of the selection takes two rows here. */
+  html:has(.chosen) {
+    scroll-padding-bottom: 100px;
+  }
   .pair {
     grid-template-columns: minmax(0, 1fr);
   }
