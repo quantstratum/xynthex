@@ -201,7 +201,7 @@ describe('the page', () => {
   it('leaves the actors every run has alone', async () => {
     page();
     await screen.findByRole('button', { name: 'Add actor' });
-    expect(row('mm-spot-1').getByRole<HTMLInputElement>('checkbox').disabled).toBe(true);
+    expect(row('mm-spot-1').queryByRole('checkbox')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'mm-spot-1' }));
     expect(screen.getByText(/Every run has it/)).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Save for next run' })).toBeNull();

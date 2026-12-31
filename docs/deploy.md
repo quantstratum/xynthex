@@ -269,6 +269,19 @@ balance plus their deposits. A run that continued and failed also has
 account over while keeping the clock, stop the stack and remove
 `account_carry.json` from the volume.
 
+### Actors and speed set in the admin panel
+
+What an administrator saves in the panel (ADR 0033) is kept in the same
+directory and applies from the next run on, also after a deploy:
+`/data/runs/roster.json`, the market makers, arbitrageurs and traders, and
+`/data/runs/speed.json`, the speed, which wins over `XYNTHEX_SPEED`. Without
+`roster.json` a run has the actors of the build. One that does not read or
+does not validate is left where it is and the run starts with those too, with
+a `serve: WARNING` and a notice in the panel. After two failed runs in a row
+the entrypoint moves it to `roster.json.bad`. "Factory settings" in the panel
+goes back to the actors of the build; to go back to `XYNTHEX_SPEED`, remove
+`speed.json` from the volume.
+
 With a fixed `XYNTHEX_SEED`, every continued run draws the same shocks
 from its own start: the paths differ in level but repeat their returns.
 The default seed is random each run.

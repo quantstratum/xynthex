@@ -183,6 +183,7 @@ function Body({
     setFamily(f);
     setBook('All');
     setPicked(new Set());
+    setNotice(null);
     close();
   };
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
@@ -540,16 +541,17 @@ function Row({
   return (
     <tr data-chosen={open || picked || undefined}>
       <td className={ui.text}>
-        <input
-          type="checkbox"
-          className={styles.pick}
-          aria-label={`Select ${of.name}`}
-          checked={picked}
-          disabled={of.entry === null}
-          onChange={(e) => {
-            onPick(e.target.checked);
-          }}
-        />
+        {of.entry !== null && (
+          <input
+            type="checkbox"
+            className={styles.pick}
+            aria-label={`Select ${of.name}`}
+            checked={picked}
+            onChange={(e) => {
+              onPick(e.target.checked);
+            }}
+          />
+        )}
       </td>
       <td className={ui.text}>
         <button type="button" className={styles.rowLink} aria-expanded={open} onClick={onOpen}>
