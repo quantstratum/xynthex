@@ -57,13 +57,21 @@ pub struct Actor {
     pub params: Vec<Param>,
 }
 
-/// One position of an account.
+/// One position of an account; of a derivative of an account in hedge mode,
+/// one of its legs (ADR 0028).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PositionLine {
     /// The instrument.
     pub symbol: String,
+    /// `long` or `short` for a leg; `null` for a net position.
+    pub side: Option<&'static str>,
     /// Signed XYZ.
     pub quantity: Published,
+    /// Its average entry price, as `GET /api/v1/positions` gives it.
+    pub entry_price: Option<Published>,
+    /// Its unrealised `PnL` in USDC at the last mark; `null` with no mark.
+    pub upnl: Option<Published>,
 }
 
 /// What one account has.
@@ -97,7 +105,11 @@ pub struct AccountLine {
     pub volume: Published,
     /// Its open sessions; none for an actor.
     pub sessions: u32,
-    /// How many derivatives it has a position in.
+    /// Whether it is in hedge mode: a long and a short leg in each
+    /// derivative (ADR 0028).
+    pub hedge: bool,
+    /// Its open positions in derivatives, each leg of its own when it is in
+    /// hedge mode.
     pub positions: usize,
     /// The sum of those positions in XYZ, signed.
     pub net: Published,

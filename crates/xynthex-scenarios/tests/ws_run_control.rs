@@ -386,11 +386,15 @@ fn only_the_operator_reads_the_state_of_the_venue() {
             rejected: Digits(0),
             volume: p("0"),
             sessions: 1,
+            hedge: true,
             positions: 1,
             net: p("-1"),
             lines: vec![PositionLine {
                 symbol: "XYZ-PERP".to_owned(),
+                side: Some("short"),
                 quantity: p("-1"),
+                entry_price: Some(p("1001.5")),
+                upnl: None,
             }],
         }],
     });
@@ -400,11 +404,16 @@ fn only_the_operator_reads_the_state_of_the_venue() {
         (Some("5"), Some("1"))
     );
     assert_eq!(v["accounts"][0]["openOrders"], "2");
+    assert_eq!(v["accounts"][0]["hedge"], true);
     assert_eq!(v["accounts"][0].get("lines"), None, "the list stays short");
     let (code, v) = get(addr, two, "op");
     assert_eq!(
-        (code, v["positions"][0]["quantity"].as_str()),
-        (200, Some("-1"))
+        (code, &v["positions"]),
+        (
+            200,
+            &serde_json::json!([{ "symbol": "XYZ-PERP", "side": "short", "quantity": "-1",
+                "entryPrice": "1001.5", "upnl": null }])
+        )
     );
     assert_eq!(get(addr, "/api/v1/admin/accounts/8", "op").0, 404);
     s.stop();

@@ -13,7 +13,7 @@ use xynthex_scenarios::rfull::{
     HostOptions, MarketProfile, RFullConfig, Watch, run_live, run_with_hub, run_with_mode,
 };
 use xynthex_scenarios::rm2::Out;
-use xynthex_scenarios::takers::TakerProfile;
+use xynthex_scenarios::takers::{TakerProfile, live_value_agents};
 use xynthex_types::instrument::InstrumentKind;
 use xynthex_types::{Decimal, SimTime};
 use xynthex_ws::venue_state::{Family, VenueState};
@@ -60,22 +60,28 @@ fn the_board_holds_the_positions_and_orders_of_the_venue() {
     let now = hub.0.now(hub.1);
     let exchange = run.venue.exchange();
 
-    let mut want: BTreeMap<(u32, String), Decimal> = BTreeMap::new();
+    let mut want: BTreeMap<(u32, String), (Decimal, Option<Decimal>)> = BTreeMap::new();
     let mut quantity = BTreeMap::new();
     for ((account, id), p) in exchange.ledger().positions() {
-        let spec = exchange.ledger().instrument_spec(*id).expect("spec").spec();
+        let valid = exchange.ledger().instrument_spec(*id).expect("spec");
+        let spec = valid.spec();
         if p.q == 0 || spec.kind == InstrumentKind::Spot {
             continue;
         }
         let q = Decimal::from(p.q) * spec.lot * spec.contract_size;
-        want.insert((account.0, spec.symbol.clone()), q);
+        let entry = xynthex_gateway::positions::entry_price(p, valid);
+        want.insert((account.0, spec.symbol.clone()), (q, entry));
         *quantity.entry(account.0).or_insert(Decimal::ZERO) += q;
     }
     let mut seen = BTreeMap::new();
+    let number = |p: &xynthex_ws::wire::Published| p.as_str().parse::<Decimal>().expect("decimal");
     for a in &now.accounts {
+        assert_eq!((a.hedge, a.positions), (false, a.lines.len()));
         for l in &a.lines {
-            let q: Decimal = l.quantity.as_str().parse().expect("decimal");
-            seen.insert((a.id, l.symbol.clone()), q);
+            assert_eq!(l.side, None, "a net position");
+            assert!(l.upnl.is_some(), "every position has a mark");
+            let row = (number(&l.quantity), l.entry_price.as_ref().map(number));
+            seen.insert((a.id, l.symbol.clone()), row);
         }
         let net: Decimal = a.net.as_str().parse().expect("decimal");
         assert_eq!(net, quantity.get(&a.id).copied().unwrap_or_default());
@@ -141,6 +147,61 @@ fn the_actors_are_the_accounts_of_the_run() {
     let _ = run_with_hub(&cfg, &mut Afap, true, HostOptions::CHECKED, &mut hub);
     let accounts: BTreeSet<u32> = hub.0.now(hub.1).accounts.iter().map(|a| a.id).collect();
     assert_eq!(ids, accounts);
+}
+
+/// QA P59: what an actor is configured with and acts on is in its
+/// parameters, with the value of the profile.
+#[test]
+fn the_parameters_of_an_actor_leave_none_out() {
+    let mut cfg = live(2);
+    let takers = cfg.takers.as_mut().expect("takers");
+    takers.value = live_value_agents();
+    let all = actors(&cfg);
+    let shown = |actor: &str| -> BTreeMap<&str, String> {
+        let a = all.iter().find(|a| a.name == actor).expect("actor");
+        let text = |p: &xynthex_ws::venue_state::Param| format!("{} {}", p.value, p.unit);
+        a.params.iter().map(|p| (p.name, text(p))).collect()
+    };
+    let t = cfg.takers.clone().expect("takers");
+    let (limit, value) = (&t.limit[0], &t.value[0].config);
+    let (relation, w) = (&t.relation[0], &t.noise[0].weights);
+    let percent = Decimal::new(i64::from(value.weight), 1).normalize();
+    for (actor, name, want) in [
+        (
+            "limit-1",
+            "Improves the price by, at most",
+            format!("{} ticks", limit.improve_ticks),
+        ),
+        (
+            "limit-1",
+            "Farthest from the mark",
+            format!("{} bps", limit.band_bps),
+        ),
+        ("value-1", "Weight of what it sees", format!("{percent} %")),
+        (
+            "arb-relation-1",
+            "Funding intervals held",
+            format!("{} ", relation.basis_intervals),
+        ),
+        ("retail-1", "Weight of spot", format!("{} ", w.spot)),
+        (
+            "retail-1",
+            "Weight of the perpetual",
+            format!("{} ", w.perpetual),
+        ),
+        (
+            "retail-1",
+            "Weight of each future",
+            format!("{} ", w.future),
+        ),
+        (
+            "retail-1",
+            "Weight of each option",
+            format!("{} ", w.option),
+        ),
+    ] {
+        assert_eq!(shown(actor).get(name), Some(&want), "{actor}: {name}");
+    }
 }
 
 /// The records and the hashes of a run are the same with an operator
