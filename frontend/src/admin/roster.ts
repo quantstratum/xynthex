@@ -50,6 +50,9 @@ export interface Roster {
   };
   /** Why the saved actors were not used by this run. */
   readonly problem: string | null;
+  readonly limits: { readonly ordersPerSecond: number };
+  /** An estimate for the next run; `base` is of the actors every run has. */
+  readonly ordersPerSecond: { readonly all: number; readonly base: number };
 }
 
 export const readRoster = () => call<Roster>('GET', '/roster');
@@ -274,6 +277,7 @@ export const TYPES: readonly {
 ];
 /** The futures listed at once: a market maker of "Every future" is one actor on each. */
 const FUTURES = 5;
+const OPTION_SERIES = 640;
 export const actorsOf = (e: Entry) =>
   e.actor.type === 'maker' && e.actor.book === 'future' ? FUTURES : 1;
 
@@ -506,6 +510,60 @@ function deskConflicts(c: Config, out: Map<string, string>): void {
   else if (!within(band, 3)) out.set('hedge.band', 'In steps of 0.001 XYZ');
 }
 
+/** The orders a second of an actor, as the service counts them (roster.rs
+    `orders_of`), and the field that sets them. */
+function ordersOf(c: Config): { readonly key: string; readonly rate: number } {
+  // In thousandths, rounded down, as there.
+  const every = (orders: number, gapNs: number) => Math.floor((orders * 1e12) / gapNs);
+  // An order of a taker, with the quotes it makes the market makers move.
+  const taken = (orders: number, gapNs: number) => every(5 * orders, gapNs);
+  const packages = (legs: number) => ({
+    key: 'maxPackages',
+    rate: Math.min(
+      taken(legs, numberAt(c, 'scanNs')),
+      taken(numberAt(c, 'maxPackages') * 2 * legs, 1200e9),
+    ),
+  });
+  const booksIn = (books: readonly string[]) =>
+    books.reduce((n, b) => n + (b === 'future' ? FUTURES : b === 'option' ? 0 : 1), 0);
+  switch (c.type) {
+    case 'maker':
+      return {
+        key: 'levels',
+        rate: every(2 * numberAt(c, 'levels') * booksIn([textAt(c, 'book')]), 1e9),
+      };
+    case 'desk': {
+      const books = booksOf(c);
+      const linear = quotesLinear(books)
+        ? every(2 * numberAt(c, 'linear.levels') * booksIn(books), 1e9)
+        : 0;
+      const options = books.includes('option')
+        ? every(2 * OPTION_SERIES, numberAt(c, 'options.requoteNs'))
+        : 0;
+      return linear > options
+        ? { key: 'linear.levels', rate: linear + options }
+        : { key: 'options.requoteNs', rate: linear + options };
+    }
+    case 'retail':
+    case 'value':
+      return { key: 'meanGapNs', rate: taken(1, numberAt(c, 'meanGapNs')) };
+    case 'limit':
+      return { key: 'meanGapNs', rate: taken(2, numberAt(c, 'meanGapNs')) };
+    case 'momentum':
+    case 'meanReversion':
+      return { key: 'cooldownNs', rate: taken(1, Math.max(numberAt(c, 'cooldownNs'), 1e9)) };
+    case 'parity':
+      return packages(3);
+    case 'relation':
+      return packages(2);
+  }
+}
+
+/** The same of all the active actors of `actors` together. */
+export const ordersASecond = (roster: Roster, actors: readonly Entry[]): number =>
+  roster.ordersPerSecond.base +
+  Math.ceil(actors.filter((e) => e.enabled).reduce((n, e) => n + ordersOf(e.actor).rate, 0) / 1000);
+
 /**
  * What the service refuses of parameters that are right one by one, by the
  * key of the field to change (roster.rs, rfull.rs and takers.rs).
@@ -514,6 +572,7 @@ export function conflictsOf(
   roster: Roster,
   c: Config,
   but: string | null,
+  copies = 1,
 ): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
   const above = (key: string, floor: string, why: string) => {
@@ -546,8 +605,22 @@ export function conflictsOf(
       out.set('requoteMove', 'Under the half spread');
   }
   if (c.type === 'desk') deskConflicts(c, out);
-  // One that is off is in no book.
+  // One that is off is in no book, and sends nothing.
   if (roster.actors.some((e) => e.id === but && !e.enabled)) return out;
+  const mine = Array.from({ length: copies }, () => ({
+    id: '',
+    name: '',
+    enabled: true,
+    actor: c,
+  }));
+  const orders = ordersASecond(roster, [...roster.actors.filter((e) => e.id !== but), ...mine]);
+  const most = roster.limits.ordersPerSecond;
+  const { key: sets } = ordersOf(c);
+  if (orders > most && !out.has(sets))
+    out.set(
+      sets,
+      `All active actors together would send about ${grouped(String(orders))} orders a second: the most is ${grouped(String(most))}`,
+    );
   for (const { key, books } of spreadKeys(c)) {
     const spread = textAt(c, key);
     const who = whoHas(roster, books, spread, but);

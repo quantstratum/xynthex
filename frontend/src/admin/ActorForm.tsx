@@ -198,6 +198,7 @@ export const ActorForm = memo(function ActorForm({
     copies,
   );
   const countProblem = 'problem' in count ? count.problem : null;
+  const copiesToAdd = 'value' in count && typeof count.value === 'number' ? count.value : 1;
   const noneChosen =
     (config.type === 'relation' && relations.length === 0) ||
     (config.type === 'desk' && books.length === 0)
@@ -225,7 +226,7 @@ export const ActorForm = memo(function ActorForm({
   // Between fields, once each is right.
   const conflicts = read.some((r) => problemOf(r) !== null)
     ? new Map<string, string>()
-    : conflictsOf(roster, actor, isNew ? null : of.id);
+    : conflictsOf(roster, actor, isNew ? null : of.id, copiesToAdd);
 
   const save = async () => {
     if (busy || !edited) return;
@@ -241,8 +242,7 @@ export const ActorForm = memo(function ActorForm({
       setWrong((n) => n + 1);
       return;
     }
-    const n = 'value' in count && typeof count.value === 'number' ? count.value : 1;
-    const names = many ? freeNames(roster, actor, n) : [name];
+    const names = many ? freeNames(roster, actor, copiesToAdd) : [name];
     const ids = many ? names : freeNames(roster, actor, 1);
     const actors = isNew
       ? [

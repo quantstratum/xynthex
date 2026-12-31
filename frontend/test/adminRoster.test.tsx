@@ -12,6 +12,7 @@ import {
   freeNames,
   linesOf,
   newDesk,
+  ordersASecond,
   parse,
   shownOf,
   valueAt,
@@ -67,6 +68,8 @@ const roster = (actors: readonly Entry[] = factory, more: Partial<Roster> = {}):
   factory,
   running: { revision: '3', source: 'stored', actors: factory },
   problem: null,
+  limits: { ordersPerSecond: 7300 },
+  ordersPerSecond: { all: 1590, base: 1420 },
   ...more,
 });
 const actor = (id: number, name: string, family: Actor['family'], of?: string): Actor => ({
@@ -274,6 +277,36 @@ describe('the fields', () => {
     expect(valueAt(next, 'options.halfSpread')).toBe('0.0151');
     expect(freeNames(two, desk, 1)).toEqual(['mm-desk-2']);
     expect(freeNames(roster(), desk, 1)).toEqual(['mm-desk-1']);
+  });
+
+  it('count the orders of all the actors as the service does (P55)', () => {
+    // The numbers of crates/xynthex-scenarios/tests/roster.rs.
+    const of = (c: Config) => ordersASecond(roster(), [entry('a', c)]) - 1420;
+    expect(ordersASecond(roster(), [])).toBe(1420);
+    expect(of(withValue(maker('spot'), 'levels', 30))).toBe(60);
+    expect(of(withValue(maker('future'), 'levels', 30))).toBe(300);
+    expect(of(withValue(retail, 'meanGapNs', 50_000_000))).toBe(100);
+    const parity: Config = { type: 'parity', scanNs: 1_000_000, maxPackages: 1000 };
+    expect(of(parity)).toBe(25);
+    const desk = withValue(newDesk(['spot', 'perpetual', 'future', 'option']), 'linear.levels', 20);
+    expect(of(withValue(desk, 'options.requoteNs', 1_000_000_000))).toBe(280 + 1280);
+    expect(ordersASecond(roster(), [entry('a', desk, false)])).toBe(1420);
+  });
+
+  it('are refused when all together would send too many orders', () => {
+    const at = roster(factory, { limits: { ordersPerSecond: 1900 } });
+    const fast = withValue(retail, 'meanGapNs', 50_000_000);
+    // 1,420 of the base, 20 and 100 of the makers, 50 of the retail trader.
+    expect(conflictsOf(at, fast, null, 3).size).toBe(0);
+    expect(conflictsOf(at, fast, null, 4).get('meanGapNs')).toBe(
+      'All active actors together would send about 1,990 orders a second: the most is 1,900',
+    );
+    // Its own orders are not counted twice, and one that is off has none.
+    expect(conflictsOf(at, fast, 'retail-1').size).toBe(0);
+    const off = roster([...factory, entry('d', fast, false)], {
+      limits: { ordersPerSecond: 1600 },
+    });
+    expect(conflictsOf(off, fast, 'd').size).toBe(0);
   });
 
   it('have the quoting of the chosen books only', () => {

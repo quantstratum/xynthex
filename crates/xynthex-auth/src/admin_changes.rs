@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use xynthex_types::Decimal;
 
 /// The longest name or value it keeps, in characters: a name has 40 at most.
@@ -95,6 +95,15 @@ fn value_text(v: &Value) -> Option<String> {
     Some(short(&text, VALUE_CHARS))
 }
 
+/// The parameters inside `v`; of nothing, those of `none`.
+fn parts<'a>(v: &'a Value, none: &'a Map<String, Value>) -> Option<&'a Map<String, Value>> {
+    if v.is_null() {
+        Some(none)
+    } else {
+        v.as_object()
+    }
+}
+
 /// The parameters in which `new` is not `old`. Of an actor of another type
 /// only the type is said: it shares no parameter.
 fn differences(at: &str, old: &Value, new: &Value, found: &mut Vec<FieldChange>) {
@@ -103,9 +112,8 @@ fn differences(at: &str, old: &Value, new: &Value, found: &mut Vec<FieldChange>)
     }
     // Parameters that come or go together (the options of a market maker of
     // several books) are said one by one.
-    let none = serde_json::Map::new();
-    let parts = |v: &'_ Value| v.is_null().then_some(&none).or(v.as_object()).cloned();
-    let (Some(o), Some(n)) = (parts(old), parts(new)) else {
+    let none = Map::new();
+    let (Some(o), Some(n)) = (parts(old, &none), parts(new, &none)) else {
         found.push(FieldChange {
             key: at.to_owned(),
             old: value_text(old),
@@ -121,7 +129,7 @@ fn differences(at: &str, old: &Value, new: &Value, found: &mut Vec<FieldChange>)
     let added = n.keys().filter(|k| !o.contains_key(*k));
     for key in o.keys().chain(added) {
         if !only_type || key == "type" {
-            let of = |m: &serde_json::Map<String, Value>| m.get(key).cloned().unwrap_or_default();
+            let of = |m: &Map<String, Value>| m.get(key).cloned().unwrap_or_default();
             differences(&path(key), &of(o), &of(n), found);
         }
     }

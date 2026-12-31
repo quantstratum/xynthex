@@ -9,7 +9,8 @@ use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_scenarios::board;
 use xynthex_scenarios::rfull::{RFullConfig, initial_listing};
 use xynthex_scenarios::roster::{
-    ROSTER_FILE, RosterStore, apply, factory, keep_speed, restore_roster, stored_speed,
+    self, MAX_ORDERS, ROSTER_FILE, RosterStore, apply, factory, keep_speed, orders_a_second,
+    restore_roster, stored_speed,
 };
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::RosterRefused;
@@ -419,6 +420,118 @@ fn the_steps_of_a_package_are_the_lots_listed() {
     assert_eq!(lots(InstrumentKind::Perpetual), [Decimal::ONE]);
     let futures = lots(InstrumentKind::Future);
     assert!(!futures.is_empty() && futures.iter().all(|l| *l == Decimal::new(1, 2)));
+}
+
+/// The estimate of the orders of all the actors. The panel's test has the
+/// same numbers (frontend/test/adminRoster.test.tsx).
+#[test]
+fn the_orders_of_every_actor_are_counted() {
+    let of = |actor: Value| {
+        let one = json!([{ "id": "a", "name": "a", "enabled": true, "actor": actor }]);
+        let one: Vec<roster::Entry> = serde_json::from_value(one).unwrap();
+        orders_a_second(&one, &live()) - orders_a_second(&[], &live())
+    };
+    // Two sides of 10 levels on 7 books, and 640 series every second.
+    assert_eq!(orders_a_second(&[], &live()), 140 + 1_280);
+    let factory = serde_json::to_value(factory()).unwrap();
+    let get = |id: &str| {
+        let all = factory.as_array().unwrap();
+        all.iter().find(|a| a["id"] == id).unwrap()["actor"].clone()
+    };
+    let with = |id: &str, key: &str, v: u64| {
+        let mut a = get(id);
+        a[key] = json!(v);
+        of(a)
+    };
+    assert_eq!(with("mm-spot-2", "levels", 30), 60);
+    assert_eq!(with("mm-fut-2", "levels", 30), 300);
+    assert_eq!(with("retail-1", "meanGapNs", 50_000_000), 100);
+    let mut parity = get("arb-parity-1");
+    parity["scanNs"] = json!(1_000_000);
+    parity["maxPackages"] = json!(1_000);
+    assert_eq!(of(parity), 25);
+    let mut d = desk("d")["actor"].clone();
+    d["books"] = json!(["spot", "perpetual", "future", "option"]);
+    d["linear"]["levels"] = json!(20);
+    d["options"]["requoteNs"] = json!(1_000_000_000_u64);
+    assert_eq!(of(d), 280 + 1_280);
+    // One that is off sends none.
+    let mut off: Vec<roster::Entry> = serde_json::from_value(factory).unwrap();
+    for e in &mut off {
+        e.enabled = false;
+    }
+    assert_eq!(orders_a_second(&off, &live()), 1_420);
+    // The listing it counts on.
+    let listed = initial_listing(&live());
+    let option = |s: &xynthex_types::InstrumentKind| {
+        use xynthex_types::InstrumentKind::{Future, Perpetual, Spot};
+        !matches!(s, Spot | Perpetual | Future)
+    };
+    let series = listed.iter().filter(|(s, _)| option(&s.spec().kind));
+    let series = series.count();
+    assert_eq!(series, 640);
+}
+
+/// QA P55: more orders than the host, the disk and the verifier can take.
+#[test]
+fn actors_that_send_too_many_orders_together_are_refused() {
+    let runs = dir("orders");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let shown = store.show();
+    let now = orders_a_second(&factory(), &live());
+    assert_eq!(
+        shown["ordersPerSecond"],
+        json!({ "all": now, "base": 1_420 })
+    );
+    assert_eq!(shown["limits"]["ordersPerSecond"], json!(MAX_ORDERS));
+    // The factory roster has room for as much again.
+    assert!(now * 2 <= MAX_ORDERS, "{now}");
+    // 200 retail traders in the place of its own, with the same gap.
+    let list = shown["actors"].as_array().unwrap();
+    let with = |gap_ms: u64| -> Value {
+        let is = |a: &&Value| a["actor"]["type"] == "retail";
+        let mut all: Vec<_> = list.iter().filter(|a| !is(a)).cloned().collect();
+        let one = list.iter().find(is).unwrap();
+        for k in 0..200 {
+            let mut a = one.clone();
+            (a["id"], a["name"]) = (json!(format!("r{k}")), json!(format!("r{k}")));
+            a["actor"]["meanGapNs"] = json!(gap_ms * 1_000_000);
+            all.push(a);
+        }
+        json!(all)
+    };
+    let refused = store.keep(0, Some(with(50))).unwrap_err();
+    let RosterRefused::Invalid {
+        actor: None,
+        reason,
+    } = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        reason.starts_with("all active actors together would send about 23,")
+            && reason.ends_with(" orders a second: the most is 7,300"),
+        "{reason}"
+    );
+    // Off, they send none.
+    let mut off = with(50);
+    for a in off.as_array_mut().unwrap() {
+        a["enabled"] = json!(a["id"] == "r0" || a["actor"]["type"] != "retail");
+    }
+    store.keep(0, Some(off)).unwrap();
+    // One that 1.2.107 or 1.2.108 kept does not stop the venue: the actors
+    // of the build start, and the panel says why.
+    let text = json!({ "version": 1, "revision": 4, "actors": with(50) });
+    std::fs::write(runs.join(ROSTER_FILE), text.to_string()).unwrap();
+    let mut cfg = live();
+    let said = restore_roster(&mut cfg, &runs).unwrap();
+    assert!(said.starts_with("WARNING: the factory roster"), "{said}");
+    assert!(said.contains("orders a second: the most is"), "{said}");
+    assert_eq!(cfg, live());
+    let shown = RosterStore::open(&cfg, &runs).unwrap().show();
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(problem.contains("orders a second"), "{problem}");
+    std::fs::remove_dir_all(runs).unwrap();
 }
 
 #[test]

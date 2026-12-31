@@ -75,6 +75,22 @@ const MAX_TIME: u64 = 86_400_000_000_000;
 /// The largest order and position in lots.
 const MAX_LOTS: u64 = 1_000_000;
 const MAX_POSITION: u64 = 100_000_000;
+/// The most orders a second of all the active actors together, by the
+/// estimate of [`orders_a_second`]: past it a run falls behind the clock,
+/// and its folder and its verifier outgrow the container (the measurements
+/// are in ADR 0034).
+pub const MAX_ORDERS: u64 = 7_300;
+/// The quotes the market makers send for one order of a taker, about: they
+/// put back the levels it took. Measured by what a run writes, an order of a
+/// taker weighs as five quotes.
+const MOVED_QUOTES: u64 = 4;
+const NANOS: u64 = 1_000_000_000;
+/// Futures listed at a time.
+const FUTURES: u64 = 5;
+/// Series of options listed at a time, about (a test counts them).
+const OPTION_SERIES: u64 = 640;
+/// Seconds of a run of the hosted venue.
+const RUN_SECONDS: u64 = 1_200;
 
 /// `Decimal` as a string.
 mod text {
@@ -1025,6 +1041,114 @@ fn same_spread<'a>(actors: &'a [Entry], base: &RFullConfig) -> Option<(&'a Entry
     None
 }
 
+/// `orders` every `gap_ns`, in thousandths of an order a second.
+fn every(orders: u64, gap_ns: u64) -> u64 {
+    orders
+        .saturating_mul(1_000 * NANOS)
+        .checked_div(gap_ns)
+        .unwrap_or(u64::MAX)
+}
+
+/// The orders a second of a ladder of `levels` a side on `books` books, in
+/// thousandths: each moves with the price, which steps once a second.
+fn ladder(levels: u32, books: u64) -> u64 {
+    every(u64::from(levels).saturating_mul(2 * books), NANOS)
+}
+
+/// `n` orders of a taker every `gap_ns`, with what each makes the market
+/// makers send ([`MOVED_QUOTES`]).
+fn taken(n: u64, gap_ns: u64) -> u64 {
+    every(n.saturating_mul(1 + MOVED_QUOTES), gap_ns)
+}
+
+/// The most orders a second `kind` causes for long, in thousandths. A quote
+/// moved is an order. What a requote move saves is not taken off.
+fn orders_of(kind: &Kind) -> u64 {
+    // The packages of a run are bounded, and each leg may need a second
+    // order to close it.
+    let packages = |legs: u64, scan: u64, most: u64| {
+        taken(legs, scan).min(taken(
+            most.saturating_mul(2).saturating_mul(legs),
+            RUN_SECONDS * NANOS,
+        ))
+    };
+    match kind {
+        Kind::Maker { book, levels, .. } => {
+            let futures = matches!(book, MakerBook::Future);
+            ladder(*levels, if futures { FUTURES } else { 1 })
+        }
+        Kind::Desk {
+            books,
+            linear,
+            options,
+            ..
+        } => {
+            let of = |b: &DeskBook| match b {
+                DeskBook::Spot | DeskBook::Perpetual => 1,
+                DeskBook::Future => FUTURES,
+                DeskBook::Option => 0,
+            };
+            let linear = linear
+                .as_ref()
+                .map_or(0, |l| ladder(l.levels, books.iter().map(of).sum()));
+            let options = options
+                .as_ref()
+                .map_or(0, |o| every(2 * OPTION_SERIES, o.requote_ns));
+            linear.saturating_add(options)
+        }
+        Kind::Retail { mean_gap_ns, .. } | Kind::Value { mean_gap_ns, .. } => {
+            taken(1, *mean_gap_ns)
+        }
+        // The order and its cancel.
+        Kind::Limit { mean_gap_ns, .. } => taken(2, *mean_gap_ns),
+        // It looks at the price once a second.
+        Kind::Momentum(p) | Kind::MeanReversion(p) => taken(1, p.cooldown_ns.max(NANOS)),
+        Kind::Parity {
+            scan_ns,
+            max_packages,
+            ..
+        } => packages(3, *scan_ns, *max_packages),
+        Kind::Relation {
+            scan_ns,
+            max_packages,
+            ..
+        } => packages(2, *scan_ns, *max_packages),
+    }
+}
+
+/// The orders a second of the market makers every run of `cfg` has.
+fn orders_of_base(cfg: &RFullConfig) -> u64 {
+    let levels = cfg.market.map_or(0, |m| m.linear_ladder.levels);
+    ladder(levels, 2 + FUTURES)
+        .saturating_add(every(2 * OPTION_SERIES, cfg.requote_interval.0))
+        .div_ceil(1_000)
+}
+
+/// The orders a second of all the active actors together, those every run
+/// has included: an estimate from above, to compare with [`MAX_ORDERS`].
+#[must_use]
+pub fn orders_a_second(actors: &[Entry], base: &RFullConfig) -> u64 {
+    actors
+        .iter()
+        .filter(|e| e.enabled)
+        .fold(0_u64, |n, e| n.saturating_add(orders_of(&e.actor)))
+        .div_ceil(1_000)
+        .saturating_add(orders_of_base(base))
+}
+
+/// `n` with a comma every three digits.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (left, c) in (1..=digits.len()).rev().zip(digits.chars()) {
+        out.push(c);
+        if left > 1 && left % 3 == 1 {
+            out.push(',');
+        }
+    }
+    out
+}
+
 /// Checks a roster and gives the scenario it makes of `base`.
 ///
 /// # Errors
@@ -1073,6 +1197,17 @@ pub fn apply(actors: &[Entry], base: &RFullConfig) -> Result<RFullConfig, Roster
             ));
         }
         check(&e.actor).map_err(|reason| invalid(Some(e), reason))?;
+    }
+    let orders = orders_a_second(actors, base);
+    if orders > MAX_ORDERS {
+        let (orders, most) = (grouped(orders), grouped(MAX_ORDERS));
+        return Err(invalid(
+            None,
+            format!(
+                "all active actors together would send about {orders} orders a second: \
+                 the most is {most}"
+            ),
+        ));
     }
     population(actors)
         .onto(base)
@@ -1531,6 +1666,16 @@ impl RosterStore {
                 "desks": MAX_ROSTER_DESKS,
                 "retail": MAX_RETAIL,
                 "others": MAX_OTHERS,
+                "ordersPerSecond": MAX_ORDERS,
+            },
+            // An estimate, of the next run; `base` is the part of the
+            // makers every run has.
+            "ordersPerSecond": {
+                "all": orders_a_second(
+                    kept.actors.as_deref().unwrap_or(&self.factory),
+                    &self.base,
+                ),
+                "base": orders_of_base(&self.base),
             },
         })
     }
