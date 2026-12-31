@@ -128,10 +128,17 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
         ("arb-parity-1", "package", json!("9999999999999999")),
         ("arb-relation-1", "ordersNs", json!(0)),
         ("value-1", "exitBps", json!(9)),
+        ("arb-parity-1", "scanNs", json!(0)),
+        ("arb-parity-1", "scanNs", json!(999_999)),
+        ("arb-relation-1", "scanNs", json!(0)),
+        ("arb-relation-1", "scanNs", json!(999_999)),
+        ("arb-relation-1", "scanNs", json!(86_400_000_000_001_u64)),
+        ("arb-parity-1", "tau", json!("-0.01")),
+        ("arb-relation-1", "tau", json!("-0.01")),
+        ("arb-relation-1", "tau", json!("1000000.01")),
     ] {
         assert_eq!(set(id, field, value).0, id, "{field}");
     }
-    // Rules over several actors name none.
     let spread = all
         .as_array()
         .unwrap()
@@ -140,10 +147,16 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
         .unwrap();
     let spread = spread["actor"]["halfSpread"].clone();
     let twins = set("mm-spot-3", "halfSpread", spread);
+    assert_eq!(twins.0, "mm-spot-3");
+    assert!(twins.1.contains("mm-spot-2 has the same one"), "{twins:?}");
+    let base = set("mm-perp-2", "halfSpread", json!("0.0001"));
+    assert_eq!(base.0, "mm-perp-2");
     assert!(
-        twins.1.contains("half spread") || twins.0 == "mm-spot-3",
-        "{twins:?}"
+        base.1
+            .contains("1 bps is the one of the market maker every run has"),
+        "{base:?}"
     );
+    // Rules over several actors name none.
     let quiet = refused(&|a| {
         for x in a.as_array_mut().unwrap() {
             if x["actor"]["type"] == "retail" {
@@ -156,6 +169,19 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
     assert!(name.1.starts_with("name"), "{name:?}");
     refused(&|a| at(a, "limit-1")["extra"] = json!(1));
     assert!(!runs.join(ROSTER_FILE).exists(), "a refusal writes nothing");
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+#[test]
+fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
+    let runs = dir("bounds");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let mut all = store.show()["actors"].clone();
+    for id in ["arb-parity-1", "arb-relation-1"] {
+        at(&mut all, id)["actor"]["scanNs"] = json!(1_000_000);
+        at(&mut all, id)["actor"]["tau"] = json!("1000000");
+    }
+    store.keep(0, Some(all)).unwrap();
     std::fs::remove_dir_all(runs).unwrap();
 }
 
@@ -187,10 +213,22 @@ fn a_damaged_file_starts_the_factory_roster_and_says_so() {
 #[test]
 fn the_speed_is_kept_within_its_bounds() {
     let runs = dir("speed");
-    assert_eq!(stored_speed(&runs), None);
+    assert_eq!(stored_speed(&runs), Ok(None));
     keep_speed(&runs, Decimal::new(5, 1));
-    assert_eq!(stored_speed(&runs), Some(Decimal::new(5, 1)));
+    assert_eq!(stored_speed(&runs), Ok(Some(Decimal::new(5, 1))));
     keep_speed(&runs, Decimal::from(500));
-    assert_eq!(stored_speed(&runs), Some(Decimal::new(5, 1)));
+    assert_eq!(stored_speed(&runs), Ok(Some(Decimal::new(5, 1))));
+    // A file that cannot be used says why.
+    for (text, why) in [
+        ("{", "damaged"),
+        (r#"{"version":1}"#, "damaged"),
+        (r#"{"version":1,"k":"fast"}"#, "damaged"),
+        (r#"{"version":2,"k":"1"}"#, "another version"),
+        (r#"{"version":1,"k":"500"}"#, "out of its range"),
+    ] {
+        std::fs::write(runs.join("speed.json"), text).unwrap();
+        let said = stored_speed(&runs).unwrap_err();
+        assert!(said.contains(why), "{text}: {said}");
+    }
     std::fs::remove_dir_all(runs).unwrap();
 }
