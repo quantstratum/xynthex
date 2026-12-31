@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.106] - 2026-12-31
+
 ### Added
 
 - Admin panel (ADR 0033, second part): Overview, Actors, Accounts and Run control, read every two seconds. They show the
