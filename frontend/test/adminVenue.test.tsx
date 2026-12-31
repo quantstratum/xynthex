@@ -238,7 +238,7 @@ describe('the accounts', () => {
     const drawer = within(screen.getByRole('complementary'));
     const position = await drawer.findByText('XYZ-PERP · Short');
     expect(position.parentElement?.textContent).toBe(
-      'XYZ-PERP · Short-3.10Entry 1,001.50 · uPnL -12.50',
+      'XYZ-PERP · Short-3.10Entry 1,001.50uPnL -12.50',
     );
     drawer.getByText('1,234,567.89 USDC');
     const fact = (name: string) => drawer.getByText(name).parentElement?.textContent;
@@ -263,7 +263,7 @@ describe('the accounts', () => {
     await u.click(screen.getByRole('button', { name: '100001' }));
     const drawer = within(screen.getByRole('complementary'));
     const long = await drawer.findByText('XYZ-PERP · Long');
-    expect(long.parentElement?.textContent).toBe('XYZ-PERP · Long+5.00Entry 1,000.00 · uPnL —');
+    expect(long.parentElement?.textContent).toBe('XYZ-PERP · Long+5.00Entry 1,000.00uPnL —');
     expect(drawer.getByText('XYZ-PERP · Short').parentElement?.textContent).toContain('-5.00');
   });
 

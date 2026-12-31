@@ -38,6 +38,9 @@ const since = (id: string): number | null => {
   return secs === null ? null : Math.floor(Date.now() / 1000) - secs;
 };
 
+/** The look of a value: none, or one too long for a line. */
+const cell = (text: string) => (text === '' ? styles.none : text.length > 30 ? styles.wrap : '');
+
 function Result({ of }: { of: string }) {
   if (of === 'ok') return <span className={`${ui.badge} ${styles.badgeOk}`}>OK</span>;
   // Its answer would be here in its place: nobody recorded one.
@@ -238,15 +241,12 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                       {e.target === '' ? e.action : `${e.action} · ${e.target}`}
                     </td>
                     <td
-                      className={`${ui.text} ${ui.secondary} ${e.before === '' ? styles.none : ''}`}
+                      className={`${ui.text} ${ui.secondary} ${cell(e.before)}`}
                       data-label="Before"
                     >
                       {e.before === '' ? '—' : e.before}
                     </td>
-                    <td
-                      className={`${ui.text} ${e.after === '' ? styles.none : ''}`}
-                      data-label="After"
-                    >
+                    <td className={`${ui.text} ${cell(e.after)}`} data-label="After">
                       {e.after === '' ? '—' : e.after}
                     </td>
                     <td

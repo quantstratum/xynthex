@@ -318,8 +318,10 @@ const Held = ({ of }: { of: Position }) => (
   <>
     <Net of={of.quantity} />
     <div className={`${ui.caption} ${ui.muted}`}>
-      {`Entry ${of.entryPrice === null ? '—' : money(of.entryPrice)} · uPnL `}
-      {of.upnl === null ? '—' : <Pnl of={of.upnl} />}
+      {`Entry ${of.entryPrice === null ? '—' : money(of.entryPrice)}`}
+    </div>
+    <div className={`${ui.caption} ${ui.muted}`}>
+      uPnL {of.upnl === null ? '—' : <Pnl of={of.upnl} />}
     </div>
   </>
 );
