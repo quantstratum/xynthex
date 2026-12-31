@@ -511,6 +511,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
         let size = cfg.market.map_or(c.size, |m| m.linear_size.of(c.book));
         seen.push((c.book, 1));
         all.push(Actor {
+            entry: None,
             id: nth(LMM_FIRST, n),
             name: maker_name(c.book, 0),
             family: Family::MarketMaker,
@@ -538,6 +539,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
             s.1 - 1
         });
         all.push(Actor {
+            entry: None,
             id,
             name: maker_name(book, n),
             family: Family::MarketMaker,
@@ -559,6 +561,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
     let o = params.options;
     for n in 0..cfg.options_mms {
         all.push(Actor {
+            entry: None,
             id: OMM_FIRST + n,
             name: format!("mm-options-{}", n + 1),
             family: Family::MarketMaker,
@@ -578,6 +581,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
     }
     if cfg.arbitrageur {
         all.push(Actor {
+            entry: None,
             id: ARB,
             name: "arb-parity-base".to_owned(),
             family: Family::Arbitrageur,
@@ -592,6 +596,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
     }
     if cfg.relation_arb.is_some() {
         all.push(Actor {
+            entry: None,
             id: RELARB,
             name: "arb-relation-base".to_owned(),
             family: Family::Arbitrageur,
@@ -617,6 +622,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
         ];
         params.extend(latencies(&p.latency));
         all.push(Actor {
+            entry: None,
             id: nth(PARITY_FIRST, n),
             name: format!("arb-parity-{}", n + 1),
             family: Family::Arbitrageur,
@@ -637,6 +643,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
         params.extend(latencies(&r.latency));
         let names: Vec<_> = r.relations.iter().map(|x| relation_name(*x)).collect();
         all.push(Actor {
+            entry: None,
             id: nth(RELATION_FIRST, n),
             name: format!("arb-relation-{}", n + 1),
             family: Family::Arbitrageur,
@@ -648,6 +655,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
     let traders = usize::try_from(noise).unwrap_or(usize::MAX);
     for (n, s) in t.noise.iter().take(traders).enumerate() {
         all.push(Actor {
+            entry: None,
             id: nth(NOISE_FIRST, n),
             name: format!("retail-{}", n + 1),
             family: Family::Retail,
@@ -671,6 +679,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
             Signal::MeanReversion => ("Mean reversion", "reversion"),
         };
         all.push(Actor {
+            entry: None,
             id: nth(SIGNAL_FIRST, n),
             name: format!("{name}-{}", n + 1),
             family: Family::Taker,
@@ -688,6 +697,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
     }
     for (n, l) in t.limit.iter().enumerate() {
         all.push(Actor {
+            entry: None,
             id: nth(LIMIT_FIRST, n),
             name: format!("limit-{}", n + 1),
             family: Family::Taker,
@@ -716,6 +726,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
     for (n, v) in t.value.iter().enumerate() {
         let c = &v.config;
         all.push(Actor {
+            entry: None,
             id: nth(VALUE_FIRST, n),
             name: format!("value-{}", n + 1),
             family: Family::Taker,

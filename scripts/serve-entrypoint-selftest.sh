@@ -188,11 +188,16 @@ check_shell() {
 
     # --- Exit codes: failures in a row end it. ------------------------
     rm -f "$work"/conf.*
+    echo '{ "version": 1, "revision": 1, "actors": null }' > "$runs/roster.json"
     entry_bg "$shell" STUB_CODE=1 XYNTHEX_MAX_FAILURES=2
     st=0
     wait_for 20 "$pid" || st=$?
     [ "$st" -eq 1 ] || fail "two failed runs in a row: exit $st, not 1"
     grep -q "exited 1 (2 in a row)" "$work/err" || fail "the failures are not counted"
+    # The second one sets the stored roster aside.
+    [ ! -e "$runs/roster.json" ] || fail "the roster of two failed runs was kept"
+    [ -f "$runs/roster.json.bad" ] || fail "the roster of two failed runs was not set aside"
+    rm -f "$runs/roster.json.bad"
     # A run that exits 0 is no failure (bash as sh once counted 127).
     entry_bg "$shell" XYNTHEX_ONCE=1
     wait_for 20 "$pid" || fail "a clean pass exited $?"

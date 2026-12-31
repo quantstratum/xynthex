@@ -836,13 +836,12 @@ impl TakerProfile {
         let packages = |m: u64| (1..=MAX_PACKAGES).contains(&m);
         let day = SimDuration(86_400 * SEC);
         for p in &self.parity {
-            let tenths = p.package * Decimal::TEN;
             if usize::from(p.rank) >= FUTURES
                 || p.tau < Decimal::ZERO
                 || p.tau > Decimal::from(1_000_000)
                 || p.package <= Decimal::ZERO
                 || p.package > Decimal::ONE_HUNDRED
-                || tenths.fract() != Decimal::ZERO
+                || (p.package * Decimal::TEN).fract() != Decimal::ZERO
                 || p.deadline.0 == 0
                 || p.deadline > day
                 || p.scan > day

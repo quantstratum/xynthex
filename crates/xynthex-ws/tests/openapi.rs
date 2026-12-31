@@ -15,9 +15,10 @@ use std::path::PathBuf;
 /// The routes of the router that the document leaves out on purpose: the
 /// WebSocket upgrade (documented with the WebSocket API) and the
 /// operator's run control and account administration.
-const NOT_DOCUMENTED: [&str; 8] = [
+const NOT_DOCUMENTED: [&str; 9] = [
     "/api/v1/admin/state",
     "/api/v1/admin/accounts/{id}",
+    "/api/v1/admin/roster",
     "/ws",
     "/api/v1/run/speed",
     "/api/v1/run/stop",

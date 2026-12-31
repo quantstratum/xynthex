@@ -1,0 +1,198 @@
+//! The stored roster (ADR 0033 section 3).
+#![allow(clippy::unwrap_used, reason = "a test")]
+
+use serde_json::{Value, json};
+use xynthex_scenarios::board;
+use xynthex_scenarios::rfull::RFullConfig;
+use xynthex_scenarios::roster::{
+    ROSTER_FILE, RosterStore, apply, factory, keep_speed, restore_roster, stored_speed,
+};
+use xynthex_types::Decimal;
+use xynthex_ws::RosterRefused;
+
+fn live() -> RFullConfig {
+    RFullConfig::live_market(7, 60)
+}
+
+fn dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("xynthex-roster-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn at<'a>(actors: &'a mut Value, id: &str) -> &'a mut Value {
+    let list = actors.as_array_mut().unwrap();
+    list.iter_mut().find(|a| a["id"] == id).unwrap()
+}
+
+#[test]
+fn the_factory_roster_is_the_live_market() {
+    let actors = factory();
+    // The base makers, the options maker and the base arbitrageur are not
+    // in it; a maker of the futures is five agents.
+    assert_eq!(actors.len(), 3 + 3 + 6 + 8 + 46 + 18);
+    assert_eq!(apply(&actors, &live()).unwrap(), live());
+    // As text too: what the file keeps is what the run gets.
+    let text = serde_json::to_string(&actors).unwrap();
+    let back: Vec<_> = serde_json::from_str(&text).unwrap();
+    assert_eq!(apply(&back, &live()).unwrap(), live());
+}
+
+#[test]
+fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
+    let runs = dir("next");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let shown = store.show();
+    assert_eq!(
+        (&shown["revision"], &shown["source"]),
+        (&json!("0"), &json!("factory"))
+    );
+    let mut actors = shown["actors"].clone();
+    at(&mut actors, "mm-spot-2")["enabled"] = json!(false);
+    at(&mut actors, "mm-fut-3")["name"] = json!("deep");
+    at(&mut actors, "retail-1")["enabled"] = json!(false);
+    at(&mut actors, "arb-parity-1")["actor"]["tau"] = json!("0.02");
+    let kept = store.keep(0, Some(actors)).unwrap();
+    assert_eq!(
+        (&kept["revision"], &kept["source"]),
+        (&json!("1"), &json!("stored"))
+    );
+    assert_eq!(kept["running"]["source"], "factory");
+
+    let mut next = live();
+    assert_eq!(
+        restore_roster(&mut next, &runs).unwrap(),
+        "roster of revision 1"
+    );
+    let (m, t) = (next.market.unwrap(), next.takers.clone().unwrap());
+    assert_eq!(m.linear_makers.spot.as_slice().len(), 2);
+    assert_eq!((t.noise.len(), next.noise_traders), (45, 45));
+    assert_eq!(t.parity[0].tau, Decimal::new(2, 2));
+    next.validate_serve().unwrap();
+
+    let store = RosterStore::open(&next, &runs).unwrap();
+    assert_eq!(
+        store.show()["running"],
+        json!({ "revision": "1", "source": "stored" })
+    );
+    let mut seen = board::actors(&next);
+    store.name(&mut seen, &next);
+    let named = |id: &str| -> Vec<&str> {
+        let of = seen.iter().filter(|a| a.entry.as_deref() == Some(id));
+        of.map(|a| a.name.as_str()).collect()
+    };
+    assert_eq!(
+        named("mm-fut-3"),
+        ["deep.f1", "deep.f2", "deep.f3", "deep.f4", "deep.f5"]
+    );
+    assert_eq!(named("retail-2"), ["retail-2"]);
+    assert_eq!(named("mm-spot-3"), ["mm-spot-3"]);
+    assert!(named("retail-1").is_empty());
+    // Every actor but the nine that every run has is in the roster.
+    assert_eq!(seen.iter().filter(|a| a.entry.is_none()).count(), 9);
+
+    // Another administrator read revision 0.
+    assert_eq!(store.keep(0, None), Err(RosterRefused::Stale));
+    let back = store.keep(1, None).unwrap();
+    assert_eq!(
+        (&back["revision"], &back["source"]),
+        (&json!("2"), &json!("factory"))
+    );
+    let mut after = live();
+    assert_eq!(restore_roster(&mut after, &runs), None);
+    assert_eq!(after, live());
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+#[test]
+fn a_roster_that_cannot_run_is_refused_by_name() {
+    let runs = dir("refused");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let all = store.show()["actors"].clone();
+    let refused = |change: &dyn Fn(&mut Value)| {
+        let mut actors = all.clone();
+        change(&mut actors);
+        match store.keep(0, Some(actors)) {
+            Err(RosterRefused::Invalid { actor, reason }) => (actor.unwrap_or_default(), reason),
+            other => panic!("{other:?}"),
+        }
+    };
+    let set = |id: &'static str, field: &'static str, value: Value| {
+        refused(&move |a| at(a, id)["actor"][field] = value.clone())
+    };
+    for (id, field, value) in [
+        ("mm-spot-2", "levels", json!(500)),
+        ("retail-1", "meanGapNs", json!(1)),
+        ("retail-1", "option", json!(1_000)),
+        ("limit-1", "bandBps", json!(501)),
+        ("arb-parity-1", "package", json!("0.05")),
+        ("arb-parity-1", "package", json!("9999999999999999")),
+        ("arb-relation-1", "ordersNs", json!(0)),
+        ("value-1", "exitBps", json!(9)),
+    ] {
+        assert_eq!(set(id, field, value).0, id, "{field}");
+    }
+    // Rules over several actors name none.
+    let spread = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "mm-spot-2")
+        .unwrap();
+    let spread = spread["actor"]["halfSpread"].clone();
+    let twins = set("mm-spot-3", "halfSpread", spread);
+    assert!(
+        twins.1.contains("half spread") || twins.0 == "mm-spot-3",
+        "{twins:?}"
+    );
+    let quiet = refused(&|a| {
+        for x in a.as_array_mut().unwrap() {
+            if x["actor"]["type"] == "retail" {
+                x["enabled"] = json!(false);
+            }
+        }
+    });
+    assert!(quiet.1.contains("retail"), "{quiet:?}");
+    let name = refused(&|a| at(a, "limit-1")["name"] = json!("limit-2"));
+    assert!(name.1.starts_with("name"), "{name:?}");
+    refused(&|a| at(a, "limit-1")["extra"] = json!(1));
+    assert!(!runs.join(ROSTER_FILE).exists(), "a refusal writes nothing");
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+#[test]
+fn a_damaged_file_starts_the_factory_roster_and_says_so() {
+    let runs = dir("damaged");
+    let path = runs.join(ROSTER_FILE);
+    let invalid = json!({ "version": 1, "revision": 4, "actors": [] }).to_string();
+    for text in ["{", r#"{"version":2,"revision":1,"actors":null}"#, &invalid] {
+        std::fs::write(&path, text).unwrap();
+        let mut cfg = live();
+        let said = restore_roster(&mut cfg, &runs).unwrap();
+        assert!(said.starts_with("WARNING"), "{said}");
+        assert_eq!(cfg, live());
+        let shown = RosterStore::open(&cfg, &runs).unwrap().show();
+        assert!(shown["problem"].is_string(), "{text}");
+        assert_eq!(shown["running"]["source"], "factory");
+    }
+    std::fs::rename(&path, runs.join("roster.json.bad")).unwrap();
+    let shown = RosterStore::open(&live(), &runs).unwrap().show();
+    assert!(shown["problem"].as_str().unwrap().contains("set aside"));
+    // Another population is not replaced.
+    let mut plain = RFullConfig::seconds(7, 60);
+    assert_eq!(restore_roster(&mut plain, &runs), None);
+    assert!(RosterStore::open(&plain, &runs).is_none());
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+#[test]
+fn the_speed_is_kept_within_its_bounds() {
+    let runs = dir("speed");
+    assert_eq!(stored_speed(&runs), None);
+    keep_speed(&runs, Decimal::new(5, 1));
+    assert_eq!(stored_speed(&runs), Some(Decimal::new(5, 1)));
+    keep_speed(&runs, Decimal::from(500));
+    assert_eq!(stored_speed(&runs), Some(Decimal::new(5, 1)));
+    std::fs::remove_dir_all(runs).unwrap();
+}

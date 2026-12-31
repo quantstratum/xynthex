@@ -148,6 +148,43 @@ pub trait RunControl: Send + Sync + 'static {
         _until: Option<u64>,
     ) {
     }
+
+    /// The roster of actors of the next run (ADR 0033 section 3), the one
+    /// of the build and which one this run has; `None` when the run's
+    /// population is not one a roster replaces.
+    fn roster(&self) -> Option<Value> {
+        None
+    }
+
+    /// Keeps `actors` for the next runs, or the roster of the build for
+    /// `None`, when `revision` is still the one kept. Returns the roster as
+    /// [`RunControl::roster`] does. It needs no live run.
+    ///
+    /// # Errors
+    ///
+    /// [`RosterRefused`].
+    fn set_roster(&self, _revision: u64, _actors: Option<Value>) -> Result<Value, RosterRefused> {
+        Err(RosterRefused::Unsupported)
+    }
+}
+
+/// Why a roster was not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RosterRefused {
+    /// This run has no roster (HTTP 404).
+    Unsupported,
+    /// Another change came first (HTTP 409).
+    Stale,
+    /// The venue cannot run it (HTTP 400).
+    Invalid {
+        /// The id of the actor at fault, when it is one.
+        actor: Option<String>,
+        /// What is wrong.
+        reason: String,
+    },
+    /// The file was not written (HTTP 500).
+    NotSaved,
 }
 
 /// Why a run control was not queued.
@@ -483,6 +520,12 @@ impl WsServer {
                         .route("/api/v1/run/stop", axum::routing::post(rest_stop))
                         .route("/api/v1/admin/state", get(rest_admin_state))
                         .route("/api/v1/admin/accounts/{id}", get(rest_admin_account))
+                        .route(
+                            "/api/v1/admin/roster",
+                            get(rest_admin_roster)
+                                .put(rest_admin_set_roster)
+                                .layer(axum::extract::DefaultBodyLimit::max(1 << 20)),
+                        )
                         .route(
                             "/api/v1/admin/account/open",
                             axum::routing::post(rest_admin_account_open),
@@ -3251,6 +3294,70 @@ async fn rest_admin_account(
         || error(StatusCode::NOT_FOUND, S1::Unsupported.name()),
         |a| axum::Json(json!({ "account": a, "positions": a.lines })).into_response(),
     )
+}
+
+/// `GET /api/v1/admin/roster`: the roster of actors of the next run (ADR
+/// 0033 section 3).
+async fn rest_admin_roster(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    match operator_control(&s, &headers) {
+        Ok(c) => c.roster().map_or_else(
+            || error(StatusCode::NOT_FOUND, S1::Unsupported.name()),
+            |r| axum::Json(r).into_response(),
+        ),
+        Err(e) => *e,
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RosterBody {
+    revision: String,
+    actors: Option<Value>,
+}
+
+/// `PUT /api/v1/admin/roster`: keeps it for the next runs; `actors` null
+/// goes back to the roster of the build.
+async fn rest_admin_set_roster(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let control = match operator_control(&s, &headers) {
+        Ok(c) => c,
+        Err(e) => return *e,
+    };
+    let refused = |status, reason: &str, actor: Option<String>| {
+        (
+            status,
+            axum::Json(json!({ "error": reason, "actor": actor })),
+        )
+            .into_response()
+    };
+    let Ok(req) = serde_json::from_slice::<RosterBody>(&body) else {
+        return refused(StatusCode::BAD_REQUEST, "a revision and its actors", None);
+    };
+    let Ok(revision) = req.revision.parse::<u64>() else {
+        return refused(StatusCode::BAD_REQUEST, "revision", None);
+    };
+    // The check of the population and the write take a moment.
+    let kept = tokio::task::spawn_blocking(move || control.set_roster(revision, req.actors)).await;
+    match kept.unwrap_or(Err(RosterRefused::NotSaved)) {
+        Ok(r) => axum::Json(r).into_response(),
+        Err(RosterRefused::Unsupported) => error(StatusCode::NOT_FOUND, S1::Unsupported.name()),
+        Err(RosterRefused::Stale) => refused(
+            StatusCode::CONFLICT,
+            "the roster changed since it was read",
+            None,
+        ),
+        Err(RosterRefused::Invalid { actor, reason }) => {
+            refused(StatusCode::BAD_REQUEST, &reason, actor)
+        }
+        Err(RosterRefused::NotSaved) => refused(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the roster was not saved",
+            None,
+        ),
+    }
 }
 
 /// `POST /api/v1/admin/account/open`: operator-authenticated dynamic account

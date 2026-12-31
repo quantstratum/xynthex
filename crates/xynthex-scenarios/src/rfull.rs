@@ -640,7 +640,7 @@ impl MakerLayout {
     }
 
     /// Its own rules (see [`MarketProfile::validate`]).
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let unit = |d: Decimal| d > Decimal::ZERO && d < Decimal::ONE;
         let ms = 1_000_000;
         // The fractions first: the sums below then stay far from an

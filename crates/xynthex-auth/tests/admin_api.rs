@@ -140,6 +140,8 @@ fn routes() -> Vec<(Method, String)> {
         (Method::GET, "/accounts/7".to_owned()),
         (Method::POST, "/run/speed".to_owned()),
         (Method::POST, "/run/stop".to_owned()),
+        (Method::GET, "/roster".to_owned()),
+        (Method::PUT, "/roster".to_owned()),
     ];
     for what in ["reset-password", "disable", "enable", "close-sessions"] {
         all.push((Method::POST, format!("/administrators/x/{what}")));
@@ -153,6 +155,7 @@ fn body_for(path: &str) -> Option<Value> {
         "/password" => Some(json!({ "current": FIRST, "new": OWN })),
         "/administrators" => Some(json!({ "username": "night" })),
         "/run/speed" => Some(json!({ "speed": "2" })),
+        "/roster" => Some(json!({ "revision": "0", "actors": null })),
         _ => None,
     }
 }
@@ -455,6 +458,21 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
         };
         (code, axum::Json(json!({ "accepted": true })))
     }
+    async fn kept() -> axum::Json<Value> {
+        let one = json!([{ "id": "a", "name": "first", "enabled": true }]);
+        axum::Json(json!({ "revision": "3", "actors": one, "factory": one }))
+    }
+    async fn keep(axum::Json(v): axum::Json<Value>) -> (StatusCode, axum::Json<Value>) {
+        if v["revision"] != "3" {
+            let said = json!({ "error": "the roster changed since it was read", "actor": null });
+            return (StatusCode::CONFLICT, axum::Json(said));
+        }
+        if v["actors"][0]["enabled"] == "odd" {
+            let said = json!({ "error": "enabled", "actor": "a" });
+            return (StatusCode::BAD_REQUEST, axum::Json(said));
+        }
+        (StatusCode::OK, axum::Json(json!({ "revision": "4" })))
+    }
     let sent = Sent::default();
     let app = axum::Router::new()
         .route(
@@ -474,6 +492,7 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
         )
         .route("/api/v1/run/speed", post(change))
         .route("/api/v1/run/stop", post(change))
+        .route("/api/v1/admin/roster", get(kept).put(keep))
         .with_state(sent.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -591,4 +610,48 @@ async fn a_change_of_the_run_is_recorded_before_and_after() {
         ["Change speed", "r-1", "1x", "2x", "requested"],
     ];
     assert_eq!(log, want);
+}
+
+#[tokio::test]
+async fn a_change_of_the_actors_is_recorded_with_what_changed() {
+    let (serve, _) = fake_serve().await;
+    let site = spawn_with(true, Some(serve)).await;
+    let me = site.ready().await;
+    let r = site.send(Method::GET, "/roster", &me, None).await;
+    assert_eq!(body(r).await["revision"], "3");
+    let change = |revision: &str, enabled: Value| {
+        let actors = json!([{ "id": "a", "name": "first", "enabled": enabled }]);
+        Some(json!({ "revision": revision, "actors": actors }))
+    };
+    for (sent, status, said) in [
+        (
+            change("2", json!(false)),
+            StatusCode::CONFLICT,
+            json!({ "error": "the roster changed since it was read", "actor": null }),
+        ),
+        (
+            change("3", json!("odd")),
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "enabled", "actor": "a" }),
+        ),
+        (
+            change("3", json!(false)),
+            StatusCode::OK,
+            json!({ "revision": "4" }),
+        ),
+    ] {
+        let r = site.send(Method::PUT, "/roster", &me, sent).await;
+        assert_eq!(r.status(), status);
+        assert_eq!(body(r).await, said);
+    }
+    let log = body(site.send(Method::GET, "/audit", &me, None).await).await;
+    let last = &log["entries"][0];
+    assert_eq!(
+        (&last["area"], &last["target"], &last["result"]),
+        (&json!("actors"), &json!("deactivated first"), &json!("ok"))
+    );
+    assert_eq!(
+        (&last["before"], &last["after"]),
+        (&json!("revision 3"), &json!("revision 4"))
+    );
 }

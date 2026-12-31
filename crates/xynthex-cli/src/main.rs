@@ -360,6 +360,20 @@ fn serve(config: &Path) -> ExitCode {
             }
         }
     }
+    // What an administrator left for every run (ADR 0033): the roster of
+    // actors and the speed.
+    let runs = cfg.continuity.accounts.as_deref().and_then(Path::parent);
+    if let Some(runs) = runs.map(Path::to_owned) {
+        if let Some(said) = xynthex_scenarios::roster::restore_roster(&mut cfg.scenario, &runs) {
+            eprintln!("serve: {said}");
+        }
+        if let Some(k) = xynthex_scenarios::roster::stored_speed(&runs)
+            && let Ok(speed) = xynthex_driver::scheduler::Speed::new(k)
+        {
+            cfg.speed = speed;
+            eprintln!("serve: speed {k}, kept from an earlier run");
+        }
+    }
     // The accounts opened during earlier runs (ADR 0019): declared from
     // this run's start, so a client that reconnects with its token finds
     // its account, its account view and its collateral views.

@@ -382,6 +382,12 @@ JSON
                 mv -f -- "$runs/account_carry.json" "$runs/account_carry.json.bad"
             fi
         fi
+        # So would a stored roster of actors (ADR 0033): the second failure in
+        # a row sets it aside, and the next run has the factory roster.
+        if [ "$failures" -ge 2 ] && [ -f "$runs/roster.json" ]; then
+            mv -f -- "$runs/roster.json" "$runs/roster.json.bad"
+            echo "serve-entrypoint: WARNING: $failures runs in a row failed: roster.json moved to roster.json.bad, the next run starts with the factory roster" >&2
+        fi
         [ "$failures" -lt "$max_failures" ] || exit 1
     fi
     [ -z "$once" ] || break
