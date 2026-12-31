@@ -368,7 +368,7 @@ describe('the page', () => {
     const it = page();
     await typeLevels('48');
     expect(row('mm-spot-2').getByText('Unsaved changes')).toBeDefined();
-    const levels = () => screen.getByLabelText<HTMLInputElement>('Levels a side').value;
+    const levels = () => screen.getByLabelText<HTMLInputElement>(/^Levels a side/).value;
     await userEvent.click(screen.getByRole('button', { name: 'mm-fut-2.f1' }));
     expect(levels()).toBe('10');
     await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
