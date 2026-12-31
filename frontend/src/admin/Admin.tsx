@@ -5,6 +5,7 @@ import { loopTab } from '../ui/popover';
 import ui from '../ui/ui.module.css';
 import { AdminError, messageOf, readSession, signOut, stayActive, type AdminSession } from './api';
 import { Accounts } from './Accounts';
+import type { Drafts } from './ActorForm';
 import { Actors } from './Actors';
 import { Administrators } from './Administrators';
 import { AuditLog } from './AuditLog';
@@ -210,6 +211,7 @@ function Panel({
   const [visit, setVisit] = useState(0);
   const [menu, setMenu] = useState(false);
   const [notOut, setNotOut] = useState(false);
+  const [drafts, setDrafts] = useState<Drafts>(new Map());
   /** The run the dialog asks about: the next one is another. */
   const [stopping, setStopping] = useState<Run | null>(null);
   const lastActive = useRef(nowSecs() - ACTIVE_SECS);
@@ -271,12 +273,17 @@ function Panel({
     const timer = setInterval(check, CHECK_MS);
     window.addEventListener('click', active);
     window.addEventListener('keydown', active);
+    // Reading a long page is using it.
+    window.addEventListener('wheel', active, { passive: true });
+    window.addEventListener('touchmove', active, { passive: true });
     window.addEventListener('hashchange', onHash);
     document.addEventListener('visibilitychange', check);
     return () => {
       clearInterval(timer);
       window.removeEventListener('click', active);
       window.removeEventListener('keydown', active);
+      window.removeEventListener('wheel', active);
+      window.removeEventListener('touchmove', active);
       window.removeEventListener('hashchange', onHash);
       document.removeEventListener('visibilitychange', check);
     };
@@ -405,7 +412,9 @@ function Panel({
             </p>
           )}
           {section === 'overview' && <Overview live={live} />}
-          {section === 'actors' && <Actors live={live} onError={onError} />}
+          {section === 'actors' && (
+            <Actors live={live} drafts={drafts} onDrafts={setDrafts} onError={onError} />
+          )}
           {section === 'accounts' && <Accounts live={live} onError={onError} />}
           {section === 'run' && <RunControl live={live} onError={onError} onStop={askStop} />}
           {section === 'administrators' && (

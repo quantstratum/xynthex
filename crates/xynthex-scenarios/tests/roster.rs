@@ -2,12 +2,16 @@
 #![allow(clippy::unwrap_used, reason = "a test")]
 
 use serde_json::{Value, json};
+use xynthex_core::sessions::ExternalAccount;
+use xynthex_core::venue::{CarryIn, CarryLegsIn, CarrySettled};
+use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
+use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_scenarios::board;
 use xynthex_scenarios::rfull::RFullConfig;
 use xynthex_scenarios::roster::{
     ROSTER_FILE, RosterStore, apply, factory, keep_speed, restore_roster, stored_speed,
 };
-use xynthex_types::Decimal;
+use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::RosterRefused;
 
 fn live() -> RFullConfig {
@@ -128,10 +132,17 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
         ("arb-parity-1", "package", json!("9999999999999999")),
         ("arb-relation-1", "ordersNs", json!(0)),
         ("value-1", "exitBps", json!(9)),
+        ("arb-parity-1", "scanNs", json!(0)),
+        ("arb-parity-1", "scanNs", json!(999_999)),
+        ("arb-relation-1", "scanNs", json!(0)),
+        ("arb-relation-1", "scanNs", json!(999_999)),
+        ("arb-relation-1", "scanNs", json!(86_400_000_000_001_u64)),
+        ("arb-parity-1", "tau", json!("-0.01")),
+        ("arb-relation-1", "tau", json!("-0.01")),
+        ("arb-relation-1", "tau", json!("1000000.01")),
     ] {
         assert_eq!(set(id, field, value).0, id, "{field}");
     }
-    // Rules over several actors name none.
     let spread = all
         .as_array()
         .unwrap()
@@ -140,10 +151,16 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
         .unwrap();
     let spread = spread["actor"]["halfSpread"].clone();
     let twins = set("mm-spot-3", "halfSpread", spread);
+    assert_eq!(twins.0, "mm-spot-3");
+    assert!(twins.1.contains("mm-spot-2 has the same one"), "{twins:?}");
+    let base = set("mm-perp-2", "halfSpread", json!("0.0001"));
+    assert_eq!(base.0, "mm-perp-2");
     assert!(
-        twins.1.contains("half spread") || twins.0 == "mm-spot-3",
-        "{twins:?}"
+        base.1
+            .contains("1 bps is the one of the market maker every run has"),
+        "{base:?}"
     );
+    // Rules over several actors name none.
     let quiet = refused(&|a| {
         for x in a.as_array_mut().unwrap() {
             if x["actor"]["type"] == "retail" {
@@ -156,6 +173,19 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
     assert!(name.1.starts_with("name"), "{name:?}");
     refused(&|a| at(a, "limit-1")["extra"] = json!(1));
     assert!(!runs.join(ROSTER_FILE).exists(), "a refusal writes nothing");
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+#[test]
+fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
+    let runs = dir("bounds");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let mut all = store.show()["actors"].clone();
+    for id in ["arb-parity-1", "arb-relation-1"] {
+        at(&mut all, id)["actor"]["scanNs"] = json!(1_000_000);
+        at(&mut all, id)["actor"]["tau"] = json!("1000000");
+    }
+    store.keep(0, Some(all)).unwrap();
     std::fs::remove_dir_all(runs).unwrap();
 }
 
@@ -187,10 +217,87 @@ fn a_damaged_file_starts_the_factory_roster_and_says_so() {
 #[test]
 fn the_speed_is_kept_within_its_bounds() {
     let runs = dir("speed");
-    assert_eq!(stored_speed(&runs), None);
+    assert_eq!(stored_speed(&runs), Ok(None));
     keep_speed(&runs, Decimal::new(5, 1));
-    assert_eq!(stored_speed(&runs), Some(Decimal::new(5, 1)));
+    assert_eq!(stored_speed(&runs), Ok(Some(Decimal::new(5, 1))));
     keep_speed(&runs, Decimal::from(500));
-    assert_eq!(stored_speed(&runs), Some(Decimal::new(5, 1)));
+    assert_eq!(stored_speed(&runs), Ok(Some(Decimal::new(5, 1))));
+    // A file that cannot be used says why.
+    for (text, why) in [
+        ("{", "damaged"),
+        (r#"{"version":1}"#, "damaged"),
+        (r#"{"version":1,"k":"fast"}"#, "damaged"),
+        (r#"{"version":2,"k":"1"}"#, "another version"),
+        (r#"{"version":1,"k":"500"}"#, "out of its range"),
+    ] {
+        std::fs::write(runs.join("speed.json"), text).unwrap();
+        let said = stored_speed(&runs).unwrap_err();
+        assert!(said.contains(why), "{text}: {said}");
+    }
     std::fs::remove_dir_all(runs).unwrap();
+}
+
+/// QA N205: an account that brings a position from the run before, in hedge
+/// mode or settled at the change of run, is no reason to refuse a roster.
+#[test]
+fn a_run_with_carried_positions_keeps_its_roster() {
+    let runs = dir("carried");
+    let id = AccountId(100);
+    let with_carry = || {
+        let mut cfg = live();
+        cfg.external = vec![ExternalAccount {
+            account: id,
+            cash: CashQ(10_000_000_000_000),
+            base: BaseQ(0),
+            inbound_latency_ns: 1_000,
+            max_sessions: 1,
+            cancel_on_disconnect: true,
+            feed: FeedId(1),
+        }];
+        cfg.external_feeds = vec![ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Listed,
+            latency: LatencyModel::Fixed(SimDuration(1_000_000)),
+            conflation: Conflation::EveryDelta,
+        }];
+        cfg.carried = vec![CarryIn {
+            account: id,
+            symbol: "XYZ-PERP".to_owned(),
+            q: 2,
+            basis: 2_000_000_000,
+        }];
+        cfg.carry_settled = vec![CarrySettled {
+            account: id,
+            symbol: "XYZ-31DEC26".to_owned(),
+            q: 1,
+            price: Decimal::ONE_THOUSAND,
+            cash: 0,
+        }];
+        cfg.hedged = vec![id];
+        cfg.carried_legs = vec![CarryLegsIn {
+            account: id,
+            symbol: "XYZ-PERP".to_owned(),
+            long: (3, 3_000_000_000),
+            short: (-1, -1_000_000_000),
+        }];
+        cfg
+    };
+    // From the factory roster.
+    let store = RosterStore::open(&with_carry(), &runs).unwrap();
+    let mut actors = store.show()["actors"].clone();
+    at(&mut actors, "retail-1")["enabled"] = json!(false);
+    store.keep(0, Some(actors.clone())).unwrap();
+    // And in a run that started with a stored one.
+    let mut next = with_carry();
+    assert_eq!(
+        restore_roster(&mut next, &runs).unwrap(),
+        "roster of revision 1"
+    );
+    assert_eq!(next.carried, with_carry().carried);
+    let store = RosterStore::open(&next, &runs).unwrap();
+    let shown = store.show();
+    assert_eq!(shown["running"]["source"], "stored");
+    assert!(shown["problem"].is_null());
+    at(&mut actors, "retail-2")["enabled"] = json!(false);
+    store.keep(1, Some(actors)).unwrap();
 }

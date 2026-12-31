@@ -3312,6 +3312,9 @@ async fn rest_admin_roster(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
 #[serde(deny_unknown_fields)]
 struct RosterBody {
     revision: String,
+    /// The key is required: without it a body cut short would go back to
+    /// the roster of the build.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
     actors: Option<Value>,
 }
 

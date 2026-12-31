@@ -2,7 +2,9 @@
 // The actors of the next runs (ADR 0033 section 3), changed in the panel.
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Drafts } from '../src/admin/ActorForm';
 import { Actors } from '../src/admin/Actors';
 import {
   conflictsOf,
@@ -89,6 +91,14 @@ const live: Live = {
   retry: () => undefined,
 };
 
+/** The page as the panel shows it, which keeps what is not saved. */
+function Kept({ live, away = false }: { live: Live; away?: boolean }) {
+  const [drafts, setDrafts] = useState<Drafts>(new Map());
+  return away ? null : (
+    <Actors live={live} drafts={drafts} onDrafts={setDrafts} onError={() => false} />
+  );
+}
+
 function page(first: Roster = roster()) {
   const it = { sent: [] as { revision: string; actors: Entry[] | null }[], at: first, refuse: 0 };
   vi.stubGlobal(
@@ -112,13 +122,18 @@ function page(first: Roster = roster()) {
       return Promise.resolve(new Response(JSON.stringify(it.at)));
     }),
   );
-  const shown = render(<Actors live={live} onError={() => false} />);
+  const shown = render(<Kept live={live} />);
   return Object.assign(it, {
     /** The next reading of the page. */
     then: (venue: Venue | null) => {
       const run = venue === null ? null : { runId: venue.runId, phase: 'live' };
       const reading = { now: { run, venue, users: [] }, before: null, at: 2000 };
-      shown.rerender(<Actors live={{ ...live, reading }} onError={() => false} />);
+      shown.rerender(<Kept live={{ ...live, reading }} />);
+    },
+    /** To another section, and back. */
+    away: () => {
+      shown.rerender(<Kept live={live} away />);
+      shown.rerender(<Kept live={live} />);
     },
   });
 }
@@ -186,8 +201,16 @@ describe('the fields', () => {
     expect(Object.keys(of({ ...retail, minLots: 3, spot: 0 }))).toEqual(['maxLots', 'spot']);
     expect(Object.keys(of({ type: 'parity', package: '0.15' }))).toEqual(['package']);
     expect(of({ type: 'parity', package: '1.20' })).toEqual({});
+    // Who has the half spread, and one that is free.
+    expect(of(maker('spot')).halfSpread).toBe('Taken on this book by mm-spot-2: 5.1 is free');
+    expect(of(maker('perpetual', '0.0001')).halfSpread).toBe(
+      "Taken on this book by the exchange's own market maker: 1.1 is free",
+    );
     // An actor is not against itself.
     expect(conflictsOf(roster(), maker('spot'), 'mm-spot-2').size).toBe(0);
+    // One that is off is in no book, until it is activated.
+    const off = roster([...factory, entry('mm-spot-3', maker('spot', '0.0009'), false)]);
+    expect(conflictsOf(off, maker('spot'), 'mm-spot-3').size).toBe(0);
   });
 
   it('give a new market maker a half spread of its own', () => {
@@ -281,8 +304,21 @@ describe('the page', () => {
     expect(it.sent[0]?.actors?.slice(3)).toEqual(
       ['retail-2', 'retail-3', 'retail-4'].map((n) => entry(n, retail)),
     );
-    expect(row('retail-4').getByText('Off')).toBeDefined();
+    expect(row('retail-4').getByText('Pending')).toBeDefined();
     expect(row('retail-4').getByText('Starts next run')).toBeDefined();
+    // The tab and the filter count the same ones.
+    expect(screen.getByRole('tab', { name: /Retail/ }).textContent).toBe('Retail4');
+    expect(screen.getByRole('button', { name: 'All 4' })).toBeDefined();
+  });
+
+  it('takes back that an actor was removed', async () => {
+    const it = page(roster(factory.slice(1)));
+    await screen.findByRole('button', { name: 'Add actor' });
+    expect(row('mm-spot-2').getByText('Removed next run')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Keep mm-spot-2' }));
+    await screen.findByText('mm-spot-2 stays.');
+    expect(it.sent[0]?.actors?.map((e) => e.id)).toEqual(['mm-fut-2', 'retail-1', 'mm-spot-2']);
+    expect(screen.queryByRole('button', { name: 'Keep mm-spot-2' })).toBeNull();
   });
 
   it('asks before it removes, and says why it was not saved', async () => {
@@ -344,6 +380,35 @@ describe('the page', () => {
     });
     expect(levels.isConnected).toBe(true);
     expect(levels.value).toBe('77');
+  });
+
+  it('keeps what is not saved of an actor while another, or another section, is open', async () => {
+    const it = page();
+    await typeLevels('48');
+    expect(row('mm-spot-2').getByText('Unsaved changes')).toBeDefined();
+    const levels = () => screen.getByLabelText<HTMLInputElement>(/^Levels a side/).value;
+    await userEvent.click(screen.getByRole('button', { name: 'mm-fut-2.f1' }));
+    expect(levels()).toBe('10');
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(levels()).toBe('48');
+    it.away();
+    await screen.findByRole('button', { name: 'Add actor' });
+    expect(row('mm-spot-2').getByText('Unsaved changes')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(levels()).toBe('48');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText('mm-spot-2 saved.');
+    expect(it.sent[0]?.actors?.[0]?.actor.levels).toBe(48);
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+  });
+
+  it('forgets what is not saved when it is cancelled', async () => {
+    page();
+    await typeLevels('48');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(screen.getByLabelText<HTMLInputElement>('Levels a side').value).toBe('10');
   });
 
   it('adds a market maker on the book on screen, or on another', async () => {

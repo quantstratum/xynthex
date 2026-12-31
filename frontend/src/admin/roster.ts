@@ -87,16 +87,16 @@ const gap = field('meanGapNs', 'One order every', 'ms', '50', '86400000', 6);
 const buys = field('buyPerMille', 'Buys', '%', '0', '100', 1);
 const latencies = [
   field('marketData.floorNs', 'Market data latency', 'us', '0', '1000000', 3),
-  field('marketData.meanNs', 'Its random part', 'us', '0', '1000000', 3),
+  field('marketData.meanNs', 'Market data latency, random part', 'us', '0', '1000000', 3),
   field('ordersNs', 'Order latency', 'us', '0.001', '1000000', 3),
   field('reports.floorNs', 'Report latency', 'us', '0', '1000000', 3),
-  field('reports.meanNs', 'Its random part', 'us', '0', '1000000', 3),
+  field('reports.meanNs', 'Report latency, random part', 'us', '0', '1000000', 3),
 ];
 const packages = [
   field('tau', 'Least edge', 'USDC', '0', '1000000', 0, true),
   field('package', 'Package', 'XYZ', '0.1', '100', 0, true),
   field('deadlineNs', 'Deadline', 'ms', '1', '86400000', 6),
-  field('scanNs', 'Looks every', 'ms', '0', '86400000', 6),
+  field('scanNs', 'Looks every', 'ms', '1', '86400000', 6),
   field('maxPackages', 'Packages a run, at most', '', '1', '1000'),
 ];
 const signal = [
@@ -276,18 +276,21 @@ const spreadsOf = (roster: Roster, c: Config, but: string | null) => [
 const hasSpread = (all: readonly string[], spread: string) =>
   all.some((s) => byValue(s, spread) === 0);
 
-/** `c` with a half spread nobody has: a book takes no two makers with the same one. */
-export function withFreeSpread(roster: Roster, c: Config): Config {
-  if (c.type !== 'maker') return c;
-  const taken = spreadsOf(roster, c, null);
+/** The half spread of `c`, or the next one that is free on its book. */
+function freeSpread(roster: Roster, c: Config, but: string | null): string {
+  const taken = spreadsOf(roster, c, but);
   let spread = textAt(c, 'halfSpread');
   while (hasSpread(taken, spread))
     spread = shiftPoint(
       showExact(exactAdd(exact(publishedFromWire(spread)), exact(publishedFromWire('0.00001'))), 9),
       0,
     );
-  return withValue(c, 'halfSpread', spread);
+  return spread;
 }
+
+/** `c` with a half spread nobody has: a book takes no two makers with the same one. */
+export const withFreeSpread = (roster: Roster, c: Config): Config =>
+  c.type === 'maker' ? withValue(c, 'halfSpread', freeSpread(roster, c, null)) : c;
 
 /**
  * What the service refuses of parameters that are right one by one, by the
@@ -319,8 +322,21 @@ export function conflictsOf(
     const spread = textAt(c, 'halfSpread');
     if (byValue(textAt(c, 'requoteMove'), spread) <= 0)
       out.set('requoteMove', 'Under the half spread');
-    if (hasSpread(spreadsOf(roster, c, but), spread))
-      out.set('halfSpread', 'Another one of this book has it');
+    // One that is off is in no book.
+    const off = roster.actors.some((e) => e.id === but && !e.enabled);
+    if (!off && hasSpread(spreadsOf(roster, c, but), spread)) {
+      const other = roster.actors.find(
+        (e) =>
+          e.enabled &&
+          e.id !== but &&
+          e.actor.type === 'maker' &&
+          e.actor.book === c.book &&
+          byValue(textAt(e.actor, 'halfSpread'), spread) === 0,
+      );
+      const free = shiftPoint(freeSpread(roster, c, but), 4);
+      const who = other?.name ?? "the exchange's own market maker";
+      out.set('halfSpread', `Taken on this book by ${who}: ${free} is free`);
+    }
   }
   return out;
 }
@@ -369,6 +385,10 @@ export function bookOf(c: Config): string {
 const same = (a: Entry, b: Entry) =>
   a.name === b.name && JSON.stringify(a.actor) === JSON.stringify(b.actor);
 
+/** The type by the name the form gives it, also for what the run started with. */
+const kindOf = (kind: string, c: Config | undefined) =>
+  (c === undefined ? undefined : typeOf(c)?.label) ?? (kind === 'Linear' ? 'Market maker' : kind);
+
 export function linesOf(actors: readonly Actor[], roster: Roster | null): readonly Line[] {
   const next = new Map((roster?.actors ?? []).map((e) => [e.id, e]));
   const ran = new Map((roster?.running.actors ?? []).map((e) => [e.id, e]));
@@ -387,7 +407,7 @@ export function linesOf(actors: readonly Actor[], roster: Roster | null): readon
       key: String(a.id),
       name,
       family,
-      kind,
+      kind: kindOf(kind, (entry === undefined ? undefined : ran.get(entry))?.actor),
       book,
       actor: a,
       entry: of,
@@ -403,7 +423,7 @@ export function linesOf(actors: readonly Actor[], roster: Roster | null): readon
         key: e.id,
         name: e.name,
         family: type?.family ?? 'taker',
-        kind: e.actor.type === 'maker' ? 'Linear' : (type?.label ?? ''),
+        kind: type?.label ?? '',
         book: bookOf(e.actor),
         actor: null,
         entry: e,

@@ -56,6 +56,12 @@ pub const MAX_MAKERS: usize = 2 * MAX_BOOK_MAKERS;
 /// The largest weight of a book kind: a trader's list of books repeats each
 /// one by its weight.
 const MAX_WEIGHT: u32 = 100;
+/// The least time between two looks of an arbitrageur: 1 ms. At zero it
+/// looks at every delivery of market data, and a few of them slow the run
+/// below real time (QA P52).
+const MIN_SCAN: u64 = 1_000_000;
+/// The largest edge of a package, in USDC per XYZ.
+const MAX_EDGE: i64 = 1_000_000;
 /// The least mean time between two orders of one actor: 50 ms.
 const MIN_GAP: u64 = 50_000_000;
 /// The longest duration of a roster: one day.
@@ -522,9 +528,6 @@ impl Population {
         });
         new.validate_serve()
             .map_err(|field| match field {
-                "market.linear_makers" => {
-                    "two makers of one book have the same half spread".to_owned()
-                }
                 "takers.noise" => "at least one retail trader stays active".to_owned(),
                 f => format!("the venue refused {f}"),
             })
@@ -628,7 +631,24 @@ fn check(kind: &Kind) -> Result<(), String> {
             gap(*mean_gap_ns)?;
             sizes(*min_lots, *max_lots, *max_position)?;
         }
-        Kind::Parity { package, .. } | Kind::Relation { package, .. } => {
+        Kind::Parity {
+            package,
+            tau,
+            scan_ns,
+            ..
+        }
+        | Kind::Relation {
+            package,
+            tau,
+            scan_ns,
+            ..
+        } => {
+            if !(MIN_SCAN..=MAX_TIME).contains(scan_ns) {
+                return Err("the time between looks: from 1 ms to one day".to_owned());
+            }
+            if *tau < Decimal::ZERO || *tau > Decimal::from(MAX_EDGE) {
+                return Err("the edge: from 0 to 1,000,000 USDC".to_owned());
+            }
             if *package <= Decimal::ZERO || *package > Decimal::ONE_HUNDRED {
                 return Err("the package: above 0, at most 100 XYZ".to_owned());
             }
@@ -682,6 +702,48 @@ fn named(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// The books of a maker, for the rule of the half spreads.
+const fn book_name(book: MakerBook) -> &'static str {
+    match book {
+        MakerBook::Spot => "spot",
+        MakerBook::Future => "the futures",
+        MakerBook::Perpetual => "the perpetual",
+    }
+}
+
+/// Two makers of one book never have the same half spread: they would quote
+/// the same prices. Gives the later one and why.
+fn same_spread<'a>(actors: &'a [Entry], base: &RFullConfig) -> Option<(&'a Entry, String)> {
+    let every_run = base.market.as_ref()?.linear_half_spread;
+    let mut taken: Vec<(MakerBook, Decimal, &str)> = Vec::new();
+    for e in actors.iter().filter(|e| e.enabled) {
+        let Kind::Maker {
+            book, half_spread, ..
+        } = &e.actor
+        else {
+            continue;
+        };
+        let bps = (*half_spread * Decimal::from(10_000)).normalize();
+        let name = book_name(*book);
+        if *half_spread == every_run {
+            return Some((
+                e,
+                format!(
+                    "the half spread: {bps} bps is the one of the market maker every run has on {name}"
+                ),
+            ));
+        }
+        if let Some((_, _, other)) = taken.iter().find(|(b, s, _)| b == book && s == half_spread) {
+            return Some((
+                e,
+                format!("the half spread: {other} has the same one on {name}, {bps} bps"),
+            ));
+        }
+        taken.push((*book, *half_spread, &e.name));
+    }
+    None
+}
+
 /// Checks a roster and gives the scenario it makes of `base`.
 ///
 /// # Errors
@@ -692,6 +754,11 @@ pub fn apply(actors: &[Entry], base: &RFullConfig) -> Result<RFullConfig, Roster
         actor: actor.map(|e| e.id.clone()),
         reason,
     };
+    // Before the rules of each actor: the base maker's half spread also
+    // breaks the one of the requote move, whose message would not say why.
+    if let Some((e, reason)) = same_spread(actors, base) {
+        return Err(invalid(Some(e), reason));
+    }
     let mut ids = BTreeSet::new();
     let mut names = BTreeSet::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -1029,12 +1096,27 @@ pub fn restore_roster(cfg: &mut RFullConfig, runs: &Path) -> Option<String> {
 }
 
 /// The speed an administrator left for every run, if any.
-#[must_use]
-pub fn stored_speed(runs: &Path) -> Option<Decimal> {
-    let text = read(&runs.join(SPEED_FILE)).ok()??;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    let k: Decimal = v["k"].as_str()?.parse().ok()?;
-    (v["version"].as_u64() == Some(VERSION) && keeps(k)).then_some(k)
+///
+/// # Errors
+///
+/// Why the file is there and cannot be used.
+pub fn stored_speed(runs: &Path) -> Result<Option<Decimal>, String> {
+    let Some(text) = read(&runs.join(SPEED_FILE))? else {
+        return Ok(None);
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|_| "it is damaged")?;
+    if v["version"].as_u64() != Some(VERSION) {
+        return Err("another version wrote it".to_owned());
+    }
+    let k: Decimal = v["k"]
+        .as_str()
+        .and_then(|k| k.parse().ok())
+        .ok_or("it is damaged")?;
+    if keeps(k) {
+        Ok(Some(k))
+    } else {
+        Err(format!("a speed of {k} is out of its range, 0.1 to 10"))
+    }
 }
 
 /// Speeds worth keeping: a run at any other is an experiment.
@@ -1078,7 +1160,14 @@ impl RosterStore {
         let mut base = cfg.clone();
         base.market = live.market;
         base = base.with_takers(live.takers?);
+        // The population is checked, not the accounts from outside: what they
+        // bring from the run before goes with them, or a carried position
+        // would refuse every roster (QA N205).
         base.external.clear();
+        base.carried.clear();
+        base.carry_settled.clear();
+        base.hedged.clear();
+        base.carried_legs.clear();
         let (kept, mut problem) = match stored(&path) {
             Ok(s) => (s, None),
             Err(why) => (Stored::default(), Some(why)),
@@ -1086,7 +1175,15 @@ impl RosterStore {
         let same = |c: &RFullConfig| c.market == cfg.market && c.takers == cfg.takers;
         let running = match kept.actors.as_deref().map(|a| apply(a, &base)) {
             Some(Ok(c)) if same(&c) => kept.clone(),
-            _ if !is_live(cfg) => return None,
+            of if !is_live(cfg) => {
+                if let Some(Err(e)) = of {
+                    eprintln!(
+                        "serve: WARNING: this run's roster cannot be changed: {}",
+                        reason(&e)
+                    );
+                }
+                return None;
+            }
             Some(Err(e)) => {
                 problem = Some(reason(&e));
                 Stored::default()

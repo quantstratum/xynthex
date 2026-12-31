@@ -269,7 +269,9 @@ const ROSTER: &str = "/api/v1/admin/roster";
 #[serde(deny_unknown_fields)]
 pub(crate) struct RosterBody {
     revision: String,
-    /// `null` goes back to the actors of the build.
+    /// `null` goes back to the actors of the build; the key is required, so
+    /// a body cut short does not.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     actors: Option<Vec<Value>>,
 }
 

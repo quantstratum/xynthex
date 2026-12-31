@@ -6,7 +6,7 @@ import ui from '../ui/ui.module.css';
 import styles from './Admin.module.css';
 
 /** Where it opens over the page (Admin.module.css). */
-const OVER = '(width < 1280px)';
+const OVER = '(width < 1440px)';
 
 /** The detail of a row: beside the table, or over the page where it does not fit. */
 export function Drawer({

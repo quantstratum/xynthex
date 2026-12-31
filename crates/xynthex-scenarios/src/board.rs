@@ -492,11 +492,12 @@ fn nth(first: u32, n: usize) -> u32 {
 
 /// The name of the maker `n` (0 the base one) of `book`.
 fn maker_name(book: LinearBook, n: usize) -> String {
+    // As the roster's makers of every future (`mm-fut-2.f1`).
     let rank = match book {
-        LinearBook::Future { rank } => format!("{}-", rank + 1),
+        LinearBook::Future { rank } => format!(".f{}", rank + 1),
         _ => String::new(),
     };
-    format!("mm-{}-{rank}{}", short(book), n + 1)
+    format!("mm-{}-{}{rank}", short(book), n + 1)
 }
 
 /// Every actor of a run of `cfg`, by family: the makers of each book, the

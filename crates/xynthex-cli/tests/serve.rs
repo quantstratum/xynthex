@@ -2165,6 +2165,9 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         assert!(put(addr, path, "op-token", &body("9")).0.contains(" 409 "));
         let none = r#"{"revision":"0","actors":[]}"#;
         assert!(put(addr, path, "op-token", none).0.contains(" 400 "));
+        // Without the key it is not a return to the factory roster.
+        let cut = r#"{"revision":"0"}"#;
+        assert!(put(addr, path, "op-token", cut).0.contains(" 400 "));
         let speed = post(addr, "/api/v1/run/speed", "op-token", r#"{"k":"2"}"#);
         assert!(speed.contains(" 202 "), "{speed}");
         let (status, answer) = put(addr, path, "op-token", &body("0"));
@@ -2172,7 +2175,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         serde_json::from_str(&answer).unwrap()
     });
     assert_eq!(kept["revision"], "1");
-    assert_eq!(stored_speed(&runs), Some(Decimal::from(2)));
+    assert_eq!(stored_speed(&runs), Ok(Some(Decimal::from(2))));
 
     let mut second = live("roster-second");
     let said = restore_roster(&mut second.scenario, &runs);

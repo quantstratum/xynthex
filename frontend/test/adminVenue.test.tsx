@@ -247,6 +247,25 @@ describe('the control of the run', () => {
     expect(screen.getByRole('button', { name: '2.00×' }).getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('does not say again that the speed changes once it did', async () => {
+    const s = service('#run');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('button', { name: '2.00×' }));
+    await screen.findByText('Changing to 2.00×…');
+    for (const k of ['2', '1']) {
+      s.state = { ...state, run: { ...run, k } };
+      await waitFor(
+        () => {
+          const on = screen.getByRole('button', { name: `${k}.00×` });
+          expect(on.getAttribute('aria-pressed')).toBe('true');
+        },
+        { timeout: 2 * EVERY_MS },
+      );
+      expect(screen.queryByText(/Changing to/)).toBeNull();
+    }
+  }, 10_000);
+
   it('stops the run only after it is confirmed, and says why it could not', async () => {
     const s = service('#overview');
     s.refuse = 'no run is live';
