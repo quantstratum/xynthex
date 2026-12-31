@@ -95,6 +95,21 @@ export interface Position {
   readonly upnl: string | null;
 }
 
+/** The writer of the history, since the run opened (crates/xynthex-history). */
+export interface History {
+  /** `warning`: too many runs in a row began before the history's end. */
+  readonly state: 'ok' | 'warning' | 'failed';
+  /** Releases of the market's feed recorded, and lost while the writer was behind. */
+  readonly written: string;
+  readonly dropped: string;
+  /** Batches of the accounts' fills and cash lost the same way. */
+  readonly accountDropped: string;
+  /** Runs in a row that began before the history's end. */
+  readonly restartStreak: string;
+  /** Why it stopped, or did not open. */
+  readonly failed: string | null;
+}
+
 export interface Run {
   readonly runId: string;
   readonly phase: string;
@@ -111,6 +126,8 @@ export interface Run {
   readonly waitingFor?: string;
   readonly waitingOn?: string;
   readonly arbitrage?: { readonly started: string; readonly executed: string };
+  /** Missing where the deployment keeps none. */
+  readonly history?: History;
 }
 
 /** What follows `actors` is missing before the first second of a run. */
@@ -325,6 +342,27 @@ const VERIFICATIONS: Readonly<Record<string, string>> = {
   unverifiable: 'Cannot be verified',
 };
 export const verificationText = (v: string) => VERIFICATIONS[v] ?? v;
+
+/** Why the history stopped, without the name each of its errors begins with. */
+export const historyError = ({ failed }: History) =>
+  (failed ?? 'no reason given').replace(/^history store: /, '');
+
+/** What the run's facts say of the history. */
+export function historyFacts(run: Run): readonly (readonly [string, string])[] {
+  const h = run.history;
+  if (h === undefined) return [['History', run.phase === 'live' ? 'Off' : '—']];
+  const state = {
+    ok: 'Recording',
+    warning: 'Recording, but the runs do not follow one another',
+    failed: `Not recording: ${historyError(h)}`,
+  };
+  return [
+    ['History', state[h.state]],
+    ['Market releases recorded', count(h.written)],
+    ['Market releases lost', count(h.dropped)],
+    ['Account batches lost', count(h.accountDropped)],
+  ];
+}
 
 /** A parameter as shown: thousands apart, and no plural for one. */
 export function paramText({ value: v, unit }: Param): string {

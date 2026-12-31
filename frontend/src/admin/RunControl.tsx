@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { formatSpeed, publishedFromWire } from '../units';
 import ui from '../ui/ui.module.css';
+import { unverifiableWhy } from '../ui/verification';
 import { messageOf } from './api';
 import { Dialog } from './parts';
 import {
+  historyFacts,
   phaseText,
   setSpeed,
   shortId,
@@ -159,9 +161,10 @@ function Body({
                     'Its verification',
                     run.previous.reason === undefined
                       ? verificationText(run.previous.verification)
-                      : `${verificationText(run.previous.verification)} · ${run.previous.reason}`,
+                      : `${verificationText(run.previous.verification)}: ${unverifiableWhy(run.previous.reason)}`,
                   ],
                 ] as const)),
+            ...historyFacts(run),
           ]}
         />
       </section>

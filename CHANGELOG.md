@@ -8,8 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Admin panel: "Needs attention" says when the history stops being recorded,
+  when it lost market data or account records, and when the runs do not follow
+  one another; Run control shows its state (N232).
+- Admin panel: a warning, with the reason, while the previous run cannot be
+  verified.
+
 ### Changed
 
+- Admin panel: "Liquidated in this run" has those still under way first.
 - The client forgets the oldest reports it saw in batches, so an account with
   thousands of holes in its history stays fast.
 
