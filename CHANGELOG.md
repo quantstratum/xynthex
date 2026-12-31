@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.112] - 2026-12-31
+
 ### Fixed
 
 - Admin panel: the browser asks before a page with unsaved changes of the
