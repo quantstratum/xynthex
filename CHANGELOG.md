@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.111] - 2026-12-31
+
 ### Fixed
 
 - The audit log keeps every change of the actors, however many, and says each
