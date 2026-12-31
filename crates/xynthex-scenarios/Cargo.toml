@@ -22,6 +22,7 @@ exclude = ["tests/exit_gate.rs", "tests/diag_tape.rs", "tests/workspace_build.rs
 [dependencies]
 orderbook-rs.workspace = true
 rust_decimal.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v4"] }

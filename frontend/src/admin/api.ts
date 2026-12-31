@@ -27,7 +27,7 @@ export interface NewPassword {
   readonly temporaryPassword: string;
 }
 
-export type AuditArea = 'administrators' | 'run' | 'sign_in';
+export type AuditArea = 'actors' | 'administrators' | 'run' | 'sign_in';
 
 export interface AuditEntry {
   readonly id: number;

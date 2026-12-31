@@ -1,0 +1,318 @@
+import { useId, useState } from 'react';
+import { Icon } from '../ui/Icon';
+import ui from '../ui/ui.module.css';
+import { messageOf } from './api';
+import { onSubmit, TextField } from './parts';
+import {
+  CHOICES,
+  FIELDS,
+  freeNames,
+  parse,
+  RELATIONS,
+  shownOf,
+  TYPES,
+  withUnit,
+  withValue,
+  type ActorType,
+  type Config,
+  type Entry,
+  type Option,
+  type Roster,
+} from './roster';
+import styles from './Admin.module.css';
+
+/** What a name may be (roster.rs `named`). */
+const NAME = /^[A-Za-z0-9._-]{1,40}$/;
+const MOST = 20;
+
+function Select({
+  label,
+  options,
+  value,
+  onValue,
+}: {
+  label: string;
+  options: readonly Option[];
+  value: unknown;
+  onValue: (v: string | number) => void;
+}) {
+  const id = useId();
+  return (
+    <div className={ui.field}>
+      <label className={ui.fieldLabel} htmlFor={id}>
+        <span>{label}</span>
+      </label>
+      <span className={ui.selectBox}>
+        <select
+          id={id}
+          value={String(value)}
+          onChange={(e) => {
+            const chosen = options.find((o) => String(o.value) === e.target.value);
+            if (chosen !== undefined) onValue(chosen.value);
+          }}
+        >
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <Icon name="chevron-down" />
+      </span>
+    </div>
+  );
+}
+
+/** The parameters of an actor: one of the roster, or a new one like `of`. */
+export function ActorForm({
+  of,
+  isNew,
+  roster,
+  onSave,
+  onCancel,
+  onError,
+}: {
+  of: Entry;
+  isNew: boolean;
+  roster: Roster;
+  /** Keeps these actors for the next runs. */
+  onSave: (actors: readonly Entry[], said: string) => Promise<void>;
+  onCancel: () => void;
+  onError: (e: unknown) => boolean;
+}) {
+  const [name, setName] = useState(of.name);
+  const [config, setConfig] = useState<Config>(of.actor);
+  const [typed, setTyped] = useState<ReadonlyMap<string, string>>(new Map());
+  const [copies, setCopies] = useState('1');
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const fields = FIELDS[config.type];
+  const choice = CHOICES[config.type];
+  const relations = Array.isArray(config.relations) ? (config.relations as unknown[]) : [];
+  const many = copies !== '1';
+
+  const read = fields.map((f) => {
+    const text = typed.get(f.key) ?? shownOf(config, f);
+    // What is not touched stays as it is, to its last digit.
+    const same = text === shownOf(config, f);
+    return { f, text, parsed: same ? null : parse(f, text) };
+  });
+  const problemOf = (r: (typeof read)[number]) =>
+    r.parsed !== null && 'problem' in r.parsed ? r.parsed.problem : null;
+  const nameProblem = many || NAME.test(name) ? null : 'Up to 40 letters, digits, -, _ or .';
+  const count = parse(
+    { key: '', label: '', unit: '', shift: 0, decimal: false, min: '1', max: String(MOST) },
+    copies,
+  );
+  const countProblem = 'problem' in count ? count.problem : null;
+  const relationProblem =
+    config.type === 'relation' && relations.length === 0 ? 'Choose at least one' : null;
+  const edited =
+    isNew || name !== of.name || config !== of.actor || read.some((r) => r.parsed !== null);
+
+  const reset = (actor: Config) => {
+    setConfig(actor);
+    setTyped(new Map());
+    setChecked(false);
+    setFailed(null);
+    setName(freeNames(roster, actor, 1)[0] ?? '');
+  };
+
+  const save = async () => {
+    if (busy || !edited) return;
+    setChecked(true);
+    setFailed(null);
+    if (
+      read.some((r) => problemOf(r) !== null) ||
+      nameProblem !== null ||
+      countProblem !== null ||
+      relationProblem !== null
+    )
+      return;
+    const actor = read.reduce(
+      (c, r) =>
+        r.parsed !== null && 'value' in r.parsed ? withValue(c, r.f.key, r.parsed.value) : c,
+      config,
+    );
+    const n = 'value' in count && typeof count.value === 'number' ? count.value : 1;
+    const names = many ? freeNames(roster, actor, n) : [name];
+    const ids = many ? names : freeNames(roster, actor, 1);
+    const actors = isNew
+      ? [
+          ...roster.actors,
+          ...names.map((x, k) => ({ id: ids[k] ?? x, name: x, enabled: true, actor })),
+        ]
+      : roster.actors.map((e) => (e.id === of.id ? { ...e, name, actor } : e));
+    setBusy(true);
+    try {
+      await onSave(
+        actors,
+        isNew
+          ? `${names.length === 1 ? (names[0] ?? '') : `${String(names.length)} actors`} added.`
+          : `${name} saved.`,
+      );
+    } catch (e) {
+      setBusy(false);
+      if (!onError(e)) setFailed(messageOf(e));
+    }
+  };
+
+  return (
+    <form className={styles.form} noValidate onSubmit={onSubmit(save)}>
+      {isNew && (
+        <Select
+          label="Type"
+          options={TYPES.map((t) => ({ value: t.id, label: t.label }))}
+          value={config.type}
+          onValue={(v) => {
+            const like = roster.factory.find((e) => e.actor.type === (v as ActorType));
+            if (like !== undefined) reset(like.actor);
+          }}
+        />
+      )}
+      {choice !== undefined && (
+        <Select
+          label={choice.label}
+          options={choice.options}
+          value={config[choice.key]}
+          onValue={(v) => {
+            const next = withValue(config, choice.key, v);
+            setConfig(next);
+            if (isNew) setName(freeNames(roster, next, 1)[0] ?? '');
+          }}
+        />
+      )}
+      {!many && (
+        <TextField
+          label="Name"
+          value={name}
+          error={checked ? nameProblem : null}
+          onValue={setName}
+          autoComplete="off"
+        />
+      )}
+      {isNew && config.type !== 'maker' && (
+        <TextField
+          label="How many"
+          hint={many ? 'named in order' : `up to ${String(MOST)}`}
+          inputMode="numeric"
+          value={copies}
+          error={checked ? countProblem : null}
+          onValue={setCopies}
+          autoComplete="off"
+        />
+      )}
+      {config.type === 'relation' && (
+        <fieldset className={styles.checks}>
+          <legend className={ui.fieldLabel}>Relations</legend>
+          {RELATIONS.map((r) => (
+            <label key={r.id} className={ui.checkbox}>
+              <input
+                type="checkbox"
+                checked={relations.includes(r.id)}
+                onChange={(e) => {
+                  const has = RELATIONS.map((x) => x.id).filter((id) =>
+                    id === r.id ? e.target.checked : relations.includes(id),
+                  );
+                  setConfig(withValue(config, 'relations', has));
+                }}
+              />
+              {r.label}
+            </label>
+          ))}
+          {checked && relationProblem !== null && (
+            <span role="alert" className={`${ui.caption} ${ui.fieldError}`}>
+              {relationProblem}
+            </span>
+          )}
+        </fieldset>
+      )}
+      <div className={styles.fields}>
+        {read.map((r) => (
+          <NumberField
+            key={r.f.key}
+            label={r.f.label}
+            unit={r.f.unit}
+            was={!isNew && r.parsed !== null ? withUnit(shownOf(of.actor, r.f), r.f) : null}
+            value={r.text}
+            error={problemOf(r)}
+            onValue={(v) => {
+              setTyped((t) => new Map(t).set(r.f.key, v));
+            }}
+          />
+        ))}
+      </div>
+      {failed !== null && (
+        <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
+          {`Not saved. ${failed}`}
+        </p>
+      )}
+      <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+        The next run starts with it, and so do later ones, until you change it again. This run stays
+        as it is.
+      </p>
+      <div className={`${ui.dialogActions} ${styles.actions}`}>
+        <button type="button" className={`${ui.button} ${ui.secondaryButton}`} onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className={ui.button}
+          aria-disabled={busy || !edited}
+          data-shut={busy || !edited || undefined}
+        >
+          {busy ? 'Saving…' : isNew ? 'Add for next run' : 'Save for next run'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function NumberField({
+  label,
+  unit,
+  was,
+  value,
+  error,
+  onValue,
+}: {
+  label: string;
+  unit: string;
+  /** The value kept, when another is typed. */
+  was: string | null;
+  value: string;
+  error: string | null;
+  onValue: (v: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className={ui.field}>
+      <label className={ui.fieldLabel} htmlFor={id}>
+        <span>{label}</span>
+        {was !== null && <span className={ui.fieldHint}>{`was ${was}`}</span>}
+      </label>
+      <span className={ui.inputBox}>
+        <input
+          id={id}
+          inputMode="decimal"
+          autoComplete="off"
+          value={value}
+          aria-invalid={error !== null}
+          aria-describedby={[`${id}-unit`, error === null ? '' : `${id}-error`].join(' ').trim()}
+          onChange={(e) => {
+            onValue(e.target.value);
+          }}
+        />
+        <span id={`${id}-unit`} className={ui.unit}>
+          {unit}
+        </span>
+      </span>
+      {error !== null && (
+        <span id={`${id}-error`} className={`${ui.caption} ${ui.fieldError}`}>
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}

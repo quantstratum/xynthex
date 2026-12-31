@@ -20,6 +20,7 @@ pub mod presence;
 pub mod rfull;
 pub mod rm2;
 pub mod rm4;
+pub mod roster;
 pub mod run_files;
 pub mod seal_async;
 pub mod serve;

@@ -393,6 +393,10 @@ pub(crate) fn router(state: AppState) -> Router<AppState> {
         .route("/auth/admin/accounts/{account}", get(admin_venue::account))
         .route("/auth/admin/run/speed", post(admin_venue::speed))
         .route("/auth/admin/run/stop", post(admin_venue::stop))
+        .route(
+            "/auth/admin/roster",
+            get(admin_venue::roster).put(admin_venue::set_roster),
+        )
         .route("/auth/admin/audit", get(audit))
         .route("/auth/admin/audit.csv", get(audit_csv))
         .route_layer(axum::middleware::from_fn_with_state(state, guard))

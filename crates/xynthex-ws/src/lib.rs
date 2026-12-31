@@ -32,6 +32,8 @@ pub mod wire_orders;
 
 pub use config::{RestOrders, Role, Tokens, WsConfig};
 pub use funding::FundingTerms;
-pub use server::{HubPort, OrderPort, RunControl, RunControlRefused, StartError, WsServer};
+pub use server::{
+    HubPort, OrderPort, RosterRefused, RunControl, RunControlRefused, StartError, WsServer,
+};
 pub use session::{Action, RunInfo, Session, SessionConfig};
 pub use status::{Phase, RunClock, RunState, RunView};

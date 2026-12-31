@@ -24,18 +24,25 @@ enum NoAnswer {
     /// Nobody listens: `serve` restarts between two runs, or no address of
     /// it is configured.
     Down,
-    /// It refused, with this status.
-    Refused(StatusCode),
+    /// It refused, with this status and what it said.
+    Refused(StatusCode, Value),
+}
+
+/// A change to send.
+enum Change {
+    Post(Value),
+    Put(Value),
 }
 
 /// One request to `serve` with the operator token.
-async fn ask(state: &AppState, path: &str, post: Option<Value>) -> Result<Value, NoAnswer> {
+async fn ask(state: &AppState, path: &str, change: Option<Change>) -> Result<Value, NoAnswer> {
     let (Some(base), Some(op)) = (&state.cfg.serve_url, &state.cfg.operator_token) else {
         return Err(NoAnswer::Down);
     };
     let url = format!("{}{path}", base.trim_end_matches('/'));
-    let request = match post {
-        Some(body) => state.http.post(url).json(&body),
+    let request = match change {
+        Some(Change::Post(body)) => state.http.post(url).json(&body),
+        Some(Change::Put(body)) => state.http.put(url).json(&body),
         None => state.http.get(url),
     };
     let failed = |e: reqwest::Error| {
@@ -45,7 +52,11 @@ async fn ask(state: &AppState, path: &str, post: Option<Value>) -> Result<Value,
     };
     let r = request.bearer_auth(op).send().await.map_err(failed)?;
     if !r.status().is_success() {
-        return Err(NoAnswer::Refused(r.status()));
+        let status = r.status();
+        return Err(NoAnswer::Refused(
+            status,
+            r.json().await.unwrap_or_default(),
+        ));
     }
     r.json().await.map_err(failed)
 }
@@ -104,7 +115,7 @@ pub(crate) async fn account(
     };
     match ask(&state, &format!("/api/v1/admin/accounts/{id}"), None).await {
         Ok(v) => Json(v).into_response(),
-        Err(NoAnswer::Refused(StatusCode::NOT_FOUND)) => {
+        Err(NoAnswer::Refused(StatusCode::NOT_FOUND, _)) => {
             json_err(StatusCode::NOT_FOUND, "no such account in this run")
         }
         Err(_) => no_run(),
@@ -195,13 +206,18 @@ async fn control(
         if let Err(e) = write("requested") {
             return db_failed(&e);
         }
-        let answer = ask(&state, &format!("/api/v1/run/{what}"), Some(body)).await;
+        let answer = ask(
+            &state,
+            &format!("/api/v1/run/{what}"),
+            Some(Change::Post(body)),
+        )
+        .await;
         let (result, response) = match answer {
             Ok(_) => ("ok", Json(json!({ "accepted": true })).into_response()),
-            Err(NoAnswer::Down | NoAnswer::Refused(StatusCode::CONFLICT)) => {
+            Err(NoAnswer::Down | NoAnswer::Refused(StatusCode::CONFLICT, _)) => {
                 ("no live run", no_run())
             }
-            Err(NoAnswer::Refused(s)) => {
+            Err(NoAnswer::Refused(s, _)) => {
                 eprintln!("xynthex-auth: admin: run {what}: serve answered {s}");
                 let said = json_err(StatusCode::BAD_GATEWAY, "the venue refused it");
                 ("refused", said)
@@ -216,8 +232,180 @@ async fn control(
         .unwrap_or_else(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "the change failed"))
 }
 
+/// `GET /auth/admin/roster`: the actors of the next run, those of the
+/// build and which ones this run has.
+pub(crate) async fn roster(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = watching_admin(&state, &headers) {
+        return *r;
+    }
+    match ask(&state, ROSTER, None).await {
+        Ok(v) => Json(v).into_response(),
+        Err(NoAnswer::Refused(StatusCode::NOT_FOUND, _)) => json_err(
+            StatusCode::NOT_FOUND,
+            "the actors of this run cannot be changed",
+        ),
+        Err(_) => no_run(),
+    }
+}
+
+const ROSTER: &str = "/api/v1/admin/roster";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RosterBody {
+    revision: String,
+    /// `null` goes back to the actors of the build.
+    actors: Option<Vec<Value>>,
+}
+
+/// `PUT /auth/admin/roster`: keeps the actors of the next runs.
+pub(crate) async fn set_roster(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    JsonBody(req): JsonBody<RosterBody>,
+) -> Response {
+    let by = match require_admin(&state, &headers) {
+        Ok((_, a)) => a.username,
+        Err(r) => return *r,
+    };
+    // As in `control`: to its end, also when the browser goes away.
+    let done = tokio::spawn(async move {
+        let kept = match ask(&state, ROSTER, None).await {
+            Ok(v) => v,
+            Err(_) => return no_run(),
+        };
+        let next = req
+            .actors
+            .as_deref()
+            .or_else(|| kept["factory"].as_array().map(Vec::as_slice))
+            .unwrap_or_default();
+        let target = changes(kept["actors"].as_array().map_or(&[], Vec::as_slice), next);
+        let before = format!("revision {}", kept["revision"].as_str().unwrap_or("?"));
+        let action = if req.actors.is_some() {
+            "Change actors"
+        } else {
+            "Factory actors"
+        };
+        let write = |after: &str, result: &str| {
+            let entry = NewAudit {
+                by: &by,
+                area: "actors",
+                action,
+                target: &target,
+                before: &before,
+                after,
+                result,
+            };
+            state.db.admin_audit(&entry, now_unix_secs())
+        };
+        if let Err(e) = write("", "requested") {
+            return db_failed(&e);
+        }
+        let body = json!({ "revision": req.revision, "actors": req.actors });
+        let answer = ask(&state, ROSTER, Some(Change::Put(body))).await;
+        let (after, result, response) = match answer {
+            Ok(v) => {
+                let after = format!("revision {}", v["revision"].as_str().unwrap_or("?"));
+                (after, "ok", Json(v).into_response())
+            }
+            Err(NoAnswer::Down) => (String::new(), "no live run", no_run()),
+            Err(NoAnswer::Refused(s, said)) => {
+                let status = if matches!(s, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
+                    s
+                } else {
+                    eprintln!("xynthex-auth: admin: roster: serve answered {s}");
+                    StatusCode::BAD_GATEWAY
+                };
+                let why = said["error"].as_str().unwrap_or("the venue refused it");
+                let answer = json!({ "error": why, "actor": said["actor"] });
+                (
+                    String::new(),
+                    "refused",
+                    (status, Json(answer)).into_response(),
+                )
+            }
+        };
+        if let Err(e) = write(&after, result) {
+            return db_failed(&e);
+        }
+        response
+    });
+    done.await
+        .unwrap_or_else(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "the change failed"))
+}
+
+/// What changes from `old` to `new`, for the audit log: up to three names
+/// of each sort and how many more.
+fn changes(old: &[Value], new: &[Value]) -> String {
+    let find = |list: &[Value], id: &Value| list.iter().position(|a| a["id"] == *id);
+    let name = |a: &Value| -> String {
+        let name = a["name"].as_str().unwrap_or("?");
+        name.chars().take(40).collect()
+    };
+    let mut sorts: [(&str, Vec<String>); 5] = [
+        ("added", Vec::new()),
+        ("removed", Vec::new()),
+        ("activated", Vec::new()),
+        ("deactivated", Vec::new()),
+        ("configured", Vec::new()),
+    ];
+    for a in new {
+        let sort = match find(old, &a["id"]).map(|n| &old[n]) {
+            None => 0,
+            Some(b) if b == a => continue,
+            Some(b) if b["enabled"] != a["enabled"] => {
+                if a["enabled"] == true {
+                    2
+                } else {
+                    3
+                }
+            }
+            Some(_) => 4,
+        };
+        sorts[sort].1.push(name(a));
+    }
+    let gone = old.iter().filter(|a| find(new, &a["id"]).is_none());
+    sorts[1].1.extend(gone.map(name));
+    let said: Vec<String> = sorts
+        .iter()
+        .filter(|s| !s.1.is_empty())
+        .map(|(sort, names)| {
+            let more = match names.len() {
+                0..=3 => String::new(),
+                n => format!(" and {} more", n - 3),
+            };
+            let first: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
+            format!("{sort} {}{more}", first.join(", "))
+        })
+        .collect();
+    if said.is_empty() {
+        "no change".to_owned()
+    } else {
+        said.join("; ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn the_audit_log_names_what_changed() {
+        let a = |id: &str, on: bool, n: u32| json!({ "id": id, "name": format!("{id}-name"), "enabled": on, "actor": n });
+        let old = [a("a", true, 1), a("b", true, 1), a("c", false, 1)];
+        let new = [a("a", false, 1), a("c", false, 2), a("d", true, 1)];
+        assert_eq!(
+            super::changes(&old, &new),
+            "added d-name; removed b-name; deactivated a-name; configured c-name"
+        );
+        assert_eq!(super::changes(&old, &old), "no change");
+        let many: Vec<_> = (0..5).map(|n| a(&n.to_string(), true, 1)).collect();
+        assert_eq!(
+            super::changes(&[], &many),
+            "added 0-name, 1-name, 2-name and 2 more"
+        );
+    }
+
     #[test]
     fn an_email_keeps_its_first_letter_and_its_domain() {
         assert_eq!(super::masked("ana@example.com"), "a***@example.com");

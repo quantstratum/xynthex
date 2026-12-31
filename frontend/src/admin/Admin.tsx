@@ -366,7 +366,7 @@ function Panel({
             </p>
           )}
           {section === 'overview' && <Overview live={live} />}
-          {section === 'actors' && <Actors live={live} />}
+          {section === 'actors' && <Actors live={live} onError={onError} />}
           {section === 'accounts' && <Accounts live={live} onError={onError} />}
           {section === 'run' && <RunControl live={live} onError={onError} onStop={askStop} />}
           {section === 'administrators' && (

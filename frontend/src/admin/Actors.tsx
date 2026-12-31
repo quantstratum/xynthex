@@ -1,18 +1,31 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
-import { grouped } from './api';
+import { ActorForm } from './ActorForm';
+import { AdminError, grouped, messageOf } from './api';
 import { Drawer } from './Drawer';
+import { Dialog } from './parts';
+import {
+  freeNames,
+  linesOf,
+  readRoster,
+  saveRoster,
+  TYPES,
+  type Entry,
+  type Line,
+  type Roster,
+} from './roster';
 import {
   accountsOf,
   count,
   paramText,
   FAMILIES,
+  timeLeft,
   xyz,
   type Account,
-  type Actor,
   type Family,
   type Live,
+  type Run,
   type Venue,
 } from './venue';
 import { Facts, Net, NoRun, Pnl, StateBadge, VenueHead, WithVenue } from './venueParts';
@@ -21,7 +34,7 @@ import styles from './Admin.module.css';
 const PANEL = 'actors-panel';
 
 /** The books a family's actors can be narrowed to, by the words of `book`. */
-const BOOKS: readonly { readonly label: string; readonly has: (a: Actor) => boolean }[] = [
+const BOOKS: readonly { readonly label: string; readonly has: (a: Line) => boolean }[] = [
   { label: 'All', has: () => true },
   { label: 'Spot', has: (a) => /spot/i.test(a.book) },
   { label: 'Futures', has: (a) => /future/i.test(a.book) },
@@ -29,183 +42,615 @@ const BOOKS: readonly { readonly label: string; readonly has: (a: Actor) => bool
   { label: 'Options', has: (a) => /option/i.test(a.book) },
 ];
 
-export function Actors({ live }: { live: Live }) {
-  return (
+export function Actors({ live, onError }: { live: Live; onError: (e: unknown) => boolean }) {
+  const venue = live.reading?.now.venue ?? null;
+  return live.reading === null || venue === null ? (
     <>
       <VenueHead title="Actors" live={live} />
-      <WithVenue live={live}>
-        {(r) => (r.now.venue === null ? <NoRun /> : <Body venue={r.now.venue} />)}
-      </WithVenue>
+      <WithVenue live={live}>{() => <NoRun />}</WithVenue>
+    </>
+  ) : (
+    <Body
+      live={live}
+      venue={venue}
+      run={live.reading.now.run}
+      at={live.reading.at}
+      onError={onError}
+    />
+  );
+}
+
+type Open =
+  | { readonly kind: 'line'; readonly key: string }
+  | { readonly kind: 'new'; readonly of: Entry }
+  | { readonly kind: 'remove'; readonly ids: readonly string[] }
+  | { readonly kind: 'factory' };
+
+function Body({
+  live,
+  venue,
+  run,
+  at,
+  onError,
+}: {
+  live: Live;
+  venue: Venue;
+  run: Run | null;
+  at: number;
+  onError: (e: unknown) => boolean;
+}) {
+  const [family, setFamily] = useState<Family>('marketMaker');
+  const [book, setBook] = useState('All');
+  const [open, setOpen] = useState<Open | null>(null);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  // The roster and the run it was read in: another run has another.
+  const [kept, setKept] = useState<{ readonly runId: string; readonly of: Roster } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const { runId } = venue;
+
+  const load = useCallback(
+    () =>
+      readRoster().then(
+        (of) => {
+          setKept({ runId, of });
+          setFailed(null);
+        },
+        (e: unknown) => {
+          if (!onError(e)) setFailed(messageOf(e));
+        },
+      ),
+    [onError, runId],
+  );
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const roster = kept?.runId === runId ? kept.of : null;
+  const accounts = accountsOf(venue);
+  const lines = linesOf(venue.actors, roster);
+  const inFamily = lines.filter((a) => a.family === family);
+  const has = BOOKS.find((b) => b.label === book)?.has ?? (() => true);
+  const shown = inFamily.filter(has);
+  const chosen = open?.kind === 'line' ? shown.find((a) => a.key === open.key) : undefined;
+  const entries = (roster?.actors ?? []).filter((e) => picked.has(e.id));
+  const changes = new Set(
+    lines.filter((a) => a.change !== null).map((a) => a.entry?.id ?? a.actor?.entry ?? a.key),
+  ).size;
+  const left = run === null ? null : timeLeft(run, at);
+  const close = () => {
+    setOpen(null);
+  };
+
+  /** Keeps `actors`; throws what went wrong. */
+  const save = async (actors: readonly Entry[] | null, said: string) => {
+    if (roster === null) return;
+    setNotice(null);
+    try {
+      const of = await saveRoster(roster.revision, actors);
+      setKept({ runId, of });
+    } catch (e) {
+      // Another administrator was faster: what they saved, to start from it.
+      if (e instanceof AdminError && e.status === 409) {
+        await load();
+        throw new AdminError(
+          'Another administrator changed the actors. They are up to date now: try again.',
+          409,
+        );
+      }
+      throw e;
+    }
+    setPicked(new Set());
+    setOpen(null);
+    setNotice({ text: said, error: false });
+  };
+  /** A change from a button of the page: its failure goes to the notice. */
+  const change = async (actors: readonly Entry[] | null, said: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await save(actors, said);
+    } catch (e) {
+      close();
+      if (!onError(e)) setNotice({ text: `Not saved. ${messageOf(e)}`, error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const named = (list: readonly Entry[]) =>
+    list.length === 1 ? (list[0]?.name ?? '') : `${String(list.length)} actors`;
+  const turn = (on: boolean) =>
+    void change(
+      (roster?.actors ?? []).map((e) => (picked.has(e.id) ? { ...e, enabled: on } : e)),
+      `${named(entries)} ${on ? 'on' : 'off'} from the next run.`,
+    );
+  const pick = (ids: readonly string[], on: boolean) => {
+    setPicked((was) => {
+      const now = new Set(was);
+      for (const id of ids) {
+        if (on) now.add(id);
+        else now.delete(id);
+      }
+      return now;
+    });
+  };
+  const like = (e: Entry): Open => ({
+    kind: 'new',
+    of: { ...e, name: roster === null ? '' : (freeNames(roster, e.actor, 1)[0] ?? '') },
+  });
+  const choose = (f: Family) => {
+    setFamily(f);
+    setBook('All');
+    setPicked(new Set());
+    setNotice(null);
+    close();
+  };
+  const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
+  const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
+
+  return (
+    <>
+      <VenueHead title="Actors" live={live}>
+        <span className={ui.spacer} />
+        {roster?.source === 'stored' && (
+          <button
+            type="button"
+            className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
+            onClick={() => {
+              setOpen({ kind: 'factory' });
+            }}
+          >
+            Factory settings…
+          </button>
+        )}
+        {roster !== null && (
+          <button
+            type="button"
+            className={`${ui.button} ${ui.small}`}
+            onClick={() => {
+              const type = TYPES.find((t) => t.family === family);
+              const of = roster.factory.find((e) => e.actor.type === type?.id);
+              if (of !== undefined) setOpen(like(of));
+            }}
+          >
+            Add actor
+          </button>
+        )}
+      </VenueHead>
+      {roster !== null && roster.problem !== null && (
+        <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
+          {`The saved actors are not in use: this run has the factory ones (${roster.problem}).`}
+        </p>
+      )}
+      <div className={styles.split}>
+        <section className={styles.panel} aria-label="Actors">
+          <div className={ui.tabs} role="tablist" aria-label="Family" onKeyDown={onTabKeys}>
+            {FAMILIES.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={ui.tab}
+                {...tabProps(family === f.id, PANEL)}
+                onClick={() => {
+                  choose(f.id);
+                }}
+              >
+                {f.label}
+                <span className={ui.tabCount}>
+                  {lines.filter((a) => a.family === f.id && a.actor !== null).length}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div id={PANEL} role="tabpanel" className={styles.tabPanel}>
+            <div className={styles.filters}>
+              <div role="group" aria-label="Book" className={styles.chips}>
+                {BOOKS.map((b) => (
+                  <button
+                    key={b.label}
+                    type="button"
+                    className={`${ui.chip} ${ui.chipWord}`}
+                    aria-pressed={book === b.label}
+                    onClick={() => {
+                      setBook(b.label);
+                      setPicked(new Set());
+                    }}
+                  >
+                    {`${b.label} ${grouped(inFamily.filter(b.has).length)}`}
+                  </button>
+                ))}
+              </div>
+              {entries.length > 0 && (
+                <div role="group" aria-label="Selected actors" className={styles.chosen}>
+                  <span className={`${ui.label} ${ui.secondary}`}>
+                    {`${String(entries.length)} selected`}
+                  </span>
+                  {entries.some((e) => !e.enabled) && (
+                    <button
+                      type="button"
+                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                      aria-disabled={busy}
+                      data-shut={busy || undefined}
+                      onClick={() => {
+                        turn(true);
+                      }}
+                    >
+                      Activate
+                    </button>
+                  )}
+                  {entries.some((e) => e.enabled) && (
+                    <button
+                      type="button"
+                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                      aria-disabled={busy}
+                      data-shut={busy || undefined}
+                      onClick={() => {
+                        turn(false);
+                      }}
+                    >
+                      Deactivate
+                    </button>
+                  )}
+                  {entries.length === 1 && (
+                    <button
+                      type="button"
+                      className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                      onClick={() => {
+                        const [one] = entries;
+                        if (one !== undefined) setOpen(like(one));
+                      }}
+                    >
+                      Duplicate…
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
+                    onClick={() => {
+                      setOpen({ kind: 'remove', ids: entries.map((e) => e.id) });
+                    }}
+                  >
+                    Remove…
+                  </button>
+                </div>
+              )}
+            </div>
+            <div role="status" className={styles.said}>
+              {notice !== null && (
+                <p
+                  className={`${ui.notice} ${notice.error ? ui.noticeError : styles.noticeOk} ${styles.flat}`}
+                >
+                  {notice.text}
+                </p>
+              )}
+              {changes > 0 && (
+                <p className={`${ui.caption} ${ui.secondary} ${styles.flat}`}>
+                  {`${String(changes)} ${changes === 1 ? 'change starts' : 'changes start'} with the next run${left === null ? '' : `, in ${left}`}.`}
+                </p>
+              )}
+            </div>
+            {shown.length === 0 ? (
+              <div className={styles.state}>
+                <div className={ui.heading}>No actors here</div>
+                <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
+                  No actor of this family works on that book.
+                </p>
+              </div>
+            ) : (
+              <table className={`${ui.table} ${styles.table}`}>
+                <thead>
+                  <tr>
+                    <th className={ui.text}>
+                      <input
+                        type="checkbox"
+                        className={styles.pick}
+                        aria-label="Select every actor shown"
+                        checked={allPicked}
+                        disabled={pickable.length === 0}
+                        onChange={() => {
+                          pick(pickable, !allPicked);
+                        }}
+                      />
+                    </th>
+                    <th className={ui.text}>Actor</th>
+                    <th className={ui.text}>Type</th>
+                    <th className={ui.text}>Book</th>
+                    <th className={ui.text}>Status</th>
+                    <th>Live orders</th>
+                    <th>Net position, XYZ</th>
+                    <th>Trading PnL, run</th>
+                    <th>Volume, XYZ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((a) => (
+                    <Row
+                      key={a.key}
+                      of={a}
+                      account={a.actor === null ? undefined : accounts.get(a.actor.id)}
+                      open={a === chosen}
+                      picked={a.entry !== null && picked.has(a.entry.id)}
+                      onPick={(on) => {
+                        if (a.entry !== null) pick([a.entry.id], on);
+                      }}
+                      onOpen={() => {
+                        setOpen(a === chosen ? null : { kind: 'line', key: a.key });
+                      }}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
+              Net position adds futures, perpetual and options; XYZ held as spot is not in it.
+              Trading PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
+            </p>
+            {failed !== null && roster === null && (
+              <p role="alert" className={`${ui.caption} ${styles.warn} ${styles.note}`}>
+                {`The actors cannot be changed now. ${failed}`}
+              </p>
+            )}
+          </div>
+        </section>
+        {chosen !== undefined && (
+          <LineDrawer
+            key={chosen.key}
+            of={chosen}
+            account={chosen.actor === null ? undefined : accounts.get(chosen.actor.id)}
+            roster={roster}
+            onSave={save}
+            onClose={close}
+            onError={onError}
+          />
+        )}
+        {open?.kind === 'new' && roster !== null && (
+          <Drawer
+            key={open.of.name}
+            title="New actor"
+            caption="It starts as a copy: change what you need."
+            onClose={close}
+          >
+            <ActorForm
+              of={open.of}
+              isNew
+              roster={roster}
+              onSave={save}
+              onCancel={close}
+              onError={onError}
+            />
+          </Drawer>
+        )}
+      </div>
+      {open?.kind === 'remove' && roster !== null && (
+        <Dialog
+          title={`Remove ${named(roster.actors.filter((e) => open.ids.includes(e.id)))}?`}
+          onClose={close}
+        >
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            This run keeps {open.ids.length === 1 ? 'it' : 'them'} until it ends; no later run has{' '}
+            {open.ids.length === 1 ? 'it' : 'them'}. To stop {open.ids.length === 1 ? 'it' : 'them'}{' '}
+            for a while, deactivate instead.
+          </p>
+          <Confirm
+            label="Remove"
+            busy={busy}
+            onCancel={close}
+            onConfirm={() => {
+              const gone = roster.actors.filter((e) => open.ids.includes(e.id));
+              void change(
+                roster.actors.filter((e) => !open.ids.includes(e.id)),
+                `${named(gone)} removed from the next run on.`,
+              );
+            }}
+          />
+        </Dialog>
+      )}
+      {open?.kind === 'factory' && roster !== null && (
+        <Dialog title="Return to factory settings?" onClose={close}>
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            {`The next run starts with the actors that ship with ${__XYNTHEX_VERSION__}. Your saved ones are replaced and cannot be brought back.`}
+          </p>
+          <Facts
+            rows={FAMILIES.map((f) => {
+              const of = (list: readonly Entry[]) =>
+                list.filter(
+                  (e) => e.enabled && TYPES.find((t) => t.id === e.actor.type)?.family === f.id,
+                ).length;
+              return [f.label, `${String(of(roster.actors))} → ${String(of(roster.factory))}`];
+            })}
+          />
+          <Confirm
+            label="Return to factory settings"
+            busy={busy}
+            onCancel={close}
+            onConfirm={() => {
+              void change(null, 'Factory settings from the next run on.');
+            }}
+          />
+        </Dialog>
+      )}
     </>
   );
 }
 
-function Body({ venue }: { venue: Venue }) {
-  const [family, setFamily] = useState<Family>('marketMaker');
-  const [book, setBook] = useState('All');
-  const [chosen, setChosen] = useState<number | null>(null);
-  const accounts = accountsOf(venue);
-  const inFamily = venue.actors.filter((a) => a.family === family);
-  const has = BOOKS.find((b) => b.label === book)?.has ?? (() => true);
-  const shown = inFamily.filter(has);
-  const open = shown.find((a) => a.id === chosen);
+function Confirm({
+  label,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  label: string;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
   return (
-    <div className={styles.split}>
-      <section className={styles.panel} aria-label="Actors">
-        <div className={ui.tabs} role="tablist" aria-label="Family" onKeyDown={onTabKeys}>
-          {FAMILIES.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className={ui.tab}
-              {...tabProps(family === f.id, PANEL)}
-              onClick={() => {
-                setFamily(f.id);
-                setBook('All');
-                setChosen(null);
-              }}
-            >
-              {f.label}
-              <span className={ui.tabCount}>
-                {venue.actors.filter((a) => a.family === f.id).length}
-              </span>
-            </button>
-          ))}
-        </div>
-        <div id={PANEL} role="tabpanel" className={styles.tabPanel}>
-          <div role="group" aria-label="Book" className={`${styles.filters} ${styles.chips}`}>
-            {BOOKS.map((b) => (
-              <button
-                key={b.label}
-                type="button"
-                className={`${ui.chip} ${ui.chipWord}`}
-                aria-pressed={book === b.label}
-                onClick={() => {
-                  setBook(b.label);
-                }}
-              >
-                {`${b.label} ${grouped(inFamily.filter(b.has).length)}`}
-              </button>
-            ))}
-          </div>
-          {shown.length === 0 ? (
-            <div className={styles.state}>
-              <div className={ui.heading}>No actors here</div>
-              <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
-                No actor of this family works on that book in this run.
-              </p>
-            </div>
-          ) : (
-            <table className={`${ui.table} ${styles.table}`}>
-              <thead>
-                <tr>
-                  <th className={ui.text}>Actor</th>
-                  <th className={ui.text}>Type</th>
-                  <th className={ui.text}>Book</th>
-                  <th className={ui.text}>Margin</th>
-                  <th>Live orders</th>
-                  <th>Net position, XYZ</th>
-                  <th>Trading PnL, run</th>
-                  <th>Volume, XYZ</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((a) => {
-                  const of = accounts.get(a.id);
-                  return (
-                    <tr key={a.id} data-chosen={a.id === chosen || undefined}>
-                      <td className={ui.text}>
-                        <button
-                          type="button"
-                          className={styles.rowLink}
-                          aria-expanded={a.id === chosen}
-                          onClick={() => {
-                            setChosen(a.id === chosen ? null : a.id);
-                          }}
-                        >
-                          {a.name}
-                        </button>
-                      </td>
-                      <td className={`${ui.text} ${ui.secondary}`}>{a.kind}</td>
-                      <td className={ui.text} data-label="Book">
-                        {a.book}
-                      </td>
-                      <td className={ui.text}>
-                        <StateBadge of={of} />
-                      </td>
-                      <td data-label="Live orders">
-                        {of === undefined ? '—' : count(of.openOrders)}
-                      </td>
-                      <td data-label="Net position">
-                        {of === undefined ? '—' : <Net of={of.net} />}
-                      </td>
-                      <td data-label="PnL">{of === undefined ? '—' : <Pnl of={of.trading} />}</td>
-                      <td data-label="Volume">{of === undefined ? '—' : xyz(of.volume)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-          <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
-            Net position adds futures, perpetual and options; XYZ held as spot is not in it. Trading
-            PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
-          </p>
-        </div>
-      </section>
-      {open !== undefined && (
-        <ActorDrawer
-          key={open.id}
-          of={open}
-          account={accounts.get(open.id)}
-          onClose={() => {
-            setChosen(null);
-          }}
-        />
-      )}
+    <div className={`${ui.dialogActions} ${styles.actions}`}>
+      <button
+        type="button"
+        data-first
+        className={`${ui.button} ${ui.secondaryButton}`}
+        onClick={onCancel}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        className={`${ui.button} ${ui.dangerButton}`}
+        aria-disabled={busy}
+        data-shut={busy || undefined}
+        onClick={onConfirm}
+      >
+        {label}
+      </button>
     </div>
   );
 }
 
-function ActorDrawer({
+function Status({ of, account }: { of: Line; account: Account | undefined }) {
+  return (
+    <span className={styles.status}>
+      {of.actor === null ? (
+        <span className={ui.badge}>Off</span>
+      ) : account?.state === 'healthy' ? (
+        <span className={`${ui.badge} ${styles.badgeOk}`}>Active</span>
+      ) : (
+        <StateBadge of={account} />
+      )}
+      {of.change !== null && <span className={`${ui.caption} ${ui.secondary}`}>{of.change}</span>}
+    </span>
+  );
+}
+
+function Row({
   of,
   account,
-  onClose,
+  open,
+  picked,
+  onPick,
+  onOpen,
 }: {
-  of: Actor;
+  of: Line;
   account: Account | undefined;
-  onClose: () => void;
+  open: boolean;
+  picked: boolean;
+  onPick: (on: boolean) => void;
+  onOpen: () => void;
 }) {
+  return (
+    <tr data-chosen={open || picked || undefined}>
+      <td className={ui.text}>
+        {of.entry !== null && (
+          <input
+            type="checkbox"
+            className={styles.pick}
+            aria-label={`Select ${of.name}`}
+            checked={picked}
+            onChange={(e) => {
+              onPick(e.target.checked);
+            }}
+          />
+        )}
+      </td>
+      <td className={ui.text}>
+        <button type="button" className={styles.rowLink} aria-expanded={open} onClick={onOpen}>
+          {of.name}
+        </button>
+      </td>
+      <td className={`${ui.text} ${ui.secondary}`}>{of.kind}</td>
+      <td className={ui.text} data-label="Book">
+        {of.book}
+      </td>
+      <td className={ui.text}>
+        <Status of={of} account={account} />
+      </td>
+      <td data-label="Live orders">{account === undefined ? '—' : count(account.openOrders)}</td>
+      <td data-label="Net position">{account === undefined ? '—' : <Net of={account.net} />}</td>
+      <td data-label="PnL">{account === undefined ? '—' : <Pnl of={account.trading} />}</td>
+      <td data-label="Volume">{account === undefined ? '—' : xyz(account.volume)}</td>
+    </tr>
+  );
+}
+
+function LineDrawer({
+  of,
+  account,
+  roster,
+  onSave,
+  onClose,
+  onError,
+}: {
+  of: Line;
+  account: Account | undefined;
+  roster: Roster | null;
+  onSave: (actors: readonly Entry[], said: string) => Promise<void>;
+  onClose: () => void;
+  onError: (e: unknown) => boolean;
+}) {
+  const { actor, entry } = of;
+  const everyFuture = entry?.actor.type === 'maker' && entry.actor.book === 'future';
   return (
     <Drawer
       title={of.name}
-      caption={`${of.kind} · ${of.book} · account ${String(of.id)}`}
+      caption={[
+        of.kind,
+        of.book,
+        actor === null ? 'not in this run' : `account ${String(actor.id)}`,
+      ].join(' · ')}
       onClose={onClose}
     >
-      <Facts
-        rows={
-          account === undefined
-            ? [['Account', 'No data yet']]
-            : [
-                ['Live orders', count(account.openOrders)],
-                ['Orders, run', count(account.orders)],
-                ['Rejected, run', count(account.rejected)],
-                ['Open positions', grouped(account.positions)],
-                ['Trading PnL, run', <Pnl key="pnl" of={account.trading} />],
-              ]
-        }
-      />
-      <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Parameters</h3>
-      {of.params.length === 0 ? (
-        <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
-          It uses the exchange's built in settings.
-        </p>
-      ) : (
-        <Facts rows={of.params.map((p) => [p.name, paramText(p)] as const)} />
+      {actor !== null && (
+        <Facts
+          rows={
+            account === undefined
+              ? [['Account', 'No data yet']]
+              : [
+                  ['Live orders', count(account.openOrders)],
+                  ['Orders, run', count(account.orders)],
+                  ['Rejected, run', count(account.rejected)],
+                  ['Open positions', grouped(account.positions)],
+                  ['Trading PnL, run', <Pnl key="pnl" of={account.trading} />],
+                ]
+          }
+        />
       )}
-      <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
-        Read only: the parameters of this run, as it started.
-      </p>
+      <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Parameters</h3>
+      {entry !== null && roster !== null ? (
+        <>
+          {everyFuture && (
+            <p className={`${ui.caption} ${ui.secondary} ${styles.flat}`}>
+              One market maker on each of the five futures: a change applies to all of them.
+            </p>
+          )}
+          <ActorForm
+            key={`${entry.id} ${roster.revision}`}
+            of={entry}
+            isNew={false}
+            roster={roster}
+            onSave={onSave}
+            onCancel={onClose}
+            onError={onError}
+          />
+        </>
+      ) : (
+        <>
+          {actor === null || actor.params.length === 0 ? (
+            <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+              It uses the exchange's built in settings.
+            </p>
+          ) : (
+            <Facts rows={actor.params.map((p) => [p.name, paramText(p)] as const)} />
+          )}
+          <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+            {of.change !== null
+              ? 'Removed: it stays until this run ends.'
+              : roster === null
+                ? 'The parameters of this run, as it started.'
+                : 'Every run has it: it keeps its book open, and cannot be changed or removed.'}
+          </p>
+        </>
+      )}
     </Drawer>
   );
 }

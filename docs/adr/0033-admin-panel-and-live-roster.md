@@ -1,6 +1,7 @@
 # ADR 0033: the admin panel and a roster that changes live
 
-Status: accepted (31 December 2026); its first part, administrators and the audit log, is built. Replaces section 8 of ADR 0019.
+Status: accepted (31 December 2026); its first three parts are built: administrators and the audit log, the state of
+the venue with the run control, and the stored roster. Replaces section 8 of ADR 0019.
 
 ## Context
 
@@ -75,6 +76,12 @@ build is the factory roster.
   future, the second), not to a date: it moves on when a future expires.
 - Rules beyond those of the profiles: each linear book keeps at least one
   market maker, and the options keep theirs.
+- As built: the base maker of each linear book, the options maker and the base
+  parity arbitrageur are in every run and not in the roster. The manifest has
+  one set of makers for the five futures, so a maker of the futures is one
+  entry and five agents; a maker of one future only needs a new version of the
+  manifest. Drafts and named profiles are not built. The speed has its own
+  file, `<runs_dir>/speed.json`, so a change of it makes no roster stale.
 
 ### 4. Now or at the next run
 

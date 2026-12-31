@@ -1815,9 +1815,13 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     let run_state = Arc::new(xynthex_ws::RunState::new());
     let packages = Arc::new(xynthex_ws::status::Packages::default());
     run_state.set_packages(Arc::clone(&packages));
-    let venue = Arc::new(xynthex_ws::venue_state::VenueState::new(
-        crate::board::actors(&cfg.scenario),
-    ));
+    let runs = cfg.continuity.accounts.as_deref().and_then(Path::parent);
+    let roster = runs.and_then(|r| crate::roster::RosterStore::open(&cfg.scenario, r));
+    let mut actors = crate::board::actors(&cfg.scenario);
+    if let Some(r) = &roster {
+        r.name(&mut actors, &cfg.scenario);
+    }
+    let venue = Arc::new(xynthex_ws::venue_state::VenueState::new(actors));
     run_state.set_venue(Arc::clone(&venue));
     let watch = crate::rfull::Watch { packages, venue };
     // The revocations of earlier runs (issue #26), next to the kept
@@ -1846,6 +1850,8 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         state: Arc::clone(&run_state),
         kept: cfg.continuity.accounts.as_deref().map(KeptAccounts::open),
         revocations,
+        roster,
+        runs: runs.map(Path::to_owned),
     });
     // One limiter for every order entry edge (issue #27): an account's
     // and an address's buckets are shared across protocols.
@@ -3055,6 +3061,10 @@ struct ServeControl {
     kept: Option<KeptAccounts>,
     /// The revocations, kept for the next runs (issue #26).
     revocations: Option<KeptRevocations>,
+    /// The roster of the next runs (ADR 0033).
+    roster: Option<crate::roster::RosterStore>,
+    /// Where the speed is kept for the next runs.
+    runs: Option<PathBuf>,
 }
 
 impl ServeControl {
@@ -3077,7 +3087,24 @@ impl ServeControl {
 
 impl xynthex_ws::RunControl for ServeControl {
     fn speed(&self, k: Speed) -> Result<(), xynthex_ws::RunControlRefused> {
-        self.send(Control::Speed(k.value()))
+        self.send(Control::Speed(k.value()))?;
+        if let Some(runs) = &self.runs {
+            crate::roster::keep_speed(runs, k.value());
+        }
+        Ok(())
+    }
+    fn roster(&self) -> Option<serde_json::Value> {
+        self.roster.as_ref().map(crate::roster::RosterStore::show)
+    }
+    fn set_roster(
+        &self,
+        revision: u64,
+        actors: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, xynthex_ws::RosterRefused> {
+        self.roster
+            .as_ref()
+            .ok_or(xynthex_ws::RosterRefused::Unsupported)?
+            .keep(revision, actors)
     }
     fn stop(&self) -> Result<(), xynthex_ws::RunControlRefused> {
         self.send(Control::Stop)
@@ -4026,6 +4053,8 @@ mod tests {
             state: Arc::clone(&state),
             kept: None,
             revocations: None,
+            roster: None,
+            runs: None,
         };
         // Held for a verification: refused, with nothing queued.
         state.set_waiting(true);
@@ -4454,6 +4483,8 @@ mod tests {
             state: Arc::new(xynthex_ws::RunState::new()),
             kept: Some(KeptAccounts::open(&path)),
             revocations: None,
+            roster: None,
+            runs: None,
         };
         let kept = control.kept.as_ref().expect("kept");
         assert_eq!(kept.accounts().len(), all.len(), "all stay kept");
@@ -4524,6 +4555,8 @@ mod tests {
             state: Arc::new(xynthex_ws::RunState::new()),
             kept: first.continuity.accounts.as_deref().map(KeptAccounts::open),
             revocations: None,
+            roster: None,
+            runs: None,
         };
         control.keep_account(&guest(10));
         assert_eq!(
@@ -4606,6 +4639,8 @@ mod tests {
             state: Arc::new(xynthex_ws::RunState::new()),
             kept: None,
             revocations: Some(KeptRevocations::open(&path, 1_000)),
+            roster: None,
+            runs: None,
         };
         let now = xynthex_gateway::auth::now_unix_secs();
         control.keep_revocation(Some("key-1"), None, Some(now + 3_600));

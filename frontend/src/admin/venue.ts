@@ -37,6 +37,8 @@ export interface Actor {
   readonly kind: string;
   readonly book: string;
   readonly params: readonly Param[];
+  /** Its entry in the roster; none for one that every run has. */
+  readonly entry?: string;
 }
 
 export interface Books {

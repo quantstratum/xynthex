@@ -50,6 +50,9 @@ pub struct Actor {
     pub kind: &'static str,
     /// The books it works on.
     pub book: String,
+    /// Its entry in the roster of actors; none for one that every run has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
     /// Its parameters.
     pub params: Vec<Param>,
 }

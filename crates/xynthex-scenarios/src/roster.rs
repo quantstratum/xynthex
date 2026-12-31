@@ -1,0 +1,1188 @@
+//! The stored roster of actors (ADR 0033 section 3): the extra makers, the
+//! arbitrageurs, the retail traders and the other takers of the live market,
+//! as an administrator leaves them for the next runs.
+//!
+//! `serve` owns the file, `<runs_dir>/roster.json`. A run starts with what
+//! it holds ([`restore_roster`]); without it, or when it does not read or
+//! does not validate, with the factory roster ([`factory`]): the population
+//! of [`RFullConfig::live_market`], untouched. The base maker of each linear
+//! book, the options maker and the base parity arbitrageur are not in it:
+//! they stay in every run.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use xynthex_agents::limit_taker::LimitConfig;
+use xynthex_agents::linear_mm::LinearBook;
+use xynthex_agents::relation_arb::Relation;
+use xynthex_agents::signal_taker::{Signal, SignalConfig};
+use xynthex_agents::value_taker::ValueConfig;
+use xynthex_driver::feed::LatencyModel;
+use xynthex_types::{Decimal, InstrumentId, Lots, SimDuration};
+use xynthex_ws::RosterRefused;
+use xynthex_ws::venue_state::Actor;
+
+use crate::rfull::{
+    LinearMakers, MAX_BOOK_MAKERS, MakerLayout, MakerSet, NOISE_FIRST, PERP, RFullConfig,
+    extra_makers,
+};
+use crate::takers::{
+    ArbLatency, KindWeights, LIMIT_FIRST, NoiseSpec, PARITY_FIRST, ParitySpec, RELATION_FIRST,
+    RelationSpec, SIGNAL_FIRST, TakerProfile, VALUE_FIRST, ValueSpec,
+};
+
+/// The file name of the roster in the runs directory.
+pub const ROSTER_FILE: &str = "roster.json";
+/// Where the entrypoint sets aside a roster whose runs failed.
+const SET_ASIDE_FILE: &str = "roster.json.bad";
+/// The file name of the speed an administrator set.
+pub const SPEED_FILE: &str = "speed.json";
+/// The version of the file's format.
+const VERSION: u64 = 1;
+const MAX_BYTES: u64 = 1 << 20;
+
+const SPOT: InstrumentId = InstrumentId(0);
+const TICK: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
+
+/// The most retail traders of a roster, on or off.
+pub const MAX_RETAIL: usize = 200;
+/// The most actors of each other type but makers, on or off.
+pub const MAX_OTHERS: usize = 30;
+/// The most makers of a book beside its base one, off included.
+pub const MAX_MAKERS: usize = 2 * MAX_BOOK_MAKERS;
+/// The largest weight of a book kind: a trader's list of books repeats each
+/// one by its weight.
+const MAX_WEIGHT: u32 = 100;
+/// The least mean time between two orders of one actor: 50 ms.
+const MIN_GAP: u64 = 50_000_000;
+/// The longest duration of a roster: one day.
+const MAX_TIME: u64 = 86_400_000_000_000;
+/// The largest order and position in lots.
+const MAX_LOTS: u64 = 1_000_000;
+const MAX_POSITION: u64 = 100_000_000;
+
+/// `Decimal` as a string.
+mod text {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use xynthex_types::Decimal;
+
+    pub(super) fn serialize<S: Serializer>(d: &Decimal, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&d.normalize())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Decimal, D::Error> {
+        let s = String::deserialize(d)?;
+        // Short enough that no sum or product of a check overflows.
+        if s.len() > 16 {
+            return Err(D::Error::custom("a number too long"));
+        }
+        s.parse().map_err(|_| D::Error::custom("not a number"))
+    }
+}
+
+/// The books a maker of the roster quotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MakerBook {
+    /// The spot book.
+    Spot,
+    /// Each of the five futures: five agents of the same parameters.
+    Future,
+    /// The perpetual.
+    Perpetual,
+}
+
+/// The book of a taker of one instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TakerBook {
+    /// The spot book.
+    Spot,
+    /// The perpetual.
+    Perpetual,
+}
+
+impl TakerBook {
+    const fn id(self) -> InstrumentId {
+        match self {
+            Self::Spot => SPOT,
+            Self::Perpetual => PERP,
+        }
+    }
+
+    fn of(id: InstrumentId) -> Self {
+        if id == PERP {
+            Self::Perpetual
+        } else {
+            Self::Spot
+        }
+    }
+}
+
+/// A relation between linear books.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinearRelation {
+    /// Spot against a future.
+    CashAndCarry,
+    /// Spot against the perpetual.
+    PerpBasis,
+    /// A future against a later one.
+    Calendar,
+}
+
+/// A latency: `floorNs` and, when `meanNs` is not zero, an exponential
+/// draw of that mean on top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Delay {
+    /// Its least value.
+    pub floor_ns: u64,
+    /// The mean of its random part; zero for none.
+    pub mean_ns: u64,
+}
+
+impl Delay {
+    const fn model(self) -> LatencyModel {
+        if self.mean_ns == 0 {
+            LatencyModel::Fixed(SimDuration(self.floor_ns))
+        } else {
+            LatencyModel::Exponential {
+                floor: SimDuration(self.floor_ns),
+                mean: SimDuration(self.mean_ns),
+            }
+        }
+    }
+
+    const fn of(m: LatencyModel) -> Self {
+        match m {
+            LatencyModel::Fixed(d) => Self {
+                floor_ns: d.0,
+                mean_ns: 0,
+            },
+            LatencyModel::Exponential { floor, mean } => Self {
+                floor_ns: floor.0,
+                mean_ns: mean.0,
+            },
+        }
+    }
+}
+
+/// The parameters of a momentum or mean reverting taker
+/// ([`SignalConfig`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    missing_docs,
+    reason = "each is the field of the agent's configuration"
+)]
+pub struct SignalParams {
+    pub book: TakerBook,
+    pub lookback: u32,
+    pub threshold_bps: u32,
+    pub cooldown_ns: u64,
+    pub min_lots: u64,
+    pub max_lots: u64,
+    pub max_position: u64,
+}
+
+/// What an actor is, with the parameters of its type. Durations are in
+/// nanoseconds, fractions and amounts are decimal strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+#[expect(
+    missing_docs,
+    reason = "each is the field of the agent's configuration"
+)]
+pub enum Kind {
+    /// A linear maker beside the base one ([`MakerLayout`]).
+    Maker {
+        book: MakerBook,
+        levels: u32,
+        step: u64,
+        size: u64,
+        size_step: u64,
+        #[serde(with = "text")]
+        half_spread: Decimal,
+        #[serde(with = "text")]
+        skew: Decimal,
+        limit: u64,
+        #[serde(with = "text")]
+        requote_move: Decimal,
+        refill_ns: u64,
+    },
+    /// A trader that sends market orders at random ([`NoiseSpec`]).
+    Retail {
+        mean_gap_ns: u64,
+        min_lots: u64,
+        max_lots: u64,
+        buy_per_mille: u16,
+        spot: u32,
+        future: u32,
+        perpetual: u32,
+        option: u32,
+    },
+    /// Follows the price.
+    Momentum(SignalParams),
+    /// Trades against a move of the price.
+    MeanReversion(SignalParams),
+    /// Sends limit orders ([`LimitConfig`]).
+    Limit {
+        book: TakerBook,
+        mean_gap_ns: u64,
+        buy_per_mille: u16,
+        min_lots: u64,
+        max_lots: u64,
+        gtc_per_mille: u16,
+        improve_ticks: u64,
+        timeout_ns: u64,
+        max_outstanding: u32,
+        max_position: u64,
+        band_bps: u32,
+    },
+    /// Trades towards the value it sees ([`ValueSpec`]).
+    Value {
+        book: TakerBook,
+        mean_gap_ns: u64,
+        delay_ns: u64,
+        noise_bps: u32,
+        weight: u32,
+        threshold_bps: u32,
+        exit_bps: u32,
+        min_lots: u64,
+        max_lots: u64,
+        max_position: u64,
+    },
+    /// Put call parity on the options of one future ([`ParitySpec`]).
+    Parity {
+        rank: u8,
+        #[serde(with = "text")]
+        tau: Decimal,
+        #[serde(with = "text")]
+        package: Decimal,
+        deadline_ns: u64,
+        scan_ns: u64,
+        max_packages: u64,
+        market_data: Delay,
+        orders_ns: u64,
+        reports: Delay,
+    },
+    /// Relations between the linear books ([`RelationSpec`]).
+    Relation {
+        relations: BTreeSet<LinearRelation>,
+        #[serde(with = "text")]
+        tau: Decimal,
+        #[serde(with = "text")]
+        package: Decimal,
+        deadline_ns: u64,
+        scan_ns: u64,
+        slippage: u32,
+        basis_intervals: u32,
+        max_packages: u64,
+        market_data: Delay,
+        orders_ns: u64,
+        reports: Delay,
+    },
+}
+
+/// One actor of a roster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Entry {
+    /// Its id, stable while it is in the roster.
+    pub id: String,
+    /// Its name, unique in the roster.
+    pub name: String,
+    /// Off, it stays in the roster and no run has it.
+    pub enabled: bool,
+    /// What it is.
+    pub actor: Kind,
+}
+
+const fn signal(signal: Signal, p: &SignalParams) -> SignalConfig {
+    SignalConfig {
+        signal,
+        instrument: p.book.id(),
+        lookback: p.lookback,
+        threshold_bps: p.threshold_bps,
+        cooldown: SimDuration(p.cooldown_ns),
+        min_lots: Lots(p.min_lots),
+        max_lots: Lots(p.max_lots),
+        max_position: p.max_position,
+    }
+}
+
+/// The population of some actors.
+#[derive(Debug, Default)]
+struct Population {
+    makers: BTreeMap<MakerBook, Vec<MakerLayout>>,
+    noise: Vec<NoiseSpec>,
+    signal: Vec<SignalConfig>,
+    limit: Vec<LimitConfig>,
+    parity: Vec<ParitySpec>,
+    relation: Vec<RelationSpec>,
+    value: Vec<ValueSpec>,
+}
+
+impl Population {
+    fn add(&mut self, kind: &Kind) {
+        match kind {
+            Kind::Maker {
+                book,
+                levels,
+                step,
+                size,
+                size_step,
+                half_spread,
+                skew,
+                limit,
+                requote_move,
+                refill_ns,
+            } => self.makers.entry(*book).or_default().push(MakerLayout {
+                levels: *levels,
+                step: *step,
+                size: Lots(*size),
+                size_step: *size_step,
+                half_spread: *half_spread,
+                skew: *skew,
+                limit: *limit,
+                requote_move: *requote_move,
+                refill: SimDuration(*refill_ns),
+            }),
+            Kind::Retail {
+                mean_gap_ns,
+                min_lots,
+                max_lots,
+                buy_per_mille,
+                spot,
+                future,
+                perpetual,
+                option,
+            } => self.noise.push(NoiseSpec {
+                mean_gap: SimDuration(*mean_gap_ns),
+                min_lots: *min_lots,
+                max_lots: *max_lots,
+                buy_per_mille: *buy_per_mille,
+                weights: KindWeights {
+                    spot: *spot,
+                    future: *future,
+                    perpetual: *perpetual,
+                    option: *option,
+                },
+            }),
+            Kind::Momentum(p) => self.signal.push(signal(Signal::Momentum, p)),
+            Kind::MeanReversion(p) => self.signal.push(signal(Signal::MeanReversion, p)),
+            Kind::Limit {
+                book,
+                mean_gap_ns,
+                buy_per_mille,
+                min_lots,
+                max_lots,
+                gtc_per_mille,
+                improve_ticks,
+                timeout_ns,
+                max_outstanding,
+                max_position,
+                band_bps,
+            } => self.limit.push(LimitConfig {
+                instrument: book.id(),
+                tick: TICK,
+                mean_gap: SimDuration(*mean_gap_ns),
+                buy_per_mille: *buy_per_mille,
+                min_lots: Lots(*min_lots),
+                max_lots: Lots(*max_lots),
+                gtc_per_mille: *gtc_per_mille,
+                improve_ticks: *improve_ticks,
+                timeout: SimDuration(*timeout_ns),
+                max_outstanding: *max_outstanding,
+                max_position: *max_position,
+                band_bps: *band_bps,
+            }),
+            Kind::Value {
+                book,
+                mean_gap_ns,
+                delay_ns,
+                noise_bps,
+                weight,
+                threshold_bps,
+                exit_bps,
+                min_lots,
+                max_lots,
+                max_position,
+            } => self.value.push(ValueSpec {
+                config: ValueConfig {
+                    instrument: book.id(),
+                    tick: TICK,
+                    mean_gap: SimDuration(*mean_gap_ns),
+                    noise_bps: *noise_bps,
+                    weight: *weight,
+                    threshold_bps: *threshold_bps,
+                    exit_bps: *exit_bps,
+                    min_lots: Lots(*min_lots),
+                    max_lots: Lots(*max_lots),
+                    max_position: *max_position,
+                },
+                delay: SimDuration(*delay_ns),
+            }),
+            Kind::Parity {
+                rank,
+                tau,
+                package,
+                deadline_ns,
+                scan_ns,
+                max_packages,
+                market_data,
+                orders_ns,
+                reports,
+            } => self.parity.push(ParitySpec {
+                rank: *rank,
+                tau: *tau,
+                package: *package,
+                deadline: SimDuration(*deadline_ns),
+                latency: ArbLatency {
+                    market_data: market_data.model(),
+                    orders: SimDuration(*orders_ns),
+                    reports: reports.model(),
+                },
+                scan: SimDuration(*scan_ns),
+                max_packages: *max_packages,
+            }),
+            Kind::Relation {
+                relations,
+                tau,
+                package,
+                deadline_ns,
+                scan_ns,
+                slippage,
+                basis_intervals,
+                max_packages,
+                market_data,
+                orders_ns,
+                reports,
+            } => self.relation.push(RelationSpec {
+                relations: relations
+                    .iter()
+                    .map(|r| match r {
+                        LinearRelation::CashAndCarry => Relation::CashAndCarry,
+                        LinearRelation::PerpBasis => Relation::PerpBasis,
+                        LinearRelation::Calendar => Relation::Calendar,
+                    })
+                    .collect(),
+                tau: *tau,
+                package: *package,
+                deadline: SimDuration(*deadline_ns),
+                slippage: *slippage,
+                latency: ArbLatency {
+                    market_data: market_data.model(),
+                    orders: SimDuration(*orders_ns),
+                    reports: reports.model(),
+                },
+                scan: SimDuration(*scan_ns),
+                basis_intervals: *basis_intervals,
+                max_packages: *max_packages,
+            }),
+        }
+    }
+
+    /// `cfg` with this population in place of its own.
+    fn onto(self, cfg: &RFullConfig) -> Result<RFullConfig, String> {
+        let (Some(mut market), Some(takers)) = (cfg.market, cfg.takers.clone()) else {
+            return Err("the scenario has no population to replace".to_owned());
+        };
+        let set = |book: MakerBook| {
+            MakerSet::try_of(self.makers.get(&book).map_or(&[][..], Vec::as_slice)).ok_or_else(
+                || {
+                    format!(
+                        "more than {MAX_BOOK_MAKERS} active makers on one book beside its base one"
+                    )
+                },
+            )
+        };
+        market.linear_makers = LinearMakers {
+            spot: set(MakerBook::Spot)?,
+            future: set(MakerBook::Future)?,
+            perpetual: set(MakerBook::Perpetual)?,
+        };
+        let new = cfg.clone().with_market(market).with_takers(TakerProfile {
+            noise: self.noise,
+            signal: self.signal,
+            limit: self.limit,
+            parity: self.parity,
+            relation: self.relation,
+            value: self.value,
+            ..takers
+        });
+        new.validate_serve()
+            .map_err(|field| match field {
+                "market.linear_makers" => {
+                    "two makers of one book have the same half spread".to_owned()
+                }
+                "takers.noise" => "at least one retail trader stays active".to_owned(),
+                f => format!("the venue refused {f}"),
+            })
+            .map(|()| new)
+    }
+}
+
+/// The enabled actors as a population.
+fn population(actors: &[Entry]) -> Population {
+    let mut p = Population::default();
+    for e in actors.iter().filter(|e| e.enabled) {
+        p.add(&e.actor);
+    }
+    p
+}
+
+/// The refusal of a field of an agent's configuration, in words.
+fn out_of_range(field: &str) -> String {
+    let what = match field {
+        "exit_bps" => "the distance it closes at: below the threshold",
+        "max_position" => "the largest position: not below the largest order",
+        "lots" => "the order sizes",
+        f => return format!("{}: out of its range", f.replace('_', " ")),
+    };
+    what.to_owned()
+}
+
+/// Why the actor's own parameters are not valid.
+fn check(kind: &Kind) -> Result<(), String> {
+    let within = |name: &str, value: u64, max: u64| {
+        if value > max {
+            Err(format!("{name}: too large"))
+        } else {
+            Ok(())
+        }
+    };
+    let gap = |ns: u64| {
+        if (MIN_GAP..=MAX_TIME).contains(&ns) {
+            Ok(())
+        } else {
+            Err("the time between orders: from 50 ms to one day".to_owned())
+        }
+    };
+    let sizes = |min: u64, max: u64, position: u64| {
+        if min == 0 || max < min {
+            return Err(
+                "the order sizes: from 1 lot, the largest not below the smallest".to_owned(),
+            );
+        }
+        within("the largest order", max, MAX_LOTS)?;
+        within("the largest position", position, MAX_POSITION)
+    };
+    match kind {
+        Kind::Maker { .. } => {}
+        Kind::Retail {
+            mean_gap_ns,
+            min_lots,
+            max_lots,
+            spot,
+            future,
+            perpetual,
+            option,
+            ..
+        } => {
+            gap(*mean_gap_ns)?;
+            sizes(*min_lots, *max_lots, 0)?;
+            for (name, w) in [
+                ("the weight of spot", spot),
+                ("the weight of the futures", future),
+                ("the weight of the perpetual", perpetual),
+                ("the weight of the options", option),
+            ] {
+                within(name, u64::from(*w), u64::from(MAX_WEIGHT))?;
+            }
+        }
+        Kind::Momentum(p) | Kind::MeanReversion(p) => {
+            within("the cooldown", p.cooldown_ns, MAX_TIME)?;
+            sizes(p.min_lots, p.max_lots, p.max_position)?;
+            let c = signal(Signal::Momentum, p);
+            c.validate().map_err(|e| out_of_range(e.0))?;
+        }
+        Kind::Limit {
+            mean_gap_ns,
+            min_lots,
+            max_lots,
+            timeout_ns,
+            max_position,
+            ..
+        } => {
+            gap(*mean_gap_ns)?;
+            within("the time an order rests", *timeout_ns, MAX_TIME)?;
+            sizes(*min_lots, *max_lots, *max_position)?;
+        }
+        Kind::Value {
+            mean_gap_ns,
+            min_lots,
+            max_lots,
+            max_position,
+            ..
+        } => {
+            gap(*mean_gap_ns)?;
+            sizes(*min_lots, *max_lots, *max_position)?;
+        }
+        Kind::Parity { package, .. } | Kind::Relation { package, .. } => {
+            if *package <= Decimal::ZERO || *package > Decimal::ONE_HUNDRED {
+                return Err("the package: above 0, at most 100 XYZ".to_owned());
+            }
+        }
+    }
+    let mut p = Population::default();
+    p.add(kind);
+    if let Some(l) = p.limit.first() {
+        l.validate().map_err(|e| out_of_range(e.0))?;
+    }
+    if let Some(v) = p.value.first() {
+        v.config.validate().map_err(|e| out_of_range(e.0))?;
+    }
+    if p.makers.values().flatten().any(|m| !m.valid()) {
+        return Err(
+            "the ladder: the limit holds one whole side, the requote move is below the half spread, \
+             and the farthest level stays within 5% of the price"
+                .to_owned(),
+        );
+    }
+    // The rules of the profile, for this actor alone: the rest is live.
+    let live = TakerProfile::live();
+    let noise = if p.noise.is_empty() {
+        live.noise
+    } else {
+        p.noise
+    };
+    TakerProfile {
+        noise,
+        signal: p.signal,
+        limit: p.limit,
+        parity: p.parity,
+        relation: p.relation,
+        value: p.value,
+        activity: live.activity,
+        arbitrage: live.arbitrage,
+    }
+    .validate()
+    .map_err(|field| match field {
+        "takers.noise.weights" => "the books: spot or the perpetual needs a weight".to_owned(),
+        "takers.parity" | "takers.relation" => {
+            "the edge, package, deadline, scan, packages or latencies".to_owned()
+        }
+        f => format!("the venue refused {f}"),
+    })
+}
+
+fn named(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Checks a roster and gives the scenario it makes of `base`.
+///
+/// # Errors
+///
+/// [`RosterRefused::Invalid`] with the actor and what is wrong with it.
+pub fn apply(actors: &[Entry], base: &RFullConfig) -> Result<RFullConfig, RosterRefused> {
+    let invalid = |actor: Option<&Entry>, reason: String| RosterRefused::Invalid {
+        actor: actor.map(|e| e.id.clone()),
+        reason,
+    };
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for e in actors {
+        if !named(&e.id) || !ids.insert(e.id.as_str()) {
+            return Err(invalid(Some(e), "id: repeated or not a name".to_owned()));
+        }
+        if !named(&e.name) {
+            let rule = "name: 1 to 40 letters, digits, hyphens, dots or underscores";
+            return Err(invalid(Some(e), rule.to_owned()));
+        }
+        if !names.insert(e.name.as_str()) {
+            return Err(invalid(Some(e), "name: another actor has it".to_owned()));
+        }
+        let (of, most) = match &e.actor {
+            Kind::Maker { book, .. } => (format!("makers {book:?}"), MAX_MAKERS),
+            Kind::Retail { .. } => ("retail".to_owned(), MAX_RETAIL),
+            Kind::Momentum(_) | Kind::MeanReversion(_) => ("signal".to_owned(), MAX_OTHERS),
+            Kind::Limit { .. } => ("limit".to_owned(), MAX_OTHERS),
+            Kind::Value { .. } => ("value".to_owned(), MAX_OTHERS),
+            Kind::Parity { .. } => ("parity".to_owned(), MAX_OTHERS),
+            Kind::Relation { .. } => ("relation".to_owned(), MAX_OTHERS),
+        };
+        let n = counts.entry(of).or_default();
+        *n += 1;
+        if *n > most {
+            return Err(invalid(
+                Some(e),
+                format!("at most {most} actors of its type"),
+            ));
+        }
+        check(&e.actor).map_err(|reason| invalid(Some(e), reason))?;
+    }
+    population(actors)
+        .onto(base)
+        .map_err(|reason| invalid(None, reason))
+}
+
+/// The roster of the build: the population of the live market.
+#[must_use]
+pub fn factory() -> Vec<Entry> {
+    of(&RFullConfig::live_market(0, 60))
+}
+
+/// The population of `cfg` as a roster, named as the board names it.
+#[must_use]
+pub fn of(cfg: &RFullConfig) -> Vec<Entry> {
+    let mut all = Vec::new();
+    let mut add = |name: String, actor: Kind| {
+        all.push(Entry {
+            id: name.clone(),
+            name,
+            enabled: true,
+            actor,
+        });
+    };
+    if let Some(m) = &cfg.market {
+        let sets = [
+            ("spot", MakerBook::Spot, &m.linear_makers.spot),
+            ("fut", MakerBook::Future, &m.linear_makers.future),
+            ("perp", MakerBook::Perpetual, &m.linear_makers.perpetual),
+        ];
+        for (short, book, set) in sets {
+            // The base maker is the first of its book.
+            for (n, l) in (2..).zip(set.as_slice()) {
+                let actor = Kind::Maker {
+                    book,
+                    levels: l.levels,
+                    step: l.step,
+                    size: l.size.0,
+                    size_step: l.size_step,
+                    half_spread: l.half_spread,
+                    skew: l.skew,
+                    limit: l.limit,
+                    requote_move: l.requote_move,
+                    refill_ns: l.refill.0,
+                };
+                add(format!("mm-{short}-{n}"), actor);
+            }
+        }
+    }
+    let Some(t) = &cfg.takers else {
+        return all;
+    };
+    for (n, p) in (1..).zip(&t.parity) {
+        let actor = Kind::Parity {
+            rank: p.rank,
+            tau: p.tau,
+            package: p.package,
+            deadline_ns: p.deadline.0,
+            scan_ns: p.scan.0,
+            max_packages: p.max_packages,
+            market_data: Delay::of(p.latency.market_data),
+            orders_ns: p.latency.orders.0,
+            reports: Delay::of(p.latency.reports),
+        };
+        add(format!("arb-parity-{n}"), actor);
+    }
+    for (n, r) in (1..).zip(&t.relation) {
+        let relations = r.relations.iter().filter_map(|x| match x {
+            Relation::CashAndCarry => Some(LinearRelation::CashAndCarry),
+            Relation::PerpBasis => Some(LinearRelation::PerpBasis),
+            Relation::Calendar => Some(LinearRelation::Calendar),
+            // No profile has an option relation.
+            Relation::Synthetic | Relation::Box => None,
+        });
+        let actor = Kind::Relation {
+            relations: relations.collect(),
+            tau: r.tau,
+            package: r.package,
+            deadline_ns: r.deadline.0,
+            scan_ns: r.scan.0,
+            slippage: r.slippage,
+            basis_intervals: r.basis_intervals,
+            max_packages: r.max_packages,
+            market_data: Delay::of(r.latency.market_data),
+            orders_ns: r.latency.orders.0,
+            reports: Delay::of(r.latency.reports),
+        };
+        add(format!("arb-relation-{n}"), actor);
+    }
+    for (n, s) in (1..).zip(&t.noise) {
+        let actor = Kind::Retail {
+            mean_gap_ns: s.mean_gap.0,
+            min_lots: s.min_lots,
+            max_lots: s.max_lots,
+            buy_per_mille: s.buy_per_mille,
+            spot: s.weights.spot,
+            future: s.weights.future,
+            perpetual: s.weights.perpetual,
+            option: s.weights.option,
+        };
+        add(format!("retail-{n}"), actor);
+    }
+    for (n, s) in (1..).zip(&t.signal) {
+        let p = SignalParams {
+            book: TakerBook::of(s.instrument),
+            lookback: s.lookback,
+            threshold_bps: s.threshold_bps,
+            cooldown_ns: s.cooldown.0,
+            min_lots: s.min_lots.0,
+            max_lots: s.max_lots.0,
+            max_position: s.max_position,
+        };
+        match s.signal {
+            Signal::Momentum => add(format!("momentum-{n}"), Kind::Momentum(p)),
+            Signal::MeanReversion => add(format!("reversion-{n}"), Kind::MeanReversion(p)),
+        }
+    }
+    for (n, l) in (1..).zip(&t.limit) {
+        let actor = Kind::Limit {
+            book: TakerBook::of(l.instrument),
+            mean_gap_ns: l.mean_gap.0,
+            buy_per_mille: l.buy_per_mille,
+            min_lots: l.min_lots.0,
+            max_lots: l.max_lots.0,
+            gtc_per_mille: l.gtc_per_mille,
+            improve_ticks: l.improve_ticks,
+            timeout_ns: l.timeout.0,
+            max_outstanding: l.max_outstanding,
+            max_position: l.max_position,
+            band_bps: l.band_bps,
+        };
+        add(format!("limit-{n}"), actor);
+    }
+    for (n, v) in (1..).zip(&t.value) {
+        let c = &v.config;
+        let actor = Kind::Value {
+            book: TakerBook::of(c.instrument),
+            mean_gap_ns: c.mean_gap.0,
+            delay_ns: v.delay.0,
+            noise_bps: c.noise_bps,
+            weight: c.weight,
+            threshold_bps: c.threshold_bps,
+            exit_bps: c.exit_bps,
+            min_lots: c.min_lots.0,
+            max_lots: c.max_lots.0,
+            max_position: c.max_position,
+        };
+        add(format!("value-{n}"), actor);
+    }
+    all
+}
+
+/// The agent ids of the enabled actors in a run of `cfg`, each with its
+/// entry and, for a maker of the futures, the rank of its future.
+fn agents<'a>(actors: &'a [Entry], cfg: &RFullConfig) -> BTreeMap<u32, (&'a Entry, Option<usize>)> {
+    let on = |of: fn(&Kind) -> bool| {
+        actors
+            .iter()
+            .filter(move |e| e.enabled && of(&e.actor))
+            .collect::<Vec<_>>()
+    };
+    let mut all = BTreeMap::new();
+    let blocks: [(u32, Vec<&Entry>); 6] = [
+        (NOISE_FIRST, on(|k| matches!(k, Kind::Retail { .. }))),
+        (
+            SIGNAL_FIRST,
+            on(|k| matches!(k, Kind::Momentum(_) | Kind::MeanReversion(_))),
+        ),
+        (LIMIT_FIRST, on(|k| matches!(k, Kind::Limit { .. }))),
+        (PARITY_FIRST, on(|k| matches!(k, Kind::Parity { .. }))),
+        (RELATION_FIRST, on(|k| matches!(k, Kind::Relation { .. }))),
+        (VALUE_FIRST, on(|k| matches!(k, Kind::Value { .. }))),
+    ];
+    for (first, entries) in blocks {
+        all.extend((first..).zip(entries).map(|(id, e)| (id, (e, None))));
+    }
+    let mut seen: Vec<LinearBook> = Vec::new();
+    for (id, book, _) in extra_makers(cfg) {
+        let n = seen.iter().filter(|b| **b == book).count();
+        seen.push(book);
+        let (kind, rank) = match book {
+            LinearBook::Spot => (MakerBook::Spot, None),
+            LinearBook::Perpetual => (MakerBook::Perpetual, None),
+            LinearBook::Future { rank } => (MakerBook::Future, Some(rank)),
+        };
+        let mut makers = actors
+            .iter()
+            .filter(|e| e.enabled && matches!(&e.actor, Kind::Maker { book, .. } if *book == kind));
+        if let Some(e) = makers.nth(n) {
+            all.insert(id, (e, rank));
+        }
+    }
+    all
+}
+
+/// The roster as its file keeps it.
+#[derive(Debug, Default, Clone)]
+struct Stored {
+    revision: u64,
+    /// `None` is the factory roster.
+    actors: Option<Vec<Entry>>,
+}
+
+fn read(path: &Path) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("it cannot be read ({})", e.kind())),
+    };
+    let mut text = String::new();
+    f.take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("it cannot be read ({})", e.kind()))?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err("it is too large".to_owned());
+    }
+    Ok(Some(text))
+}
+
+fn stored(path: &Path) -> Result<Stored, String> {
+    let Some(text) = read(path)? else {
+        let aside = path.with_file_name(SET_ASIDE_FILE);
+        return if aside.exists() {
+            Err("its runs failed, and it was set aside".to_owned())
+        } else {
+            Ok(Stored::default())
+        };
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|_| "it is damaged".to_owned())?;
+    if v["version"].as_u64() != Some(VERSION) {
+        return Err("another version wrote it".to_owned());
+    }
+    let revision = v["revision"].as_u64().ok_or("it is damaged")?;
+    let actors = match &v["actors"] {
+        Value::Null => None,
+        a => Some(Vec::deserialize(a).map_err(|e| format!("it is damaged: {e}"))?),
+    };
+    Ok(Stored { revision, actors })
+}
+
+/// Writes `text` to `path` whole: a temporary file beside it, synced, then
+/// renamed over it.
+fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    if let Some(Ok(d)) = path.parent().map(std::fs::File::open) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// The reason of a refusal in one line.
+fn reason(r: &RosterRefused) -> String {
+    match r {
+        RosterRefused::Invalid {
+            actor: Some(a),
+            reason,
+        } => format!("{a}: {reason}"),
+        RosterRefused::Invalid { reason, .. } => reason.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// True when the scenario has the population of the live market, the only
+/// one a roster replaces.
+fn is_live(cfg: &RFullConfig) -> bool {
+    let live = RFullConfig::live_market(0, 60);
+    cfg.market == live.market && cfg.takers == live.takers
+}
+
+/// Starts the run of `cfg` with the stored roster of `runs`, when its
+/// preset is the live market. A roster that cannot be used leaves the
+/// scenario as it was. Returns what to log.
+pub fn restore_roster(cfg: &mut RFullConfig, runs: &Path) -> Option<String> {
+    if !is_live(cfg) {
+        return None;
+    }
+    let actors = match stored(&runs.join(ROSTER_FILE)) {
+        Ok(Stored { actors: None, .. }) => return None,
+        Ok(Stored {
+            actors: Some(a),
+            revision,
+        }) => (a, revision),
+        Err(why) => return Some(format!("WARNING: the factory roster: {ROSTER_FILE}: {why}")),
+    };
+    match apply(&actors.0, cfg) {
+        Ok(new) => {
+            *cfg = new;
+            Some(format!("roster of revision {}", actors.1))
+        }
+        Err(e) => Some(format!(
+            "WARNING: the factory roster: {ROSTER_FILE}: {}",
+            reason(&e)
+        )),
+    }
+}
+
+/// The speed an administrator left for every run, if any.
+#[must_use]
+pub fn stored_speed(runs: &Path) -> Option<Decimal> {
+    let text = read(&runs.join(SPEED_FILE)).ok()??;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let k: Decimal = v["k"].as_str()?.parse().ok()?;
+    (v["version"].as_u64() == Some(VERSION) && keeps(k)).then_some(k)
+}
+
+/// Speeds worth keeping: a run at any other is an experiment.
+fn keeps(k: Decimal) -> bool {
+    k >= Decimal::new(1, 1) && k <= Decimal::TEN
+}
+
+/// Keeps `k` for the next runs of `runs`.
+pub fn keep_speed(runs: &Path, k: Decimal) {
+    if !keeps(k) {
+        return;
+    }
+    let text = json!({ "version": VERSION, "k": k.normalize().to_string() }).to_string() + "\n";
+    if let Err(e) = write(&runs.join(SPEED_FILE), &text) {
+        eprintln!("serve: the speed was not kept: {e}");
+    }
+}
+
+/// The roster of `serve`: its file and what the run under way started with.
+#[derive(Debug)]
+pub struct RosterStore {
+    path: PathBuf,
+    /// The live scenario the population is checked on.
+    base: RFullConfig,
+    factory: Vec<Entry>,
+    kept: Mutex<Stored>,
+    /// Why the stored roster was not used by this run.
+    problem: Option<String>,
+    /// What the run started with.
+    running: Stored,
+}
+
+impl RosterStore {
+    /// The roster in `runs` beside a run of `cfg`, which
+    /// [`restore_roster`] prepared; `None` for a run of another population,
+    /// which no roster replaces.
+    #[must_use]
+    pub fn open(cfg: &RFullConfig, runs: &Path) -> Option<Self> {
+        let path = runs.join(ROSTER_FILE);
+        let live = RFullConfig::live_market(0, 60);
+        let mut base = cfg.clone();
+        base.market = live.market;
+        base = base.with_takers(live.takers?);
+        base.external.clear();
+        let (kept, mut problem) = match stored(&path) {
+            Ok(s) => (s, None),
+            Err(why) => (Stored::default(), Some(why)),
+        };
+        let same = |c: &RFullConfig| c.market == cfg.market && c.takers == cfg.takers;
+        let running = match kept.actors.as_deref().map(|a| apply(a, &base)) {
+            Some(Ok(c)) if same(&c) => kept.clone(),
+            _ if !is_live(cfg) => return None,
+            Some(Err(e)) => {
+                problem = Some(reason(&e));
+                Stored::default()
+            }
+            _ => Stored {
+                revision: kept.revision,
+                actors: None,
+            },
+        };
+        Some(Self {
+            path,
+            base,
+            factory: factory(),
+            kept: Mutex::new(kept),
+            problem,
+            running,
+        })
+    }
+
+    /// Names the actors of the board after the roster the run started with,
+    /// and links each with its entry.
+    pub fn name(&self, actors: &mut [Actor], cfg: &RFullConfig) {
+        let entries = self.running.actors.as_deref().unwrap_or(&self.factory);
+        let known = agents(entries, cfg);
+        for a in actors {
+            if let Some((e, rank)) = known.get(&a.id) {
+                a.entry = Some(e.id.clone());
+                a.name = match rank {
+                    Some(r) => format!("{}.f{}", e.name, r + 1),
+                    None => e.name.clone(),
+                };
+            }
+        }
+    }
+
+    fn document(&self, kept: &Stored) -> Value {
+        json!({
+            "revision": kept.revision.to_string(),
+            "source": if kept.actors.is_some() { "stored" } else { "factory" },
+            "actors": kept.actors.as_deref().unwrap_or(&self.factory),
+            "factory": self.factory,
+            "running": {
+                "revision": self.running.revision.to_string(),
+                "source": if self.running.actors.is_some() { "stored" } else { "factory" },
+                "actors": self.running.actors.as_deref().unwrap_or(&self.factory),
+            },
+            "problem": self.problem,
+            "limits": {
+                "activeMakersPerBook": MAX_BOOK_MAKERS,
+                "makersPerBook": MAX_MAKERS,
+                "retail": MAX_RETAIL,
+                "others": MAX_OTHERS,
+            },
+        })
+    }
+
+    /// The roster of the next run, the factory one and what this run has.
+    #[must_use]
+    pub fn show(&self) -> Value {
+        self.document(&self.kept.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Keeps `actors` for the next run, or the factory roster for `None`,
+    /// when `revision` is still the one kept.
+    ///
+    /// # Errors
+    ///
+    /// Another revision, an invalid roster, or a file that was not written.
+    pub fn keep(&self, revision: u64, actors: Option<Value>) -> Result<Value, RosterRefused> {
+        let actors = match actors {
+            None => None,
+            Some(v) => {
+                let a = Vec::<Entry>::deserialize(v).map_err(|e| RosterRefused::Invalid {
+                    actor: None,
+                    reason: e.to_string(),
+                })?;
+                apply(&a, &self.base)?;
+                Some(a)
+            }
+        };
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.revision != revision {
+            return Err(RosterRefused::Stale);
+        }
+        let next = Stored {
+            revision: revision.saturating_add(1),
+            actors,
+        };
+        let text = json!({
+            "version": VERSION, "revision": next.revision, "actors": next.actors,
+        });
+        write(&self.path, &(text.to_string() + "\n")).map_err(|e| {
+            eprintln!("serve: the roster was not written: {e}");
+            RosterRefused::NotSaved
+        })?;
+        *kept = next;
+        Ok(self.document(&kept))
+    }
+}
