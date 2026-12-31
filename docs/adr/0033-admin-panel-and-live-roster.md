@@ -69,6 +69,10 @@ build is the factory roster.
 - A run starts with the stored roster. If the file does not read or does not
   validate, the run starts with the factory roster and the panel says so: a
   roster never stops the venue from starting.
+- Drafts and named profiles (a saved population) are kept by `xynthex-auth`.
+  Neither reaches `serve` until an administrator applies it.
+- A market maker of a future belongs to its place in the calendar (the first
+  future, the second), not to a date: it moves on when a future expires.
 - Rules beyond those of the profiles: each linear book keeps at least one
   market maker, and the options keep theirs.
 
@@ -94,11 +98,13 @@ manifest. It is marked so, and the registry refuses it.
   ups do today. This needs no new input of the venue. When a family has no
   reserve left, the change waits for the next run and the panel says so.
 - **Remove:** its orders are cancelled. If it has no position it is gone. If it
-  has one it is *closing*: once a simulated second the host sends an immediate
-  or cancel order for a part of what is left, no larger than a share of the
-  quantity shown at the best prices. An administrator can close the rest at
-  once with a market order. A position still open at the end of the run ends
-  with it, as every agent's does.
+  has one it is *closing*: every 12 simulated seconds the host sends an
+  immediate or cancel order for a tenth of the position it had, or less when
+  the best prices show little, so a close takes about two minutes. An
+  administrator can close the rest at once with a market order. A position
+  still open at the end of the run ends with it, as every agent's does.
+- **Deactivate:** as remove, but the actor stays in the roster, off, and can be
+  activated again.
 
 ### 6. The state of the venue
 
