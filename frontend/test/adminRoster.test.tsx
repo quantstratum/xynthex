@@ -318,19 +318,19 @@ describe('the page', () => {
 
   it('keeps what was typed, over what another administrator saved', async () => {
     const it = page();
-    const levels = await typeLevels('99');
+    const levels = await typeLevels('49');
     it.refuse = 409;
     const theirs = { ...maker('spot'), size: 7 };
     it.at = roster([entry('mm-spot-2', theirs), ...factory.slice(1)]);
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
     await screen.findByText(/Not saved. Another administrator changed the actors/);
     expect(levels.isConnected).toBe(true);
-    expect(levels.value).toBe('99');
+    expect(levels.value).toBe('49');
     it.refuse = 0;
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
     await screen.findByText('mm-spot-2 saved.');
     expect(it.sent[1]?.revision).toBe('9');
-    expect(it.sent[1]?.actors?.[0]?.actor).toEqual({ ...theirs, levels: 99 });
+    expect(it.sent[1]?.actors?.[0]?.actor).toEqual({ ...theirs, levels: 49 });
   });
 
   it('keeps what was typed when the run changes', async () => {
