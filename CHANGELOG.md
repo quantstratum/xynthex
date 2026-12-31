@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.108] - 2026-12-31
+
 ### Added
 
 - `POST /auth/admin/session/active`: the admin panel says that somebody uses it, once a minute at most.
