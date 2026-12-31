@@ -575,9 +575,13 @@ export const ordersASecond = (roster: Roster, actors: readonly Entry[]): number 
   roster.ordersPerSecond.base +
   Math.ceil(actors.filter((e) => e.enabled).reduce((n, e) => n + ordersOf(e.actor).rate, 0) / 1000);
 
-/** The orders a second to cut before a run uses the saved actors: 0 when that is not the problem. */
-export const toCut = (roster: Roster): number =>
-  roster.problem === null || roster.source === 'factory'
+/**
+ * The orders a second to cut before a run uses the saved actors: 0 when that
+ * is not the problem. An actor at fault comes first: what it sends may be
+ * what is wrong with it.
+ */
+export const toCut = ({ problem, ...roster }: Roster): number =>
+  problem === null || problem.file === true || problem.actor !== undefined
     ? 0
     : Math.max(0, roster.ordersPerSecond.all - roster.limits.ordersPerSecond);
 

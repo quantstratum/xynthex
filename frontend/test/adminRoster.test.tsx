@@ -790,6 +790,23 @@ describe('the page', () => {
     );
   });
 
+  it('gives the reason of the actor at fault, also when all send too many (N239)', async () => {
+    const actor = { id: 'value-1', name: 'value-1', running: null };
+    const reason = 'the time between orders: from 50 ms to one day';
+    page(
+      roster([...factory, entry('value-1', { type: 'value', meanGapNs: 1 })], {
+        problem: { reason, actor },
+        ordersPerSecond: { all: 5_000_003_570, base: 1420 },
+      }),
+    );
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'No run will use the saved actors until this is fixed: this one has the factory ones. The problem is in value-1. The time between orders: from 50 ms to one day. Change or remove it, or go back to factory settings.',
+    );
+    // Nor does the selection count what to cut.
+    await userEvent.click(row('mm-spot-2').getByRole('checkbox'));
+    expect(screen.getByText('1 selected')).toBeDefined();
+  });
+
   it('names the actor at fault as saved and as in this run, and opens it (N237)', async () => {
     const saved = [{ ...entry('mm-spot-2', maker('spot')), name: 'qa-spot-dos' }];
     const actor = { id: 'mm-spot-2', name: 'qa-spot-dos', running: 'mm-spot-2' };
