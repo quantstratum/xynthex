@@ -8,6 +8,24 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.113] - 2026-12-31
+
+### Added
+
+- Admin panel: a tab "At risk" in Accounts, with the accounts in default and
+  then the reduce only ones, the actors' too. The two figures of the overview
+  lead to it, and the tab is in the address (N230).
+
+### Fixed
+
+- Admin panel, on a desktop: the menu, with the run and "Stop run…", stays on
+  screen while a long page scrolls, and so does the strip on top. What has the
+  focus is never under them, a table's head or the bar of the selection (N229).
+- Admin panel: a link to another section takes the focus to what it opens, and
+  the browser's Back returns it to the link (N231).
+- Admin panel: "Select every actor shown" is in sight on a phone too; it took
+  the focus while hidden.
+
 ## [1.2.112] - 2026-12-31
 
 ### Fixed
