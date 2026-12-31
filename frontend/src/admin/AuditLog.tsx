@@ -19,6 +19,7 @@ import styles from './Admin.module.css';
 const AREAS: readonly { readonly area: AuditArea | null; readonly label: string }[] = [
   { area: null, label: 'All' },
   { area: 'administrators', label: 'Administrators' },
+  { area: 'run', label: 'Run' },
   { area: 'sign_in', label: 'Sign in' },
 ];
 
@@ -37,6 +38,8 @@ const since = (id: string): number | null => {
 
 function Result({ of }: { of: string }) {
   if (of === 'ok') return <span className={`${ui.badge} ${styles.badgeOk}`}>OK</span>;
+  // Sent; the entry after it has the result.
+  if (of === 'requested') return <span className={ui.badge}>Requested</span>;
   if (of === 'limited') return <span className={`${ui.badge} ${styles.badgeWarn}`}>Limited</span>;
   return <span className={`${ui.badge} ${styles.badgeError}`}>{of}</span>;
 }

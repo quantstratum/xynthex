@@ -1815,6 +1815,11 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     let run_state = Arc::new(xynthex_ws::RunState::new());
     let packages = Arc::new(xynthex_ws::status::Packages::default());
     run_state.set_packages(Arc::clone(&packages));
+    let venue = Arc::new(xynthex_ws::venue_state::VenueState::new(
+        crate::board::actors(&cfg.scenario),
+    ));
+    run_state.set_venue(Arc::clone(&venue));
+    let watch = crate::rfull::Watch { packages, venue };
     // The revocations of earlier runs (issue #26), next to the kept
     // accounts: this run's verifier refuses them from its start.
     let revocations = cfg.continuity.accounts.as_deref().map(|accounts| {
@@ -2021,7 +2026,7 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         let ended = Arc::clone(&sealed);
         let state = Arc::clone(&run_state);
         move || {
-            let live = run_live(&run_cfg, &mut mode, &mut ingress, &mut sink, Some(packages));
+            let live = run_live(&run_cfg, &mut mode, &mut ingress, &mut sink, Some(watch));
             ended.store(true, std::sync::atomic::Ordering::SeqCst);
             state.set_sealing(xynthex_ws::status::unix_now());
             live

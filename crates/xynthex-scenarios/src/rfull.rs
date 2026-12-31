@@ -2850,6 +2850,8 @@ pub struct RFullHooks {
     /// Where the arbitrageurs' packages are counted for the run's status;
     /// written only, so no output depends on it.
     packages: Option<Arc<xynthex_ws::status::Packages>>,
+    /// What an operator sees of the run (ADR 0033), likewise written only.
+    board: Option<crate::board::Board>,
 }
 
 /// How long before an expiry the makers of a continuous run stop quoting
@@ -3176,6 +3178,7 @@ impl RFullHooks {
                     .expect("activity: validated with the profile")
             }),
             packages: None,
+            board: None,
         }
     }
 
@@ -3752,6 +3755,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
         outputs: &[Out],
     ) -> Result<(), ScheduleError> {
         let t = key.t;
+        if let Some(board) = &mut self.board {
+            board.observe(t, outputs);
+        }
         let overflow = || ScheduleError::TimeExhausted { now: t };
         let at = t.checked_add(self.md_latency).map_err(|_| overflow())?;
         let seq = cx.seq();
@@ -5115,9 +5121,19 @@ pub fn run_with_ingress_and_hub<
     run_live(cfg, mode, ingress, hub, None)
 }
 
-/// As [`run_with_ingress_and_hub`], counting the arbitrageurs' packages in
-/// `packages` for the run's status. Nothing in the run reads the counts, so
-/// its records and hashes are the same with them and without.
+/// Where a run writes what its operator sees of it. Nothing in the run reads
+/// it back.
+#[derive(Debug, Clone)]
+pub struct Watch {
+    /// The arbitrageurs' packages, for the run's status.
+    pub packages: Arc<xynthex_ws::status::Packages>,
+    /// The accounts and the books, once a second (ADR 0033).
+    pub venue: Arc<xynthex_ws::venue_state::VenueState>,
+}
+
+/// As [`run_with_ingress_and_hub`], writing what an operator sees of the run
+/// to `watch`. Nothing in the run reads it, so its records and hashes are
+/// the same with it and without.
 ///
 /// # Panics
 ///
@@ -5131,7 +5147,7 @@ pub fn run_live<
     mode: &mut W,
     ingress: &mut P,
     hub: &mut B,
-    packages: Option<Arc<xynthex_ws::status::Packages>>,
+    watch: Option<Watch>,
 ) -> RFullRun {
     run_inner(
         cfg,
@@ -5140,7 +5156,12 @@ pub fn run_live<
         true,
         None,
         |d, h, c, t, s| {
-            h.packages = packages;
+            if let Some(w) = watch {
+                h.packages = Some(w.packages);
+                // The parity arbitrageur's account is there without it.
+                let unused = (!cfg.arbitrageur).then_some(AccountId(ARB));
+                h.board = Some(crate::board::Board::new(w.venue).without(unused));
+            }
             d.run_with_ingress_and_hub(h, c, t, s, mode, ingress, hub)
                 .ok()
         },

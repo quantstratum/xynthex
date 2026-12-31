@@ -481,6 +481,8 @@ impl WsServer {
                         .route("/api/v1/openapi.json", get(rest_openapi))
                         .route("/api/v1/run/speed", axum::routing::post(rest_speed))
                         .route("/api/v1/run/stop", axum::routing::post(rest_stop))
+                        .route("/api/v1/admin/state", get(rest_admin_state))
+                        .route("/api/v1/admin/accounts/{id}", get(rest_admin_account))
                         .route(
                             "/api/v1/admin/account/open",
                             axum::routing::post(rest_admin_account_open),
@@ -3188,6 +3190,67 @@ struct AdminAccountOpenBody {
     cancel_on_disconnect: Option<bool>,
     #[serde(default)]
     feed: Option<u32>,
+}
+
+/// Only the operator token passes; else the refusal.
+fn operator_only(s: &Shared, headers: &HeaderMap) -> Result<(), Rejection> {
+    match role(s, headers)? {
+        Role::Operator { .. } => Ok(()),
+        Role::Account { .. } => Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            S1::NotAuthorized.name(),
+        ))),
+    }
+}
+
+/// `GET /api/v1/admin/state`: what the operator sees of the venue (ADR
+/// 0033 section 6): the actors as configured and, as of the last simulated
+/// second, the books and every account. `t` and what follows it are left
+/// out before the first second.
+async fn rest_admin_state(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    if let Err(e) = operator_only(&s, &headers) {
+        return *e;
+    }
+    let Some(venue) = s.run.clock.as_ref().and_then(|c| c.state.venue()) else {
+        return error(StatusCode::NOT_FOUND, S1::Unsupported.name());
+    };
+    let mut m = serde_json::Map::new();
+    m.insert("runId".into(), json!(s.run.run_id));
+    m.insert("actors".into(), json!(venue.actors()));
+    if let Some(now) = venue.now() {
+        m.insert("t".into(), json!(Digits(now.t.0)));
+        m.insert("index".into(), json!(Published::from(now.index)));
+        m.insert("liquidations".into(), json!(Digits(now.liquidations)));
+        m.insert("books".into(), json!(now.books));
+        m.insert("accounts".into(), json!(now.accounts));
+    }
+    axum::Json(Value::Object(m)).into_response()
+}
+
+/// `GET /api/v1/admin/accounts/{id}`: one account of the state, with its
+/// positions.
+async fn rest_admin_account(
+    State(s): State<Arc<Shared>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = operator_only(&s, &headers) {
+        return *e;
+    }
+    let now = s
+        .run
+        .clock
+        .as_ref()
+        .and_then(|c| c.state.venue())
+        .and_then(crate::venue_state::VenueState::now);
+    let line = id
+        .parse::<u32>()
+        .ok()
+        .and_then(|id| now.as_ref()?.accounts.iter().find(|a| a.id == id));
+    line.map_or_else(
+        || error(StatusCode::NOT_FOUND, S1::Unsupported.name()),
+        |a| axum::Json(json!({ "account": a, "positions": a.lines })).into_response(),
+    )
 }
 
 /// `POST /api/v1/admin/account/open`: operator-authenticated dynamic account

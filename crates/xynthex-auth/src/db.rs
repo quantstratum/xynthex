@@ -762,6 +762,26 @@ impl AuthDb {
             .optional()?)
     }
 
+    /// Every user, by account.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on database failure.
+    pub fn list_users(&self) -> Result<Vec<UserRecord>, DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, kind, google_sub, email, display_name,
+                    role, cancel_on_disconnect, preferred_cash, preferred_base,
+                    is_admin, last_seen_at, expires_at, created_at
+             FROM users ORDER BY account_id",
+        )?;
+        let rows = stmt.query_map([], row_to_user)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Marks an API key as revoked if owned by `user_id`. Returns `true` if a row was updated.
     ///
     /// # Errors

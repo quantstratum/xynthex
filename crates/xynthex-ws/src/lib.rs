@@ -25,6 +25,7 @@ pub mod render;
 pub mod server;
 pub mod session;
 pub mod status;
+pub mod venue_state;
 pub mod view;
 pub mod wire;
 pub mod wire_orders;

@@ -3,28 +3,37 @@ import { Icon, type IconName } from '../ui/Icon';
 import { loopTab } from '../ui/popover';
 import ui from '../ui/ui.module.css';
 import { AdminError, messageOf, readSession, signOut, type AdminSession } from './api';
+import { Accounts } from './Accounts';
+import { Actors } from './Actors';
 import { Administrators } from './Administrators';
 import { AuditLog } from './AuditLog';
+import { Overview } from './Overview';
+import { RunControl, StopDialog } from './RunControl';
 import { Brand, Card, PasswordForm, SignIn } from './SignIn';
 import { useTitle } from './parts';
+import { phaseText, shortId, timeLeft, useVenue } from './venue';
 import styles from './Admin.module.css';
 
 const PRODUCTION = 'xynthex.quantstratum.com';
 /** How often an open panel asks whether its session still stands. */
 export const CHECK_MS = 60_000;
 
-type Section = 'administrators' | 'audit';
+type Section = 'overview' | 'actors' | 'accounts' | 'run' | 'administrators' | 'audit';
 const SECTIONS: readonly {
   readonly id: Section;
   readonly label: string;
   readonly icon: IconName;
 }[] = [
+  { id: 'overview', label: 'Overview', icon: 'layout' },
+  { id: 'actors', label: 'Actors', icon: 'sliders' },
+  { id: 'accounts', label: 'Accounts', icon: 'user' },
+  { id: 'run', label: 'Run control', icon: 'seal' },
   { id: 'administrators', label: 'Administrators', icon: 'lock' },
   { id: 'audit', label: 'Audit log', icon: 'list' },
 ];
 
 const sectionOf = (hash: string): Section =>
-  SECTIONS.find((s) => `#${s.id}` === hash)?.id ?? 'administrators';
+  SECTIONS.find((s) => `#${s.id}` === hash)?.id ?? 'overview';
 
 type View =
   | { readonly at: 'loading' | 'off' }
@@ -185,6 +194,7 @@ function Panel({
   const [visit, setVisit] = useState(0);
   const [menu, setMenu] = useState(false);
   const [notOut, setNotOut] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const lastRequest = useRef(nowSecs());
   const menuPanel = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -201,6 +211,13 @@ function Panel({
     },
     [onLeave, session],
   );
+
+  const live = useVenue(onError);
+  const run = live.reading?.now.run ?? null;
+  const askStop = useCallback(() => {
+    setMenu(false);
+    setStopping(true);
+  }, []);
 
   useEffect(() => {
     // Every action here sends a request, which the service counts as activity.
@@ -318,6 +335,29 @@ function Panel({
               {s.label}
             </a>
           ))}
+          {run !== null && live.reading !== null && (
+            <div className={styles.runCard}>
+              <span
+                className={`${ui.badge} ${run.phase === 'live' ? styles.badgeOk : styles.badgeWarn}`}
+              >
+                {phaseText(run.phase)}
+              </span>
+              <span className={`${ui.caption} ${ui.secondary}`}>
+                {[`Run ${shortId(run.runId)}`, timeLeft(run, live.reading.at)]
+                  .filter((t) => t !== null)
+                  .join(' · ')}
+              </span>
+              {run.phase === 'live' && (
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
+                  onClick={askStop}
+                >
+                  Stop run…
+                </button>
+              )}
+            </div>
+          )}
         </nav>
         <main ref={main} className={styles.main}>
           {notOut && (
@@ -325,13 +365,25 @@ function Panel({
               You are still signed in: the service did not confirm the sign out. Try again.
             </p>
           )}
-          {section === 'administrators' ? (
+          {section === 'overview' && <Overview live={live} />}
+          {section === 'actors' && <Actors live={live} />}
+          {section === 'accounts' && <Accounts live={live} onError={onError} />}
+          {section === 'run' && <RunControl live={live} onError={onError} onStop={askStop} />}
+          {section === 'administrators' && (
             <Administrators key={visit} me={session.id} onError={onError} />
-          ) : (
-            <AuditLog key={visit} onError={onError} />
           )}
+          {section === 'audit' && <AuditLog key={visit} onError={onError} />}
         </main>
       </div>
+      {stopping && run !== null && (
+        <StopDialog
+          run={run}
+          onError={onError}
+          onClose={() => {
+            setStopping(false);
+          }}
+        />
+      )}
     </div>
   );
 }

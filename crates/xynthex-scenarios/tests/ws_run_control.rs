@@ -105,6 +105,14 @@ fn server_with(
     control: Option<Arc<dyn RunControl>>,
     verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
 ) -> WsServer {
+    server_of(control, verifier, None)
+}
+
+fn server_of(
+    control: Option<Arc<dyn RunControl>>,
+    verifier: Option<xynthex_gateway::auth::SignedTokenVerifier>,
+    clock: Option<xynthex_ws::RunClock>,
+) -> WsServer {
     let tokens = Tokens::new([
         ("op".to_owned(), Role::Operator { feed: 1 }),
         (
@@ -129,7 +137,7 @@ fn server_with(
             run_id: "r".to_owned(),
             cash_decimals: 6,
             xyz_quantum: Published::new("0.001").expect("decimal"),
-            clock: None,
+            clock,
             economics: None,
             funding: None,
         },
@@ -324,5 +332,79 @@ fn an_account_only_key_is_403_missing_scope() {
     }
     let (code, v) = post(addr, "/api/v1/orders", Some(&trade), order);
     assert_eq!((code, v["reason"].as_str()), (404, Some("Unsupported")));
+    s.stop();
+}
+
+/// ADR 0033: the state of the venue is the operator's alone, with and
+/// without a run that writes it.
+#[test]
+fn only_the_operator_reads_the_state_of_the_venue() {
+    use xynthex_types::{Decimal, SimTime};
+    use xynthex_ws::venue_state::{AccountLine, PositionLine, VenueNow, VenueState};
+    use xynthex_ws::wire::Digits;
+    let state = Arc::new(xynthex_ws::RunState::new());
+    let s = server_of(
+        None,
+        None,
+        Some(xynthex_ws::RunClock {
+            start_t: SimTime(0),
+            end_t: SimTime(9),
+            k: Published::new("1").expect("decimal"),
+            state: Arc::clone(&state),
+        }),
+    );
+    let addr = s.addr();
+    let (one, two) = ("/api/v1/admin/state", "/api/v1/admin/accounts/7");
+    for path in [one, two] {
+        assert_eq!(get(addr, path, "nobody").0, 401, "{path}");
+        assert_eq!(get(addr, path, "acct").0, 403, "{path}");
+        assert_eq!(get(addr, path, "op").0, 404, "{path}");
+    }
+    let venue = Arc::new(VenueState::new(Vec::new()));
+    state.set_venue(Arc::clone(&venue));
+    let (code, v) = get(addr, one, "op");
+    assert_eq!(
+        (code, v),
+        (200, serde_json::json!({ "runId": "r", "actors": [] }))
+    );
+    let p = |text: &str| Published::new(text).expect("decimal");
+    venue.set(VenueNow {
+        t: SimTime(5),
+        index: Decimal::ONE,
+        liquidations: 0,
+        books: Vec::new(),
+        accounts: vec![AccountLine {
+            id: 7,
+            cash: p("1.000000"),
+            base: p("0"),
+            equity: p("1.000000"),
+            change: p("0.000000"),
+            state: "healthy",
+            open_orders: Digits(2),
+            orders: Digits(3),
+            rejected: Digits(0),
+            volume: p("0"),
+            sessions: 1,
+            positions: 1,
+            net: p("-1"),
+            lines: vec![PositionLine {
+                symbol: "XYZ-PERP".to_owned(),
+                quantity: p("-1"),
+            }],
+        }],
+    });
+    let (_, v) = get(addr, one, "op");
+    assert_eq!(
+        (v["t"].as_str(), v["index"].as_str()),
+        (Some("5"), Some("1"))
+    );
+    assert_eq!(v["accounts"][0]["openOrders"], "2");
+    assert_eq!(v["accounts"][0].get("lines"), None, "the list stays short");
+    let (code, v) = get(addr, two, "op");
+    assert_eq!(
+        (code, v["positions"][0]["quantity"].as_str()),
+        (200, Some("-1"))
+    );
+    assert_eq!(get(addr, "/api/v1/admin/accounts/8", "op").0, 404);
     s.stop();
 }

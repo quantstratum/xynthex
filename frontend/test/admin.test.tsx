@@ -70,7 +70,7 @@ function service(routes: Record<string, () => Answer>) {
 const signedOut = { status: 401, body: { error: 'not signed in' } };
 
 beforeEach(() => {
-  location.hash = '';
+  location.hash = '#administrators';
 });
 afterEach(() => {
   cleanup();
