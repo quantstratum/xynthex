@@ -2032,6 +2032,11 @@ fn the_rest_operator_endpoint_controls_the_run() {
     let probe = std::thread::spawn(move || {
         let addr = ws_addr(&ready_rx.recv().unwrap());
         let account = post(addr, "/api/v1/run/stop", "pw", "");
+        // ADR 0033: the run writes its state where the operator reads it.
+        let state = get(addr, "/api/v1/admin/state", Some("op-token"));
+        assert!(state.0.contains(" 200 "), "{state:?}");
+        let state: serde_json::Value = serde_json::from_str(&state.1).unwrap();
+        assert!(!state["actors"].as_array().unwrap().is_empty(), "{state}");
         let bad = post(addr, "/api/v1/run/speed", "op-token", r#"{"k":"0"}"#);
         let speed = post(addr, "/api/v1/run/speed", "op-token", r#"{"k":"2"}"#);
         let stop = post(addr, "/api/v1/run/stop", "op-token", "");
