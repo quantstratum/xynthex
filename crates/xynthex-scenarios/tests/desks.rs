@@ -207,6 +207,7 @@ fn eight_desks_quote_every_book() {
             let l = x.linear.as_mut().unwrap();
             l.half_spread = Decimal::new(60 + n, 6);
             l.requote_move = Decimal::new(3, 5);
+            l.skew = Decimal::new(4, 4);
             x.options.as_mut().unwrap().half_spread = Decimal::new(40 + 3 * n, 4);
             x.hedge.book = Some(book);
             x.hedge.band = Decimal::ONE;
@@ -279,7 +280,7 @@ fn each_bound_of_a_desk_holds() {
         x.options.as_mut().unwrap()
     }
     desk().check().unwrap();
-    let good: [Set; 17] = [
+    let good: [Set; 18] = [
         &|x| l(x).levels = 1,
         &|x| {
             l(x).levels = MAX_LEVELS;
@@ -291,8 +292,15 @@ fn each_bound_of_a_desk_holds() {
         &|x| l(x).refill = SimDuration(SEC),
         &|x| o(x).size = Lots(1),
         &|x| o(x).limit = 1_000,
-        &|x| o(x).limit = 10,
-        &|x| o(x).skew = d("0.485"),
+        &|x| {
+            o(x).limit = 10;
+            o(x).skew = d("0.015");
+        },
+        &|x| {
+            o(x).size = Lots(1);
+            o(x).skew = d("0.485");
+        },
+        &|x| l(x).skew = d("0.0025"),
         &|x| o(x).requote_interval = SimDuration(SEC),
         &|x| o(x).requote_interval = SimDuration(60 * SEC),
         &|x| x.hedge.limit = d("1000"),
@@ -312,7 +320,7 @@ fn each_bound_of_a_desk_holds() {
         assert_eq!(x.check(), Ok(()), "good {n}");
         live(1, &[x]).validate().unwrap();
     }
-    let bad: [(Set, &str); 33] = [
+    let bad: [(Set, &str); 35] = [
         (&|x| x.books = DeskBooks::default(), "at least one"),
         (&|x| x.linear = None, "missing"),
         (&|x| x.options = None, "missing"),
@@ -348,7 +356,13 @@ fn each_bound_of_a_desk_holds() {
         (&|x| o(x).requote_interval = SimDuration(999 * MS), "1 s"),
         (&|x| o(x).requote_interval = SimDuration(61 * SEC), "1 s"),
         (&|x| x.hedge.limit = d("1000.001"), "delta limit"),
-        (&|x| x.hedge.limit = d("0.9"), "band"),
+        (
+            &|x| {
+                l(x).skew = Decimal::ZERO;
+                x.hedge.limit = d("0.9");
+            },
+            "band",
+        ),
         (&|x| x.hedge.band = Decimal::ZERO, "band"),
         (&|x| x.hedge.band = d("0.009"), "one lot"),
         (&|x| x.hedge.band = d("50.001"), "band"),
@@ -356,6 +370,16 @@ fn each_bound_of_a_desk_holds() {
         (
             &|x| x.hedge.gap = SimDuration(3_600 * SEC + MS),
             "between hedges",
+        ),
+        // One fill turns the quotes over: these are a step past the bound.
+        // Seven books of 1 XYZ in 50, and 11 lots in 200.
+        (&|x| l(x).skew = d("0.00251"), "skew of the linear"),
+        (
+            &|x| {
+                o(x).size = Lots(11);
+                o(x).skew = d("0.28");
+            },
+            "skew of the options",
         ),
     ];
     for (n, (set, why)) in bad.iter().enumerate() {
@@ -368,6 +392,7 @@ fn each_bound_of_a_desk_holds() {
     // The delta limit holds one level, and a fraction of a lot of the
     // perpetual is no size there, but is one of the others.
     let mut x = desk();
+    l(&mut x).skew = Decimal::ZERO;
     x.hedge.limit = d("0.5");
     x.hedge.band = d("0.5");
     assert!(x.check().unwrap_err().contains("one level"));

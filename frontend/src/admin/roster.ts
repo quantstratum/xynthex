@@ -9,6 +9,7 @@ import {
   shiftPoint,
   showExact,
   wholeNumber,
+  type Exact,
 } from '../units';
 import { call } from './api';
 import { byValue, type Actor, type Family } from './venue';
@@ -461,8 +462,13 @@ export const withFreeSpread = (roster: Roster, c: Config): Config =>
 const within = (text: string, places: number) =>
   (/\.(\d*?)0*$/.exec(text)?.[1]?.length ?? 0) <= places;
 const over = (a: string, b: string) => byValue(a, b) < 0;
+const plain = (v: Exact) => showExact(v, 9).replaceAll(',', '');
 const sum = (a: string, b: string) =>
-  showExact(exactAdd(exact(publishedFromWire(a)), exact(publishedFromWire(b))), 9);
+  plain(exactAdd(exact(publishedFromWire(a)), exact(publishedFromWire(b))));
+
+const times = (a: string, b: string) =>
+  plain(exactMul(exact(publishedFromWire(a)), exact(publishedFromWire(b))));
+const TURNS = 'One fill would move the quotes past the half spread: lower it, or raise the limit';
 
 /** The rules between the fields of a market maker of several books (desks.rs). */
 function deskConflicts(c: Config, out: Map<string, string>): void {
@@ -476,13 +482,7 @@ function deskConflicts(c: Config, out: Map<string, string>): void {
         ? [2, '0.01']
         : [3, '0.001'];
     const size = textAt(c, 'linear.size');
-    const side = showExact(
-      exactMul(
-        exact(publishedFromWire(String(numberAt(c, 'linear.levels')))),
-        exact(publishedFromWire(size)),
-      ),
-      9,
-    );
+    const side = times(size, String(numberAt(c, 'linear.levels')));
     if (over(side, textAt(c, 'linear.limit')))
       out.set('linear.limit', `At least one whole side: ${grouped(shiftPoint(side, 0))} XYZ`);
     for (const key of ['linear.size', 'linear.limit'])
@@ -492,12 +492,23 @@ function deskConflicts(c: Config, out: Map<string, string>): void {
     if (!over(textAt(c, 'linear.halfSpread'), textAt(c, 'linear.requoteMove')))
       out.set('linear.requoteMove', 'Under the half spread');
     if (over(size, limit)) out.set('hedge.limit', 'At least the size of a level');
+    const filled = times(
+      size,
+      String(books.reduce((n, b) => n + (b === 'option' ? 0 : b === 'future' ? FUTURES : 1), 0)),
+    );
+    if (over(times(textAt(c, 'linear.skew'), filled), times(textAt(c, 'linear.halfSpread'), limit)))
+      out.set('linear.skew', TURNS);
   }
   if (books.includes('option')) {
     if (numberAt(c, 'options.limit') < numberAt(c, 'options.size'))
       out.set('options.limit', 'At least the size');
     if (over(sum(textAt(c, 'options.halfSpread'), textAt(c, 'options.skew')), '0.5'))
       out.set('options.skew', 'With the half spread, at most 5,000 bps');
+  }
+  if (books.includes('option')) {
+    const turned = times(textAt(c, 'options.skew'), String(numberAt(c, 'options.size')));
+    if (over(turned, times(textAt(c, 'options.halfSpread'), String(numberAt(c, 'options.limit')))))
+      out.set('options.skew', TURNS);
   }
   if (!within(limit, 3)) out.set('hedge.limit', 'In steps of 0.001 XYZ');
   const hedge = valueAt(c, 'hedge.book');

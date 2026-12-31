@@ -259,6 +259,34 @@ impl DeskLayout {
                 "the delta limit: above 0, at most {MAX_XYZ} XYZ, in steps of 0.001"
             ));
         }
+        // Past this, two desks with opposite positions trade with each other
+        // round after round: each fill turns both quotes over (ADR 0034).
+        let steady = |half_spread: Decimal, skew: Decimal, size: Decimal, limit: Decimal| {
+            skew * size <= half_spread * limit
+        };
+        if let Some(l) = &self.linear
+            && !steady(
+                l.half_spread,
+                l.skew,
+                // Its books lean together, so they are filled together.
+                l.size * Decimal::from(self.books.linear_books().count()),
+                h.limit,
+            )
+        {
+            return no(
+                "the skew of the linear books: a fill of one level of each moves the quotes by \
+                 more than the half spread; lower the skew or the size, or raise the delta limit",
+            );
+        }
+        if let Some(o) = &self.options {
+            let size = Decimal::from(o.size.0);
+            if !steady(o.half_spread, o.skew, size, Decimal::from(o.limit)) {
+                return no(
+                    "the skew of the options: a fill of one quote moves them by more than the \
+                     half spread; lower the skew or the size, or raise the limit",
+                );
+            }
+        }
         // What a hedge is set to is not read without one.
         if h.book.is_none() {
             return Ok(());

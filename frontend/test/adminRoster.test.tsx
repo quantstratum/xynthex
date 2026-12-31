@@ -247,11 +247,24 @@ describe('the fields', () => {
     expect(of(desk, 'linear.limit', '4.99')).toEqual({
       'linear.limit': 'At least one whole side: 5 XYZ',
     });
+    // Past a thousand too.
+    const wide = withValue(withValue(desk, 'linear.levels', 20), 'linear.size', '60');
+    expect(of(wide, 'hedge.limit', '1000')).toEqual({
+      'linear.limit': 'At least one whole side: 1,200 XYZ',
+    });
     expect(Object.keys(of(desk, 'linear.requoteMove', '0.00035'))).toEqual(['linear.requoteMove']);
     expect(Object.keys(of(desk, 'linear.refillNs', 1_500_000))).toEqual(['linear.refillNs']);
-    expect(Object.keys(of(desk, 'options.limit', 9))).toEqual(['options.limit']);
+    expect(of(desk, 'options.limit', 9)['options.limit']).toBe('At least the size');
     expect(Object.keys(of(desk, 'options.skew', '0.4851'))).toEqual(['options.skew']);
     expect(Object.keys(of(desk, 'hedge.limit', '100.0001'))).toEqual(['hedge.limit']);
+    // Six books of 1 XYZ in 100, and 10 lots in 200.
+    expect(of(desk, 'linear.skew', '0.0058')).toEqual({});
+    expect(of(desk, 'linear.skew', '0.0059')).toEqual({
+      'linear.skew':
+        'One fill would move the quotes past the half spread: lower it, or raise the limit',
+    });
+    expect(of(desk, 'options.skew', '0.3')).toEqual({});
+    expect(Object.keys(of(desk, 'options.skew', '0.31'))).toEqual(['options.skew']);
     expect(of(desk, 'hedge.band', '101')).toEqual({ 'hedge.band': 'At most the delta limit' });
     const perp = withValue(desk, 'hedge.book', 'perpetual');
     expect(of(perp, 'hedge.band', '0.9')).toEqual({

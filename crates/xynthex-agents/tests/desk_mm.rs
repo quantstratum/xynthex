@@ -440,6 +440,32 @@ fn every_book_leans_by_the_shared_delta() {
     assert_eq!(r.quotes(CALL, Side::Buy), call);
 }
 
+/// However strong the skew, the shared delta moves a series by half of its
+/// half spread at most, so two desks that lean against each other do not
+/// trade all their series with each other.
+#[test]
+fn the_shared_delta_alone_never_moves_a_series_past_the_mark() {
+    let quotes = |skew: &str, spot: i64| {
+        let options = OptionsMarketMaker::new(OptionsMmConfig {
+            size: Lots(1),
+            half_spread: d("0.05"),
+            skew: d(skew),
+            limit: 100,
+            requote_move: d("0.001"),
+            requote_interval: SimDuration(SEC),
+            floor_ticks: 1,
+        });
+        let books = vec![linear(LinearBook::Spot, 100_000)];
+        let mut r = run(books, Some(options.with_passes(true)), "10", None);
+        r.adl(SPOT, spot);
+        r.step();
+        (r.quotes(CALL, Side::Sell), r.quotes(PUT, Side::Buy))
+    };
+    // Near the limit with a skew of 90 %, as at half of it with 5 %.
+    assert_eq!(quotes("0.9", 9_800), quotes("0.9", 5_000));
+    assert_ne!(quotes("0.05", 5_000), quotes("0.05", 0));
+}
+
 /// At the delta limit no book quotes the side that would raise it: the bids
 /// of a linear book and of a call, the asks of a put. The other side stays.
 #[test]

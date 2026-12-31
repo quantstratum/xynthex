@@ -174,6 +174,8 @@ struct Shared {
 /// of any of them.
 const LEAN_STEPS: Decimal = Decimal::from_parts(50, 0, 0, false, 0);
 
+const HALF: Decimal = Decimal::from_parts(5, 0, 0, false, 1);
+
 /// [`Shared`] for one instrument.
 #[derive(Debug, Clone, Copy)]
 struct View {
@@ -184,14 +186,20 @@ struct View {
 }
 
 impl View {
-    /// The part of the full skew to quote at, in `[-1, 1]`.
-    fn skew(&self, position: i64, limit: u64) -> Decimal {
-        let own = if self.of.own {
-            Decimal::from(position) / Decimal::from(limit)
-        } else {
-            Decimal::ZERO
-        };
-        (own + self.lean * self.of.delta).clamp(Decimal::NEGATIVE_ONE, Decimal::ONE)
+    /// How far its quotes move down, as a fraction of the mark, at most the
+    /// whole skew.
+    fn shift(&self, p: &QuoteParams, position: i64) -> Decimal {
+        let shared = p.skew * self.lean * self.of.delta;
+        if !self.of.own {
+            return shared;
+        }
+        // Every series reads the same delta, so all of them would cross the
+        // mark at once and trade with a desk that leans the other way, turn
+        // the delta over and start again. Half of the half spread leaves the
+        // delta alone unable to do it, for any two desks.
+        let most = p.half_spread * HALF;
+        let own = p.skew * Decimal::from(position) / Decimal::from(p.limit);
+        (own + shared.clamp(-most, most)).clamp(-p.skew, p.skew)
     }
 
     /// Whether `lots` more, signed, keep the net delta within its limit, or
@@ -490,7 +498,7 @@ impl MarketMaker {
             return (None, None);
         }
         let skew = match desk {
-            Some(d) => p.skew * d.skew(position, p.limit),
+            Some(d) => d.shift(p, position),
             None => p.skew * Decimal::from(position) / Decimal::from(p.limit),
         };
         let bid =

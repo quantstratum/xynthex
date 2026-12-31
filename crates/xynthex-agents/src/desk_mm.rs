@@ -19,6 +19,9 @@
 //!   with a short future is no reason to quote either lower. A series leans
 //!   by the desk's delta times its own, so a put leans the other way, on top
 //!   of its own position over its limit, for what a hedge does not remove.
+//!   The desk's delta moves a series by half of its half spread at most: two
+//!   desks with opposite deltas would trade every series with each other,
+//!   and back, otherwise.
 //! - **Delta limit.** A level that would leave the absolute net delta past
 //!   the limit, and further than it is, is not quoted. Each book counts its
 //!   own levels: several books filled at once can pass the limit, and the
