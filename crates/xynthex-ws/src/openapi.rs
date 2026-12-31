@@ -63,7 +63,8 @@ over 2 MB is 413 `Unsupported` with `param` `body`; an unknown path is an empty 
 **The server not answering.** On the public venue a proxy stands in front of the server. \
 While the server is not up (for a few seconds at every run change, and during a deploy) \
 the proxy answers any route itself, with 502, or 504 when the server did not answer in \
-time, and the body `{\"error\": \"gateway unavailable\"}`: `error`, not `reason`. Repeat a \
+time, and the body `{\"error\": \"gateway unavailable\"}`: `error`, not `reason`. On the \
+direct port 8444 the body is plain text (`Bad Gateway`), so go by the status. Repeat a \
 read after a second or two. For an order it does not say whether the venue took it: look \
 it up by its `clOrdId` before you send it again.\n\n\
 **Rate limits.** Every request counts against its token's account and its client \

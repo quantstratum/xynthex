@@ -211,10 +211,16 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                     <td className={ui.text} data-label="Action">
                       {e.target === '' ? e.action : `${e.action} · ${e.target}`}
                     </td>
-                    <td className={`${ui.text} ${ui.secondary}`} data-label="Before">
+                    <td
+                      className={`${ui.text} ${ui.secondary} ${e.before === '' ? styles.none : ''}`}
+                      data-label="Before"
+                    >
                       {e.before === '' ? '—' : e.before}
                     </td>
-                    <td className={ui.text} data-label="After">
+                    <td
+                      className={`${ui.text} ${e.after === '' ? styles.none : ''}`}
+                      data-label="After"
+                    >
                       {e.after === '' ? '—' : e.after}
                     </td>
                     <td className={ui.text} data-label="Result">

@@ -223,7 +223,7 @@ function Panel({
   }, [onError]);
 
   useEffect(() => {
-    if (menu) menuPanel.current?.querySelector('a')?.focus();
+    if (menu) menuPanel.current?.querySelector<HTMLElement>('[aria-current]')?.focus();
   }, [menu]);
   const closeMenu = () => {
     setMenu(false);

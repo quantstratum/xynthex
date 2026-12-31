@@ -177,6 +177,20 @@
 .panel > [role='status']:not(:empty) {
   padding: 0 12px;
 }
+/* Kept empty for the next notice, without the gap after it. */
+.panel > [role='status']:empty {
+  margin-bottom: -8px;
+}
+/* A key's side hangs under it: the same room above keeps its face on the
+   line of the text beside it. */
+.head > button,
+.head > a,
+.secret > button {
+  margin-block: 6px;
+}
+.table .rowActions > button {
+  margin-block: 5px;
+}
 .note {
   margin: 0;
   padding: 0 12px;
@@ -368,7 +382,8 @@
     padding: 10px 12px;
     border-bottom: 1px solid var(--border-subtle);
   }
-  .table tr > td {
+  .table tr > td,
+  .table tr > td:first-child {
     height: auto;
     padding: 0;
     border: 0;
@@ -378,7 +393,11 @@
   }
   .table td[data-label]::before {
     color: var(--text-muted);
+    font-family: var(--font-ui);
     content: attr(data-label) ' ';
+  }
+  .table tr > .none {
+    display: none;
   }
   .table tr > .rowActions {
     display: flex;
@@ -398,6 +417,12 @@
   }
   .head {
     padding: 8px 12px;
+  }
+  .filters .chips {
+    flex: 1 1 100%;
+  }
+  .select {
+    flex: 1 1 120px;
   }
   /* iOS zooms into a field of less than 16 px. */
   .textBox .textInput {
