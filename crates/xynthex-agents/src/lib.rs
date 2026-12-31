@@ -6,7 +6,8 @@
 //! that re-simulated runs can call them; and the in process baselines of
 //! the reference benchmark (`baseline`, XM6-17b); and the live market's
 //! signal takers (`signal_taker`: momentum and mean reversion), limit
-//! order takers (`limit_taker`) and value agents (`value_taker`).
+//! order takers (`limit_taker`) and value agents (`value_taker`), and its
+//! market makers of several books (`desk_mm`).
 //!
 //! Agent rules apply (CORE 2.4 rules 3 and 5, X-M2 plan section 5): no
 //! wall clock, threads, random sources outside the agent's stream, or
@@ -20,6 +21,7 @@
 pub mod account;
 pub mod arbitrageur;
 pub mod baseline;
+pub mod desk_mm;
 pub mod limit_taker;
 pub mod linear_mm;
 pub mod market_maker;

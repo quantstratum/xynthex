@@ -142,6 +142,66 @@ impl Book {
     }
 }
 
+/// What a lot of an instrument does to the delta of a desk
+/// ([`crate::desk_mm`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Exposure {
+    /// XYZ of delta of one lot held long, signed.
+    pub(crate) per_lot: Decimal,
+    /// Delta of one unit of the underlying, in `[-1, 1]`: one on a linear
+    /// book. The desk's delta skews the book in this proportion, so a put
+    /// moves the other way.
+    pub(crate) delta: Decimal,
+    /// Whether the skew reads the position of the instrument too.
+    pub(crate) own: bool,
+}
+
+/// What the maker of one book of a desk reads of the whole desk.
+#[derive(Debug, Clone, Default)]
+struct Shared {
+    /// The desk's net delta and its limit, in XYZ.
+    net: Decimal,
+    limit: Decimal,
+    /// `net / limit` in `[-1, 1]`, in steps of [`LEAN_STEPS`].
+    lean: Decimal,
+    exposures: BTreeMap<InstrumentId, Exposure>,
+    /// A side not to quote while the desk trades against it.
+    held: Option<(InstrumentId, Side)>,
+}
+
+/// The steps between no delta and the limit the skew of a desk moves by. A
+/// finer skew would replace every level of every book after each small fill
+/// of any of them.
+const LEAN_STEPS: Decimal = Decimal::from_parts(50, 0, 0, false, 0);
+
+/// [`Shared`] for one instrument.
+#[derive(Debug, Clone, Copy)]
+struct View {
+    net: Decimal,
+    limit: Decimal,
+    lean: Decimal,
+    of: Exposure,
+}
+
+impl View {
+    /// The part of the full skew to quote at, in `[-1, 1]`.
+    fn skew(&self, position: i64, limit: u64) -> Decimal {
+        let own = if self.of.own {
+            Decimal::from(position) / Decimal::from(limit)
+        } else {
+            Decimal::ZERO
+        };
+        (own + self.lean * self.of.delta).clamp(Decimal::NEGATIVE_ONE, Decimal::ONE)
+    }
+
+    /// Whether `lots` more, signed, keep the net delta within its limit, or
+    /// at least do not raise it.
+    fn allows(&self, lots: i64) -> bool {
+        let after = (self.net + self.of.per_lot * Decimal::from(lots)).abs();
+        after <= self.limit || after <= self.net.abs()
+    }
+}
+
 /// The market maker.
 #[derive(Debug, Clone)]
 pub struct MarketMaker {
@@ -158,9 +218,11 @@ pub struct MarketMaker {
     /// Withdrawn (XM5-11, DES-SCEN 4 `withdraw`): no level is targeted, so
     /// every requote cancels what rests and places nothing.
     withdrawn: bool,
+    /// The desk it is a part of, if any.
+    shared: Option<Shared>,
 }
 
-fn floor_ticks(price: Decimal, tick: Decimal) -> Option<Ticks> {
+pub(crate) fn floor_ticks(price: Decimal, tick: Decimal) -> Option<Ticks> {
     let n = price.checked_div(tick)?.floor();
     u128::try_from(n.mantissa())
         .ok()
@@ -168,7 +230,7 @@ fn floor_ticks(price: Decimal, tick: Decimal) -> Option<Ticks> {
         .map(Ticks)
 }
 
-fn ceil_ticks(price: Decimal, tick: Decimal) -> Option<Ticks> {
+pub(crate) fn ceil_ticks(price: Decimal, tick: Decimal) -> Option<Ticks> {
     let n = price.checked_div(tick)?.ceil();
     u128::try_from(n.mantissa())
         .ok()
@@ -194,6 +256,46 @@ impl MarketMaker {
             size_step: 0,
             rejected: 0,
             withdrawn: false,
+            shared: None,
+        }
+    }
+
+    /// Makes it a part of a desk with this limit of its net delta, in XYZ.
+    pub(crate) fn share(&mut self, limit: Decimal) {
+        self.shared = Some(Shared {
+            limit,
+            ..Shared::default()
+        });
+    }
+
+    /// The desk's net delta now, in XYZ.
+    pub(crate) fn set_net(&mut self, net: Decimal) {
+        if let Some(s) = &mut self.shared
+            && s.net != net
+        {
+            s.net = net;
+            let lean = net.checked_div(s.limit).unwrap_or_default();
+            let lean = lean.clamp(Decimal::NEGATIVE_ONE, Decimal::ONE);
+            s.lean = (lean * LEAN_STEPS).round() / LEAN_STEPS;
+        }
+    }
+
+    /// What a lot of `instrument` does to the desk's delta; `None` once it
+    /// is gone.
+    pub(crate) fn set_exposure(&mut self, instrument: InstrumentId, of: Option<Exposure>) {
+        if let Some(s) = &mut self.shared {
+            match of {
+                Some(e) => s.exposures.insert(instrument, e),
+                None => s.exposures.remove(&instrument),
+            };
+        }
+    }
+
+    /// Stops quoting one side of an instrument from its next requote, or no
+    /// side any more.
+    pub(crate) const fn hold(&mut self, held: Option<(InstrumentId, Side)>) {
+        if let Some(s) = &mut self.shared {
+            s.held = held;
         }
     }
 
@@ -345,8 +447,9 @@ impl MarketMaker {
         size_step: u64,
         position: i64,
         mark: Decimal,
+        desk: Option<View>,
     ) -> (Vec<Option<Ticks>>, Vec<Option<Ticks>>) {
-        let (bid, ask) = Self::targets(p, position, mark);
+        let (bid, ask) = Self::targets(p, position, mark, desk);
         let limit = i64::try_from(p.limit).unwrap_or(i64::MAX);
         let mut bids = Vec::new();
         let mut asks = Vec::new();
@@ -359,8 +462,10 @@ impl MarketMaker {
                 Self::level_size(p.size, size_step, usize::try_from(i).unwrap_or(usize::MAX));
             reach = reach.saturating_add(i64::try_from(lots.0).unwrap_or(i64::MAX));
             let offset = k.saturating_mul(u128::from(ladder.step));
-            let can_buy = position.saturating_add(reach) <= limit;
-            let can_sell = position.saturating_sub(reach) >= -limit;
+            let can_buy =
+                position.saturating_add(reach) <= limit && desk.is_none_or(|d| d.allows(reach));
+            let can_sell =
+                position.saturating_sub(reach) >= -limit && desk.is_none_or(|d| d.allows(-reach));
             bids.push(
                 bid.and_then(|b| b.0.checked_sub(offset))
                     .filter(|t| *t > 0 && can_buy)
@@ -375,11 +480,19 @@ impl MarketMaker {
     }
 
     /// The desired `(bid, ask)` at `mark`, each `None` when not quoted.
-    fn targets(p: &QuoteParams, position: i64, mark: Decimal) -> (Option<Ticks>, Option<Ticks>) {
+    fn targets(
+        p: &QuoteParams,
+        position: i64,
+        mark: Decimal,
+        desk: Option<View>,
+    ) -> (Option<Ticks>, Option<Ticks>) {
         if mark <= Decimal::ZERO || p.limit == 0 {
             return (None, None);
         }
-        let skew = p.skew * Decimal::from(position) / Decimal::from(p.limit);
+        let skew = match desk {
+            Some(d) => p.skew * d.skew(position, p.limit),
+            None => p.skew * Decimal::from(position) / Decimal::from(p.limit),
+        };
         let bid =
             floor_ticks(mark * (Decimal::ONE - p.half_spread - skew), p.tick).filter(|t| t.0 > 0);
         let ask = ceil_ticks(mark * (Decimal::ONE + p.half_spread - skew), p.tick);
@@ -425,7 +538,7 @@ impl MarketMaker {
         self.requote(api, instrument, mark, false, Some(pass));
     }
 
-    fn requote<S: ArrivalSink<AgentArrival>>(
+    pub(crate) fn requote<S: ArrivalSink<AgentArrival>>(
         &mut self,
         api: &mut AgentApi<'_, S>,
         instrument: InstrumentId,
@@ -441,12 +554,26 @@ impl MarketMaker {
         let Some(book) = self.books.get_mut(&instrument) else {
             return;
         };
-        let (bids, asks) = if self.withdrawn {
+        let desk = self.shared.as_ref().and_then(|s| {
+            s.exposures.get(&instrument).map(|e| View {
+                net: s.net,
+                limit: s.limit,
+                lean: s.lean,
+                of: *e,
+            })
+        });
+        let held = self.shared.as_ref().and_then(|s| s.held);
+        let (mut bids, mut asks) = if self.withdrawn {
             let n = book.bid.len();
             (vec![None; n], vec![None; n])
         } else {
-            Self::ladder_targets(&p, ladder, size_step, book.position, mark)
+            Self::ladder_targets(&p, ladder, size_step, book.position, mark, desk)
         };
+        match held {
+            Some((i, Side::Buy)) if i == instrument => bids.fill(None),
+            Some((i, Side::Sell)) if i == instrument => asks.fill(None),
+            _ => {}
+        }
         // Move the side that leads first: up, the ask before the bid; down,
         // the bid before the ask; so a quote never crosses its other side.
         // With no live bid (after a fill or a forget), the ask decides.
