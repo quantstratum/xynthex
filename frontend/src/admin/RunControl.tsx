@@ -59,19 +59,24 @@ function Body({
   onStop: () => void;
 }) {
   // The speed asked for, until the run says it.
-  const [asked, setAsked] = useState<{ readonly runId: string; readonly k: string } | null>(null);
+  const [asked, setAsked] = useState<{
+    readonly runId: string;
+    readonly k: string;
+    /** The speed shown then: once it is another, that is the answer. */
+    readonly from: string | null;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const on = run.phase === 'live';
   const now = run.k === undefined ? null : shown(run.k);
-  const waiting = asked?.runId === run.runId && shown(asked.k) !== now ? asked.k : null;
+  const waiting = asked?.runId === run.runId && now === asked.from ? asked.k : null;
   const choose = async (k: string) => {
     if (busy || !on || shown(k) === now) return;
     setBusy(true);
     setFailed(null);
     try {
       await setSpeed(k);
-      setAsked({ runId: run.runId, k });
+      setAsked({ runId: run.runId, k, from: now });
     } catch (e) {
       if (!onError(e)) setFailed(messageOf(e));
     } finally {

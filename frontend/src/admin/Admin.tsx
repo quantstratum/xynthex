@@ -38,7 +38,7 @@ const SECTIONS: readonly {
 ];
 
 const sectionOf = (hash: string): Section =>
-  SECTIONS.find((s) => `#${s.id}` === hash)?.id ?? 'overview';
+  SECTIONS.find((s) => `#${s.id}` === hash.split('/')[0])?.id ?? 'overview';
 
 type View =
   | { readonly at: 'loading' | 'off' }

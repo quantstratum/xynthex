@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { formatSpeed, publishedFromWire, showExact } from '../units';
 import ui from '../ui/ui.module.css';
 import { grouped } from './api';
@@ -69,8 +70,8 @@ export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
       why: bad
         ? `Its cash or its equity is negative. Equity ${money(a.equity)} USDC.`
         : `Its collateral is under the maintenance margin. Equity ${money(a.equity)} USDC.`,
-      href: name === undefined ? '#accounts' : '#actors',
-      go: name === undefined ? 'Open accounts' : 'Open actors',
+      href: `#${name === undefined ? 'accounts' : 'actors'}/${String(a.id)}`,
+      go: name === undefined ? 'Open account' : 'Open actor',
     });
   }
   const failed = run.verifyMismatch ?? 0;
@@ -85,11 +86,12 @@ export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
   return out.sort((a, b) => (a.bad === b.bad ? 0 : a.bad ? -1 : 1));
 }
 
-/** The alerts shown at once: the rest is counted. */
+/** The alerts shown at first. */
 const SHOWN = 5;
 
 function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venue }) {
   const { before, now } = reading;
+  const [every, setEvery] = useState(false);
   const accounts = venue.accounts ?? [];
   const byId = accountsOf(venue);
   const actorIds = new Set(venue.actors.map((a) => a.id));
@@ -109,7 +111,7 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
             </span>
           </h2>
           <ul className={styles.alerts}>
-            {alerts.slice(0, SHOWN).map((a) => (
+            {alerts.slice(0, every ? undefined : SHOWN).map((a) => (
               <li key={a.title}>
                 <span className={`${ui.badge} ${a.bad ? styles.badgeError : styles.badgeWarn}`}>
                   {a.bad ? 'Error' : 'Warning'}
@@ -128,9 +130,18 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
             ))}
           </ul>
           {alerts.length > SHOWN && (
-            <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
-              {`And ${String(alerts.length - SHOWN)} more.`}
-            </p>
+            <div className={styles.note}>
+              <button
+                type="button"
+                className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
+                aria-expanded={every}
+                onClick={() => {
+                  setEvery(!every);
+                }}
+              >
+                {every ? 'Show fewer' : `Show ${String(alerts.length - SHOWN)} more`}
+              </button>
+            </div>
           )}
         </section>
       )}

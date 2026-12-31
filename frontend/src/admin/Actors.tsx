@@ -19,6 +19,7 @@ import {
 import {
   accountsOf,
   count,
+  targetOf,
   paramText,
   FAMILIES,
   timeLeft,
@@ -29,7 +30,16 @@ import {
   type Run,
   type Venue,
 } from './venue';
-import { Facts, Net, NoRun, Pnl, StateBadge, VenueHead, WithVenue } from './venueParts';
+import {
+  BetweenRuns,
+  Facts,
+  Net,
+  NoRun,
+  Pnl,
+  StateBadge,
+  VenueHead,
+  WithVenue,
+} from './venueParts';
 import styles from './Admin.module.css';
 
 const PANEL = 'actors-panel';
@@ -91,9 +101,18 @@ function Body({
   at: number;
   onError: (e: unknown) => boolean;
 }) {
-  const [family, setFamily] = useState<Family>('marketMaker');
+  // Opened from an alert, on the actor it is about: "#actors/1001".
+  const [first] = useState(() => {
+    const id = targetOf(location.hash);
+    return venue.actors.find((a) => String(a.id) === id);
+  });
+  const [family, setFamily] = useState<Family>(first?.family ?? 'marketMaker');
   const [book, setBook] = useState('All');
-  const [open, setOpen] = useState<Open | null>(null);
+  const [open, setOpen] = useState<Open | null>(
+    first === undefined
+      ? null
+      : { kind: 'line', key: String(first.id), entry: first.entry ?? null },
+  );
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   // The roster and the run it was read in: another run has another.
   const [kept, setKept] = useState<{ readonly runId: string; readonly of: Roster } | null>(null);
@@ -184,6 +203,18 @@ function Body({
     },
     [roster, runId, editing],
   );
+  /** Adds actors, and shows them. */
+  const add = useCallback(
+    async (actors: readonly Entry[], text: string) => {
+      await save(actors, text);
+      const made = actors.at(-1)?.actor;
+      const type = TYPES.find((t) => t.id === made?.type);
+      if (made === undefined || type === undefined) return;
+      setFamily(type.family);
+      setBook((was) => (BOOKS.find((b) => b.label === was)?.has(bookOf(made)) ? was : 'All'));
+    },
+    [save],
+  );
   /** A change from a button of the page: its failure goes to the notice. */
   const change = async (actors: readonly Entry[] | null, said: string) => {
     if (busy) return;
@@ -264,11 +295,7 @@ function Body({
           {`The saved actors are not in use: this run has the factory ones (${roster.problem}).`}
         </p>
       )}
-      {over && (
-        <p role="status" className={`${ui.notice} ${styles.flat}`}>
-          Between two runs: these are the last figures. The next run opens by itself.
-        </p>
-      )}
+      {over && <BetweenRuns figures />}
       <div className={styles.split}>
         <section className={styles.panel} aria-label="Actors">
           <div className={ui.tabs} role="tablist" aria-label="Family" onKeyDown={onTabKeys}>
@@ -466,7 +493,7 @@ function Body({
               of={open.of}
               isNew
               roster={roster}
-              onSave={save}
+              onSave={add}
               onCancel={close}
               onError={onError}
             />

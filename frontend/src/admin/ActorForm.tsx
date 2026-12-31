@@ -5,12 +5,14 @@ import { messageOf } from './api';
 import { onSubmit, TextField } from './parts';
 import {
   CHOICES,
+  conflictsOf,
   FIELDS,
   freeNames,
   parse,
   RELATIONS,
   shownOf,
   TYPES,
+  withFreeSpread,
   withUnit,
   withValue,
   type ActorType,
@@ -98,11 +100,13 @@ export const ActorForm = memo(function ActorForm({
   useEffect(() => {
     if (wrong > 0) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
   }, [wrong]);
-  const name = named ?? of.name;
-  const config = Array.from(edits).reduce(
+  const chosen = Array.from(edits).reduce(
     (c, [key, v]) => withValue(c, key, v),
     isNew ? start : of.actor,
   );
+  const config = isNew ? withFreeSpread(roster, chosen) : chosen;
+  // Until it is typed, a new actor's name follows its type and its book.
+  const name = named ?? (isNew ? (freeNames(roster, config, 1)[0] ?? '') : of.name);
   const put = (key: string, v: unknown) => {
     setEdits((was) => new Map(was).set(key, v));
   };
@@ -135,8 +139,17 @@ export const ActorForm = memo(function ActorForm({
     setTyped(new Map());
     setChecked(false);
     setFailed(null);
-    setNamed(freeNames(roster, actor, 1)[0] ?? '');
+    setCopies('1');
   };
+  const actor = read.reduce(
+    (c, r) =>
+      r.parsed !== null && 'value' in r.parsed ? withValue(c, r.f.key, r.parsed.value) : c,
+    config,
+  );
+  // Between fields, once each is right.
+  const conflicts = read.some((r) => problemOf(r) !== null)
+    ? new Map<string, string>()
+    : conflictsOf(roster, actor, isNew ? null : of.id);
 
   const save = async () => {
     if (busy || !edited) return;
@@ -146,16 +159,12 @@ export const ActorForm = memo(function ActorForm({
       read.some((r) => problemOf(r) !== null) ||
       nameProblem !== null ||
       countProblem !== null ||
-      relationProblem !== null
+      relationProblem !== null ||
+      conflicts.size > 0
     ) {
       setWrong((n) => n + 1);
       return;
     }
-    const actor = read.reduce(
-      (c, r) =>
-        r.parsed !== null && 'value' in r.parsed ? withValue(c, r.f.key, r.parsed.value) : c,
-      config,
-    );
     const n = 'value' in count && typeof count.value === 'number' ? count.value : 1;
     const names = many ? freeNames(roster, actor, n) : [name];
     const ids = many ? names : freeNames(roster, actor, 1);
@@ -199,7 +208,6 @@ export const ActorForm = memo(function ActorForm({
           value={config[choice.key]}
           onValue={(v) => {
             put(choice.key, v);
-            if (isNew) setNamed(freeNames(roster, withValue(config, choice.key, v), 1)[0] ?? '');
           }}
         />
       )}
@@ -262,7 +270,7 @@ export const ActorForm = memo(function ActorForm({
             unit={r.f.unit}
             was={!isNew && r.parsed !== null ? withUnit(shownOf(of.actor, r.f), r.f) : null}
             value={r.text}
-            error={problemOf(r)}
+            error={problemOf(r) ?? (checked ? (conflicts.get(r.f.key) ?? null) : null)}
             onValue={(v) => {
               setTyped((t) => new Map(t).set(r.f.key, v));
             }}

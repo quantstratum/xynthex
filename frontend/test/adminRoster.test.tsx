@@ -5,11 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Actors } from '../src/admin/Actors';
 import {
+  conflictsOf,
   FIELDS,
   freeNames,
   linesOf,
   parse,
   shownOf,
+  withFreeSpread,
   type Config,
   type Entry,
   type Roster,
@@ -154,6 +156,44 @@ describe('the fields', () => {
     expect(parse(levels, 'x')).toEqual({ problem: 'From 1 to 128' });
     expect(parse(levels, '1.5')).toEqual({ problem: 'Fewer decimals' });
     expect(parse(buys, '52.5')).toEqual({ value: 525 });
+  });
+
+  it('take a comma between thousands only', () => {
+    const spread = FIELDS.maker.find((f) => f.key === 'halfSpread');
+    const size = FIELDS.maker.find((f) => f.key === 'size');
+    if (spread === undefined || size === undefined) throw new Error('fields');
+    const wrong = { problem: 'Use a point for decimals' };
+    for (const text of ['0,7', '1,5', '0,700', '1,0000', ',5'])
+      expect(parse(spread, text)).toEqual(wrong);
+    expect(parse(spread, '0.7')).toEqual({ value: '0.00007' });
+    expect(parse(size, '1,000')).toEqual({ value: 1000 });
+  });
+
+  it('say what the service refuses of several together', () => {
+    const of = (c: Config) => Object.fromEntries(conflictsOf(roster(), c, null));
+    expect(of(maker('spot', '0.0009'))).toEqual({});
+    expect(Object.keys(of(maker('spot')))).toEqual(['halfSpread']);
+    expect(Object.keys(of(maker('perpetual', '0.0001')))).toEqual(['halfSpread']);
+    expect(of({ ...maker('spot', '0.0009'), limit: 999 })).toEqual({
+      limit: 'At least one whole side: 1,000 lots',
+    });
+    expect(Object.keys(of({ ...maker('spot', '0.0009'), refillNs: 5_500_000 }))).toEqual([
+      'refillNs',
+    ]);
+    expect(Object.keys(of({ ...maker('spot', '0.0009'), requoteMove: '0.0009' }))).toEqual([
+      'requoteMove',
+    ]);
+    expect(Object.keys(of({ ...retail, minLots: 3, spot: 0 }))).toEqual(['maxLots', 'spot']);
+    expect(Object.keys(of({ type: 'parity', package: '0.15' }))).toEqual(['package']);
+    expect(of({ type: 'parity', package: '1.20' })).toEqual({});
+    // An actor is not against itself.
+    expect(conflictsOf(roster(), maker('spot'), 'mm-spot-2').size).toBe(0);
+  });
+
+  it('give a new market maker a half spread of its own', () => {
+    expect(withFreeSpread(roster(), maker('spot')).halfSpread).toBe('0.00051');
+    expect(withFreeSpread(roster(), maker('perpetual')).halfSpread).toBe('0.0005');
+    expect(withFreeSpread(roster(), maker('perpetual', '0.0001')).halfSpread).toBe('0.00011');
   });
 });
 
@@ -318,6 +358,23 @@ describe('the page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
     await screen.findByText('mm-perp-2 added.');
     expect(it.sent[0]?.actors?.[3]?.actor.book).toBe('perpetual');
+  });
+
+  it('forgets how many when the type has one at a time, and keeps a typed name', async () => {
+    const it = page();
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add actor' }));
+    await userEvent.type(screen.getByLabelText(/How many/), '0');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'maker');
+    await userEvent.clear(screen.getByLabelText('Name'));
+    await userEvent.type(screen.getByLabelText('Name'), 'deep');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Book' }), 'perpetual');
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    await screen.findByText('deep added.');
+    expect(it.sent[0]?.actors).toHaveLength(4);
+    // The page goes to it.
+    expect(row('deep').getByText('Starts next run')).toBeDefined();
   });
 
   it('goes back to the factory actors, and says when the saved ones are not in use', async () => {
