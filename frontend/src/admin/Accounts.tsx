@@ -1,0 +1,316 @@
+import { useEffect, useState } from 'react';
+import { onTabKeys, tabProps } from '../ui/tabs';
+import ui from '../ui/ui.module.css';
+import { grouped, messageOf, utc } from './api';
+import { Drawer } from './Drawer';
+import {
+  accountsOf,
+  count,
+  money,
+  readAccount,
+  xyz,
+  type Account,
+  type AccountDetail,
+  type Live,
+  type User,
+  type VenueState,
+} from './venue';
+import { Facts, Net, Pnl, StateBadge, VenueHead, WithVenue } from './venueParts';
+import styles from './Admin.module.css';
+
+const PANEL = 'accounts-panel';
+/** The rows shown at once, and how many each "Show more" adds. */
+const PAGE = 50;
+
+type Tab = 'all' | 'google' | 'temporary' | 'connected';
+const TABS: readonly { readonly id: Tab; readonly label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'google', label: 'Google' },
+  { id: 'temporary', label: 'Temporary' },
+  { id: 'connected', label: 'Connected' },
+];
+
+interface Row {
+  readonly id: number;
+  /** `null`: an account of the deployment's configuration. */
+  readonly user: User | null;
+  /** `undefined`: not in this run. */
+  readonly account: Account | undefined;
+}
+
+/** Everyone's accounts but the actors', connected first and then the last seen. */
+export function rowsOf(state: VenueState): readonly Row[] {
+  const accounts = accountsOf(state.venue);
+  const known = new Set((state.venue?.actors ?? []).map((a) => a.id));
+  const rows: Row[] = state.users.map((user) => ({
+    id: user.account,
+    user,
+    account: accounts.get(user.account),
+  }));
+  for (const u of state.users) known.add(u.account);
+  for (const account of accounts.values())
+    if (!known.has(account.id)) rows.push({ id: account.id, user: null, account });
+  const on = (r: Row) => ((r.account?.sessions ?? 0) > 0 ? 1 : 0);
+  return rows.sort(
+    (a, b) => on(b) - on(a) || (b.user?.lastSeenAt ?? 0) - (a.user?.lastSeenAt ?? 0) || a.id - b.id,
+  );
+}
+
+const inTab = (r: Row, tab: Tab) =>
+  tab === 'all' || (tab === 'connected' ? (r.account?.sessions ?? 0) > 0 : r.user?.kind === tab);
+
+const typeText = (u: User | null) =>
+  u === null ? 'Configured' : u.kind === 'google' ? 'Google' : 'Temporary';
+
+/** Seconds since, in its largest unit. */
+export function ago(secs: number): string {
+  if (secs < 60) return 'now';
+  if (secs < 3600) return `${String(Math.floor(secs / 60))} min`;
+  if (secs < 86_400) return `${String(Math.floor(secs / 3600))} h`;
+  return `${String(Math.floor(secs / 86_400))} d`;
+}
+
+export function Accounts({ live, onError }: { live: Live; onError: (e: unknown) => boolean }) {
+  return (
+    <>
+      <VenueHead title="Accounts" live={live} />
+      <WithVenue live={live}>{(r) => <Body state={r.now} at={r.at} onError={onError} />}</WithVenue>
+    </>
+  );
+}
+
+function Body({
+  state,
+  at,
+  onError,
+}: {
+  state: VenueState;
+  at: number;
+  onError: (e: unknown) => boolean;
+}) {
+  const [tab, setTab] = useState<Tab>('all');
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(PAGE);
+  const [chosen, setChosen] = useState<number | null>(null);
+  const all = rowsOf(state);
+  const wanted = search.trim();
+  const found = all.filter((r) => inTab(r, tab) && String(r.id).includes(wanted));
+  const open = all.find((r) => r.id === chosen);
+  return (
+    <div className={styles.split}>
+      <section className={styles.panel} aria-label="Accounts">
+        <div className={ui.tabs} role="tablist" aria-label="Accounts" onKeyDown={onTabKeys}>
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={ui.tab}
+              {...tabProps(tab === t.id, PANEL)}
+              onClick={() => {
+                setTab(t.id);
+                setLimit(PAGE);
+              }}
+            >
+              {t.label}
+              <span className={ui.tabCount}>{all.filter((r) => inTab(r, t.id)).length}</span>
+            </button>
+          ))}
+        </div>
+        <div id={PANEL} role="tabpanel" className={styles.tabPanel}>
+          <div className={styles.filters}>
+            <span className={`${ui.inputBox} ${styles.textBox} ${styles.search}`}>
+              <input
+                className={styles.textInput}
+                type="search"
+                inputMode="numeric"
+                aria-label="Account number"
+                placeholder="Account number"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setLimit(PAGE);
+                }}
+              />
+            </span>
+          </div>
+          {found.length === 0 ? (
+            <div className={styles.state}>
+              <div className={ui.heading}>
+                {all.length === 0 ? 'No accounts yet' : 'No accounts match'}
+              </div>
+              <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
+                {all.length === 0
+                  ? 'An account appears here when somebody signs in to the exchange.'
+                  : 'Look for another number or choose another tab.'}
+              </p>
+            </div>
+          ) : (
+            <table className={`${ui.table} ${styles.table}`}>
+              <thead>
+                <tr>
+                  <th className={ui.text}>Account</th>
+                  <th className={ui.text}>Type</th>
+                  <th className={ui.text}>Margin</th>
+                  <th>Equity, USDC</th>
+                  <th>Positions</th>
+                  <th>Live orders</th>
+                  <th>Sessions</th>
+                  <th>Last seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {found.slice(0, limit).map((r) => (
+                  <tr key={r.id} data-chosen={r.id === chosen || undefined}>
+                    <td className={ui.text}>
+                      <button
+                        type="button"
+                        className={`${styles.rowLink} ${ui.num}`}
+                        aria-expanded={r.id === chosen}
+                        onClick={() => {
+                          setChosen(r.id === chosen ? null : r.id);
+                        }}
+                      >
+                        {r.id}
+                      </button>{' '}
+                      <span className={`${ui.caption} ${ui.muted}`}>{r.user?.email ?? ''}</span>
+                    </td>
+                    <td className={ui.text}>{typeText(r.user)}</td>
+                    <td className={ui.text}>
+                      {r.account === undefined ? (
+                        <span className={ui.badge}>Not in this run</span>
+                      ) : (
+                        <StateBadge of={r.account} />
+                      )}
+                    </td>
+                    <td data-label="Equity">
+                      {r.account === undefined ? '—' : money(r.account.equity)}
+                    </td>
+                    <td data-label="Positions">{r.account?.positions ?? '—'}</td>
+                    <td data-label="Live orders">
+                      {r.account === undefined ? '—' : count(r.account.openOrders)}
+                    </td>
+                    <td data-label="Sessions">{r.account?.sessions ?? '—'}</td>
+                    <td data-label="Last seen">
+                      {r.user === null
+                        ? 'n/a'
+                        : ago(Math.max(0, Math.floor(at / 1000) - r.user.lastSeenAt))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {found.length > limit && (
+            <div className={`${styles.note} ${styles.older}`}>
+              <span className={`${ui.caption} ${ui.muted}`}>
+                {`${grouped(limit)} of ${grouped(found.length)}`}
+              </span>
+              <button
+                type="button"
+                className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                onClick={() => {
+                  setLimit((n) => n + PAGE);
+                }}
+              >
+                Show more
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+      {open !== undefined && (
+        <AccountDrawer
+          key={open.id}
+          row={open}
+          at={at}
+          onError={onError}
+          onClose={() => {
+            setChosen(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function AccountDrawer({
+  row,
+  at,
+  onError,
+  onClose,
+}: {
+  row: Row;
+  /** The reading's instant: the positions are read again with each one. */
+  at: number;
+  onError: (e: unknown) => boolean;
+  onClose: () => void;
+}) {
+  const { id, user, account } = row;
+  const here = account !== undefined;
+  const [detail, setDetail] = useState<AccountDetail | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    if (!here) return;
+    let current = true;
+    readAccount(id).then(
+      (d) => {
+        if (!current) return;
+        setDetail(d);
+        setFailed(null);
+      },
+      (e: unknown) => {
+        if (current && !onError(e)) setFailed(messageOf(e));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [id, here, at, onError]);
+  const about = [
+    typeText(user),
+    ...(user === null
+      ? []
+      : [user.email ?? 'no email', `since ${utc(user.createdAt).slice(0, 10)}`]),
+  ];
+  return (
+    <Drawer title={String(id)} caption={about.join(' · ')} onClose={onClose}>
+      {account === undefined ? (
+        <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+          This account is not in this run. It joins when its owner opens the exchange.
+        </p>
+      ) : (
+        <>
+          <Facts
+            rows={[
+              ['Balance', `${money(account.cash)} USDC`],
+              ['XYZ held', `${xyz(account.base)} XYZ`],
+              ['Equity', `${money(account.equity)} USDC`],
+              ['PnL, run', <Pnl key="pnl" of={account.change} />],
+              ['Volume, run', `${xyz(account.volume)} XYZ`],
+              ['Orders, run', count(account.orders)],
+              ['Rejected, run', count(account.rejected)],
+              ['Open sessions', grouped(account.sessions)],
+            ]}
+          />
+          <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Positions, XYZ</h3>
+          {detail === null ? (
+            <p
+              className={`${ui.caption} ${ui.muted} ${styles.flat}`}
+              role={failed === null ? 'status' : 'alert'}
+            >
+              {failed ?? 'Loading positions…'}
+            </p>
+          ) : detail.positions.length === 0 ? (
+            <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>No open positions.</p>
+          ) : (
+            <Facts
+              rows={detail.positions.map(
+                (p) => [p.symbol, <Net key={p.symbol} of={p.quantity} />] as const,
+              )}
+            />
+          )}
+        </>
+      )}
+    </Drawer>
+  );
+}

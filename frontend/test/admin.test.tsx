@@ -70,7 +70,7 @@ function service(routes: Record<string, () => Answer>) {
 const signedOut = { status: 401, body: { error: 'not signed in' } };
 
 beforeEach(() => {
-  location.hash = '';
+  location.hash = '#administrators';
 });
 afterEach(() => {
   cleanup();
@@ -188,7 +188,8 @@ describe('the end of a session', () => {
       'GET /administrators': () => ({ body: { administrators: [admin('a1', 'ops')] } }),
     });
     render(<Admin />);
-    await screen.findByRole('heading', { name: 'Administrators' });
+    // The list is there: the page has long been listening.
+    await screen.findByRole('button', { name: 'Change password' });
     stands = false;
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'));
@@ -382,7 +383,9 @@ describe('the keyboard', () => {
     await waitFor(() => {
       expect(button.isConnected).toBe(false);
     });
-    expect(focused()?.getAttribute('aria-label')).toBe('Reset password of night');
+    await waitFor(() => {
+      expect(focused()?.getAttribute('aria-label')).toBe('Reset password of night');
+    });
   });
 
   it('goes to the first older entry; if they fail, those on screen stay', async () => {

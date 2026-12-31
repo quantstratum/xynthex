@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod admin_db;
+mod admin_venue;
 pub mod db;
 pub mod openapi;
 pub mod server;

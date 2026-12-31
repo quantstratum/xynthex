@@ -29,6 +29,7 @@ use crate::admin_db::{
     ADMIN_IDLE_SECS, ADMIN_SESSION_TTL_SECS, AdminRecord, AdminRefusal, AdminSession, AuditEntry,
     AuditFilter, NewAudit, StoredPassword,
 };
+use crate::admin_venue;
 use crate::db::{AuthDb, DbError};
 use crate::server::{AppState, JsonBody, QueryArgs, client_ip, guest_limit, is_https, json_err};
 
@@ -388,6 +389,10 @@ pub(crate) fn router(state: AppState) -> Router<AppState> {
             "/auth/admin/administrators/{id}/close-sessions",
             post(close_sessions),
         )
+        .route("/auth/admin/state", get(admin_venue::state))
+        .route("/auth/admin/accounts/{account}", get(admin_venue::account))
+        .route("/auth/admin/run/speed", post(admin_venue::speed))
+        .route("/auth/admin/run/stop", post(admin_venue::stop))
         .route("/auth/admin/audit", get(audit))
         .route("/auth/admin/audit.csv", get(audit_csv))
         .route_layer(axum::middleware::from_fn_with_state(state, guard))
@@ -440,7 +445,7 @@ fn store_failed() -> Response {
 }
 
 /// The answer to a database failure, which goes to the log.
-fn db_failed(e: &DbError) -> Response {
+pub(crate) fn db_failed(e: &DbError) -> Response {
     eprintln!("xynthex-auth: admin: {e}");
     store_failed()
 }
@@ -515,11 +520,25 @@ fn any_session(
 
 /// As [`any_session`], of an administrator who has chosen a password: the
 /// rest of the panel is closed until then.
-fn require_admin(
+pub(crate) fn require_admin(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Arc<AdminPanel>, AdminRecord), Box<Response>> {
-    let (panel, session) = any_session(state, headers, true)?;
+    admin_of(state, headers, true)
+}
+
+/// As [`require_admin`], for what an open panel asks by itself: it is no
+/// activity, so an unattended panel still signs out.
+pub(crate) fn watching_admin(state: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>> {
+    admin_of(state, headers, false).map(|_| ())
+}
+
+fn admin_of(
+    state: &AppState,
+    headers: &HeaderMap,
+    active: bool,
+) -> Result<(Arc<AdminPanel>, AdminRecord), Box<Response>> {
+    let (panel, session) = any_session(state, headers, active)?;
     if session.admin.must_change_password {
         return Err(Box::new(json_err(
             StatusCode::FORBIDDEN,

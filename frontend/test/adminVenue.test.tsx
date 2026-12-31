@@ -1,0 +1,296 @@
+// @vitest-environment jsdom
+// The panel's view of the venue (ADR 0033): the overview, the actors, the
+// accounts and the control of the run.
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ago, rowsOf } from '../src/admin/Accounts';
+import { Admin } from '../src/admin/Admin';
+import { alertsOf } from '../src/admin/Overview';
+import {
+  EVERY_MS,
+  paramText,
+  perSecond,
+  type Account,
+  type Run,
+  type Venue,
+  type VenueState,
+} from '../src/admin/venue';
+
+const session = {
+  id: 'a1',
+  username: 'ops',
+  mustChangePassword: false,
+  expiresAt: 4_000_000_000,
+  idleSecs: 1800,
+};
+const account = (id: number, more: Partial<Account> = {}): Account => ({
+  id,
+  cash: '1000.000000',
+  base: '0',
+  equity: '1234567.891000',
+  change: '-77018.204000',
+  trading: '-18.204000',
+  state: 'healthy',
+  openOrders: '1200',
+  orders: '5000',
+  rejected: '3',
+  volume: '8402.1',
+  sessions: 0,
+  positions: 1,
+  net: '-3.1',
+  ...more,
+});
+const run: Run = {
+  runId: '194af656-0000',
+  phase: 'live',
+  k: '1',
+  previous: { runId: '7f3a0142', verification: 'verified' },
+};
+const venue: Venue = {
+  runId: run.runId,
+  t: '1000000000',
+  index: '1367.79',
+  liquidations: '3',
+  actors: [
+    {
+      id: 11,
+      name: 'mm-spot-1',
+      family: 'marketMaker',
+      kind: 'Linear',
+      book: 'XYZ spot',
+      params: [{ name: 'Levels', value: '30', unit: 'a side' }],
+    },
+    {
+      id: 17,
+      name: 'mm-perp-1',
+      family: 'marketMaker',
+      kind: 'Linear',
+      book: 'XYZ-PERP',
+      params: [],
+    },
+    { id: 1001, name: 'retail-1', family: 'retail', kind: 'Random', book: 'Spot', params: [] },
+  ],
+  books: [
+    {
+      kind: 'spot',
+      instruments: 1,
+      openOrders: '1200',
+      orders: '5000',
+      trades: '40',
+      volume: '8402.1',
+      openInterest: null,
+    },
+  ],
+  accounts: [
+    account(11),
+    account(17, { state: 'default', equity: '-5' }),
+    account(100_001, { sessions: 2 }),
+  ],
+};
+const user = (id: number, kind: 'google' | 'temporary', lastSeenAt: number) => ({
+  account: id,
+  kind,
+  email: kind === 'google' ? 'a***@example.com' : null,
+  createdAt: 1_798_000_000,
+  lastSeenAt,
+});
+const state: VenueState = {
+  run,
+  venue,
+  users: [user(100_000, 'google', 2_000), user(100_001, 'temporary', 1_000)],
+};
+
+/** A fake service; what it was sent, and its state, which a test may change. */
+function service(at: string, first: VenueState = state) {
+  location.hash = at;
+  const it = { state: first, sent: [] as string[], refuse: null as string | null };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init?: RequestInit) => {
+      const path = url.replace('/auth/admin', '');
+      const answer = (body: unknown, status = 200) =>
+        Promise.resolve(new Response(JSON.stringify(body), { status }));
+      if (init?.method === 'POST') {
+        it.sent.push(`${path} ${typeof init.body === 'string' ? init.body : ''}`.trim());
+        return it.refuse === null ? answer({ accepted: true }) : answer({ error: it.refuse }, 409);
+      }
+      if (path === '/session') return answer(session);
+      if (path === '/state') return answer(it.state);
+      if (path === '/accounts/100001')
+        return answer({
+          account: account(100_001),
+          positions: [{ symbol: 'XYZ-PERP', quantity: '-3.1' }],
+        });
+      return answer({ error: 'none' }, 404);
+    }),
+  );
+  return it;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const row = (name: string) => {
+  const tr = screen.getAllByText(name).map((e) => e.closest('tr'));
+  const found = tr.find((e) => e !== null);
+  if (found == null) throw new Error(`no row ${name}`);
+  return within(found);
+};
+
+describe('the overview', () => {
+  it('opens first, and says what needs attention', async () => {
+    service('');
+    render(<Admin />);
+    await screen.findByText('mm-perp-1 is in default');
+    expect(document.title).toBe('Overview · Xynthex Admin');
+    screen.getByText('Index 1,367.79 · 1 instruments');
+    // Spot has no open interest: that is not zero.
+    row('XYZ spot').getByText('n/a');
+    row('XYZ spot').getByText('8,402.10 XYZ');
+  });
+
+  it('between two runs says so, and fills by itself', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = service('', { run: null, venue: null, users: [] });
+    render(<Admin />);
+    await screen.findByText('No live run');
+    expect(screen.queryByRole('button', { name: 'Stop run…' })).toBeNull();
+    s.state = state;
+    await act(() => vi.advanceTimersByTimeAsync(EVERY_MS));
+    await screen.findByText('mm-perp-1 is in default');
+  });
+
+  it('a run before its first second shows no figure as zero', async () => {
+    const { runId, actors } = venue;
+    service('', { ...state, venue: { runId, actors } });
+    render(<Admin />);
+    await screen.findByText('Waiting for the first second of the run');
+    const fact = screen.getByText('In default').parentElement;
+    expect(fact?.textContent).toBe('In default—');
+  });
+});
+
+describe('the actors', () => {
+  it('are listed by family and book, and open with their parameters', async () => {
+    service('#actors');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('button', { name: 'mm-spot-1' }));
+    row('mm-spot-1').getByText('-18.20');
+    row('mm-spot-1').getByText('1,200');
+    const drawer = within(screen.getByRole('complementary'));
+    expect(drawer.getByText('Levels').parentElement?.textContent).toBe('Levels30 a side');
+    await u.keyboard('{Escape}');
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(document.activeElement?.textContent).toBe('mm-spot-1');
+    await u.click(screen.getByRole('button', { name: 'Perp 1' }));
+    expect(screen.queryByText('mm-spot-1')).toBeNull();
+    await u.click(screen.getByRole('tab', { name: 'Retail1' }));
+    // Without an account in the state there is no figure.
+    row('retail-1').getByText('No data');
+  });
+});
+
+describe('the accounts', () => {
+  it('leave the actors out, with the connected first', () => {
+    const rows = rowsOf({
+      ...state,
+      venue: { ...venue, accounts: [...(venue.accounts ?? []), account(9)] },
+    });
+    expect(rows.map((r) => r.id)).toEqual([100_001, 100_000, 9]);
+    expect(rows.map((r) => r.user?.kind)).toEqual(['temporary', 'google', undefined]);
+  });
+
+  it('are found by number and open with their positions', async () => {
+    service('#accounts');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await screen.findByText('Not in this run');
+    await u.type(screen.getByLabelText('Account number'), '0001');
+    expect(screen.queryByText('100000')).toBeNull();
+    await u.click(screen.getByRole('button', { name: '100001' }));
+    const drawer = within(screen.getByRole('complementary'));
+    const position = await drawer.findByText('XYZ-PERP');
+    expect(position.parentElement?.textContent).toBe('XYZ-PERP-3.10');
+    drawer.getByText('1,234,567.89 USDC');
+  });
+
+  it('say how long ago', () => {
+    expect([5, 120, 7200, 200_000].map(ago)).toEqual(['now', '2 min', '2 h', '2 d']);
+  });
+});
+
+describe('the control of the run', () => {
+  it('changes the speed, and waits for the run to say it', async () => {
+    const s = service('#run');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('button', { name: '2.00×' }));
+    await screen.findByText('Changing to 2.00×…');
+    expect(s.sent).toEqual(['/run/speed {"speed":"2"}']);
+    expect(screen.getByRole('button', { name: '1.00×' }).getAttribute('aria-pressed')).toBe('true');
+    s.state = { ...state, run: { ...run, k: '2' } };
+    await waitFor(
+      () => {
+        expect(screen.queryByText('Changing to 2.00×…')).toBeNull();
+      },
+      { timeout: 2 * EVERY_MS },
+    );
+    expect(screen.getByRole('button', { name: '2.00×' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('stops the run only after it is confirmed, and says why it could not', async () => {
+    const s = service('#overview');
+    s.refuse = 'no run is live';
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('button', { name: 'Stop run…' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Stop run 194af656?' }));
+    expect(document.activeElement?.textContent).toBe('Cancel');
+    expect(s.sent).toEqual([]);
+    await u.click(dialog.getByRole('button', { name: 'Stop run' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'The run was not stopped. No run is live.',
+    );
+    s.refuse = null;
+    await u.click(dialog.getByRole('button', { name: 'Stop run' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(s.sent).toEqual(['/run/stop', '/run/stop']);
+  });
+});
+
+describe('small rules', () => {
+  it('a rate needs two readings of the run', () => {
+    const later: Venue = {
+      ...venue,
+      t: '3000000000',
+      accounts: [account(11, { orders: '7001' })],
+    };
+    const orders = (v: Venue) => (v.accounts ?? []).filter((a) => a.id === 11).map((a) => a.orders);
+    expect(perSecond(later, venue, orders)).toBe('1,001');
+    expect(perSecond(later, null, orders)).toBe('—');
+    expect(perSecond(venue, venue, orders)).toBe('—');
+  });
+  it('a parameter has its thousands apart, and no plural for one', () => {
+    const p = (value: string, unit: string) => paramText({ name: 'x', value, unit });
+    expect([p('1', 'ticks'), p('1000000', 'lots'), p('0.5', 'bps'), p('1', 'a side')]).toEqual([
+      '1 tick',
+      '1,000,000 lots',
+      '0.5 bps',
+      '1 a side',
+    ]);
+  });
+  it('a run that does not replay is an error', () => {
+    const calm = { ...venue, accounts: [account(11)] };
+    expect(alertsOf(run, calm)).toEqual([]);
+    expect(alertsOf({ ...run, verifyMismatch: 2 }, calm).map((a) => a.title)).toEqual([
+      '2 saved runs do not replay to their records',
+    ]);
+  });
+});

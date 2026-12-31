@@ -237,6 +237,167 @@
   width: auto;
 }
 
+/* The venue: cards of facts, the actors' tiles, a table and its detail. */
+.cards,
+.pair {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.cardTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0 12px;
+}
+.facts {
+  display: flex;
+  flex-direction: column;
+  max-width: 560px;
+  margin: 0;
+  padding: 0 12px;
+  font-size: 12px;
+  line-height: 24px;
+}
+.facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.facts dt {
+  flex: none;
+  color: var(--text-secondary);
+}
+.facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.attention {
+  box-shadow: inset 0 0 0 1px var(--status-sealing);
+}
+.alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0 12px;
+  list-style: none;
+}
+.alerts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.alertText {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  font-size: 12px;
+  line-height: 16px;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 12px;
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+.split {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  gap: 4px;
+}
+.split > .panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-top: 4px;
+}
+.tabPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.drawer {
+  position: sticky;
+  top: 4px;
+  display: flex;
+  flex: 0 0 340px;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  max-height: calc(100dvh - 8px);
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.drawer .facts {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+.drawerHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.drawerHead h2 {
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.rowLink {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rowLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rowLink:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.table tr[data-chosen] {
+  background: var(--accent-subtle);
+}
+.search {
+  width: min(260px, 100%);
+}
+.runCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+.runCard > button {
+  align-self: stretch;
+}
+
 .badgeOk {
   background: var(--status-live-subtle);
   color: var(--status-live);
@@ -331,6 +492,28 @@
   background: var(--bg-hover);
 }
 
+/* The detail does not fit beside the table: it opens over the page. */
+@media (width < 1280px) {
+  .drawer {
+    position: fixed;
+    inset: 28px 0 0 auto;
+    z-index: 40;
+    width: min(420px, 100%);
+    max-height: none;
+    border-left: 1px solid var(--border-default);
+    border-radius: 0;
+    background: var(--bg-elevated);
+  }
+}
+@media (width < 1024px) {
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Up to a tablet: the menu opens over the page. */
 @media (width < 1024px) {
   .bar {
@@ -418,6 +601,9 @@
   }
 }
 @media (width < 760px) {
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .wide {
     display: none;
   }

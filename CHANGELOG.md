@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.106] - 2026-12-31
+
+### Added
+
+- Admin panel (ADR 0033, second part): Overview, Actors, Accounts and Run control, read every two seconds. They show the
+  run, what needs attention, the books, every actor with its parameters, position and PnL, and the accounts with their
+  equity, sessions and positions (an email keeps its first letter and its domain).
+- Admin panel: the speed of the run (0.50×, 1.00×, 2.00× or 4.00×, until the run ends) and stopping it. The audit log
+  records each change before it is sent and again with its result.
+- `GET /api/v1/admin/state` and `GET /api/v1/admin/accounts/{id}`, for the operator token only: what the run writes
+  aside once a simulated second. No record and no hash of a run depends on it.
+
 ## [1.2.105] - 2026-12-31
 
 ### Fixed

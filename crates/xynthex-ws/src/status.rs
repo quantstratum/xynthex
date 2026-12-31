@@ -94,6 +94,8 @@ pub struct RunState {
     waiting: AtomicBool,
     /// The packages of the run's arbitrageurs, when the run counts them.
     packages: OnceLock<Arc<Packages>>,
+    /// What the operator sees of the run (ADR 0033), when it writes it.
+    venue: OnceLock<Arc<crate::venue_state::VenueState>>,
 }
 
 /// The multi-leg packages of the run's arbitrageurs so far, written by the
@@ -459,6 +461,18 @@ impl RunState {
     #[must_use]
     pub fn packages(&self) -> Option<(u64, u64)> {
         self.packages.get().map(|p| p.get())
+    }
+
+    /// Sets where the run writes what its operator sees (once; a second call
+    /// is ignored).
+    pub fn set_venue(&self, venue: Arc<crate::venue_state::VenueState>) {
+        let _ = self.venue.set(venue);
+    }
+
+    /// What the operator sees of the run, if it writes it.
+    #[must_use]
+    pub fn venue(&self) -> Option<&crate::venue_state::VenueState> {
+        self.venue.get().map(AsRef::as_ref)
     }
 
     /// The run holds (`true`) or no longer holds for the backlog cap.

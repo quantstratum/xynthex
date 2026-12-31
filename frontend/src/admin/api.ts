@@ -27,7 +27,7 @@ export interface NewPassword {
   readonly temporaryPassword: string;
 }
 
-export type AuditArea = 'administrators' | 'sign_in';
+export type AuditArea = 'administrators' | 'run' | 'sign_in';
 
 export interface AuditEntry {
   readonly id: number;
@@ -83,7 +83,7 @@ function sentence(text: string): string {
   return s.endsWith('.') ? s : `${s}.`;
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => {
     ctrl.abort();

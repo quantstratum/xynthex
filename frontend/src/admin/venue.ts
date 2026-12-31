@@ -1,0 +1,261 @@
+// What the panel knows of the venue (crates/xynthex-auth/src/admin_venue.rs):
+// the run, the actors, the books and the accounts, read every two seconds.
+import { useCallback, useEffect, useState } from 'react';
+import {
+  exact,
+  exactAdd,
+  exactInt,
+  exactSign,
+  exactSub,
+  groupThousands,
+  publishedFromWire,
+  ratioOf,
+  showExact,
+  showMoneyExact,
+  showSigned,
+  showSignedMoney,
+  u64FromWire,
+  wallCountdown,
+  type Exact,
+} from '../units';
+import { call, messageOf } from './api';
+
+export type Family = 'marketMaker' | 'arbitrageur' | 'retail' | 'taker';
+export type BookKind = 'spot' | 'perpetual' | 'future' | 'option';
+export type AccountState = 'healthy' | 'reduceOnly' | 'default';
+
+export interface Param {
+  readonly name: string;
+  readonly value: string;
+  readonly unit: string;
+}
+
+export interface Actor {
+  readonly id: number;
+  readonly name: string;
+  readonly family: Family;
+  readonly kind: string;
+  readonly book: string;
+  readonly params: readonly Param[];
+}
+
+export interface Books {
+  readonly kind: BookKind;
+  readonly instruments: number;
+  readonly openOrders: string;
+  readonly orders: string;
+  readonly trades: string;
+  readonly volume: string;
+  readonly openInterest: string | null;
+}
+
+export interface Account {
+  readonly id: number;
+  readonly cash: string;
+  readonly base: string;
+  readonly equity: string;
+  /** The equity since the run opened, without deposits. */
+  readonly change: string;
+  /** `change` without the price of the XYZ held when the run opened. */
+  readonly trading: string;
+  readonly state: AccountState;
+  readonly openOrders: string;
+  readonly orders: string;
+  readonly rejected: string;
+  readonly volume: string;
+  readonly sessions: number;
+  readonly positions: number;
+  readonly net: string;
+}
+
+export interface Run {
+  readonly runId: string;
+  readonly phase: string;
+  readonly k?: string;
+  readonly startWall?: string;
+  readonly endWall?: string;
+  readonly previous?: {
+    readonly runId: string;
+    readonly verification: string;
+    readonly reason?: string;
+  };
+  readonly verifyMismatch?: number;
+  readonly arbitrage?: { readonly started: string; readonly executed: string };
+}
+
+/** What follows `actors` is missing before the first second of a run. */
+export interface Venue {
+  readonly runId: string;
+  readonly actors: readonly Actor[];
+  readonly t?: string;
+  readonly index?: string;
+  readonly liquidations?: string;
+  readonly books?: readonly Books[];
+  readonly accounts?: readonly Account[];
+}
+
+export interface User {
+  readonly account: number;
+  readonly kind: 'google' | 'temporary';
+  /** With its first letter only. */
+  readonly email: string | null;
+  /** UNIX seconds. */
+  readonly createdAt: number;
+  readonly lastSeenAt: number;
+}
+
+export interface VenueState {
+  /** `null` between two runs, while the exchange does not answer. */
+  readonly run: Run | null;
+  readonly venue: Venue | null;
+  readonly users: readonly User[];
+}
+
+export interface AccountDetail {
+  readonly account: Account;
+  readonly positions: readonly { readonly symbol: string; readonly quantity: string }[];
+}
+
+export const readVenue = () => call<VenueState>('GET', '/state');
+export const readAccount = (id: number) => call<AccountDetail>('GET', `/accounts/${String(id)}`);
+export const setSpeed = (speed: string) => call<unknown>('POST', '/run/speed', { speed });
+export const stopRun = () => call<unknown>('POST', '/run/stop');
+
+/** How often the panel reads the venue. */
+export const EVERY_MS = 2_000;
+
+/** A reading, with the one before it in the same run for the rates. */
+export interface Reading {
+  readonly now: VenueState;
+  readonly before: Venue | null;
+  /** The browser's clock, ms. */
+  readonly at: number;
+}
+
+export interface Live {
+  readonly reading: Reading | null;
+  /** Why the last request failed; the reading shown is then an older one. */
+  readonly failed: string | null;
+  readonly retry: () => void;
+}
+
+/** Reads the venue every {@link EVERY_MS} while the page is on screen. */
+export function useVenue(onError: (e: unknown) => boolean): Live {
+  const [reading, setReading] = useState<Reading | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const read = useCallback(
+    () =>
+      readVenue().then(
+        (now) => {
+          setReading((was) => ({
+            now,
+            at: Date.now(),
+            before: was?.now.venue?.runId === now.venue?.runId ? (was?.now.venue ?? null) : null,
+          }));
+          setFailed(null);
+        },
+        (e: unknown) => {
+          if (!onError(e)) setFailed(messageOf(e));
+        },
+      ),
+    [onError],
+  );
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let open = true;
+    // The next request waits for the answer: a slow service gets no queue.
+    const loop = async () => {
+      if (!document.hidden) await read();
+      if (open) timer = setTimeout(() => void loop(), EVERY_MS);
+    };
+    void loop();
+    return () => {
+      open = false;
+      clearTimeout(timer);
+    };
+  }, [read]);
+  return { reading, failed, retry: () => void read() };
+}
+
+// ----- text -----
+
+const value = (text: string): Exact => exact(publishedFromWire(text));
+export const count = (digits: string) => groupThousands(digits);
+export const money = (text: string) => showMoneyExact(value(text));
+export const signedMoney = (text: string) => showSignedMoney(value(text));
+export const xyz = (text: string) => showExact(value(text), 2);
+export const signedXyz = (text: string) => showSigned(value(text), 2);
+export const signOf = (text: string) => exactSign(value(text));
+
+const ZERO: Exact = exactInt(0n);
+/** The sum of published values, to show with `showExact`. */
+export const sum = (texts: readonly string[]): Exact =>
+  texts.reduce((a, t) => exactAdd(a, value(t)), ZERO);
+
+/** Largest first. */
+export const byValue = (a: string, b: string) => exactSign(exactSub(value(b), value(a)));
+
+export const total = (digits: readonly string[]): bigint =>
+  digits.reduce((n, d) => n + u64FromWire(d), 0n);
+
+/** Orders a second of simulated time since the last reading; `—` without one. */
+export function perSecond(
+  now: Venue,
+  before: Venue | null,
+  orders: (v: Venue) => readonly string[],
+): string {
+  if (now.t === undefined || before?.t === undefined) return '—';
+  const span = u64FromWire(now.t) - u64FromWire(before.t);
+  const more = total(orders(now)) - total(orders(before));
+  const rate = span > 0n && more >= 0n ? ratioOf(more, span, 1_000_000_000n, 0) : null;
+  return rate === null ? '—' : showExact(rate, 0);
+}
+
+/** The wall time left of a live run, `mm:ss`. */
+export function timeLeft(run: Run, at: number): string | null {
+  if (run.phase !== 'live' || run.endWall === undefined) return null;
+  const left = wallCountdown(u64FromWire(run.endWall), at);
+  return left.ahead ? left.text : '00:00';
+}
+
+export const shortId = (id: string) => id.slice(0, 8);
+
+const PHASES: Readonly<Record<string, string>> = {
+  starting: 'Starting',
+  live: 'Live',
+  sealing: 'Sealing',
+  ended: 'Ended',
+};
+export const phaseText = (phase: string) => PHASES[phase] ?? phase;
+
+const VERIFICATIONS: Readonly<Record<string, string>> = {
+  verified: 'Verified',
+  verifying: 'Verifying',
+  mismatch: 'Mismatch',
+  unverifiable: 'Cannot be verified',
+};
+export const verificationText = (v: string) => VERIFICATIONS[v] ?? v;
+
+/** A parameter as shown: thousands apart, and no plural for one. */
+export function paramText({ value: v, unit }: Param): string {
+  const text = /^\d+$/.test(v) ? groupThousands(v) : v;
+  if (unit === '') return text;
+  return `${text} ${v === '1' ? unit.replace(/^(tick|lot|sample)s\b/, '$1') : unit}`;
+}
+
+export const STATES: Readonly<Record<AccountState, string>> = {
+  healthy: 'Healthy',
+  reduceOnly: 'Reduce only',
+  default: 'Default',
+};
+
+export const FAMILIES: readonly { readonly id: Family; readonly label: string }[] = [
+  { id: 'marketMaker', label: 'Market makers' },
+  { id: 'arbitrageur', label: 'Arbitrageurs' },
+  { id: 'retail', label: 'Retail' },
+  { id: 'taker', label: 'Other takers' },
+];
+
+/** The accounts by number. */
+export const accountsOf = (v: Venue | null): ReadonlyMap<number, Account> =>
+  new Map((v?.accounts ?? []).map((a) => [a.id, a]));

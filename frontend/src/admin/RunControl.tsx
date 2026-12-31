@@ -1,0 +1,219 @@
+import { useState } from 'react';
+import { formatSpeed, publishedFromWire } from '../units';
+import ui from '../ui/ui.module.css';
+import { messageOf } from './api';
+import { Dialog } from './parts';
+import {
+  phaseText,
+  setSpeed,
+  shortId,
+  stopRun,
+  timeLeft,
+  verificationText,
+  type Live,
+  type Run,
+} from './venue';
+import { Facts, NoRun, VenueHead, WithVenue } from './venueParts';
+import styles from './Admin.module.css';
+
+/** What the service takes (admin_venue.rs SPEEDS). */
+const SPEEDS = ['0.5', '1', '2', '4'] as const;
+
+const shown = (k: string) => formatSpeed(publishedFromWire(k));
+
+export function RunControl({
+  live,
+  onError,
+  onStop,
+}: {
+  live: Live;
+  onError: (e: unknown) => boolean;
+  /** Asks before it stops the run. */
+  onStop: () => void;
+}) {
+  return (
+    <>
+      <VenueHead title="Run control" live={live} />
+      <WithVenue live={live}>
+        {(r) =>
+          r.now.run === null ? (
+            <NoRun />
+          ) : (
+            <Body run={r.now.run} at={r.at} onError={onError} onStop={onStop} />
+          )
+        }
+      </WithVenue>
+    </>
+  );
+}
+
+function Body({
+  run,
+  at,
+  onError,
+  onStop,
+}: {
+  run: Run;
+  at: number;
+  onError: (e: unknown) => boolean;
+  onStop: () => void;
+}) {
+  // The speed asked for, until the run says it.
+  const [asked, setAsked] = useState<{ readonly runId: string; readonly k: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const on = run.phase === 'live';
+  const now = run.k === undefined ? null : shown(run.k);
+  const waiting = asked?.runId === run.runId && shown(asked.k) !== now ? asked.k : null;
+  const choose = async (k: string) => {
+    if (busy || !on || shown(k) === now) return;
+    setBusy(true);
+    setFailed(null);
+    try {
+      await setSpeed(k);
+      setAsked({ runId: run.runId, k });
+    } catch (e) {
+      if (!onError(e)) setFailed(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <div className={styles.pair}>
+        <section className={styles.panel}>
+          <h2 className={`${ui.heading} ${styles.cardTitle}`}>Speed</h2>
+          <div role="group" aria-label="Speed" className={`${ui.segment} ${styles.note}`}>
+            {SPEEDS.map((k) => (
+              <button
+                key={k}
+                type="button"
+                className={ui.segmentTab}
+                aria-pressed={shown(k) === now}
+                disabled={!on}
+                aria-disabled={busy}
+                onClick={() => void choose(k)}
+              >
+                {shown(k)}
+              </button>
+            ))}
+          </div>
+          <div role="status">
+            {waiting !== null && (
+              <p className={`${ui.caption} ${ui.secondary} ${styles.flat}`}>
+                {`Changing to ${shown(waiting)}…`}
+              </p>
+            )}
+          </div>
+          {failed !== null && (
+            <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
+              {`The speed did not change. ${failed}`}
+            </p>
+          )}
+          <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
+            How fast simulated time runs, for every connected account and actor, funding and
+            expiries included. It lasts until this run ends: the next one opens at its configured
+            speed.
+          </p>
+        </section>
+        <section className={styles.panel}>
+          <h2 className={`${ui.heading} ${styles.cardTitle}`}>Stop the run</h2>
+          <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
+            Ends the run now. Resting orders and triggers are cancelled; balances and positions
+            stay. The next run opens by itself.
+          </p>
+          <div className={styles.note}>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.dangerButton}`}
+              disabled={!on}
+              onClick={onStop}
+            >
+              Stop run…
+            </button>
+          </div>
+        </section>
+      </div>
+      <section className={styles.panel}>
+        <h2 className={`${ui.heading} ${styles.cardTitle}`}>This run</h2>
+        <Facts
+          rows={[
+            ['Run id', run.runId],
+            ['Phase', phaseText(run.phase)],
+            ['Time left', timeLeft(run, at) ?? '—'],
+            ['Speed', now ?? '—'],
+            ...(run.previous === undefined
+              ? []
+              : ([
+                  ['Previous run', run.previous.runId],
+                  [
+                    'Its verification',
+                    run.previous.reason === undefined
+                      ? verificationText(run.previous.verification)
+                      : `${verificationText(run.previous.verification)} · ${run.previous.reason}`,
+                  ],
+                ] as const)),
+          ]}
+        />
+      </section>
+    </>
+  );
+}
+
+/** Asks before the run ends for everyone. */
+export function StopDialog({
+  run,
+  onClose,
+  onError,
+}: {
+  run: Run;
+  onClose: () => void;
+  onError: (e: unknown) => boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const stop = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFailed(null);
+    try {
+      await stopRun();
+      onClose();
+    } catch (e) {
+      setBusy(false);
+      if (!onError(e)) setFailed(messageOf(e));
+    }
+  };
+  return (
+    <Dialog title={`Stop run ${shortId(run.runId)}?`} onClose={onClose}>
+      <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+        It ends now for everyone connected. Resting orders and triggers are cancelled; balances and
+        positions stay. The next run opens by itself.
+      </p>
+      {failed !== null && (
+        <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
+          {`The run was not stopped. ${failed}`}
+        </p>
+      )}
+      <div className={`${ui.dialogActions} ${styles.actions}`}>
+        <button
+          type="button"
+          data-first
+          className={`${ui.button} ${ui.secondaryButton}`}
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.dangerButton}`}
+          aria-disabled={busy}
+          data-shut={busy || undefined}
+          onClick={() => void stop()}
+        >
+          {busy ? 'Stopping…' : 'Stop run'}
+        </button>
+      </div>
+    </Dialog>
+  );
+}

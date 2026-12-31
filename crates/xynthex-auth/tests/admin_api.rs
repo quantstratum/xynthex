@@ -26,10 +26,15 @@ struct Site {
 }
 
 async fn spawn(panel: bool) -> Site {
+    spawn_with(panel, None).await
+}
+
+/// The site, with `serve` at this address.
+async fn spawn_with(panel: bool, serve_url: Option<String>) -> Site {
     let cfg = AuthServerConfig {
         public_url: format!("{SITE}/"),
-        serve_url: None,
-        operator_token: None,
+        operator_token: serve_url.is_some().then(|| "the operator".to_owned()),
+        serve_url,
         google: None,
         guest_enabled: true,
         endpoints: PublicEndpoints::default(),
@@ -131,6 +136,10 @@ fn routes() -> Vec<(Method, String)> {
         (Method::POST, "/administrators".to_owned()),
         (Method::GET, "/audit".to_owned()),
         (Method::GET, "/audit.csv".to_owned()),
+        (Method::GET, "/state".to_owned()),
+        (Method::GET, "/accounts/7".to_owned()),
+        (Method::POST, "/run/speed".to_owned()),
+        (Method::POST, "/run/stop".to_owned()),
     ];
     for what in ["reset-password", "disable", "enable", "close-sessions"] {
         all.push((Method::POST, format!("/administrators/x/{what}")));
@@ -143,6 +152,7 @@ fn body_for(path: &str) -> Option<Value> {
     match path {
         "/password" => Some(json!({ "current": FIRST, "new": OWN })),
         "/administrators" => Some(json!({ "username": "night" })),
+        "/run/speed" => Some(json!({ "speed": "2" })),
         _ => None,
     }
 }
@@ -419,4 +429,166 @@ async fn signing_out_ends_the_session() {
     assert!(set.contains("Max-Age=0"), "{set}");
     let r = site.send(Method::GET, "/session", &own, None).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// A `serve` that answers the operator only, and the changes it was sent.
+async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::http::HeaderMap;
+    use axum::routing::{get, post};
+    type Sent = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    async fn change(
+        axum::extract::State(sent): axum::extract::State<Sent>,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
+        body: String,
+    ) -> (StatusCode, axum::Json<Value>) {
+        if headers[header::AUTHORIZATION] != "Bearer the operator" {
+            return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+        }
+        let mut sent = sent.lock().expect("lock");
+        sent.push(format!("{} {body}", uri.path()));
+        // The run ends with the second change.
+        let code = if sent.len() > 2 {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::ACCEPTED
+        };
+        (code, axum::Json(json!({ "accepted": true })))
+    }
+    let sent = Sent::default();
+    let app = axum::Router::new()
+        .route(
+            "/api/v1/status",
+            get(|| async { axum::Json(json!({ "runId": "r-1", "k": "1", "phase": "live" })) }),
+        )
+        .route(
+            "/api/v1/admin/state",
+            get(|h: HeaderMap| async move {
+                assert_eq!(h[header::AUTHORIZATION], "Bearer the operator");
+                axum::Json(json!({ "runId": "r-1", "actors": [] }))
+            }),
+        )
+        .route(
+            "/api/v1/admin/accounts/7",
+            get(|| async { axum::Json(json!({ "account": { "id": 7 }, "positions": [] })) }),
+        )
+        .route("/api/v1/run/speed", post(change))
+        .route("/api/v1/run/stop", post(change))
+        .with_state(sent.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/"), sent)
+}
+
+#[tokio::test]
+async fn the_panel_shows_the_venue_and_who_its_accounts_belong_to() {
+    let (serve, _) = fake_serve().await;
+    let site = spawn_with(true, Some(serve)).await;
+    let guest = site
+        .http
+        .post(site.base.replace("/admin", "/guest"))
+        .send()
+        .await
+        .expect("guest");
+    assert!(guest.status().is_success());
+    let now = now_unix_secs();
+    site.db
+        .upsert_google_user("sub", "ana@example.com", Some("Ana"), now)
+        .expect("user");
+    let me = site.ready().await;
+    let v = body(site.send(Method::GET, "/state", &me, None).await).await;
+    assert_eq!(
+        (&v["run"]["k"], &v["venue"]["runId"]),
+        (&json!("1"), &json!("r-1"))
+    );
+    let who: Vec<_> = v["users"]
+        .as_array()
+        .expect("users")
+        .iter()
+        .map(|u| (u["kind"].clone(), u["email"].clone()))
+        .collect();
+    assert_eq!(
+        who,
+        [
+            (json!("temporary"), Value::Null),
+            (json!("google"), json!("a***@example.com"))
+        ]
+    );
+    assert!(!v.to_string().contains("the operator"));
+    let r = site.send(Method::GET, "/accounts/7", &me, None).await;
+    assert_eq!(body(r).await["account"]["id"], 7);
+    for none in ["/accounts/8", "/accounts/x"] {
+        let r = site.send(Method::GET, none, &me, None).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{none}");
+    }
+}
+
+#[tokio::test]
+async fn without_serve_the_state_is_empty_and_nothing_can_be_changed() {
+    let site = spawn(true).await;
+    let me = site.ready().await;
+    let r = site.send(Method::GET, "/state", &me, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        body(r).await,
+        json!({ "run": null, "venue": null, "users": [] })
+    );
+    let r = site.send(Method::POST, "/run/stop", &me, None).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_change_of_the_run_is_recorded_before_and_after() {
+    let (serve, sent) = fake_serve().await;
+    let site = spawn_with(true, Some(serve)).await;
+    let me = site.ready().await;
+    let speed = |k: Value| Some(json!({ "speed": k }));
+    for bad in [json!("1000"), json!("0"), json!(2)] {
+        let r = site
+            .send(Method::POST, "/run/speed", &me, speed(bad.clone()))
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert!(sent.lock().expect("lock").is_empty());
+    let r = site
+        .send(Method::POST, "/run/speed", &me, speed(json!("2")))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    for want in [StatusCode::OK, StatusCode::CONFLICT] {
+        let r = site.send(Method::POST, "/run/stop", &me, None).await;
+        assert_eq!(r.status(), want);
+    }
+    assert_eq!(
+        *sent.lock().expect("lock"),
+        [
+            r#"/api/v1/run/speed {"k":"2"}"#,
+            "/api/v1/run/stop {}",
+            "/api/v1/run/stop {}"
+        ]
+    );
+    let v = body(site.send(Method::GET, "/audit?area=run", &me, None).await).await;
+    let line = |e: &Value| {
+        ["action", "target", "before", "after", "result"]
+            .map(|k| e[k].as_str().expect("text").to_owned())
+    };
+    let log: Vec<_> = v["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(line)
+        .collect();
+    let want = [
+        ["Stop run", "r-1", "", "stopped", "no live run"],
+        ["Stop run", "r-1", "", "stopped", "requested"],
+        ["Stop run", "r-1", "", "stopped", "ok"],
+        ["Stop run", "r-1", "", "stopped", "requested"],
+        ["Change speed", "r-1", "1x", "2x", "ok"],
+        ["Change speed", "r-1", "1x", "2x", "requested"],
+    ];
+    assert_eq!(log, want);
 }
