@@ -271,12 +271,17 @@ function Panel({
     const timer = setInterval(check, CHECK_MS);
     window.addEventListener('click', active);
     window.addEventListener('keydown', active);
+    // Reading a long page is using it.
+    window.addEventListener('wheel', active, { passive: true });
+    window.addEventListener('touchmove', active, { passive: true });
     window.addEventListener('hashchange', onHash);
     document.addEventListener('visibilitychange', check);
     return () => {
       clearInterval(timer);
       window.removeEventListener('click', active);
       window.removeEventListener('keydown', active);
+      window.removeEventListener('wheel', active);
+      window.removeEventListener('touchmove', active);
       window.removeEventListener('hashchange', onHash);
       document.removeEventListener('visibilitychange', check);
     };

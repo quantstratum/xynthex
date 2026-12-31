@@ -188,6 +188,9 @@ describe('the fields', () => {
     expect(of({ type: 'parity', package: '1.20' })).toEqual({});
     // An actor is not against itself.
     expect(conflictsOf(roster(), maker('spot'), 'mm-spot-2').size).toBe(0);
+    // One that is off is in no book, until it is activated.
+    const off = roster([...factory, entry('mm-spot-3', maker('spot', '0.0009'), false)]);
+    expect(conflictsOf(off, maker('spot'), 'mm-spot-3').size).toBe(0);
   });
 
   it('give a new market maker a half spread of its own', () => {

@@ -319,7 +319,9 @@ export function conflictsOf(
     const spread = textAt(c, 'halfSpread');
     if (byValue(textAt(c, 'requoteMove'), spread) <= 0)
       out.set('requoteMove', 'Under the half spread');
-    if (hasSpread(spreadsOf(roster, c, but), spread))
+    // One that is off is in no book.
+    const off = roster.actors.some((e) => e.id === but && !e.enabled);
+    if (!off && hasSpread(spreadsOf(roster, c, but), spread))
       out.set('halfSpread', 'Another one of this book has it');
   }
   return out;

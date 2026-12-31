@@ -69,7 +69,9 @@ function Body({
   const [failed, setFailed] = useState<string | null>(null);
   const on = run.phase === 'live';
   const now = run.k === undefined ? null : shown(run.k);
-  const waiting = asked?.runId === run.runId && now === asked.from ? asked.k : null;
+  // Answered, also when the speed comes back to that one later.
+  if (asked !== null && (asked.runId !== run.runId || asked.from !== now)) setAsked(null);
+  const waiting = asked?.k ?? null;
   const choose = async (k: string) => {
     if (busy || !on || shown(k) === now) return;
     setBusy(true);

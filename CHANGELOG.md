@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Admin panel: a market maker that is off can keep a half spread that an active one has; "Changing to" does not come
+  back when the speed returns to the one before; scrolling counts as using the page.
+
 ## [1.2.108] - 2026-12-31
 
 ### Added
