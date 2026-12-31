@@ -149,6 +149,69 @@ fn the_actors_are_the_accounts_of_the_run() {
     assert_eq!(ids, accounts);
 }
 
+/// QA P61: a liquidation that starts and ends between two readings stays on
+/// the account for the run, once however many passes it took.
+#[test]
+fn a_liquidation_between_two_readings_is_kept() {
+    use xynthex_core::ledger::collateral::{AccountState, CollateralView};
+    use xynthex_core::liquidation::{LiquidationRecord, Outcome};
+    use xynthex_core::venue::VenueOutput;
+    use xynthex_types::AccountId;
+    let account = AccountId(101);
+    let view = |state| CollateralView {
+        account,
+        cash_usdc: 1,
+        xyz: 0,
+        equity: 1,
+        collateral: 1,
+        im: 0,
+        mm: 0,
+        state,
+        debt: 0,
+    };
+    let healthy = || Out(VenueOutput::Collateral(view(AccountState::Healthy)));
+    let started = || {
+        let stressed = view(AccountState::ReduceOnly);
+        Out(VenueOutput::Liquidation(LiquidationRecord::Started(
+            stressed,
+        )))
+    };
+    let ended = |outcome| {
+        Out(VenueOutput::Liquidation(LiquidationRecord::Ended {
+            account,
+            outcome,
+        }))
+    };
+    let ms = |n: u64| SimTime(n * 1_000_000);
+    let out = Arc::new(VenueState::new(Vec::new()));
+    let mut board = Board::new(Arc::clone(&out));
+    // Whether it is healthy, the count and the last outcome, and the count
+    // of the venue.
+    let read = || {
+        let now = out.now().expect("written");
+        let a = &now.accounts[0];
+        let last = a.liquidated.map(|l| (l.count, l.outcome));
+        (a.state, last, now.liquidations)
+    };
+    board.observe(ms(1_000), &[healthy()]);
+    assert_eq!(read(), ("healthy", None, 0));
+    board.observe(ms(1_200), &[started(), ended(Outcome::Open)]);
+    board.observe(ms(1_400), &[started(), ended(Outcome::Recovered)]);
+    board.observe(ms(2_000), &[healthy()]);
+    assert_eq!(read(), ("healthy", Some((1, Some("recovered"))), 1));
+    let at = out.now().expect("written").accounts[0]
+        .liquidated
+        .map(|l| l.at);
+    assert!(at > Some(1_700_000_000), "the wall clock: {at:?}");
+
+    // Another: under way while passes leave work, then over with no pass.
+    board.observe(ms(2_200), &[started(), ended(Outcome::PlanUnavailable)]);
+    board.observe(ms(3_000), &[healthy()]);
+    assert_eq!(read(), ("healthy", Some((2, None)), 2));
+    board.observe(ms(4_000), &[healthy(), ended(Outcome::Recovered)]);
+    assert_eq!(read(), ("healthy", Some((2, Some("recovered"))), 2));
+}
+
 /// QA P59: what an actor is configured with and acts on is in its
 /// parameters, with the value of the profile.
 #[test]

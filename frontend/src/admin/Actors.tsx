@@ -23,6 +23,7 @@ import {
   targetOf,
   paramText,
   FAMILIES,
+  liquidationFacts,
   timeLeft,
   xyz,
   type Account,
@@ -788,6 +789,7 @@ function LineDrawer({
                   ['Rejected, run', count(account.rejected)],
                   ['Open positions', grouped(account.positions)],
                   ['Trading PnL, run', <Pnl key="pnl" of={account.trading} />],
+                  ...liquidationFacts(account.liquidated),
                 ]
           }
         />

@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ago, rowsOf } from '../src/admin/Accounts';
 import { Admin } from '../src/admin/Admin';
-import { alertsOf } from '../src/admin/Overview';
+import { alertsOf, liquidationsOf } from '../src/admin/Overview';
 import {
   EVERY_MS,
   paramText,
@@ -40,6 +40,7 @@ const account = (id: number, more: Partial<Account> = {}): Account => ({
   rejected: '3',
   volume: '8402.1',
   sessions: 0,
+  liquidated: null,
   hedge: false,
   positions: 1,
   net: '-3.1',
@@ -311,6 +312,51 @@ describe('a run that waits for the verification of an earlier one', () => {
     service('', { run: held, venue: null, users: [] });
     render(<Admin />);
     await screen.findByText(why);
+  });
+});
+
+describe('a liquidation of the run', () => {
+  const at = Date.parse('2026-12-31T18:20:05Z') / 1000;
+  const over = account(100_001, { liquidated: { count: 2, at, outcome: 'recovered' } });
+  const been: Venue = { ...venue, accounts: [account(11), over] };
+
+  it('stays in the overview, apart from what needs attention', async () => {
+    service('', { ...state, venue: been });
+    render(<Admin />);
+    const notice = within(await screen.findByRole('region', { name: 'Liquidated in this run' }));
+    notice.getByText('Account 100001 was liquidated at 18:20:05 UTC and recovered');
+    notice.getByText('The account is healthy again. It is the last of 2.');
+    expect(notice.getByRole('link').getAttribute('href')).toBe('#accounts/100001');
+    expect(screen.queryByRole('region', { name: 'Needs attention' })).toBeNull();
+  });
+
+  it('is in the detail of the account and on its row', async () => {
+    service('#accounts/100001', { ...state, venue: been });
+    render(<Admin />);
+    const drawer = within(await screen.findByRole('complementary'));
+    const fact = (name: string) => drawer.getByText(name).parentElement?.textContent;
+    expect(fact('Liquidations, run')).toBe('Liquidations, run2');
+    expect(fact('Last liquidation')).toBe(
+      'Last liquidation18:20:05 UTC: the account is healthy again',
+    );
+    row('100001').getByText('Liquidated in this run');
+  });
+
+  it('says how each ended, last first, with the name of an actor', () => {
+    const accounts = [
+      account(11, { liquidated: { count: 1, at, outcome: 'closedByAdl' } }),
+      account(100_001, { liquidated: { count: 1, at: at + 60, outcome: null } }),
+    ];
+    expect(liquidationsOf({ ...venue, accounts }).map((l) => [l.title, l.why])).toEqual([
+      [
+        'Account 100001 has been in liquidation since 18:21:05 UTC',
+        'The venue is still closing what it holds.',
+      ],
+      [
+        'mm-spot-1 was liquidated at 18:20:05 UTC',
+        'The positions were closed by auto-deleveraging (ADL).',
+      ],
+    ]);
   });
 });
 

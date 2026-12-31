@@ -6,6 +6,7 @@ import { Drawer } from './Drawer';
 import {
   accountsOf,
   count,
+  liquidationFacts,
   money,
   readAccount,
   sideText,
@@ -250,7 +251,16 @@ function Body({
                       {r.account === undefined ? (
                         <span className={ui.badge}>{over ? 'No run' : 'Not in this run'}</span>
                       ) : (
-                        <StateBadge of={r.account} />
+                        <span className={styles.status}>
+                          <StateBadge of={r.account} />
+                          {r.account.liquidated !== null && (
+                            <span className={`${ui.caption} ${ui.secondary}`}>
+                              {r.account.liquidated.outcome === null
+                                ? 'In liquidation'
+                                : 'Liquidated in this run'}
+                            </span>
+                          )}
+                        </span>
                       )}
                     </td>
                     <td data-label="Equity">
@@ -385,6 +395,7 @@ function AccountDrawer({
               ['Live orders', count(account.openOrders)],
               ['Orders, run', count(account.orders)],
               ['Rejected, run', count(account.rejected)],
+              ...liquidationFacts(account.liquidated),
               ['Open sessions', grouped(account.sessions)],
               ['Position mode', account.hedge ? 'Hedge' : 'One way'],
             ]}

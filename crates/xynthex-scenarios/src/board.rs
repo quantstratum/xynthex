@@ -13,7 +13,7 @@ use xynthex_agents::linear_mm::LinearBook;
 use xynthex_agents::relation_arb::Relation;
 use xynthex_agents::signal_taker::Signal;
 use xynthex_core::ledger::collateral::{AccountState, CollateralView};
-use xynthex_core::liquidation::LiquidationRecord;
+use xynthex_core::liquidation::{LiquidationRecord, Outcome};
 use xynthex_core::orders::Owner;
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::venue::VenueOutput;
@@ -22,9 +22,10 @@ use xynthex_gateway::feeds::PositionBook;
 use xynthex_types::{
     AccountId, Decimal, InstrumentId, InstrumentKind, OrderId, SessionId, SimDuration, SimTime,
 };
-use xynthex_ws::render::position_side;
+use xynthex_ws::render::{outcome as outcome_name, position_side};
 use xynthex_ws::venue_state::{
-    AccountLine, Actor, BooksLine, Family, Param, PositionLine, VenueNow, VenueState,
+    AccountLine, Actor, BooksLine, Family, LiquidationLine, Param, PositionLine, VenueNow,
+    VenueState,
 };
 use xynthex_ws::wire::{Digits, Published};
 
@@ -57,10 +58,41 @@ struct Line {
     orders: u64,
     rejected: u64,
     volume: Decimal,
+    liquidated: Option<LiquidationLine>,
     sessions: u32,
 }
 
+/// The wall clock, UNIX seconds: what the panel dates its other events by.
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 impl Line {
+    /// The liquidation under way, a new one if there is none: a pass that
+    /// left work goes on with the same one at the next view.
+    fn liquidation(&mut self) -> &mut LiquidationLine {
+        let (count, open) = self
+            .liquidated
+            .map_or((0, false), |l| (l.count, l.outcome.is_none()));
+        if !open {
+            self.liquidated = None;
+        }
+        self.liquidated.get_or_insert_with(|| LiquidationLine {
+            count: count.saturating_add(1),
+            at: unix_seconds(),
+            outcome: None,
+        })
+    }
+
+    fn liquidation_ended(&mut self, outcome: Outcome) {
+        let line = self.liquidation();
+        if outcome.ends() {
+            line.outcome = Some(outcome_name(outcome));
+        }
+    }
+
     fn see(&mut self, view: CollateralView, index: Decimal) {
         if self.view.is_none() {
             self.held = (view.xyz, index);
@@ -104,7 +136,6 @@ pub struct Board {
     /// XYZ of one base quantum: the spot lot.
     base: Decimal,
     index: Decimal,
-    liquidations: u64,
     next: SimTime,
 }
 
@@ -156,7 +187,6 @@ impl Board {
             positions: PositionBook::default(),
             base: Decimal::ONE,
             index: Decimal::ZERO,
-            liquidations: 0,
             next: SimTime(0),
         }
     }
@@ -273,7 +303,13 @@ impl Board {
                         line.sessions = line.sessions.saturating_sub(1);
                     }
                 }
-                VenueOutput::Liquidation(LiquidationRecord::Started(_)) => self.liquidations += 1,
+                VenueOutput::Liquidation(LiquidationRecord::Started(view)) => {
+                    self.lines.entry(view.account).or_default().liquidation();
+                }
+                VenueOutput::Liquidation(LiquidationRecord::Ended { account, outcome }) => {
+                    let line = self.lines.entry(*account).or_default();
+                    line.liquidation_ended(*outcome);
+                }
                 _ => {}
             }
         }
@@ -349,6 +385,7 @@ impl Board {
                     orders: Digits(line.orders),
                     rejected: Digits(line.rejected),
                     volume: line.volume.normalize().into(),
+                    liquidated: line.liquidated,
                     sessions: line.sessions,
                     hedge: self.positions.is_hedged(*account),
                     positions: lines.len(),
@@ -373,7 +410,12 @@ impl Board {
         VenueNow {
             t,
             index: self.index,
-            liquidations: self.liquidations,
+            liquidations: self
+                .lines
+                .values()
+                .filter_map(|l| l.liquidated)
+                .map(|l| u64::from(l.count))
+                .sum(),
             books,
             accounts,
         }

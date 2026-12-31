@@ -340,7 +340,9 @@ fn an_account_only_key_is_403_missing_scope() {
 #[test]
 fn only_the_operator_reads_the_state_of_the_venue() {
     use xynthex_types::{Decimal, SimTime};
-    use xynthex_ws::venue_state::{AccountLine, PositionLine, VenueNow, VenueState};
+    use xynthex_ws::venue_state::{
+        AccountLine, LiquidationLine, PositionLine, VenueNow, VenueState,
+    };
     use xynthex_ws::wire::Digits;
     let state = Arc::new(xynthex_ws::RunState::new());
     let s = server_of(
@@ -385,6 +387,11 @@ fn only_the_operator_reads_the_state_of_the_venue() {
             orders: Digits(3),
             rejected: Digits(0),
             volume: p("0"),
+            liquidated: Some(LiquidationLine {
+                count: 2,
+                at: 1_798_000_000,
+                outcome: Some("recovered"),
+            }),
             sessions: 1,
             hedge: true,
             positions: 1,
@@ -405,6 +412,10 @@ fn only_the_operator_reads_the_state_of_the_venue() {
     );
     assert_eq!(v["accounts"][0]["openOrders"], "2");
     assert_eq!(v["accounts"][0]["hedge"], true);
+    assert_eq!(
+        v["accounts"][0]["liquidated"],
+        serde_json::json!({ "count": 2, "at": 1_798_000_000, "outcome": "recovered" })
+    );
     assert_eq!(v["accounts"][0].get("lines"), None, "the list stays short");
     let (code, v) = get(addr, two, "op");
     assert_eq!(

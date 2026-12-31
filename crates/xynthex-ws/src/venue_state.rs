@@ -74,6 +74,20 @@ pub struct PositionLine {
     pub upnl: Option<Published>,
 }
 
+/// The liquidations of an account in the run: one may be over before the
+/// next second, so its state alone does not tell of it (QA P61).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiquidationLine {
+    /// How many, each once however many passes it took.
+    pub count: u32,
+    /// When the last one began, UNIX seconds of the wall clock.
+    pub at: u64,
+    /// How the last one ended, as the account's own stream names it;
+    /// `null` while the venue works on it.
+    pub outcome: Option<&'static str>,
+}
+
 /// What one account has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +117,8 @@ pub struct AccountLine {
     pub rejected: Digits,
     /// XYZ traded in the run.
     pub volume: Published,
+    /// Its liquidations in the run; `null` without one.
+    pub liquidated: Option<LiquidationLine>,
     /// Its open sessions; none for an actor.
     pub sessions: u32,
     /// Whether it is in hedge mode: a long and a short leg in each
@@ -145,7 +161,8 @@ pub struct VenueNow {
     pub t: SimTime,
     /// The published index.
     pub index: Decimal,
-    /// Liquidations started in the run.
+    /// Liquidations started in the run, each once however many passes it
+    /// took.
     pub liquidations: u64,
     /// The books, by kind.
     pub books: Vec<BooksLine>,

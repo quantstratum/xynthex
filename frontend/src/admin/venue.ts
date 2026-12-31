@@ -18,7 +18,9 @@ import {
   wallCountdown,
   type Exact,
 } from '../units';
-import { call, messageOf } from './api';
+import { outcomeText } from '../ui/liquidation';
+import type { Outcome } from '../wire/orders';
+import { call, grouped, messageOf, sentence, utc } from './api';
 
 export type Family = 'marketMaker' | 'arbitrageur' | 'retail' | 'taker';
 export type BookKind = 'spot' | 'perpetual' | 'future' | 'option';
@@ -51,6 +53,14 @@ export interface Books {
   readonly openInterest: string | null;
 }
 
+export interface Liquidated {
+  readonly count: number;
+  /** When the last one began, UNIX seconds. */
+  readonly at: number;
+  /** How it ended; `null` while the venue works on it. */
+  readonly outcome: Outcome | null;
+}
+
 export interface Account {
   readonly id: number;
   readonly cash: string;
@@ -65,6 +75,8 @@ export interface Account {
   readonly orders: string;
   readonly rejected: string;
   readonly volume: string;
+  /** Its liquidations in the run; `null` without one. */
+  readonly liquidated: Liquidated | null;
   readonly sessions: number;
   /** In hedge mode each leg of a derivative is a position of its own. */
   readonly hedge: boolean;
@@ -256,6 +268,32 @@ export function waitingText(run: Run): string | null {
   if (!waits(run)) return null;
   const which = run.waitingOn === undefined ? 'a past run' : `run ${shortId(run.waitingOn)}`;
   return `The next run starts once ${which} is verified. Until then there is no run to change or stop.`;
+}
+
+/** The time of day of UNIX seconds: `19:08:22 UTC`. */
+export const timeOf = (secs: number) => utc(secs, 'second').slice(11);
+
+/** What happened to `name`, and how it ended. */
+export function liquidationOf(name: string, { at, outcome }: Liquidated) {
+  return outcome === null
+    ? {
+        title: `${name} has been in liquidation since ${timeOf(at)}`,
+        why: 'The venue is still closing what it holds.',
+      }
+    : {
+        title: `${name} was liquidated at ${timeOf(at)}${outcome === 'recovered' ? ' and recovered' : ''}`,
+        why: sentence(outcomeText(outcome)),
+      };
+}
+
+/** The same in the detail of an account or an actor. */
+export function liquidationFacts(of: Liquidated | null): readonly (readonly [string, string])[] {
+  if (of === null) return [['Liquidations, run', '0']];
+  const how = of.outcome === null ? 'under way' : outcomeText(of.outcome);
+  return [
+    ['Liquidations, run', grouped(of.count)],
+    ['Last liquidation', `${timeOf(of.at)}: ${how}`],
+  ];
 }
 
 /** `Long` or `Short`: the leg, or the sign of a net position. */
