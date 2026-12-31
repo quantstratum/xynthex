@@ -4,6 +4,9 @@
   margin: 0;
 }
 
+.top {
+  flex: none;
+}
 /* The inverse strip: the sign that this is not the trading app. */
 .strip {
   display: flex;
@@ -456,6 +459,20 @@
 .badgeError {
   background: var(--status-error-subtle);
   color: var(--status-error);
+}
+/* On a chosen row the tint is over the panel's colour, not over the row's:
+   the text keeps its contrast. */
+.table tr[data-chosen] .badgeOk {
+  background:
+    linear-gradient(var(--status-live-subtle), var(--status-live-subtle)), var(--bg-panel);
+}
+.table tr[data-chosen] .badgeWarn {
+  background:
+    linear-gradient(var(--status-sealing-subtle), var(--status-sealing-subtle)), var(--bg-panel);
+}
+.table tr[data-chosen] .badgeError {
+  background:
+    linear-gradient(var(--status-error-subtle), var(--status-error-subtle)), var(--bg-panel);
 }
 .noticeOk {
   background: var(--status-live-subtle);

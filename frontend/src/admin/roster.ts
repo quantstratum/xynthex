@@ -260,7 +260,7 @@ export interface Line {
   readonly change: string | null;
 }
 
-function bookOf(c: Config): string {
+export function bookOf(c: Config): string {
   const choice = CHOICES[c.type];
   if (choice !== undefined) {
     const label = choice.options.find((o) => o.value === c[choice.key])?.label ?? '—';

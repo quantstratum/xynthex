@@ -140,6 +140,7 @@ fn routes() -> Vec<(Method, String)> {
         (Method::GET, "/accounts/7".to_owned()),
         (Method::POST, "/run/speed".to_owned()),
         (Method::POST, "/run/stop".to_owned()),
+        (Method::POST, "/session/active".to_owned()),
         (Method::GET, "/roster".to_owned()),
         (Method::PUT, "/roster".to_owned()),
     ];
@@ -557,8 +558,11 @@ async fn without_serve_the_state_is_empty_and_nothing_can_be_changed() {
         body(r).await,
         json!({ "run": null, "venue": null, "users": [] })
     );
-    let r = site.send(Method::POST, "/run/stop", &me, None).await;
+    let run = Some(json!({ "runId": "r-1" }));
+    let r = site.send(Method::POST, "/run/stop", &me, run).await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
+    let r = site.send(Method::POST, "/session/active", &me, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -578,8 +582,14 @@ async fn a_change_of_the_run_is_recorded_before_and_after() {
         .send(Method::POST, "/run/speed", &me, speed(json!("2")))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
+    // The run of an old page is not the one under way.
+    let old = Some(json!({ "runId": "r-0" }));
+    let r = site.send(Method::POST, "/run/stop", &me, old).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(sent.lock().expect("lock").len(), 1);
     for want in [StatusCode::OK, StatusCode::CONFLICT] {
-        let r = site.send(Method::POST, "/run/stop", &me, None).await;
+        let run = Some(json!({ "runId": "r-1" }));
+        let r = site.send(Method::POST, "/run/stop", &me, run).await;
         assert_eq!(r.status(), want);
     }
     assert_eq!(

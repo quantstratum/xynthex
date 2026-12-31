@@ -226,7 +226,7 @@ export const COMPACT_MAX_PX = 1563;
 const COMPACT = `(max-width: ${String(COMPACT_MAX_PX)}px), (height < 640px)`;
 
 /** Whether a media query matches now, re-read when it changes (false without `matchMedia`). */
-function useMedia(query: string): boolean {
+export function useMedia(query: string): boolean {
   return useSyncExternalStore(
     (l) => {
       if (typeof matchMedia !== 'function') return () => undefined;

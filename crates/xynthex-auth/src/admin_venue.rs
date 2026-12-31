@@ -150,12 +150,22 @@ pub(crate) async fn speed(
     }
     let body = json!({ "k": req.speed });
     let after = format!("{}x", req.speed);
-    control(&state, &admin, "Change speed", &after, "speed", body).await
+    control(&state, &admin, "Change speed", &after, None, "speed", body).await
 }
 
-/// `POST /auth/admin/run/stop`: ends the run under way; the next one
-/// starts by itself.
-pub(crate) async fn stop(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct StopBody {
+    run_id: String,
+}
+
+/// `POST /auth/admin/run/stop`: ends the run named, if it is the one under
+/// way; the next one starts by itself.
+pub(crate) async fn stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    JsonBody(req): JsonBody<StopBody>,
+) -> Response {
     match require_admin(&state, &headers) {
         Ok((_, a)) => {
             control(
@@ -163,6 +173,7 @@ pub(crate) async fn stop(State(state): State<AppState>, headers: HeaderMap) -> R
                 &a.username,
                 "Stop run",
                 "stopped",
+                Some(req.run_id),
                 "stop",
                 json!({}),
             )
@@ -173,13 +184,14 @@ pub(crate) async fn stop(State(state): State<AppState>, headers: HeaderMap) -> R
 }
 
 /// One change of the run, in the audit log before it is sent and again with
-/// its result: a service that dies in between leaves the first entry. It
-/// runs to its end also when the browser goes away.
+/// its result: a service that dies in between leaves the first entry. With
+/// `only`, another run than that one is left alone. It runs to its end also when the browser goes away.
 async fn control(
     state: &AppState,
     by: &str,
     action: &'static str,
     after: &str,
+    only: Option<String>,
     what: &'static str,
     body: Value,
 ) -> Response {
@@ -187,6 +199,9 @@ async fn control(
     let done = tokio::spawn(async move {
         let run = ask(&state, "/api/v1/status", None).await.ok();
         let text = |name: &str| run.as_ref().and_then(|r| r[name].as_str()).unwrap_or("");
+        if run.is_some() && only.is_some_and(|id| id != text("runId")) {
+            return json_err(StatusCode::CONFLICT, "that run has already ended");
+        }
         let before = match (what, text("k")) {
             ("speed", k) if !k.is_empty() => format!("{k}x"),
             _ => String::new(),

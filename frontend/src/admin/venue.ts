@@ -121,7 +121,7 @@ export interface AccountDetail {
 export const readVenue = () => call<VenueState>('GET', '/state');
 export const readAccount = (id: number) => call<AccountDetail>('GET', `/accounts/${String(id)}`);
 export const setSpeed = (speed: string) => call<unknown>('POST', '/run/speed', { speed });
-export const stopRun = () => call<unknown>('POST', '/run/stop');
+export const stopRun = (runId: string) => call<unknown>('POST', '/run/stop', { runId });
 
 /** How often the panel reads the venue. */
 export const EVERY_MS = 2_000;

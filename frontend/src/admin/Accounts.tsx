@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
 import { grouped, messageOf, utc } from './api';
@@ -92,6 +92,14 @@ function Body({
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE);
   const [chosen, setChosen] = useState<number | null>(null);
+  const rows = useRef<HTMLTableSectionElement>(null);
+  /** The first row "Show more" brings, which the focus goes to. */
+  const firstNew = useRef<number | null>(null);
+  useEffect(() => {
+    const at = firstNew.current;
+    firstNew.current = null;
+    if (at !== null) rows.current?.rows[at]?.querySelector('button')?.focus();
+  }, [limit]);
   const all = rowsOf(state);
   const wanted = search.trim();
   const found = all.filter((r) => inTab(r, tab) && String(r.id).includes(wanted));
@@ -158,7 +166,7 @@ function Body({
                   <th>Last seen</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={rows}>
                 {found.slice(0, limit).map((r) => (
                   <tr key={r.id} data-chosen={r.id === chosen || undefined}>
                     <td className={ui.text}>
@@ -209,7 +217,8 @@ function Body({
                 type="button"
                 className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
                 onClick={() => {
-                  setLimit((n) => n + PAGE);
+                  firstNew.current = limit;
+                  setLimit(limit + PAGE);
                 }}
               >
                 Show more

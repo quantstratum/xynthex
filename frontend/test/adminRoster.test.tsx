@@ -14,7 +14,7 @@ import {
   type Entry,
   type Roster,
 } from '../src/admin/roster';
-import type { Actor, Live } from '../src/admin/venue';
+import type { Actor, Live, Venue } from '../src/admin/venue';
 import { shiftPoint, wholeNumber } from '../src/units';
 
 const maker = (book: string, halfSpread = '0.0005'): Config => ({
@@ -95,6 +95,7 @@ function page(first: Roster = roster()) {
       if (init?.method === 'PUT' && typeof init.body === 'string') {
         const body = JSON.parse(init.body) as { revision: string; actors: Entry[] | null };
         it.sent.push(body);
+        if (it.refuse === 409) it.at = { ...it.at, revision: '9' };
         if (it.refuse !== 0)
           return Promise.resolve(
             new Response(JSON.stringify({ error: 'two makers of one book', actor: null }), {
@@ -109,8 +110,15 @@ function page(first: Roster = roster()) {
       return Promise.resolve(new Response(JSON.stringify(it.at)));
     }),
   );
-  render(<Actors live={live} onError={() => false} />);
-  return it;
+  const shown = render(<Actors live={live} onError={() => false} />);
+  return Object.assign(it, {
+    /** The next reading of the page. */
+    then: (venue: Venue | null) => {
+      const run = venue === null ? null : { runId: venue.runId, phase: 'live' };
+      const reading = { now: { run, venue, users: [] }, before: null, at: 2000 };
+      shown.rerender(<Actors live={{ ...live, reading }} onError={() => false} />);
+    },
+  });
 }
 const row = (name: string) => {
   const tr = screen.getByRole('button', { name }).closest('tr');
@@ -188,6 +196,7 @@ describe('the page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
     expect(it.sent).toEqual([]);
     expect(screen.getByText('From 1 to 128')).toBeDefined();
+    expect(document.activeElement).toBe(levels);
     await userEvent.clear(levels);
     await userEvent.type(levels, '48');
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
@@ -213,7 +222,9 @@ describe('the page', () => {
     await userEvent.click(row('mm-fut-2.f1').getByRole('checkbox'));
     expect(row('mm-fut-2.f2').getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
-    await screen.findByText('mm-fut-2 off from the next run.');
+    const said = await screen.findByText('mm-fut-2 off from the next run.');
+    // The button is gone: the focus is on what it did.
+    expect(document.activeElement).toBe(said);
     expect(it.sent[0]?.actors?.map((e) => e.enabled)).toEqual([true, false, true]);
   });
 
@@ -254,6 +265,59 @@ describe('the page', () => {
     await userEvent.click(row('mm-spot-2').getByRole('checkbox'));
     await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
     await screen.findByText(/Another administrator changed the actors/);
+  });
+
+  const typeLevels = async (text: string) => {
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    const levels = screen.getByLabelText<HTMLInputElement>('Levels a side');
+    await userEvent.clear(levels);
+    await userEvent.type(levels, text);
+    return levels;
+  };
+
+  it('keeps what was typed, over what another administrator saved', async () => {
+    const it = page();
+    const levels = await typeLevels('99');
+    it.refuse = 409;
+    const theirs = { ...maker('spot'), size: 7 };
+    it.at = roster([entry('mm-spot-2', theirs), ...factory.slice(1)]);
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText(/Not saved. Another administrator changed the actors/);
+    expect(levels.isConnected).toBe(true);
+    expect(levels.value).toBe('99');
+    it.refuse = 0;
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText('mm-spot-2 saved.');
+    expect(it.sent[1]?.revision).toBe('9');
+    expect(it.sent[1]?.actors?.[0]?.actor).toEqual({ ...theirs, levels: 99 });
+  });
+
+  it('keeps what was typed when the run changes', async () => {
+    const it = page();
+    const levels = await typeLevels('77');
+    it.then(null);
+    screen.getByText(/Between two runs/);
+    it.then({ runId: 'r-2', actors });
+    await waitFor(() => {
+      expect(screen.queryByText(/Between two runs/)).toBeNull();
+    });
+    expect(levels.isConnected).toBe(true);
+    expect(levels.value).toBe('77');
+  });
+
+  it('adds a market maker on the book on screen, or on another', async () => {
+    const it = page();
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: /^Futures/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add actor' }));
+    const book = screen.getByLabelText<HTMLSelectElement>('Book');
+    expect(book.value).toBe('future');
+    await userEvent.selectOptions(book, 'perpetual');
+    expect(book.value).toBe('perpetual');
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    await screen.findByText('mm-perp-2 added.');
+    expect(it.sent[0]?.actors?.[3]?.actor.book).toBe('perpetual');
   });
 
   it('goes back to the factory actors, and says when the saved ones are not in use', async () => {

@@ -8,6 +8,26 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `POST /auth/admin/session/active`: the admin panel says that somebody uses it, once a minute at most.
+
+### Changed
+
+- Admin panel, Actors: "Add actor" starts on the book on screen, and the form says that options have one market maker,
+  which every run has.
+- `POST /auth/admin/run/stop` names the run to stop; another one under way is left alone (409).
+
+### Fixed
+
+- Admin panel: "Stop run" could stop the run after the one it asked about; reading the overview, the actors or the
+  accounts did not count as activity, so the session ended after 30 minutes of use; what was typed in an actor's form
+  was lost when the run changed or another administrator had saved first.
+- Admin panel, keyboard and screen readers: Escape in a dialog keeps the form under it; Tab stays in a detail that
+  covers the page; the focus goes to the wrong field, to the notice after a change and to the first new account; the
+  time left is not read out every two seconds; the menu closes when the window widens.
+- Admin panel: the speed buttons fit in 375 px, and the badges of a chosen row keep their contrast.
+
 ## [1.2.107] - 2026-12-31
 
 ### Added

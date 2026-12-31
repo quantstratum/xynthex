@@ -102,7 +102,11 @@ export function Dialog({
         tabIndex={-1}
         className={styles.dialog}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onClose();
+          if (e.key === 'Escape') {
+            // Only this: a drawer under it stays open.
+            e.preventDefault();
+            onClose();
+          }
           loopTab(e, panel.current);
         }}
       >

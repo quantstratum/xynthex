@@ -128,6 +128,8 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
 const one = (id: string, what: string) => `/administrators/${encodeURIComponent(id)}/${what}`;
 
 export const readSession = () => call<AdminSession>('GET', '/session');
+/** Keeps the session: somebody uses the page, whose own readings are no activity. */
+export const stayActive = () => call<unknown>('POST', '/session/active');
 export const signIn = (username: string, password: string) =>
   call<AdminSession>('POST', '/session', { username, password });
 export const signOut = () => call<unknown>('DELETE', '/session');
