@@ -421,6 +421,9 @@
   .filters .chips {
     flex: 1 1 100%;
   }
+  .filters .chips + span {
+    display: none;
+  }
   .select {
     flex: 1 1 120px;
   }
