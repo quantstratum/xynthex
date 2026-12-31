@@ -101,12 +101,14 @@ describe('sign in', () => {
     await user.type(screen.getByLabelText('Password'), 'this one it is');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
     await screen.findByRole('heading', { name: 'Administrators' });
-    expect(calls.findLast((c) => c.what === 'POST /session')?.body).toEqual({
+    expect(calls.filter((c) => c.what === 'POST /session').at(-1)?.body).toEqual({
       username: 'ops',
       password: 'this one it is',
     });
     // Nothing of it stays in the browser's storage.
-    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain('this one');
+    expect(
+      JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
+    ).not.toContain('this one');
   });
 
   it('waits the seconds the service says', async () => {
