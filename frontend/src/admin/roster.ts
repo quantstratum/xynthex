@@ -49,7 +49,7 @@ export interface Roster {
     readonly source: 'stored' | 'factory';
     readonly actors: readonly Entry[];
   };
-  /** Why the saved actors were not used by this run. */
+  /** Why no run uses the saved actors, until others are saved. */
   readonly problem: string | null;
   readonly limits: { readonly ordersPerSecond: number };
   /** An estimate for the next run; `base` is of the actors every run has. */
@@ -575,6 +575,54 @@ export const ordersASecond = (roster: Roster, actors: readonly Entry[]): number 
   roster.ordersPerSecond.base +
   Math.ceil(actors.filter((e) => e.enabled).reduce((n, e) => n + ordersOf(e.actor).rate, 0) / 1000);
 
+/** The orders a second to cut before a run uses the saved actors: 0 when that is not the problem. */
+export const toCut = (roster: Roster): number =>
+  roster.problem === null || roster.source === 'factory'
+    ? 0
+    : Math.max(0, roster.ordersPerSecond.all - roster.limits.ordersPerSecond);
+
+/** The orders a second the saved actors send less without those `gone`. */
+export const cutBy = (roster: Roster, gone: (e: Entry) => boolean): number =>
+  ordersASecond(roster, roster.actors) -
+  ordersASecond(
+    roster,
+    roster.actors.filter((e) => !gone(e)),
+  );
+
+/** How to cut `cut` orders a second in one change: a smaller one is refused. */
+function howToCut(roster: Roster, cut: number): string {
+  if (roster.actors.some((e) => cutBy(roster, (a) => a === e) >= cut))
+    return 'Deactivate or change one that sends that many, or deactivate several together, or go back to factory settings.';
+  // The page selects actors of one family at a time.
+  const families = new Set(TYPES.map((t) => t.family));
+  const enough = Array.from(families).some(
+    (f) => cutBy(roster, (e) => typeOf(e.actor)?.family === f) >= cut,
+  );
+  return enough
+    ? 'One alone is not enough: select several and deactivate them together, or go back to factory settings.'
+    : 'No family of actors sends that many: go back to factory settings.';
+}
+
+/** That no run uses the saved actors, why, and the way out. */
+export function problemText(roster: Roster, why: string): string {
+  // The saved ones did not read: those of the page are the factory ones.
+  if (roster.source === 'factory')
+    return `The saved actors cannot be used: ${why}. This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.`;
+  const start =
+    'No run will use the saved actors until this is fixed: this one has the factory ones.';
+  const cut = toCut(roster);
+  if (cut > 0) {
+    const all = grouped(String(roster.ordersPerSecond.all));
+    const most = grouped(String(roster.limits.ordersPerSecond));
+    return `${start} The saved ones would send about ${all} orders a second and the most is ${most}: ${grouped(String(cut))} too many. ${howToCut(roster, cut)}`;
+  }
+  // By its name: its id is nowhere in the page.
+  const of = roster.actors.find((e) => why.startsWith(`${e.id}: `));
+  return of === undefined
+    ? `${start} The reason: ${why}. Change the actors, or go back to factory settings.`
+    : `${start} The reason is in ${of.name}: ${why.slice(of.id.length + 2)}. Change or remove it, or go back to factory settings.`;
+}
+
 /**
  * What the service refuses of parameters that are right one by one, by the
  * key of the field to change (roster.rs, rfull.rs and takers.rs).
@@ -696,13 +744,15 @@ const kindOf = (kind: string, c: Config | undefined) =>
 export function linesOf(actors: readonly Actor[], roster: Roster | null): readonly Line[] {
   const next = new Map((roster?.actors ?? []).map((e) => [e.id, e]));
   const ran = new Map((roster?.running.actors ?? []).map((e) => [e.id, e]));
+  // While no run uses the saved actors, the next one changes nothing.
+  const when = (roster?.problem ?? null) === null ? 'next run' : 'once fixed';
   const change = (id: string): string | null => {
     const e = next.get(id);
     const was = ran.get(id);
     if (roster === null) return null;
-    if (e === undefined) return 'Removed next run';
-    if (!e.enabled) return 'Off next run';
-    return was !== undefined && same(e, was) ? null : 'Changed next run';
+    if (e === undefined) return `Removed ${when}`;
+    if (!e.enabled) return `Off ${when}`;
+    return was !== undefined && same(e, was) ? null : `Changed ${when}`;
   };
   const running = actors.map((a): Line => {
     const { name, family, kind, book, entry } = a;
@@ -731,7 +781,7 @@ export function linesOf(actors: readonly Actor[], roster: Roster | null): readon
         book: bookOf(e.actor),
         actor: null,
         entry: e,
-        change: e.enabled ? 'Starts next run' : null,
+        change: e.enabled ? `Starts ${when}` : null,
       };
     });
   return [...running, ...others];

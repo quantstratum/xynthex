@@ -134,6 +134,8 @@ export interface Run {
 export interface Venue {
   readonly runId: string;
   readonly actors: readonly Actor[];
+  /** Why no run uses the saved actors, while that is so. */
+  readonly rosterProblem?: string;
   readonly t?: string;
   readonly index?: string;
   readonly liquidations?: string;

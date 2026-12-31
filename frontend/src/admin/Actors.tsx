@@ -8,11 +8,14 @@ import { Dialog } from './parts';
 import {
   actorsOf,
   bookOf,
+  cutBy,
   freeNames,
   linesOf,
   newDesk,
+  problemText,
   readRoster,
   saveRoster,
+  toCut,
   TYPES,
   type Entry,
   type Line,
@@ -226,6 +229,9 @@ function Body({
   const entries = (roster?.actors ?? []).filter((e) => picked.has(e.id));
   const changes = new Set(lines.filter((a) => a.change !== null).map((a) => entryOf(a) ?? a.key))
     .size;
+  /** The orders a second too many of the saved actors, and those of the selection. */
+  const cut = roster === null ? 0 : toCut(roster);
+  const cuts = roster === null ? 0 : cutBy(roster, (e) => picked.has(e.id));
   const left = run === null ? null : timeLeft(run, at);
   const close = useCallback(() => {
     setOpen(null);
@@ -310,7 +316,11 @@ function Body({
       }
       setPicked(new Set());
       setOpen(null);
-      setNotice({ text: said, error: false });
+      const fixed = roster.problem !== null && actors !== null;
+      setNotice({
+        text: fixed ? `${said} The next run starts with the saved actors.` : said,
+        error: false,
+      });
     },
     [roster, runId, editing, onDrafts, rebase],
   );
@@ -391,7 +401,7 @@ function Body({
         {drafts.has(newKey(null)) && (
           <span className={`${ui.caption} ${ui.secondary}`}>New actor not added yet</span>
         )}
-        {roster?.source === 'stored' && (
+        {roster !== null && (roster.source === 'stored' || roster.problem !== null) && (
           <button
             type="button"
             className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
@@ -427,7 +437,7 @@ function Body({
       </VenueHead>
       {roster !== null && roster.problem !== null && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
-          {`The saved actors are not in use: this run has the factory ones (${roster.problem}).`}
+          {problemText(roster, roster.problem)}
         </p>
       )}
       {over && live.reading !== null && <BetweenRuns of={live.reading} figures />}
@@ -480,7 +490,7 @@ function Body({
               )}
             </div>
             {/* Not in the status: its time left would be read out every two seconds. */}
-            {changes > 0 && (
+            {changes > 0 && roster?.problem === null && (
               <p className={`${ui.caption} ${ui.secondary} ${styles.note}`}>
                 {`${String(changes)} ${changes === 1 ? 'change starts' : 'changes start'} with the next run${left === null ? '' : `, in ${left}`}.`}
               </p>
@@ -571,7 +581,7 @@ function Body({
                 className={styles.chosen}
               >
                 <span className={`${ui.label} ${ui.secondary}`}>
-                  {`${String(entries.length)} selected`}
+                  {`${String(entries.length)} selected${cut === 0 ? '' : cuts < cut ? `: ${grouped(cuts)} of the ${grouped(cut)} orders a second to cut` : ': enough to cut'}`}
                 </span>
                 {entries.some((e) => !e.enabled) && (
                   <button
@@ -945,7 +955,9 @@ function LineDrawer({
           )}
           <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
             {of.change !== null
-              ? 'Removed: it stays until this run ends.'
+              ? (roster?.problem ?? null) === null
+                ? 'Removed: it stays until this run ends.'
+                : 'Removed: it stays until a run uses the saved actors.'
               : roster === null || actor?.entry !== undefined
                 ? 'The parameters of this run, as it started.'
                 : 'Every run has it: it keeps its book open, and cannot be changed or removed.'}

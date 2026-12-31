@@ -698,6 +698,18 @@ describe('small rules', () => {
       },
     ]);
   });
+  it('saved actors that no run uses are a warning that leads to them (N236)', () => {
+    const calm = { ...venue, accounts: [] };
+    expect(alertsOf(run, { ...calm, rosterProblem: 'it is damaged' })).toEqual([
+      {
+        bad: false,
+        title: 'This run has the factory actors, not the saved ones',
+        why: 'No run will use the saved ones until this is fixed: it is damaged.',
+        href: '#actors',
+        go: 'Open actors',
+      },
+    ]);
+  });
   it('a history that stops is an error, and one that lacks something a warning', () => {
     const calm = { ...venue, accounts: [] };
     const said = (more: Partial<History>) =>

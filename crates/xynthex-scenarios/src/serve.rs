@@ -3096,6 +3096,9 @@ impl xynthex_ws::RunControl for ServeControl {
     fn roster(&self) -> Option<serde_json::Value> {
         self.roster.as_ref().map(crate::roster::RosterStore::show)
     }
+    fn roster_problem(&self) -> Option<String> {
+        self.roster.as_ref()?.problem()
+    }
     fn set_roster(
         &self,
         revision: u64,

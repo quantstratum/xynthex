@@ -1568,8 +1568,9 @@ pub struct RosterStore {
     base: RFullConfig,
     factory: Vec<Entry>,
     kept: Mutex<Stored>,
-    /// Why the stored roster was not used by this run.
-    problem: Option<String>,
+    /// Why this run did not use the stored roster, and no later one will:
+    /// none once another one is kept. Locked after `kept`, never before.
+    problem: Mutex<Option<String>>,
     /// What the run started with.
     running: Stored,
 }
@@ -1626,7 +1627,7 @@ impl RosterStore {
             base,
             factory: factory(),
             kept: Mutex::new(kept),
-            problem,
+            problem: Mutex::new(problem),
             running,
         })
     }
@@ -1658,7 +1659,7 @@ impl RosterStore {
                 "source": if self.running.actors.is_some() { "stored" } else { "factory" },
                 "actors": self.running.actors.as_deref().unwrap_or(&self.factory),
             },
-            "problem": self.problem,
+            "problem": self.problem(),
             "limits": {
                 "activeMakersPerBook": MAX_BOOK_MAKERS,
                 "makersPerBook": MAX_MAKERS,
@@ -1678,6 +1679,13 @@ impl RosterStore {
                 "base": orders_of_base(&self.base),
             },
         })
+    }
+
+    /// Why no run uses the stored roster until another one is kept, if so.
+    #[must_use]
+    pub fn problem(&self) -> Option<String> {
+        let problem = self.problem.lock();
+        problem.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// The roster of the next run, the factory one and what this run has.
@@ -1731,6 +1739,8 @@ impl RosterStore {
             RosterRefused::NotSaved
         })?;
         *kept = next;
+        // It passed the rules of a run: the next one takes it.
+        *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = None;
         Ok(self.document(&kept))
     }
 }

@@ -531,6 +531,23 @@ fn actors_that_send_too_many_orders_together_are_refused() {
     let shown = RosterStore::open(&cfg, &runs).unwrap().show();
     let problem = shown["problem"].as_str().unwrap();
     assert!(problem.contains("orders a second"), "{problem}");
+    // Each save is judged whole (N236): one actor fewer is not enough, and
+    // the problem stays; a good one ends it, as the next run takes it.
+    let store = RosterStore::open(&cfg, &runs).unwrap();
+    let mut fewer = with(50);
+    at(&mut fewer, "r0")["enabled"] = json!(false);
+    assert!(store.keep(4, Some(fewer)).is_err());
+    assert_eq!(store.problem().as_deref(), Some(problem));
+    let mut good = with(50);
+    for a in good.as_array_mut().unwrap() {
+        a["enabled"] = json!(a["id"] == "r0" || a["actor"]["type"] != "retail");
+    }
+    let kept = store.keep(4, Some(good)).unwrap();
+    assert!(kept["problem"].is_null(), "{kept}");
+    assert_eq!(store.problem(), None);
+    let mut next = live();
+    let said = restore_roster(&mut next, &runs).unwrap();
+    assert!(said.starts_with("roster of revision 5"), "{said}");
     std::fs::remove_dir_all(runs).unwrap();
 }
 
@@ -552,6 +569,11 @@ fn a_damaged_file_starts_the_factory_roster_and_says_so() {
     std::fs::rename(&path, runs.join("roster.json.bad")).unwrap();
     let shown = RosterStore::open(&live(), &runs).unwrap().show();
     assert!(shown["problem"].as_str().unwrap().contains("set aside"));
+    // The roster of the build, chosen, is no problem either.
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    assert!(store.keep(0, None).unwrap()["problem"].is_null());
+    let reopened = RosterStore::open(&live(), &runs).unwrap();
+    assert_eq!(reopened.problem(), None);
     // Another population is not replaced.
     let mut plain = RFullConfig::seconds(7, 60);
     assert_eq!(restore_roster(&mut plain, &runs), None);

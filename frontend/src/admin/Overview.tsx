@@ -166,6 +166,14 @@ export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
       why: `${sentence(unverifiableWhy(run.previous.reason))} Its results are not final.`,
       ...RUN,
     });
+  if (venue.rosterProblem !== undefined)
+    out.push({
+      bad: false,
+      title: 'This run has the factory actors, not the saved ones',
+      why: `No run will use the saved ones until this is fixed: ${venue.rosterProblem}.`,
+      href: '#actors',
+      go: 'Open actors',
+    });
   if (run.history !== undefined) out.push(...historyAlerts(run.history));
   for (const a of venue.accounts ?? []) {
     if (a.state === 'healthy') continue;
