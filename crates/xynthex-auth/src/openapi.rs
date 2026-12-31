@@ -1,7 +1,7 @@
 //! The OpenAPI 3.1 document of the public account endpoints of
 //! `xynthex-auth` (issue #4), generated from the handlers' `#[utoipa::path]`
-//! attributes with utoipa. The admin routes (`/auth/admin/config`) and the
-//! internal one (`/internal/admin-config`) are left out on purpose.
+//! attributes with utoipa. The admin panel's routes (`/auth/admin/`, in
+//! `admin.rs`) are left out on purpose.
 //!
 //! Served at `GET /auth/openapi.json`; the committed copy is
 //! `openapi/xynthex-auth.json` at the workspace root (`tests/openapi.rs`
@@ -256,7 +256,7 @@ pub(crate) mod shapes {
         role: Role,
         /// Cancel the account's orders when its session disconnects.
         cancel_on_disconnect: bool,
-        /// The user may change the bot configuration.
+        /// Always `false`: the venue's administrators are not trading accounts.
         is_admin: bool,
         /// A guest's expiry, Unix seconds; `null` for a Google user.
         #[schema(required = true)]

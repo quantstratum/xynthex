@@ -11,6 +11,8 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
+# Argon2id, for the administrators' passwords (ADR 0033).
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 axum.workspace = true
 base64.workspace = true
 blake3.workspace = true

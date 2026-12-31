@@ -1,7 +1,6 @@
 //! Issue #4: the committed OpenAPI document of the account endpoints,
 //! `openapi/xynthex-auth.json` at the workspace root, is what the code
-//! generates; it documents every public route of the router and no admin
-//! or internal one; every documented route is routed; and the answers of a
+//! generates; it documents every route of the router but the admin panel's; every documented route is routed; and the answers of a
 //! guest's whole lifecycle conform to it.
 //!
 //! To regenerate the document after changing an answer or an annotation:
@@ -19,10 +18,6 @@ use xynthex_auth::db::AuthDb;
 use xynthex_auth::server::{AppState, AuthServerConfig, PublicEndpoints, router};
 use xynthex_gateway::auth::SignedTokenSigner;
 use xynthex_gateway::rate_limit::RateLimitPolicy;
-
-/// The routes the document leaves out on purpose: the admins' bot
-/// configuration and the operator's internal read of it.
-const NOT_DOCUMENTED: [&str; 2] = ["/auth/admin/config", "/internal/admin-config"];
 
 fn committed() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../openapi/xynthex-auth.json")
@@ -80,18 +75,12 @@ fn every_public_route_is_documented_and_no_other() {
         .collect();
     let routed = routed();
     assert!(routed.len() > 10, "the scan read the router: {routed:?}");
-    let public: BTreeSet<String> = routed
-        .iter()
-        .filter(|p| !NOT_DOCUMENTED.contains(&p.as_str()))
-        .cloned()
-        .collect();
-    assert_eq!(documented, public, "documented paths against the router's");
-    for p in NOT_DOCUMENTED {
-        assert!(
-            routed.contains(p),
-            "{p} is still routed (update NOT_DOCUMENTED)"
-        );
-    }
+    assert_eq!(documented, routed, "documented paths against the router's");
+    // The admin panel's routes are its own (`admin.rs`).
+    assert!(
+        !documented.iter().any(|p| p.contains("admin")),
+        "{documented:?}"
+    );
     assert_eq!(doc["openapi"], "3.1.0");
     assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
 }
@@ -103,7 +92,6 @@ async fn spawn() -> String {
         operator_token: None,
         google: None,
         guest_enabled: true,
-        admin_emails: BTreeSet::new(),
         endpoints: PublicEndpoints {
             api_origin: "https://example.test:8444".to_owned(),
             fix_endpoint: "example.test:9878".to_owned(),

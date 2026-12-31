@@ -1616,7 +1616,7 @@
           },
           "isAdmin": {
             "type": "boolean",
-            "description": "The user may change the bot configuration."
+            "description": "Always `false`: the venue's administrators are not trading accounts."
           },
           "expiresAt": {
             "type": [
