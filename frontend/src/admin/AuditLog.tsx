@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui/Icon';
 import ui from '../ui/ui.module.css';
 import {
@@ -13,8 +13,13 @@ import {
   type AuditEntry,
   type AuditFilter,
   type AuditPage,
+  type RosterChange,
 } from './api';
+import { changedOf, cutText, movedOf, summary } from './changes';
+import { Drawer } from './Drawer';
 import { LoadError, Loading } from './parts';
+import { TYPES } from './roster';
+import { Facts } from './venueParts';
 import styles from './Admin.module.css';
 
 const AREAS: readonly { readonly area: AuditArea | null; readonly label: string }[] = [
@@ -50,6 +55,51 @@ function Result({ of }: { of: string }) {
   return <span className={`${ui.badge} ${styles.badgeError}`}>{of}</span>;
 }
 
+/** Everything a change of the actors changes. */
+function ChangeDrawer({
+  of: e,
+  changes,
+  onClose,
+}: {
+  of: AuditEntry;
+  changes: RosterChange;
+  onClose: () => void;
+}) {
+  const configured = changes.actors
+    .map((c) => ({ c, rows: changedOf(c) }))
+    .filter((a) => a.rows.length > 0);
+  return (
+    <Drawer title={e.action} caption={`${utc(e.at, 'second')} · by ${e.by}`} onClose={onClose}>
+      {changes.cut > 0 && (
+        <p
+          className={`${ui.caption} ${styles.warn} ${styles.flat}`}
+        >{`${cutText(changes.cut)}.`}</p>
+      )}
+      {movedOf(changes).map((g) => (
+        <Fragment key={g.label}>
+          <h3 className={`${ui.heading} ${styles.flat}`}>
+            {`${g.label} · ${grouped(g.names.length)}`}
+          </h3>
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat} ${styles.names}`}>
+            {g.names.join(', ')}
+          </p>
+        </Fragment>
+      ))}
+      {configured.map(({ c, rows }, n) => (
+        // Two of a change may have had the same name.
+        <Fragment key={`${String(n)} ${c.actor}`}>
+          <h3 className={`${ui.heading} ${styles.flat} ${styles.names}`}>
+            {[c.actor, TYPES.find((t) => t.id === c.type)?.label]
+              .filter((s) => s !== undefined)
+              .join(' · ')}
+          </h3>
+          <Facts rows={rows} />
+        </Fragment>
+      ))}
+    </Drawer>
+  );
+}
+
 /** The names a filter offers: every administrator and who is none of them. */
 const OTHERS = ['deployment', 'unknown'];
 
@@ -67,6 +117,8 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
   const [older, setOlder] = useState(false);
   // Older entries that did not load leave the ones on screen.
   const [olderFailed, setOlderFailed] = useState<{ of: AuditFilter; why: string } | null>(null);
+  /** The entry whose whole change is shown. */
+  const [open, setOpen] = useState<number | null>(null);
   const rows = useRef<HTMLTableSectionElement>(null);
   const olderButton = useRef<HTMLButtonElement>(null);
   /** Where the entries just asked for start, when the focus goes to them. */
@@ -127,6 +179,7 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
 
   const shown = page?.of === filter ? page : null;
   const last = shown?.entries.at(-1);
+  const opened = shown?.entries.find((e) => e.id === open);
   return (
     <>
       <header className={styles.head}>
@@ -147,147 +200,181 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
           Export CSV
         </a>
       </header>
-      <section className={styles.panel} aria-label="Audit log">
-        <div className={styles.filters}>
-          <div role="group" aria-label="Area" className={styles.chips}>
-            {AREAS.map((a) => (
-              <button
-                key={a.label}
-                type="button"
-                className={`${ui.chip} ${ui.chipWord}`}
-                aria-pressed={filter.area === a.area}
-                onClick={() => {
-                  change({ area: a.area });
+      <div className={styles.split}>
+        <section className={styles.panel} aria-label="Audit log">
+          <div className={styles.filters}>
+            <div role="group" aria-label="Area" className={styles.chips}>
+              {AREAS.map((a) => (
+                <button
+                  key={a.label}
+                  type="button"
+                  className={`${ui.chip} ${ui.chipWord}`}
+                  aria-pressed={filter.area === a.area}
+                  onClick={() => {
+                    change({ area: a.area });
+                  }}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+            <span className={ui.spacer} />
+            <span className={`${ui.selectBox} ${styles.select}`}>
+              <select
+                aria-label="By"
+                value={filter.by ?? ''}
+                onChange={(e) => {
+                  change({ by: e.target.value === '' ? null : e.target.value });
                 }}
               >
-                {a.label}
-              </button>
-            ))}
+                <option value="">By anyone</option>
+                {[...names, ...OTHERS].map((n) => (
+                  <option key={n} value={n}>
+                    {`By ${n}`}
+                  </option>
+                ))}
+              </select>
+              <Icon name="chevron-down" size={12} />
+            </span>
+            <span className={`${ui.selectBox} ${styles.select}`}>
+              <select
+                aria-label="Period"
+                value={period}
+                onChange={(e) => {
+                  setPeriod(e.target.value);
+                  change({ since: since(e.target.value) });
+                }}
+              >
+                {PERIODS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <Icon name="chevron-down" size={12} />
+            </span>
           </div>
-          <span className={ui.spacer} />
-          <span className={`${ui.selectBox} ${styles.select}`}>
-            <select
-              aria-label="By"
-              value={filter.by ?? ''}
-              onChange={(e) => {
-                change({ by: e.target.value === '' ? null : e.target.value });
+          {failed !== null ? (
+            <LoadError
+              what="the audit log"
+              why={failed}
+              onRetry={() => {
+                change({});
               }}
-            >
-              <option value="">By anyone</option>
-              {[...names, ...OTHERS].map((n) => (
-                <option key={n} value={n}>
-                  {`By ${n}`}
-                </option>
-              ))}
-            </select>
-            <Icon name="chevron-down" size={12} />
-          </span>
-          <span className={`${ui.selectBox} ${styles.select}`}>
-            <select
-              aria-label="Period"
-              value={period}
-              onChange={(e) => {
-                setPeriod(e.target.value);
-                change({ since: since(e.target.value) });
-              }}
-            >
-              {PERIODS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-            <Icon name="chevron-down" size={12} />
-          </span>
-        </div>
-        {failed !== null ? (
-          <LoadError
-            what="the audit log"
-            why={failed}
-            onRetry={() => {
-              change({});
+            />
+          ) : shown === null ? (
+            <Loading what="the audit log" />
+          ) : shown.entries.length === 0 ? (
+            <div className={styles.state}>
+              <div className={ui.heading}>No entries match</div>
+              <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
+                Choose a longer period or another filter.
+              </p>
+            </div>
+          ) : (
+            <>
+              <table className={`${ui.table} ${styles.table}`}>
+                <thead>
+                  <tr>
+                    <th className={ui.text}>Time</th>
+                    <th className={ui.text}>By</th>
+                    <th className={ui.text}>Action</th>
+                    <th className={ui.text}>Before</th>
+                    <th className={ui.text}>After</th>
+                    <th className={ui.text}>Result</th>
+                  </tr>
+                </thead>
+                <tbody ref={rows}>
+                  {shown.entries.map(({ reason = '', changes = null, ...e }) => (
+                    <tr key={e.id} data-chosen={e.id === open || undefined}>
+                      <td className={`${ui.text} ${ui.num}`}>{utc(e.at, 'second')}</td>
+                      <td className={ui.text} data-label="By">
+                        {e.by}
+                      </td>
+                      <td className={`${ui.text} ${styles.wrap}`} data-label="Action">
+                        {changes !== null && changes.actors.length > 0 ? (
+                          <>
+                            <button
+                              type="button"
+                              className={styles.rowLink}
+                              aria-expanded={e.id === open}
+                              onClick={() => {
+                                setOpen(e.id === open ? null : e.id);
+                              }}
+                            >
+                              {`${e.action} · ${e.target}`}
+                            </button>
+                            <ul className={`${ui.caption} ${ui.secondary} ${styles.lines}`}>
+                              {summary(changes).map((line) => (
+                                <li key={line}>{line}</li>
+                              ))}
+                            </ul>
+                          </>
+                        ) : e.target === '' ? (
+                          e.action
+                        ) : (
+                          `${e.action} · ${e.target}`
+                        )}
+                      </td>
+                      <td
+                        className={`${ui.text} ${ui.secondary} ${cell(e.before)}`}
+                        data-label="Before"
+                      >
+                        {e.before === '' ? '—' : e.before}
+                      </td>
+                      <td className={`${ui.text} ${cell(e.after)}`} data-label="After">
+                        {e.after === '' ? '—' : e.after}
+                      </td>
+                      <td
+                        className={`${ui.text} ${reason === '' ? '' : styles.wrap}`}
+                        data-label="Result"
+                      >
+                        <span className={styles.status}>
+                          <Result of={e.result} />
+                          {reason !== '' && (
+                            <span className={`${ui.caption} ${ui.secondary}`}>
+                              {sentence(reason)}
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {last !== undefined && shown.entries.length < shown.total && (
+                <div className={`${styles.note} ${styles.older}`}>
+                  {olderFailed?.of === filter && (
+                    <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
+                      {`Could not load older entries. ${olderFailed.why}`}
+                    </p>
+                  )}
+                  <button
+                    ref={olderButton}
+                    type="button"
+                    className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                    aria-disabled={older}
+                    data-shut={older || undefined}
+                    onClick={() => void loadOlder(last, shown.entries.length)}
+                  >
+                    {older ? 'Loading…' : 'Show older entries'}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+        {opened?.changes != null && (
+          <ChangeDrawer
+            key={opened.id}
+            of={opened}
+            changes={opened.changes}
+            onClose={() => {
+              setOpen(null);
             }}
           />
-        ) : shown === null ? (
-          <Loading what="the audit log" />
-        ) : shown.entries.length === 0 ? (
-          <div className={styles.state}>
-            <div className={ui.heading}>No entries match</div>
-            <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
-              Choose a longer period or another filter.
-            </p>
-          </div>
-        ) : (
-          <>
-            <table className={`${ui.table} ${styles.table}`}>
-              <thead>
-                <tr>
-                  <th className={ui.text}>Time</th>
-                  <th className={ui.text}>By</th>
-                  <th className={ui.text}>Action</th>
-                  <th className={ui.text}>Before</th>
-                  <th className={ui.text}>After</th>
-                  <th className={ui.text}>Result</th>
-                </tr>
-              </thead>
-              <tbody ref={rows}>
-                {shown.entries.map(({ reason = '', ...e }) => (
-                  <tr key={e.id}>
-                    <td className={`${ui.text} ${ui.num}`}>{utc(e.at, 'second')}</td>
-                    <td className={ui.text} data-label="By">
-                      {e.by}
-                    </td>
-                    <td className={`${ui.text} ${styles.wrap}`} data-label="Action">
-                      {e.target === '' ? e.action : `${e.action} · ${e.target}`}
-                    </td>
-                    <td
-                      className={`${ui.text} ${ui.secondary} ${cell(e.before)}`}
-                      data-label="Before"
-                    >
-                      {e.before === '' ? '—' : e.before}
-                    </td>
-                    <td className={`${ui.text} ${cell(e.after)}`} data-label="After">
-                      {e.after === '' ? '—' : e.after}
-                    </td>
-                    <td
-                      className={`${ui.text} ${reason === '' ? '' : styles.wrap}`}
-                      data-label="Result"
-                    >
-                      <span className={styles.status}>
-                        <Result of={e.result} />
-                        {reason !== '' && (
-                          <span className={`${ui.caption} ${ui.secondary}`}>
-                            {sentence(reason)}
-                          </span>
-                        )}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {last !== undefined && shown.entries.length < shown.total && (
-              <div className={`${styles.note} ${styles.older}`}>
-                {olderFailed?.of === filter && (
-                  <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
-                    {`Could not load older entries. ${olderFailed.why}`}
-                  </p>
-                )}
-                <button
-                  ref={olderButton}
-                  type="button"
-                  className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                  aria-disabled={older}
-                  data-shut={older || undefined}
-                  onClick={() => void loadOlder(last, shown.entries.length)}
-                >
-                  {older ? 'Loading…' : 'Show older entries'}
-                </button>
-              </div>
-            )}
-          </>
         )}
-      </section>
+      </div>
     </>
   );
 }

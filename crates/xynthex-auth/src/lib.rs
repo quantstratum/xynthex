@@ -3,6 +3,7 @@
 //! the access to its admin panel (ADR 0033).
 
 pub mod admin;
+pub mod admin_changes;
 pub mod admin_db;
 mod admin_venue;
 pub mod db;

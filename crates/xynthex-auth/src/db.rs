@@ -256,8 +256,8 @@ impl AuthDb {
         // Nor, before scopes (issue #25), a `scopes` column: the keys
         // already minted are `trade` only, as their tokens say.
         Self::add_column(&conn, "api_keys", "scopes", "TEXT NOT NULL DEFAULT 'trade'")?;
-        // Nor the audit log which answer belongs to which request, nor why
-        // one was refused. Its entries stay as they are.
+        // Nor the audit log which answer belongs to which request, why one
+        // was refused, nor what each changes. Its entries stay as they are.
         for (column, ddl) in crate::admin_db::AUDIT_COLUMNS {
             Self::add_column(&conn, "admin_audit", column, ddl)?;
         }
