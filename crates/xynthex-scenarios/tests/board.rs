@@ -110,15 +110,13 @@ fn the_board_holds_the_positions_and_orders_of_the_venue() {
     assert!(now.books[1].open_interest.is_some() && now.books[0].open_interest.is_none());
     assert_ne!(now.books[1].trades, Digits(0));
 
-    // Who did not trade won nothing, though the price of its XYZ moved; to
-    // a cent, for the rounding of each view.
+    // Who did not trade won nothing, though the price of its XYZ moved.
     let of =
         |text: &xynthex_ws::wire::Published| text.as_str().parse::<Decimal>().expect("decimal");
     let idle = |a: &&xynthex_ws::venue_state::AccountLine| of(&a.volume).is_zero();
-    let cent = Decimal::new(1, 2);
     assert!(now.accounts.iter().any(|a| idle(&a)));
     for a in now.accounts.iter().filter(idle) {
-        assert!(of(&a.trading).abs() <= cent, "{}: {:?}", a.id, a.trading);
+        assert!(of(&a.trading).is_zero(), "{}: {:?}", a.id, a.trading);
         assert!(
             of(&a.change).abs() > Decimal::TEN,
             "{}: {:?}",
@@ -210,6 +208,270 @@ fn a_liquidation_between_two_readings_is_kept() {
     assert_eq!(read(), ("healthy", Some((2, None)), 2));
     board.observe(ms(4_000), &[healthy(), ended(Outcome::Recovered)]);
     assert_eq!(read(), ("healthy", Some((2, Some("recovered"))), 2));
+}
+
+/// The figures of `account`: change and trading.
+fn result_of(board: &Board, account: u32) -> (Decimal, Decimal) {
+    let now = board.now(SimTime(0));
+    let a = now.accounts.iter().find(|a| a.id == account);
+    let a = a.expect("seen");
+    let of = |p: &xynthex_ws::wire::Published| p.as_str().parse().expect("decimal");
+    (of(&a.change), of(&a.trading))
+}
+
+/// QA P62 and P63: who has no orders and no position wins nothing by
+/// trading, exactly and at every reading, whatever is deposited, withdrawn
+/// or the index does; its change leaves out each deposit at the index of
+/// its moment, to a millionth of USDC.
+#[test]
+fn deposits_and_the_index_are_no_result_of_trading() {
+    use xynthex_core::ledger::collateral::{AccountState, CollateralView};
+    use xynthex_core::reference::IndexEvent;
+    use xynthex_core::venue::{AccountAdjust, VenueOutput};
+    use xynthex_types::AccountId;
+    let account = AccountId(106);
+    let quantum = Decimal::new(1, 6);
+    // Any sequence will do: a small generator, the same at each run.
+    let mut seed = 42_u64;
+    let mut below = |n: i64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        i64::try_from(seed >> 33).expect("31 bits") % n
+    };
+    for case in 0..200 {
+        let mut board = Board::new(Arc::default());
+        let (mut cash, mut base) = (below(9_000_000_000), below(20_000));
+        let mut index = Decimal::new(1_367_790_123_457, 9);
+        let (mut first, mut change) = (None, Decimal::ZERO);
+        for step in 0..40 {
+            match below(4) {
+                0 => {
+                    index += Decimal::new(below(80_000_000_000) - 40_000_000_000, 9);
+                    board.observe(
+                        SimTime(0),
+                        &[Out(VenueOutput::Index(IndexEvent {
+                            t: SimTime(0),
+                            value: index,
+                            stale: false,
+                            stale_count: 0,
+                        }))],
+                    );
+                }
+                1 | 2 => {
+                    // Before the first view too, and several between two.
+                    let give = (below(4_000_000) - 2_000_000, below(8_000) - 4_000);
+                    let give = (give.0.max(-cash), give.1.max(-base));
+                    (cash, base) = (cash + give.0, base + give.1);
+                    if first.is_some() {
+                        change -= Decimal::new(give.0, 6) + Decimal::from(give.1) * index;
+                    }
+                    board.observe(
+                        SimTime(0),
+                        &[Out(VenueOutput::AccountAdjusted(AccountAdjust {
+                            account,
+                            cash: i128::from(give.0),
+                            base: i128::from(give.1),
+                        }))],
+                    );
+                }
+                _ => {
+                    // The index of the views is always the last published.
+                    let event = IndexEvent {
+                        t: SimTime(0),
+                        value: index,
+                        stale: false,
+                        stale_count: 0,
+                    };
+                    // As the venue values it: half to even, to the quantum.
+                    let equity = Decimal::new(cash, 6) + (Decimal::from(base) * index).round_dp(6);
+                    let quanta = (equity * Decimal::from(1_000_000)).normalize();
+                    let view = CollateralView {
+                        account,
+                        cash_usdc: i128::from(cash),
+                        xyz: i128::from(base),
+                        equity: quanta.try_into().expect("quanta"),
+                        collateral: i128::from(cash),
+                        im: 0,
+                        mm: 0,
+                        state: AccountState::Healthy,
+                        debt: 0,
+                    };
+                    board.observe(
+                        SimTime(0),
+                        &[
+                            Out(VenueOutput::Index(event)),
+                            Out(VenueOutput::Collateral(view)),
+                        ],
+                    );
+                    let from = *first.get_or_insert(equity);
+                    let (shown, trading) = result_of(&board, account.0);
+                    assert_eq!(trading, Decimal::ZERO, "case {case}, step {step}");
+                    let want = equity - from + change;
+                    assert!((shown - want).abs() <= quantum, "{shown} is not {want}");
+                }
+            }
+        }
+    }
+}
+
+/// QA P62: a deposit or a withdrawal in a run changes no result: that of an
+/// account with a position carried from the run before, its mark and its
+/// funding, and that of the actors, which trade. Each figure is the one its
+/// outputs give.
+#[test]
+fn a_deposit_changes_no_result() {
+    use xynthex_core::reference::IndexEvent;
+    use xynthex_core::sessions::ExternalAccount;
+    use xynthex_core::venue::{AccountAdjust, CarryIn, VenueInput, VenueOutput};
+    use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
+    use xynthex_driver::feed::{Conflation, LatencyModel};
+    use xynthex_driver::scheduler::OrderKey;
+    use xynthex_scenarios::rfull::replay_outputs;
+    use xynthex_types::{AccountId, BaseQ, CashQ, FeedId, SimDuration};
+    const SEC: u64 = 1_000_000_000;
+    const CARRIED: u32 = 100;
+    const IDLE: u32 = 106;
+    let mut cfg = live(12);
+    // The 16:00 UTC funding is in the run.
+    let funding = cfg.start.0.next_multiple_of(8 * 3_600 * SEC);
+    cfg.start = SimTime(funding - 6 * SEC);
+    let external = |account: u32| ExternalAccount {
+        account: AccountId(account),
+        cash: CashQ(1_000_000_000_000),
+        base: BaseQ(5_000),
+        inbound_latency_ns: 0,
+        max_sessions: 1,
+        cancel_on_disconnect: true,
+        feed: FeedId(1),
+    };
+    cfg.external = vec![external(CARRIED), external(IDLE)];
+    cfg.external_feeds = vec![ExternalFeedSpec {
+        id: 1,
+        set: FeedSet::Listed,
+        latency: LatencyModel::Fixed(SimDuration(1_000_000)),
+        conflation: Conflation::EveryDelta,
+    }];
+    cfg.carried = vec![CarryIn {
+        account: AccountId(CARRIED),
+        symbol: "XYZ-PERP".to_owned(),
+        q: 7,
+        basis: 7_000_000_000,
+    }];
+    let mut run = run_with_mode(&cfg, &mut Afap, true);
+    assert_eq!(run.cycles.fatal, None);
+    let plain = run.recorded.take().expect("recorded");
+
+    // Between two views, some of them more than once; a withdrawal; an
+    // actor, as its automatic refill does.
+    let mut given = plain.clone();
+    let deposits = [
+        (3_300, CARRIED, 1_000_000, 0),
+        (5_200, CARRIED, 0, 250_000),
+        (5_700, CARRIED, -40_000_000_123, 1_001),
+        (9_500, CARRIED, 77, -100_003),
+        (4_500, IDLE, 1_000_000, 0),
+        (8_100, IDLE, 0, 10_000_000),
+        (8_100, IDLE, 5, -4_999),
+        (6_400, 1001, 123_456_789, 7_777),
+        (9_900, 1001, -1_000_001, -333),
+    ];
+    for (ms, account, cash, base) in deposits {
+        let at = SimTime(cfg.start.0 + ms * SEC / 1_000);
+        let i = given.iter().position(|(_, k, _)| k.t >= at);
+        let i = i.expect("within the run");
+        let key = OrderKey {
+            t: at,
+            class: 0,
+            sub: 0,
+            ..given[i].1
+        };
+        let adjust = AccountAdjust {
+            account: AccountId(account),
+            cash,
+            base,
+        };
+        given.insert(i, (0, key, VenueInput::AccountAdjust(adjust)));
+    }
+    for (i, r) in given.iter_mut().enumerate() {
+        r.0 = i as u64 + 1;
+    }
+
+    let quantum = Decimal::new(1, 6);
+    // The last figures of every account, each checked against its outputs.
+    let figures = |inputs: &[(u64, OrderKey, VenueInput)]| {
+        let (outputs, _) = replay_outputs(&cfg, inputs).expect("replays");
+        let mut board = Board::new(Arc::default());
+        let (mut index, mut paid) = (Decimal::ZERO, BTreeSet::new());
+        // By account: the first equity, XYZ and index; what was given at the
+        // index of its moment, and what the index did to its XYZ since.
+        type Sum = (Decimal, Decimal, Decimal, Vec<(Decimal, Decimal, Decimal)>);
+        let mut sums: BTreeMap<u32, Sum> = BTreeMap::new();
+        let mut last = BTreeMap::new();
+        let mut applied = 0;
+        let lot = Decimal::new(1, 3);
+        let whole = |q: i128| Decimal::from_i128_with_scale(q, 0);
+        for ((_, key, _), of) in inputs.iter().zip(outputs) {
+            let of: Vec<Out> = of.into_iter().map(Out).collect();
+            board.observe(key.t, &of);
+            for o in &of {
+                match &o.0 {
+                    VenueOutput::Index(IndexEvent { value, .. }) => index = *value,
+                    VenueOutput::Funding(_) => {
+                        paid.insert(key.t);
+                    }
+                    VenueOutput::AccountAdjusted(a) => {
+                        applied += 1;
+                        let sum = sums.get_mut(&a.account.0).expect("seen before");
+                        sum.3
+                            .push((whole(a.cash) * quantum, whole(a.base) * lot, index));
+                    }
+                    VenueOutput::Collateral(v) => {
+                        let equity = whole(v.equity) * quantum;
+                        let first = (equity, whole(v.xyz) * lot, index, Vec::new());
+                        let (from, held, at, given) = sums.entry(v.account.0).or_insert(first);
+                        let given_value: Decimal = given.iter().map(|(c, b, i)| c + b * i).sum();
+                        let given_moved: Decimal =
+                            given.iter().map(|(_, b, i)| b * (index - i)).sum();
+                        let change = equity - *from - given_value;
+                        let trading = change - *held * (index - *at) - given_moved;
+                        last.insert(v.account.0, (change, trading));
+                    }
+                    _ => {}
+                }
+            }
+            if of.iter().any(|o| matches!(o.0, VenueOutput::Collateral(_))) {
+                for a in board.now(key.t).accounts {
+                    let number = |p: &xynthex_ws::wire::Published| {
+                        p.as_str().parse::<Decimal>().expect("decimal")
+                    };
+                    let (change, trading) = last[&a.id];
+                    let shown = (number(&a.change), number(&a.trading));
+                    assert!(
+                        (shown.0 - change).abs() <= quantum
+                            && (shown.1 - trading).abs() <= quantum * Decimal::TWO,
+                        "{}: {shown:?} is not {change}, {trading}",
+                        a.id
+                    );
+                    if a.id == IDLE {
+                        assert_eq!(shown.1, Decimal::ZERO);
+                    }
+                }
+            }
+        }
+        assert!(!paid.is_empty(), "the funding is in the run");
+        (last, applied, board)
+    };
+    let (without, none, _) = figures(&plain);
+    let (with, all, board) = figures(&given);
+    assert_eq!((none, all), (0, deposits.len()));
+    assert_eq!(without.len(), with.len());
+    for (account, (_, trading)) in &without {
+        let (_, now) = with[account];
+        // To the rounding of the views.
+        assert!((now - trading).abs() <= quantum * Decimal::TWO, "{account}");
+    }
+    // What was carried did win or lose.
+    assert!(result_of(&board, CARRIED).1.abs() > Decimal::ONE);
+    assert!(result_of(&board, 1001).1 != Decimal::ZERO);
 }
 
 /// QA P59: what an actor is configured with and acts on is in its

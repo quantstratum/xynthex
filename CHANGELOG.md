@@ -17,6 +17,10 @@ the project uses [Semantic Versioning](https://semver.org/).
   that is not added yet is kept too.
 - Audit log: the detail of an entry closes when the filter or the period
   changes (QA N228).
+- The accounts an operator sees: a deposit or a withdrawal no longer changes
+  what the account won or lost in the run. It leaves the change at the index
+  of its moment, and what the index does later to the XYZ deposited is no
+  result of trading (QA P62, P63).
 
 ## [1.2.111] - 2026-12-31
 
