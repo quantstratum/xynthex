@@ -420,7 +420,7 @@ The FIX 4.4 dictionary of xynthex-fix (crates/xynthex-fix/dict), derived from th
    limitations under the License.
 
 ==============================================================================
-2. Crates (261)
+2. Crates (263)
 ==============================================================================
 
 approx 0.5.1
@@ -533,6 +533,11 @@ chrono 0.4.45
   repository: https://github.com/chronotope/chrono
   files: LICENSE.txt [text 2200505ceae3]
 
+cmov 0.5.4
+  license: Apache-2.0 OR MIT
+  repository: https://github.com/RustCrypto/utils
+  files: LICENSE-APACHE [text c71d239df917], LICENSE-MIT [text 70c9d40f1f95]
+
 const-oid 0.10.2
   license: Apache-2.0 OR MIT
   repository: https://github.com/RustCrypto/formats
@@ -612,6 +617,11 @@ crypto-common 0.2.2
   license: MIT OR Apache-2.0
   repository: https://github.com/RustCrypto/traits
   files: LICENSE-APACHE [text a9040321c371], LICENSE-MIT [text d2e7ec5355c9]
+
+ctutils 0.4.9
+  license: Apache-2.0 OR MIT
+  repository: https://github.com/RustCrypto/utils
+  files: LICENSE-APACHE [text c71d239df917], LICENSE-MIT [text 91585c36e4fb]
 
 curve25519-dalek 4.1.3
   license: BSD-3-Clause
@@ -1729,7 +1739,7 @@ zmij 1.0.23
   files: LICENSE-MIT [text 23f18e03dc49]
 
 ==============================================================================
-3. License texts (166)
+3. License texts (167)
 ==============================================================================
 
 [text c71d239df917]
@@ -4065,6 +4075,34 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
+[text 70c9d40f1f95]
+
+Copyright (c) 2022-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
 [text 73b9dc2e79c7]
 
 Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -5051,6 +5089,34 @@ DEALINGS IN THE SOFTWARE.
 [text d2e7ec5355c9]
 
 Copyright (c) 2021-2026 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[text 91585c36e4fb]
+
+Copyright (c) 2025-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -7564,34 +7630,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
-[text 70c9d40f1f95]
-
-Copyright (c) 2022-2026 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 [text 2d0189041449]
 

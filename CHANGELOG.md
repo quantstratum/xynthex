@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.104] - 2026-12-31
+
 ### Added
 
 - An admin panel at `/admin`, first part (ADR 0033): administrators with a username and a password, apart from the
