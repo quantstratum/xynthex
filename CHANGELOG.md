@@ -13,6 +13,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Market makers of several books: one actor quotes any of spot, the futures, the perpetual and the options from one
   inventory, leans every book by its net delta and hedges it in the book chosen. In the admin panel, "Options" and
   "Several books" in the list of books of a new market maker. The actors of the build have none (ADR 0034).
+- Admin panel: "Needs attention" says when the history stops being recorded,
+  when it lost market data or account records, and when the runs do not follow
+  one another; Run control shows its state (N232).
+- Admin panel: a warning, with the reason, while the previous run cannot be
+  verified.
 
 ### Changed
 
@@ -21,6 +26,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 - All the active actors together may send about 7,300 orders a second at most, by an estimate that the roster answer
   carries. The panel says it before it saves. A stored roster over it leaves the run with the actors of the build and a
   notice (P55).
+- Admin panel: "Liquidated in this run" has those still under way first.
+- The client forgets the oldest reports it saw in batches, so an account with
+  thousands of holes in its history stays fast.
 
 ## [1.2.113] - 2026-12-31
 

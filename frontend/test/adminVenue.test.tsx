@@ -14,6 +14,8 @@ import {
   phaseText,
   waitingText,
   type Account,
+  type History,
+  type Liquidated,
   type Position,
   type Run,
   type Venue,
@@ -51,6 +53,14 @@ const run: Run = {
   phase: 'live',
   k: '1',
   previous: { runId: '7f3a0142', verification: 'verified' },
+};
+const recording: History = {
+  state: 'ok',
+  written: '52410',
+  dropped: '0',
+  accountDropped: '0',
+  restartStreak: '0',
+  failed: null,
 };
 const venue: Venue = {
   runId: run.runId,
@@ -502,6 +512,21 @@ describe('a liquidation of the run', () => {
     row('100001').getByText('Liquidated in this run');
   });
 
+  it('has those the venue is still on first, then the last ones', () => {
+    const one = (id: number, after: number, outcome: Liquidated['outcome']) =>
+      account(id, { liquidated: { count: 1, at: at + after, outcome } });
+    const accounts = [
+      one(1, 0, null),
+      one(2, 50, 'recovered'),
+      one(3, 40, 'closedCovered'),
+      one(4, 10, 'open'),
+      one(5, 60, 'recovered'),
+    ];
+    expect(liquidationsOf({ ...venue, accounts }).map((l) => l.href)).toEqual(
+      [4, 1, 5, 2, 3].map((id) => `#accounts/${String(id)}`),
+    );
+  });
+
   it('says how each ended, last first, with the name of an actor', () => {
     const accounts = [
       account(11, { liquidated: { count: 1, at, outcome: 'closedByAdl' } }),
@@ -521,6 +546,31 @@ describe('a liquidation of the run', () => {
 });
 
 describe('the control of the run', () => {
+  it('says what the history does, and why the previous run cannot be verified', async () => {
+    const failed = 'history store: disk I/O error';
+    const s = service('#run', {
+      ...state,
+      run: {
+        ...run,
+        previous: { runId: '7f3a0142', verification: 'unverifiable', reason: 'io' },
+        history: { ...recording, state: 'failed', failed },
+      },
+    });
+    const fact = (name: string) => screen.getByText(name).parentElement?.textContent;
+    render(<Admin />);
+    await screen.findByText('This run');
+    expect(fact('History')).toBe('HistoryNot recording: disk I/O error');
+    expect(fact('Market releases recorded')).toBe('Market releases recorded52,410');
+    expect(fact('Its verification')).toBe(
+      'Its verificationCannot be verified: its files could not be read or written',
+    );
+    cleanup();
+    s.state = state;
+    render(<Admin />);
+    await screen.findByText('This run');
+    expect(fact('History')).toBe('HistoryOff');
+  });
+
   it('changes the speed, and waits for the run to say it', async () => {
     const s = service('#run');
     const u = userEvent.setup();
@@ -634,6 +684,51 @@ describe('small rules', () => {
     expect(alertsOf(run, calm)).toEqual([]);
     expect(alertsOf({ ...run, verifyMismatch: 2 }, calm).map((a) => a.title)).toEqual([
       '2 saved runs do not replay to their records',
+    ]);
+  });
+  it('a run that cannot be verified is a warning, the previous one alone', () => {
+    const calm = { ...venue, accounts: [] };
+    const previous = { runId: '7f3a0142-0000', verification: 'unverifiable', reason: 'build' };
+    expect(alertsOf({ ...run, verifyUnverifiable: 23 } as Run, calm)).toEqual([]);
+    expect(alertsOf({ ...run, previous }, calm)).toMatchObject([
+      {
+        bad: false,
+        title: 'The previous run, 7f3a0142, cannot be verified',
+        why: 'It was recorded by another build. Its results are not final.',
+      },
+    ]);
+  });
+  it('a history that stops is an error, and one that lacks something a warning', () => {
+    const calm = { ...venue, accounts: [] };
+    const said = (more: Partial<History>) =>
+      alertsOf({ ...run, history: { ...recording, ...more } }, calm).map((a) => [
+        a.bad,
+        a.title,
+        a.why.split('.')[0],
+      ]);
+    // Trades left out by rule are nobody's to repair.
+    expect(said({ skipped: '7', restartStreak: '1' } as Partial<History>)).toEqual([]);
+    const failed = 'history store: database or disk is full';
+    expect(said({ state: 'failed', failed, dropped: '3' })).toEqual([
+      [true, 'The history is not being recorded', 'Database or disk is full'],
+    ]);
+    // Not behind the accounts in default, of which only the first are shown.
+    const stopped = { ...run, history: { ...recording, state: 'failed', failed } as const };
+    expect(alertsOf(stopped, venue).map((a) => a.title)).toEqual([
+      'The history is not being recorded',
+      'mm-perp-1 is in default',
+    ]);
+    const behind = 'The writer fell behind in this run';
+    expect(said({ dropped: '1204', accountDropped: '1' })).toEqual([
+      [false, '1,204 market releases are missing from the history', behind],
+      [false, '1 account batch is missing from the history', behind],
+    ]);
+    expect(said({ state: 'warning', restartStreak: '3' })).toEqual([
+      [
+        false,
+        '3 runs in a row began before the end of the history',
+        'Each one hides what was recorded after its start',
+      ],
     ]);
   });
 });

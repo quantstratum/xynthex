@@ -6,17 +6,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PreviousRun } from '../wire/messages';
 import { shortRunId, type RunBrief } from './RunPill';
+import { unverifiableWhy } from './verification';
 import styles from './PreviousRun.module.css';
 import ui from './ui.module.css';
-
-/** Why a run could not be verified, in words; an unknown reason as sent. */
-const UNVERIFIABLE_WHY: Readonly<Record<string, string>> = {
-  build: 'it was recorded by another build',
-  inputs: 'its inputs do not read back',
-  config: 'its configuration does not read back',
-  replay: 'its replay failed',
-  io: 'its files could not be read or written',
-};
 
 /** "Run 7f3a·0142 verifying", or `null` for an unknown state. */
 export function previousRunText(p: PreviousRun): string | null {
@@ -28,11 +20,8 @@ export function previousRunText(p: PreviousRun): string | null {
       return `${run} verified`;
     case 'mismatch':
       return `${run} failed verification: its results are not final`;
-    case 'unverifiable': {
-      const why =
-        p.reason === undefined ? 'no reason given' : (UNVERIFIABLE_WHY[p.reason] ?? p.reason);
-      return `${run} could not be verified: ${why}; its results are not final`;
-    }
+    case 'unverifiable':
+      return `${run} could not be verified: ${unverifiableWhy(p.reason)}; its results are not final`;
     default:
       return null;
   }
@@ -124,9 +113,7 @@ export function verificationNote(
               why:
                 own.verification === 'mismatch'
                   ? 'its replay did not match its recorded results'
-                  : own.reason === undefined
-                    ? 'no reason given'
-                    : (UNVERIFIABLE_WHY[own.reason] ?? own.reason),
+                  : unverifiableWhy(own.reason),
             },
           ],
     closing: `${its} results are ${failed ? 'not final' : 'provisional, not final'}. Nothing for you to do: this run trades normally.`,
