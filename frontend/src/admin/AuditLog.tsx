@@ -18,6 +18,7 @@ import styles from './Admin.module.css';
 
 const AREAS: readonly { readonly area: AuditArea | null; readonly label: string }[] = [
   { area: null, label: 'All' },
+  { area: 'actors', label: 'Actors' },
   { area: 'administrators', label: 'Administrators' },
   { area: 'run', label: 'Run' },
   { area: 'sign_in', label: 'Sign in' },

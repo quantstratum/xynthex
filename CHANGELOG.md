@@ -8,6 +8,20 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Admin panel (ADR 0033, third part): the actors of the next runs. An administrator adds, configures, duplicates,
+  activates, deactivates and removes market makers, arbitrageurs, retail traders and other takers; the next run starts
+  with them, and so do later ones, also after a deploy. "Factory settings" goes back to the actors of the build. The
+  audit log names what changed.
+- `GET` and `PUT /api/v1/admin/roster`, for the operator token only, over `<runs_dir>/roster.json`. A roster that does
+  not read or does not validate starts the factory one, and the panel says so; the entrypoint sets one aside after two
+  failed runs in a row. Without a stored roster a run is the one of the build before.
+
+### Changed
+
+- The speed an administrator sets stays for later runs.
+
 ## [1.2.106] - 2026-12-31
 
 ### Added

@@ -381,6 +381,53 @@
 .table tr[data-chosen] {
   background: var(--accent-subtle);
 }
+/* The actions of the selection, at the end of the filters' line. */
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.said {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px;
+}
+.said:empty {
+  margin-bottom: -8px;
+}
+.pick {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent-default);
+  vertical-align: middle;
+}
+.status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px 8px;
+}
+.checks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.checks legend {
+  padding-bottom: 6px;
+}
 .search {
   width: min(260px, 100%);
 }

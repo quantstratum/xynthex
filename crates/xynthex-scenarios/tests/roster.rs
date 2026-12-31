@@ -72,10 +72,8 @@ fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
     next.validate_serve().unwrap();
 
     let store = RosterStore::open(&next, &runs).unwrap();
-    assert_eq!(
-        store.show()["running"],
-        json!({ "revision": "1", "source": "stored" })
-    );
+    assert_eq!(store.show()["running"]["revision"], "1");
+    assert_eq!(store.show()["running"]["source"], "stored");
     let mut seen = board::actors(&next);
     store.name(&mut seen, &next);
     let named = |id: &str| -> Vec<&str> {

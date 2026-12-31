@@ -541,11 +541,22 @@ fn population(actors: &[Entry]) -> Population {
     p
 }
 
+/// The refusal of a field of an agent's configuration, in words.
+fn out_of_range(field: &str) -> String {
+    let what = match field {
+        "exit_bps" => "the distance it closes at: below the threshold",
+        "max_position" => "the largest position: not below the largest order",
+        "lots" => "the order sizes",
+        f => return format!("{}: out of its range", f.replace('_', " ")),
+    };
+    what.to_owned()
+}
+
 /// Why the actor's own parameters are not valid.
 fn check(kind: &Kind) -> Result<(), String> {
     let within = |name: &str, value: u64, max: u64| {
         if value > max {
-            Err(format!("{name}: at most {max}"))
+            Err(format!("{name}: too large"))
         } else {
             Ok(())
         }
@@ -554,15 +565,17 @@ fn check(kind: &Kind) -> Result<(), String> {
         if (MIN_GAP..=MAX_TIME).contains(&ns) {
             Ok(())
         } else {
-            Err("meanGapNs: from 50 ms to one day".to_owned())
+            Err("the time between orders: from 50 ms to one day".to_owned())
         }
     };
     let sizes = |min: u64, max: u64, position: u64| {
         if min == 0 || max < min {
-            return Err("minLots, maxLots: from 1, the largest not below the smallest".to_owned());
+            return Err(
+                "the order sizes: from 1 lot, the largest not below the smallest".to_owned(),
+            );
         }
-        within("maxLots", max, MAX_LOTS)?;
-        within("maxPosition", position, MAX_POSITION)
+        within("the largest order", max, MAX_LOTS)?;
+        within("the largest position", position, MAX_POSITION)
     };
     match kind {
         Kind::Maker { .. } => {}
@@ -579,19 +592,19 @@ fn check(kind: &Kind) -> Result<(), String> {
             gap(*mean_gap_ns)?;
             sizes(*min_lots, *max_lots, 0)?;
             for (name, w) in [
-                ("spot", spot),
-                ("future", future),
-                ("perpetual", perpetual),
-                ("option", option),
+                ("the weight of spot", spot),
+                ("the weight of the futures", future),
+                ("the weight of the perpetual", perpetual),
+                ("the weight of the options", option),
             ] {
                 within(name, u64::from(*w), u64::from(MAX_WEIGHT))?;
             }
         }
         Kind::Momentum(p) | Kind::MeanReversion(p) => {
-            within("cooldownNs", p.cooldown_ns, MAX_TIME)?;
+            within("the cooldown", p.cooldown_ns, MAX_TIME)?;
             sizes(p.min_lots, p.max_lots, p.max_position)?;
             let c = signal(Signal::Momentum, p);
-            c.validate().map_err(|e| e.0.to_owned())?;
+            c.validate().map_err(|e| out_of_range(e.0))?;
         }
         Kind::Limit {
             mean_gap_ns,
@@ -602,7 +615,7 @@ fn check(kind: &Kind) -> Result<(), String> {
             ..
         } => {
             gap(*mean_gap_ns)?;
-            within("timeoutNs", *timeout_ns, MAX_TIME)?;
+            within("the time an order rests", *timeout_ns, MAX_TIME)?;
             sizes(*min_lots, *max_lots, *max_position)?;
         }
         Kind::Value {
@@ -617,21 +630,22 @@ fn check(kind: &Kind) -> Result<(), String> {
         }
         Kind::Parity { package, .. } | Kind::Relation { package, .. } => {
             if *package <= Decimal::ZERO || *package > Decimal::ONE_HUNDRED {
-                return Err("package: above 0, at most 100 XYZ".to_owned());
+                return Err("the package: above 0, at most 100 XYZ".to_owned());
             }
         }
     }
     let mut p = Population::default();
     p.add(kind);
     if let Some(l) = p.limit.first() {
-        l.validate().map_err(|e| e.0.to_owned())?;
+        l.validate().map_err(|e| out_of_range(e.0))?;
     }
     if let Some(v) = p.value.first() {
-        v.config.validate().map_err(|e| e.0.to_owned())?;
+        v.config.validate().map_err(|e| out_of_range(e.0))?;
     }
     if p.makers.values().flatten().any(|m| !m.valid()) {
         return Err(
-            "the ladder: its levels, step, sizes, spread, skew, limit, requote move or refill"
+            "the ladder: the limit holds one whole side, the requote move is below the half spread, \
+             and the farthest level stays within 5% of the price"
                 .to_owned(),
         );
     }
@@ -1117,6 +1131,7 @@ impl RosterStore {
             "running": {
                 "revision": self.running.revision.to_string(),
                 "source": if self.running.actors.is_some() { "stored" } else { "factory" },
+                "actors": self.running.actors.as_deref().unwrap_or(&self.factory),
             },
             "problem": self.problem,
             "limits": {

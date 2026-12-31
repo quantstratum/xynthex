@@ -959,3 +959,21 @@ export function exactDivide(a: Exact, b: Exact, scale: number): Exact | null {
 
 /** The upper midpoint of `[lo, hi]`, for a bisection over sizes. */
 export const upperMid = (lo: bigint, hi: bigint): bigint => lo + (hi - lo + 1n) / 2n;
+
+/** A plain decimal text with its point moved `by` places to the right (to
+ *  the left when negative), without zeros that say nothing. */
+export function shiftPoint(text: string, by: number): string {
+  const [whole = '', part = ''] = text.split('.');
+  const pad = '0'.repeat(Math.abs(by));
+  const digits = `${pad}${whole}${part}${pad}`;
+  const at = pad.length + whole.length + by;
+  const left = digits.slice(0, at).replace(/^0+/, '');
+  const right = digits.slice(at).replace(/0+$/, '');
+  return `${left === '' ? '0' : left}${right === '' ? '' : `.${right}`}`;
+}
+
+/** A text of up to 15 digits as a number: exact in a double. */
+export function wholeNumber(text: string): number | null {
+  if (!/^\d{1,15}$/.test(text)) return null;
+  return Array.from(text).reduce((n, c) => n * 10 + c.charCodeAt(0) - 48, 0);
+}

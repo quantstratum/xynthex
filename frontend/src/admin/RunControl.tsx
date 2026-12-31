@@ -112,8 +112,7 @@ function Body({
           )}
           <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
             How fast simulated time runs, for every connected account and actor, funding and
-            expiries included. It lasts until this run ends: the next one opens at its configured
-            speed.
+            expiries included. Later runs keep it, until you change it again.
           </p>
         </section>
         <section className={styles.panel}>
