@@ -4,6 +4,9 @@
   margin: 0;
 }
 
+.top {
+  flex: none;
+}
 /* The inverse strip: the sign that this is not the trading app. */
 .strip {
   display: flex;
@@ -206,6 +209,13 @@
 }
 .table td {
   height: 36px;
+}
+/* A text of any length, such as the actors a change names. */
+.table .wrap {
+  min-width: 220px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .name {
   overflow: hidden;
@@ -445,16 +455,21 @@
   align-self: stretch;
 }
 
+/* The tint is over the panel's colour, whatever is behind: the text keeps
+   its contrast. */
 .badgeOk {
-  background: var(--status-live-subtle);
+  background:
+    linear-gradient(var(--status-live-subtle), var(--status-live-subtle)), var(--bg-panel);
   color: var(--status-live);
 }
 .badgeWarn {
-  background: var(--status-sealing-subtle);
+  background:
+    linear-gradient(var(--status-sealing-subtle), var(--status-sealing-subtle)), var(--bg-panel);
   color: var(--status-sealing);
 }
 .badgeError {
-  background: var(--status-error-subtle);
+  background:
+    linear-gradient(var(--status-error-subtle), var(--status-error-subtle)), var(--bg-panel);
   color: var(--status-error);
 }
 .noticeOk {

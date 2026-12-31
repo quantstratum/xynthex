@@ -1,7 +1,12 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useMedia } from '../ui/hooks';
 import { Icon } from '../ui/Icon';
+import { loopTab } from '../ui/popover';
 import ui from '../ui/ui.module.css';
 import styles from './Admin.module.css';
+
+/** Where it opens over the page (Admin.module.css). */
+const OVER = '(width < 1280px)';
 
 /** The detail of a row: beside the table, or over the page where it does not fit. */
 export function Drawer({
@@ -16,6 +21,8 @@ export function Drawer({
   children: ReactNode;
 }) {
   const id = useId();
+  const over = useMedia(OVER);
+  const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const close = useRef(onClose);
   useEffect(() => {
@@ -25,7 +32,7 @@ export function Drawer({
     const from = document.activeElement;
     heading.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close.current();
+      if (e.key === 'Escape' && !e.defaultPrevented) close.current();
     };
     document.addEventListener('keydown', onKey);
     return () => {
@@ -34,7 +41,16 @@ export function Drawer({
     };
   }, []);
   return (
-    <aside className={styles.drawer} aria-labelledby={id}>
+    <div
+      ref={panel}
+      role={over ? 'dialog' : 'complementary'}
+      aria-modal={over || undefined}
+      aria-labelledby={id}
+      className={styles.drawer}
+      onKeyDown={(e) => {
+        if (over) loopTab(e, panel.current);
+      }}
+    >
       <div className={styles.drawerHead}>
         <h2 ref={heading} id={id} tabIndex={-1} className={`${ui.title} ${styles.flat}`}>
           {title}
@@ -46,6 +62,6 @@ export function Drawer({
       </div>
       <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>{caption}</p>
       {children}
-    </aside>
+    </div>
   );
 }

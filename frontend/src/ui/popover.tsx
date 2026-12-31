@@ -110,6 +110,10 @@ export function tabStops(el: HTMLElement): HTMLElement[] {
   );
 }
 
+/** Whether `a` comes before `b` in the page. */
+const isBefore = (a: Element, b: Element | null) =>
+  b !== null && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
 /**
  * A dialog's focus loop: Tab from its last stop goes to its first, and
  * Shift+Tab from its first to its last, so the focus stays inside.
@@ -124,7 +128,7 @@ export function loopTab(e: ReactKeyboardEvent, panel: HTMLElement | null): void 
   if (!e.shiftKey && (at === last || !panel.contains(at))) {
     e.preventDefault();
     first.focus();
-  } else if (e.shiftKey && (at === first || !panel.contains(at))) {
+  } else if (e.shiftKey && (!panel.contains(at) || !isBefore(first, at))) {
     e.preventDefault();
     last.focus();
   }

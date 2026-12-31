@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type ComponentProps,
   type ReactNode,
@@ -102,7 +103,11 @@ export function Dialog({
         tabIndex={-1}
         className={styles.dialog}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onClose();
+          if (e.key === 'Escape') {
+            // Only this: a drawer under it stays open.
+            e.preventDefault();
+            onClose();
+          }
           loopTab(e, panel.current);
         }}
       >
@@ -137,8 +142,17 @@ export function LoadError({
   why: string;
   onRetry: () => void;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  // Its button goes with it: the focus passes to the section's title.
+  useLayoutEffect(() => {
+    const el = box.current;
+    return () => {
+      if (el?.contains(document.activeElement) === true)
+        document.querySelector<HTMLElement>('main h1')?.focus();
+    };
+  }, []);
   return (
-    <div className={styles.state} role="alert">
+    <div ref={box} className={styles.state} role="alert">
       <div className={ui.heading}>{`Could not load ${what}`}</div>
       <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>{why}</p>
       <button type="button" className={`${ui.button} ${ui.secondaryButton}`} onClick={onRetry}>

@@ -54,6 +54,8 @@ function service(routes: Record<string, () => Answer>) {
     vi.fn((url: string, init?: RequestInit) => {
       const [path = '', query = ''] = url.replace('/auth/admin', '').split('?');
       const what = `${init?.method ?? 'GET'} ${path}`;
+      // The page is in use: not what these tests are about.
+      if (what === 'POST /session/active') return Promise.resolve(new Response('{}'));
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
       calls.push({ what, query, body });
       const a = routes[what]?.() ?? { status: 404, body: { error: `no ${what}` } };

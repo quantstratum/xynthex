@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useMedia } from '../ui/hooks';
 import { Icon, type IconName } from '../ui/Icon';
 import { loopTab } from '../ui/popover';
 import ui from '../ui/ui.module.css';
-import { AdminError, messageOf, readSession, signOut, type AdminSession } from './api';
+import { AdminError, messageOf, readSession, signOut, stayActive, type AdminSession } from './api';
 import { Accounts } from './Accounts';
 import { Actors } from './Actors';
 import { Administrators } from './Administrators';
@@ -11,12 +12,16 @@ import { Overview } from './Overview';
 import { RunControl, StopDialog } from './RunControl';
 import { Brand, Card, PasswordForm, SignIn } from './SignIn';
 import { useTitle } from './parts';
-import { phaseText, shortId, timeLeft, useVenue } from './venue';
+import { phaseText, shortId, timeLeft, useVenue, type Run } from './venue';
 import styles from './Admin.module.css';
 
 const PRODUCTION = 'xynthex.quantstratum.com';
 /** How often an open panel asks whether its session still stands. */
 export const CHECK_MS = 60_000;
+/** While it is used, how often it says so to the service, in seconds. */
+const ACTIVE_SECS = 60;
+/** Where the menu is always on screen (Admin.module.css). */
+const WIDE = '(width >= 1024px)';
 
 type Section = 'overview' | 'actors' | 'accounts' | 'run' | 'administrators' | 'audit';
 const SECTIONS: readonly {
@@ -33,7 +38,7 @@ const SECTIONS: readonly {
 ];
 
 const sectionOf = (hash: string): Section =>
-  SECTIONS.find((s) => `#${s.id}` === hash)?.id ?? 'overview';
+  SECTIONS.find((s) => `#${s.id}` === hash.split('/')[0])?.id ?? 'overview';
 
 type View =
   | { readonly at: 'loading' | 'off' }
@@ -41,10 +46,10 @@ type View =
   | { readonly at: 'out'; readonly ended: string | null; readonly username: string }
   | { readonly at: 'in'; readonly session: AdminSession; readonly password: string | null };
 
-/** Why a session ended, from what this page knows of it. */
-export function endedText(session: AdminSession, lastRequest: number, now: number): string {
+/** Why a session ended; `lastActive` is when the service last heard that the page is used. */
+export function endedText(session: AdminSession, lastActive: number, now: number): string {
   if (now >= session.expiresAt) return 'A session lasts 12 h at most. Sign in to continue.';
-  if (now - lastRequest >= session.idleSecs)
+  if (now - lastActive >= session.idleSecs)
     return 'You were signed out after 30 min without activity.';
   return 'Your session was closed: signed out in another tab, or by an administrator.';
 }
@@ -155,29 +160,40 @@ export function Admin() {
 }
 
 /** The strip on top that no trading screen has. */
-function Strip({ username, onSignOut }: { username: string | null; onSignOut?: () => void }) {
+function Strip({
+  username,
+  onSignOut,
+  children,
+}: {
+  username: string | null;
+  onSignOut?: () => void;
+  children?: ReactNode;
+}) {
   const where = location.hostname === PRODUCTION ? 'production' : location.host;
   return (
-    <header className={styles.strip}>
-      <strong className={ui.overline}>Admin</strong>
-      <span className={styles.stripText}>
-        <span className={styles.wide}>Xynthex operator console · </span>
-        {`${where} · ${__XYNTHEX_VERSION__}`}
-      </span>
-      <span className={ui.spacer} />
-      {username === null ? (
-        <span>Not signed in</span>
-      ) : (
-        <span className={styles.who}>
-          <span className={styles.wide}>Signed in as </span>
-          {username}
+    <header className={styles.top}>
+      <div className={styles.strip}>
+        <strong className={ui.overline}>Admin</strong>
+        <span className={styles.stripText}>
+          <span className={styles.wide}>Xynthex operator console · </span>
+          {`${where} · ${__XYNTHEX_VERSION__}`}
         </span>
-      )}
-      {onSignOut !== undefined && (
-        <button type="button" className={styles.signOut} onClick={onSignOut}>
-          Sign out
-        </button>
-      )}
+        <span className={ui.spacer} />
+        {username === null ? (
+          <span>Not signed in</span>
+        ) : (
+          <span className={styles.who}>
+            <span className={styles.wide}>Signed in as </span>
+            {username}
+          </span>
+        )}
+        {onSignOut !== undefined && (
+          <button type="button" className={styles.signOut} onClick={onSignOut}>
+            Sign out
+          </button>
+        )}
+      </div>
+      {children}
     </header>
   );
 }
@@ -194,8 +210,12 @@ function Panel({
   const [visit, setVisit] = useState(0);
   const [menu, setMenu] = useState(false);
   const [notOut, setNotOut] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const lastRequest = useRef(nowSecs());
+  /** The run the dialog asks about: the next one is another. */
+  const [stopping, setStopping] = useState<Run | null>(null);
+  const lastActive = useRef(nowSecs() - ACTIVE_SECS);
+  const wide = useMedia(WIDE);
+  // A menu left open on a narrow window is no menu on a wide one.
+  if (wide && menu) setMenu(false);
   const menuPanel = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
@@ -206,7 +226,7 @@ function Panel({
   const onError = useCallback(
     (e: unknown): boolean => {
       if (!(e instanceof AdminError) || e.status !== 401) return false;
-      onLeave(endedText(session, lastRequest.current, nowSecs()), session.username);
+      onLeave(endedText(session, lastActive.current, nowSecs()), session.username);
       return true;
     },
     [onLeave, session],
@@ -216,14 +236,30 @@ function Panel({
   const run = live.reading?.now.run ?? null;
   const askStop = useCallback(() => {
     setMenu(false);
-    setStopping(true);
-  }, []);
+    setStopping(run);
+  }, [run]);
 
   useEffect(() => {
-    // Every action here sends a request, which the service counts as activity.
+    let telling = false;
     const active = () => {
-      lastRequest.current = nowSecs();
+      const now = nowSecs();
+      if (telling || now - lastActive.current < ACTIVE_SECS) return;
+      telling = true;
+      stayActive()
+        .then(
+          () => {
+            lastActive.current = now;
+          },
+          (e: unknown) => {
+            onError(e);
+          },
+        )
+        .finally(() => {
+          telling = false;
+        });
     };
+    // Opening the page is an action too.
+    active();
     // Asking is no activity: an unattended panel still signs out.
     const check = () => {
       if (!document.hidden) readSession().catch(onError);
@@ -234,11 +270,13 @@ function Panel({
     };
     const timer = setInterval(check, CHECK_MS);
     window.addEventListener('click', active);
+    window.addEventListener('keydown', active);
     window.addEventListener('hashchange', onHash);
     document.addEventListener('visibilitychange', check);
     return () => {
       clearInterval(timer);
       window.removeEventListener('click', active);
+      window.removeEventListener('keydown', active);
       window.removeEventListener('hashchange', onHash);
       document.removeEventListener('visibilitychange', check);
     };
@@ -277,23 +315,24 @@ function Panel({
 
   return (
     <div className={styles.app}>
-      <Strip username={session.username} onSignOut={() => void leave()} />
-      <div className={styles.bar}>
-        <Brand />
-        <span className={ui.spacer} />
-        <button
-          ref={menuButton}
-          type="button"
-          className={styles.iconButton}
-          aria-label="Menu"
-          aria-expanded={menu}
-          onClick={() => {
-            setMenu(true);
-          }}
-        >
-          <Icon name="menu" />
-        </button>
-      </div>
+      <Strip username={session.username} onSignOut={() => void leave()}>
+        <div className={styles.bar}>
+          <Brand />
+          <span className={ui.spacer} />
+          <button
+            ref={menuButton}
+            type="button"
+            className={styles.iconButton}
+            aria-label="Menu"
+            aria-expanded={menu}
+            onClick={() => {
+              setMenu(true);
+            }}
+          >
+            <Icon name="menu" />
+          </button>
+        </div>
+      </Strip>
       <div className={styles.body}>
         <nav
           ref={menuPanel}
@@ -375,12 +414,13 @@ function Panel({
           {section === 'audit' && <AuditLog key={visit} onError={onError} />}
         </main>
       </div>
-      {stopping && run !== null && (
+      {stopping !== null && (
         <StopDialog
-          run={run}
+          run={stopping}
+          ended={run?.runId !== stopping.runId}
           onError={onError}
           onClose={() => {
-            setStopping(false);
+            setStopping(null);
           }}
         />
       )}

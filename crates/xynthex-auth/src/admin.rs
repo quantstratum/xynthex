@@ -392,6 +392,7 @@ pub(crate) fn router(state: AppState) -> Router<AppState> {
         .route("/auth/admin/state", get(admin_venue::state))
         .route("/auth/admin/accounts/{account}", get(admin_venue::account))
         .route("/auth/admin/run/speed", post(admin_venue::speed))
+        .route("/auth/admin/session/active", post(stay_active))
         .route("/auth/admin/run/stop", post(admin_venue::stop))
         .route(
             "/auth/admin/roster",
@@ -648,6 +649,15 @@ async fn sign_in(
 async fn read_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match any_session(&state, &headers, false) {
         Ok((_, s)) => Json(session_view(&s.admin, s.expires_at)).into_response(),
+        Err(r) => *r,
+    }
+}
+
+/// `POST /auth/admin/session/active`: somebody uses the open page. What it
+/// reads by itself is no activity, so it says so when there is some.
+async fn stay_active(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match require_admin(&state, &headers) {
+        Ok(_) => Json(json!({ "active": true })).into_response(),
         Err(r) => *r,
     }
 }

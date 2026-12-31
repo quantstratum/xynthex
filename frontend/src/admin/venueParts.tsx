@@ -78,6 +78,13 @@ export function NoRun() {
   );
 }
 
+/** Over the figures of the last run while there is none. */
+export const BetweenRuns = ({ figures }: { figures: boolean }) => (
+  <p role="status" className={`${ui.notice} ${styles.flat}`}>
+    {`Between two runs${figures ? ': these are the last figures' : ''}. The next run opens by itself.`}
+  </p>
+);
+
 const tone = (sign: number) =>
   sign > 0 ? (ui.buy ?? '') : sign < 0 ? (ui.sell ?? '') : (ui.secondary ?? '');
 

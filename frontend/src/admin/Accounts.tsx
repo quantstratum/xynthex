@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
 import { grouped, messageOf, utc } from './api';
@@ -8,6 +8,7 @@ import {
   count,
   money,
   readAccount,
+  targetOf,
   xyz,
   type Account,
   type AccountDetail,
@@ -15,7 +16,7 @@ import {
   type User,
   type VenueState,
 } from './venue';
-import { Facts, Net, Pnl, StateBadge, VenueHead, WithVenue } from './venueParts';
+import { BetweenRuns, Facts, Net, Pnl, StateBadge, VenueHead, WithVenue } from './venueParts';
 import styles from './Admin.module.css';
 
 const PANEL = 'accounts-panel';
@@ -74,12 +75,15 @@ export function Accounts({ live, onError }: { live: Live; onError: (e: unknown) 
   return (
     <>
       <VenueHead title="Accounts" live={live} />
-      <WithVenue live={live}>{(r) => <Body state={r.now} at={r.at} onError={onError} />}</WithVenue>
+      <WithVenue live={live}>
+        {(r) => <Between state={r.now} at={r.at} onError={onError} />}
+      </WithVenue>
     </>
   );
 }
 
-function Body({
+/** Between two runs the last one's figures stay, and it says so. */
+function Between({
   state,
   at,
   onError,
@@ -88,11 +92,51 @@ function Body({
   at: number;
   onError: (e: unknown) => boolean;
 }) {
-  const [tab, setTab] = useState<Tab>('all');
-  const [search, setSearch] = useState('');
-  const [limit, setLimit] = useState(PAGE);
-  const [chosen, setChosen] = useState<number | null>(null);
+  const [last, setLast] = useState(state.venue);
+  if (state.venue !== null && state.venue !== last) setLast(state.venue);
+  const over = state.venue === null;
+  return (
+    <>
+      {over && <BetweenRuns figures={last !== null} />}
+      <Body
+        state={over ? { ...state, venue: last } : state}
+        over={over}
+        at={at}
+        onError={onError}
+      />
+    </>
+  );
+}
+
+function Body({
+  state,
+  over,
+  at,
+  onError,
+}: {
+  state: VenueState;
+  /** No run is live. */
+  over: boolean;
+  at: number;
+  onError: (e: unknown) => boolean;
+}) {
   const all = rowsOf(state);
+  const [tab, setTab] = useState<Tab>('all');
+  // Opened from an alert, on the account it is about: "#accounts/100001".
+  const [first] = useState(() => targetOf(location.hash));
+  const [search, setSearch] = useState(first ?? '');
+  const [limit, setLimit] = useState(PAGE);
+  const [chosen, setChosen] = useState<number | null>(
+    () => all.find((r) => String(r.id) === first)?.id ?? null,
+  );
+  const rows = useRef<HTMLTableSectionElement>(null);
+  /** The first row "Show more" brings, which the focus goes to. */
+  const firstNew = useRef<number | null>(null);
+  useEffect(() => {
+    const at = firstNew.current;
+    firstNew.current = null;
+    if (at !== null) rows.current?.rows[at]?.querySelector('button')?.focus();
+  }, [limit]);
   const wanted = search.trim();
   const found = all.filter((r) => inTab(r, tab) && String(r.id).includes(wanted));
   const open = all.find((r) => r.id === chosen);
@@ -158,7 +202,7 @@ function Body({
                   <th>Last seen</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={rows}>
                 {found.slice(0, limit).map((r) => (
                   <tr key={r.id} data-chosen={r.id === chosen || undefined}>
                     <td className={ui.text}>
@@ -177,7 +221,7 @@ function Body({
                     <td className={ui.text}>{typeText(r.user)}</td>
                     <td className={ui.text}>
                       {r.account === undefined ? (
-                        <span className={ui.badge}>Not in this run</span>
+                        <span className={ui.badge}>{over ? 'No run' : 'Not in this run'}</span>
                       ) : (
                         <StateBadge of={r.account} />
                       )}
@@ -209,7 +253,8 @@ function Body({
                 type="button"
                 className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
                 onClick={() => {
-                  setLimit((n) => n + PAGE);
+                  firstNew.current = limit;
+                  setLimit(limit + PAGE);
                 }}
               >
                 Show more
@@ -222,6 +267,7 @@ function Body({
         <AccountDrawer
           key={open.id}
           row={open}
+          over={over}
           at={at}
           onError={onError}
           onClose={() => {
@@ -235,11 +281,14 @@ function Body({
 
 function AccountDrawer({
   row,
+  over,
   at,
   onError,
   onClose,
 }: {
   row: Row;
+  /** No run is live. */
+  over: boolean;
   /** The reading's instant: the positions are read again with each one. */
   at: number;
   onError: (e: unknown) => boolean;
@@ -250,7 +299,7 @@ function AccountDrawer({
   const [detail, setDetail] = useState<AccountDetail | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
-    if (!here) return;
+    if (!here || over) return;
     let current = true;
     readAccount(id).then(
       (d) => {
@@ -265,7 +314,7 @@ function AccountDrawer({
     return () => {
       current = false;
     };
-  }, [id, here, at, onError]);
+  }, [id, here, over, at, onError]);
   const about = [
     typeText(user),
     ...(user === null
@@ -276,7 +325,9 @@ function AccountDrawer({
     <Drawer title={String(id)} caption={about.join(' · ')} onClose={onClose}>
       {account === undefined ? (
         <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
-          This account is not in this run. It joins when its owner opens the exchange.
+          {over
+            ? 'No run is live now.'
+            : 'This account is not in this run. It joins when its owner opens the exchange.'}
         </p>
       ) : (
         <>
@@ -293,6 +344,11 @@ function AccountDrawer({
             ]}
           />
           <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Positions, XYZ</h3>
+          {detail !== null && failed !== null && (
+            <p role="alert" className={`${ui.caption} ${styles.warn} ${styles.flat}`}>
+              {`Not updating: these are the last ones read. ${failed}`}
+            </p>
+          )}
           {detail === null ? (
             <p
               className={`${ui.caption} ${ui.muted} ${styles.flat}`}

@@ -232,7 +232,7 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                     <td className={ui.text} data-label="By">
                       {e.by}
                     </td>
-                    <td className={ui.text} data-label="Action">
+                    <td className={`${ui.text} ${styles.wrap}`} data-label="Action">
                       {e.target === '' ? e.action : `${e.action} · ${e.target}`}
                     </td>
                     <td

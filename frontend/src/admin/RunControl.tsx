@@ -59,19 +59,24 @@ function Body({
   onStop: () => void;
 }) {
   // The speed asked for, until the run says it.
-  const [asked, setAsked] = useState<{ readonly runId: string; readonly k: string } | null>(null);
+  const [asked, setAsked] = useState<{
+    readonly runId: string;
+    readonly k: string;
+    /** The speed shown then: once it is another, that is the answer. */
+    readonly from: string | null;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const on = run.phase === 'live';
   const now = run.k === undefined ? null : shown(run.k);
-  const waiting = asked?.runId === run.runId && shown(asked.k) !== now ? asked.k : null;
+  const waiting = asked?.runId === run.runId && now === asked.from ? asked.k : null;
   const choose = async (k: string) => {
     if (busy || !on || shown(k) === now) return;
     setBusy(true);
     setFailed(null);
     try {
       await setSpeed(k);
-      setAsked({ runId: run.runId, k });
+      setAsked({ runId: run.runId, k, from: now });
     } catch (e) {
       if (!onError(e)) setFailed(messageOf(e));
     } finally {
@@ -83,20 +88,22 @@ function Body({
       <div className={styles.pair}>
         <section className={styles.panel}>
           <h2 className={`${ui.heading} ${styles.cardTitle}`}>Speed</h2>
-          <div role="group" aria-label="Speed" className={`${ui.segment} ${styles.note}`}>
-            {SPEEDS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                className={ui.segmentTab}
-                aria-pressed={shown(k) === now}
-                disabled={!on}
-                aria-disabled={busy}
-                onClick={() => void choose(k)}
-              >
-                {shown(k)}
-              </button>
-            ))}
+          <div className={styles.note}>
+            <div role="group" aria-label="Speed" className={ui.segment}>
+              {SPEEDS.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={ui.segmentTab}
+                  aria-pressed={shown(k) === now}
+                  disabled={!on}
+                  aria-disabled={busy}
+                  onClick={() => void choose(k)}
+                >
+                  {shown(k)}
+                </button>
+              ))}
+            </div>
           </div>
           <div role="status">
             {waiting !== null && (
@@ -162,21 +169,25 @@ function Body({
 /** Asks before the run ends for everyone. */
 export function StopDialog({
   run,
+  ended,
   onClose,
   onError,
 }: {
+  /** The run it was opened for. */
   run: Run;
+  /** That run is no longer the one under way. */
+  ended: boolean;
   onClose: () => void;
   onError: (e: unknown) => boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const stop = async () => {
-    if (busy) return;
+    if (busy || ended) return;
     setBusy(true);
     setFailed(null);
     try {
-      await stopRun();
+      await stopRun(run.runId);
       onClose();
     } catch (e) {
       setBusy(false);
@@ -189,9 +200,9 @@ export function StopDialog({
         It ends now for everyone connected. Resting orders and triggers are cancelled; balances and
         positions stay. The next run opens by itself.
       </p>
-      {failed !== null && (
+      {(ended || failed !== null) && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
-          {`The run was not stopped. ${failed}`}
+          {ended ? 'This run has already ended.' : `The run was not stopped. ${failed ?? ''}`}
         </p>
       )}
       <div className={`${ui.dialogActions} ${styles.actions}`}>
@@ -201,13 +212,13 @@ export function StopDialog({
           className={`${ui.button} ${ui.secondaryButton}`}
           onClick={onClose}
         >
-          Cancel
+          {ended ? 'Close' : 'Cancel'}
         </button>
         <button
           type="button"
           className={`${ui.button} ${ui.dangerButton}`}
-          aria-disabled={busy}
-          data-shut={busy || undefined}
+          aria-disabled={busy || ended}
+          data-shut={busy || ended || undefined}
           onClick={() => void stop()}
         >
           {busy ? 'Stopping…' : 'Stop run'}

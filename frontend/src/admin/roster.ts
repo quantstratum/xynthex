@@ -1,6 +1,14 @@
 // The roster of actors (crates/xynthex-scenarios/src/roster.rs): what the
 // next runs start with, and the fields an administrator changes.
-import { groupThousands, shiftPoint, wholeNumber } from '../units';
+import {
+  exact,
+  exactAdd,
+  groupThousands,
+  publishedFromWire,
+  shiftPoint,
+  showExact,
+  wholeNumber,
+} from '../units';
 import { call } from './api';
 import { byValue, type Actor, type Family } from './venue';
 
@@ -233,7 +241,11 @@ export function parse(
   f: Field,
   typed: string,
 ): { readonly value: string | number } | { readonly problem: string } {
-  const text = typed.replace(/[,\s]/g, '');
+  const near = typed.trim();
+  // A comma only parts thousands: "0,7" is not 07.
+  if (near.includes(',') && !/^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(near))
+    return { problem: 'Use a point for decimals' };
+  const text = near.replaceAll(',', '');
   const range = `From ${grouped(f.min)} to ${withUnit(f.max, f)}`;
   if (!/^\d{1,12}(\.\d{1,9})?$/.test(text)) return { problem: range };
   if (byValue(f.min, text) < 0 || byValue(text, f.max) < 0) return { problem: range };
@@ -241,6 +253,76 @@ export function parse(
   if (f.decimal) return { value: kept };
   const whole = wholeNumber(kept);
   return whole === null ? { problem: 'Fewer decimals' } : { value: whole };
+}
+
+const numberAt = (c: Config, key: string) => {
+  const v = c[key];
+  return typeof v === 'number' ? v : 0;
+};
+const textAt = (c: Config, key: string) => {
+  const v = c[key];
+  return typeof v === 'string' ? v : '0';
+};
+
+/** The half spread of the maker each book always has (rfull.rs `LIQUID`). */
+const BASE_SPREAD = '0.0001';
+/** The half spreads the other active makers of the same book have. */
+const spreadsOf = (roster: Roster, c: Config, but: string | null) => [
+  BASE_SPREAD,
+  ...roster.actors
+    .filter((e) => e.enabled && e.id !== but && e.actor.type === 'maker' && e.actor.book === c.book)
+    .map((e) => textAt(e.actor, 'halfSpread')),
+];
+const hasSpread = (all: readonly string[], spread: string) =>
+  all.some((s) => byValue(s, spread) === 0);
+
+/** `c` with a half spread nobody has: a book takes no two makers with the same one. */
+export function withFreeSpread(roster: Roster, c: Config): Config {
+  if (c.type !== 'maker') return c;
+  const taken = spreadsOf(roster, c, null);
+  let spread = textAt(c, 'halfSpread');
+  while (hasSpread(taken, spread))
+    spread = shiftPoint(
+      showExact(exactAdd(exact(publishedFromWire(spread)), exact(publishedFromWire('0.00001'))), 9),
+      0,
+    );
+  return withValue(c, 'halfSpread', spread);
+}
+
+/**
+ * What the service refuses of parameters that are right one by one, by the
+ * key of the field to change (roster.rs, rfull.rs and takers.rs).
+ */
+export function conflictsOf(
+  roster: Roster,
+  c: Config,
+  but: string | null,
+): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  const above = (key: string, floor: string, why: string) => {
+    if (key in c && floor in c && numberAt(c, key) < numberAt(c, floor)) out.set(key, why);
+  };
+  above('maxLots', 'minLots', 'At least the smallest order');
+  above('maxPosition', 'maxLots', 'At least the largest order');
+  if (c.type === 'value' && numberAt(c, 'exitBps') >= numberAt(c, 'thresholdBps'))
+    out.set('exitBps', 'Under the threshold');
+  if (c.type === 'retail' && numberAt(c, 'spot') === 0 && numberAt(c, 'perpetual') === 0)
+    out.set('spot', 'Spot or the perpetual needs a weight');
+  if ('package' in c && !/^\d+(\.\d0*)?$/.test(textAt(c, 'package')))
+    out.set('package', 'In steps of 0.1');
+  if (c.type === 'maker') {
+    const n = numberAt(c, 'levels');
+    const side = n * numberAt(c, 'size') + (numberAt(c, 'sizeStep') * n * (n - 1)) / 2;
+    if (side > numberAt(c, 'limit'))
+      out.set('limit', `At least one whole side: ${grouped(String(side))} lots`);
+    if (numberAt(c, 'refillNs') % 1_000_000 !== 0) out.set('refillNs', 'Whole milliseconds');
+    const spread = textAt(c, 'halfSpread');
+    if (byValue(textAt(c, 'requoteMove'), spread) <= 0)
+      out.set('requoteMove', 'Under the half spread');
+    if (hasSpread(spreadsOf(roster, c, but), spread))
+      out.set('halfSpread', 'Another one of this book has it');
+  }
+  return out;
 }
 
 // ----- the actors of the page -----
@@ -260,7 +342,7 @@ export interface Line {
   readonly change: string | null;
 }
 
-function bookOf(c: Config): string {
+export function bookOf(c: Config): string {
   const choice = CHOICES[c.type];
   if (choice !== undefined) {
     const label = choice.options.find((o) => o.value === c[choice.key])?.label ?? '—';

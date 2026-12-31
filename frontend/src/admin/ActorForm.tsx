@@ -1,16 +1,18 @@
-import { useId, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '../ui/Icon';
 import ui from '../ui/ui.module.css';
 import { messageOf } from './api';
 import { onSubmit, TextField } from './parts';
 import {
   CHOICES,
+  conflictsOf,
   FIELDS,
   freeNames,
   parse,
   RELATIONS,
   shownOf,
   TYPES,
+  withFreeSpread,
   withUnit,
   withValue,
   type ActorType,
@@ -63,8 +65,12 @@ function Select({
   );
 }
 
-/** The parameters of an actor: one of the roster, or a new one like `of`. */
-export function ActorForm({
+/**
+ * The parameters of an actor: one of the roster, or a new one like `of`. What
+ * is typed is kept apart from `of`, so it outlives a roster read again. The
+ * page's readings do not draw it again: a list open in it stays open.
+ */
+export const ActorForm = memo(function ActorForm({
   of,
   isNew,
   roster,
@@ -80,13 +86,30 @@ export function ActorForm({
   onCancel: () => void;
   onError: (e: unknown) => boolean;
 }) {
-  const [name, setName] = useState(of.name);
-  const [config, setConfig] = useState<Config>(of.actor);
+  const [named, setNamed] = useState<string | null>(null);
+  const [start, setStart] = useState<Config>(of.actor);
+  const [edits, setEdits] = useState<ReadonlyMap<string, unknown>>(new Map());
   const [typed, setTyped] = useState<ReadonlyMap<string, string>>(new Map());
   const [copies, setCopies] = useState('1');
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const form = useRef<HTMLFormElement>(null);
+  /** Times it was sent with something wrong in it: the focus goes there. */
+  const [wrong, setWrong] = useState(0);
+  useEffect(() => {
+    if (wrong > 0) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [wrong]);
+  const chosen = Array.from(edits).reduce(
+    (c, [key, v]) => withValue(c, key, v),
+    isNew ? start : of.actor,
+  );
+  const config = isNew ? withFreeSpread(roster, chosen) : chosen;
+  // Until it is typed, a new actor's name follows its type and its book.
+  const name = named ?? (isNew ? (freeNames(roster, config, 1)[0] ?? '') : of.name);
+  const put = (key: string, v: unknown) => {
+    setEdits((was) => new Map(was).set(key, v));
+  };
   const fields = FIELDS[config.type];
   const choice = CHOICES[config.type];
   const relations = Array.isArray(config.relations) ? (config.relations as unknown[]) : [];
@@ -108,16 +131,25 @@ export function ActorForm({
   const countProblem = 'problem' in count ? count.problem : null;
   const relationProblem =
     config.type === 'relation' && relations.length === 0 ? 'Choose at least one' : null;
-  const edited =
-    isNew || name !== of.name || config !== of.actor || read.some((r) => r.parsed !== null);
+  const edited = isNew || name !== of.name || edits.size > 0 || read.some((r) => r.parsed !== null);
 
   const reset = (actor: Config) => {
-    setConfig(actor);
+    setStart(actor);
+    setEdits(new Map());
     setTyped(new Map());
     setChecked(false);
     setFailed(null);
-    setName(freeNames(roster, actor, 1)[0] ?? '');
+    setCopies('1');
   };
+  const actor = read.reduce(
+    (c, r) =>
+      r.parsed !== null && 'value' in r.parsed ? withValue(c, r.f.key, r.parsed.value) : c,
+    config,
+  );
+  // Between fields, once each is right.
+  const conflicts = read.some((r) => problemOf(r) !== null)
+    ? new Map<string, string>()
+    : conflictsOf(roster, actor, isNew ? null : of.id);
 
   const save = async () => {
     if (busy || !edited) return;
@@ -127,14 +159,12 @@ export function ActorForm({
       read.some((r) => problemOf(r) !== null) ||
       nameProblem !== null ||
       countProblem !== null ||
-      relationProblem !== null
-    )
+      relationProblem !== null ||
+      conflicts.size > 0
+    ) {
+      setWrong((n) => n + 1);
       return;
-    const actor = read.reduce(
-      (c, r) =>
-        r.parsed !== null && 'value' in r.parsed ? withValue(c, r.f.key, r.parsed.value) : c,
-      config,
-    );
+    }
     const n = 'value' in count && typeof count.value === 'number' ? count.value : 1;
     const names = many ? freeNames(roster, actor, n) : [name];
     const ids = many ? names : freeNames(roster, actor, 1);
@@ -159,7 +189,7 @@ export function ActorForm({
   };
 
   return (
-    <form className={styles.form} noValidate onSubmit={onSubmit(save)}>
+    <form ref={form} className={styles.form} noValidate onSubmit={onSubmit(save)}>
       {isNew && (
         <Select
           label="Type"
@@ -177,18 +207,21 @@ export function ActorForm({
           options={choice.options}
           value={config[choice.key]}
           onValue={(v) => {
-            const next = withValue(config, choice.key, v);
-            setConfig(next);
-            if (isNew) setName(freeNames(roster, next, 1)[0] ?? '');
+            put(choice.key, v);
           }}
         />
+      )}
+      {isNew && config.type === 'maker' && (
+        <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+          Options are not in the list: they have one market maker, which every run has.
+        </p>
       )}
       {!many && (
         <TextField
           label="Name"
           value={name}
           error={checked ? nameProblem : null}
-          onValue={setName}
+          onValue={setNamed}
           autoComplete="off"
         />
       )}
@@ -211,11 +244,12 @@ export function ActorForm({
               <input
                 type="checkbox"
                 checked={relations.includes(r.id)}
+                aria-invalid={checked && relationProblem !== null}
                 onChange={(e) => {
                   const has = RELATIONS.map((x) => x.id).filter((id) =>
                     id === r.id ? e.target.checked : relations.includes(id),
                   );
-                  setConfig(withValue(config, 'relations', has));
+                  put('relations', has);
                 }}
               />
               {r.label}
@@ -236,7 +270,7 @@ export function ActorForm({
             unit={r.f.unit}
             was={!isNew && r.parsed !== null ? withUnit(shownOf(of.actor, r.f), r.f) : null}
             value={r.text}
-            error={problemOf(r)}
+            error={problemOf(r) ?? (checked ? (conflicts.get(r.f.key) ?? null) : null)}
             onValue={(v) => {
               setTyped((t) => new Map(t).set(r.f.key, v));
             }}
@@ -267,7 +301,7 @@ export function ActorForm({
       </div>
     </form>
   );
-}
+});
 
 function NumberField({
   label,

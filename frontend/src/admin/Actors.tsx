@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
 import { ActorForm } from './ActorForm';
@@ -6,6 +6,7 @@ import { AdminError, grouped, messageOf } from './api';
 import { Drawer } from './Drawer';
 import { Dialog } from './parts';
 import {
+  bookOf,
   freeNames,
   linesOf,
   readRoster,
@@ -18,6 +19,7 @@ import {
 import {
   accountsOf,
   count,
+  targetOf,
   paramText,
   FAMILIES,
   timeLeft,
@@ -28,22 +30,35 @@ import {
   type Run,
   type Venue,
 } from './venue';
-import { Facts, Net, NoRun, Pnl, StateBadge, VenueHead, WithVenue } from './venueParts';
+import {
+  BetweenRuns,
+  Facts,
+  Net,
+  NoRun,
+  Pnl,
+  StateBadge,
+  VenueHead,
+  WithVenue,
+} from './venueParts';
 import styles from './Admin.module.css';
 
 const PANEL = 'actors-panel';
 
 /** The books a family's actors can be narrowed to, by the words of `book`. */
-const BOOKS: readonly { readonly label: string; readonly has: (a: Line) => boolean }[] = [
+const BOOKS: readonly { readonly label: string; readonly has: (book: string) => boolean }[] = [
   { label: 'All', has: () => true },
-  { label: 'Spot', has: (a) => /spot/i.test(a.book) },
-  { label: 'Futures', has: (a) => /future/i.test(a.book) },
-  { label: 'Perp', has: (a) => /perp/i.test(a.book) },
-  { label: 'Options', has: (a) => /option/i.test(a.book) },
+  { label: 'Spot', has: (b) => /spot/i.test(b) },
+  { label: 'Futures', has: (b) => /future/i.test(b) },
+  { label: 'Perp', has: (b) => /perp/i.test(b) },
+  { label: 'Options', has: (b) => /option/i.test(b) },
 ];
 
 export function Actors({ live, onError }: { live: Live; onError: (e: unknown) => boolean }) {
-  const venue = live.reading?.now.venue ?? null;
+  const now = live.reading?.now.venue ?? null;
+  // Between two runs the last one stays on screen, with what is being typed.
+  const [last, setLast] = useState(now);
+  if (now !== null && now !== last) setLast(now);
+  const venue = now ?? last;
   return live.reading === null || venue === null ? (
     <>
       <VenueHead title="Actors" live={live} />
@@ -53,6 +68,7 @@ export function Actors({ live, onError }: { live: Live; onError: (e: unknown) =>
     <Body
       live={live}
       venue={venue}
+      over={now === null}
       run={live.reading.now.run}
       at={live.reading.at}
       onError={onError}
@@ -61,40 +77,59 @@ export function Actors({ live, onError }: { live: Live; onError: (e: unknown) =>
 }
 
 type Open =
-  | { readonly kind: 'line'; readonly key: string }
+  | { readonly kind: 'line'; readonly key: string; readonly entry: string | null }
   | { readonly kind: 'new'; readonly of: Entry }
   | { readonly kind: 'remove'; readonly ids: readonly string[] }
   | { readonly kind: 'factory' };
 
+/** The entry of the roster a line is of, also once it is removed. */
+const entryOf = (a: Line) => a.entry?.id ?? a.actor?.entry ?? null;
+
 function Body({
   live,
   venue,
+  over,
   run,
   at,
   onError,
 }: {
   live: Live;
   venue: Venue;
+  /** The run of `venue` ended and the next one is not there yet. */
+  over: boolean;
   run: Run | null;
   at: number;
   onError: (e: unknown) => boolean;
 }) {
-  const [family, setFamily] = useState<Family>('marketMaker');
+  // Opened from an alert, on the actor it is about: "#actors/1001".
+  const [first] = useState(() => {
+    const id = targetOf(location.hash);
+    return venue.actors.find((a) => String(a.id) === id);
+  });
+  const [family, setFamily] = useState<Family>(first?.family ?? 'marketMaker');
   const [book, setBook] = useState('All');
-  const [open, setOpen] = useState<Open | null>(null);
+  const [open, setOpen] = useState<Open | null>(
+    first === undefined
+      ? null
+      : { kind: 'line', key: String(first.id), entry: first.entry ?? null },
+  );
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   // The roster and the run it was read in: another run has another.
   const [kept, setKept] = useState<{ readonly runId: string; readonly of: Roster } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const said = useRef<HTMLParagraphElement>(null);
   const { runId } = venue;
+  // Another run: the roster is read again, and the last one is used meanwhile.
+  const stale = kept?.runId !== runId;
 
   const load = useCallback(
     () =>
       readRoster().then(
         (of) => {
-          setKept({ runId, of });
+          // One saved in the meantime is newer.
+          setKept((was) => (was?.runId === runId ? was : { runId, of }));
           setFailed(null);
         },
         (e: unknown) => {
@@ -103,48 +138,83 @@ function Body({
       ),
     [onError, runId],
   );
+  // Again with each reading, until it answers.
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (stale && !over) void load();
+  }, [load, stale, over, at]);
+  // The button that did it may be gone, and the focus with it.
+  useEffect(() => {
+    if (notice !== null && document.activeElement === document.body) said.current?.focus();
+  }, [notice]);
 
-  const roster = kept?.runId === runId ? kept.of : null;
+  const roster = kept?.of ?? null;
   const accounts = accountsOf(venue);
-  const lines = linesOf(venue.actors, roster);
+  // What an older roster says of this run's changes is not so.
+  const lines = linesOf(venue.actors, roster).map((a) => (stale ? { ...a, change: null } : a));
   const inFamily = lines.filter((a) => a.family === family);
   const has = BOOKS.find((b) => b.label === book)?.has ?? (() => true);
-  const shown = inFamily.filter(has);
-  const chosen = open?.kind === 'line' ? shown.find((a) => a.key === open.key) : undefined;
+  const shown = inFamily.filter((a) => has(a.book));
+  // By its entry: the accounts of the next run may be numbered otherwise.
+  const same = open?.kind === 'line' ? shown.filter((a) => entryOf(a) === open.entry) : [];
+  const chosen =
+    open?.kind === 'line'
+      ? (same.find((a) => a.key === open.key) ?? (open.entry === null ? undefined : same[0]))
+      : undefined;
   const entries = (roster?.actors ?? []).filter((e) => picked.has(e.id));
-  const changes = new Set(
-    lines.filter((a) => a.change !== null).map((a) => a.entry?.id ?? a.actor?.entry ?? a.key),
-  ).size;
+  const changes = new Set(lines.filter((a) => a.change !== null).map((a) => entryOf(a) ?? a.key))
+    .size;
   const left = run === null ? null : timeLeft(run, at);
-  const close = () => {
+  const close = useCallback(() => {
     setOpen(null);
-  };
+  }, []);
+  const editing = open?.kind === 'line' ? open.entry : null;
 
   /** Keeps `actors`; throws what went wrong. */
-  const save = async (actors: readonly Entry[] | null, said: string) => {
-    if (roster === null) return;
-    setNotice(null);
-    try {
-      const of = await saveRoster(roster.revision, actors);
-      setKept({ runId, of });
-    } catch (e) {
-      // Another administrator was faster: what they saved, to start from it.
-      if (e instanceof AdminError && e.status === 409) {
-        await load();
-        throw new AdminError(
-          'Another administrator changed the actors. They are up to date now: try again.',
-          409,
-        );
+  const save = useCallback(
+    async (actors: readonly Entry[] | null, said: string) => {
+      if (roster === null) return;
+      setNotice(null);
+      try {
+        const of = await saveRoster(roster.revision, actors);
+        setKept({ runId, of });
+      } catch (e) {
+        // Another administrator was faster: what they saved, to start from it.
+        if (e instanceof AdminError && e.status === 409) {
+          const of = await readRoster().catch(() => null);
+          // Refused for another reason: no run is live.
+          if (of === null || of.revision === roster.revision) throw e;
+          setKept({ runId, of });
+          const gone = roster.actors.find((e) => e.id === editing);
+          if (gone !== undefined && !of.actors.some((x) => x.id === editing))
+            setNotice({
+              text: `Not saved. Another administrator removed ${gone.name}.`,
+              error: true,
+            });
+          throw new AdminError(
+            'Another administrator changed the actors. They are up to date now: try again.',
+            409,
+          );
+        }
+        throw e;
       }
-      throw e;
-    }
-    setPicked(new Set());
-    setOpen(null);
-    setNotice({ text: said, error: false });
-  };
+      setPicked(new Set());
+      setOpen(null);
+      setNotice({ text: said, error: false });
+    },
+    [roster, runId, editing],
+  );
+  /** Adds actors, and shows them. */
+  const add = useCallback(
+    async (actors: readonly Entry[], text: string) => {
+      await save(actors, text);
+      const made = actors.at(-1)?.actor;
+      const type = TYPES.find((t) => t.id === made?.type);
+      if (made === undefined || type === undefined) return;
+      setFamily(type.family);
+      setBook((was) => (BOOKS.find((b) => b.label === was)?.has(bookOf(made)) ? was : 'All'));
+    },
+    [save],
+  );
   /** A change from a button of the page: its failure goes to the notice. */
   const change = async (actors: readonly Entry[] | null, said: string) => {
     if (busy) return;
@@ -210,7 +280,9 @@ function Body({
             className={`${ui.button} ${ui.small}`}
             onClick={() => {
               const type = TYPES.find((t) => t.family === family);
-              const of = roster.factory.find((e) => e.actor.type === type?.id);
+              const some = roster.factory.filter((e) => e.actor.type === type?.id);
+              // Of the book on screen, when one of them is.
+              const of = some.find((e) => has(bookOf(e.actor))) ?? some[0];
               if (of !== undefined) setOpen(like(of));
             }}
           >
@@ -223,6 +295,7 @@ function Body({
           {`The saved actors are not in use: this run has the factory ones (${roster.problem}).`}
         </p>
       )}
+      {over && <BetweenRuns figures />}
       <div className={styles.split}>
         <section className={styles.panel} aria-label="Actors">
           <div className={ui.tabs} role="tablist" aria-label="Family" onKeyDown={onTabKeys}>
@@ -257,7 +330,7 @@ function Body({
                       setPicked(new Set());
                     }}
                   >
-                    {`${b.label} ${grouped(inFamily.filter(b.has).length)}`}
+                    {`${b.label} ${grouped(inFamily.filter((a) => b.has(a.book)).length)}`}
                   </button>
                 ))}
               </div>
@@ -319,17 +392,20 @@ function Body({
             <div role="status" className={styles.said}>
               {notice !== null && (
                 <p
+                  ref={said}
+                  tabIndex={-1}
                   className={`${ui.notice} ${notice.error ? ui.noticeError : styles.noticeOk} ${styles.flat}`}
                 >
                   {notice.text}
                 </p>
               )}
-              {changes > 0 && (
-                <p className={`${ui.caption} ${ui.secondary} ${styles.flat}`}>
-                  {`${String(changes)} ${changes === 1 ? 'change starts' : 'changes start'} with the next run${left === null ? '' : `, in ${left}`}.`}
-                </p>
-              )}
             </div>
+            {/* Not in the status: its time left would be read out every two seconds. */}
+            {changes > 0 && (
+              <p className={`${ui.caption} ${ui.secondary} ${styles.note}`}>
+                {`${String(changes)} ${changes === 1 ? 'change starts' : 'changes start'} with the next run${left === null ? '' : `, in ${left}`}.`}
+              </p>
+            )}
             {shown.length === 0 ? (
               <div className={styles.state}>
                 <div className={ui.heading}>No actors here</div>
@@ -375,7 +451,9 @@ function Body({
                         if (a.entry !== null) pick([a.entry.id], on);
                       }}
                       onOpen={() => {
-                        setOpen(a === chosen ? null : { kind: 'line', key: a.key });
+                        setOpen(
+                          a === chosen ? null : { kind: 'line', key: a.key, entry: entryOf(a) },
+                        );
                       }}
                     />
                   ))}
@@ -386,16 +464,16 @@ function Body({
               Net position adds futures, perpetual and options; XYZ held as spot is not in it.
               Trading PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
             </p>
-            {failed !== null && roster === null && (
+            {failed !== null && stale && (
               <p role="alert" className={`${ui.caption} ${styles.warn} ${styles.note}`}>
                 {`The actors cannot be changed now. ${failed}`}
               </p>
             )}
           </div>
         </section>
-        {chosen !== undefined && (
+        {open?.kind === 'line' && chosen !== undefined && (
           <LineDrawer
-            key={chosen.key}
+            key={open.key}
             of={chosen}
             account={chosen.actor === null ? undefined : accounts.get(chosen.actor.id)}
             roster={roster}
@@ -415,7 +493,7 @@ function Body({
               of={open.of}
               isNew
               roster={roster}
-              onSave={save}
+              onSave={add}
               onCancel={close}
               onError={onError}
             />
@@ -624,7 +702,7 @@ function LineDrawer({
             </p>
           )}
           <ActorForm
-            key={`${entry.id} ${roster.revision}`}
+            key={entry.id}
             of={entry}
             isNew={false}
             roster={roster}

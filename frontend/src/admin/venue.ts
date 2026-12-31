@@ -121,7 +121,10 @@ export interface AccountDetail {
 export const readVenue = () => call<VenueState>('GET', '/state');
 export const readAccount = (id: number) => call<AccountDetail>('GET', `/accounts/${String(id)}`);
 export const setSpeed = (speed: string) => call<unknown>('POST', '/run/speed', { speed });
-export const stopRun = () => call<unknown>('POST', '/run/stop');
+export const stopRun = (runId: string) => call<unknown>('POST', '/run/stop', { runId });
+
+/** What a link of the panel is about: "1001" of "#actors/1001". */
+export const targetOf = (hash: string): string | null => hash.split('/')[1] ?? null;
 
 /** How often the panel reads the venue. */
 export const EVERY_MS = 2_000;

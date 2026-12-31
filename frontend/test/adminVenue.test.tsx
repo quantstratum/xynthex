@@ -104,13 +104,17 @@ const state: VenueState = {
 /** A fake service; what it was sent, and its state, which a test may change. */
 function service(at: string, first: VenueState = state) {
   location.hash = at;
-  const it = { state: first, sent: [] as string[], refuse: null as string | null };
+  const it = { state: first, sent: [] as string[], refuse: null as string | null, active: 0 };
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init?: RequestInit) => {
       const path = url.replace('/auth/admin', '');
       const answer = (body: unknown, status = 200) =>
         Promise.resolve(new Response(JSON.stringify(body), { status }));
+      if (path === '/session/active') {
+        it.active += 1;
+        return answer({ active: true });
+      }
       if (init?.method === 'POST') {
         it.sent.push(`${path} ${typeof init.body === 'string' ? init.body : ''}`.trim());
         return it.refuse === null ? answer({ accepted: true }) : answer({ error: it.refuse }, 409);
@@ -261,7 +265,35 @@ describe('the control of the run', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
-    expect(s.sent).toEqual(['/run/stop', '/run/stop']);
+    const asked = '/run/stop {"runId":"194af656-0000"}';
+    expect(s.sent).toEqual([asked, asked]);
+  });
+
+  it('does not stop the run after the one it asked about', async () => {
+    const s = service('#overview');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('button', { name: 'Stop run…' }));
+    s.state = {
+      ...state,
+      run: { ...run, runId: 'bbbbbbbb-0000' },
+      venue: { ...venue, runId: 'bbbbbbbb-0000' },
+    };
+    const dialog = within(screen.getByRole('dialog', { name: 'Stop run 194af656?' }));
+    await dialog.findByText('This run has already ended.', {}, { timeout: 2 * EVERY_MS });
+    await u.click(dialog.getByRole('button', { name: 'Stop run' }));
+    expect(s.sent).toEqual([]);
+    await u.click(dialog.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('says that it is used, once a minute at most', async () => {
+    const s = service('#overview');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('link', { name: 'Accounts' }));
+    await u.click(screen.getByRole('link', { name: 'Overview' }));
+    expect(s.active).toBe(1);
   });
 });
 
