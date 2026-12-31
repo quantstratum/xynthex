@@ -35,7 +35,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Admin panel: while no run can use the saved actors, Actors says so, why and
   the way out, with the orders a second left to cut, and announces no change
   for the next run. "Needs attention" has it too, from `rosterProblem` in the
-  admin state. It ends when good ones are saved, not a run later (N236).
+  admin state. It ends when good ones are saved, not a run later (N236). An
+  actor at fault is named as saved and as in this run, with a link to it (N237),
+  and a file that does not read is said in a sentence of its own (N238).
 
 ## [1.2.113] - 2026-12-31
 

@@ -2154,7 +2154,10 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
             let state: serde_json::Value = serde_json::from_str(&body).unwrap();
             state.get("rosterProblem").cloned()
         };
-        assert_eq!(problem(), Some("it is damaged".into()));
+        let damaged = serde_json::json!({
+            "reason": "the file of the saved actors is damaged", "file": true
+        });
+        assert_eq!(problem(), Some(damaged));
         assert!(get(addr, path, None).0.contains(" 401 "));
         assert!(get(addr, path, Some("pw")).0.contains(" 403 "));
         let (_, body) = get(addr, path, Some("op-token"));

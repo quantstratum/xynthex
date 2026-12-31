@@ -391,6 +391,17 @@ function Body({
     setNotice(null);
     close();
   };
+  const fault = roster?.problem?.actor;
+  const whyNot =
+    roster === null || roster.problem === null ? ['', ''] : problemText(roster, roster.problem);
+  /** Opens the actor of the entry `id`, whichever family is on screen. */
+  const show = (id: string) => {
+    const line = lines.find((a) => entryOf(a) === id);
+    if (line === undefined) return;
+    if (line.family !== family) choose(line.family);
+    setBook('All');
+    setOpen({ kind: 'line', key: line.key, entry: id });
+  };
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
   const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
 
@@ -437,7 +448,22 @@ function Body({
       </VenueHead>
       {roster !== null && roster.problem !== null && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
-          {problemText(roster, roster.problem)}
+          {/* One child: the notice sets its own apart. */}
+          <span>
+            {whyNot[0]}
+            {fault !== undefined && (
+              <button
+                type="button"
+                className={styles.textLink}
+                onClick={() => {
+                  show(fault.id);
+                }}
+              >
+                {fault.name}
+              </button>
+            )}
+            {whyNot[1]}
+          </span>
         </p>
       )}
       {over && live.reading !== null && <BetweenRuns of={live.reading} figures />}

@@ -433,6 +433,21 @@ html:has(.chosen) {
   outline: 1.5px solid var(--focus-ring);
   outline-offset: 1px;
 }
+/* A name within a sentence that opens it. */
+.textLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.textLink:focus-visible {
+  outline: 1.5px solid var(--focus-ring);
+  outline-offset: 1px;
+}
 .table tr[data-chosen] {
   background: var(--accent-subtle);
 }

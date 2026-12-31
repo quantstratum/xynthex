@@ -11,8 +11,8 @@ import {
   wholeNumber,
   type Exact,
 } from '../units';
-import { call } from './api';
-import { byValue, type Actor, type Family } from './venue';
+import { call, sentence } from './api';
+import { alsoNamed, byValue, type Actor, type Family, type RosterProblem } from './venue';
 
 export type ActorType =
   | 'maker'
@@ -50,7 +50,7 @@ export interface Roster {
     readonly actors: readonly Entry[];
   };
   /** Why no run uses the saved actors, until others are saved. */
-  readonly problem: string | null;
+  readonly problem: RosterProblem | null;
   readonly limits: { readonly ordersPerSecond: number };
   /** An estimate for the next run; `base` is of the actors every run has. */
   readonly ordersPerSecond: { readonly all: number; readonly base: number };
@@ -603,24 +603,38 @@ function howToCut(roster: Roster, cut: number): string {
     : 'No family of actors sends that many: go back to factory settings.';
 }
 
-/** That no run uses the saved actors, why, and the way out. */
-export function problemText(roster: Roster, why: string): string {
-  // The saved ones did not read: those of the page are the factory ones.
-  if (roster.source === 'factory')
-    return `The saved actors cannot be used: ${why}. This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.`;
+/**
+ * That no run uses the saved actors, why, and the way out; the name of the
+ * actor at fault, when it is one, goes between the two texts.
+ */
+export function problemText(
+  roster: Roster,
+  { reason, file, actor }: RosterProblem,
+): readonly [before: string, after: string] {
+  const why = sentence(reason);
+  // Those of the page are the factory ones.
+  if (file === true)
+    return [
+      `${why} This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.`,
+      '',
+    ];
   const start =
     'No run will use the saved actors until this is fixed: this one has the factory ones.';
   const cut = toCut(roster);
   if (cut > 0) {
     const all = grouped(String(roster.ordersPerSecond.all));
     const most = grouped(String(roster.limits.ordersPerSecond));
-    return `${start} The saved ones would send about ${all} orders a second and the most is ${most}: ${grouped(String(cut))} too many. ${howToCut(roster, cut)}`;
+    return [
+      `${start} The saved ones would send about ${all} orders a second and the most is ${most}: ${grouped(String(cut))} too many. ${howToCut(roster, cut)}`,
+      '',
+    ];
   }
-  // By its name: its id is nowhere in the page.
-  const of = roster.actors.find((e) => why.startsWith(`${e.id}: `));
-  return of === undefined
-    ? `${start} The reason: ${why}. Change the actors, or go back to factory settings.`
-    : `${start} The reason is in ${of.name}: ${why.slice(of.id.length + 2)}. Change or remove it, or go back to factory settings.`;
+  return actor === undefined
+    ? [`${start} ${why} Change the actors, or go back to factory settings.`, '']
+    : [
+        `${start} The problem is in `,
+        `${alsoNamed(actor)}. ${why} Change or remove it, or go back to factory settings.`,
+      ];
 }
 
 /**

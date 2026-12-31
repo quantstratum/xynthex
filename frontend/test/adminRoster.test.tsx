@@ -706,9 +706,14 @@ describe('the page', () => {
 
   it('goes back to the factory actors, and says when the saved ones are not in use', async () => {
     // The saved ones did not read: the page has the factory ones already.
-    const it = page(roster(factory, { source: 'factory', problem: 'it is damaged' }));
+    const it = page(
+      roster(factory, {
+        source: 'factory',
+        problem: { reason: 'the file of the saved actors is damaged', file: true },
+      }),
+    );
     await screen.findByText(
-      'The saved actors cannot be used: it is damaged. This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.',
+      'The file of the saved actors is damaged. This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.',
     );
     await userEvent.click(screen.getByRole('button', { name: 'Factory settings…' }));
     const dialog = within(screen.getByRole('dialog'));
@@ -725,7 +730,7 @@ describe('the page', () => {
     const saved = [fast(2), fast(3), fast(4), entry('mm-fut-2', maker('future'), false)];
     const it = page(
       roster(saved, {
-        problem: 'all active actors together would send about 1,720 orders a second',
+        problem: { reason: 'all active actors together would send about 1,720 orders a second' },
         limits: { ordersPerSecond: 1550 },
         ordersPerSecond: { all: 1720, base: 1420 },
       }),
@@ -764,12 +769,12 @@ describe('the page', () => {
     const over = (list: readonly Entry[], all: number) =>
       problemText(
         roster(list, {
-          problem: 'too many',
+          problem: { reason: 'too many' },
           limits: { ordersPerSecond: 1500 },
           ordersPerSecond: { all, base: 1420 },
         }),
-        'too many',
-      );
+        { reason: 'too many' },
+      )[0];
     // 100 orders a second of the trader, and of a ladder.
     const trader = fast('retail-1', retail);
     const ladder = entry('mm-spot-2', withValue(maker('spot'), 'levels', 50));
@@ -779,15 +784,35 @@ describe('the page', () => {
     expect(over([trader, ladder], 1620)).toMatch(
       /No family of actors sends that many: go back to factory settings\.$/,
     );
-    // Another reason: the actor by its name, not by its id.
-    const named = { ...trader, id: 'x9', name: 'retail-7' };
-    const why = (problem: string) => problemText(roster([named], { problem }), problem);
-    expect(why('x9: name: another actor has it')).toMatch(
-      /The reason is in retail-7: name: another actor has it\. Change or remove it, or go back/,
+    const problem = { reason: 'two makers of one book' };
+    expect(problemText(roster([trader], { problem }), problem)[0]).toMatch(
+      /until this is fixed: .+ ones\. Two makers of one book\. Change the actors, or go back/,
     );
-    expect(why('two makers of one book')).toMatch(
-      /The reason: two makers of one book\. Change the actors, or go back/,
+  });
+
+  it('names the actor at fault as saved and as in this run, and opens it (N237)', async () => {
+    const saved = [{ ...entry('mm-spot-2', maker('spot')), name: 'qa-spot-dos' }];
+    const actor = { id: 'mm-spot-2', name: 'qa-spot-dos', running: 'mm-spot-2' };
+    page(roster(saved, { problem: { reason: 'the ladder: too deep', actor } }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(
+      /The problem is in qa-spot-dos, mm-spot-2 in this run\. The ladder: too deep\. Change or remove it, or go back to factory settings\.$/,
     );
+    // One sentence: the notice is a flex box, which would part it in columns.
+    expect(alert.childNodes).toHaveLength(1);
+    // From another family, with a book chosen in its own.
+    await userEvent.click(screen.getByRole('button', { name: /^Perp/ }));
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    const link = within(alert).getByRole('button', { name: 'qa-spot-dos' });
+    await userEvent.click(link);
+    expect(screen.getByRole('heading', { name: 'mm-spot-2' })).toBeDefined();
+    expect(screen.getByDisplayValue('qa-spot-dos')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(document.activeElement).toBe(link);
+    // On its own family too, with the filter of another book.
+    await userEvent.click(screen.getByRole('button', { name: /^Perp/ }));
+    await userEvent.click(link);
+    expect(screen.getByRole('heading', { name: 'mm-spot-2' })).toBeDefined();
   });
 
   it('brings what has the focus out from under the bar of the selection', async () => {

@@ -71,9 +71,11 @@ build is the factory roster.
   validate, the run starts with the factory roster and the panel says so: a
   roster never stops the venue from starting. The reason is `problem` in the
   answer of the roster and `rosterProblem` in `GET /api/v1/admin/state`, there
-  only while there is one, so the overview does not read the roster. It ends when
-  a roster is kept, not when the next run starts. A roster is judged whole: a
-  change that leaves it invalid is refused.
+  only while there is one: a `reason`, with `file` when the file did not read or
+  the `actor` at fault by its id, its name and the one it has in this run. So
+  the overview does not read the roster. It ends when a roster is kept, not when
+  the next run starts. A roster is judged whole: a change that leaves it invalid
+  is refused.
 - Drafts and named profiles (a saved population) are kept by `xynthex-auth`.
   Neither reaches `serve` until an administrator applies it.
 - A market maker of a future belongs to its place in the calendar (the first

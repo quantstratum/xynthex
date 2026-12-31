@@ -17,6 +17,7 @@ import {
   type History,
   type Liquidated,
   type Position,
+  type RosterProblem,
   type Run,
   type Venue,
   type VenueState,
@@ -700,13 +701,44 @@ describe('small rules', () => {
   });
   it('saved actors that no run uses are a warning that leads to them (N236)', () => {
     const calm = { ...venue, accounts: [] };
-    expect(alertsOf(run, { ...calm, rosterProblem: 'it is damaged' })).toEqual([
+    const has = {
+      id: 10_001,
+      name: 'mm-spot-2',
+      family: 'marketMaker',
+      kind: 'Linear',
+      book: 'XYZ spot',
+      params: [],
+      entry: 'mm-spot-2',
+    } as const;
+    const said = (rosterProblem: RosterProblem) =>
+      alertsOf(run, { ...calm, actors: [has], rosterProblem });
+    expect(said({ reason: 'the file of the saved actors is damaged', file: true })).toEqual([
       {
         bad: false,
         title: 'This run has the factory actors, not the saved ones',
-        why: 'No run will use the saved ones until this is fixed: it is damaged.',
+        why: 'The file of the saved actors is damaged. Save a change in Actors, or go back to factory settings.',
         href: '#actors',
         go: 'Open actors',
+      },
+    ]);
+    expect(said({ reason: 'more than 7 active makers' })[0]?.why).toBe(
+      'No run will use the saved ones until this is fixed. More than 7 active makers.',
+    );
+    // The one at fault by both names, and where it is (N237).
+    const actor = { id: 'mm-spot-2', name: 'qa-spot-dos', running: 'mm-spot-2' };
+    const reason = 'name: another actor has it';
+    expect(said({ reason, actor })).toMatchObject([
+      {
+        why: 'No run will use the saved ones until this is fixed. The problem is in qa-spot-dos, mm-spot-2 in this run. Name: another actor has it.',
+        href: '#actors/10001',
+        go: 'Open actor',
+      },
+    ]);
+    // One this run does not have has no account to open.
+    expect(said({ reason, actor: { id: 'x-9', name: 'x-9', running: null } })).toMatchObject([
+      {
+        why: 'No run will use the saved ones until this is fixed. The problem is in x-9. Name: another actor has it.',
+        href: '#actors',
       },
     ]);
   });
