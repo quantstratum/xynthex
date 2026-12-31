@@ -23,6 +23,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - A run with a market maker of several books writes version 21 of the manifest. Every other run writes what it wrote.
 - The half spread of a market maker on the options is of one maker only too.
+- Admin panel: "Net delta, XYZ" in the place of "Net position", in the table and in the detail of every account: each
+  option counts by its delta. A market maker that hedges shows its delta limit and its hedges beside it (N234).
+- Admin panel: the settings "Skew" and "Refill" of a market maker say what they do.
 - All the active actors together may send about 7,300 orders a second at most, by an estimate that the roster answer
   carries. The panel says it before it saves. A stored roster over it leaves the run with the actors of the build and a
   notice (P55).

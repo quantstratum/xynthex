@@ -245,6 +245,12 @@ html:has(.chosen) {
   overflow-wrap: anywhere;
   white-space: normal;
 }
+/* What an actor is, and its books: several go on in the next line. */
+.table .about {
+  min-width: 84px;
+  max-width: 200px;
+  white-space: normal;
+}
 .table .rowActions {
   padding-right: 12px;
   font-family: var(--font-ui);

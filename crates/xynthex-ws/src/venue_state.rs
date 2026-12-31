@@ -131,8 +131,14 @@ pub struct AccountLine {
     /// Its open positions in derivatives, each leg of its own when it is in
     /// hedge mode.
     pub positions: usize,
-    /// The sum of those positions in XYZ, signed.
+    /// Their net delta in XYZ, signed: an option counts by its delta at its
+    /// last mark, the others by their size. XYZ held is not in it; a market
+    /// maker that hedges has it as its agent does, with the spot it traded in
+    /// the run.
     pub net: Published,
+    /// The hedges it sent in the run; `null` for an account that is of no
+    /// market maker that hedges.
+    pub hedges: Option<Digits>,
     /// The positions, left out of the list of accounts.
     #[serde(skip)]
     pub lines: Vec<PositionLine>,

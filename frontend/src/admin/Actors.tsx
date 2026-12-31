@@ -21,6 +21,8 @@ import {
 import {
   accountsOf,
   count,
+  hedgeFacts,
+  hedgesIn,
   targetOf,
   paramText,
   FAMILIES,
@@ -516,7 +518,7 @@ function Body({
                     <th className={ui.text}>Book</th>
                     <th className={ui.text}>Status</th>
                     <th>Live orders</th>
-                    <th>Net position, XYZ</th>
+                    <th>Net delta, XYZ</th>
                     <th>Trading PnL, run</th>
                     <th>Volume, XYZ</th>
                   </tr>
@@ -623,8 +625,9 @@ function Body({
               </div>
             )}
             <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
-              Net position adds futures, perpetual and options; XYZ held as spot is not in it.
-              Trading PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
+              Net delta counts futures and the perpetual by their size and each option by its delta.
+              XYZ held as spot is not in it, but for what a market maker that hedges traded. Trading
+              PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
             </p>
             {failed !== null && stale && (
               <p role="alert" className={`${ui.caption} ${styles.warn} ${styles.note}`}>
@@ -842,8 +845,8 @@ function Row({
           {of.name}
         </button>
       </td>
-      <td className={`${ui.text} ${ui.secondary}`}>{of.kind}</td>
-      <td className={ui.text} data-label="Book">
+      <td className={`${ui.text} ${ui.secondary} ${styles.about}`}>{of.kind}</td>
+      <td className={`${ui.text} ${styles.about}`} data-label="Book">
         {of.book}
       </td>
       <td className={ui.text}>
@@ -860,7 +863,7 @@ function Row({
         )}
       </td>
       <td data-label="Live orders">{account === undefined ? '—' : count(account.openOrders)}</td>
-      <td data-label="Net position">{account === undefined ? '—' : <Net of={account.net} />}</td>
+      <td data-label="Net delta">{account === undefined ? '—' : <Net of={account.net} />}</td>
       <td data-label="PnL">{account === undefined ? '—' : <Pnl of={account.trading} />}</td>
       <td data-label="Volume">{account === undefined ? '—' : xyz(account.volume)}</td>
     </tr>
@@ -887,6 +890,7 @@ function LineDrawer({
   onError: (e: unknown) => boolean;
 }) {
   const { actor, entry } = of;
+  const hedges = hedgesIn(actor);
   const everyFuture = entry?.actor.type === 'maker' && entry.actor.book === 'future';
   return (
     <Drawer
@@ -894,6 +898,7 @@ function LineDrawer({
       caption={[
         of.kind,
         of.book,
+        ...(hedges === null ? [] : [hedges]),
         actor === null ? 'not in this run' : `account ${String(actor.id)}`,
       ].join(' · ')}
       onClose={onClose}
@@ -908,6 +913,8 @@ function LineDrawer({
                   ['Orders, run', count(account.orders)],
                   ['Rejected, run', count(account.rejected)],
                   ['Open positions', grouped(account.positions)],
+                  ['Net delta, XYZ', <Net key="net" of={account.net} />],
+                  ...hedgeFacts(actor, account),
                   ['Trading PnL, run', <Pnl key="pnl" of={account.trading} />],
                   ...liquidationFacts(account.liquidated),
                 ]

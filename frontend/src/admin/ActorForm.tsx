@@ -13,6 +13,7 @@ import {
   HEDGES,
   NEW_BOOKS,
   newDesk,
+  onlyOptions,
   parse,
   RELATIONS,
   SEVERAL,
@@ -286,13 +287,12 @@ export const ActorForm = memo(function ActorForm({
       {isNew && (
         <Select
           label="Type"
-          options={TYPES.map((t) => ({ value: t.id, label: t.label }))}
-          value={config.type}
+          options={TYPES.filter((t) => t.id !== 'desk').map((t) => ({
+            value: t.id,
+            label: t.label,
+          }))}
+          value={config.type === 'desk' ? 'maker' : config.type}
           onValue={(v) => {
-            if (v === 'desk') {
-              reset(newDesk(SEVERAL));
-              return;
-            }
             const like = roster.factory.find((e) => e.actor.type === (v as ActorType));
             if (like !== undefined) reset(like.actor);
           }}
@@ -302,13 +302,7 @@ export const ActorForm = memo(function ActorForm({
         <Select
           label="Book"
           options={NEW_BOOKS}
-          value={
-            config.type === 'maker'
-              ? config.book
-              : books.length === 1 && books[0] === 'option'
-                ? 'option'
-                : 'several'
-          }
+          value={config.type === 'maker' ? config.book : onlyOptions(books) ? 'option' : 'several'}
           onValue={(v) => {
             if (v === 'several' || v === 'option') {
               reset(newDesk(v === 'option' ? ['option'] : SEVERAL));
@@ -405,6 +399,7 @@ export const ActorForm = memo(function ActorForm({
                   key={r.f.key}
                   label={r.f.label}
                   unit={r.f.unit}
+                  hint={r.f.hint}
                   was={!isNew && r.parsed !== null ? withUnit(shownOf(of.actor, r.f), r.f) : null}
                   value={r.text}
                   error={problemOf(r) ?? (checked ? (conflicts.get(r.f.key) ?? null) : null)}
@@ -467,6 +462,7 @@ export const ActorForm = memo(function ActorForm({
 function NumberField({
   label,
   unit,
+  hint,
   was,
   value,
   error,
@@ -474,6 +470,7 @@ function NumberField({
 }: {
   label: string;
   unit: string;
+  hint: string | undefined;
   /** The value kept, when another is typed. */
   was: string | null;
   value: string;
@@ -494,7 +491,11 @@ function NumberField({
           autoComplete="off"
           value={value}
           aria-invalid={error !== null}
-          aria-describedby={[`${id}-unit`, error === null ? '' : `${id}-error`].join(' ').trim()}
+          aria-describedby={[
+            `${id}-unit`,
+            ...(hint === undefined ? [] : [`${id}-hint`]),
+            ...(error === null ? [] : [`${id}-error`]),
+          ].join(' ')}
           onChange={(e) => {
             onValue(e.target.value);
           }}
@@ -503,6 +504,11 @@ function NumberField({
           {unit}
         </span>
       </span>
+      {hint !== undefined && (
+        <span id={`${id}-hint`} className={`${ui.caption} ${ui.muted}`}>
+          {hint}
+        </span>
+      )}
       {error !== null && (
         <span id={`${id}-error`} className={`${ui.caption} ${ui.fieldError}`}>
           {error}

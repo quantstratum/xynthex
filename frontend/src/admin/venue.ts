@@ -81,7 +81,11 @@ export interface Account {
   /** In hedge mode each leg of a derivative is a position of its own. */
   readonly hedge: boolean;
   readonly positions: number;
+  /** The net delta of its positions, XYZ: an option counts by its delta. */
   readonly net: string;
+  /** Those it sent in the run; `null` for one that is of no market maker
+      that hedges. An exchange of an older release says nothing. */
+  readonly hedges?: string | null;
 }
 
 /** An open position, or one leg of it for an account in hedge mode. */
@@ -383,6 +387,41 @@ export const FAMILIES: readonly { readonly id: Family; readonly label: string }[
   { id: 'retail', label: 'Retail' },
   { id: 'taker', label: 'Other takers' },
 ];
+
+const paramOf = (actor: Actor, name: string) => actor.params.find((p) => p.name === name);
+/** Where a market maker hedges, as the exchange says it, in a sentence. */
+const HEDGES_IN: Readonly<Record<string, string>> = {
+  'XYZ spot': 'hedges in spot',
+  'XYZ-PERP': 'hedges in the perpetual',
+  'Nearest future': 'hedges in the nearest future',
+  None: 'does not hedge',
+};
+export const hedgesIn = (actor: Actor | null): string | null =>
+  HEDGES_IN[(actor === null ? undefined : paramOf(actor, 'Hedges in')?.value) ?? ''] ?? null;
+
+/** The most net delta a market maker of this run may have, what it hedges
+    past, and the hedges it sent; nothing for an actor without a limit. */
+export function hedgeFacts(
+  actor: Actor | undefined,
+  { hedges }: Account,
+): readonly (readonly [string, string])[] {
+  if (actor === undefined || hedges === undefined || hedges === null) return [];
+  const row = (label: string, name: string) => {
+    const p = paramOf(actor, name);
+    return p === undefined ? [] : [[label, paramText(p)] as const];
+  };
+  return [
+    ...row('Delta limit', 'Delta limit'),
+    ...row('Hedges past a delta of', 'Hedges past'),
+    ['Hedges, run', count(hedges)],
+  ];
+}
+
+/** What the net delta of an account counts. */
+export const netText = ({ hedges }: Account) =>
+  hedges === undefined || hedges === null
+    ? 'Net delta counts each option by its delta, and leaves out the XYZ held.'
+    : 'Net delta counts each option by its delta, and the spot traded in this run. It is what the limit and the hedges go by.';
 
 /** The accounts by number. */
 export const accountsOf = (v: Venue | null): ReadonlyMap<number, Account> =>

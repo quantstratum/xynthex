@@ -70,6 +70,8 @@ export interface Option {
 
 /** A field as shown; the service's value is `shown × 10^shift`. */
 export interface Field {
+  /** What it moves and which way, where the name does not say it. */
+  readonly hint?: string;
   /** The parameter, or `group.parameter`. */
   readonly key: string;
   readonly label: string;
@@ -90,6 +92,11 @@ const field = (
   shift = 0,
   decimal = false,
 ): Field => ({ key, label, unit, min, max, shift, decimal });
+
+const hinted = (f: Field, hint: string): Field => ({ ...f, hint });
+const REFILL = 'How long after a fill it puts back the orders that traded. 0: at once';
+const skewHint = (at: string) =>
+  `It lowers both quotes when it is long and raises them when it is short: by this much at ${at}`;
 
 const lots = [
   field('minLots', 'Smallest order', 'lots', '1', '1000000'),
@@ -127,15 +134,21 @@ const LINEAR = [
   field('linear.size', 'Size of a level', 'XYZ', '0.001', '1000', 0, true),
   field('linear.limit', 'Inventory limit a book', 'XYZ', '0.001', '1000', 0, true),
   field('linear.halfSpread', 'Half spread', 'bps', '0.01', '500', -4, true),
-  field('linear.skew', 'Skew at the delta limit', 'bps', '0', '500', -4, true),
+  hinted(
+    field('linear.skew', 'Skew at the delta limit', 'bps', '0', '500', -4, true),
+    skewHint('the delta limit'),
+  ),
   field('linear.requoteMove', 'Requote move', 'bps', '0', '500', -4, true),
-  field('linear.refillNs', 'Refill', 'ms', '0', '1000', 6),
+  hinted(field('linear.refillNs', 'Refill', 'ms', '0', '1000', 6), REFILL),
 ];
 const OPTIONS = [
   field('options.size', 'Size', 'lots', '1', '1000'),
   field('options.limit', 'Inventory limit a series', 'lots', '1', '1000'),
   field('options.halfSpread', 'Half spread', 'bps', '0.01', '5000', -4, true),
-  field('options.skew', 'Skew at the limits', 'bps', '0', '5000', -4, true),
+  hinted(
+    field('options.skew', 'Skew at the limits', 'bps', '0', '5000', -4, true),
+    skewHint('the limit of a series; the delta alone moves them half of the half spread at most'),
+  ),
   field('options.requoteMove', 'Requote move', 'bps', '0.01', '5000', -4, true),
   field('options.requoteNs', 'Requotes at least every', 's', '1', '60', 9),
 ];
@@ -153,10 +166,10 @@ export const FIELDS: Readonly<Record<ActorType, readonly Field[]>> = {
     field('size', 'Size', 'lots', '1', '1000000'),
     field('sizeStep', 'Size step', 'lots', '0', '1000'),
     field('halfSpread', 'Half spread', 'bps', '0.01', '500', -4, true),
-    field('skew', 'Skew', 'bps', '0', '500', -4, true),
+    hinted(field('skew', 'Skew', 'bps', '0', '500', -4, true), skewHint('the inventory limit')),
     field('limit', 'Inventory limit', 'lots', '1', '1000000'),
     field('requoteMove', 'Requote move', 'bps', '0', '500', -4, true),
-    field('refillNs', 'Refill', 'ms', '0', '1000', 6),
+    hinted(field('refillNs', 'Refill', 'ms', '0', '1000', 6), REFILL),
   ],
   retail: [
     gap,
@@ -262,12 +275,8 @@ export const TYPES: readonly {
   readonly prefix: string;
 }[] = [
   { id: 'maker', label: 'Market maker', family: 'marketMaker', prefix: 'mm' },
-  {
-    id: 'desk',
-    label: 'Market maker, several books',
-    family: 'marketMaker',
-    prefix: 'mm-desk',
-  },
+  // The same to an administrator: its books say the rest.
+  { id: 'desk', label: 'Market maker', family: 'marketMaker', prefix: 'mm-desk' },
   { id: 'parity', label: 'Put call parity', family: 'arbitrageur', prefix: 'arb-parity' },
   { id: 'relation', label: 'Relations', family: 'arbitrageur', prefix: 'arb-relation' },
   { id: 'retail', label: 'Retail', family: 'retail', prefix: 'retail' },
@@ -300,6 +309,8 @@ export function withValue(c: Config, key: string, v: unknown): Config {
 
 export const booksOf = (c: Config): readonly string[] =>
   Array.isArray(c.books) ? c.books.filter((b): b is string => typeof b === 'string') : [];
+export const onlyOptions = (books: readonly string[]) =>
+  books.length === 1 && books[0] === 'option';
 const quotesLinear = (books: readonly string[]) => books.some((b) => b !== 'option');
 
 /** What a new one starts with, before its books are chosen. */
@@ -691,7 +702,7 @@ const same = (a: Entry, b: Entry) =>
 /** The type by the name the form gives it, also for what the run started with. */
 const kindOf = (kind: string, c: Config | undefined) =>
   (c === undefined ? undefined : typeOf(c)?.label) ??
-  (kind === 'Linear' ? 'Market maker' : kind === 'Desk' ? 'Market maker, several books' : kind);
+  (kind === 'Linear' || kind === 'Desk' || kind === 'Options' ? 'Market maker' : kind);
 
 export function linesOf(actors: readonly Actor[], roster: Roster | null): readonly Line[] {
   const next = new Map((roster?.actors ?? []).map((e) => [e.id, e]));
@@ -747,10 +758,11 @@ export function freeNames(roster: Roster, c: Config, count: number): readonly st
     future: '-fut',
   };
   const book = c.type === 'maker' && typeof c.book === 'string' ? (books[c.book] ?? '') : '';
-  const start = `${typeOf(c)?.prefix ?? 'actor'}${book}`;
+  const options = c.type === 'desk' && onlyOptions(booksOf(c));
+  const start = options ? 'mm-options' : `${typeOf(c)?.prefix ?? 'actor'}${book}`;
   const names: string[] = [];
   // The first maker of each book is the one every run has; none is of several.
-  for (let n = c.type === 'desk' ? 1 : 2; names.length < count; n += 1) {
+  for (let n = c.type === 'desk' && !options ? 1 : 2; names.length < count; n += 1) {
     const name = `${start}-${String(n)}`;
     if (!taken.has(name)) names.push(name);
   }

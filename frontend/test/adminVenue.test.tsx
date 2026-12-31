@@ -256,6 +256,46 @@ describe('the accounts', () => {
     expect(fact('Position mode')).toBe('Position modeOne way');
   });
 
+  it('show the net delta of a market maker that hedges beside its limit (N234)', async () => {
+    const p = (name: string, value: string, unit = 'XYZ') => ({ name, value, unit });
+    const desk = {
+      id: 11_001,
+      name: 'mm-options-2',
+      family: 'marketMaker' as const,
+      kind: 'Desk',
+      book: 'Options',
+      params: [p('Delta limit', '50'), p('Hedges in', 'XYZ-PERP', ''), p('Hedges past', '1')],
+    };
+    const accounts = [account(11), account(11_001, { net: '-0.913204', hedges: '1069' })];
+    const at = { ...state, venue: { ...venue, actors: [...venue.actors, desk], accounts } };
+    const u = userEvent.setup();
+    const drawer = () => within(screen.getByRole('complementary'));
+    const fact = (name: string) => drawer().getByText(name).parentElement?.textContent;
+    const hedges = () => {
+      expect(fact('Net delta, XYZ')).toBe('Net delta, XYZ-0.91');
+      expect(fact('Hedges past a delta of')).toBe('Hedges past a delta of1 XYZ');
+      expect(fact('Hedges, run')).toBe('Hedges, run1,069');
+      expect(drawer().getAllByText('Delta limit')[0]?.parentElement?.textContent).toBe(
+        'Delta limit50 XYZ',
+      );
+    };
+    service('#actors', at);
+    render(<Admin />);
+    await u.click(await screen.findByRole('button', { name: 'mm-options-2' }));
+    hedges();
+    drawer().getByText('Market maker · Options · hedges in the perpetual · account 11001');
+    // Another market maker has the delta alone.
+    await u.click(screen.getByRole('button', { name: 'mm-spot-1' }));
+    expect(fact('Net delta, XYZ')).toBe('Net delta, XYZ-3.10');
+    expect(drawer().queryByText('Hedges, run')).toBeNull();
+    cleanup();
+    service('#accounts/11001', at);
+    render(<Admin />);
+    await screen.findByRole('complementary');
+    hedges();
+    drawer().getByText(/counts each option by its delta, and the spot traded in this run/);
+  });
+
   it('show each leg of one in hedge mode, a pair that offsets too', async () => {
     const hedged = account(100_001, { sessions: 2, hedge: true, positions: 2, net: '0' });
     const s = service('#accounts', { ...state, venue: { ...venue, accounts: [hedged] } });

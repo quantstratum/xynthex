@@ -80,9 +80,16 @@ book (ADR 0033) have no such rule and keep their settings.
 
 The type is `desk`: the books, one quoting for the linear books in XYZ (their
 lots differ), one for the options in lots, and the hedge. The panel lists it as
-"Market maker, several books". A new market maker finds "Options" and "Several
-books" in its list of books, and a desk of options only is valid. The factory
-roster has none.
+"Market maker" with its books, as any other: `desk` is an internal name (QA
+N235). A new market maker finds "Options" and "Several books" in its list of
+books, and a desk of options only is valid. The factory roster has none.
+
+The panel shows the net delta of every account, not the sum of its lots, which
+took a call and a put as the same risk (QA N234). An option counts by its delta
+at its last mark, by the function the desks use. For a desk the figure is the
+agent's own, with the spot it traded in the run, beside its limit, its band and
+the hedges it sent. The host works out a delta once a simulated second, and
+only of the series somebody holds. The run reads none of it.
 
 ### 7. A limit on the orders of all the actors
 

@@ -476,6 +476,31 @@ pub struct DeskCounts {
     pub rejected: u64,
 }
 
+/// The delta of an option at `mark`, as the desks have it and as the operator
+/// sees it: one formula for both. `None` without a forward.
+pub(crate) fn option_delta(spec: &ValidatedSpec, mark: &MarkEvent) -> Option<Decimal> {
+    let greeks = unit_greeks(spec, mark.value, mark.t, mark.forward?.value)?;
+    Some(greeks.unit.delta.round_dp(DELTA_DP))
+}
+
+/// The names of these desks: one on the options alone counts on from the
+/// `base` options makers every run has.
+pub(crate) fn desk_names(desks: &[DeskLayout], base: u32) -> Vec<String> {
+    let (mut options, mut several) = (base, 0_u32);
+    desks
+        .iter()
+        .map(|d| {
+            let (kind, n) = if d.linear.is_none() {
+                ("options", &mut options)
+            } else {
+                ("desk", &mut several)
+            };
+            *n += 1;
+            format!("mm-{kind}-{n}")
+        })
+        .collect()
+}
+
 /// The desks of a run on the host's side.
 pub(crate) struct DeskHost {
     desks: Vec<Desk>,
@@ -506,6 +531,11 @@ impl DeskHost {
             series: BTreeMap::new(),
             options,
         }
+    }
+
+    /// The net delta of each desk now, in XYZ, and the hedges it sent.
+    pub(crate) fn deltas_now(&self) -> impl Iterator<Item = (Decimal, u64)> + '_ {
+        self.desks.iter().map(|d| (d.maker.net(), d.maker.hedges()))
     }
 
     pub(crate) fn counts(&self) -> Vec<DeskCounts> {
@@ -551,8 +581,7 @@ impl DeskHost {
             .iter()
             .filter_map(|m| {
                 let spec = self.series.get(&m.instrument)?;
-                let greeks = unit_greeks(spec, m.value, m.t, m.forward?.value)?;
-                Some((m.instrument, greeks.unit.delta.round_dp(DELTA_DP)))
+                Some((m.instrument, option_delta(spec, m)?))
             })
             .collect();
         if !deltas.is_empty() {

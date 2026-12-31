@@ -726,7 +726,7 @@ impl Population {
         };
         if self.desks.len() > MAX_DESKS {
             return Err(format!(
-                "more than {MAX_DESKS} active market makers of several books"
+                "more than {MAX_DESKS} active market makers on the options or on several books"
             ));
         }
         let set = |book: MakerBook| {
@@ -1257,8 +1257,9 @@ pub fn of(cfg: &RFullConfig) -> Vec<Entry> {
             }
         }
     }
-    for (n, d) in (1..).zip(&cfg.desks) {
-        add(format!("mm-desk-{n}"), desk_kind(d));
+    let names = crate::desks::desk_names(&cfg.desks, cfg.options_mms);
+    for (name, d) in names.into_iter().zip(&cfg.desks) {
+        add(name, desk_kind(d));
     }
     let Some(t) = &cfg.takers else {
         return all;

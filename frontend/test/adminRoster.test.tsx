@@ -629,7 +629,8 @@ describe('the page', () => {
     await userEvent.type(screen.getByLabelText('Name'), 'smile');
     await userEvent.selectOptions(bookList(), 'option');
     expect(ticked()).toEqual(['Options']);
-    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Type' }).value).toBe('desk');
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Type' }).value).toBe('maker');
+    expect(screen.getByRole('combobox', { name: 'Type' }).textContent).not.toMatch(/several/);
     expect(bookList().value).toBe('option');
     expect(screen.queryByLabelText('Levels a side')).toBeNull();
     // Back to one book, and again: the name stays.
@@ -674,7 +675,7 @@ describe('the page', () => {
     expect(sent?.linear).toMatchObject({ size: '2', levels: 5 });
     expect(sent?.options).toMatchObject({ halfSpread: '0.015' });
     expect(row('mm-desk-1').getByText('Perp, Options')).toBeDefined();
-    expect(row('mm-desk-1').getByText('Market maker, several books')).toBeDefined();
+    expect(row('mm-desk-1').getByText('Market maker')).toBeDefined();
   });
 
   it('starts from the options when their filter is on', async () => {
@@ -683,7 +684,16 @@ describe('the page', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Options/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Add actor' }));
     expect(ticked()).toEqual(['Options']);
-    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('mm-desk-1');
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('mm-options-2');
+    // What the skew moves, and which way.
+    expect(
+      document.getElementById(
+        screen
+          .getByLabelText('Skew at the limits')
+          .getAttribute('aria-describedby')
+          ?.split(' ')[1] ?? '',
+      )?.textContent,
+    ).toMatch(/lowers both quotes when it is long and raises them when it is short/);
   });
 
   it('forgets how many when the type has one at a time, and keeps a typed name', async () => {

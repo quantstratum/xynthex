@@ -396,6 +396,7 @@ fn only_the_operator_reads_the_state_of_the_venue() {
             hedge: true,
             positions: 1,
             net: p("-1"),
+            hedges: None,
             lines: vec![PositionLine {
                 symbol: "XYZ-PERP".to_owned(),
                 side: Some("short"),

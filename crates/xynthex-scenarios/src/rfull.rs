@@ -2842,6 +2842,8 @@ pub struct RFullHooks {
     options: Vec<(OptionsMarketMaker, AgentSlot)>,
     /// The market makers of several books (ADR 0034).
     desks: crate::desks::DeskHost,
+    /// The accounts of `desks`, in order.
+    desk_ids: Vec<u32>,
     /// The instant of each options maker's armed requote timer.
     requote_timers: Vec<Option<SimTime>>,
     arb: Option<(Arbitrageur, AgentSlot, SimTime)>,
@@ -3170,6 +3172,7 @@ impl RFullHooks {
             requote_timers: vec![None; options.len()],
             options,
             desks: crate::desks::DeskHost::new(cfg, inbound),
+            desk_ids: crate::desks::desk_ids(cfg).collect(),
             arb: None,
             rel,
             rel_expiries: BTreeSet::new(),
@@ -3792,6 +3795,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
     ) -> Result<(), ScheduleError> {
         let t = key.t;
         if let Some(board) = &mut self.board {
+            if board.due(t) {
+                board.set_desks(self.desk_ids.iter().copied().zip(self.desks.deltas_now()));
+            }
             board.observe(t, outputs);
         }
         let overflow = || ScheduleError::TimeExhausted { now: t };

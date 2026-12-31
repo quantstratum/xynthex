@@ -6,8 +6,10 @@ import { Drawer } from './Drawer';
 import {
   accountsOf,
   count,
+  hedgeFacts,
   liquidationFacts,
   money,
+  netText,
   readAccount,
   sideText,
   targetOf,
@@ -19,6 +21,7 @@ import {
   type Position,
   type Reading,
   type User,
+  type Venue,
   type VenueState,
 } from './venue';
 import { BetweenRuns, Facts, Net, Pnl, StateBadge, VenueHead, WithVenue } from './venueParts';
@@ -397,6 +400,7 @@ function Body({
         <AccountDrawer
           key={open.id}
           row={open}
+          venue={state.venue}
           over={over}
           at={at}
           onError={onError}
@@ -424,12 +428,14 @@ const Held = ({ of }: { of: Position }) => (
 
 function AccountDrawer({
   row,
+  venue,
   over,
   at,
   onError,
   onClose,
 }: {
   row: Row;
+  venue: Venue | null;
   /** No run is live. */
   over: boolean;
   /** The reading's instant: the positions are read again with each one. */
@@ -484,6 +490,11 @@ function AccountDrawer({
               ['Trading PnL, run', <Pnl key="trading" of={account.trading} />],
               ['Equity change, run', <Pnl key="pnl" of={account.change} />],
               ['Volume, run', `${xyz(account.volume)} XYZ`],
+              ['Net delta, XYZ', <Net key="net" of={account.net} />],
+              ...hedgeFacts(
+                venue?.actors.find((a) => a.id === id),
+                account,
+              ),
               ['Live orders', count(account.openOrders)],
               ['Orders, run', count(account.orders)],
               ['Rejected, run', count(account.rejected)],
@@ -494,7 +505,7 @@ function AccountDrawer({
           />
           <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
             Trading PnL leaves out what the price did to the XYZ the account started the run with;
-            the equity change has it.
+            the equity change has it. {netText(account)}
           </p>
           <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Positions, XYZ</h3>
           {detail !== null && failed !== null && (
