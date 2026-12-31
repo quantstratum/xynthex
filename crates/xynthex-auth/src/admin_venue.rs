@@ -553,7 +553,7 @@ mod tests {
         );
         new["name"] = json!("deep");
         assert_eq!(
-            super::changes(&[old.clone()], &[new]),
+            super::changes(std::slice::from_ref(&old), &[new]),
             "deactivated deep; renamed a-name → deep; configured deep halfSpread 0.0005 → 0.0006, \
              deep marketData.floorNs 5 → 7, deep relations calendar → calendar+perpBasis, \
              deep bandBps none → 3"
