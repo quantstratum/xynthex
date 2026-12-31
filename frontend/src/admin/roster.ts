@@ -93,7 +93,7 @@ const latencies = [
   field('reports.meanNs', 'Report latency, random part', 'us', '0', '1000000', 3),
 ];
 const packages = [
-  field('tau', 'Least edge', 'USDC', '0', '1000000', 0, true),
+  field('tau', 'Least edge per package', 'USDC', '0', '1000000', 0, true),
   field('package', 'Package', 'XYZ', '0.1', '100', 0, true),
   field('deadlineNs', 'Deadline', 'ms', '1', '86400000', 6),
   field('scanNs', 'Looks every', 'ms', '1', '86400000', 6),

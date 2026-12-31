@@ -229,7 +229,18 @@ fn the_parameters_of_an_actor_leave_none_out() {
     let (limit, value) = (&t.limit[0], &t.value[0].config);
     let (relation, w) = (&t.relation[0], &t.noise[0].weights);
     let percent = Decimal::new(i64::from(value.weight), 1).normalize();
+    let edge = |tau: Decimal| format!("{} USDC", tau.normalize());
     for (actor, name, want) in [
+        (
+            "arb-parity-1",
+            "Least edge per package",
+            edge(t.parity[0].tau),
+        ),
+        (
+            "arb-relation-1",
+            "Least edge per package",
+            edge(relation.tau),
+        ),
         (
             "limit-1",
             "Improves the price by, at most",

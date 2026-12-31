@@ -629,7 +629,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
             kind: "Put call parity",
             book: "All".to_owned(),
             params: vec![
-                param("Least edge", params.arb_tau.normalize(), "USDC"),
+                param("Least edge per package", params.arb_tau.normalize(), "USDC"),
                 param("Package", params.arb_package.normalize(), "XYZ"),
                 time("Deadline", params.arb_deadline),
             ],
@@ -655,7 +655,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
 fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
     for (n, p) in t.parity.iter().enumerate() {
         let mut params = vec![
-            param("Least edge", p.tau.normalize(), "USDC"),
+            param("Least edge per package", p.tau.normalize(), "USDC"),
             param("Package", p.package.normalize(), "XYZ"),
             time("Deadline", p.deadline),
             time("Looks every", p.scan),
@@ -674,7 +674,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
     }
     for (n, r) in t.relation.iter().enumerate() {
         let mut params = vec![
-            param("Least edge", r.tau.normalize(), "USDC"),
+            param("Least edge per package", r.tau.normalize(), "USDC"),
             param("Package", r.package.normalize(), "XYZ"),
             time("Deadline", r.deadline),
             param("Slippage", r.slippage, "ticks"),

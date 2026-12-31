@@ -17,6 +17,7 @@ the project uses [Semantic Versioning](https://semver.org/).
   detail has the live orders (N217, N220).
 - Admin panel: the detail of an actor has every setting it acts on; Retail and Limit orders say that their rate is an
   average (P58, P59).
+- The least edge of an arbitrageur says that it is per package, in the form and in the detail: it is not per XYZ.
 
 ### Fixed
 

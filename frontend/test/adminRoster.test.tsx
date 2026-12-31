@@ -394,6 +394,14 @@ describe('the page', () => {
     screen.getByText(/The time between orders is an average/);
   });
 
+  it('asks for the edge of a package, not of one XYZ', () => {
+    for (const type of ['parity', 'relation'] as const)
+      expect(FIELDS[type].find((f) => f.key === 'tau')).toMatchObject({
+        label: 'Least edge per package',
+        unit: 'USDC',
+      });
+  });
+
   it('counts the actors of the factory settings as the tabs do', async () => {
     page(roster(factory.slice(1)));
     await userEvent.click(await screen.findByRole('button', { name: 'Factory settings…' }));
