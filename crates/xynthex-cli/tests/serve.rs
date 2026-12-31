@@ -2083,6 +2083,113 @@ fn the_rest_operator_endpoint_controls_the_run() {
     assert_eq!(replayed.output_hash, results.output_hash);
 }
 
+/// One HTTP/1.1 PUT, as [`post`]; the status line and the body.
+fn put(addr: SocketAddr, path: &str, token: &str, body: &str) -> (String, String) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    write!(
+        s,
+        "PUT {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut text = String::new();
+    s.read_to_string(&mut text).unwrap();
+    let body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
+    (
+        text.lines().next().unwrap_or_default().to_owned(),
+        body.to_owned(),
+    )
+}
+
+/// ADR 0033 section 3: a roster and a speed kept through the operator's
+/// REST during a run are what the next run starts with, and a run of a
+/// changed population replays from its manifest.
+#[test]
+fn a_roster_kept_in_a_run_starts_the_next_one() {
+    use xynthex_scenarios::roster::{restore_roster, stored_speed};
+    let runs = fresh("roster-runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let live = |name: &str| {
+        let mut cfg = config(name, 1);
+        cfg.scenario = RFullConfig {
+            external: cfg.scenario.external.clone(),
+            external_feeds: cfg.scenario.external_feeds.clone(),
+            ..RFullConfig::live_market(7, 1)
+        };
+        cfg.gateway.open_wait = std::time::Duration::from_secs(600);
+        cfg.gateway.listeners = vec![(Protocol::Ws, ANY_PORT.parse().unwrap())];
+        cfg.gateway.tokens = vec![(EXT, "pw".into())];
+        cfg.gateway.operator = Some(("op-token".into(), 1));
+        cfg.continuity.accounts = Some(runs.join("accounts.json"));
+        cfg
+    };
+    // Runs `cfg` until `work`, given the edge's address, is done.
+    let during = |cfg: &ServeConfig, work: fn(SocketAddr) -> serde_json::Value| {
+        let (ready_tx, ready_rx) = channel::<Vec<(Protocol, SocketAddr)>>();
+        let (_tx, rx) = channel();
+        let probe = std::thread::spawn(move || {
+            let addr = ws_addr(&ready_rx.recv().unwrap());
+            let seen = work(addr);
+            post(addr, "/api/v1/run/stop", "op-token", "");
+            seen
+        });
+        let served = serve_with(
+            cfg,
+            HeldWall::new(),
+            &rx,
+            |_| Vec::new(),
+            |bound| ready_tx.send(bound.to_vec()).unwrap(),
+        )
+        .unwrap();
+        (served, probe.join().unwrap())
+    };
+    let first = live("roster-first");
+    let (_, kept) = during(&first, |addr| {
+        let path = "/api/v1/admin/roster";
+        assert!(get(addr, path, None).0.contains(" 401 "));
+        assert!(get(addr, path, Some("pw")).0.contains(" 403 "));
+        let (_, body) = get(addr, path, Some("op-token"));
+        let mut doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let list = doc["actors"].as_array_mut().unwrap();
+        list.retain(|a| a["id"] != "mm-perp-7");
+        for a in list.iter_mut() {
+            if a["id"] == "retail-1" {
+                a["enabled"] = false.into();
+            }
+        }
+        let body = |revision: &str| {
+            serde_json::json!({ "revision": revision, "actors": doc["actors"] }).to_string()
+        };
+        assert!(put(addr, path, "pw", &body("0")).0.contains(" 403 "));
+        assert!(put(addr, path, "op-token", &body("9")).0.contains(" 409 "));
+        let none = r#"{"revision":"0","actors":[]}"#;
+        assert!(put(addr, path, "op-token", none).0.contains(" 400 "));
+        let speed = post(addr, "/api/v1/run/speed", "op-token", r#"{"k":"2"}"#);
+        assert!(speed.contains(" 202 "), "{speed}");
+        let (status, answer) = put(addr, path, "op-token", &body("0"));
+        assert!(status.contains(" 200 "), "{status} {answer}");
+        serde_json::from_str(&answer).unwrap()
+    });
+    assert_eq!(kept["revision"], "1");
+    assert_eq!(stored_speed(&runs), Some(Decimal::from(2)));
+
+    let mut second = live("roster-second");
+    let said = restore_roster(&mut second.scenario, &runs);
+    assert_eq!(said.as_deref(), Some("roster of revision 1"));
+    let (served, state) = during(&second, |addr| {
+        let (_, body) = get(addr, "/api/v1/admin/state", Some("op-token"));
+        serde_json::from_str(&body).unwrap()
+    });
+    let actors = state["actors"].as_array().unwrap();
+    assert_eq!(actors.len(), 103, "one maker and one trader fewer");
+    let has = |id: &str| actors.iter().any(|a| a["entry"] == id);
+    assert!(has("retail-2") && !has("retail-1") && !has("mm-perp-7"));
+    let results = served.manifest.results.as_ref().unwrap();
+    let replayed = replay_rfull_dir(&second.run_dir, &fingerprint_input()).unwrap();
+    assert_eq!(replayed.output_hash, results.output_hash);
+}
+
 /// XM4-15 through `serve` (XM4-20's frontend test needs it): an account's
 /// WS token that is also its secret proves the account, so its account
 /// view is answered and its `openSession` opens an order session

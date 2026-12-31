@@ -512,7 +512,7 @@ function Status({ of, account }: { of: Line; account: Account | undefined }) {
     <span className={styles.status}>
       {of.actor === null ? (
         <span className={ui.badge}>Off</span>
-      ) : account === undefined || account.state === 'healthy' ? (
+      ) : account?.state === 'healthy' ? (
         <span className={`${ui.badge} ${styles.badgeOk}`}>Active</span>
       ) : (
         <StateBadge of={account} />
