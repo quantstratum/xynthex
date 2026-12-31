@@ -6,6 +6,7 @@ import { AdminError, messageOf, readSession, signOut, type AdminSession } from '
 import { Administrators } from './Administrators';
 import { AuditLog } from './AuditLog';
 import { Brand, Card, PasswordForm, SignIn } from './SignIn';
+import { useTitle } from './parts';
 import styles from './Admin.module.css';
 
 const PRODUCTION = 'xynthex.quantstratum.com';
@@ -148,7 +149,7 @@ export function Admin() {
 function Strip({ username, onSignOut }: { username: string | null; onSignOut?: () => void }) {
   const where = location.hostname === PRODUCTION ? 'production' : location.host;
   return (
-    <div className={styles.strip}>
+    <header className={styles.strip}>
       <strong className={ui.overline}>Admin</strong>
       <span className={styles.stripText}>
         <span className={styles.wide}>Xynthex operator console · </span>
@@ -168,7 +169,7 @@ function Strip({ username, onSignOut }: { username: string | null; onSignOut?: (
           Sign out
         </button>
       )}
-    </div>
+    </header>
   );
 }
 
@@ -187,6 +188,10 @@ function Panel({
   const lastRequest = useRef(nowSecs());
   const menuPanel = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
+  const main = useRef<HTMLElement>(null);
+  // The section was chosen in the open menu, which closes under the focus.
+  const fromMenu = useRef(false);
+  useTitle(SECTIONS.find((s) => s.id === section)?.label ?? 'Panel');
 
   const onError = useCallback(
     (e: unknown): boolean => {
@@ -222,13 +227,27 @@ function Panel({
     };
   }, [onError]);
 
-  useEffect(() => {
-    if (menu) menuPanel.current?.querySelector<HTMLElement>('[aria-current]')?.focus();
-  }, [menu]);
-  const closeMenu = () => {
+  const closeMenu = useCallback(() => {
     setMenu(false);
     menuButton.current?.focus();
-  };
+  }, []);
+  useEffect(() => {
+    if (!menu) return;
+    menuPanel.current?.querySelector<HTMLElement>('[aria-current]')?.focus();
+    // Wherever the focus is: a click on the menu's empty part takes it out.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeMenu();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menu, closeMenu]);
+  useEffect(() => {
+    if (!fromMenu.current) return;
+    fromMenu.current = false;
+    main.current?.querySelector<HTMLElement>('h1')?.focus();
+  }, [visit]);
 
   const leave = async () => {
     try {
@@ -265,9 +284,7 @@ function Panel({
           className={styles.nav}
           data-open={menu}
           onKeyDown={(e) => {
-            if (!menu) return;
-            if (e.key === 'Escape') closeMenu();
-            loopTab(e, menuPanel.current);
+            if (menu) loopTab(e, menuPanel.current);
           }}
         >
           <div className={styles.navHead}>
@@ -292,6 +309,7 @@ function Panel({
               className={styles.navItem}
               aria-current={section === s.id ? 'page' : undefined}
               onClick={() => {
+                fromMenu.current = menu;
                 if (section === s.id) setVisit((n) => n + 1);
                 setMenu(false);
               }}
@@ -301,7 +319,7 @@ function Panel({
             </a>
           ))}
         </nav>
-        <main className={styles.main}>
+        <main ref={main} className={styles.main}>
           {notOut && (
             <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
               You are still signed in: the service did not confirm the sign out. Try again.

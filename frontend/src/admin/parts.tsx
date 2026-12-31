@@ -59,6 +59,13 @@ export function TextField({
   );
 }
 
+/** The browser tab's title while the caller is on screen. */
+export function useTitle(title: string): void {
+  useEffect(() => {
+    document.title = `${title} · Xynthex Admin`;
+  }, [title]);
+}
+
 /** Submits without the page's own navigation. */
 export const onSubmit = (run: () => Promise<void>) => (e: SyntheticEvent) => {
   e.preventDefault();

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Logo } from '../ui/Logo';
 import ui from '../ui/ui.module.css';
 import { AdminError, changePassword, messageOf, signIn, type AdminSession } from './api';
-import { onSubmit, TextField } from './parts';
+import { onSubmit, TextField, useTitle } from './parts';
 import styles from './Admin.module.css';
 
 /** The shortest password the service takes (admin.rs MIN_PASSWORD_CHARS). */
@@ -26,6 +26,7 @@ export function Brand() {
 }
 
 export function Card({ title, children }: { title: string; children: ReactNode }) {
+  useTitle(title);
   return (
     <main className={styles.gate}>
       <div className={styles.card}>
@@ -121,7 +122,13 @@ export function SignIn({
             {` Try again in ${String(wait)} s.`}
           </p>
         )}
-        <button type="submit" className={`${ui.button} ${ui.block}`} disabled={busy || wait > 0}>
+        <button
+          type="submit"
+          className={`${ui.button} ${ui.block}`}
+          aria-disabled={busy}
+          data-shut={busy || undefined}
+          disabled={wait > 0}
+        >
           {busy ? 'Signing in…' : ended === null ? 'Sign in' : 'Sign in again'}
         </button>
       </form>
@@ -213,7 +220,8 @@ export function PasswordForm({
         <button
           type="submit"
           className={`${ui.button} ${cancel === undefined ? ui.block : ''}`}
-          disabled={busy}
+          aria-disabled={busy}
+          data-shut={busy || undefined}
         >
           {busy ? 'Saving…' : submit}
         </button>

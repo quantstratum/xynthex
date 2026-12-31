@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui/Icon';
 import ui from '../ui/ui.module.css';
 import {
@@ -56,6 +56,12 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
   const [page, setPage] = useState<(AuditPage & { readonly of: AuditFilter }) | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [older, setOlder] = useState(false);
+  // Older entries that did not load leave the ones on screen.
+  const [olderFailed, setOlderFailed] = useState<{ of: AuditFilter; why: string } | null>(null);
+  const rows = useRef<HTMLTableSectionElement>(null);
+  const olderButton = useRef<HTMLButtonElement>(null);
+  /** Where the entries just asked for start, when the focus goes to them. */
+  const firstNew = useRef<number | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -82,17 +88,29 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
     );
   }, []);
 
+  useEffect(() => {
+    const at = firstNew.current;
+    firstNew.current = null;
+    const row = at === null ? undefined : rows.current?.rows[at];
+    if (row === undefined) return;
+    row.tabIndex = -1;
+    row.focus();
+  }, [page]);
+
   const change = (f: Partial<AuditFilter>) => {
     setFailed(null);
     setFilter((was) => ({ ...was, since: since(period), ...f }));
   };
-  const loadOlder = async (last: AuditEntry) => {
+  const loadOlder = async (last: AuditEntry, had: number) => {
+    if (older) return;
     setOlder(true);
+    setOlderFailed(null);
     try {
       const next = await readAudit(filter, last.id);
+      if (document.activeElement === olderButton.current) firstNew.current = had;
       setPage((p) => (p?.of === filter ? { ...p, entries: [...p.entries, ...next.entries] } : p));
     } catch (e) {
-      if (!onError(e)) setFailed(messageOf(e));
+      if (!onError(e)) setOlderFailed({ of: filter, why: messageOf(e) });
     } finally {
       setOlder(false);
     }
@@ -103,7 +121,9 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
   return (
     <>
       <header className={styles.head}>
-        <h1 className={`${ui.title} ${styles.flat}`}>Audit log</h1>
+        <h1 tabIndex={-1} className={`${ui.title} ${styles.flat}`}>
+          Audit log
+        </h1>
         <span className={`${ui.caption} ${ui.muted}`}>
           {shown !== null &&
             `${grouped(shown.total)} ${shown.total === 1 ? 'entry' : 'entries'} · `}
@@ -201,7 +221,7 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                   <th className={ui.text}>Result</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={rows}>
                 {shown.entries.map((e) => (
                   <tr key={e.id}>
                     <td className={`${ui.text} ${ui.num}`}>{utc(e.at, 'second')}</td>
@@ -231,12 +251,19 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
               </tbody>
             </table>
             {last !== undefined && shown.entries.length < shown.total && (
-              <div className={styles.note}>
+              <div className={`${styles.note} ${styles.older}`}>
+                {olderFailed?.of === filter && (
+                  <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
+                    {`Could not load older entries. ${olderFailed.why}`}
+                  </p>
+                )}
                 <button
+                  ref={olderButton}
                   type="button"
                   className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                  disabled={older}
-                  onClick={() => void loadOlder(last)}
+                  aria-disabled={older}
+                  data-shut={older || undefined}
+                  onClick={() => void loadOlder(last, shown.entries.length)}
                 >
                   {older ? 'Loading…' : 'Show older entries'}
                 </button>

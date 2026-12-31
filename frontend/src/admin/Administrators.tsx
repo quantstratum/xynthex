@@ -49,6 +49,8 @@ export function Administrators({
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
   const [busy, setBusy] = useState(false);
+  // The row of the action under way: its button may be gone when it ends.
+  const actedOn = useRef<HTMLElement | null>(null);
   const close = () => {
     setOpen(null);
   };
@@ -69,10 +71,17 @@ export function Administrators({
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => {
+    const row = actedOn.current;
+    actedOn.current = null;
+    if (row !== null && document.activeElement === document.body)
+      row.querySelector<HTMLElement>('button')?.focus();
+  }, [list]);
 
   /** One change: what it says when done, and the list again. */
   const run = async (work: () => Promise<string | null>) => {
     if (busy) return;
+    actedOn.current = document.activeElement?.closest('tr') ?? null;
     setBusy(true);
     setNotice(null);
     try {
@@ -91,7 +100,9 @@ export function Administrators({
   return (
     <>
       <header className={styles.head}>
-        <h1 className={`${ui.title} ${styles.flat}`}>Administrators</h1>
+        <h1 tabIndex={-1} className={`${ui.title} ${styles.flat}`}>
+          Administrators
+        </h1>
         {list !== null && (
           <span className={`${ui.caption} ${ui.muted}`}>
             {`${String(list.length)} administrator${list.length === 1 ? '' : 's'} · ${String(enabled)} enabled`}
@@ -172,7 +183,8 @@ export function Administrators({
                             type="button"
                             aria-label={`Close sessions of ${a.username}`}
                             className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
-                            disabled={busy}
+                            aria-disabled={busy}
+                            data-shut={busy || undefined}
                             onClick={() =>
                               void run(async () => {
                                 await closeSessions(a.id);
@@ -200,7 +212,8 @@ export function Administrators({
                             type="button"
                             aria-label={`Enable ${a.username}`}
                             className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                            disabled={busy}
+                            aria-disabled={busy}
+                            data-shut={busy || undefined}
                             onClick={() =>
                               void run(async () => {
                                 await enable(a.id);
@@ -293,7 +306,8 @@ export function Administrators({
             <button
               type="button"
               className={`${ui.button} ${ui.dangerButton}`}
-              disabled={busy}
+              aria-disabled={busy}
+              data-shut={busy || undefined}
               onClick={() =>
                 void run(async () => {
                   if (open.kind === 'reset') {
@@ -367,7 +381,12 @@ function AddDialog({
           <button type="button" className={`${ui.button} ${ui.secondaryButton}`} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className={ui.button} disabled={busy}>
+          <button
+            type="submit"
+            className={ui.button}
+            aria-disabled={busy}
+            data-shut={busy || undefined}
+          >
             {busy ? 'Adding…' : 'Add administrator'}
           </button>
         </div>
