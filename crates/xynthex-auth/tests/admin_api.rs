@@ -418,7 +418,7 @@ async fn an_administrator_adds_resets_and_disables_another() {
     let r = site.send(Method::GET, "/audit.csv", &own, None).await;
     assert_eq!(r.headers()[header::CONTENT_TYPE], "text/csv; charset=utf-8");
     let text = r.text().await.expect("text");
-    assert!(text.starts_with("id,unix_time,by,area,"), "{text}");
+    assert!(text.starts_with("id,unix_time,utc_time,by,area,"), "{text}");
     for secret in [FIRST, OWN, first.as_str(), second.as_str()] {
         assert!(!text.contains(secret), "the log holds a password");
     }
@@ -434,6 +434,105 @@ async fn signing_out_ends_the_session() {
     assert!(set.contains("Max-Age=0"), "{set}");
     let r = site.send(Method::GET, "/session", &own, None).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// A disabled administrator who tries to sign in is in the log by name, and
+/// nothing they or anyone see tells them from a username nobody has.
+#[tokio::test]
+async fn a_disabled_administrator_is_named_in_the_log_only() {
+    let site = spawn(true).await;
+    let theirs = hash_password("their password", COST).expect("hash");
+    let night = site
+        .db
+        .admin_create("night", &theirs, "ops", now_unix_secs())
+        .expect("create")
+        .expect("made");
+    site.db
+        .admin_set_disabled(&night.id, true, "ops", now_unix_secs())
+        .expect("disable")
+        .expect("done");
+    let mut said = Vec::new();
+    for (username, password) in [
+        ("NIGHT", "their password"),
+        ("night", "another one"),
+        ("nobody-here", "their password"),
+        ("ops", "another one"),
+    ] {
+        let r = site.sign_in(username, password).await;
+        let status = r.status();
+        let mut headers: Vec<String> = r.headers().keys().map(ToString::to_string).collect();
+        headers.sort();
+        said.push((status, headers, r.text().await.expect("text")));
+    }
+    said.dedup();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, StatusCode::UNAUTHORIZED);
+    let filter = xynthex_auth::admin_db::AuditFilter {
+        area: Some("sign_in".to_owned()),
+        ..Default::default()
+    };
+    let (log, _) = site.db.admin_audit_page(&filter, 50).expect("log");
+    let kept: Vec<_> = log
+        .iter()
+        .map(|e| (e.by.as_str(), e.result.as_str(), e.reason.as_str()))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("ops", "refused", ""),
+            ("unknown", "refused", ""),
+            ("night", "refused", "disabled"),
+            ("night", "refused", "disabled"),
+        ]
+    );
+    assert!(!format!("{log:?}").contains("nobody-here"));
+}
+
+/// While the next run waits for the verification of an earlier one, a
+/// change of the run is refused with a reason to read, kept in the log.
+#[tokio::test]
+async fn a_run_that_waits_for_a_verification_refuses_with_a_reason() {
+    use axum::routing::{get, post};
+    let held = || async {
+        let said = json!({ "reason": "waiting for verification of run 7f3a0142-0000" });
+        (StatusCode::SERVICE_UNAVAILABLE, axum::Json(said))
+    };
+    let app = axum::Router::new()
+        .route(
+            "/api/v1/status",
+            get(|| async {
+                axum::Json(json!({ "runId": "r-1", "phase": "starting",
+                    "waitingFor": "verification", "waitingOn": "7f3a0142-0000" }))
+            }),
+        )
+        .route("/api/v1/run/speed", post(held))
+        .route("/api/v1/run/stop", post(held));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let serve = format!("http://{}/", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let site = spawn_with(true, Some(serve)).await;
+    let me = site.ready().await;
+    let why = "the next run has not started: it waits for run 7f3a0142 to finish verifying";
+    for (path, sent) in [
+        ("/run/speed", json!({ "speed": "2" })),
+        ("/run/stop", json!({ "runId": "r-1" })),
+    ] {
+        let r = site.send(Method::POST, path, &me, Some(sent)).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT, "{path}");
+        assert_eq!(body(r).await["error"], why, "{path}");
+    }
+    let log = body(site.send(Method::GET, "/audit?area=run", &me, None).await).await;
+    assert_eq!(log["total"], 2, "{log}");
+    for e in log["entries"].as_array().expect("entries") {
+        assert_eq!(
+            (&e["result"], &e["reason"]),
+            (&json!("refused"), &json!(why))
+        );
+    }
 }
 
 /// A `serve` that answers the operator only, and the changes it was sent.
@@ -567,7 +666,7 @@ async fn without_serve_the_state_is_empty_and_nothing_can_be_changed() {
 }
 
 #[tokio::test]
-async fn a_change_of_the_run_is_recorded_before_and_after() {
+async fn a_change_of_the_run_is_one_line_of_the_log() {
     let (serve, sent) = fake_serve().await;
     let site = spawn_with(true, Some(serve)).await;
     let me = site.ready().await;
@@ -614,13 +713,11 @@ async fn a_change_of_the_run_is_recorded_before_and_after() {
         .collect();
     let want = [
         ["Stop run", "r-1", "", "stopped", "no live run"],
-        ["Stop run", "r-1", "", "stopped", "requested"],
         ["Stop run", "r-1", "", "stopped", "ok"],
-        ["Stop run", "r-1", "", "stopped", "requested"],
         ["Change speed", "r-1", "1x", "2x", "ok"],
-        ["Change speed", "r-1", "1x", "2x", "requested"],
     ];
     assert_eq!(log, want);
+    assert_eq!(v["total"], 3);
 }
 
 #[tokio::test]
@@ -670,5 +767,13 @@ async fn a_change_of_the_actors_is_recorded_with_what_changed() {
     assert_eq!(
         (&last["before"], &last["after"]),
         (&json!("revision 3"), &json!("revision 4"))
+    );
+    // The two refused before it say why.
+    let why = |n: usize| (&log["entries"][n]["result"], &log["entries"][n]["reason"]);
+    let refused = json!("refused");
+    assert_eq!(why(1), (&refused, &json!("a: enabled")));
+    assert_eq!(
+        why(2),
+        (&refused, &json!("the roster changed since it was read"))
     );
 }

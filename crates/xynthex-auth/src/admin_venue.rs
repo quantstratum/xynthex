@@ -34,6 +34,50 @@ enum Change {
     Put(Value),
 }
 
+/// What `serve` said when it refused, for the audit log: one line, at most
+/// this many characters of it.
+const REASON_CHARS: usize = 200;
+
+/// Why it refused, in its words: a control of the run says `reason`, the
+/// actors `error` and which one.
+fn reason_of(said: &Value) -> String {
+    let why = said["error"].as_str().or(said["reason"].as_str());
+    let why = match (why, said["actor"].as_str()) {
+        (Some(w), Some(actor)) => format!("{actor}: {w}"),
+        (Some(w), None) => w.to_owned(),
+        (None, _) => return String::new(),
+    };
+    short(&why, REASON_CHARS)
+}
+
+/// `text` in one line of at most `most` characters.
+fn short(text: &str, most: usize) -> String {
+    let mut chars = text.chars().map(|c| if c.is_control() { ' ' } else { c });
+    let mut out: String = chars.by_ref().take(most).collect();
+    if chars.next().is_some() {
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
+/// What to say while the next run waits for the verification of an earlier
+/// one; `None` when that is not why `serve` refused.
+fn waiting(run: Option<&Value>, status: StatusCode, said: &Value) -> Option<String> {
+    let held = status == StatusCode::SERVICE_UNAVAILABLE
+        && said["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("waiting for verification"));
+    held.then(|| {
+        let on = run.and_then(|r| r["waitingOn"].as_str());
+        // As the panel names a run: by its first eight characters.
+        let of = on.map_or("an earlier run".to_owned(), |id| {
+            format!("run {}", id.chars().take(8).collect::<String>())
+        });
+        format!("the next run has not started: it waits for {of} to finish verifying")
+    })
+}
+
 /// One request to `serve` with the operator token.
 async fn ask(state: &AppState, path: &str, change: Option<Change>) -> Result<Value, NoAnswer> {
     let (Some(base), Some(op)) = (&state.cfg.serve_url, &state.cfg.operator_token) else {
@@ -206,39 +250,51 @@ async fn control(
             ("speed", k) if !k.is_empty() => format!("{k}x"),
             _ => String::new(),
         };
-        let write = |result: &str| {
-            let entry = NewAudit {
-                by: &by,
-                area: "run",
-                action,
-                target: text("runId"),
-                before: &before,
-                after: &after,
-                result,
-            };
-            state.db.admin_audit(&entry, now_unix_secs())
+        let entry = NewAudit {
+            by: &by,
+            area: "run",
+            action,
+            target: text("runId"),
+            before: &before,
+            after: &after,
+            result: "requested",
         };
-        if let Err(e) = write("requested") {
-            return db_failed(&e);
-        }
+        let request = match state.db.admin_audit(&entry, now_unix_secs()) {
+            Ok(id) => id,
+            Err(e) => return db_failed(&e),
+        };
         let answer = ask(
             &state,
             &format!("/api/v1/run/{what}"),
             Some(Change::Post(body)),
         )
         .await;
-        let (result, response) = match answer {
-            Ok(_) => ("ok", Json(json!({ "accepted": true })).into_response()),
+        let (result, reason, response) = match answer {
+            Ok(_) => (
+                "ok",
+                String::new(),
+                Json(json!({ "accepted": true })).into_response(),
+            ),
             Err(NoAnswer::Down | NoAnswer::Refused(StatusCode::CONFLICT, _)) => {
-                ("no live run", no_run())
+                ("no live run", String::new(), no_run())
             }
-            Err(NoAnswer::Refused(s, _)) => {
-                eprintln!("xynthex-auth: admin: run {what}: serve answered {s}");
-                let said = json_err(StatusCode::BAD_GATEWAY, "the venue refused it");
-                ("refused", said)
+            Err(NoAnswer::Refused(s, said)) => {
+                if let Some(why) = waiting(run.as_ref(), s, &said) {
+                    let answer = json_err(StatusCode::CONFLICT, &why);
+                    ("refused", why, answer)
+                } else {
+                    eprintln!("xynthex-auth: admin: run {what}: serve answered {s}");
+                    let answer = json_err(StatusCode::BAD_GATEWAY, "the venue refused it");
+                    ("refused", reason_of(&said), answer)
+                }
             }
         };
-        if let Err(e) = write(result) {
+        let answer = NewAudit { result, ..entry };
+        if let Err(e) =
+            state
+                .db
+                .admin_audit_answer(&answer, Some(request), &reason, now_unix_secs())
+        {
             return db_failed(&e);
         }
         response
@@ -303,29 +359,27 @@ pub(crate) async fn set_roster(
         } else {
             "Factory actors"
         };
-        let write = |after: &str, result: &str| {
-            let entry = NewAudit {
-                by: &by,
-                area: "actors",
-                action,
-                target: &target,
-                before: &before,
-                after,
-                result,
-            };
-            state.db.admin_audit(&entry, now_unix_secs())
+        let entry = NewAudit {
+            by: &by,
+            area: "actors",
+            action,
+            target: &target,
+            before: &before,
+            after: "",
+            result: "requested",
         };
-        if let Err(e) = write("", "requested") {
-            return db_failed(&e);
-        }
+        let request = match state.db.admin_audit(&entry, now_unix_secs()) {
+            Ok(id) => id,
+            Err(e) => return db_failed(&e),
+        };
         let body = json!({ "revision": req.revision, "actors": req.actors });
         let answer = ask(&state, ROSTER, Some(Change::Put(body))).await;
-        let (after, result, response) = match answer {
+        let (after, result, reason, response) = match answer {
             Ok(v) => {
                 let after = format!("revision {}", v["revision"].as_str().unwrap_or("?"));
-                (after, "ok", Json(v).into_response())
+                (after, "ok", String::new(), Json(v).into_response())
             }
-            Err(NoAnswer::Down) => (String::new(), "no live run", no_run()),
+            Err(NoAnswer::Down) => (String::new(), "no live run", String::new(), no_run()),
             Err(NoAnswer::Refused(s, said)) => {
                 let status = if matches!(s, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
                     s
@@ -338,11 +392,21 @@ pub(crate) async fn set_roster(
                 (
                     String::new(),
                     "refused",
+                    reason_of(&said),
                     (status, Json(answer)).into_response(),
                 )
             }
         };
-        if let Err(e) = write(&after, result) {
+        let answer = NewAudit {
+            after: &after,
+            result,
+            ..entry
+        };
+        if let Err(e) =
+            state
+                .db
+                .admin_audit_answer(&answer, Some(request), &reason, now_unix_secs())
+        {
             return db_failed(&e);
         }
         response
@@ -351,47 +415,55 @@ pub(crate) async fn set_roster(
         .unwrap_or_else(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "the change failed"))
 }
 
-/// What changes from `old` to `new`, for the audit log: up to three names
-/// of each sort and how many more.
+/// How many names of each sort of change the audit log says, and how many
+/// parameters.
+const NAMES: usize = 3;
+const PARAMETERS: usize = 6;
+/// The longest name or value it says, in characters.
+const VALUE_CHARS: usize = 40;
+
+/// What changes from `old` to `new`, for the audit log: the names of the
+/// actors that come, go or are renamed, and each parameter with its value
+/// before and after, up to a few of each and how many more.
 fn changes(old: &[Value], new: &[Value]) -> String {
     let find = |list: &[Value], id: &Value| list.iter().position(|a| a["id"] == *id);
-    let name = |a: &Value| -> String {
-        let name = a["name"].as_str().unwrap_or("?");
-        name.chars().take(40).collect()
-    };
-    let mut sorts: [(&str, Vec<String>); 5] = [
-        ("added", Vec::new()),
-        ("removed", Vec::new()),
-        ("activated", Vec::new()),
-        ("deactivated", Vec::new()),
-        ("configured", Vec::new()),
+    let name = |a: &Value| short(a["name"].as_str().unwrap_or("?"), VALUE_CHARS);
+    let mut sorts: [(&str, usize, Vec<String>); 6] = [
+        ("added", NAMES, Vec::new()),
+        ("removed", NAMES, Vec::new()),
+        ("activated", NAMES, Vec::new()),
+        ("deactivated", NAMES, Vec::new()),
+        ("renamed", NAMES, Vec::new()),
+        ("configured", PARAMETERS, Vec::new()),
     ];
     for a in new {
-        let sort = match find(old, &a["id"]).map(|n| &old[n]) {
-            None => 0,
-            Some(b) if b == a => continue,
-            Some(b) if b["enabled"] != a["enabled"] => {
-                if a["enabled"] == true {
-                    2
-                } else {
-                    3
-                }
-            }
-            Some(_) => 4,
+        let Some(b) = find(old, &a["id"]).map(|n| &old[n]) else {
+            sorts[0].2.push(name(a));
+            continue;
         };
-        sorts[sort].1.push(name(a));
+        if b["enabled"] != a["enabled"] {
+            let sort = if a["enabled"] == true { 2 } else { 3 };
+            sorts[sort].2.push(name(a));
+        }
+        if b["name"] != a["name"] {
+            sorts[4].2.push(format!("{} → {}", name(b), name(a)));
+        }
+        let mut found = Vec::new();
+        differences("", &b["actor"], &a["actor"], &mut found);
+        let of = name(a);
+        sorts[5].2.extend(found.iter().map(|d| format!("{of} {d}")));
     }
     let gone = old.iter().filter(|a| find(new, &a["id"]).is_none());
-    sorts[1].1.extend(gone.map(name));
+    sorts[1].2.extend(gone.map(name));
     let said: Vec<String> = sorts
         .iter()
-        .filter(|s| !s.1.is_empty())
-        .map(|(sort, names)| {
-            let more = match names.len() {
-                0..=3 => String::new(),
-                n => format!(" and {} more", n - 3),
+        .filter(|s| !s.2.is_empty())
+        .map(|(sort, most, all)| {
+            let more = match all.len().saturating_sub(*most) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
             };
-            let first: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
+            let first: Vec<&str> = all.iter().take(*most).map(String::as_str).collect();
             format!("{sort} {}{more}", first.join(", "))
         })
         .collect();
@@ -402,18 +474,59 @@ fn changes(old: &[Value], new: &[Value]) -> String {
     }
 }
 
+/// The parameters in which `new` is not `old`, each as `name old → new`;
+/// one inside another as `outer.inner`. Of an actor of another type only
+/// the type is said: it shares no parameter.
+fn differences(at: &str, old: &Value, new: &Value, found: &mut Vec<String>) {
+    if old == new {
+        return;
+    }
+    let (Some(o), Some(n)) = (old.as_object(), new.as_object()) else {
+        found.push(format!("{at} {} → {}", value_text(old), value_text(new)));
+        return;
+    };
+    let path = |key: &str| match at {
+        "" => short(key, VALUE_CHARS),
+        _ => format!("{at}.{}", short(key, VALUE_CHARS)),
+    };
+    let only_type = at.is_empty() && o.get("type") != n.get("type");
+    let added = n.keys().filter(|k| !o.contains_key(*k));
+    for key in o.keys().chain(added) {
+        if !only_type || key == "type" {
+            let of = |m: &serde_json::Map<String, Value>| m.get(key).cloned().unwrap_or_default();
+            differences(&path(key), &of(o), &of(n), found);
+        }
+    }
+}
+
+/// A value of a parameter, in words short enough for the log.
+fn value_text(v: &Value) -> String {
+    let text = match v {
+        Value::Null => "none".to_owned(),
+        Value::String(s) => s.clone(),
+        Value::Array(all) => all.iter().map(value_text).collect::<Vec<_>>().join("+"),
+        other => other.to_string(),
+    };
+    short(&text, VALUE_CHARS)
+}
+
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use axum::http::StatusCode;
+    use serde_json::{Value, json};
+
+    fn actor(id: &str, on: bool, actor: &Value) -> Value {
+        json!({ "id": id, "name": format!("{id}-name"), "enabled": on, "actor": actor })
+    }
 
     #[test]
     fn the_audit_log_names_what_changed() {
-        let a = |id: &str, on: bool, n: u32| json!({ "id": id, "name": format!("{id}-name"), "enabled": on, "actor": n });
+        let a = |id: &str, on: bool, n: u32| actor(id, on, &json!({ "size": n }));
         let old = [a("a", true, 1), a("b", true, 1), a("c", false, 1)];
         let new = [a("a", false, 1), a("c", false, 2), a("d", true, 1)];
         assert_eq!(
             super::changes(&old, &new),
-            "added d-name; removed b-name; deactivated a-name; configured c-name"
+            "added d-name; removed b-name; deactivated a-name; configured c-name size 1 → 2"
         );
         assert_eq!(super::changes(&old, &old), "no change");
         let many: Vec<_> = (0..5).map(|n| a(&n.to_string(), true, 1)).collect();
@@ -421,6 +534,82 @@ mod tests {
             super::changes(&[], &many),
             "added 0-name, 1-name, 2-name and 2 more"
         );
+    }
+
+    #[test]
+    fn the_audit_log_says_each_value_before_and_after() {
+        let old = actor(
+            "a",
+            true,
+            &json!({ "type": "maker", "halfSpread": "0.0005", "levels": 10,
+                "marketData": { "floorNs": 5, "jitterNs": 1 }, "relations": ["calendar"] }),
+        );
+        let mut new = actor(
+            "a",
+            false,
+            &json!({ "type": "maker", "halfSpread": "0.0006", "levels": 10,
+                "marketData": { "floorNs": 7, "jitterNs": 1 },
+                "relations": ["calendar", "perpBasis"], "bandBps": 3 }),
+        );
+        new["name"] = json!("deep");
+        assert_eq!(
+            super::changes(&[old.clone()], &[new]),
+            "deactivated deep; renamed a-name → deep; configured deep halfSpread 0.0005 → 0.0006, \
+             deep marketData.floorNs 5 → 7, deep relations calendar → calendar+perpBasis, \
+             deep bandBps none → 3"
+        );
+        // Another type shares no parameter.
+        let other = actor("a", true, &json!({ "type": "retail", "spot": 1 }));
+        assert_eq!(
+            super::changes(&[old], &[other]),
+            "configured a-name type maker → retail"
+        );
+    }
+
+    #[test]
+    fn the_audit_log_is_bounded_whatever_is_sent() {
+        let long = "x".repeat(10_000);
+        let make = |n: u32, v: &str| {
+            let all: serde_json::Map<String, Value> =
+                (0..50).map(|k| (format!("{long}{k}"), json!(v))).collect();
+            json!({ "id": n, "name": long, "enabled": true, "actor": all })
+        };
+        let old: Vec<_> = (0..50).map(|n| make(n, "a")).collect();
+        let new: Vec<_> = (0..50).map(|n| make(n, &long)).collect();
+        let said = super::changes(&old, &new);
+        assert!(said.ends_with(" and 2494 more"), "{said}");
+        assert!(said.chars().count() < 1_000, "{}", said.chars().count());
+    }
+
+    #[test]
+    fn a_reason_is_kept_in_one_bounded_line() {
+        let of = |v: Value| super::reason_of(&v);
+        assert_eq!(of(json!({ "reason": "run\nended" })), "run ended");
+        assert_eq!(
+            of(json!({ "error": "levels: 1 to 128", "actor": "mm-spot-2" })),
+            "mm-spot-2: levels: 1 to 128"
+        );
+        assert_eq!(of(json!({})), "");
+        assert_eq!(of(Value::Null), "");
+        let long = of(json!({ "error": "é".repeat(1_000) }));
+        assert_eq!(long.chars().count(), super::REASON_CHARS);
+    }
+
+    #[test]
+    fn a_run_that_waits_for_a_verification_says_which() {
+        let said = json!({ "reason": "waiting for verification of run 7f3a0142-aaaa" });
+        let run = json!({ "waitingFor": "verification", "waitingOn": "7f3a0142-aaaa" });
+        let busy = StatusCode::SERVICE_UNAVAILABLE;
+        assert_eq!(
+            super::waiting(Some(&run), busy, &said).as_deref(),
+            Some("the next run has not started: it waits for run 7f3a0142 to finish verifying")
+        );
+        assert_eq!(
+            super::waiting(None, busy, &said).as_deref(),
+            Some("the next run has not started: it waits for an earlier run to finish verifying")
+        );
+        let full = json!({ "reason": "IngressFull:hub" });
+        assert_eq!(super::waiting(Some(&run), busy, &full), None);
     }
 
     #[test]
