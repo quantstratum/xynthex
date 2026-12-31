@@ -8,6 +8,22 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.112] - 2026-12-31
+
+### Fixed
+
+- Admin panel: the browser asks before a page with unsaved changes of the
+  actors is closed or reloaded (QA N226). They also outlive a session that
+  ends, in the page's memory only and for the administrator who typed them;
+  if the actors changed meanwhile, saving says so first (QA N227). A new actor
+  that is not added yet is kept too.
+- Audit log: the detail of an entry closes when the filter or the period
+  changes (QA N228).
+- The accounts an operator sees: a deposit or a withdrawal no longer changes
+  what the account won or lost in the run. It leaves the change at the index
+  of its moment, and what the index does later to the XYZ deposited is no
+  result of trading (QA P62, P63).
+
 ## [1.2.111] - 2026-12-31
 
 ### Fixed

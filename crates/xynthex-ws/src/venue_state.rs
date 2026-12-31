@@ -100,12 +100,16 @@ pub struct AccountLine {
     pub base: Published,
     /// Its equity in USDC.
     pub equity: Published,
-    /// The equity since the account's first view of the run, without its
-    /// deposits.
+    /// The equity since the account's first view of the run, less what was
+    /// deposited since and plus what was withdrawn: the XYZ of each at the
+    /// last index published before it.
     pub change: Published,
-    /// `change` without what the index did to the XYZ the account held at
-    /// that first view: what it won or lost by trading. Each actor starts
-    /// with so much XYZ that its price hides everything else.
+    /// `change` without what the index did to the XYZ of that first view,
+    /// and to the XYZ deposited or withdrawn since, from its own moment on:
+    /// what the account won or lost by its orders and by the positions it
+    /// started with, funding and fees included. It is 0 for one with
+    /// neither. Each actor starts with so much XYZ that its price hides
+    /// everything else.
     pub trading: Published,
     /// `healthy`, `reduceOnly` or `default`.
     pub state: &'static str,
