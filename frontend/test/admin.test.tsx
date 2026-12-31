@@ -1,0 +1,329 @@
+// @vitest-environment jsdom
+// The admin panel (ADR 0033): sign in, the first password, the end of a
+// session, the administrators and the audit log.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Admin, endedText } from '../src/admin/Admin';
+import { grouped, utc, type Administrator, type AuditEntry } from '../src/admin/api';
+import { passwordProblem } from '../src/admin/SignIn';
+
+const session = {
+  id: 'a1',
+  username: 'ops',
+  mustChangePassword: false,
+  expiresAt: 4_000_000_000,
+  idleSecs: 1800,
+};
+const admin = (id: string, username: string, more: Partial<Administrator> = {}) => ({
+  id,
+  username,
+  mustChangePassword: false,
+  disabled: false,
+  lastSignInAt: 1_798_693_920,
+  createdAt: 1_798_000_000,
+  sessions: 1,
+  ...more,
+});
+const entry = (id: number, more: Partial<AuditEntry> = {}): AuditEntry => ({
+  id,
+  at: 1_798_693_920,
+  by: 'ops',
+  area: 'administrators',
+  action: 'Disable',
+  target: 'night',
+  before: 'enabled',
+  after: 'disabled',
+  result: 'ok',
+  ...more,
+});
+
+interface Answer {
+  readonly status?: number;
+  readonly body: unknown;
+  readonly headers?: Record<string, string>;
+}
+
+/** A fake service: `routes` by "METHOD path", and what it was sent. */
+function service(routes: Record<string, () => Answer>) {
+  const calls: { what: string; query: string; body: unknown }[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init?: RequestInit) => {
+      const [path = '', query = ''] = url.replace('/auth/admin', '').split('?');
+      const what = `${init?.method ?? 'GET'} ${path}`;
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      calls.push({ what, query, body });
+      const a = routes[what]?.() ?? { status: 404, body: { error: `no ${what}` } };
+      return Promise.resolve(
+        new Response(JSON.stringify(a.body), {
+          status: a.status ?? 200,
+          headers: a.headers ?? {},
+        }),
+      );
+    }),
+  );
+  return calls;
+}
+const signedOut = { status: 401, body: { error: 'not signed in' } };
+
+beforeEach(() => {
+  location.hash = '';
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('sign in', () => {
+  it('says a wrong sign in, then signs in and shows the panel', async () => {
+    let right = false;
+    const calls = service({
+      'GET /session': () => signedOut,
+      'POST /session': () =>
+        right
+          ? { body: session }
+          : { status: 401, body: { error: 'username or password is wrong' } },
+      'GET /administrators': () => ({ body: { administrators: [admin('a1', 'ops')] } }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.type(await screen.findByLabelText('Username'), 'ops');
+    await user.type(screen.getByLabelText('Password'), 'not this one');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Username or password is wrong.');
+    expect(screen.getByLabelText<HTMLInputElement>('Password').value).toBe('');
+    expect(screen.getByLabelText<HTMLInputElement>('Username').value).toBe('ops');
+    right = true;
+    await user.type(screen.getByLabelText('Password'), 'this one it is');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await screen.findByRole('heading', { name: 'Administrators' });
+    expect(calls.filter((c) => c.what === 'POST /session').at(-1)?.body).toEqual({
+      username: 'ops',
+      password: 'this one it is',
+    });
+    // Nothing of it stays in the browser's storage.
+    expect(
+      JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
+    ).not.toContain('this one');
+  });
+
+  it('waits the seconds the service says', async () => {
+    service({
+      'GET /session': () => signedOut,
+      'POST /session': () => ({
+        status: 429,
+        body: { error: 'too many attempts' },
+        headers: { 'Retry-After': '2' },
+      }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.type(await screen.findByLabelText('Username'), 'ops');
+    await user.type(screen.getByLabelText('Password'), 'not this one');
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Sign in' });
+    await user.click(button);
+    await screen.findByText(/Try again in 2 s\./);
+    expect(button.disabled).toBe(true);
+    await waitFor(
+      () => {
+        expect(button.disabled).toBe(false);
+      },
+      { timeout: 4000 },
+    );
+  });
+
+  it('a temporary password opens nothing but its change', async () => {
+    const calls = service({
+      'GET /session': () => signedOut,
+      'POST /session': () => ({ body: { ...session, mustChangePassword: true } }),
+      'PUT /password': () => ({ body: session }),
+      'GET /administrators': () => ({ body: { administrators: [admin('a1', 'ops')] } }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.type(await screen.findByLabelText('Username'), 'ops');
+    await user.type(screen.getByLabelText('Password'), 'the first password');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await screen.findByRole('heading', { name: 'Set a new password' });
+    expect(screen.queryByRole('navigation')).toBeNull();
+    await user.type(screen.getByLabelText(/^New password/), 'a password of mine');
+    await user.type(screen.getByLabelText('Repeat new password'), 'another');
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    expect(screen.getByRole('alert').textContent).toBe('The two passwords are not the same.');
+    expect(calls.some((c) => c.what === 'PUT /password')).toBe(false);
+    await user.clear(screen.getByLabelText('Repeat new password'));
+    await user.type(screen.getByLabelText('Repeat new password'), 'a password of mine');
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    await screen.findByRole('navigation');
+    expect(calls.find((c) => c.what === 'PUT /password')?.body).toEqual({
+      current: 'the first password',
+      new: 'a password of mine',
+    });
+  });
+
+  it('a panel that is off says so and offers no form', async () => {
+    service({});
+    render(<Admin />);
+    await screen.findByRole('heading', { name: 'The admin panel is off' });
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});
+
+describe('the end of a session', () => {
+  it('says why, from what the page knows', () => {
+    const s = { ...session, expiresAt: 50_000 };
+    expect(endedText(s, 49_000, 50_000)).toContain('12 h');
+    expect(endedText(s, 10_000, 11_800)).toContain('30 min without activity');
+    expect(endedText(s, 10_000, 11_799)).toContain('closed');
+  });
+
+  it('is seen without a click, and asks for the password of the same username', async () => {
+    let stands = true;
+    service({
+      'GET /session': () => (stands ? { body: session } : signedOut),
+      'GET /administrators': () => ({ body: { administrators: [admin('a1', 'ops')] } }),
+    });
+    render(<Admin />);
+    await screen.findByRole('heading', { name: 'Administrators' });
+    stands = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await screen.findByRole('heading', { name: 'Session ended' });
+    expect(screen.getByLabelText<HTMLInputElement>('Username').value).toBe('ops');
+  });
+});
+
+describe('administrators', () => {
+  const list = [
+    admin('a1', 'ops'),
+    admin('a2', 'night', { sessions: 2 }),
+    admin('a3', 'spare', { disabled: true, sessions: 0, lastSignInAt: null }),
+  ];
+  const routes = {
+    'GET /session': () => ({ body: session }),
+    'GET /administrators': () => ({ body: { administrators: list } }),
+  };
+  const row = async (name: string) => {
+    const cell = await screen.findByText(name, { selector: 'td' });
+    const tr = cell.closest('tr');
+    if (tr === null) throw new Error('no row');
+    return within(tr);
+  };
+
+  it('offers for each what can be done, and nothing against oneself', async () => {
+    service(routes);
+    render(<Admin />);
+    const names = (r: Awaited<ReturnType<typeof row>>) =>
+      r.queryAllByRole('button').map((b) => b.textContent);
+    expect(names(await row('night'))).toEqual(['Close sessions', 'Reset password…', 'Disable…']);
+    expect(names(await row('spare'))).toEqual(['Enable']);
+    expect(names(within(screen.getByText('you').closest('tr') as HTMLElement))).toEqual([
+      'Change password',
+    ]);
+    screen.getByText('3 administrators · 2 enabled');
+  });
+
+  it('disables only after it is confirmed, with the focus on the way out', async () => {
+    const calls = service({ ...routes, 'POST /administrators/a2/disable': () => ({ body: {} }) });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.click((await row('night')).getByRole('button', { name: 'Disable night' }));
+    const dialog = screen.getByRole('dialog', { name: 'Disable night?' });
+    expect(document.activeElement?.textContent).toBe('Cancel');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(dialog.isConnected).toBe(false);
+    expect(calls.some((c) => c.what.startsWith('POST'))).toBe(false);
+    await user.click((await row('night')).getByRole('button', { name: 'Disable night' }));
+    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await screen.findByText('night is disabled and signed out.');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shows a temporary password once', async () => {
+    const calls = service({
+      ...routes,
+      'POST /administrators': () => ({
+        status: 201,
+        body: { administrator: admin('a4', 'new-one'), temporaryPassword: 'aaaaa-bbbbb' },
+      }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.click(await screen.findByRole('button', { name: 'Add administrator' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByRole('textbox'), 'a b');
+    await user.click(dialog.getByRole('button', { name: 'Add administrator' }));
+    expect(dialog.getByRole('alert').textContent).toBe('Use 3 to 32 letters, digits or -.');
+    expect(calls.some((c) => c.what.startsWith('POST'))).toBe(false);
+    await user.clear(dialog.getByRole('textbox'));
+    await user.type(dialog.getByRole('textbox'), 'new-one');
+    await user.click(dialog.getByRole('button', { name: 'Add administrator' }));
+    await screen.findByRole('dialog', { name: 'new-one added' });
+    screen.getByText('aaaaa-bbbbb');
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByText('aaaaa-bbbbb')).toBeNull();
+  });
+});
+
+describe('the audit log', () => {
+  it('filters, pages and exports what the filter shows', async () => {
+    location.hash = '#audit';
+    const calls = service({
+      'GET /session': () => ({ body: session }),
+      'GET /administrators': () => ({ body: { administrators: [admin('a1', 'ops')] } }),
+      'GET /audit': () =>
+        calls.at(-1)?.query.includes('before=7') === true
+          ? { body: { entries: [entry(3, { target: 'older' })], total: 1202 } }
+          : {
+              body: {
+                entries: [entry(9), entry(7, { before: '', result: 'limited' })],
+                total: 1202,
+              },
+            },
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await screen.findByText(/1,202 entries/);
+    expect(screen.getAllByText('Disable · night')).toHaveLength(2);
+    screen.getByText('Limited');
+    await user.click(screen.getByRole('button', { name: 'Show older entries' }));
+    await screen.findByText('Disable · older');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => {
+      expect(calls.at(-1)?.query).toContain('area=sign_in');
+    });
+    await user.selectOptions(screen.getByLabelText('Period'), 'All time');
+    await user.selectOptions(screen.getByLabelText('By'), 'By unknown');
+    expect(screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')).toBe(
+      '/auth/admin/audit.csv?area=sign_in&by=unknown',
+    );
+  });
+});
+
+describe('small rules', () => {
+  it('a new password', () => {
+    expect(passwordProblem('short', 'short')).toBe('Use at least 12 characters.');
+    expect(passwordProblem('long enough now', 'long enough now')).toBeNull();
+  });
+  it('times and counts', () => {
+    expect(utc(0, 'second')).toBe('1970-01-01 00:00:00 UTC');
+    expect(utc(1_798_693_920)).toMatch(/^2026-12-31 \d\d:\d\d UTC$/);
+    expect([0, 999, 1000, 1234567].map(grouped)).toEqual(['0', '999', '1,000', '1,234,567']);
+  });
+  it('the web image serves the page at /admin, not to be indexed', () => {
+    const root = join(process.cwd(), '..');
+    const conf = readFileSync(join(root, 'Docker', 'nginx.conf.template'), 'utf8');
+    const at = /location = \/admin \{([^}]*)\}/.exec(conf)?.[1] ?? '';
+    expect(at).toContain('try_files /admin.html =404;');
+    expect(at).toContain('include /etc/nginx/snippets/security-headers.conf;');
+    expect(readFileSync(join(root, 'frontend', 'admin.html'), 'utf8')).toContain(
+      'content="noindex, nofollow"',
+    );
+  });
+});

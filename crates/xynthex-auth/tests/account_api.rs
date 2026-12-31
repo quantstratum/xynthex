@@ -10,7 +10,6 @@
 //! - A revocation reaches `serve` with the key's `jti` and expiry, so the
 //!   sessions of the key close and later runs keep refusing it.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
@@ -65,7 +64,6 @@ async fn spawn(serve: &str) -> (String, AuthDb) {
         operator_token: Some("op-secret".to_owned()),
         google: None,
         guest_enabled: true,
-        admin_emails: BTreeSet::new(),
         endpoints: PublicEndpoints::default(),
         rate_limit: RateLimitPolicy::Disabled,
         guest_limit: xynthex_gateway::edge_limits::RateLimiter::default(),

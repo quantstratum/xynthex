@@ -1,8 +1,8 @@
 //! SQLite-backed persistence for public accounts, sessions, API keys,
-//! admin bot configuration, and audit events.
+//! and audit events.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,7 @@ pub struct UserRecord {
     pub preferred_cash: i64,
     /// Preferred initial base balance in lots.
     pub preferred_base: i64,
-    /// Whether this user has admin privileges.
+    /// Always false since ADR 0033: administrators are not trading accounts.
     pub is_admin: bool,
     /// Last activity UNIX timestamp in seconds.
     pub last_seen_at: u64,
@@ -137,27 +137,6 @@ pub struct ApiKeyRecord {
     pub revoked_at: Option<u64>,
     /// Creation UNIX timestamp in seconds.
     pub created_at: u64,
-}
-
-/// Admin-managed liquidity bot configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdminBotConfig {
-    /// Minimum active market-maker bots (>= 1).
-    pub makers: u32,
-    /// Minimum active taker / noise-trader bots (>= 1).
-    pub takers: u32,
-    /// Last update UNIX timestamp in seconds.
-    pub updated_at: u64,
-}
-
-impl Default for AdminBotConfig {
-    fn default() -> Self {
-        Self {
-            makers: 5,
-            takers: 50,
-            updated_at: 0,
-        }
-    }
 }
 
 /// Thread-safe SQLite store for `xynthex-auth`.
@@ -257,14 +236,8 @@ impl AuthDb {
                  expires_at INTEGER NOT NULL
              );
 
-             CREATE TABLE IF NOT EXISTS admin_config (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 makers INTEGER NOT NULL,
-                 takers INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             INSERT OR IGNORE INTO admin_config (id, makers, takers, updated_at)
-             VALUES (1, 5, 50, 0);
+             -- The bot counts of ADR 0019, which nothing read (ADR 0033).
+             DROP TABLE IF EXISTS admin_config;
 
              CREATE TABLE IF NOT EXISTS audit_log (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,6 +248,7 @@ impl AuthDb {
                  created_at INTEGER NOT NULL
              );",
         )?;
+        conn.execute_batch(crate::admin_db::SCHEMA)?;
         // A database created before the key suffix was recorded has no
         // `suffix` column (`CREATE TABLE IF NOT EXISTS` keeps the old
         // table): it is added, empty for the keys already minted.
@@ -285,6 +259,11 @@ impl AuthDb {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// The connection, for the other modules of the store.
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Adds `column` to `api_keys` unless it is there.
@@ -379,7 +358,8 @@ impl AuthDb {
     }
 
     /// Loads or creates a Google OIDC user, allocating a monotonic `AccountId`
-    /// on first login and refreshing `is_admin` / profile metadata on subsequent logins.
+    /// on first login and refreshing the profile on subsequent logins. No Google
+    /// account administers the venue (ADR 0033): one that did stops here.
     ///
     /// # Errors
     ///
@@ -389,7 +369,6 @@ impl AuthDb {
         google_sub: &str,
         email: &str,
         display_name: Option<&str>,
-        is_admin: bool,
         now: u64,
     ) -> Result<(UserRecord, bool), DbError> {
         let mut conn = self
@@ -412,16 +391,16 @@ impl AuthDb {
             tx.execute(
                 "UPDATE users
                  SET email = ?1, display_name = COALESCE(?2, display_name),
-                     is_admin = ?3, last_seen_at = ?4
-                 WHERE id = ?5",
-                params![email, display_name, i64::from(is_admin), now_i, user.id],
+                     is_admin = 0, last_seen_at = ?3
+                 WHERE id = ?4",
+                params![email, display_name, now_i, user.id],
             )?;
             tx.commit()?;
             user.email = Some(email.to_owned());
             if let Some(name) = display_name {
                 user.display_name = Some(name.to_owned());
             }
-            user.is_admin = is_admin;
+            user.is_admin = false;
             user.last_seen_at = now;
             return Ok((user, false));
         }
@@ -433,7 +412,7 @@ impl AuthDb {
                 id, account_id, kind, google_sub, email, display_name,
                 role, cancel_on_disconnect, preferred_cash, preferred_base,
                 is_admin, last_seen_at, expires_at, created_at
-             ) VALUES (?1, ?2, 'google', ?3, ?4, ?5, 'retail', 1, ?6, ?7, ?8, ?9, NULL, ?9)",
+             ) VALUES (?1, ?2, 'google', ?3, ?4, ?5, 'retail', 1, ?6, ?7, 0, ?8, NULL, ?8)",
             params![
                 id,
                 i64::from(account_id),
@@ -442,7 +421,6 @@ impl AuthDb {
                 display_name,
                 DEFAULT_INITIAL_CASH,
                 DEFAULT_INITIAL_BASE,
-                i64::from(is_admin),
                 now_i,
             ],
         )?;
@@ -464,7 +442,7 @@ impl AuthDb {
                 cancel_on_disconnect: true,
                 preferred_cash: DEFAULT_INITIAL_CASH,
                 preferred_base: DEFAULT_INITIAL_BASE,
-                is_admin,
+                is_admin: false,
                 last_seen_at: now,
                 expires_at: None,
                 created_at: now,
@@ -848,71 +826,6 @@ impl AuthDb {
         Ok(found.and_then(|(verifier, exp)| (exp > now_i).then_some(verifier)))
     }
 
-    /// Reads the current admin bot configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError`] on database failure.
-    pub fn get_admin_config(&self) -> Result<AdminBotConfig, DbError> {
-        let conn = self
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let row = conn.query_row(
-            "SELECT makers, takers, updated_at FROM admin_config WHERE id = 1",
-            [],
-            |r| {
-                let makers: i64 = r.get(0)?;
-                let takers: i64 = r.get(1)?;
-                let updated: i64 = r.get(2)?;
-                Ok(AdminBotConfig {
-                    makers: u32::try_from(makers).unwrap_or(5).max(1),
-                    takers: u32::try_from(takers).unwrap_or(50).max(1),
-                    updated_at: u64::try_from(updated).unwrap_or(0),
-                })
-            },
-        )?;
-        Ok(row)
-    }
-
-    /// Updates the admin bot configuration (`makers >= 1`, `takers >= 1`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError`] on database failure.
-    pub fn set_admin_config(
-        &self,
-        makers: u32,
-        takers: u32,
-        actor_user_id: &str,
-        now: u64,
-    ) -> Result<AdminBotConfig, DbError> {
-        let makers = makers.clamp(1, 50);
-        let takers = takers.clamp(1, 2_000);
-        let now_i = to_i64(now)?;
-        let mut conn = self
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE admin_config SET makers = ?1, takers = ?2, updated_at = ?3 WHERE id = 1",
-            params![i64::from(makers), i64::from(takers), now_i],
-        )?;
-        let detail = format!("{{\"makers\":{makers},\"takers\":{takers}}}");
-        tx.execute(
-            "INSERT INTO audit_log (user_id, account_id, action, detail, created_at)
-             VALUES (?1, NULL, 'admin_bot_config_updated', ?2, ?3)",
-            params![actor_user_id, detail, now_i],
-        )?;
-        tx.commit()?;
-        Ok(AdminBotConfig {
-            makers,
-            takers,
-            updated_at: now,
-        })
-    }
-
     /// The audit events of `account_id`, oldest first: `(action, detail,
     /// created_at)`. The account's own history of what was done to it, and
     /// how (`via` in the detail: `session` or `api_key:<id>`).
@@ -972,7 +885,7 @@ impl AuthDb {
     }
 }
 
-fn to_i64(v: u64) -> Result<i64, DbError> {
+pub(crate) fn to_i64(v: u64) -> Result<i64, DbError> {
     i64::try_from(v).map_err(|_| DbError::InvalidData("timestamp"))
 }
 
@@ -1185,14 +1098,14 @@ mod tests {
     fn google_user_upsert_preserves_account_id() {
         let db = AuthDb::open_in_memory().expect("in-memory db");
         let (u1, created1) = db
-            .upsert_google_user("sub-1", "alice.test", Some("Alice"), false, 100)
+            .upsert_google_user("sub-1", "alice.test", Some("Alice"), 100)
             .expect("u1");
         assert!(created1);
         let (u2, created2) = db
-            .upsert_google_user("sub-1", "alice.test", Some("Alice B"), true, 200)
+            .upsert_google_user("sub-1", "alice.test", Some("Alice B"), 200)
             .expect("u2");
         assert!(!created2);
         assert_eq!(u1.account_id, u2.account_id);
-        assert!(u2.is_admin);
+        assert!(!u2.is_admin);
     }
 }

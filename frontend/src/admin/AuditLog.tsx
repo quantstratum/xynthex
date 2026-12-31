@@ -1,0 +1,250 @@
+import { useEffect, useState } from 'react';
+import { Icon } from '../ui/Icon';
+import ui from '../ui/ui.module.css';
+import {
+  auditCsvUrl,
+  grouped,
+  listAdministrators,
+  messageOf,
+  readAudit,
+  utc,
+  type AuditArea,
+  type AuditEntry,
+  type AuditFilter,
+  type AuditPage,
+} from './api';
+import { LoadError, Loading } from './parts';
+import styles from './Admin.module.css';
+
+const AREAS: readonly { readonly area: AuditArea | null; readonly label: string }[] = [
+  { area: null, label: 'All' },
+  { area: 'administrators', label: 'Administrators' },
+  { area: 'sign_in', label: 'Sign in' },
+];
+
+const HOUR = 3600;
+const PERIODS = [
+  { id: 'day', label: 'Last 24 h', secs: 24 * HOUR },
+  { id: 'week', label: 'Last 7 days', secs: 7 * 24 * HOUR },
+  { id: 'month', label: 'Last 30 days', secs: 30 * 24 * HOUR },
+  { id: 'all', label: 'All time', secs: null },
+] as const;
+
+const since = (id: string): number | null => {
+  const secs = PERIODS.find((p) => p.id === id)?.secs ?? null;
+  return secs === null ? null : Math.floor(Date.now() / 1000) - secs;
+};
+
+function Result({ of }: { of: string }) {
+  if (of === 'ok') return <span className={`${ui.badge} ${styles.badgeOk}`}>OK</span>;
+  if (of === 'limited') return <span className={`${ui.badge} ${styles.badgeWarn}`}>Limited</span>;
+  return <span className={`${ui.badge} ${styles.badgeError}`}>{of}</span>;
+}
+
+/** The names a filter offers: every administrator and who is none of them. */
+const OTHERS = ['deployment', 'unknown'];
+
+export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
+  const [period, setPeriod] = useState('day');
+  const [filter, setFilter] = useState<AuditFilter>(() => ({
+    area: null,
+    by: null,
+    since: since('day'),
+  }));
+  const [names, setNames] = useState<readonly string[]>([]);
+  // The page and the filter it answers: another filter's is not shown.
+  const [page, setPage] = useState<(AuditPage & { readonly of: AuditFilter }) | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [older, setOlder] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    readAudit(filter).then(
+      (p) => {
+        if (!current) return;
+        setPage({ ...p, of: filter });
+        setFailed(null);
+      },
+      (e: unknown) => {
+        if (current && !onError(e)) setFailed(messageOf(e));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [filter, onError]);
+  useEffect(() => {
+    listAdministrators().then(
+      (l) => {
+        setNames(l.map((a) => a.username));
+      },
+      () => undefined,
+    );
+  }, []);
+
+  const change = (f: Partial<AuditFilter>) => {
+    setFailed(null);
+    setFilter((was) => ({ ...was, since: since(period), ...f }));
+  };
+  const loadOlder = async (last: AuditEntry) => {
+    setOlder(true);
+    try {
+      const next = await readAudit(filter, last.id);
+      setPage((p) => (p?.of === filter ? { ...p, entries: [...p.entries, ...next.entries] } : p));
+    } catch (e) {
+      if (!onError(e)) setFailed(messageOf(e));
+    } finally {
+      setOlder(false);
+    }
+  };
+
+  const shown = page?.of === filter ? page : null;
+  const last = shown?.entries.at(-1);
+  return (
+    <>
+      <header className={styles.head}>
+        <h1 className={`${ui.title} ${styles.flat}`}>Audit log</h1>
+        <span className={`${ui.caption} ${ui.muted}`}>
+          {shown !== null &&
+            `${grouped(shown.total)} ${shown.total === 1 ? 'entry' : 'entries'} · `}
+          kept for good, cannot be edited
+        </span>
+        <span className={ui.spacer} />
+        <a
+          className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.link}`}
+          href={auditCsvUrl(filter)}
+          download="xynthex-audit-log.csv"
+        >
+          Export CSV
+        </a>
+      </header>
+      <section className={styles.panel} aria-label="Audit log">
+        <div className={styles.filters}>
+          <div role="group" aria-label="Area" className={styles.chips}>
+            {AREAS.map((a) => (
+              <button
+                key={a.label}
+                type="button"
+                className={`${ui.chip} ${ui.chipWord}`}
+                aria-pressed={filter.area === a.area}
+                onClick={() => {
+                  change({ area: a.area });
+                }}
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+          <span className={ui.spacer} />
+          <span className={`${ui.selectBox} ${styles.select}`}>
+            <select
+              aria-label="By"
+              value={filter.by ?? ''}
+              onChange={(e) => {
+                change({ by: e.target.value === '' ? null : e.target.value });
+              }}
+            >
+              <option value="">By anyone</option>
+              {[...names, ...OTHERS].map((n) => (
+                <option key={n} value={n}>
+                  {`By ${n}`}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron-down" size={12} />
+          </span>
+          <span className={`${ui.selectBox} ${styles.select}`}>
+            <select
+              aria-label="Period"
+              value={period}
+              onChange={(e) => {
+                setPeriod(e.target.value);
+                change({ since: since(e.target.value) });
+              }}
+            >
+              {PERIODS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron-down" size={12} />
+          </span>
+        </div>
+        {failed !== null ? (
+          <LoadError
+            what="the audit log"
+            why={failed}
+            onRetry={() => {
+              change({});
+            }}
+          />
+        ) : shown === null ? (
+          <Loading what="the audit log" />
+        ) : shown.entries.length === 0 ? (
+          <div className={styles.state}>
+            <div className={ui.heading}>No entries match</div>
+            <p className={`${ui.label} ${ui.muted} ${styles.flat}`}>
+              Choose a longer period or another filter.
+            </p>
+          </div>
+        ) : (
+          <>
+            <table className={`${ui.table} ${styles.table}`}>
+              <thead>
+                <tr>
+                  <th className={ui.text}>Time</th>
+                  <th className={ui.text}>By</th>
+                  <th className={ui.text}>Action</th>
+                  <th className={ui.text}>Before</th>
+                  <th className={ui.text}>After</th>
+                  <th className={ui.text}>Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.entries.map((e) => (
+                  <tr key={e.id}>
+                    <td className={`${ui.text} ${ui.num}`}>{utc(e.at, 'second')}</td>
+                    <td className={ui.text} data-label="By">
+                      {e.by}
+                    </td>
+                    <td className={ui.text} data-label="Action">
+                      {e.target === '' ? e.action : `${e.action} · ${e.target}`}
+                    </td>
+                    <td
+                      className={`${ui.text} ${ui.secondary} ${e.before === '' ? styles.none : ''}`}
+                      data-label="Before"
+                    >
+                      {e.before === '' ? '—' : e.before}
+                    </td>
+                    <td
+                      className={`${ui.text} ${e.after === '' ? styles.none : ''}`}
+                      data-label="After"
+                    >
+                      {e.after === '' ? '—' : e.after}
+                    </td>
+                    <td className={ui.text} data-label="Result">
+                      <Result of={e.result} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {last !== undefined && shown.entries.length < shown.total && (
+              <div className={styles.note}>
+                <button
+                  type="button"
+                  className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+                  disabled={older}
+                  onClick={() => void loadOlder(last)}
+                >
+                  {older ? 'Loading…' : 'Show older entries'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    </>
+  );
+}

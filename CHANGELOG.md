@@ -8,6 +8,25 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.104] - 2026-12-31
+
+### Added
+
+- An admin panel at `/admin`, first part (ADR 0033): administrators with a username and a password, apart from the
+  trading accounts, who add, disable and reset each other, and an audit log that only grows, with CSV export. The first
+  one comes from the Docker secret `xynthex_admin_bootstrap_v1`, which must exist before the deploy: `docs/deploy.md`
+  says how to create it.
+
+### Removed
+
+- The "Admin Bots" tab of the account window, `/auth/admin/config`, `/internal/admin-config` and
+  `XYNTHEX_ADMIN_EMAILS`: nothing read the counts they saved. `isAdmin` stays in `GET /auth/me`, always `false`.
+
+### Documentation
+
+- The OpenAPI document and `docs/user/web-accounts.md` say that on the direct port 8444 the 502 between runs has a plain
+  text body, not the JSON of port 443 (QA P51).
+
 ## [1.2.103] - 2026-12-30
 
 ### Fixed

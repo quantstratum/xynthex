@@ -135,9 +135,7 @@ Migrations live under `crates/xynthex-auth/migrations/` (immutable once committe
 | `DELETE /auth/api-keys/{id}` | Cookie or account key | Revokes key (`jti`), pushes revocation to `serve`, which closes its open sessions; a key revoking itself needs `?allow_self=true` |
 | `PATCH /auth/account` | Cookie or account key | Updates `profile` (`retail` / `market_maker`), `cancel_on_disconnect`, preferred balances |
 | `POST /auth/deposit` | Cookie or account key | Validates limits and forwards `AccountAdjust` request to `serve` |
-| `GET /auth/admin/config` | Admin | Reads current bot counts, run config, and rate-limiter settings |
-| `PUT /auth/admin/config` | Admin | Updates `admin_config` (optionally triggers `serve` stop to apply on new run) |
-| `POST /auth/admin/run/{speed,stop}` | Admin | Proxies operator run controls to `serve` using the operator secret |
+| `/auth/admin/...` | Administrator | The admin panel: ADR 0033 |
 
 #### API key scopes (issue #25, ADR 0021)
 
@@ -273,6 +271,8 @@ Extend `parse_config` (`crates/xynthex-scenarios/src/serve.rs`) to accept an opt
 - *(Optional phase 2)* `linear_mms_per_book`: multiplier for linear makers (Spot, Futures, Perp) if admins need multiple competing internal linear market makers per book.
 
 ### 6.2 Entrypoint & Admin workflow
+
+Superseded by ADR 0033 (`/auth/admin/config`, `/internal/admin-config` and the table `admin_config` are gone):
 
 1. `serve-entrypoint.sh` queries `auth` (`GET /internal/admin-config` with an internal shared token, or falls back to safe defaults if `auth` is temporarily unreachable during boot) before rendering `/dev/shm/xynthex/config.json`.
 2. `serve-entrypoint.sh` configures `auth_public_key`, default `external` accounts (plus active Google accounts from `auth` when starting a fresh run prior to `XM9-M5`), and `max_sessions` rules.

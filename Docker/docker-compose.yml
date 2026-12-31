@@ -86,7 +86,7 @@ services:
       XYNTHEX_SERVE_URL: http://serve:8080
       XYNTHEX_OPERATOR_TOKEN_FILE: /run/secrets/xynthex_operator_token
       XYNTHEX_GUEST_ENABLED: ${XYNTHEX_GUEST_ENABLED:-1}
-      XYNTHEX_ADMIN_EMAILS: ${XYNTHEX_ADMIN_EMAILS:-}
+      XYNTHEX_ADMIN_BOOTSTRAP_FILE: /run/secrets/xynthex_admin_bootstrap
       XYNTHEX_API_ORIGIN: ${XYNTHEX_API_ORIGIN:-}
       XYNTHEX_FIX_ENDPOINT: ${XYNTHEX_FIX_ENDPOINT:-}
       XYNTHEX_SBE_OE_ENDPOINT: ${XYNTHEX_SBE_OE_ENDPOINT:-}
@@ -94,6 +94,11 @@ services:
     secrets:
       - source: xynthex_operator_token
         target: xynthex_operator_token
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+      - source: xynthex_admin_bootstrap
+        target: xynthex_admin_bootstrap
         uid: "10001"
         gid: "10001"
         mode: 0400
@@ -135,6 +140,9 @@ secrets:
   xynthex_account_tokens:
     external: true
     name: ${XYNTHEX_ACCOUNT_TOKENS_SECRET:-xynthex_account_tokens_v1}
+  xynthex_admin_bootstrap:
+    external: true
+    name: ${XYNTHEX_ADMIN_BOOTSTRAP_SECRET:-xynthex_admin_bootstrap_v1}
 
 networks:
   xynthex:

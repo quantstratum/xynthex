@@ -127,12 +127,20 @@ server {
         include /etc/nginx/snippets/security-headers.conf;
     }
 
-    # The app is one page (it routes by hash), so only / answers with it.
+    # The app is one page (it routes by hash), so only / answers with it,
+    # and only /admin with the admin panel.
     # Any other path is a file of the build or a 404 (QA N29).
     error_page 404 /404.html;
 
     location = / {
         try_files /index.html =404;
+        add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # The admin panel (ADR 0033), the other page of the build.
+    location = /admin {
+        try_files /admin.html =404;
         add_header Cache-Control "no-cache";
         include /etc/nginx/snippets/security-headers.conf;
     }

@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.2.103"
+    "version": "1.2.104"
   },
   "servers": [
     {
@@ -1616,7 +1616,7 @@
           },
           "isAdmin": {
             "type": "boolean",
-            "description": "The user may change the bot configuration."
+            "description": "Always `false`: the venue's administrators are not trading accounts."
           },
           "expiresAt": {
             "type": [

@@ -57,13 +57,6 @@ export interface CreatedApiKey {
   readonly capped?: boolean;
 }
 
-/** Admin-managed liquidity bot population. */
-export interface AdminBotConfig {
-  readonly makers: number;
-  readonly takers: number;
-  readonly updated_at: number;
-}
-
 /**
  * A request to the auth service that failed, in words for the user (QA
  * N66). `unsure`: no answer of the service itself came back, so what was
@@ -295,23 +288,5 @@ export async function depositFunds(cash: bigint, base: bigint): Promise<void> {
     headers: { 'Content-Type': 'application/json' },
     // Quanta as JSON integers, exact (each at most 10^15 on the service).
     body: `{"cash":${cash.toString()},"base":${base.toString()}}`,
-  });
-}
-
-/** Reads admin liquidity bot configuration (admins only). */
-export async function fetchAdminConfig(): Promise<AdminBotConfig> {
-  return requestJson<AdminBotConfig>('/auth/admin/config');
-}
-
-/** Updates admin liquidity bot configuration (admins only). */
-export async function saveAdminConfig(
-  makers: number,
-  takers: number,
-  applyNow: boolean,
-): Promise<AdminBotConfig> {
-  return requestJson<AdminBotConfig>('/auth/admin/config', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ makers, takers, apply_now: applyNow }),
   });
 }

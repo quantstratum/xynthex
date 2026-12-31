@@ -1,28 +1,37 @@
 //! `xynthex-auth` HTTP service binary.
 
-use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
+use xynthex_auth::admin::{AdminPanel, PasswordCost, bootstrap, recover};
 use xynthex_auth::db::AuthDb;
 use xynthex_auth::server::{
     AppState, AuthServerConfig, GoogleOAuthConfig, PublicEndpoints, guest_limit, router,
 };
-use xynthex_gateway::auth::SignedTokenSigner;
+use xynthex_gateway::auth::{SignedTokenSigner, now_unix_secs};
 use xynthex_gateway::edge_limits::{IpNet, private_blocks};
 use xynthex_gateway::rate_limit::RateLimitPolicy;
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [cmd] if cmd == "admin-recover" => return admin_recover(),
+        _ => {
+            eprintln!("usage: xynthex-auth [admin-recover]");
+            return ExitCode::from(2);
+        }
+    }
     let listen: SocketAddr = env_or("XYNTHEX_AUTH_LISTEN", "0.0.0.0:8081")
         .parse()
         .expect("XYNTHEX_AUTH_LISTEN must be a valid socket address");
-    let db_path = PathBuf::from(env_or("XYNTHEX_AUTH_DB", "/data/auth/auth.db"));
-    let db = AuthDb::open(&db_path).expect("open auth sqlite database");
+    let db = AuthDb::open(&db_path()).expect("open auth sqlite database");
 
     let signer = load_or_generate_signer();
     if let Ok(pub_path) = std::env::var("XYNTHEX_AUTH_PUBLIC_KEY_FILE")
@@ -54,13 +63,7 @@ async fn main() {
         _ => None,
     };
 
-    let admin_emails: BTreeSet<String> = std::env::var("XYNTHEX_ADMIN_EMAILS")
-        .unwrap_or_default()
-        .split(',')
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-
+    let proxies = trusted_proxies(&env_or("XYNTHEX_TRUSTED_PROXIES", "private"));
     let cfg = AuthServerConfig {
         public_url,
         serve_url: std::env::var("XYNTHEX_SERVE_URL")
@@ -70,7 +73,6 @@ async fn main() {
         operator_token: read_secret_or_env("XYNTHEX_OPERATOR_TOKEN", "XYNTHEX_OPERATOR_TOKEN_FILE"),
         google,
         guest_enabled: env_or("XYNTHEX_GUEST_ENABLED", "1") != "0",
-        admin_emails,
         endpoints: PublicEndpoints {
             api_origin: std::env::var("XYNTHEX_API_ORIGIN").unwrap_or_default(),
             fix_endpoint: std::env::var("XYNTHEX_FIX_ENDPOINT").unwrap_or_default(),
@@ -82,11 +84,15 @@ async fn main() {
             env_or("XYNTHEX_GUEST_BURST_PER_IP", "30")
                 .parse()
                 .expect("XYNTHEX_GUEST_BURST_PER_IP must be a number"),
-            trusted_proxies(&env_or("XYNTHEX_TRUSTED_PROXIES", "private")),
+            proxies.clone(),
         ),
     };
 
-    let state = AppState::new(db, signer, cfg).expect("build auth state");
+    let panel = admin_panel(&db, proxies);
+    let mut state = AppState::new(db, signer, cfg).expect("build auth state");
+    if let Some(panel) = panel {
+        state = state.with_admin(panel);
+    }
     let reaper_state = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -94,6 +100,7 @@ async fn main() {
         loop {
             tick.tick().await;
             let _ = reaper_state.reap_once().await;
+            let _ = reaper_state.db.admin_reap_sessions(now_unix_secs());
         }
     });
 
@@ -104,6 +111,50 @@ async fn main() {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("serve xynthex-auth");
+    ExitCode::SUCCESS
+}
+
+fn db_path() -> PathBuf {
+    PathBuf::from(env_or("XYNTHEX_AUTH_DB", "/data/auth/auth.db"))
+}
+
+/// The secret with the first administrator, if the deployment names one.
+fn admin_secret() -> Option<PathBuf> {
+    let path = env_or("XYNTHEX_ADMIN_BOOTSTRAP_FILE", "");
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// The admin panel, on when the deployment names its secret and there is an
+/// administrator, that secret's or an earlier one.
+fn admin_panel(db: &AuthDb, proxies: Vec<IpNet>) -> Option<AdminPanel> {
+    let cost = PasswordCost::default();
+    if let Err(why) = bootstrap(db, &admin_secret()?, cost) {
+        eprintln!("xynthex-auth: the admin panel is off: {why}");
+        return None;
+    }
+    AdminPanel::new(cost, proxies)
+}
+
+/// `xynthex-auth admin-recover`, run in the service's container while it
+/// serves: the secret's administrator gets the secret's password again.
+fn admin_recover() -> ExitCode {
+    let Some(path) = admin_secret() else {
+        eprintln!("admin-recover: XYNTHEX_ADMIN_BOOTSTRAP_FILE is not set");
+        return ExitCode::FAILURE;
+    };
+    let done = AuthDb::open(&db_path())
+        .map_err(|e| e.to_string())
+        .and_then(|db| recover(&db, &path, PasswordCost::default()));
+    match done {
+        Ok(username) => {
+            println!("{username} can sign in with the secret's password and must change it");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("admin-recover: {why}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 async fn shutdown_signal() {

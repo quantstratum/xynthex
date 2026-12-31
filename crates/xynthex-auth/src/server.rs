@@ -1,8 +1,7 @@
 //! HTTP API for `xynthex-auth`: Google OIDC (PKCE), temporary guest
 //! accounts (24h idle expiry + logout deletion), Ed25519 API keys,
-//! self-service deposits, and admin bot configuration.
+//! and self-service deposits. The admin panel is in [`crate::admin`].
 
-use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,8 +26,8 @@ use xynthex_gateway::rate_limit::{AccountRateLimiter, RateLimitPolicy};
 use xynthex_types::AccountId;
 
 use crate::db::{
-    AdminBotConfig, ApiKeyRecord, AuthDb, GOOGLE_SESSION_TTL_SECS, GUEST_TTL_SECS,
-    MAX_DEPOSIT_AMOUNT, UserKind, UserRecord, random_hex_token,
+    ApiKeyRecord, AuthDb, GOOGLE_SESSION_TTL_SECS, GUEST_TTL_SECS, MAX_DEPOSIT_AMOUNT, UserKind,
+    UserRecord, random_hex_token,
 };
 use crate::openapi::shapes;
 
@@ -104,8 +103,6 @@ pub struct AuthServerConfig {
     pub google: Option<GoogleOAuthConfig>,
     /// Whether temporary 24h guest accounts are enabled.
     pub guest_enabled: bool,
-    /// Lowercased admin email allowlist.
-    pub admin_emails: BTreeSet<String>,
     /// Public endpoints displayed in the Account modal.
     pub endpoints: PublicEndpoints,
     /// Pluggable rate-limiter policy (`Disabled` by default).
@@ -135,7 +132,11 @@ pub fn guest_limit(burst: u32, trusted_proxies: Vec<IpNet>) -> RateLimiter {
 }
 
 /// The client address of a request, as the gateway reads it.
-fn client_ip(limiter: &RateLimiter, headers: &HeaderMap, ext: &Extensions) -> Option<IpAddr> {
+pub(crate) fn client_ip(
+    limiter: &RateLimiter,
+    headers: &HeaderMap,
+    ext: &Extensions,
+) -> Option<IpAddr> {
     let peer = ext.get::<ConnectInfo<SocketAddr>>()?.0.ip();
     let hops: Vec<&str> = headers
         .get_all("x-forwarded-for")
@@ -153,7 +154,6 @@ impl std::fmt::Debug for AuthServerConfig {
             .field("serve_url", &self.serve_url)
             .field("google_enabled", &self.google.is_some())
             .field("guest_enabled", &self.guest_enabled)
-            .field("admin_emails_count", &self.admin_emails.len())
             .field("endpoints", &self.endpoints)
             .finish_non_exhaustive()
     }
@@ -175,6 +175,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Optional per-account rate limiter (`Disabled` by default).
     pub limiter: Arc<Mutex<AccountRateLimiter>>,
+    /// The admin panel (ADR 0033); `None` while it is off.
+    pub admin: Option<Arc<crate::admin::AdminPanel>>,
 }
 
 impl AppState {
@@ -202,7 +204,15 @@ impl AppState {
             cfg: Arc::new(cfg),
             http,
             limiter: Arc::new(Mutex::new(limiter)),
+            admin: None,
         })
+    }
+
+    /// The same state with the admin panel on.
+    #[must_use]
+    pub fn with_admin(mut self, panel: crate::admin::AdminPanel) -> Self {
+        self.admin = Some(Arc::new(panel));
+        self
     }
 
     fn admit_rate(&self, account_id: u32, now_secs: u64) -> bool {
@@ -358,14 +368,6 @@ impl AppState {
             .send()
             .await;
     }
-
-    async fn notify_serve_stop(&self) {
-        let (Some(base_url), Some(op)) = (&self.cfg.serve_url, &self.cfg.operator_token) else {
-            return;
-        };
-        let url = format!("{}/api/v1/run/stop", base_url.trim_end_matches('/'));
-        let _ = self.http.post(url).bearer_auth(op).send().await;
-    }
 }
 
 /// Builds the Axum [`Router`] for `xynthex-auth`.
@@ -384,11 +386,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/api-keys", get(list_api_keys).post(create_api_key))
         .route("/auth/api-keys/{id}", delete(revoke_api_key))
         .route("/auth/deposit", post(deposit))
-        .route(
-            "/auth/admin/config",
-            get(get_admin_config).put(put_admin_config),
-        )
-        .route("/internal/admin-config", get(internal_admin_config))
+        .merge(crate::admin::router(state.clone()))
         .with_state(state)
 }
 
@@ -602,14 +600,10 @@ async fn google_callback(
         return json_err(StatusCode::FORBIDDEN, "google email not verified");
     }
 
-    let is_admin = state
-        .cfg
-        .admin_emails
-        .contains(&info.email.to_ascii_lowercase());
     let Ok((user, _)) =
         state
             .db
-            .upsert_google_user(&info.sub, &info.email, info.name.as_deref(), is_admin, now)
+            .upsert_google_user(&info.sub, &info.email, info.name.as_deref(), now)
     else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "user creation failed");
     };
@@ -1260,72 +1254,6 @@ async fn deposit(
     .into_response()
 }
 
-async fn get_admin_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
-        Err(r) => return *r,
-    };
-    if !user.is_admin {
-        return json_err(StatusCode::FORBIDDEN, "admin privileges required");
-    }
-    let Ok(cfg) = state.db.get_admin_config() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to load config");
-    };
-    Json(cfg).into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PutAdminConfigBody {
-    makers: u32,
-    takers: u32,
-    #[serde(default, alias = "applyNow")]
-    apply_now: bool,
-}
-
-async fn put_admin_config(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    JsonBody(body): JsonBody<PutAdminConfigBody>,
-) -> Response {
-    let user = match require_user(&state, &headers) {
-        Ok(u) => u,
-        Err(r) => return *r,
-    };
-    if !user.is_admin {
-        return json_err(StatusCode::FORBIDDEN, "admin privileges required");
-    }
-    if body.makers == 0 || body.takers == 0 {
-        return json_err(StatusCode::BAD_REQUEST, "makers and takers must be >= 1");
-    }
-    let now = now_unix_secs();
-    let Ok(saved) = state
-        .db
-        .set_admin_config(body.makers, body.takers, &user.id, now)
-    else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to save config");
-    };
-    if body.apply_now {
-        state.notify_serve_stop().await;
-    }
-    Json(saved).into_response()
-}
-
-async fn internal_admin_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(expected) = state.cfg.operator_token.as_deref() else {
-        return json_err(StatusCode::NOT_FOUND, "internal auth not configured");
-    };
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(xynthex_gateway::auth::bearer);
-    if provided != Some(expected) {
-        return json_err(StatusCode::UNAUTHORIZED, "unauthorized");
-    }
-    let cfg: AdminBotConfig = state.db.get_admin_config().unwrap_or_default();
-    Json(cfg).into_response()
-}
-
 #[utoipa::path(
     get,
     path = "/auth/openapi.json",
@@ -1506,7 +1434,7 @@ fn token_suffix(token: &str) -> String {
     token.chars().skip(skip).collect()
 }
 
-fn json_err(status: StatusCode, msg: &str) -> Response {
+pub(crate) fn json_err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
@@ -1515,7 +1443,7 @@ fn json_err(status: StatusCode, msg: &str) -> Response {
 /// unknown field, a missing one, a wrong type, not JSON), and 415 with the
 /// same shape without `Content-Type: application/json`; never axum's plain
 /// text.
-struct JsonBody<T>(T);
+pub(crate) struct JsonBody<T>(pub(crate) T);
 
 impl<T, S> axum::extract::FromRequest<S> for JsonBody<T>
 where
@@ -1558,7 +1486,7 @@ fn body_refusal(r: &axum::extract::rejection::JsonRejection) -> Response {
 /// The query of a route, refused as [`JsonBody`] refuses a body (QA P40):
 /// 400 `{"error": "invalid query: ..."}` naming the parameter; never axum's
 /// plain text.
-struct QueryArgs<T>(T);
+pub(crate) struct QueryArgs<T>(pub(crate) T);
 
 impl<T, S> axum::extract::FromRequestParts<S> for QueryArgs<T>
 where
@@ -1587,7 +1515,7 @@ where
     }
 }
 
-fn is_https(state: &AppState) -> bool {
+pub(crate) fn is_https(state: &AppState) -> bool {
     state.cfg.public_url.starts_with("https://")
 }
 
@@ -1663,7 +1591,6 @@ mod tests {
             operator_token: Some("op-secret".to_owned()),
             google,
             guest_enabled: true,
-            admin_emails: BTreeSet::new(),
             endpoints: PublicEndpoints {
                 api_origin: "https://example.test:8444".to_owned(),
                 fix_endpoint: "example.test:9878".to_owned(),

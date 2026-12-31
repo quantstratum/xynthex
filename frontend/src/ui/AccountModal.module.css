@@ -240,12 +240,6 @@
   flex: none;
 }
 
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
 .newKey {
   display: flex;
   flex-wrap: wrap;
@@ -395,13 +389,6 @@
 .emptyHelp {
   display: block;
   margin-top: 2px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1 1 160px;
 }
 
 /* The modal's text fields, in the kit's input look. */

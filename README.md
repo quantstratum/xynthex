@@ -34,7 +34,8 @@ Xynthex runs a complete single-underlying derivatives and spot venue on one dete
 - **Public Accounts & Unified Ed25519 Authentication (`xynthex-auth`)**:
   - Sign in with **Google OIDC (PKCE)** or create a **temporary guest account** (automatically deleted on logout or after 24 hours of inactivity) with strictly monotonic, never-reused `AccountId`s.
   - Issue and revoke **unified Ed25519 API keys** that authenticate simultaneously across REST, WebSocket, FIX 4.4, SBE-OE, and SBE-MD.
-  - Switch between **Retail** and **Market Maker** profiles, deposit additional `USDC` / `XYZ` into the live market (`AccountAdjust`), and configure minimum internal maker/taker liquidity bots (admin panel).
+  - Switch between **Retail** and **Market Maker** profiles, and deposit additional `USDC` / `XYZ` into the live market (`AccountAdjust`).
+- **Admin panel** at `/admin`, with accounts of its own: administrators and an audit log (ADR 0033).
 - **Real-Time Web Trading Terminal (`frontend/`)**:
   - React + TypeScript (`strict`) SPA featuring live order books, depth and candlestick charts, full options chain matrix, order ticket with margin preview, open orders/triggers, portfolio & PnL history, and an Account & API Keys modal.
 - **Lockstep Reinforcement Learning & Reproducible Registry**:
@@ -76,7 +77,7 @@ flowchart LR
 | `xynthex-rl` | Lockstep reinforcement learning environment and baseline policies | `#![forbid(unsafe_code)]` | crates.io |
 | `xynthex-bench` | Paired statistical benchmark evaluator | `#![forbid(unsafe_code)]` | crates.io |
 | `xynthex-cli` | `xynthex` CLI (`record`, `replay`, `resim`, `verify`, `serve`, `registry`) | `#![forbid(unsafe_code)]` | crates.io |
-| `xynthex-auth` | Public account service (Google OIDC, 24h guests, API keys, deposits, admin bots) | `#![forbid(unsafe_code)]` | Docker |
+| `xynthex-auth` | Public account service (Google OIDC, 24h guests, API keys, deposits, admin panel) | `#![forbid(unsafe_code)]` | Docker |
 | `xynthex-rl-py` | Python bindings (`maturin` / PyO3) for the lockstep RL environment | `#![forbid(unsafe_code)]` | PyPI |
 | `xynthex-fix-client` | Internal FIX 4.4 integration test client | `#![forbid(unsafe_code)]` | — |
 | `xynthex-sbe-client` | Internal SBE integration test client | `#![forbid(unsafe_code)]` | — |
