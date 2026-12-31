@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.109] - 2026-12-31
+
 ### Fixed
 
 - Admin panel: a market maker that is off can keep a half spread that an active one has; "Changing to" does not come
