@@ -4,12 +4,14 @@
 use serde_json::{Value, json};
 use xynthex_core::sessions::ExternalAccount;
 use xynthex_core::venue::{CarryIn, CarryLegsIn, CarrySettled};
+use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
+use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_scenarios::board;
 use xynthex_scenarios::rfull::RFullConfig;
 use xynthex_scenarios::roster::{
     ROSTER_FILE, RosterStore, apply, factory, keep_speed, restore_roster, stored_speed,
 };
-use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId};
+use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::RosterRefused;
 
 fn live() -> RFullConfig {
@@ -251,6 +253,12 @@ fn a_run_with_carried_positions_keeps_its_roster() {
             max_sessions: 1,
             cancel_on_disconnect: true,
             feed: FeedId(1),
+        }];
+        cfg.external_feeds = vec![ExternalFeedSpec {
+            id: 1,
+            set: FeedSet::Listed,
+            latency: LatencyModel::Fixed(SimDuration(1_000_000)),
+            conflation: Conflation::EveryDelta,
         }];
         cfg.carried = vec![CarryIn {
             account: id,
