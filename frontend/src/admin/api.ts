@@ -40,6 +40,8 @@ export interface AuditEntry {
   readonly before: string;
   readonly after: string;
   readonly result: string;
+  /** Why it was refused; none or empty when nothing says so. */
+  readonly reason?: string;
 }
 
 export interface AuditPage {
@@ -78,7 +80,7 @@ function seconds(text: string | null): number | null {
 }
 
 /** The service's sentence, with a capital and a full stop. */
-function sentence(text: string): string {
+export function sentence(text: string): string {
   const s = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
   return s.endsWith('.') ? s : `${s}.`;
 }

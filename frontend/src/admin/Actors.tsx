@@ -6,6 +6,7 @@ import { AdminError, grouped, messageOf } from './api';
 import { Drawer } from './Drawer';
 import { Dialog } from './parts';
 import {
+  actorsOf,
   bookOf,
   freeNames,
   linesOf,
@@ -22,6 +23,7 @@ import {
   targetOf,
   paramText,
   FAMILIES,
+  liquidationFacts,
   timeLeft,
   xyz,
   type Account,
@@ -73,7 +75,7 @@ export function Actors({
   return live.reading === null || venue === null ? (
     <>
       <VenueHead title="Actors" live={live} />
-      <WithVenue live={live}>{() => <NoRun />}</WithVenue>
+      <WithVenue live={live}>{(r) => <NoRun of={r} />}</WithVenue>
     </>
   ) : (
     <Body
@@ -328,7 +330,7 @@ function Body({
           {`The saved actors are not in use: this run has the factory ones (${roster.problem}).`}
         </p>
       )}
-      {over && <BetweenRuns figures />}
+      {over && live.reading !== null && <BetweenRuns of={live.reading} figures />}
       <div className={styles.split}>
         <section className={styles.panel} aria-label="Actors">
           <div className={ui.tabs} role="tablist" aria-label="Family" onKeyDown={onTabKeys}>
@@ -556,9 +558,10 @@ function Body({
           onClose={close}
         >
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
-            This run keeps {open.ids.length === 1 ? 'it' : 'them'} until it ends; no later run has{' '}
-            {open.ids.length === 1 ? 'it' : 'them'}. To stop {open.ids.length === 1 ? 'it' : 'them'}{' '}
-            for a while, deactivate instead.
+            {removalText(
+              open.ids.filter((id) => venue.actors.some((a) => a.entry === id)).length,
+              open.ids.length,
+            )}
           </p>
           <Confirm
             label="Remove"
@@ -581,10 +584,17 @@ function Body({
           </p>
           <Facts
             rows={FAMILIES.map((f) => {
+              // As the tabs count them: those every run has are in it, and a
+              // market maker of every future is one on each.
+              const always = venue.actors.filter(
+                (a) => a.family === f.id && a.entry === undefined,
+              ).length;
               const of = (list: readonly Entry[]) =>
-                list.filter(
-                  (e) => e.enabled && TYPES.find((t) => t.id === e.actor.type)?.family === f.id,
-                ).length;
+                list
+                  .filter(
+                    (e) => e.enabled && TYPES.find((t) => t.id === e.actor.type)?.family === f.id,
+                  )
+                  .reduce((n, e) => n + actorsOf(e), always);
               return [f.label, `${String(of(roster.actors))} → ${String(of(roster.factory))}`];
             })}
           />
@@ -600,6 +610,18 @@ function Body({
       )}
     </>
   );
+}
+
+/** What a removal does to `all` actors, of which this run started `started`. */
+function removalText(started: number, all: number): string {
+  const it = (n: number) => (n === 1 ? 'it' : 'them');
+  const rest = all - started;
+  if (started === 0)
+    return `${all === 1 ? 'It has' : 'They have'} not started: no run will have ${it(all)}.`;
+  const later = `To stop ${it(all)} for a while, deactivate instead.`;
+  if (rest === 0)
+    return `This run keeps ${it(all)} until it ends; no later run has ${it(all)}. ${later}`;
+  return `This run keeps ${String(started)} of them until it ends; no later run has ${it(started)}. The other ${rest === 1 ? 'one has' : `${String(rest)} have`} not started: no run will have ${it(rest)}. ${later}`;
 }
 
 function Confirm({
@@ -767,6 +789,7 @@ function LineDrawer({
                   ['Rejected, run', count(account.rejected)],
                   ['Open positions', grouped(account.positions)],
                   ['Trading PnL, run', <Pnl key="pnl" of={account.trading} />],
+                  ...liquidationFacts(account.liquidated),
                 ]
           }
         />

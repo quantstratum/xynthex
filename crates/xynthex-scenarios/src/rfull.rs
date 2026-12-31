@@ -2367,7 +2367,7 @@ fn extra_maker_ids(cfg: &RFullConfig) -> Vec<u32> {
 
 /// XYZ per lot of a linear book of the grid listing: 0.001 on the spot
 /// book, 0.01 on a future, 1 on the perpetual.
-fn xyz_per_lot(book: xynthex_agents::linear_mm::LinearBook) -> Decimal {
+pub(crate) fn xyz_per_lot(book: xynthex_agents::linear_mm::LinearBook) -> Decimal {
     use xynthex_agents::linear_mm::LinearBook;
     match book {
         LinearBook::Spot => Decimal::new(1, 3),
@@ -5158,7 +5158,8 @@ pub fn run_live<
         |d, h, c, t, s| {
             if let Some(w) = watch {
                 h.packages = Some(w.packages);
-                h.board = Some(crate::board::Board::new(w.venue));
+                let board = crate::board::Board::new(w.venue);
+                h.board = Some(board.with_hedged(cfg.hedged.iter().copied()));
             }
             d.run_with_ingress_and_hub(h, c, t, s, mode, ingress, hub)
                 .ok()

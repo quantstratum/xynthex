@@ -129,6 +129,7 @@ export const ActorForm = memo(function ActorForm({
   const choice = CHOICES[config.type];
   const relations = Array.isArray(config.relations) ? (config.relations as unknown[]) : [];
   const many = copies !== '1';
+  const off = !isNew && !of.enabled;
 
   const read = fields.map((f) => {
     const text = typed.get(f.key) ?? shownOf(config, f);
@@ -284,7 +285,9 @@ export const ActorForm = memo(function ActorForm({
       )}
       {fields.some((f) => f.unit === 'lots') && (
         <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
-          A lot is 0.001 XYZ on spot, 0.01 XYZ on a future and 1 XYZ on the perpetual.
+          {config.type === 'retail'
+            ? 'A lot is 0.001 XYZ on spot, 0.01 XYZ on a future, 0.1 XYZ on an option and 1 XYZ on the perpetual.'
+            : 'A lot is 0.001 XYZ on spot, 0.01 XYZ on a future and 1 XYZ on the perpetual.'}
         </p>
       )}
       <div className={styles.fields}>
@@ -302,14 +305,21 @@ export const ActorForm = memo(function ActorForm({
           />
         ))}
       </div>
+      {(config.type === 'retail' || config.type === 'limit') && (
+        <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
+          The time between orders is an average: they come faster or slower with the market&apos;s
+          activity.
+        </p>
+      )}
       {failed !== null && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
           {`Not saved. ${failed}`}
         </p>
       )}
       <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
-        The next run starts with it, and so do later ones, until you change it again. This run stays
-        as it is.
+        {off
+          ? 'It is off: changes are saved, and it starts when you activate it.'
+          : 'The next run starts with it, and so do later ones, until you change it again. This run stays as it is.'}
       </p>
       <div className={`${ui.dialogActions} ${styles.actions}`}>
         <button
@@ -328,7 +338,7 @@ export const ActorForm = memo(function ActorForm({
           aria-disabled={busy || !edited}
           data-shut={busy || !edited || undefined}
         >
-          {busy ? 'Saving…' : isNew ? 'Add for next run' : 'Save for next run'}
+          {busy ? 'Saving…' : isNew ? 'Add for next run' : off ? 'Save' : 'Save for next run'}
         </button>
       </div>
     </form>

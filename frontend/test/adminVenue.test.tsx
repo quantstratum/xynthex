@@ -6,12 +6,15 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ago, rowsOf } from '../src/admin/Accounts';
 import { Admin } from '../src/admin/Admin';
-import { alertsOf } from '../src/admin/Overview';
+import { alertsOf, liquidationsOf } from '../src/admin/Overview';
 import {
   EVERY_MS,
   paramText,
   perSecond,
+  phaseText,
+  waitingText,
   type Account,
+  type Position,
   type Run,
   type Venue,
   type VenueState,
@@ -37,6 +40,8 @@ const account = (id: number, more: Partial<Account> = {}): Account => ({
   rejected: '3',
   volume: '8402.1',
   sessions: 0,
+  liquidated: null,
+  hedge: false,
   positions: 1,
   net: '-3.1',
   ...more,
@@ -104,7 +109,20 @@ const state: VenueState = {
 /** A fake service; what it was sent, and its state, which a test may change. */
 function service(at: string, first: VenueState = state) {
   location.hash = at;
-  const it = { state: first, sent: [] as string[], refuse: null as string | null, active: 0 };
+  const net: Position = {
+    symbol: 'XYZ-PERP',
+    side: null,
+    quantity: '-3.1',
+    entryPrice: '1001.5',
+    upnl: '-12.5',
+  };
+  const it = {
+    positions: [net] as readonly Position[],
+    state: first,
+    sent: [] as string[],
+    refuse: null as string | null,
+    active: 0,
+  };
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init?: RequestInit) => {
@@ -124,7 +142,7 @@ function service(at: string, first: VenueState = state) {
       if (path === '/accounts/100001')
         return answer({
           account: account(100_001),
-          positions: [{ symbol: 'XYZ-PERP', quantity: '-3.1' }],
+          positions: it.positions,
         });
       return answer({ error: 'none' }, 404);
     }),
@@ -218,13 +236,165 @@ describe('the accounts', () => {
     expect(screen.queryByText('100000')).toBeNull();
     await u.click(screen.getByRole('button', { name: '100001' }));
     const drawer = within(screen.getByRole('complementary'));
-    const position = await drawer.findByText('XYZ-PERP');
-    expect(position.parentElement?.textContent).toBe('XYZ-PERP-3.10');
+    const position = await drawer.findByText('XYZ-PERP · Short');
+    expect(position.parentElement?.textContent).toBe(
+      'XYZ-PERP · Short-3.10Entry 1,001.50uPnL -12.50',
+    );
     drawer.getByText('1,234,567.89 USDC');
+    const fact = (name: string) => drawer.getByText(name).parentElement?.textContent;
+    expect(fact('Live orders')).toBe('Live orders1,200');
+    expect(fact('Position mode')).toBe('Position modeOne way');
+  });
+
+  it('show each leg of one in hedge mode, a pair that offsets too', async () => {
+    const hedged = account(100_001, { sessions: 2, hedge: true, positions: 2, net: '0' });
+    const s = service('#accounts', { ...state, venue: { ...venue, accounts: [hedged] } });
+    const leg = { symbol: 'XYZ-PERP', entryPrice: '1000', upnl: null };
+    s.positions = [
+      { ...leg, side: 'long', quantity: '5' },
+      { ...leg, side: 'short', quantity: '-5' },
+    ];
+    const u = userEvent.setup();
+    render(<Admin />);
+    const cell = (await screen.findByRole('button', { name: '100001' }))
+      .closest('tr')
+      ?.querySelector('[data-label="Positions"]');
+    expect(cell?.textContent).toBe('Hedge 2');
+    await u.click(screen.getByRole('button', { name: '100001' }));
+    const drawer = within(screen.getByRole('complementary'));
+    const long = await drawer.findByText('XYZ-PERP · Long');
+    expect(long.parentElement?.textContent).toBe('XYZ-PERP · Long+5.00Entry 1,000.00uPnL —');
+    expect(drawer.getByText('XYZ-PERP · Short').parentElement?.textContent).toContain('-5.00');
+  });
+
+  it('an empty tab says what it has none of, and a search that nothing matches', async () => {
+    const temporary = state.users.filter((x) => x.kind === 'temporary');
+    service('#accounts', { ...state, users: temporary });
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('tab', { name: 'Google0' }));
+    screen.getByText('No Google accounts yet');
+    expect(screen.queryByText('No accounts match')).toBeNull();
+    await u.click(screen.getByRole('tab', { name: 'Temporary1' }));
+    await u.type(screen.getByLabelText('Account number'), '77');
+    screen.getByText('No accounts match');
   });
 
   it('say how long ago', () => {
     expect([5, 120, 7200, 200_000].map(ago)).toEqual(['now', '2 min', '2 h', '2 d']);
+  });
+});
+
+describe('a run that waits for the verification of an earlier one', () => {
+  const held: Run = {
+    ...run,
+    phase: 'starting',
+    waitingFor: 'verification',
+    waitingOn: '7f3a0142-0000',
+  };
+  const why =
+    'The next run starts once run 7f3a0142 is verified. Until then there is no run to change or stop.';
+
+  it('says so, and for which run', async () => {
+    expect(phaseText(held)).toBe('Waiting for verification');
+    expect(phaseText({ ...run, phase: 'starting' })).toBe('Starting');
+    expect(waitingText(run)).toBeNull();
+    service('#run', { ...state, run: held });
+    render(<Admin />);
+    await screen.findByText(why);
+    expect(screen.getByText('Phase').parentElement?.textContent).toBe(
+      'PhaseWaiting for verification',
+    );
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '2.00×' }).disabled).toBe(true);
+  });
+
+  it('also before the exchange shows its state', async () => {
+    service('', { run: held, venue: null, users: [] });
+    render(<Admin />);
+    await screen.findByText(new RegExp(`^${why}`));
+  });
+});
+
+describe('no answer of the exchange', () => {
+  const none: VenueState = { ...state, run: null, venue: null };
+  const generic = /between two runs, or it does not answer/;
+
+  it.each(['#overview', '#accounts', '#actors', '#run'])(
+    'in %s, the same words, and since when after half a minute',
+    async (at) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-12-31T19:08:22Z') });
+      const s = service(at);
+      render(<Admin />);
+      await screen.findByText(/^Updated/);
+      s.state = none;
+      await act(() => vi.advanceTimersByTimeAsync(2 * EVERY_MS));
+      screen.getByText(generic);
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      screen.getByText(/The exchange has not answered since 19:08:2\d UTC\./);
+      expect(screen.queryByText(generic)).toBeNull();
+      // It answers: the next run waits, which is no silence.
+      s.state = {
+        ...none,
+        run: { ...run, phase: 'starting', waitingFor: 'verification', waitingOn: '7f3a0142' },
+      };
+      await act(() => vi.advanceTimersByTimeAsync(EVERY_MS));
+      screen.getByText(/The next run starts once run 7f3a0142 is verified/);
+      expect(screen.queryByText(/has not answered/)).toBeNull();
+    },
+  );
+
+  it('no time without a reading that it answered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    service('#accounts', none);
+    render(<Admin />);
+    await screen.findByText(generic);
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    screen.getByText(generic);
+  });
+});
+
+describe('a liquidation of the run', () => {
+  const at = Date.parse('2026-12-31T18:20:05Z') / 1000;
+  const over = account(100_001, { liquidated: { count: 2, at, outcome: 'recovered' } });
+  const been: Venue = { ...venue, accounts: [account(11), over] };
+
+  it('stays in the overview, apart from what needs attention', async () => {
+    service('', { ...state, venue: been });
+    render(<Admin />);
+    const notice = within(await screen.findByRole('region', { name: 'Liquidated in this run' }));
+    notice.getByText('Account 100001 was liquidated at 18:20:05 UTC and recovered');
+    notice.getByText('The account is healthy again. It is the last of 2.');
+    expect(notice.getByRole('link').getAttribute('href')).toBe('#accounts/100001');
+    expect(screen.queryByRole('region', { name: 'Needs attention' })).toBeNull();
+  });
+
+  it('is in the detail of the account and on its row', async () => {
+    service('#accounts/100001', { ...state, venue: been });
+    render(<Admin />);
+    const drawer = within(await screen.findByRole('complementary'));
+    const fact = (name: string) => drawer.getByText(name).parentElement?.textContent;
+    expect(fact('Liquidations, run')).toBe('Liquidations, run2');
+    expect(fact('Last liquidation')).toBe(
+      'Last liquidation18:20:05 UTC: the account is healthy again',
+    );
+    row('100001').getByText('Liquidated in this run');
+  });
+
+  it('says how each ended, last first, with the name of an actor', () => {
+    const accounts = [
+      account(11, { liquidated: { count: 1, at, outcome: 'closedByAdl' } }),
+      account(100_001, { liquidated: { count: 1, at: at + 60, outcome: null } }),
+    ];
+    expect(liquidationsOf({ ...venue, accounts }).map((l) => [l.title, l.why])).toEqual([
+      [
+        'Account 100001 has been in liquidation since 18:21:05 UTC',
+        'The venue is still closing what it holds.',
+      ],
+      [
+        'mm-spot-1 was liquidated at 18:20:05 UTC',
+        'The positions were closed by auto-deleveraging (ADL).',
+      ],
+    ]);
   });
 });
 

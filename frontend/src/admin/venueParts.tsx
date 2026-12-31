@@ -5,10 +5,13 @@ import {
   signedMoney,
   signedXyz,
   signOf,
+  noRunText,
   STATES,
+  waitingText,
   type Account,
   type Live,
   type Reading,
+  type Run,
 } from './venue';
 import styles from './Admin.module.css';
 
@@ -63,15 +66,26 @@ export function WithVenue({
   );
 }
 
-/** Between two runs the exchange does not answer. */
-export function NoRun() {
+/** While the next run waits for the verification of an earlier one: which one. */
+export function Waiting({ run }: { run: Run | null }) {
+  const why = run === null ? null : waitingText(run);
+  return why === null ? null : (
+    <p role="status" className={`${ui.notice} ${styles.flat}`}>
+      {why}
+    </p>
+  );
+}
+
+const FILLS = 'This page fills by itself when a run opens.';
+
+/** While there is no run to show: why, as far as the panel knows. */
+export function NoRun({ of }: { of: Reading }) {
   return (
     <section className={styles.panel}>
       <div className={styles.state} role="status">
         <div className={ui.heading}>No live run</div>
         <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
-          The exchange is between two runs, or it does not answer. This page fills by itself when
-          the next run opens.
+          {`${noRunText(of)} ${FILLS}`}
         </p>
       </div>
     </section>
@@ -79,9 +93,9 @@ export function NoRun() {
 }
 
 /** Over the figures of the last run while there is none. */
-export const BetweenRuns = ({ figures }: { figures: boolean }) => (
+export const BetweenRuns = ({ of, figures }: { of: Reading; figures: boolean }) => (
   <p role="status" className={`${ui.notice} ${styles.flat}`}>
-    {`Between two runs${figures ? ': these are the last figures' : ''}. The next run opens by itself.`}
+    {`${noRunText(of)} ${figures ? 'These are the last figures. ' : ''}${FILLS}`}
   </p>
 );
 

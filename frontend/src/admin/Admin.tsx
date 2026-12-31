@@ -386,7 +386,7 @@ function Panel({
               <span
                 className={`${ui.badge} ${run.phase === 'live' ? styles.badgeOk : styles.badgeWarn}`}
               >
-                {phaseText(run.phase)}
+                {phaseText(run)}
               </span>
               <span className={`${ui.caption} ${ui.secondary}`}>
                 {[`Run ${shortId(run.runId)}`, timeLeft(run, live.reading.at)]

@@ -8,6 +8,31 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.110] - 2026-12-31
+
+### Changed
+
+- The audit log says what changed, with the old and the new value of each parameter of an actor, and why a change was
+  refused. A change is one line with its result, or "Requested, no answer". The CSV has the time in UTC too. The sign in
+  of a disabled administrator names them; an unknown username is still not kept (N206, N215).
+- Accounts lists each leg of an account in hedge mode, a pair that offsets too, with its entry price and uPnL; the
+  detail has the live orders (N217, N220).
+- Admin panel: the detail of an actor has every setting it acts on; Retail and Limit orders say that their rate is an
+  average (P58, P59).
+- The least edge of an arbitrageur says that it is per package, in the form and in the detail: it is not per XYZ.
+
+### Fixed
+
+- A liquidation that lasts less than a reading stays for the run: in the Overview, on the account's row and in its
+  detail, with when it began and how it ended. "Liquidations, run" counts each once, not each pass (P61).
+- The roster refuses a relation arbitrageur whose package one of its relations can never trade ("Perp basis" needs whole
+  XYZ). A roster stored before stays in use, with a warning in the log of `serve` (P56).
+- The panel says that the next run waits for a verification, and for which run; the speed and the stop then answer 409
+  with that reason instead of 502 (P57).
+- Without a run every section says the same, and since when the exchange has not answered (N223).
+- Admin panel texts: an empty tab of Accounts, the removal of an actor that has not started, the lot of an option, the
+  form of an actor that is off, and the counts of Factory settings, now those of the tabs (N216, N218, N219, N221, N222).
+
 ## [1.2.109] - 2026-12-31
 
 ### Fixed

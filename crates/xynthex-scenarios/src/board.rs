@@ -13,16 +13,19 @@ use xynthex_agents::linear_mm::LinearBook;
 use xynthex_agents::relation_arb::Relation;
 use xynthex_agents::signal_taker::Signal;
 use xynthex_core::ledger::collateral::{AccountState, CollateralView};
-use xynthex_core::liquidation::LiquidationRecord;
-use xynthex_core::orders::{Owner, Side};
+use xynthex_core::liquidation::{LiquidationRecord, Outcome};
+use xynthex_core::orders::Owner;
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::feed::LatencyModel;
+use xynthex_gateway::feeds::PositionBook;
 use xynthex_types::{
     AccountId, Decimal, InstrumentId, InstrumentKind, OrderId, SessionId, SimDuration, SimTime,
 };
+use xynthex_ws::render::{outcome as outcome_name, position_side};
 use xynthex_ws::venue_state::{
-    AccountLine, Actor, BooksLine, Family, Param, PositionLine, VenueNow, VenueState,
+    AccountLine, Actor, BooksLine, Family, LiquidationLine, Param, PositionLine, VenueNow,
+    VenueState,
 };
 use xynthex_ws::wire::{Digits, Published};
 
@@ -55,11 +58,41 @@ struct Line {
     orders: u64,
     rejected: u64,
     volume: Decimal,
+    liquidated: Option<LiquidationLine>,
     sessions: u32,
-    positions: BTreeMap<InstrumentId, i64>,
+}
+
+/// The wall clock, UNIX seconds: what the panel dates its other events by.
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 impl Line {
+    /// The liquidation under way, a new one if there is none: a pass that
+    /// left work goes on with the same one at the next view.
+    fn liquidation(&mut self) -> &mut LiquidationLine {
+        let (count, open) = self
+            .liquidated
+            .map_or((0, false), |l| (l.count, l.outcome.is_none()));
+        if !open {
+            self.liquidated = None;
+        }
+        self.liquidated.get_or_insert_with(|| LiquidationLine {
+            count: count.saturating_add(1),
+            at: unix_seconds(),
+            outcome: None,
+        })
+    }
+
+    fn liquidation_ended(&mut self, outcome: Outcome) {
+        let line = self.liquidation();
+        if outcome.ends() {
+            line.outcome = Some(outcome_name(outcome));
+        }
+    }
+
     fn see(&mut self, view: CollateralView, index: Decimal) {
         if self.view.is_none() {
             self.held = (view.xyz, index);
@@ -99,10 +132,10 @@ pub struct Board {
     flows: [Flow; KINDS.len()],
     orders: BTreeMap<OrderId, (AccountId, usize)>,
     sessions: BTreeMap<SessionId, AccountId>,
+    positions: PositionBook,
     /// XYZ of one base quantum: the spot lot.
     base: Decimal,
     index: Decimal,
-    liquidations: u64,
     next: SimTime,
 }
 
@@ -151,11 +184,18 @@ impl Board {
             flows: [Flow::default(); KINDS.len()],
             orders: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            positions: PositionBook::default(),
             base: Decimal::ONE,
             index: Decimal::ZERO,
-            liquidations: 0,
             next: SimTime(0),
         }
+    }
+
+    /// The accounts that start the run in hedge mode (ADR 0028).
+    #[must_use]
+    pub fn with_hedged(mut self, accounts: impl IntoIterator<Item = AccountId>) -> Self {
+        self.positions.set_hedged(accounts);
+        self
     }
 
     fn account_of(&self, owner: Owner) -> Option<AccountId> {
@@ -167,25 +207,12 @@ impl Board {
         }
     }
 
-    fn traded(&mut self, account: AccountId, instrument: InstrumentId, side: Side, lots: u64) {
+    fn traded(&mut self, account: AccountId, instrument: InstrumentId, lots: u64) {
         let Some(book) = self.books.get(&instrument) else {
             return;
         };
         let line = self.lines.entry(account).or_default();
         line.volume = line.volume.saturating_add(xyz(i128::from(lots), book.lot));
-        // Spot moves the XYZ balance: it leaves no position.
-        if book.kind == InstrumentKind::Spot {
-            return;
-        }
-        let lots = i64::try_from(lots).unwrap_or(i64::MAX);
-        let q = line.positions.entry(instrument).or_default();
-        *q = match side {
-            Side::Buy => q.saturating_add(lots),
-            Side::Sell => q.saturating_sub(lots),
-        };
-        if *q == 0 {
-            line.positions.remove(&instrument);
-        }
     }
 
     fn core(&mut self, output: &CoreOutput) {
@@ -219,7 +246,7 @@ impl Board {
                     flow.open_orders = flow.open_orders.saturating_sub(1);
                 }
             }
-            CoreOutput::Fill(f) => self.traded(f.account, f.instrument, f.side, f.qty.0),
+            CoreOutput::Fill(f) => self.traded(f.account, f.instrument, f.qty.0),
             CoreOutput::Trade(t) => {
                 if let Some(book) = self.books.get(&t.instrument) {
                     let flow = &mut self.flows[kind_at(book.kind)];
@@ -229,17 +256,7 @@ impl Board {
                         .saturating_add(xyz(i128::from(t.qty.0), book.lot));
                 }
             }
-            CoreOutput::AdlClose(a) => self.set_position(a.account, a.instrument, a.position),
             _ => {}
-        }
-    }
-
-    fn set_position(&mut self, account: AccountId, instrument: InstrumentId, lots: i64) {
-        let positions = &mut self.lines.entry(account).or_default().positions;
-        if lots == 0 {
-            positions.remove(&instrument);
-        } else {
-            positions.insert(instrument, lots);
         }
     }
 
@@ -248,6 +265,7 @@ impl Board {
     pub fn observe(&mut self, t: SimTime, outputs: &[Out]) {
         let mut views = false;
         for o in outputs {
+            self.positions.on_output(&o.0);
             match &o.0 {
                 VenueOutput::Core(c) => self.core(c),
                 VenueOutput::Collateral(view) => {
@@ -270,18 +288,6 @@ impl Board {
                 VenueOutput::Expiry(e) => {
                     for s in &e.settlements {
                         self.books.remove(&s.instrument);
-                        for line in self.lines.values_mut() {
-                            line.positions.remove(&s.instrument);
-                        }
-                    }
-                }
-                VenueOutput::Carried(c) => {
-                    let spot = self
-                        .books
-                        .get(&c.instrument)
-                        .is_none_or(|b| b.kind == InstrumentKind::Spot);
-                    if !spot {
-                        self.set_position(c.account, c.instrument, c.q);
                     }
                 }
                 VenueOutput::AccountAdjusted(a) => {
@@ -297,7 +303,13 @@ impl Board {
                         line.sessions = line.sessions.saturating_sub(1);
                     }
                 }
-                VenueOutput::Liquidation(LiquidationRecord::Started(_)) => self.liquidations += 1,
+                VenueOutput::Liquidation(LiquidationRecord::Started(view)) => {
+                    self.lines.entry(view.account).or_default().liquidation();
+                }
+                VenueOutput::Liquidation(LiquidationRecord::Ended { account, outcome }) => {
+                    let line = self.lines.entry(*account).or_default();
+                    line.liquidation_ended(*outcome);
+                }
                 _ => {}
             }
         }
@@ -324,24 +336,39 @@ impl Board {
                 let change = cash(view.equity.saturating_sub(from));
                 let (held, index) = line.held;
                 let moved = xyz(held, self.base).saturating_mul(self.index.saturating_sub(index));
+                // Spot moves the XYZ balance: it is no position.
+                let derivative = |id: &InstrumentId| {
+                    let book = self.books.get(id);
+                    book.filter(|b| b.kind != InstrumentKind::Spot)
+                };
                 let mut net = Decimal::ZERO;
-                let mut lines = Vec::new();
-                for (id, lots) in &line.positions {
-                    let Some(book) = self.books.get(id) else {
+                for (id, lots) in self.positions.nets(*account) {
+                    let Some(book) = derivative(&id) else {
                         continue;
                     };
-                    let quantity = xyz(i128::from(*lots), book.lot);
+                    let quantity = xyz(i128::from(lots), book.lot);
                     net = net.saturating_add(quantity);
                     // Every long has its short: one side is the interest.
-                    if *lots > 0 {
+                    if lots > 0 {
                         let open = &mut interest[kind_at(book.kind)];
                         *open = open.saturating_add(quantity);
                     }
-                    lines.push(PositionLine {
-                        symbol: book.symbol.clone(),
-                        quantity: quantity.normalize().into(),
-                    });
                 }
+                let rows = self.positions.economics(*account);
+                let lines: Vec<_> = rows
+                    .iter()
+                    .filter_map(|p| {
+                        let book = derivative(&p.instrument)?;
+                        let quantity = xyz(i128::from(p.position.q), book.lot);
+                        Some(PositionLine {
+                            symbol: book.symbol.clone(),
+                            side: p.leg.map(position_side),
+                            quantity: quantity.normalize().into(),
+                            entry_price: p.entry_price.map(Published::from),
+                            upnl: p.upnl.map(|quanta| usdc(cash(quanta))),
+                        })
+                    })
+                    .collect();
                 Some(AccountLine {
                     id: account.0,
                     cash: usdc(cash(view.cash_usdc)),
@@ -358,7 +385,9 @@ impl Board {
                     orders: Digits(line.orders),
                     rejected: Digits(line.rejected),
                     volume: line.volume.normalize().into(),
+                    liquidated: line.liquidated,
                     sessions: line.sessions,
+                    hedge: self.positions.is_hedged(*account),
                     positions: lines.len(),
                     net: net.normalize().into(),
                     lines,
@@ -381,7 +410,12 @@ impl Board {
         VenueNow {
             t,
             index: self.index,
-            liquidations: self.liquidations,
+            liquidations: self
+                .lines
+                .values()
+                .filter_map(|l| l.liquidated)
+                .map(|l| u64::from(l.count))
+                .sum(),
             books,
             accounts,
         }
@@ -402,6 +436,12 @@ fn param(name: &'static str, value: impl ToString, unit: &'static str) -> Param 
 fn bps(name: &'static str, fraction: Decimal) -> Param {
     let value = fraction.saturating_mul(Decimal::from(10_000)).normalize();
     param(name, value, "bps")
+}
+
+/// Thousandths as a percentage.
+fn per_mille(name: &'static str, thousandths: impl Into<i64>) -> Param {
+    let value = Decimal::new(thousandths.into(), 1).normalize();
+    param(name, value, "%")
 }
 
 fn time(name: &'static str, d: SimDuration) -> Param {
@@ -589,7 +629,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
             kind: "Put call parity",
             book: "All".to_owned(),
             params: vec![
-                param("Least edge", params.arb_tau.normalize(), "USDC"),
+                param("Least edge per package", params.arb_tau.normalize(), "USDC"),
                 param("Package", params.arb_package.normalize(), "XYZ"),
                 time("Deadline", params.arb_deadline),
             ],
@@ -615,7 +655,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
 fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
     for (n, p) in t.parity.iter().enumerate() {
         let mut params = vec![
-            param("Least edge", p.tau.normalize(), "USDC"),
+            param("Least edge per package", p.tau.normalize(), "USDC"),
             param("Package", p.package.normalize(), "XYZ"),
             time("Deadline", p.deadline),
             time("Looks every", p.scan),
@@ -634,10 +674,11 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
     }
     for (n, r) in t.relation.iter().enumerate() {
         let mut params = vec![
-            param("Least edge", r.tau.normalize(), "USDC"),
+            param("Least edge per package", r.tau.normalize(), "USDC"),
             param("Package", r.package.normalize(), "XYZ"),
             time("Deadline", r.deadline),
             param("Slippage", r.slippage, "ticks"),
+            param("Funding intervals held", r.basis_intervals, ""),
             time("Looks every", r.scan),
             param("Packages, at most", r.max_packages, "a run"),
         ];
@@ -666,11 +707,11 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
                 time("One order every", s.mean_gap),
                 param("Smallest order", s.min_lots, "lots"),
                 param("Largest order", s.max_lots, "lots"),
-                param(
-                    "Buys",
-                    Decimal::new(i64::from(s.buy_per_mille), 1).normalize(),
-                    "%",
-                ),
+                per_mille("Buys", s.buy_per_mille),
+                param("Weight of spot", s.weights.spot, ""),
+                param("Weight of the perpetual", s.weights.perpetual, ""),
+                param("Weight of each future", s.weights.future, ""),
+                param("Weight of each option", s.weights.option, ""),
             ],
         });
     }
@@ -708,16 +749,10 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
                 time("One order every", l.mean_gap),
                 param("Smallest order", l.min_lots.0, "lots"),
                 param("Largest order", l.max_lots.0, "lots"),
-                param(
-                    "Buys",
-                    Decimal::new(i64::from(l.buy_per_mille), 1).normalize(),
-                    "%",
-                ),
-                param(
-                    "Orders that rest",
-                    Decimal::new(i64::from(l.gtc_per_mille), 1).normalize(),
-                    "%",
-                ),
+                per_mille("Buys", l.buy_per_mille),
+                per_mille("Orders that rest", l.gtc_per_mille),
+                param("Improves the price by, at most", l.improve_ticks, "ticks"),
+                param("Farthest from the mark", l.band_bps, "bps"),
                 time("Rests for", l.timeout),
                 param("Orders at once, at most", l.max_outstanding, ""),
                 param("Largest position", l.max_position, "lots"),
@@ -737,6 +772,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
                 time("Looks every", c.mean_gap),
                 time("Value seen late by", v.delay),
                 param("Error of what it sees", c.noise_bps, "bps"),
+                per_mille("Weight of what it sees", c.weight),
                 param("Threshold", c.threshold_bps, "bps"),
                 param("Closes at", c.exit_bps, "bps"),
                 param("Smallest order", c.min_lots.0, "lots"),

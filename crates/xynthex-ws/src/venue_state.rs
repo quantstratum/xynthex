@@ -57,13 +57,35 @@ pub struct Actor {
     pub params: Vec<Param>,
 }
 
-/// One position of an account.
+/// One position of an account; of a derivative of an account in hedge mode,
+/// one of its legs (ADR 0028).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PositionLine {
     /// The instrument.
     pub symbol: String,
+    /// `long` or `short` for a leg; `null` for a net position.
+    pub side: Option<&'static str>,
     /// Signed XYZ.
     pub quantity: Published,
+    /// Its average entry price, as `GET /api/v1/positions` gives it.
+    pub entry_price: Option<Published>,
+    /// Its unrealised `PnL` in USDC at the last mark; `null` with no mark.
+    pub upnl: Option<Published>,
+}
+
+/// The liquidations of an account in the run: one may be over before the
+/// next second, so its state alone does not tell of it (QA P61).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiquidationLine {
+    /// How many, each once however many passes it took.
+    pub count: u32,
+    /// When the last one began, UNIX seconds of the wall clock.
+    pub at: u64,
+    /// How the last one ended, as the account's own stream names it;
+    /// `null` while the venue works on it.
+    pub outcome: Option<&'static str>,
 }
 
 /// What one account has.
@@ -95,9 +117,15 @@ pub struct AccountLine {
     pub rejected: Digits,
     /// XYZ traded in the run.
     pub volume: Published,
+    /// Its liquidations in the run; `null` without one.
+    pub liquidated: Option<LiquidationLine>,
     /// Its open sessions; none for an actor.
     pub sessions: u32,
-    /// How many derivatives it has a position in.
+    /// Whether it is in hedge mode: a long and a short leg in each
+    /// derivative (ADR 0028).
+    pub hedge: bool,
+    /// Its open positions in derivatives, each leg of its own when it is in
+    /// hedge mode.
     pub positions: usize,
     /// The sum of those positions in XYZ, signed.
     pub net: Published,
@@ -133,7 +161,8 @@ pub struct VenueNow {
     pub t: SimTime,
     /// The published index.
     pub index: Decimal,
-    /// Liquidations started in the run.
+    /// Liquidations started in the run, each once however many passes it
+    /// took.
     pub liquidations: u64,
     /// The books, by kind.
     pub books: Vec<BooksLine>,
