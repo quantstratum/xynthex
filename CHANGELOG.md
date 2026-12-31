@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.113] - 2026-12-31
+
 ### Added
 
 - Admin panel: a tab "At risk" in Accounts, with the accounts in default and
