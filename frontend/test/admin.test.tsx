@@ -188,7 +188,8 @@ describe('the end of a session', () => {
       'GET /administrators': () => ({ body: { administrators: [admin('a1', 'ops')] } }),
     });
     render(<Admin />);
-    await screen.findByRole('heading', { name: 'Administrators' });
+    // The list is there: the page has long been listening.
+    await screen.findByRole('button', { name: 'Change password' });
     stands = false;
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'));
