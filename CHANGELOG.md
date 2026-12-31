@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The client forgets the oldest reports it saw in batches, so an account with
+  thousands of holes in its history stays fast.
+
 ## [1.2.113] - 2026-12-31
 
 ### Added

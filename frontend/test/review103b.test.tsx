@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NO_ANSWER_MS, OrdersClient } from '../src/client/orders';
-import { SEEN_KEPT } from '../src/store/account';
+import { SEEN_KEPT, SEEN_SLACK } from '../src/store/account';
 import type { Instrument, MarketStore } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { OpenOrders, Positions, TicketPanel } from '../src/ui/Trading';
@@ -179,7 +179,7 @@ describe('P3: the bounded seen-set raises the gap when it jumps over unseen posi
     const { s, orders, account } = setup();
     open(s, orders);
     s.emit({ type: 'replayComplete', through: '0', latest: '0' });
-    for (let i = 0; i <= SEEN_KEPT + 1; i += 1) {
+    for (let i = 0; i <= SEEN_KEPT + SEEN_SLACK; i += 1) {
       s.emit({
         type: 'orderDone',
         ...stored(3 + i),
