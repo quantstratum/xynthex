@@ -441,10 +441,10 @@ describe('the page', () => {
     const it = page();
     const levels = await typeLevels('77');
     it.then(null);
-    screen.getByText(/Between two runs/);
+    screen.getByText(/between two runs/);
     it.then({ runId: 'r-2', actors });
     await waitFor(() => {
-      expect(screen.queryByText(/Between two runs/)).toBeNull();
+      expect(screen.queryByText(/between two runs/)).toBeNull();
     });
     expect(levels.isConnected).toBe(true);
     expect(levels.value).toBe('77');

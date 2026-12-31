@@ -311,7 +311,45 @@ describe('a run that waits for the verification of an earlier one', () => {
   it('also before the exchange shows its state', async () => {
     service('', { run: held, venue: null, users: [] });
     render(<Admin />);
-    await screen.findByText(why);
+    await screen.findByText(new RegExp(`^${why}`));
+  });
+});
+
+describe('no answer of the exchange', () => {
+  const none: VenueState = { ...state, run: null, venue: null };
+  const generic = /between two runs, or it does not answer/;
+
+  it.each(['#overview', '#accounts', '#actors', '#run'])(
+    'in %s, the same words, and since when after half a minute',
+    async (at) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-12-31T19:08:22Z') });
+      const s = service(at);
+      render(<Admin />);
+      await screen.findByText(/^Updated/);
+      s.state = none;
+      await act(() => vi.advanceTimersByTimeAsync(2 * EVERY_MS));
+      screen.getByText(generic);
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      screen.getByText(/The exchange has not answered since 19:08:2\d UTC\./);
+      expect(screen.queryByText(generic)).toBeNull();
+      // It answers: the next run waits, which is no silence.
+      s.state = {
+        ...none,
+        run: { ...run, phase: 'starting', waitingFor: 'verification', waitingOn: '7f3a0142' },
+      };
+      await act(() => vi.advanceTimersByTimeAsync(EVERY_MS));
+      screen.getByText(/The next run starts once run 7f3a0142 is verified/);
+      expect(screen.queryByText(/has not answered/)).toBeNull();
+    },
+  );
+
+  it('no time without a reading that it answered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    service('#accounts', none);
+    render(<Admin />);
+    await screen.findByText(generic);
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    screen.getByText(generic);
   });
 });
 

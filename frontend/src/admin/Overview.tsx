@@ -39,10 +39,7 @@ export function Overview({ live }: { live: Live }) {
       <WithVenue live={live}>
         {(r) =>
           r.now.run === null || r.now.venue === null ? (
-            <>
-              <Waiting run={r.now.run} />
-              <NoRun />
-            </>
+            <NoRun of={r} />
           ) : (
             <Body reading={r} run={r.now.run} venue={r.now.venue} />
           )

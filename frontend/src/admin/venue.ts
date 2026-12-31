@@ -163,6 +163,8 @@ export interface Reading {
   readonly before: Venue | null;
   /** The browser's clock, ms. */
   readonly at: number;
+  /** The last reading the exchange answered; none since the page opened. */
+  readonly answered?: number;
 }
 
 export interface Live {
@@ -180,11 +182,16 @@ export function useVenue(onError: (e: unknown) => boolean): Live {
     () =>
       readVenue().then(
         (now) => {
-          setReading((was) => ({
-            now,
-            at: Date.now(),
-            before: was?.now.venue?.runId === now.venue?.runId ? (was?.now.venue ?? null) : null,
-          }));
+          const at = Date.now();
+          setReading((was) => {
+            const answered = now.run === null ? was?.answered : at;
+            return {
+              now,
+              at,
+              before: was?.now.venue?.runId === now.venue?.runId ? (was?.now.venue ?? null) : null,
+              ...(answered === undefined ? {} : { answered }),
+            };
+          });
           setFailed(null);
         },
         (e: unknown) => {
@@ -268,6 +275,17 @@ export function waitingText(run: Run): string | null {
   if (!waits(run)) return null;
   const which = run.waitingOn === undefined ? 'a past run' : `run ${shortId(run.waitingOn)}`;
   return `The next run starts once ${which} is verified. Until then there is no run to change or stop.`;
+}
+
+/** With no answer for this long it is no change of run. */
+const SILENT_MS = 30_000;
+
+/** Why there is no live run to show, in every section. */
+export function noRunText({ now, at, answered }: Reading): string {
+  if (now.run !== null) return waitingText(now.run) ?? 'The exchange is between two runs.';
+  return answered !== undefined && at - answered >= SILENT_MS
+    ? `The exchange has not answered since ${timeOf(answered / 1000)}.`
+    : 'The exchange is between two runs, or it does not answer.';
 }
 
 /** The time of day of UNIX seconds: `19:08:22 UTC`. */

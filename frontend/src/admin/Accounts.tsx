@@ -16,6 +16,7 @@ import {
   type AccountDetail,
   type Live,
   type Position,
+  type Reading,
   type User,
   type VenueState,
 } from './venue';
@@ -104,29 +105,20 @@ export function Accounts({ live, onError }: { live: Live; onError: (e: unknown) 
   return (
     <>
       <VenueHead title="Accounts" live={live} />
-      <WithVenue live={live}>
-        {(r) => <Between state={r.now} at={r.at} onError={onError} />}
-      </WithVenue>
+      <WithVenue live={live}>{(r) => <Between reading={r} onError={onError} />}</WithVenue>
     </>
   );
 }
 
 /** Between two runs the last one's figures stay, and it says so. */
-function Between({
-  state,
-  at,
-  onError,
-}: {
-  state: VenueState;
-  at: number;
-  onError: (e: unknown) => boolean;
-}) {
+function Between({ reading, onError }: { reading: Reading; onError: (e: unknown) => boolean }) {
+  const { now: state, at } = reading;
   const [last, setLast] = useState(state.venue);
   if (state.venue !== null && state.venue !== last) setLast(state.venue);
   const over = state.venue === null;
   return (
     <>
-      {over && <BetweenRuns figures={last !== null} />}
+      {over && <BetweenRuns of={reading} figures={last !== null} />}
       <Body
         state={over ? { ...state, venue: last } : state}
         over={over}

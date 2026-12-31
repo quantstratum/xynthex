@@ -37,7 +37,7 @@ export function RunControl({
       <WithVenue live={live}>
         {(r) =>
           r.now.run === null ? (
-            <NoRun />
+            <NoRun of={r} />
           ) : (
             <Body run={r.now.run} at={r.at} onError={onError} onStop={onStop} />
           )

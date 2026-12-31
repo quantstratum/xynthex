@@ -75,7 +75,7 @@ export function Actors({
   return live.reading === null || venue === null ? (
     <>
       <VenueHead title="Actors" live={live} />
-      <WithVenue live={live}>{() => <NoRun />}</WithVenue>
+      <WithVenue live={live}>{(r) => <NoRun of={r} />}</WithVenue>
     </>
   ) : (
     <Body
@@ -330,7 +330,7 @@ function Body({
           {`The saved actors are not in use: this run has the factory ones (${roster.problem}).`}
         </p>
       )}
-      {over && <BetweenRuns figures />}
+      {over && live.reading !== null && <BetweenRuns of={live.reading} figures />}
       <div className={styles.split}>
         <section className={styles.panel} aria-label="Actors">
           <div className={ui.tabs} role="tablist" aria-label="Family" onKeyDown={onTabKeys}>
