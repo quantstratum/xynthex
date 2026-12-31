@@ -311,7 +311,7 @@ describe('the page', () => {
     await screen.findByRole('button', { name: 'Add actor' });
     await userEvent.click(screen.getByRole('button', { name: /^Futures/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Add actor' }));
-    const book = screen.getByLabelText<HTMLSelectElement>('Book');
+    const book = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Book' });
     expect(book.value).toBe('future');
     await userEvent.selectOptions(book, 'perpetual');
     expect(book.value).toBe('perpetual');

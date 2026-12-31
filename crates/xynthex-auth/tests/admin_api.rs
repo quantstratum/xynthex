@@ -156,6 +156,7 @@ fn body_for(path: &str) -> Option<Value> {
         "/password" => Some(json!({ "current": FIRST, "new": OWN })),
         "/administrators" => Some(json!({ "username": "night" })),
         "/run/speed" => Some(json!({ "speed": "2" })),
+        "/run/stop" => Some(json!({ "runId": "r-1" })),
         "/roster" => Some(json!({ "revision": "0", "actors": null })),
         _ => None,
     }
