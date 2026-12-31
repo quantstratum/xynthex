@@ -2145,8 +2145,19 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         (served, probe.join().unwrap())
     };
     let first = live("roster-first");
+    // One no run can use (N236): the state says so until a good one is kept.
+    std::fs::write(runs.join("roster.json"), "{").unwrap();
     let (_, kept) = during(&first, |addr| {
         let path = "/api/v1/admin/roster";
+        let problem = || {
+            let (_, body) = get(addr, "/api/v1/admin/state", Some("op-token"));
+            let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+            state.get("rosterProblem").cloned()
+        };
+        let damaged = serde_json::json!({
+            "reason": "the file of the saved actors is damaged", "file": true
+        });
+        assert_eq!(problem(), Some(damaged));
         assert!(get(addr, path, None).0.contains(" 401 "));
         assert!(get(addr, path, Some("pw")).0.contains(" 403 "));
         let (_, body) = get(addr, path, Some("op-token"));
@@ -2193,6 +2204,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         assert!(speed.contains(" 202 "), "{speed}");
         let (status, answer) = put(addr, path, "op-token", &body("0"));
         assert!(status.contains(" 200 "), "{status} {answer}");
+        assert_eq!(problem(), None);
         serde_json::from_str(&answer).unwrap()
     });
     assert_eq!(kept["revision"], "1");

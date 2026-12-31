@@ -33,6 +33,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 - The client forgets the oldest reports it saw in batches, so an account with
   thousands of holes in its history stays fast.
 
+### Fixed
+
+- Admin panel: while no run can use the saved actors, Actors says so, why and
+  the way out, with the orders a second left to cut, and announces no change
+  for the next run. "Needs attention" has it too, from `rosterProblem` in the
+  admin state. It ends when good ones are saved, not a run later (N236). An
+  actor at fault is named as saved and as in this run, with a link to it (N237),
+  and why, also when all together send too many orders (N239),
+  and a file that does not read is said in a sentence of its own (N238).
+
 ## [1.2.113] - 2026-12-31
 
 ### Added

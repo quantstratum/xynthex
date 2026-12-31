@@ -135,9 +135,24 @@ export interface Run {
 }
 
 /** What follows `actors` is missing before the first second of a run. */
+/** Why no run uses the saved actors. */
+export interface RosterProblem {
+  readonly reason: string;
+  /** Their file did not read. */
+  readonly file?: boolean;
+  /** The one at fault, when it is one; `running` is its name in this run, if it is in it. */
+  readonly actor?: { readonly id: string; readonly name: string; readonly running: string | null };
+}
+
+/** The name the one at fault has in this run, when it is another. */
+export const alsoNamed = (of: { readonly name: string; readonly running: string | null }) =>
+  of.running === null || of.running === of.name ? '' : `, ${of.running} in this run`;
+
 export interface Venue {
   readonly runId: string;
   readonly actors: readonly Actor[];
+  /** While no run uses the saved actors. */
+  readonly rosterProblem?: RosterProblem;
   readonly t?: string;
   readonly index?: string;
   readonly liquidations?: string;

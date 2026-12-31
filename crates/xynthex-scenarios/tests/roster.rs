@@ -529,8 +529,25 @@ fn actors_that_send_too_many_orders_together_are_refused() {
     assert!(said.contains("orders a second: the most is"), "{said}");
     assert_eq!(cfg, live());
     let shown = RosterStore::open(&cfg, &runs).unwrap().show();
-    let problem = shown["problem"].as_str().unwrap();
+    let problem = shown["problem"]["reason"].as_str().unwrap();
     assert!(problem.contains("orders a second"), "{problem}");
+    // Each save is judged whole (N236): one actor fewer is not enough, and
+    // the problem stays; a good one ends it, as the next run takes it.
+    let store = RosterStore::open(&cfg, &runs).unwrap();
+    let mut fewer = with(50);
+    at(&mut fewer, "r0")["enabled"] = json!(false);
+    assert!(store.keep(4, Some(fewer)).is_err());
+    assert_eq!(store.problem(), Some(json!({ "reason": problem })));
+    let mut good = with(50);
+    for a in good.as_array_mut().unwrap() {
+        a["enabled"] = json!(a["id"] == "r0" || a["actor"]["type"] != "retail");
+    }
+    let kept = store.keep(4, Some(good)).unwrap();
+    assert!(kept["problem"].is_null(), "{kept}");
+    assert_eq!(store.problem(), None);
+    let mut next = live();
+    let said = restore_roster(&mut next, &runs).unwrap();
+    assert!(said.starts_with("roster of revision 5"), "{said}");
     std::fs::remove_dir_all(runs).unwrap();
 }
 
@@ -546,16 +563,67 @@ fn a_damaged_file_starts_the_factory_roster_and_says_so() {
         assert!(said.starts_with("WARNING"), "{said}");
         assert_eq!(cfg, live());
         let shown = RosterStore::open(&cfg, &runs).unwrap().show();
-        assert!(shown["problem"].is_string(), "{text}");
+        let problem = &shown["problem"];
+        let why = problem["reason"].as_str().unwrap();
+        assert_eq!(problem["file"] == true, *text != invalid, "{text}");
+        // Each is a sentence that says of what (N238).
+        let of = [
+            "the file of the saved actors is damaged",
+            "another version wrote the file of the saved actors",
+        ];
+        assert!(*text == invalid || of.contains(&why), "{why}");
         assert_eq!(shown["running"]["source"], "factory");
     }
     std::fs::rename(&path, runs.join("roster.json.bad")).unwrap();
     let shown = RosterStore::open(&live(), &runs).unwrap().show();
-    assert!(shown["problem"].as_str().unwrap().contains("set aside"));
+    assert_eq!(
+        shown["problem"]["reason"],
+        "the runs with the saved actors failed, and their file was set aside"
+    );
+    // The roster of the build, chosen, is no problem either.
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    assert!(store.keep(0, None).unwrap()["problem"].is_null());
+    let reopened = RosterStore::open(&live(), &runs).unwrap();
+    assert_eq!(reopened.problem(), None);
     // Another population is not replaced.
     let mut plain = RFullConfig::seconds(7, 60);
     assert_eq!(restore_roster(&mut plain, &runs), None);
     assert!(RosterStore::open(&plain, &runs).is_none());
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+/// N237: the actor at fault by both names, as this run has the factory one.
+#[test]
+fn a_refused_roster_names_the_actor_at_fault() {
+    let runs = dir("at-fault");
+    let mut actors = json!(factory());
+    at(&mut actors, "mm-spot-2")["name"] = json!("qa-spot-dos");
+    at(&mut actors, "mm-spot-2")["actor"]["levels"] = json!(0);
+    let mut added = at(&mut actors, "mm-spot-2").clone();
+    let keep = |actors: &Value| {
+        let text = json!({ "version": 1, "revision": 4, "actors": actors });
+        std::fs::write(runs.join(ROSTER_FILE), text.to_string()).unwrap();
+        RosterStore::open(&live(), &runs)
+            .unwrap()
+            .problem()
+            .unwrap()
+    };
+    let problem = keep(&actors);
+    assert_eq!(
+        problem["actor"],
+        json!({ "id": "mm-spot-2", "name": "qa-spot-dos", "running": "mm-spot-2" })
+    );
+    let why = problem["reason"].as_str().unwrap();
+    assert!(why.starts_with("the ladder: "), "{why}");
+    // One that this run does not have.
+    (added["id"], added["name"]) = (json!("x-9"), json!("x-9"));
+    added["enabled"] = json!(false);
+    let mut actors = json!(factory());
+    actors.as_array_mut().unwrap().push(added);
+    assert_eq!(
+        keep(&actors)["actor"],
+        json!({ "id": "x-9", "name": "x-9", "running": null })
+    );
     std::fs::remove_dir_all(runs).unwrap();
 }
 

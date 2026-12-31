@@ -5,6 +5,7 @@ import { unverifiableWhy } from '../ui/verification';
 import { grouped, sentence } from './api';
 import {
   accountsOf,
+  alsoNamed,
   count,
   FAMILIES,
   historyError,
@@ -23,6 +24,7 @@ import {
   type Liquidated,
   type Live,
   type Reading,
+  type RosterProblem,
   type Run,
   type Venue,
 } from './venue';
@@ -144,6 +146,23 @@ function historyAlerts(h: History): readonly Alert[] {
   return out;
 }
 
+/** The saved actors that no run uses, with a link to the one at fault. */
+function rosterAlert(venue: Venue, { reason, file, actor }: RosterProblem): Alert {
+  const here = venue.actors.find((a) => actor !== undefined && a.entry === actor.id);
+  const start = 'No run will use the saved ones until this is fixed.';
+  const at = actor === undefined ? '' : ` The problem is in ${actor.name}${alsoNamed(actor)}.`;
+  return {
+    bad: false,
+    title: 'This run has the factory actors, not the saved ones',
+    why:
+      file === true
+        ? `${sentence(reason)} Save a change in Actors, or go back to factory settings.`
+        : `${start}${at} ${sentence(reason)}`,
+    href: here === undefined ? '#actors' : `#actors/${String(here.id)}`,
+    go: here === undefined ? 'Open actors' : 'Open actor',
+  };
+}
+
 /**
  * What an administrator should look at, worst first; what is of the whole run
  * comes before the accounts, which may be many.
@@ -166,6 +185,7 @@ export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
       why: `${sentence(unverifiableWhy(run.previous.reason))} Its results are not final.`,
       ...RUN,
     });
+  if (venue.rosterProblem !== undefined) out.push(rosterAlert(venue, venue.rosterProblem));
   if (run.history !== undefined) out.push(...historyAlerts(run.history));
   for (const a of venue.accounts ?? []) {
     if (a.state === 'healthy') continue;

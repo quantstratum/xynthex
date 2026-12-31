@@ -156,6 +156,13 @@ pub trait RunControl: Send + Sync + 'static {
         None
     }
 
+    /// Why no run uses the stored roster until another one is kept: the runs
+    /// have the roster of the build meanwhile. `None` when there is no such
+    /// problem. It is asked with every reading of the state of the venue.
+    fn roster_problem(&self) -> Option<Value> {
+        None
+    }
+
     /// Keeps `actors` for the next runs, or the roster of the build for
     /// `None`, when `revision` is still the one kept. Returns the roster as
     /// [`RunControl::roster`] does. It needs no live run.
@@ -3260,6 +3267,10 @@ async fn rest_admin_state(State(s): State<Arc<Shared>>, headers: HeaderMap) -> R
     let mut m = serde_json::Map::new();
     m.insert("runId".into(), json!(s.run.run_id));
     m.insert("actors".into(), json!(venue.actors()));
+    // With the state, so the panel reads the whole roster in its page only.
+    if let Some(why) = s.control.as_ref().and_then(|c| c.roster_problem()) {
+        m.insert("rosterProblem".into(), why);
+    }
     if let Some(now) = venue.now() {
         m.insert("t".into(), json!(Digits(now.t.0)));
         m.insert("index".into(), json!(Published::from(now.index)));

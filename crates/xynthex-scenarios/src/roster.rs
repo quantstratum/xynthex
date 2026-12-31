@@ -755,7 +755,7 @@ impl Population {
         let new = new.with_desks(self.desks);
         new.validate_serve()
             .map_err(|field| match field {
-                "takers.noise" => "at least one retail trader stays active".to_owned(),
+                "takers.noise" => "no retail trader is active: at least one is needed".to_owned(),
                 f => format!("the venue refused {f}"),
             })
             .map(|()| new)
@@ -776,7 +776,7 @@ fn out_of_range(field: &str) -> String {
     let what = match field {
         "exit_bps" => "the distance it closes at: below the threshold",
         "max_position" => "the largest position: not below the largest order",
-        "lots" => "the order sizes",
+        "lots" => "the order sizes: out of their range",
         f => return format!("{}: out of its range", f.replace('_', " ")),
     };
     what.to_owned()
@@ -923,7 +923,7 @@ fn check(kind: &Kind) -> Result<(), String> {
     .map_err(|field| match field {
         "takers.noise.weights" => "the books: spot or the perpetual needs a weight".to_owned(),
         "takers.parity" | "takers.relation" => {
-            "the edge, package, deadline, scan, packages or latencies".to_owned()
+            "the edge, package, deadline, scan, packages or latencies: out of range".to_owned()
         }
         f => format!("the venue refused {f}"),
     })
@@ -1483,6 +1483,34 @@ fn reason(r: &RosterRefused) -> String {
     }
 }
 
+/// What [`stored`] says of the file, as a sentence for the panel.
+fn of_file(why: &str) -> String {
+    match why.strip_prefix("it ") {
+        Some(rest) => format!("the file of the saved actors {rest}"),
+        None if why.starts_with("its runs") => {
+            "the runs with the saved actors failed, and their file was set aside".to_owned()
+        }
+        None => why.replace(" it", " the file of the saved actors"),
+    }
+}
+
+/// The refusal `r` of `actors` in a run of `running`
+/// ([`RosterStore::problem`]).
+fn problem_of(r: &RosterRefused, actors: &[Entry], running: &[Entry]) -> Value {
+    let RosterRefused::Invalid {
+        actor: Some(id),
+        reason,
+    } = r
+    else {
+        return json!({ "reason": reason(r) });
+    };
+    let name = |list: &[Entry]| list.iter().find(|e| e.id == *id).map(|e| e.name.clone());
+    json!({
+        "reason": reason,
+        "actor": { "id": id, "name": name(actors), "running": name(running) },
+    })
+}
+
 /// True when the scenario has the population of the live market, the only
 /// one a roster replaces.
 fn is_live(cfg: &RFullConfig) -> bool {
@@ -1569,8 +1597,9 @@ pub struct RosterStore {
     base: RFullConfig,
     factory: Vec<Entry>,
     kept: Mutex<Stored>,
-    /// Why the stored roster was not used by this run.
-    problem: Option<String>,
+    /// Why this run did not use the stored roster, and no later one will:
+    /// none once another one is kept. Locked after `kept`, never before.
+    problem: Mutex<Option<Value>>,
     /// What the run started with.
     running: Stored,
 }
@@ -1597,8 +1626,12 @@ impl RosterStore {
         base.carried_legs.clear();
         let (kept, mut problem) = match stored(&path) {
             Ok(s) => (s, None),
-            Err(why) => (Stored::default(), Some(why)),
+            Err(why) => (
+                Stored::default(),
+                Some(json!({ "reason": of_file(&why), "file": true })),
+            ),
         };
+        let factory = factory();
         let same = |c: &RFullConfig| {
             c.market == cfg.market && c.takers == cfg.takers && c.desks == cfg.desks
         };
@@ -1614,7 +1647,8 @@ impl RosterStore {
                 return None;
             }
             Some(Err(e)) => {
-                problem = Some(reason(&e));
+                let actors = kept.actors.as_deref().unwrap_or_default();
+                problem = Some(problem_of(&e, actors, &factory));
                 Stored::default()
             }
             _ => Stored {
@@ -1625,9 +1659,9 @@ impl RosterStore {
         Some(Self {
             path,
             base,
-            factory: factory(),
+            factory,
             kept: Mutex::new(kept),
-            problem,
+            problem: Mutex::new(problem),
             running,
         })
     }
@@ -1659,7 +1693,7 @@ impl RosterStore {
                 "source": if self.running.actors.is_some() { "stored" } else { "factory" },
                 "actors": self.running.actors.as_deref().unwrap_or(&self.factory),
             },
-            "problem": self.problem,
+            "problem": self.problem(),
             "limits": {
                 "activeMakersPerBook": MAX_BOOK_MAKERS,
                 "makersPerBook": MAX_MAKERS,
@@ -1679,6 +1713,16 @@ impl RosterStore {
                 "base": orders_of_base(&self.base),
             },
         })
+    }
+
+    /// Why no run uses the stored roster until another one is kept, if so:
+    /// the `reason`, and `file` when the file did not read or the `actor`
+    /// at fault when it is one, by its `id`, its `name` and the one it has
+    /// `running` (null when this run does not have it).
+    #[must_use]
+    pub fn problem(&self) -> Option<Value> {
+        let problem = self.problem.lock();
+        problem.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// The roster of the next run, the factory one and what this run has.
@@ -1732,6 +1776,8 @@ impl RosterStore {
             RosterRefused::NotSaved
         })?;
         *kept = next;
+        // It passed the rules of a run: the next one takes it.
+        *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = None;
         Ok(self.document(&kept))
     }
 }

@@ -14,6 +14,7 @@ import {
   newDesk,
   ordersASecond,
   parse,
+  problemText,
   shownOf,
   valueAt,
   withBooks,
@@ -714,14 +715,131 @@ describe('the page', () => {
   });
 
   it('goes back to the factory actors, and says when the saved ones are not in use', async () => {
-    const it = page(roster(factory, { problem: 'it is damaged' }));
-    await screen.findByText(/this run has the factory ones \(it is damaged\)/);
+    // The saved ones did not read: the page has the factory ones already.
+    const it = page(
+      roster(factory, {
+        source: 'factory',
+        problem: { reason: 'the file of the saved actors is damaged', file: true },
+      }),
+    );
+    await screen.findByText(
+      'The file of the saved actors is damaged. This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Factory settings…' }));
     const dialog = within(screen.getByRole('dialog'));
     await userEvent.click(dialog.getByRole('button', { name: 'Return to factory settings' }));
     await screen.findByText('Factory settings from the next run on.');
     expect(it.sent).toEqual([{ revision: '3', actors: null }]);
     expect(screen.queryByRole('button', { name: 'Factory settings…' })).toBeNull();
+  });
+
+  it('says that no run uses the saved actors, how much to cut and when it is enough (N236)', async () => {
+    // 100 orders a second each, and 1,420 of the base.
+    const fast = (n: number) =>
+      entry(`mm-spot-${String(n)}`, withValue(maker('spot', `0.000${String(n)}`), 'levels', 50));
+    const saved = [fast(2), fast(3), fast(4), entry('mm-fut-2', maker('future'), false)];
+    const it = page(
+      roster(saved, {
+        problem: { reason: 'all active actors together would send about 1,720 orders a second' },
+        limits: { ordersPerSecond: 1550 },
+        ordersPerSecond: { all: 1720, base: 1420 },
+      }),
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(
+      'No run will use the saved actors until this is fixed: this one has the factory ones. The saved ones would send about 1,720 orders a second and the most is 1,550: 170 too many. One alone is not enough: select several and deactivate them together, or go back to factory settings.',
+    );
+    expect(screen.queryByText(/next run/)).toBeNull();
+    expect(row('mm-spot-2').getByText('Changed once fixed')).toBeDefined();
+    expect(row('mm-fut-2.f1').getByText('Off once fixed')).toBeDefined();
+    expect(row('mm-spot-3').getByText('Starts once fixed')).toBeDefined();
+    // One the saved actors lack stays for longer than this run.
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'retail-1' }));
+    expect(screen.getByText('Removed: it stays until a run uses the saved actors.')).toBeDefined();
+    await userEvent.click(screen.getByRole('tab', { name: /Market makers/ }));
+    await userEvent.click(row('mm-spot-2').getByRole('checkbox'));
+    expect(screen.getByText('1 selected: 100 of the 170 orders a second to cut')).toBeDefined();
+    await userEvent.click(row('mm-spot-3').getByRole('checkbox'));
+    expect(screen.getByText('2 selected: enough to cut')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    // Saved: the problem is over before the next run starts.
+    await screen.findByText(
+      '2 actors off from the next run. The next run starts with the saved actors.',
+    );
+    expect(it.sent).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(/changes start with the next run/)).toBeDefined();
+    expect(row('mm-spot-2').getByText('Off next run')).toBeDefined();
+  });
+
+  it('gives the way out by what is wrong with the saved actors', () => {
+    const fast = (id: string, of: Config, gapNs = 50_000_000) =>
+      entry(id, withValue(of, 'meanGapNs', gapNs));
+    const over = (list: readonly Entry[], all: number) =>
+      problemText(
+        roster(list, {
+          problem: { reason: 'too many' },
+          limits: { ordersPerSecond: 1500 },
+          ordersPerSecond: { all, base: 1420 },
+        }),
+        { reason: 'too many' },
+      )[0];
+    // 100 orders a second of the trader, and of a ladder.
+    const trader = fast('retail-1', retail);
+    const ladder = entry('mm-spot-2', withValue(maker('spot'), 'levels', 50));
+    expect(over([trader], 1520)).toMatch(/: 20 too many\. Deactivate or change one that sends/);
+    expect(over([trader], 1600)).toContain('Deactivate or change one that sends that many');
+    expect(over([trader, fast('retail-2', retail)], 1620)).toContain('One alone is not enough');
+    expect(over([trader, ladder], 1620)).toMatch(
+      /No family of actors sends that many: go back to factory settings\.$/,
+    );
+    const problem = { reason: 'two makers of one book' };
+    expect(problemText(roster([trader], { problem }), problem)[0]).toMatch(
+      /until this is fixed: .+ ones\. Two makers of one book\. Change the actors, or go back/,
+    );
+  });
+
+  it('gives the reason of the actor at fault, also when all send too many (N239)', async () => {
+    const actor = { id: 'value-1', name: 'value-1', running: null };
+    const reason = 'the time between orders: from 50 ms to one day';
+    page(
+      roster([...factory, entry('value-1', { type: 'value', meanGapNs: 1 })], {
+        problem: { reason, actor },
+        ordersPerSecond: { all: 5_000_003_570, base: 1420 },
+      }),
+    );
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'No run will use the saved actors until this is fixed: this one has the factory ones. The problem is in value-1. The time between orders: from 50 ms to one day. Change or remove it, or go back to factory settings.',
+    );
+    // Nor does the selection count what to cut.
+    await userEvent.click(row('mm-spot-2').getByRole('checkbox'));
+    expect(screen.getByText('1 selected')).toBeDefined();
+  });
+
+  it('names the actor at fault as saved and as in this run, and opens it (N237)', async () => {
+    const saved = [{ ...entry('mm-spot-2', maker('spot')), name: 'qa-spot-dos' }];
+    const actor = { id: 'mm-spot-2', name: 'qa-spot-dos', running: 'mm-spot-2' };
+    page(roster(saved, { problem: { reason: 'the ladder: too deep', actor } }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(
+      /The problem is in qa-spot-dos, mm-spot-2 in this run\. The ladder: too deep\. Change or remove it, or go back to factory settings\.$/,
+    );
+    // One sentence: the notice is a flex box, which would part it in columns.
+    expect(alert.childNodes).toHaveLength(1);
+    // From another family, with a book chosen in its own.
+    await userEvent.click(screen.getByRole('button', { name: /^Perp/ }));
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    const link = within(alert).getByRole('button', { name: 'qa-spot-dos' });
+    await userEvent.click(link);
+    expect(screen.getByRole('heading', { name: 'mm-spot-2' })).toBeDefined();
+    expect(screen.getByDisplayValue('qa-spot-dos')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(document.activeElement).toBe(link);
+    // On its own family too, with the filter of another book.
+    await userEvent.click(screen.getByRole('button', { name: /^Perp/ }));
+    await userEvent.click(link);
+    expect(screen.getByRole('heading', { name: 'mm-spot-2' })).toBeDefined();
   });
 
   it('brings what has the focus out from under the bar of the selection', async () => {
