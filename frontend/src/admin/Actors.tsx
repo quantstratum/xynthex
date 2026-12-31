@@ -489,16 +489,19 @@ function Body({
                 <thead>
                   <tr>
                     <th className={ui.text}>
-                      <input
-                        type="checkbox"
-                        className={styles.pick}
-                        aria-label="Select every actor shown"
-                        checked={allPicked}
-                        disabled={pickable.length === 0}
-                        onChange={() => {
-                          pick(pickable, !allPicked);
-                        }}
-                      />
+                      <label className={styles.pickAll}>
+                        <input
+                          type="checkbox"
+                          className={styles.pick}
+                          aria-label="Select every actor shown"
+                          checked={allPicked}
+                          disabled={pickable.length === 0}
+                          onChange={() => {
+                            pick(pickable, !allPicked);
+                          }}
+                        />
+                        <span>Select every actor shown</span>
+                      </label>
                     </th>
                     <th className={ui.text}>Actor</th>
                     <th className={ui.text}>Type</th>

@@ -465,6 +465,10 @@ html:has(.chosen) {
   accent-color: var(--accent-default);
   vertical-align: middle;
 }
+/* Its words show where the rows are blocks: elsewhere it heads its column. */
+.pickAll > span {
+  display: none;
+}
 .status {
   display: inline-flex;
   flex-wrap: wrap;
@@ -702,6 +706,48 @@ html:has(.chosen) {
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+  /* What selects every row stays in sight, on a row of its own. */
+  .table thead:has(.pick:enabled) {
+    position: relative;
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+  .table thead:has(.pick:enabled) th {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .table thead:has(.pick:enabled) th:first-child {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    background: none;
+    box-shadow: none;
+  }
+  .pickAll {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 24px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: normal;
+    line-height: 16px;
+    text-transform: none;
+    cursor: pointer;
+  }
+  .pickAll > span {
+    display: inline;
   }
   .table,
   .table tbody {
