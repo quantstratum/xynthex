@@ -784,7 +784,8 @@ mod tests {
         let (mut x, mut now, mut most) = (7_u64, 0, 0);
         let mut pending = BTreeMap::new();
         for n in 0..5_000_u32 {
-            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let wide = u128::from(x) * 6_364_136_223_846_793_005 + 1;
+            x = u64::try_from(wide & u128::from(u64::MAX)).unwrap();
             if x >> 62 == 0 || pending.len() > 60 {
                 let Some(Dispatch::Agent { key, delivery }) = q.pop() else {
                     continue;
